@@ -1,0 +1,183 @@
+# Vayun (วายุน) · บันทึกส่งต่องาน 24 ธันวาคม 2026
+
+ทำงานบน [vayun/preview](https://github.com/jirawatp/Vayun/tree/vayun/preview) เท่านั้น
+เริ่มต่อจาก `627c3997` บนฐาน [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0)
+(`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
+ยังไม่มีการ merge เข้า main, เปิด PR, ติดตั้งตัวแอปบนเครื่อง หรือเผยแพร่ไฟล์ติดตั้ง
+
+## ขอบเขตของการทดลอง
+
+- อนุญาตการพัฒนาและการทดสอบแบบจำลองบนเครื่อง ห้ามใช้ API เสียเงิน เปิดเผยข้อมูลส่วนตัว
+  หรือให้ Vayun ควบคุมเดสก์ท็อปจริงจนกว่าเจ้าของจะอนุมัติ อ่าน [AGENTS.md](AGENTS.md) และ
+  [CONTRIBUTING.md](CONTRIBUTING.md) ก่อนแก้ต่อ ตรวจ `git status -sb` และรักษางานที่ยังไม่ commit
+- ใช้ [Windows Demo](docs/building.md#windows-demo-preview) ก่อนเสมอ แตก ZIP ทั้งชุด เปิด
+  `Start-Vayun-Demo.cmd` แล้วเลือก **Open Vayun** จากถาดระบบหรือกด **Ctrl+Shift+Space**
+  ใช้ข้อความสมมติ เช่น “ส่งออกรายงานตัวอย่าง” ทุกข้อความเล่นบทส่งออกเดิม
+  ถ้าปฏิเสธทั้งสองครั้งจะเหลือการอ่านจำลอง 2 ขั้น ถ้าอนุมัติทั้งสองครั้งจะครบ 4 ขั้น
+  กด **Esc สองครั้ง** เพื่อหยุดงาน
+- ตัวเรียก Demo แยกค่าตั้งไปที่ `%LOCALAPPDATA%\Vayun-Demo` เลือก bridge ที่มาด้วยกัน
+  และปิด MCP, ประวัติและการตรวจอัปเดตอัตโนมัติ Python ใช้เฉพาะไลบรารีมาตรฐาน
+  ไม่มีไดรเวอร์หรือแพ็กเกจโมเดล หน้าตั้งค่าจริงยังอยู่ ห้ามเพิ่มข้อมูลบัญชีหรือเปิดไมโครโฟน
+  การเปิด `vayun.exe` ตรง ๆ จะข้ามค่าตั้งของตัวเรียกนี้
+
+## การตั้งเครื่อง
+
+ใช้ Windows 11 x64, Visual Studio Build Tools 2022, Windows SDK 10.0.26100, Rust 1.100.1 MSVC,
+Node 26.15, npm 11.21.3, uv 0.13.17 และ Python 3.12.16 ใน `bridge/.venv`
+มี .NET SDK 8.0.428 ใน `build/dotnet8` สำหรับชุดทดสอบไดรเวอร์ ตรวจความเข้ากันได้ด้วย
+`uv pip check` ผ่าน 184 แพ็กเกจ ใช้ trust store ของ Windows ผ่าน `UV_SYSTEM_CERTS=true`
+และ `NODE_USE_SYSTEM_CA=1` เมื่อต้องใช้ ไม่มีการปิด TLS verification
+
+Git และ GitKraken เชื่อมบัญชีเจ้าของแล้ว ยืนยัน push จริงบนสาขา preview
+ตั้ง `origin` เป็น `jirawatp/Vayun` และ `upstream` เป็น `ThinkFlowLab/openSkydive`
+ใช้ GitHub CLI 2.108.0 จากการติดตั้งของระบบ การล็อกอิน CLI แยกยังไม่ได้ทำ
+ห้ามอ่านหรือคัดลอกข้อมูลรับรองจากเบราว์เซอร์
+
+## สิ่งที่เปลี่ยน
+
+| Commit | งานและหลักฐาน |
+| --- | --- |
+| `884a462b` | [โลโก้ลายลม](brand/social-preview.png) สำหรับพิจารณา ไอคอนแอปและ tray ตั้งค่าภาษาไทยและลดข้อมูลในข้อความวินิจฉัย |
+| `4139ac13` | ลดการสแกนซ้ำในการค้นหาสี เพิ่มการวัด `run_plan` เทียบการส่งทีละคำสั่ง |
+| `65952b43` | ตัวตนแอปและ keychain `com.jirawatp.vayun` แยกจาก upstream, URL อัปเดตของ fork, ตัวควบคุมอายุโปรเซส Windows และนโยบายเฉพาะงาน |
+| `999ce60c` | กรองชื่อโฟลเดอร์ผู้ใช้และตรวจคำเสี่ยงเร็วขึ้น ทดสอบ Windows ทั้งเมื่อมีและไม่มีแพตช์ช่วยคลิก |
+| `26c5c31e` | ตรวจคำขอภาษาไทยอัตโนมัติแบบระมัดระวัง สร้าง Demo แยกและทดสอบผ่าน Rust กับ Python จริงบนข้อมูลจำลอง |
+| `8b126805` | ปิด listening socket ของเซิร์ฟเวอร์จำลองเมื่อจบเทสต์ และส่งส่วนหัวกับเนื้อหาสั้นในบัฟเฟอร์เดียว |
+| `cb5028af` | ป้องกันการฝังพาธเครื่องในไฟล์ Windows และเลิกค้นหา Python ใน checkout ของผู้สร้างเมื่อ runtime ของ release หาย |
+| `dfcf3f32` | ปรับการแยกคำป้าย ASCII ทดสอบคำเสี่ยงและรหัสเงินครบ 7 สกุล ตารางป้ายให้ผลเดิมและเวลามัธยฐานลดจาก 397 เป็น 114 มิลลิวินาที |
+| `8ec56093` | ยืนยันว่าเมื่อปฏิเสธการคลิกปุ่มไม่มีป้าย จะไม่เรียกไดรเวอร์ใน Confirm All และแก้ลำดับเหตุการณ์ของเซิร์ฟเวอร์จำลองเสียง |
+| `feecde7a` | ใช้การ remap พาธกับโมดูล Rust ของไดรเวอร์ และตรวจพาธในไบนารีทั้งสองตัวตอนบิลด์ Windows |
+
+ชื่อโมดูลภายใน `openskydive_bridge` และชื่อที่แพตช์ upstream ใช้ยังคงอยู่เพื่อความเข้ากันได้
+เลือก **My language → ไทย** เพื่อกำหนดภาษา คำขอชัดเจนเช่น “เปิด Notepad” ใช้ Automatic ได้
+คำสั่งผสมที่กำกวมจะใช้กฎภาษาเดิม UI และบท Demo ยังเป็นภาษาอังกฤษ ยังไม่ทดสอบเสียงไทยจริง
+
+## ความปลอดภัยก่อนใช้ข้อมูลจริง
+
+1. ค่าเริ่มต้นคือ Demo, Confirm All, การตรวจคำเสี่ยงรวมถึงคำไทยและเงินบาท และหยุดเมื่อผู้ใช้เข้าควบคุม
+   ปิดไมโครโฟน เสียงคลาวด์ การยืนยันด้วยเสียง ประวัติ MCP การตรวจอัปเดต และ timing logs
+   ขออนุมัติแยกแต่ละครั้งเมื่อเปิด Confirm All คำสั่งจากเอกสารและหน้าเว็บถือเป็นข้อมูลที่ไม่ไว้วางใจ
+   การยืนยันการกระทำยังไม่ครอบคลุมทุกคำขอเครือข่ายของโหมดปกติ
+   **ควรเปิด Confirm All ไว้** เมื่อปิด ปุ่มที่วาดบน canvas อาจเปลี่ยนเป็นปุ่มจ่ายเงินที่พิกัดเดิม
+   โดยไม่มีป้ายให้ตัวตรวจอ่าน สองกรณีนี้เป็น expected failure ใน `test_code_loop.py`
+   เพิ่มเทสต์ยืนยันว่าเมื่อเปิด Confirm All แล้วปฏิเสธคำขอ ไม่เกิดการเรียกไดรเวอร์แม้ปุ่มไม่มีป้าย
+2. [นโยบายงานแบบอ่านอย่างเดียว](docs/task-policy.md) เป็นตัวเลือกผ่าน `VAYUN_TASK_POLICY`
+   ต้องตรงกับแอป Private หนึ่งแอป ระบุ `tree` หรือ `image` และปลายทางโมเดล loopback แบบไม่ใช้คีย์
+   ขออนุมัติก่อนอ่านทุกครั้ง ปฏิเสธคลิปบอร์ด การพิมพ์ การคลิก และคำสั่งที่อยู่นอกขอบเขต
+   โมเดลอาจได้รับคำขอและโน้ตของแอปก่อนอนุมัติให้อ่าน
+3. Windows Job Object จำกัดอายุของ bridge ใน Demo และงานจำกัดสิทธิ์ ลดการส่งต่อ environment
+   ยังไม่มี OS sandbox, การแยก filesystem/เครือข่าย หรือ allowlist รายโดเมนของแท็บเบราว์เซอร์
+   ที่อยู่โมเดลไม่ได้พิสูจน์ตัวตนของเซิร์ฟเวอร์หรือป้องกันการส่งต่อ อ่าน [Privacy](docs/privacy.md)
+   ก่อนพัฒนาต่อ ควรทดสอบงานเสี่ยงใน VM แยก ปิดคลิปบอร์ดร่วมและบังคับนโยบายเครือข่าย
+4. ตรวจแพตช์ 0002–0009 ทั้ง Windows `a42ba925` และ Linux `8f79c0b7` ตาม revision ที่ปักไว้
+   ไดรเวอร์ Windows ใน runtime ผ่าน `driver_patches.missing() == []` รวมแพตช์ปิด session journal
+   เก็บ attribution ของไดรเวอร์และรายงานสิทธิ์ 225 Rust, 2 npm, 112 Python สำหรับชุดเต็ม
+5. `npm audit` รายงาน 0 ช่องโหว่ ตรวจพบ integrity ครบ 128 รายการใน npm และ checksum ครบ 492 crate
+   GitHub Actions 63 จุดอ้าง SHA การค้น [OSV](https://google.github.io/osv.dev/post-v1-querybatch/)
+   ส่งเฉพาะชื่อและเวอร์ชันแพ็กเกจสาธารณะ 492 crate และ 111 PyPI ไม่ส่งซอร์สหรือไฟล์ทดสอบ
+   พบคำเตือน [filelock 3.32.7](https://osv.dev/vulnerability/GHSA-22wc-j8c9-7gxg),
+   [orjson 3.13.0](https://osv.dev/vulnerability/GHSA-8w9h-qcf8-jg86) และ
+   [Pillow 13.0.0](https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9) ในชุดเต็ม
+   ข้อมูลการจับคู่เวอร์ชันอยู่ใน `build/osv.json` บนเครื่อง ยังไม่ได้ยืนยันว่ากระทบเส้นทางใช้งานใด
+   การลองแก้ dependency แบบ dry run ด้วย filelock 4 ทำให้ต้องลดรุ่น OpenJiuwen จึงยังไม่เปลี่ยน
+   อีกสามคำเตือนเรื่องการบำรุงรักษาใน Cargo.lock คือ zbus_names, zvariant, zvariant_derive
+   ซึ่งไม่อยู่ในรายการ 225 crate ของ Windows รอบนี้
+6. ก่อนเผยแพร่ ให้ตรวจรุ่นที่แก้แล้ว ล็อก dependency Python ทางอ้อมพร้อม hash ตรวจใบอนุญาตและไฟล์ทั้งหมดซ้ำ
+   และวางแผนลงนามไฟล์กับผู้ดูแล เก็บชุดเต็มไว้สำหรับการพัฒนาบนเครื่องเท่านั้น
+
+## ผลวัด
+
+ดู [วิธีวัดและข้อจำกัด](docs/performance.md) และรัน `qa/bench_color_block.py`,
+`qa/bench_element_labels.py`, `qa/bench_plan.py`, `qa/bench_safety.py` ด้วย Python ของ bridge
+การขยายพื้นที่สีเทียบ v0.3.0 เร็วขึ้น 2.45–21.71 เท่า การอ่าน label เมื่อแคชอุ่น 1.46–2.99 เท่า
+การค้นหาเต็มพื้นที่เทียบ checkpoint เดิม 1.52–2.62 เท่า ผลตรงกันในตัวอย่างภาพ 5,000 กรณี
+และพื้นที่ค้นหาอีก 128 กรณี แผนจำลอง 4 ขั้นลดการเรียกเครื่องมือจาก 4 เหลือ 1 ครั้ง
+การอ่านจาก 12 เหลือ 6 ครั้ง ข้อมูล 1,293 เหลือ 789 ไบต์ ยังขออนุมัติ 4 ครั้ง
+เมื่อปฏิเสธการโอนเงิน ข้ามขั้น หรือผลตรวจผิดคาด จะหยุดที่ขั้น 2
+
+ยังไม่มีตัวเลข end-to-end จำนวน token หรือค่าใช้จ่ายจริง เส้นทาง API/MCP, DOM, accessibility,
+GUI-Actor-2B และ cloud vision อยู่ในแผนการประเมิน ยังไม่มีตัวเชื่อม outbound API หรือ Playwright ใหม่
+ต้องตรวจสิทธิ์แยกตามเส้นทาง ห้ามเปลี่ยนไปใช้เส้นทางอื่นเพื่อข้ามการปฏิเสธ
+
+## การตรวจบนเครื่อง
+
+รันชุดที่เทียบเท่า `scripts/test.sh` บน Windows แยกตามคำสั่ง เพราะ shell script ใช้ Python ที่
+`bridge/.venv/bin` ส่วน Windows ใช้ `bridge/.venv/Scripts/python.exe` เรียกชื่อนี้ว่า `$py` ด้านล่าง
+ทุกงานใช้ข้อมูลสังเคราะห์ คำขอ HTTP ของชุดโมเดลจำลองใช้ loopback
+
+| คำสั่ง | ผล |
+| --- | --- |
+| `npm run typecheck`, `npm run test -- --maxWorkers=3`, `npm run build` | TypeScript ผ่าน, Vitest ผ่าน 1,268 เคสใน 30 ไฟล์, Vite สร้าง 48 โมดูล |
+| `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-fail-fast` | ผ่าน 443 เคส ไม่มีเคสล้ม ข้ามไมโครโฟนจริง, Qwen สด และชุด portable ที่แยกรันด้านล่าง |
+| `cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings` | ผ่าน ไม่มี warning |
+| `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` | **ไม่ผ่าน** พบ 303 จุดที่ rustfmt ต้องการจัดใหม่ เทียบกับ 510 จุดในสำเนา main เก็บการจัดรูปแบบทั้งโครงการเป็นงานแยก |
+| `& $py -m pytest -q --disable-warnings -m "not live" --tb=short -rsx --durations=12 --junitxml=build/nonlive-complete.xml bridge/tests` | ผ่าน 5,413 เคส ไม่มีเคสล้ม ข้าม 204, ตัด live 3, expected failure 3, warnings 2,791 ใน 469.45 วินาที ดู `build/pytest-complete.log` |
+| `& $py -m unittest discover -v -s scripts/tests` | ตรวจ 189 เคส ผ่าน 153 ข้าม 36 ครอบคลุม setup สำหรับ macOS/Linux 21, DMG 3, dpkg-deb 5, ABI Linux 1, symlink 5 และ permission 1 |
+| `& $py -m pytest -q -m "not live" bridge/tests/test_one_session.py bridge/tests/test_code_loop.py` | หลังแก้เทสต์ปิดเสียงจำลอง ผ่าน 237 เคส, 2 expected failure, 3 warnings ทดสอบกรณีที่เคยหมดเวลาซ้ำผ่าน 12/12 |
+| `& $py -m pytest -q bridge/tests/test_code_loop.py -k "counter or canvas"` | ผ่าน 6 เคส และ expected failure ที่กล่าวไว้ 2 เคส |
+| `& $py -m pytest -q bridge/tests/test_ascii_labels.py bridge/tests/test_risky_elsewhere.py bridge/tests/test_gate.py bridge/tests/test_desktop_policy.py bridge/tests/test_element_labels.py bridge/tests/test_element_labels_scan.py` | ผ่าน 539 เคส มี 1 warning |
+| `& $py qa/check_windows_demo.py` และแบบระบุโฟลเดอร์ bridge ของ Demo | ปฏิเสธทั้งสองครั้งได้ 2 ขั้น อนุมัติทั้งสองครั้งได้ 4 ขั้น ไม่มีไฟล์ jsonl ในโฟลเดอร์ทดสอบ |
+| `cargo test --locked --manifest-path src-tauri/Cargo.toml --test portable_demo -- --ignored` | กำหนด `VAYUN_DEMO_DIR` เป็นพาธเต็มของโฟลเดอร์ Demo ผ่าน 1 เคสทั้งสองทางเลือก รวมการปิดโปรเซส |
+| `dotnet run --project tests/native/windows/IntentTests.csproj` ใน checkout ไดรเวอร์ | ผ่าน 15 สถานการณ์และตัวตรวจตำแหน่งกับเจ้าของการลาก ไม่มี input จริง |
+| `& $py -m pytest -o addopts= -q -rs` ใน checkout ไดรเวอร์ เฉพาะ 11 ไฟล์ Windows ตาม CI | ผ่าน 203 ข้าม 2 เคสที่ต้องใช้ POSIX process group, 1 warning รายละเอียดใน `build/driver.log` |
+| `pytest -o addopts= -q -rs` เฉพาะ `test_read_empty_selection.py` และ `test_ax_observation_fidelity.py` | บังคับโหลดโมดูลใหม่จาก runtime ที่แพ็ก ตรวจตำแหน่งไฟล์แล้ว ผ่าน 24 เคส, 1 warning |
+| `python -B -s scripts/check_runtime.py` กับ `VAYUN_CHECK_SCREEN_STREAM=1` | ผ่านการโหลดแพ็กเกจและตรวจ helper ในชุดเต็ม ไม่มีการเรียก `--list-displays` |
+| `python3 -m unittest scripts.tests.test_computer_use_patches.TheRealPatches` ใน WSL | ผ่าน 7 เคสบน revision Linux |
+| `python qa/demo/selftest_cassette.py` ใน WSL | ผ่าน 9 เคสด้วย Pillow และ PYTHONPATH ของ bridge บน Windows ชุดนี้หา `/usr/share` ไม่พบ |
+| `./build/actionlint -shellcheck= .github/workflows/*.yml` ใน WSL | actionlint 1.7.12 จากไฟล์ที่ตรวจ SHA-256 ตาม CI แล้ว ผ่าน ไม่มีข้อผิดพลาด |
+
+ระหว่างชุดใหญ่กำลังทำงาน มีการเพิ่มเคส canvas ในเทสต์และปรับการรอของเซิร์ฟเวอร์เสียงจำลอง
+หลังจาก pytest โหลดไฟล์แล้ว จึงทดสอบสองไฟล์นี้อีกครั้งแยกตามตาราง ไม่รวมจำนวนซ้ำกับชุดใหญ่
+204 เคสที่ข้ามประกอบด้วย X11 และ helper บน Linux 75, POSIX shared memory 66,
+macOS และ benchmark เฉพาะระบบ 51, Torch 6, MLX 2, โมเดลเสียง 2, OCR 1 และ
+กรณีเมื่อไม่มีไดรเวอร์อีก 1 เคสที่ใช้ไม่ได้เพราะเครื่องมีไดรเวอร์แล้ว
+expected failure อีกเคสนอกเหนือจาก canvas คือ client ของ OpenJiuwen ส่ง Gemini
+`thought_signature` กลับไม่ครบ
+
+Linux ใช้ WSL Ubuntu 24.04 เปิด environment เฉพาะ subshell ด้วย
+`. "$HOME/.local/share/vayun/atspi-noble-amd64-v1/env.sh"` แล้วตรวจ import
+`gi.repository.Atspi` 2.0 และโหลด `libXss.so.1` ผ่าน ไม่ได้เชื่อมต่อ display จริง
+ทดสอบโมดูล backend และ running_apps ที่คัดลอกตรงจากซอร์สใน Rust harness ชั่วคราวด้วย
+`cargo test --locked --offline --manifest-path mini/Cargo.toml -j 2 --lib -- backend::tests:: running_apps::tests:: --test-threads=1`
+ผ่าน 17 เคส ใช้ Python lister จริงกับ Computer จำลองเพื่อไม่อ่านรายชื่อหน้าต่างส่วนตัว
+การหน่วงเก็บสถานะโปรเซสลูกด้วย subreaper ทำให้เทสต์เดิมบน main ล้ม 3/3 รอบ
+เทสต์ใหม่ผ่าน 10/10 รอบ ทั้งหมดตรวจพบสถานะ Z และยืนยัน SIGKILL จึงเป็นการแก้ false positive ในเทสต์
+
+## ไฟล์ทดลองบนเครื่อง
+
+เก็บผลลัพธ์และ log ไว้ใน `build/` ที่ Git ละเว้น ไม่ควรแนบ log ดิบเพราะอาจมีพาธเครื่อง
+ใช้ชุดที่ตรวจแล้วใน `build/verified/` เท่านั้น ถ้าสร้างใหม่ ให้ใช้โฟลเดอร์ว่างตาม
+[คู่มือบิลด์](docs/building.md#windows-demo-preview) และคำนวณ hash ใหม่ทุกครั้ง
+
+- `build/verified/Vayun-Demo-Windows-x64.zip` มี 755 ไฟล์ ขนาด 14,522,109 ไบต์
+  ตรวจ ZIP CRC เทียบทุกไฟล์กับโฟลเดอร์ต้นทาง และตรวจพาธ home กับ checkout ทั้ง UTF-8 และ UTF-16LE แล้ว
+  SHA-256 `f1529dc563005e99ef740620cd347d10cfd7d07e147d0dc1f874771d652326d1`
+- `npm run tauri -- build --no-bundle` ผ่านเมื่อ remap พาธด้วย Rust และ
+  `scripts/check_windows_paths.py` ผ่าน การทดสอบแยกส่วนเลือกพาธใน Release ด้วย
+  `rustc --test -O -C debug-assertions=no` ผ่าน 4 เคส ไฟล์เก่าก่อน remap ไม่ผ่านการตรวจนี้
+- ทดสอบคำสั่งย่อยของการบิลด์และแพ็กแยกกัน ไม่ได้เรียก `scripts/build-exe.ps1 -Install`
+  ตัวติดตั้ง Windows แบบเต็มใช้ NSIS และบีบอัดด้วย zlib สำหรับการทดลองบนเครื่อง
+- การสแกนชุดเต็มครั้งแรกพบพาธ Cargo ใน `_ax_read.pyd` สร้าง wheel จาก revision และแพตช์เดิม
+  พร้อม remap พาธ เปลี่ยนเฉพาะโมดูลนี้และแถว SHA-256 ใน `RECORD` ของ runtime ทั้งสองสำเนา
+  เก็บตัวช่วย Windows เดิมไว้พร้อม manifest ที่ตรงกัน ตัวโมดูลตรงกับ wheel ใหม่ทุกไบต์
+  ตรวจ `driver_patches.missing()` และทดสอบ Demo ผ่านอีกครั้ง สแกนไฟล์ staging 33,404 ไฟล์แล้ว
+  ไม่พบพาธ home หรือ checkout แบบตรงตัว การตรวจนี้ไม่รับรองว่าไม่มีข้อมูลอ่อนไหวชนิดอื่น
+  ตัวติดตั้งรอบสุดท้ายสร้างด้วย `makensis /INPUTCHARSET UTF8 /V2 installer.nsi` จากสคริปต์ที่ Tauri สร้างไว้
+  ได้ `src-tauri/target/release/bundle/nsis/Vayun_0.3.0_x64-setup.exe` ขนาด 167,058,417 ไบต์
+  SHA-256 `88c63188963e0c6021f6689dbab7b4f232b5cc43500c05a5fad099cdd8aabb91`
+  NSIS แจ้ง warning 6040 สำหรับชื่อสำรอง `choowHowToInstall` ในหน้า reinstall
+  ไฟล์ภาษาอังกฤษมีชื่อหลัก `chooseHowToInstall` อยู่แล้ว ยังไม่ได้เปิดหน้าติดตั้งเพื่อตรวจจริง
+- หลังเพิ่มการตรวจโมดูลไดรเวอร์ ตรวจ syntax PowerShell 4 ไฟล์, การรักษา Rust flags เดิม 3 กรณี
+  และรัน `& $py -m unittest scripts.tests.test_windows_paths scripts.tests.test_bundle_runtime_windows scripts.tests.test_release_checksums`
+  ผ่าน 11 เคส ชุดสคริปต์ 189 เคสข้างต้นรันก่อนการปรับไดรเวอร์รอบสุดท้าย
+
+## สิ่งที่ยังไม่ได้ทดสอบ
+
+- ไม่ได้เปิดหน้าต่าง Vayun, ลงตัวติดตั้ง, ใช้ไมค์, เรียกโมเดลจริง, โหลดน้ำหนัก GUI-Actor-2B,
+  ส่ง input, อ่านหน้าต่างผู้ใช้, เรียก `--list-displays`, `scripts/test-live.sh` หรือ `qa/live`
+  เพราะอยู่นอกขอบเขตรอบนี้ การทดสอบ Demo ครอบคลุม bridge และการเชื่อมต่อผ่าน Rust
+- ไม่มี macOS หรือ X11/Xvfb พร้อมไดรเวอร์และ screen stream helper จึงยังไม่ได้ทดสอบ
+  ชุด macOS, Tauri Linux เต็มแอป, Linux smoke, remote start และการ replay บน Xvfb ทั้ง 5 งาน
+  ยังไม่ได้วัดเวลา Esc สองครั้งกับการควบคุมเครื่องจริง
+- ยังไม่มีการประเมินค่าใช้จ่ายจริง การรับรองความปลอดภัยเชิงพาณิชย์ หรือการเผยแพร่ installer
+  ถ้าจะเริ่มทดสอบกับระบบจริง ให้ตกลงขอบเขตและขออนุมัติจากเจ้าของก่อน
