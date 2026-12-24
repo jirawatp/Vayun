@@ -26,7 +26,8 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 # bridge looks for it (screen_stream.windows_app_helper).
 & "$Root\scripts\build-screen-stream-win.ps1"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-npx tauri build --bundles nsis --config src-tauri\tauri.runtime.conf.json --config src-tauri\tauri.licenses.conf.json `
+& "$Root\scripts\build-windows-app.ps1" -WithRuntime
+npx tauri bundle --bundles nsis --config src-tauri\tauri.runtime.conf.json --config src-tauri\tauri.licenses.conf.json `
   --config src-tauri\tauri.screen-stream-win.conf.json
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $userPath = $env:PYTHONPATH

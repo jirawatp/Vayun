@@ -221,13 +221,21 @@ impl Agent {
     }
 }
 
-/// Where the bridge lives: in the app's resources when the installer bundled a runtime there,
-/// else next to the sources this app was built from.
+/// A Windows release must never embed or launch Python from the developer's checkout.
+/// A missing installation should point to the missing runtime, not a different interpreter.
 pub fn bridge_dir(resources: Option<PathBuf>) -> PathBuf {
     if let Ok(dir) = std::env::var("VAYUN_BRIDGE_DIR") {
         return PathBuf::from(dir);
     }
     let bundled = resources.map(|dir| without_verbatim_prefix(dir).join("bridge"));
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        bundled.unwrap_or_else(|| {
+            let exe = std::env::current_exe().expect("the path of the running Windows application");
+            without_verbatim_prefix(exe).with_file_name("bridge")
+        })
+    }
+    #[cfg(any(not(windows), debug_assertions))]
     match bundled {
         Some(dir) if dir.join("runtime").is_dir() => dir,
         _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("bridge"),
@@ -262,6 +270,7 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 mod bridge_dir_tests {
     use super::*;
 
+    #[cfg(any(not(windows), debug_assertions))]
     fn checkout_bridge() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("bridge")
     }
@@ -309,11 +318,24 @@ mod bridge_dir_tests {
         assert!(!bridge_dir(Some(canonical)).to_str().unwrap().starts_with(r"\\?\"));
     }
 
+    #[cfg(any(not(windows), debug_assertions))]
     #[test]
     fn an_app_without_a_bundled_runtime_uses_the_checkout() {
         let resources = tempfile::tempdir().unwrap();
         assert_eq!(bridge_dir(Some(resources.path().to_path_buf())), checkout_bridge());
         assert_eq!(bridge_dir(None), checkout_bridge());
+    }
+
+    #[cfg(all(windows, not(debug_assertions)))]
+    #[test]
+    fn a_windows_release_without_a_runtime_stays_in_its_own_folder() {
+        let resources = tempfile::tempdir().unwrap();
+        assert_eq!(
+            bridge_dir(Some(resources.path().to_owned())),
+            resources.path().join("bridge")
+        );
+        let exe = without_verbatim_prefix(std::env::current_exe().unwrap());
+        assert_eq!(bridge_dir(None), exe.with_file_name("bridge"));
     }
 }
 

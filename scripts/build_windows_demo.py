@@ -55,6 +55,8 @@ def build(destination: Path) -> None:
     release = ROOT / "src-tauri/target/release"
     if not (release / "vayun.exe").is_file():
         raise SystemExit("Build the Windows release executable first.")
+    subprocess.run([sys.executable, "-I", "-B", "scripts/check_windows_paths.py", release / "vayun.exe"],
+                   cwd=ROOT, check=True)
     destination.mkdir(parents=True, exist_ok=False)
     (destination / "Start-Vayun-Demo.cmd").write_text(LAUNCHER, encoding="ascii", newline="\r\n")
     (destination / "README.txt").write_text(INSTRUCTIONS, encoding="utf-8-sig")

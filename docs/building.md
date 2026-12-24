@@ -49,12 +49,16 @@ The script requires an unused destination and a clean uv-managed CPython 3.12 in
 
 ```powershell
 npm ci
-npm run tauri -- build --no-bundle
+scripts\build-windows-app.ps1
 $python = uv python find --managed-python 3.12
 & $python -B -I scripts/build_windows_demo.py build/Vayun-Demo
 $env:VAYUN_DEMO_DIR = (Resolve-Path build/Vayun-Demo).Path
 cargo test --locked --manifest-path src-tauri/Cargo.toml --test portable_demo -- --ignored
 ```
+
+Both packaging paths use Rust path remapping and reject an executable that still contains
+the current home or checkout directory. This check covers literal paths in the executable.
+Review the remaining files separately before sharing a package.
 
 Keep the directory together. After reviewing the build, use `Start-Vayun-Demo.cmd`.
 The launcher selects the bundled bridge, forces Demo and separates the settings. Open
