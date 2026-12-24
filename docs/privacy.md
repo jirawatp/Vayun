@@ -251,6 +251,12 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   started yourself, an agent learns only that the task is working, waiting for you, paused or over. No agent gets
   the picture or window text shown with a question, where a guide mark sits on your screen, what voice heard, or
   the keys you use.
+  [Drive input checks](mcp.md#moving-clicking-and-typing-with-drive) keep optional request IDs in the
+  calling MCP server's memory and salted input fingerprints in the active bridge task. No additional
+  file, service or permission is used. The checks inspect text already returned by the driver. A new
+  observation after a handoff or uncertain input requests the complete result in the same view,
+  which may include more text than a change-only response. The pause reason uses fixed wording
+  and may include a wait in seconds. It does not copy the notice into a new log or event.
 - **The update check** is off by default. When enabled it sends one GET to
   `https://api.github.com/repos/jirawatp/Vayun/releases/latest` at launch, once a day and when you
   turn the check on. It has the user agent `Vayun-update-check` and nothing else about you. GitHub sees your IP

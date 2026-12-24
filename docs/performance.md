@@ -12,6 +12,24 @@ These measurements use generated images, trees and a fake display. They exclude 
 capture, input, model calls, human response time and billing. The default Confirm All policy
 continues to disallow a single approval for repeated clicks.
 
+## Drive input checks
+
+Run `bridge/.venv/Scripts/python.exe -I -B qa/bench_drive_inputs.py` and repeat with
+`--bridge <previous-checkout>/bridge` for the baseline. The test desk records each command without
+executing it. Prompts are disabled in the simulation to isolate the input checks. Each task has a
+movement, a click and an edit that should run, plus three unintended actions. The script checks that
+the intended actions ran and reports how many unintended ones reached the desk.
+
+| 50 simulated tasks per version on Windows | Before (`1cb79d27`) | With Drive checks |
+| --- | ---: | ---: |
+| Click after moving without checking the screen | 50 | 0 |
+| Repeat click without another observation | 50 | 0 |
+| Repeat typing without another observation | 50 | 0 |
+| Median time per intended action | 1.935 ms | 2.267 ms |
+
+The extra 0.332 ms in this sample includes Python dispatch and scheduling. It is a local measurement
+with other test suites running. It says nothing about a website's bot score or end-to-end latency.
+
 ## Reproduce on Windows
 
 Run from the repository root with the bridge development dependencies installed. Each script

@@ -75,8 +75,49 @@ The agent can use Vayun in two ways:
 
 `task_status` and `stop` work for both. When driving, `act` takes a step title and computer-use Python code,
 such as `computer.app('Mail').read()`. Each step shows in the overlay like your own, risky ones wait for your
-Allow or Skip, using the mouse pauses it, and Esc Esc stops it: the agent's waiting `act` then returns
+Allow or Skip, using the mouse can pause it when enabled, and Esc Esc stops it. The agent's waiting `act` then returns
 `stopped_by_user`. Only one task runs at a time, whoever started it. Of a task you started in Vayun, a
 connected agent sees only its id and phase in `task_status` (working, waiting for you, paused, over), not its
 steps, question, summary or failure, and it can stop it. `--tools drive` or `--tools handoff`
 after the command offers only one way.
+
+## Moving, clicking and typing with Drive
+
+Choose the permitted channel first. For an operation covered by an authorized service API or connector,
+the calling agent can use that integration directly. Drive operates the desktop. If the task requires the
+visible UI, stay there. For a manual step, use Guide or hand control back to the user. Never switch
+channels to get around a restriction.
+
+- Use `observe(app="Notes")` to check the target. Keep one input in each `act`. For instance, after
+  moving a drag, release it and inspect the result before starting another click. An SDK double-click
+  is a single operation. After a click changes focus, check the destination before typing into the
+  focused field. A direct call to a specific element can address it without relying on focus.
+- A repeated recognized input is refused until another successful observation covers that app,
+  unless the normal gate requires a fresh individual confirmation and the user agrees. A new title
+  does not make a repeat safe. App-specific observations keep the checks on other named apps.
+  These checks recognize common SDK calls and simple aliases. They cannot predict all Python behavior.
+- Pass an opaque `request_id` to `act` for each intended operation, for example `edit-17`.
+  Reuse the ID if the response is lost. The same ID gets `not_run` even if the first call is still
+  pending, timed out, or was cancelled. Check `task_status` and observe the result before deciding
+  whether another operation is necessary. A refusal does not undo the original call. Never put
+  personal information in an ID. Use 1–64 ASCII letters, digits, dots, underscores or hyphens,
+  starting with a letter or digit. One MCP server remembers up to 4,096 IDs per successful `begin`.
+  This protection does not span server restarts or clients. Existing clients may need to reconnect
+  once after an upgrade to discover the optional field.
+- An interrupted or failed input may already have changed the screen. The next command must be a
+  fresh observation. New input received during a manual pause is refused, never replayed at Resume.
+  Stop still works during a wait.
+
+## Verification and service limits
+
+Drive checks the text returned by the desktop for explicit English or Thai verification requests
+and rate-limit messages. It pauses the current task, shows the reason in the overlay and tells the
+caller. It does not solve challenges. Only the user should handle verification. A visible
+`Retry-After` in whole seconds next to a rate-limit message sets a minimum wait for that task.
+The timer never resumes the task. For other limits, follow the service's instructions.
+
+After the user presses Resume, call `observe` again with the same app or desktop scope. Vayun requests
+the full read in that scope. An incomplete tree or a failed read cannot clear the check. A persistent
+notice pauses the task again. Detection is best effort. It cannot see network headers, hidden server
+decisions or notices shown only in pictures. If the caller sees a challenge that Drive missed, it
+should stop sending input and ask the user to take over. No input mode guarantees acceptance by a site.

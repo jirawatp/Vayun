@@ -8,6 +8,7 @@ This file is wiring; the behaviour is in remote_control, remote_state and app_li
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Mapping
@@ -20,6 +21,8 @@ from .remote_control import RemoteControl, StepResult
 
 DRIVE, HANDOFF = "drive", "handoff"
 EVERY_TOOL_SET = frozenset((DRIVE, HANDOFF))
+MAX_REQUEST_IDS = 4096
+REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 INSTRUCTIONS = (
     "Vayun is a desktop app that operates the user's desktop apps visibly, on the user's own screen, "
@@ -28,7 +31,7 @@ INSTRUCTIONS = (
     "a task in plain words and returns its result. "
     "Before a step that looks risky (sending, deleting, paying and the like) it asks the user in the overlay, "
     "so a step may wait on the user. Spotting such steps is best effort; the user can make it ask before every step. "
-    "The user can stop any task with Esc Esc, and pauses it by using the mouse or keyboard."
+    "The user can stop any task with Esc Esc and can enable pause on mouse or keyboard input."
 )
 
 SDK_FALLBACK = (
@@ -59,7 +62,17 @@ first, and such a step waits until the user picks Allow or Skip.
 The first content block is JSON: outcome is "ran", "not_run" (with a note: the user chose Skip, or
 the task is a dry run or a guide, so the step was shown and not done), "stopped_by_user" (Esc Esc;
 end your work), "failed", "no_task" or "no_answer". After it come the text and screenshots the code
-produced. If the user moves the mouse the task pauses and this call waits until they resume.
+produced. A paused step may wait for the user to resume.
+
+Use a unique request_id for each intended step. This optional label is 1–64 ASCII letters, digits,
+dots, underscores or hyphens, starting with a letter or digit. Never put personal data in it.
+Reuse the same ID on a retry within this task. Vayun refuses a duplicate with "not_run" even
+when the original call timed out. Check task_status and observe before deciding what to do next.
+
+Check the target before moving the pointer or clicking and the focused field before typing.
+After each move, click or edit, observe and verify the result before more input. Never repeat an
+uncertain action blindly. At a CAPTCHA, pause for the user. On HTTP 429, respect the service's
+wait instructions. Use an official API only when authorized. Stay in the UI for UI-only tasks.
 
 In guide mode nothing is clicked: name the spot to click as computer.point((x, y)) in pixels of
 your latest screenshot and Vayun circles it for the user.
@@ -90,6 +103,17 @@ def _content(result: StepResult) -> list[TextContent | ImageContent]:
 
 
 def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
+    # The caller's labels belong to this server's drive task only. Never send them to the desktop
+    # or cache the original result, which may include a screenshot.
+    task_id: str | None = None
+    seen: set[str] = set()
+
+    def refused(note: str) -> list[TextContent | ImageContent]:
+        status = {"outcome": "not_run", "note": note}
+        if task_id is not None and (view := remote.state.task(task_id)) is not None:
+            status.update(task=view.id, phase=view.phase)
+        return _content(StepResult(status))
+
     @server.tool()
     async def begin(goal: str, mode: str = "act") -> dict[str, Any]:
         """Start a task in Vayun that you carry out yourself, step by step, with act.
@@ -99,7 +123,11 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
         shows the user where to click so they do it themselves. Refused while another task runs,
         whoever started it. End with finish.
         """
-        return await remote.begin(goal, mode)
+        nonlocal task_id
+        started = await remote.begin(goal, mode)
+        task_id = started["task"]
+        seen.clear()  # A rejected begin leaves the previous task's reservations intact.
+        return started
 
     @server.tool()
     async def observe(app: str = "") -> list[TextContent | ImageContent]:
@@ -113,7 +141,17 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
         return _content(await remote.act(title, code))
 
     @server.tool(description=ACT + _sdk_guide())
-    async def act(title: str, code: str) -> list[TextContent | ImageContent]:
+    async def act(title: str, code: str, request_id: str = None) -> list[TextContent | ImageContent]:
+        # Keep the field a string. FastMCP pre-parses the ID "null" as None for a str | None field.
+        if request_id is not None:
+            if not REQUEST_ID.fullmatch(request_id):
+                return refused("Invalid request_id. Use 1–64 ASCII letters or digits, with . _ - allowed after the first.")
+            if request_id in seen:
+                return refused("Duplicate request_id. The earlier step may have run. Check task_status and observe.")
+            if len(seen) >= MAX_REQUEST_IDS:
+                return refused("Task request_id limit reached. Check task_status and observe before finishing.")
+            # Reserve before yielding to the first call and retain even on timeout or cancellation.
+            seen.add(request_id)
         return _content(await remote.act(title, code))
 
     @server.tool()

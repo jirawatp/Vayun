@@ -10,6 +10,8 @@ from openskydive_bridge.scope import EveryApp, OneApp
 from openskydive_bridge.session import Session
 
 READ = ("Looking at Mail", "computer.app('Mail').read()")
+READ_NUMBERS = ("Looking at Numbers", "computer.app('Numbers').read()")
+FULL_NUMBERS = (READ_NUMBERS[0], "computer.app('Numbers').read(full=True)")
 CLICK = ("Click Export", "computer.app('Numbers').element(7).click()")
 SEND = ("Send the reply", "computer.app('Mail').element(5).click()")
 POINTED = ("Click Export, top right", "computer.point((120, 40)).click()")

@@ -531,7 +531,7 @@ async def test_a_driven_step_with_a_click_loop_is_not_run():
 
 
 async def test_a_driven_step_is_cut_at_the_limit_and_by_a_pause_and_the_desktop_reset(monkeypatch):
-    from .test_driving import Desk, Driven
+    from .test_driving import CLICK, FULL_NUMBERS, READ_NUMBERS, Desk, Driven
 
     class Resettable(Desk):
         resets = 0
@@ -542,13 +542,23 @@ async def test_a_driven_step_is_cut_at_the_limit_and_by_a_pause_and_the_desktop_
     monkeypatch.setattr(code_loop, "INPUT_CALL_LIMIT", 0.05)
     driven = Driven(Resettable(slow=5), confirm=False)
     await driven.begin()
-    await driven.step(("Click", BLIND))
+    # Drive now rejects this multi-click program before sending anything. A single
+    # permitted click can still stall inside the driver and must still be cut.
+    await driven.step(("Click", BLIND), number=10)
+    assert (await driven.answered(10)).outcome == "not_run" and not driven.desk.calls
+    await driven.step(CLICK)
     answer = await driven.answered(1)
     assert answer.outcome == "ran" and answer.is_error and answer.content[0]["text"].startswith("Stopped after")
 
     monkeypatch.setattr(code_loop, "INPUT_CALL_LIMIT", 10)
-    await driven.step(("Click", BLIND), number=2)
-    await driven.until(lambda: len(driven.desk.calls) == 2)
+    await driven.step(CLICK, number=11)
+    assert (await driven.answered(11)).outcome == "not_run" and driven.desk.calls == [CLICK]
+    driven.desk._slow = 0
+    await driven.step(READ_NUMBERS, number=12)
+    assert (await driven.answered(12)).outcome == "ran"
+    driven.desk._slow = 5
+    await driven.step(CLICK, number=2)
+    await driven.until(lambda: driven.desk.calls == [CLICK, FULL_NUMBERS, CLICK])
     await driven.send("pause", task="t1")
     answer = await driven.answered(2)
     assert answer.is_error and answer.content[0]["text"] == PAUSED_NOTE and Resettable.resets == 2

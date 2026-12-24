@@ -7,6 +7,8 @@
 {"dir":"event","type":"paused","task":"t1","reason":"You are using the window the agent needs","resumable":true}
 {"dir":"event","type":"paused","task":"t1","reason":"Holding…","resumable":true}
 {"dir":"event","type":"paused","task":"t1","reason":"Paused by voice","resumable":true}
+{"dir":"event","type":"paused","task":"t1","reason":"Verification required. Complete it yourself, then press Resume.","resumable":true}
+{"dir":"event","type":"paused","task":"t1","reason":"Rate limit reached. Wait 30 seconds, then press Resume.","resumable":true}
 {"dir":"event","type":"resumed","task":"t1"}
 {"dir":"event","type":"keys","task":"t1","active":true}
 {"dir":"event","type":"pointer","task":"t1","active":true}

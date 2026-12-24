@@ -8,11 +8,13 @@ import pytest
 from openskydive_bridge import live_openai
 from openskydive_bridge.live_voice import LiveVoice
 from openskydive_bridge.speech_detect import SpeechDetector
-from .test_driving import CLICK, SEND, Desk, Driven
+from .test_driving import CLICK, FULL_NUMBERS, READ_NUMBERS, SEND, Desk, Driven
 from .test_gpt_live_preview import LOUD, QUIET, Peer
 from .test_live_voice import FakeBackend
 from .test_local_words import FakeSpotter
 from .test_session import PRESS_ESC
+
+ESC_ONLY = ("Close the dialog", "computer.app('Mail').press_key('escape')")
 
 
 async def microphone(driven, *frames):
@@ -42,14 +44,17 @@ async def test_speech_while_releasing_esc_invalidates_the_key_step(monkeypatch, 
     driven = await begin(monkeypatch, provider)
     try:
         await driven.step(PRESS_ESC)
-        await driven.until(lambda: driven.of("keys") or driven.answer(1))
+        assert (await driven.answered(1)).outcome == "not_run" and not driven.of("keys")
+        assert not driven.desk.calls  # the combined click-and-key block never reaches the driver
+        await driven.step(ESC_ONLY, 2)
+        await driven.until(lambda: driven.of("keys") or driven.answer(2))
         assert driven.of("keys")
         await microphone(driven, LOUD, LOUD)
         await driven.until(lambda: driven.of("paused"))
         if resume:
             await driven.send("resume", task="t1")
         await driven.send("keys_ready", task="t1")
-        answer = await driven.answered(1)
+        answer = await driven.answered(2)
         if resume and provider != "gpt-live":
             # Speaking only holds softly (2026-12-21): once let go, with nothing decided, the step goes as it was.
             assert driven.desk.calls and answer.outcome == "ran"
@@ -115,7 +120,7 @@ async def test_interrupting_again_during_a_reset_neither_restarts_it_nor_claims_
         assert hands.pause()
         await driven.until(lambda: driven.desk.resets)
         assert hands.resume()
-        await driven.step(PRESS_ESC)
+        await driven.step(ESC_ONLY)
         await driven.until(lambda: driven.of("keys"))
         await driven.send("keys_ready", task="t1")
         # Let the pending step enter the worker while the old reset is still in flight.
@@ -209,8 +214,13 @@ async def test_voice_resets_the_running_worker_before_the_rpc_finishes_unwinding
         assert (await driven.answered(2)).outcome == "not_run"
         assert desk.calls == [CLICK]  # resume cannot replay a queued click from before the interruption
         await driven.step(CLICK, 3)
-        assert (await driven.answered(3)).outcome == "ran"
-        assert desk.calls == [CLICK, CLICK]
+        assert (await driven.answered(3)).outcome == "not_run"
+        assert desk.calls == [CLICK]  # an interrupted call may already have clicked
+        await driven.step(READ_NUMBERS, 4)
+        assert (await driven.answered(4)).outcome == "ran"
+        await driven.step(CLICK, 5)
+        assert (await driven.answered(5)).outcome == "ran"
+        assert desk.calls == [CLICK, FULL_NUMBERS, CLICK]
     finally:
         desk.finish.set()
         await driven.session.close()

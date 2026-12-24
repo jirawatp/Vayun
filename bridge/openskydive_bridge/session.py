@@ -399,7 +399,12 @@ class Session:
             return
         self._take_mode(command)
         self._conversations[command.task] = uuid4().hex
-        await self._begin(command.task, command.text, Driver(self._driving))
+        await self._begin(command.task, command.text, Driver(self._driving, pause_for_review=self._pause_for_review))
+
+    def _pause_for_review(self, reason: str) -> None:
+        """A service has asked for the user or a wait. Use the normal, visible button pause."""
+        if self._arbiter.signal(pause_button(reason), running=self._running()) and self._authorize is not None:
+            self._authorize.paused(by_your_input=False)
 
     async def _step(self, command: Command) -> None:
         driver = self._driver_of(command.task)
@@ -407,7 +412,8 @@ class Session:
             if self._driving is not None:
                 self._driving.answer(StepAnswer(command.id, "no_task", note=NO_TASK))
             return
-        driver.step(command.id, command.title, command.code, holds=self._arbiter.epoch)
+        driver.step(command.id, command.title, command.code, holds=self._arbiter.epoch,
+                    paused=self._arbiter.paused and self._arbiter.holder != VOICE_SOFT)
 
     async def _finish(self, command: Command) -> None:
         driver = self._driver_of(command.task)
@@ -434,8 +440,16 @@ class Session:
             self._authorize.paused(by_your_input=False)
 
     async def _resume(self, command: Command) -> None:
+        if self._driver is not None and self._running():
+            if command.task != self._run.task:
+                return
+            if reason := self._driver.resume_blocked():
+                self._run.say("paused", reason=reason, resumable=True)
+                return
         if not self._arbiter.signal(resume_button(), running=self._running()):
             return
+        if self._driver is not None:
+            self._driver.resumed()
         if self.live is not None:
             self.live.resumed_by_button()
         if self._authorize is not None:
