@@ -2,6 +2,7 @@ import type { OverlayState, Phase } from "../core/overlayState";
 import { attachDrag, type DragCommands } from "./barDrag";
 import type { Schedule } from "./barSizer";
 import { el } from "./dom";
+import { localSprite, motionFor, type Motion } from "./mascotSprite";
 import type { Invoker } from "./shellSync";
 
 export type Pose = "sitting" | "peek" | "left" | "laptop" | "hop" | "happy" | "sleepy";
@@ -44,8 +45,10 @@ function headline(state: OverlayState): string {
 
 const MASCOT_DRAG: DragCommands = { begin: "begin_mascot_drag", move: "drag_mascot", end: "end_mascot_drag" };
 
-/** Glide shows by its pose how the task is going. Clicking it opens the bar, dragging moves it, a right click opens its menu. */
-export function createMascotView(root: HTMLElement, shell: Invoker, schedule: Schedule): (state: OverlayState) => void {
+/** Keep the same button, its focus and its pointer capture when the local artwork arrives. */
+export function createMascotView(
+  root: HTMLElement, shell: Invoker, schedule: Schedule, sheet?: Promise<unknown>,
+): (state: OverlayState) => void {
   const picture = el("img", { alt: "", draggable: "false" });
   const button = el("button", { type: "button", class: "mascot" }, [picture]);
   const wasDragged = attachDrag(button, shell, MASCOT_DRAG, () => true, schedule);
@@ -60,11 +63,30 @@ export function createMascotView(root: HTMLElement, shell: Invoker, schedule: Sc
   root.replaceChildren(button);
   let shown: Pose | undefined;
   let crashes = 0;
+  let latest: Motion = "idle";
+  let sprite: ((motion: Motion) => void) | undefined;
+  if (sheet) {
+    // Avoid flashing the owl at startup, but never leave an invisible button if loading stalls.
+    picture.hidden = true;
+    const fallback = window.setTimeout(() => { picture.hidden = false; }, 1000);
+    void localSprite(sheet, button, wasDragged).then((draw) => {
+      window.clearTimeout(fallback);
+      if (!draw) {
+        picture.hidden = false;
+        return;
+      }
+      sprite = draw;
+      draw(latest);
+    });
+  }
   return (state) => {
+    latest = motionFor(state);
     const pose = poseFor(state);
     const line = headline(state);
     root.dataset["pose"] = pose;
-    if (pose !== shown) {
+    if (sprite) {
+      sprite(latest);
+    } else if (pose !== shown) {
       shown = pose;
       // The crash plays once and Glide stays down; a fresh copy per failure plays it again.
       const replay = pose === "sleepy" ? `?crash=${++crashes}` : "";

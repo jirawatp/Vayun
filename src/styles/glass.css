@@ -437,11 +437,115 @@ body {
   background: transparent;
   flex: none;
 }
-.mascot img {
+.mascot > img {
   width: 100%;
   height: 100%;
   filter: drop-shadow(0 1px 2px rgba(8, 10, 30, 0.35));
   transition: transform 220ms ease;
+}
+.mascot[data-motion] {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 3px;
+  cursor: grab;
+}
+.mascot[data-motion]:active { cursor: grabbing; }
+.mascot-cell {
+  width: 120px;
+  height: 130px;
+  overflow: hidden;
+  /* Apply the shadow to the visible cell only, never to the full sheet. */
+  filter: drop-shadow(0 0 1px #c0ddff99) drop-shadow(0 1px 1.5px #11183766);
+}
+.mascot-cell img {
+  display: block;
+  width: 800%;
+  height: 1100%;
+  max-width: none;
+}
+.mascot-signal {
+  /* A small speech bubble beside the hair, clear of the face and hands. */
+  position: absolute;
+  right: 11px;
+  top: 12px;
+  display: none;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 2px solid #fff;
+  border-radius: 14px 14px 14px 4px;
+  color: #18264d;
+  background: #b9eaff;
+  box-shadow: 0 2px 5px #10193852, 0 0 0 1px #27355b2b;
+  font: 800 18px/1 "Segoe UI", sans-serif;
+  animation: mascot-arrive 280ms ease-out;
+}
+[data-motion="ask"] .mascot-signal { display: grid; background: #ffe399; }
+[data-motion="ask"] .mascot-signal::before { content: "?"; }
+[data-motion="undo"] .mascot-signal { display: grid; }
+[data-motion="undo"] .mascot-signal::before { content: "↶"; font: bold 20px/1 "Segoe UI Symbol", sans-serif; }
+[data-motion="guide"]::after, [data-motion="done"]::after {
+  content: "";
+  position: absolute;
+  left: 19px;
+  top: 35px;
+  width: 16px;
+  height: 19px;
+  clip-path: polygon(50% 0, 62% 35%, 100% 50%, 62% 64%, 50% 100%, 38% 64%, 0 50%, 38% 35%);
+  background: radial-gradient(#fff 5%, #ffcf61 42%, #ef9431);
+  animation: mascot-spark 1.4s ease-in-out infinite;
+}
+[data-motion="done"]::after { animation-iteration-count: 1; animation-fill-mode: forwards; }
+@keyframes mascot-spark {
+  0%, 100% { transform: translateY(4px) scale(.3); opacity: 0; }
+  40%, 60% { transform: translateY(-3px) scale(1); opacity: 1; }
+}
+[data-motion="pause"] .mascot-signal { display: grid; }
+[data-motion="pause"] .mascot-signal::before {
+  content: "";
+  width: 4px;
+  height: 11px;
+  border-inline: 3px solid;
+}
+[data-motion="done"] .mascot-signal { display: grid; background: #97f1d5; }
+[data-motion="done"] .mascot-signal::before {
+  content: "";
+  width: 10px;
+  height: 5px;
+  margin-top: -3px;
+  border: solid currentColor;
+  border-width: 0 0 3px 3px;
+  transform: rotate(-45deg);
+}
+[data-motion="failed"] .mascot-signal { display: grid; background: #ffbdba; }
+[data-motion="failed"] .mascot-signal::before { content: "!"; }
+[data-motion="stop"] .mascot-signal { display: grid; background: #d9def4; }
+[data-motion="stop"] .mascot-signal::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  border-radius: 2px;
+}
+[data-motion="think"] .mascot-signal { display: grid; background: #dedcff; }
+[data-motion="think"] .mascot-signal::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -6px 0, 6px 0;
+  animation: mascot-think 1.8s steps(1, end) infinite;
+}
+@keyframes mascot-think {
+  0% { box-shadow: -6px 0, 6px 0 #18264d44; background: #18264d44; }
+  33% { box-shadow: -6px 0, 6px 0 #18264d44; }
+  66% { box-shadow: -6px 0, 6px 0; }
+}
+@keyframes mascot-arrive {
+  0% { transform: translateY(3px) scale(.7); }
+  65% { transform: translateY(-1px) scale(1.06); }
 }
 
 /* ---- the settings window -------------------------------------------------- */

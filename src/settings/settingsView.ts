@@ -359,7 +359,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     },
     async appearance(into) {
       into.append(
-        toggle("Show mascot", "showMascot", "Glide shows how the task is going. Click it to open the bar, drag it anywhere, or right-click it to hide it until the next start. Turn this off and on to bring it back sooner.", into),
+        toggle("Show mascot", "showMascot", "The mascot shows how the task is going. Click it to open the bar, drag it anywhere, or right-click it to hide it until the next start. Turn this off and on to bring it back sooner.", into),
         segments("appearance", "Bar position", barPlaces(api.platform()), settings.appearance,
           (appearance) => void save({ ...settings, appearance }, into), api.platform() === "linux" ? "On Linux the bar opens at the top of the screen either way." : "Where the bar opens."),
         segments("defaultView", "While a task runs", VIEWS, settings.defaultView,

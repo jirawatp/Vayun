@@ -159,13 +159,14 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 | --- | --- |
 | macOS | `~/Library/Application Support/com.jirawatp.vayun` |
 | Windows | `%APPDATA%\com.jirawatp.vayun` |
-| Linux | `~/.config/com.jirawatp.vayun` for `settings.json`, `bar-spot.json` and `mascot-spot.json`, `~/.local/share/com.jirawatp.vayun` for the rest |
+| Linux | `~/.config/com.jirawatp.vayun` for `settings.json`, `bar-spot.json`, `mascot-spot.json` and `mascot-spritesheet.png`, `~/.local/share/com.jirawatp.vayun` for the rest |
 
 | File | What it has |
 | --- | --- |
 | `settings.json` | Your choices in Settings, the mode you last picked, where you left the Cloud voice switch and the picture boxes ticked for each provider, the custom server's address and the name of the app Private mode shares, and whether setup was shown. No keys. |
 | `bar-spot.json` | Where you dragged the bar to. |
 | `mascot-spot.json` | Where you dragged the mascot to. |
+| `mascot-spritesheet.png` | Optional [personal mascot artwork](using.md#personal-mascot). The mascot window reads this fixed file locally at startup. Vayun does not upload the file, add it to task history or send it through MCP. |
 | `app-notes.json` | The notes you wrote for each app. |
 | `history.jsonl` | Your history, described below. |
 | `mcp.json` | The port and token for other agents, described below. |

@@ -92,6 +92,7 @@ struct Core {
     mascot_spot: Mutex<Option<Spot>>,
     mascot_drag_from: Mutex<Option<Spot>>,
     mascot_spot_file: SpotFile,
+    mascot_sheet_file: PathBuf,
     /// The newer release the last check found, for the tray and Settings.
     update: Mutex<Option<Update>>,
     /// Wakes the update watcher early, when its switch in Settings changes.
@@ -705,6 +706,19 @@ fn set_marks(app: AppHandle, core: tauri::State<'_, Core>, marks: Marks) {
             let _ = if wanted && see_through(&ink) { show_ink(&ink) } else { ink.hide() };
         }
     }
+}
+
+/// Only the mascot may ask for its local artwork. Never accept a path from a web view.
+#[tauri::command]
+async fn mascot_sheet(window: WebviewWindow) -> Option<String> {
+    if window.label() != MASCOT {
+        return None;
+    }
+    let path = window.state::<Core>().mascot_sheet_file.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::mascot_sheet::load(&path))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
@@ -1978,6 +1992,7 @@ pub fn run() {
                 mascot_spot: Mutex::new(saved_spot(&mascot_spot_file)),
                 mascot_drag_from: Mutex::new(None),
                 mascot_spot_file,
+                mascot_sheet_file: config.join("mascot-spritesheet.png"),
                 update: Mutex::new(None),
                 update_nudge: nudge,
                 mcp_file: std::env::var_os("VAYUN_MCP_FILE")
@@ -2030,6 +2045,7 @@ pub fn run() {
             close_welcome,
             forward_state,
             set_marks,
+            mascot_sheet,
             mascot_clicked,
             mascot_menu,
             begin_mascot_drag,

@@ -103,7 +103,7 @@ default:
 |---|---|
 | Top of screen (default) | Bar and pill at the top centre. Click the pill for the step list. |
 | Under the menu bar icon | A panel under the menu bar or tray icon, with the step list. |
-| Show mascot (on by default) | Glide the owl in a corner, beside either bar. The pose is the status. |
+| Show mascot (on by default) | Glide the owl or a [personal mascot](using.md#personal-mascot) in a corner, beside either bar. The pose shows the task status. |
 
 **Shortcuts.** Global and rebindable; a clash is flagged before saving.
 

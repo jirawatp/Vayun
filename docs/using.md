@@ -88,8 +88,8 @@ Shortcuts → *Show shortcuts on buttons* hides the key caps.
 
 Settings → Appearance has three choices, each independent of the others:
 
-- **Show mascot** (on by default): Glide the owl sits in the bottom-right corner and shows by its pose how the task is
-  going. Click it to open the bar, or drag it anywhere on the screen; it stays there. Right-click it and choose
+- **Show mascot** (on by default): Glide the owl or your [personal mascot](#personal-mascot) shows how the task is
+  going. Click it to open the bar, or drag it anywhere on the screen. It stays there. Right-click it and choose
   **Hide until next start** to send it away until you open Vayun again, or until you turn **Show mascot** off
   and on. While the agent clicks and types, clicks pass through it.
 - **Bar position**: **Top of screen** (default) or **Under the menu bar icon** (**By the tray icon** on Windows). On
@@ -121,6 +121,29 @@ The box grows with your request. **Enter** runs it and **Shift+Enter** starts a 
 **History** opens your finished tasks inside the panel. Click one to see its whole request and its result. **Edit and
 run again** puts the request back in the box and turns dictation off, so that it does not replace the request. Turn it
 on again with the microphone button: it listens once the box has no text you typed or put back. Cloud voice stays on, and a task you say to it still starts.
+
+### Personal mascot
+
+To use your own character, put `mascot-spritesheet.png` next to [settings.json](privacy.md) and restart Vayun.
+On Windows, the folder is `%APPDATA%\com.jirawatp.vayun`. Use a transparent 1536 × 2288 PNG up to 8 MiB.
+The grid has eight columns and eleven rows of 192 × 208 pixels with no gutters. Start each row on the left.
+
+| Row | Frames | Pose |
+| --- | --- | --- |
+| 1 | 6 | Idle and blink |
+| 2, 3 | 8 each | Run right, run left |
+| 4 | 4 | Wave for a question |
+| 5 | 5 | Jump for success |
+| 6 | 8 | Bring hands together and bow |
+| 7 | 6 | Present a guide step |
+| 8 | 6 | Think |
+| 9 | 6 | Tilt head to listen |
+| 10, 11 | 8 each | Look around to the right, then left |
+
+The character uses a still pose when the system requests reduced motion. A question mark means the bar needs
+your attention. Read the request and answer it in the bar. The mascot never approves a step. The looking-around
+animation uses the Drive step title as a hint and does not verify what the agent is doing.
+Remove or rename the file and restart to return to Glide. An unreadable image also falls back to Glide.
 
 ### My language
 
