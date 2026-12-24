@@ -3,15 +3,8 @@
 param([switch]$WithRuntime)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
+. "$PSScriptRoot\windows-rustflags.ps1"
 $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
-$Flags = @()
-if ($FlagsBefore) {
-    $Flags += $FlagsBefore
-} elseif ($env:RUSTFLAGS) {
-    $Flags += $env:RUSTFLAGS.Trim() -split '\s+'
-}
-# An encoded separator preserves spaces in the user's home and checkout names.
-$Flags += "--remap-path-prefix=$HOME=/build/home", "--remap-path-prefix=$Root=/build/vayun"
 $Options = @()
 if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
@@ -19,7 +12,7 @@ if ($WithRuntime) {
 }
 Push-Location $Root
 try {
-    $env:CARGO_ENCODED_RUSTFLAGS = $Flags -join [char]31
+    $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
     npm run tauri -- build --no-bundle @Options
     if ($LASTEXITCODE) { throw "Windows release build failed." }
     if ($WithRuntime) {

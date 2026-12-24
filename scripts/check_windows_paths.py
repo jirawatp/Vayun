@@ -14,8 +14,8 @@ def check(executable: Path) -> None:
     data = executable.read_bytes().lower()
     for label, path in (("user profile", Path.home()), ("checkout", Path(__file__).resolve().parents[1])):
         if path != Path(path.anchor) and contains_path(data, path):
-            raise SystemExit(f"Windows build contains the {label} path. Rebuild with scripts/build-windows-app.ps1.")
-    print("No local profile or checkout path found in the Windows executable.")
+            raise SystemExit(f"Windows build contains the {label} path. Rebuild with Rust source path remapping.")
+    print("No local profile or checkout path found in the Windows binary.")
 
 
 if __name__ == "__main__":

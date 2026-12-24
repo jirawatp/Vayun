@@ -57,7 +57,8 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --test portable_demo --
 ```
 
 Both packaging paths use Rust path remapping and reject an executable that still contains
-the current home or checkout directory. This check covers literal paths in the executable.
+the current home or checkout directory. The full build also checks the driver's Rust
+accessibility reader. These checks cover literal paths in the two binaries.
 Review the remaining files separately before sharing a package.
 
 Keep the directory together. After reviewing the build, use `Start-Vayun-Demo.cmd`.

@@ -4,6 +4,7 @@
 # Usage: scripts\bundle-runtime.ps1
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
+. "$PSScriptRoot\windows-rustflags.ps1"
 # The computer-use commit Vayun is tested with, and its repository: scripts\computer-use.ref.
 function CuValue([string]$key) {
   ((Get-Content (Join-Path $PSScriptRoot "computer-use.ref")) | Where-Object { $_ -match "^$key=" }) -replace "^$key=", ""
@@ -34,14 +35,17 @@ uv run -q --no-project --python 3.12 python "$PSScriptRoot\computer_use_patches.
 Run "Patching computer-use"
 
 Write-Host "Building the computer-use wheel (its C# helper and Rust reader)."
+$FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
 if (Test-Path $Wheels) { Remove-Item -Recurse -Force $Wheels }
 Push-Location $CuDir
 try {
   uv venv -q --clear --python 3.12 .build\venv; Run "Creating the build environment"
   uv pip install -q --python .build\venv --group build -r pyproject.toml; Run "Installing build tools"
+  $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
   uv run -q --no-project --python .build\venv python -m build --wheel --no-isolation --outdir $Wheels
   Run "Building the computer-use wheel"
 } finally {
+  $env:CARGO_ENCODED_RUSTFLAGS = $FlagsBefore
   Pop-Location
 }
 $wheel = (Get-ChildItem "$Wheels\*.whl" | Select-Object -First 1).FullName
@@ -58,6 +62,9 @@ uv pip install -q --python "$Runtime\python.exe" --break-system-packages `
   -r "$Root\bridge\pyproject.toml" --extra mcp --extra live --extra local-words "$wheel[agent]" `
   opentelemetry-exporter-otlp-proto-common
 Run "Installing computer-use into the runtime"
+$Reader = "$Runtime\Lib\site-packages\computer_use\interaction\read\accessibility\_ax_read.pyd"
+& "$Runtime\python.exe" -I -B "$PSScriptRoot\check_windows_paths.py" $Reader
+Run "Checking the Windows accessibility reader for local paths"
 # Windows never bundles the local model's MLX backend, so the packages only it needs go too, except those the extras
 # above bundle (left-out-unless-mlx.txt also serves the Linux and Intel Mac runtimes, which have no Cloud voice).
 $Bundled = @("websockets")
