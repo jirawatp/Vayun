@@ -264,7 +264,7 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     // when the overlay's start names the waiting request's id, and the person's when it names none. A start that
     // names a request no longer waited for is neither: it is not made, and the overlay hears so.
     if !voice_line_allowed(&line, core.store.load().private_mode) {
-        eprintln!("Vayun: dropped a restricted command from the overlay's page");
+        diagnostic!("Vayun: dropped a restricted command from the overlay's page");
         return;
     }
     if line.contains("set_live_voice") {
@@ -283,13 +283,13 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
         remote::Asker::Person => None,
         remote::Asker::Agent(reply) => Some(reply),
         remote::Asker::Lapsed(to_overlay) => {
-            eprintln!("Vayun: did not start another agent's task: its request was no longer waited for");
+            diagnostic!("Vayun: did not start another agent's task: its request was no longer waited for");
             let _ = app.emit_to(BAR, "agent-event", to_overlay);
             return;
         }
     };
     let Some(command) = hands::from_webview(line, move || reply, &hands_on_main(&app)) else {
-        eprintln!("Vayun: dropped a hands_ready from the overlay's page");
+        diagnostic!("Vayun: dropped a hands_ready from the overlay's page");
         return;
     };
     // A task another agent started is followed in full by remote clients; one the person started or continued
@@ -338,7 +338,7 @@ fn with_app_notes(core: &Core, line: String) -> String {
     match notes::line_for_bridge(&line, &core.notes, || core.focus.lock().unwrap().previous_name()) {
         Ok(with_notes) => with_notes,
         Err(error) => {
-            eprintln!("Vayun: {error}");
+            diagnostic!("Vayun: {error}");
             line
         }
     }
@@ -375,7 +375,7 @@ fn move_bar(bar: &WebviewWindow, core: &Core, next: Placement) {
     *last = Some(next);
     let (x, y, w, h) = next;
     if std::env::var_os("VAYUN_TRACE_LAYOUT").is_some() {
-        eprintln!("Vayun layout: place_bar {w}x{h} at {x},{y}");
+        diagnostic!("Vayun layout: place_bar {w}x{h} at {x},{y}");
     }
     let _ = bar.set_size(LogicalSize::new(w, h));
     let _ = bar.set_position(LogicalPosition::new(x, y));
@@ -434,13 +434,13 @@ fn place_again(app: &AppHandle) {
 fn save_spot(file: &SpotFile, spot: &Mutex<Option<Spot>>) {
     let spot = *spot.lock().unwrap();
     if let Err(error) = file.save(spot) {
-        eprintln!("Vayun: could not save where a window was dragged: {error}");
+        diagnostic!("Vayun: could not save where a window was dragged: {error}");
     }
 }
 
 fn saved_spot(file: &SpotFile) -> Option<Spot> {
     file.load().unwrap_or_else(|error| {
-        eprintln!("Vayun: ignoring a saved window spot: {error}");
+        diagnostic!("Vayun: ignoring a saved window spot: {error}");
         None
     })
 }
@@ -457,26 +457,37 @@ fn show_bar(app: AppHandle) {
 /// its arrival: the app may have become busy, or Private mode been turned on, while it was held.
 #[tauri::command]
 fn bar_listening(app: AppHandle, core: tauri::State<'_, Core>) {
-    let now = Instant::now();
-    let mut inbox = core.bar_inbox.lock().unwrap();
-    let (fresh, old) = inbox.listening(now);
+    let (fresh, old) = core.bar_inbox.lock().unwrap().listening(Instant::now());
     turn_down(&core, old);
     for held in fresh {
-        if let Some(id) = &held.start {
-            let settings = core.store.load();
-            if let Some(line) = remote::rejection(core.agent.is_busy(), settings.shared_app()) {
-                if let Some(reply) = core.pending_remote.take(id, now) {
-                    reply.send(&line);
-                }
-                continue;
+        deliver_to_bar(&app, &core, held.request);
+    }
+}
+
+/// Both the initial drain and subsequent deliveries run on the UI thread. Never wait for
+/// webview script execution while holding the inbox lock needed by a page load or settings change.
+fn deliver_to_bar(app: &AppHandle, core: &Core, request: serde_json::Value) {
+    let send = || window(app, BAR).is_some() && app.emit_to(BAR, "remote", &request).is_ok();
+    if let Some(id) = request.get("request").and_then(|value| value.as_str()) {
+        let settings = core.store.load();
+        if let Some(line) = remote::rejection(core.agent.is_busy(), settings.shared_app()) {
+            if let Some(reply) = core.pending_remote.take(id, Instant::now()) {
+                reply.send(&line);
             }
+        } else if let Some(reply) = core.pending_remote.deliver(id, Instant::now(), || {
+            // A late or declined start must not change how a newer task handles clicks.
+            with_hands(app, |hands, host| hands.remote_instruction(host));
+            send()
+        }) {
+            reply.send(&remote::rejected(remote::NOT_TAKEN));
         }
-        let _ = app.emit_to(BAR, "remote", held.request);
+    } else {
+        send();
     }
 }
 
 /// Turns down the starts with these ids that still wait: the overlay will not see them.
-fn turn_down(core: &Core, starts: Vec<String>) {
+fn turn_down(core: &Core, starts: impl IntoIterator<Item = String>) {
     for id in starts {
         if let Some(reply) = core.pending_remote.take(&id, Instant::now()) {
             reply.send(&remote::rejected(remote::NOT_TAKEN));
@@ -494,10 +505,10 @@ fn show_bar_for_held_task(app: &AppHandle) {
     match window(app, BAR) {
         Some(bar) => {
             if let Err(error) = bar.show() {
-                eprintln!("Vayun: could not show the bar for another agent's task: {error}");
+                diagnostic!("Vayun: could not show the bar for another agent's task: {error}");
             }
         }
-        None => eprintln!("Vayun: no bar window for another agent's task"),
+        None => diagnostic!("Vayun: no bar window for another agent's task"),
     }
 }
 
@@ -608,7 +619,7 @@ impl hands::Host for HandsHost<'_> {
     }
 
     fn log(&mut self, message: &str) {
-        eprintln!("Vayun: {message}");
+        diagnostic!("Vayun: {message}");
     }
 
     fn clock_ms(&mut self) -> u64 {
@@ -642,7 +653,7 @@ fn hands_on_main(app: &AppHandle) -> hands::OnMain {
 fn on_main_with_hands(app: &AppHandle, act: impl FnOnce(&mut Hands, &mut HandsHost<'_>) + Send + 'static) {
     let handle = app.clone();
     if let Err(error) = app.run_on_main_thread(move || with_hands(&handle, act)) {
-        eprintln!("Vayun: could not reach the main thread for the area agreement: {error}");
+        diagnostic!("Vayun: could not reach the main thread for the area agreement: {error}");
     }
 }
 
@@ -1237,7 +1248,7 @@ fn show_welcome(app: &AppHandle) {
     let core = app.state::<Core>();
     if shown.is_ok() && !core.store.load().setup_seen {
         if let Err(error) = core.store.mark_setup_seen() {
-            eprintln!("Vayun: could not note that setup was shown: {error}");
+            diagnostic!("Vayun: could not note that setup was shown: {error}");
         }
     }
 }
@@ -1297,6 +1308,11 @@ fn build_mascot_menu(app: &AppHandle) -> tauri::Result<()> {
 
 fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
     let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App("index.html?view=bar".into()))
+        .on_page_load(|bar, page| {
+            if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
+                bar.state::<Core>().bar_inbox.lock().unwrap().page_loading();
+            }
+        })
         .title("Vayun")
         .transparent(true)
         .decorations(false)
@@ -1450,12 +1466,12 @@ fn pass_every_click(win: &Window) {
             use gtk::prelude::WidgetExt;
             match again.gtk_window().ok().and_then(|gtk| gtk.window()) {
                 Some(window) => window.input_shape_combine_region(&gtk::cairo::Region::create(), 0, 0),
-                None => eprintln!("Vayun: {} has no X window to give an empty input shape", again.label()),
+                None => diagnostic!("Vayun: {} has no X window to give an empty input shape", again.label()),
             }
         });
     });
     if let Err(error) = queued {
-        eprintln!("Vayun: could not give {} an empty input shape: {error}", win.label());
+        diagnostic!("Vayun: could not give {} an empty input shape: {error}", win.label());
     }
 }
 
@@ -1639,7 +1655,7 @@ fn let_agent_click_past_mascot(app: &AppHandle, ring: Ring) {
 
 fn let_clicks_past(mascot: &WebviewWindow, on: bool) {
     if let Err(error) = mascot.set_ignore_cursor_events(on) {
-        eprintln!("Vayun: could not change whether the mascot takes clicks: {error}");
+        diagnostic!("Vayun: could not change whether the mascot takes clicks: {error}");
     }
     opaque_layer(&mascot.as_ref().window());
 }
@@ -1712,7 +1728,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         "welcome" => show_welcome(app),
         "update" => {
             if let Err(error) = open_update(app.state::<Core>()) {
-                eprintln!("Vayun: {error}");
+                diagnostic!("Vayun: {error}");
             }
         }
         "quit" => app.exit(0),
@@ -1731,15 +1747,15 @@ fn set_update(app: &AppHandle, found: Option<Update>) {
         match (handle.tray_by_id(TRAY), menu) {
             (Some(tray), Ok(menu)) => {
                 if let Err(error) = tray.set_menu(Some(menu)) {
-                    eprintln!("Vayun: could not update the tray menu: {error}");
+                    diagnostic!("Vayun: could not update the tray menu: {error}");
                 }
             }
-            (None, _) => eprintln!("Vayun: the tray icon is missing"),
-            (_, Err(error)) => eprintln!("Vayun: could not build the tray menu: {error}"),
+            (None, _) => diagnostic!("Vayun: the tray icon is missing"),
+            (_, Err(error)) => diagnostic!("Vayun: could not build the tray menu: {error}"),
         }
     });
     if let Err(error) = shown {
-        eprintln!("Vayun: could not update the tray menu: {error}");
+        diagnostic!("Vayun: could not update the tray menu: {error}");
     }
 }
 
@@ -1756,7 +1772,7 @@ impl update::Host for UpdateHost {
         set_update(&self.0, update);
     }
     fn log(&self, error: &CheckError) {
-        eprintln!("Vayun: update check: {error}");
+        diagnostic!("Vayun: update check: {error}");
     }
 }
 
@@ -1765,13 +1781,13 @@ fn watch_updates(app: AppHandle, nudges: mpsc::Receiver<()>) {
     let running = app.package_info().version.to_string();
     match Version::parse(&running) {
         Some(current) => update::watch(&UpdateHost(app), &Curl, current, Os::current(), &nudges, update::DAILY),
-        None => eprintln!("Vayun: not checking for updates, {running} is not a release version"),
+        None => diagnostic!("Vayun: not checking for updates, {running} is not a release version"),
     }
 }
 
 fn nudge_update_check(core: &Core, before: &Settings, after: &Settings) {
     if let Err(error) = update::nudge_on_change(&core.update_nudge, before.check_updates, after.check_updates) {
-        eprintln!("Vayun: the update check is not running: {error}");
+        diagnostic!("Vayun: the update check is not running: {error}");
     }
 }
 
@@ -1782,7 +1798,11 @@ fn set_remote(app: &AppHandle, on: bool) {
     *remote = None;
     // A request from before belongs to a door that is closed now; its client is gone with it.
     core.pending_remote.clear();
-    core.bar_inbox.lock().unwrap().clear();
+    let generation = {
+        let mut inbox = core.bar_inbox.lock().unwrap();
+        inbox.clear();
+        inbox.generation()
+    };
     let _ = std::fs::remove_file(&core.mcp_file);
     if !on || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
         return;
@@ -1791,10 +1811,20 @@ fn set_remote(app: &AppHandle, on: bool) {
     let handle = app.clone();
     let hub = RemoteHub::start(token.clone(), move |action, reply| {
         let core = handle.state::<Core>();
-        if core.remote.lock().unwrap().is_none() {
+        let line = action.bridge_line();
+        if action.starts_task() {
+            let settings = core.store.load();
+            if let Some(reason) = remote::rejection(core.agent.is_busy(), settings.shared_app()) {
+                return reply.send(&reason);
+            }
+        }
+        // Switching MCP off must not race a command entering the bridge queue or a start
+        // claiming the new server's pending slot. Release before any socket or UI operation.
+        let server = core.remote.lock().unwrap();
+        if server.is_none() || core.bar_inbox.lock().unwrap().generation() != generation {
             return;
         }
-        if let Some(line) = action.bridge_line() {
+        if let Some(line) = line {
             if let RemoteAction::Step { id, .. } = &action {
                 core.pending_steps.lock().unwrap().insert(id.clone(), reply);
             }
@@ -1803,34 +1833,50 @@ fn set_remote(app: &AppHandle, on: bool) {
         }
         let mut request_id = None;
         if action.starts_task() {
-            let settings = core.store.load();
-            if let Some(line) = remote::rejection(core.agent.is_busy(), settings.shared_app()) {
-                return reply.send(&line);
-            }
             match core.pending_remote.hold(reply, Instant::now()) {
                 Ok(id) => request_id = Some(id),
-                Err(reply) => return reply.send(&remote::rejected("busy")),
+                Err(reply) => {
+                    drop(server);
+                    return reply.send(&remote::rejected("busy"));
+                }
             }
         }
-        // New work taken from another agent, or a stop, ends any area agreement; a task turned down leaves it.
-        if action.starts_task() || action == RemoteAction::Stop {
-            on_main_with_hands(&handle, |hands, host| hands.remote_instruction(host));
-        }
+        drop(server);
         if let Some(mut request) = action.overlay_request() {
             // The overlay names this id when it starts the task, or tells the core it could not.
             if let Some(id) = &request_id {
                 request["request"] = id.clone().into();
             }
-            // Sent while the lock is held, so a request never overtakes the ones handed over when the page listens.
-            let mut inbox = core.bar_inbox.lock().unwrap();
-            let (now_sent, dropped) = inbox.take(request, request_id, Instant::now());
-            turn_down(&core, dropped);
-            match now_sent {
-                Some(request) => {
-                    let _ = handle.emit_to(BAR, "remote", request);
+            // Order with bar_listening on the UI thread, without blocking the socket reader on WebView.
+            let arrived = Instant::now();
+            let ui = handle.clone();
+            let start = request_id.clone();
+            let stopping = action == RemoteAction::Stop;
+            let queued = handle.run_on_main_thread(move || {
+                let core = ui.state::<Core>();
+                if core.bar_inbox.lock().unwrap().generation() != generation {
+                    return turn_down(&core, start);
                 }
-                None if action.starts_task() => show_bar_for_held_task(&handle),
-                None => {}
+                if start.as_ref().is_some_and(|id| !core.pending_remote.current(id, Instant::now())) {
+                    return;
+                }
+                if stopping {
+                    with_hands(&ui, |hands, host| hands.remote_instruction(host));
+                }
+                if window(&ui, BAR).is_none() {
+                    return turn_down(&core, start);
+                }
+                let starting = start.is_some();
+                let (ready, dropped) = core.bar_inbox.lock().unwrap().take(request, start, arrived);
+                turn_down(&core, dropped);
+                match ready {
+                    Some(request) => deliver_to_bar(&ui, &core, request),
+                    None if starting => show_bar_for_held_task(&ui),
+                    None => {}
+                }
+            });
+            if queued.is_err() {
+                turn_down(&core, request_id);
             }
         }
     });
@@ -1840,7 +1886,7 @@ fn set_remote(app: &AppHandle, on: bool) {
                 *remote = Some(hub);
             }
         }
-        Err(error) => eprintln!("Vayun: could not open the MCP socket: {error}"),
+        Err(error) => diagnostic!("Vayun: could not open the MCP socket: {error}"),
     }
 }
 
@@ -1858,7 +1904,7 @@ fn bind_shortcuts(app: &AppHandle, settings: &Settings) {
             Ok(shortcut) if registry.register(shortcut).is_ok() => {
                 bound.insert(shortcut.id(), action);
             }
-            _ => eprintln!("Vayun: could not bind {keys} for {action}"),
+            _ => diagnostic!("Vayun: could not bind {keys} for {action}"),
         }
     }
     drop(bound);
@@ -1901,7 +1947,7 @@ fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
             std::process::exit(crate::mcp_mode::serve(&bridge_dir(resources.ok()), &arguments));
         }
         Some(Err(argument)) => {
-            eprintln!("Vayun --mcp: this argument is not valid Unicode: {argument:?}");
+            diagnostic!("Vayun --mcp: this argument is not valid Unicode: {argument:?}");
             std::process::exit(2);
         }
         None => {}
@@ -1915,7 +1961,7 @@ fn check_setup_if_asked(context: &tauri::Context) {
         None => return,
         Some(Ok(asked)) => asked,
         Some(Err(message)) => {
-            eprintln!("Vayun --doctor: {message}");
+            diagnostic!("Vayun --doctor: {message}");
             std::process::exit(2);
         }
     };

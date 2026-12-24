@@ -274,8 +274,8 @@ pub fn open_link(url: &str) -> std::io::Result<()> {
     let url = url.to_string();
     std::thread::spawn(move || match child.wait() {
         Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("Vayun: opening {url} failed: {status}"),
-        Err(error) => eprintln!("Vayun: opening {url} failed: {error}"),
+        Ok(status) => diagnostic!("Vayun: opening {url} failed: {status}"),
+        Err(error) => diagnostic!("Vayun: opening {url} failed: {error}"),
     });
     Ok(())
 }

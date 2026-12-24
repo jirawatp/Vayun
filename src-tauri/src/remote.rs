@@ -84,6 +84,7 @@ impl RemoteAction {
 pub struct BarInbox {
     listening: bool,
     held: VecDeque<Held>,
+    generation: u64,
 }
 
 /// A request held for the bar's page: when it came, and for a start the id its reply waits under.
@@ -98,6 +99,11 @@ pub struct Held {
 pub const HELD_MAX: usize = 16;
 
 impl BarInbox {
+    /// A new page must install its own listener. Keep any requests already waiting for it.
+    pub fn page_loading(&mut self) {
+        self.listening = false;
+    }
+
     /// The request to send the page now, or none while it is held for the page; and the ids of starts dropped to
     /// make room, to be turned down.
     pub fn take(&mut self, request: Value, start: Option<String>, now: Instant) -> (Option<Value>, Vec<String>) {
@@ -122,9 +128,15 @@ impl BarInbox {
         (fresh, old.into_iter().filter_map(|held| held.start).collect())
     }
 
+    /// Identifies the current MCP connection settings, including for work queued on the UI thread.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Forgets what is held, as when the door for other agents closes: nothing from before is sent later.
     pub fn clear(&mut self) {
         self.held.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -278,6 +290,22 @@ impl<R> Default for Waiting<R> {
 }
 
 impl<R> Waiting<R> {
+    pub fn current(&self, id: &str, now: Instant) -> bool {
+        self.held.lock().unwrap().as_ref().is_some_and(|(held_id, _, since)| {
+            held_id == id && now.saturating_duration_since(*since) < ACCEPT_WITHIN
+        })
+    }
+
+    /// The UI thread may have been busy since the socket accepted a start. Do not show a stale
+    /// request, and return the reply for immediate rejection if the page could not be reached.
+    pub fn deliver(&self, id: &str, now: Instant, emit: impl FnOnce() -> bool) -> Option<R> {
+        // Never hold the reply lock across a webview call. The final check is still in asker().
+        if self.current(id, now) && !emit() {
+            return self.take(id, Instant::now());
+        }
+        None
+    }
+
     /// Holds a request's reply and returns its id; `Err` gives the reply back while another request still waits.
     pub fn hold(&self, reply: R, now: Instant) -> Result<String, R> {
         let mut held = self.held.lock().unwrap();
@@ -1370,6 +1398,39 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_delivery_frees_the_next_begin_and_neither_expired_nor_failed_starts_replay() {
+        let waiting = Waiting::default();
+        let now = Instant::now();
+        let old = waiting.hold(1, now).unwrap();
+        let later = now + ACCEPT_WITHIN;
+        assert!(waiting.current(&old, now));
+        assert!(!waiting.current(&old, later));
+        assert_eq!(waiting.deliver(&old, later, || panic!("expired request reached the bar")), None);
+        let failed = waiting.hold(2, later).unwrap();
+        assert_eq!(waiting.deliver(&failed, later, || false), Some(2));
+        let next = waiting.hold(3, later).unwrap();
+        assert!(!waiting.current(&failed, later));
+        assert_eq!(waiting.deliver(&failed, later, || panic!("failed request replayed")), None);
+        assert_eq!(waiting.deliver(&next, later, || true), None);
+        assert_eq!(waiting.take(&failed, later), None);
+        assert_eq!(waiting.take(&next, later), Some(3));
+        assert_eq!(waiting.take(&next, later), None);
+    }
+
+    #[test]
+    fn a_reloading_bar_must_listen_again_before_it_gets_the_next_drive() {
+        let (mut inbox, now) = (BarInbox::default(), Instant::now());
+        inbox.listening(now);
+        inbox.page_loading();
+        assert_eq!(inbox.take(drive(2), Some("r2".into()), now), (None, vec![]));
+        let (fresh, old) = inbox.listening(now);
+        assert!(old.is_empty());
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].request, drive(2));
+        assert_eq!(inbox.listening(now), (vec![], vec![]));
+    }
+
+    #[test]
     fn a_request_before_the_bar_page_listens_is_held_and_handed_over_in_order_once_it_does() {
         let (mut inbox, now) = (BarInbox::default(), Instant::now());
         let stop = serde_json::json!({"type": "stop"});
@@ -1411,8 +1472,10 @@ mod tests {
     #[test]
     fn clearing_forgets_what_is_held() {
         let (mut inbox, now) = (BarInbox::default(), Instant::now());
+        let queued = inbox.generation();
         inbox.take(serde_json::json!({"type": "stop"}), None, now);
         inbox.clear();
+        assert_ne!(inbox.generation(), queued);
         assert_eq!(inbox.listening(now), (vec![], vec![]));
     }
 }

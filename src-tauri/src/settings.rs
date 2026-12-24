@@ -311,7 +311,7 @@ impl FileStore {
         }
         let moved = serde_json::to_string_pretty(&fields).map_err(io::Error::from).and_then(|text| fs::write(&self.path, text));
         if let Err(error) = moved {
-            eprintln!("Vayun: could not take the old background switch out of the settings: {error}");
+            diagnostic!("Vayun: could not take the old background switch out of the settings: {error}");
         }
     }
 

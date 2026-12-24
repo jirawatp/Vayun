@@ -36,7 +36,7 @@ pub fn print_config_with_other_arguments(arguments: &[String]) -> bool {
 
 /// Reports `--print-config` combined with other arguments and returns the usage-error exit code.
 pub fn print_config_usage_error() -> i32 {
-    eprintln!(
+    diagnostic!(
         "Vayun {FLAG} {PRINT_CONFIG_FLAG}: {PRINT_CONFIG_FLAG} takes no other arguments. \
          Use {FLAG} {PRINT_CONFIG_FLAG} on its own to print the client entries."
     );
@@ -53,14 +53,14 @@ pub fn print_config() -> i32 {
                 0
             }
             None => {
-                eprintln!(
+                diagnostic!(
                     "Vayun {FLAG} {PRINT_CONFIG_FLAG}: this program's path is not valid Unicode: {executable:?}"
                 );
                 1
             }
         },
         Err(error) => {
-            eprintln!("Vayun {FLAG} {PRINT_CONFIG_FLAG}: could not find this program's path: {error}");
+            diagnostic!("Vayun {FLAG} {PRINT_CONFIG_FLAG}: could not find this program's path: {error}");
             1
         }
     }
@@ -150,7 +150,7 @@ pub fn serve(bridge_dir: &Path, arguments: &[String]) -> i32 {
     match hand_over(&invocation) {
         Ok(status) => exit_code(status),
         Err(error) => {
-            eprintln!("Vayun {FLAG}: could not start {}: {error}", invocation.program.display());
+            diagnostic!("Vayun {FLAG}: could not start {}: {error}", invocation.program.display());
             1
         }
     }

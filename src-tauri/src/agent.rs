@@ -105,7 +105,7 @@ impl Agent {
             return; // started or replaced meanwhile: this invocation may have old settings
         }
         if let Err(error) = self.ensure_running(&mut running, || invocation) {
-            eprintln!("Vayun: couldn't start the agent early: {error}");
+            diagnostic!("Vayun: couldn't start the agent early: {error}");
         }
     }
 

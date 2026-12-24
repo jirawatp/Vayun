@@ -1,3 +1,13 @@
+// A desktop launcher may close its end of stderr while the overlay is still
+// running. std::eprintln! panics on a failed write, including in GUI callbacks.
+// Diagnostics are best effort and must never go to MCP's stdout.
+macro_rules! diagnostic {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 pub mod agent;
 mod app;
 pub mod backend;
