@@ -158,20 +158,30 @@ def _other_size(block: Block, kept: Block) -> bool:
     return abs(bw - w) > max(SIZE * w, SIZE_PX) or abs(bh - h) > max(SIZE * h, SIZE_PX)
 
 
+def _other_colour(pixel: tuple[int, ...], swatch: tuple[int, int, int]) -> bool:
+    """Compare RGB only, without allocating a slice and generator for every sampled pixel."""
+    return (abs(pixel[0] - swatch[0]) > COLOUR or abs(pixel[1] - swatch[1]) > COLOUR
+            or abs(pixel[2] - swatch[2]) > COLOUR)
+
+
 def matches(image, x: int, y: int, area: Box, kept: Block, lines) -> Block | Why:
     """The block at (x, y) when it is the agreed kind (even, same colour, same size, no text), else what differs."""
-    w, h = kept.size
     block = grow(image, x, y, _reach(kept, x, y, area))
     if isinstance(block, str):
         return _past_edge(image, x, y, area, kept) or block
-    if any(abs(a - b) > COLOUR for a, b in zip(block.colour, kept.colour)):
+    why = _mismatch(block, kept, lines)
+    return why if why is not None else block
+
+
+def _mismatch(block: Block, kept: Block, lines) -> Why | None:
+    """The same checks for a single candidate and every block in an area search."""
+    if _other_colour(block.colour, kept.colour):
         return Why(f"the colour there (#{bytes(block.colour).hex()}) is not the agreed one (#{bytes(kept.colour).hex()})",
                    "other_colour")
-    bw, bh = block.size
     if _other_size(block, kept):
+        (bw, bh), (w, h) = block.size, kept.size
         return Why(f"the block there is {bw}x{bh} px, not about {w}x{h} px as agreed", "other_size")
-    why = _not_solid(block, lines)
-    return why if why is not None else block
+    return _not_solid(block, lines)
 
 
 def _not_solid(block: Block, lines) -> Why | None:
@@ -189,7 +199,7 @@ def changed(image, kept: Block) -> bool:
     crop = image.crop(kept.box).convert("RGB")
     stat = ImageStat.Stat(crop)
     colour = tuple(int(v) for v in stat.median)
-    if any(abs(a - b) > COLOUR for a, b in zip(colour, kept.colour)) or max(stat.stddev) > SPREAD:
+    if _other_colour(colour, kept.colour) or max(stat.stddev) > SPREAD:
         return True
     x, y = (kept.box[0] + kept.box[2]) // 2, (kept.box[1] + kept.box[3]) // 2
     block = grow(image, x, y, _reach(kept, x, y, (0, 0, image.width, image.height)))
@@ -209,22 +219,22 @@ def only(image, area: Box, kept: Block, lines) -> Block | None:
 
 
 def _each(image, area: Box, kept: Block, lines) -> Iterator[Block]:
-    """The blocks of the agreed kind in the area (``matches`` at points no farther apart than half its shorter side, so
+    """The blocks of the agreed kind in the area (tested at points no farther apart than half its shorter side, so
     every such block holds one). Points already in a block looked at are skipped."""
     step = max(1, min(kept.size) // 2)
     pixels = image.load()
     looked: list[Box] = []
     for y in range(area[1], area[3], step):
         for x in range(area[0], area[2], step):
+            if _other_colour(pixels[x, y], kept.colour):
+                continue
             if any(b[0] <= x < b[2] and b[1] <= y < b[3] for b in looked):
                 continue
-            if any(abs(a - b) > COLOUR for a, b in zip(pixels[x, y][:3], kept.colour)):
+            # Keep the box even on a mismatch. A failed grow always rejects this seed.
+            # Only matches() needs the extra grow to explain a past-edge refusal.
+            block = grow(image, x, y, _reach(kept, x, y, area))
+            if isinstance(block, str):
                 continue
-            block = matches(image, x, y, area, kept, lines)
-            if not isinstance(block, str):
-                looked.append(block.box)
+            looked.append(block.box)
+            if _mismatch(block, kept, lines) is None:
                 yield block
-                continue
-            grown = grow(image, x, y, _reach(kept, x, y, area))
-            if not isinstance(grown, str):
-                looked.append(grown.box)

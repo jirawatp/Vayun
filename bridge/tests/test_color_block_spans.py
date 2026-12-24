@@ -3,6 +3,7 @@
 import pytest
 from PIL import Image, ImageDraw
 
+from openskydive_bridge import color_block
 from openskydive_bridge.color_block import TOLERANCE, Block, grow
 
 BLUE = (43, 112, 211)
@@ -52,3 +53,65 @@ def test_at_actual_image_edges_alpha_is_ignored_and_rows_do_not_wrap():
     assert grow(image, 5, 0, bound) == Block((0, 0, 6, 8), BLUE, 0.0)
     assert grow(image, 11, 6, bound).code == "too_small"
     assert grow(image, 12, 7, bound).code == "outside_area"
+
+
+def test_area_search_grows_each_seed_once_and_rechecks_the_next_frame(monkeypatch):
+    image = Image.new("RGB", (40, 20))
+    area = (0, 0, *image.size)
+    kept = Block((5, 5, 15, 15), BLUE, 0.0)
+    other = Block((20, 5, 30, 15), BLUE, 0.0)
+    image.paste(BLUE, kept.box)
+    image.paste(BLUE, other.box)
+    image.putpixel((35, 5), BLUE)  # too small
+    seeds = []
+
+    def record(image, x, y, bound):
+        seeds.append((x, y))
+        return grow(image, x, y, bound)
+
+    monkeypatch.setattr(color_block, "grow", record)
+    assert color_block.only(image, area, kept, [("ซื้อ", kept.box)]) == other
+    assert seeds == [(5, 5), (20, 5), (35, 5)]
+    assert color_block.only(image, area, kept, []) is None  # both eligible
+    image.paste((0, 0, 0), other.box)
+    assert color_block.only(image, area, kept, []) == kept
+
+
+@pytest.mark.parametrize("reason", ["past_edge", "other_size", "text_on_block", "uneven", "other_colour"])
+def test_search_and_point_checks_reject_the_same_lookalikes(reason):
+    image = Image.new("RGB", (30, 30))
+    area = (5, 5, 25, 25)
+    kept = Block((5, 5, 15, 15), BLUE, 0.0)
+    image.paste(BLUE, kept.box)
+    lines = []
+    if reason == "past_edge":
+        image.putpixel((4, 5), BLUE)
+    elif reason == "other_size":
+        image.paste(BLUE, (15, 5, 18, 15))
+    elif reason == "text_on_block":
+        lines.append(("ยืนยัน", (6, 6, 8, 8)))
+    elif reason == "uneven":
+        image.paste((255, 255, 255), (8, 8, 11, 11))
+    elif reason == "other_colour":
+        # The seed passes the cheap colour filter but its neighbours shift the median.
+        image.paste((83, 112, 211), kept.box)
+        image.putpixel((5, 5), (63, 112, 211))
+    assert color_block.matches(image, 5, 5, area, kept, lines).code == reason
+    assert color_block.find(image, area, kept, lines) is None
+    assert color_block.only(image, area, kept, lines) is None
+
+
+@pytest.mark.parametrize("channel", range(3))
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_swatch_limit_includes_the_boundary_on_each_channel_and_ignores_alpha(channel, sign):
+    image = Image.new("RGBA", (20, 20))
+    kept = Block(AREA, BLUE, 0.0)
+    colour = list(BLUE)
+    colour[channel] += sign * color_block.COLOUR
+    image.paste((*colour, 0), AREA)
+    assert color_block.only(image, AREA, kept, []).colour == tuple(colour)
+    assert not color_block.changed(image, kept)
+    colour[channel] += sign
+    image.paste((*colour, 255), AREA)
+    assert color_block.only(image, AREA, kept, []) is None
+    assert color_block.changed(image, kept)

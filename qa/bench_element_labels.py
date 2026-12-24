@@ -13,6 +13,7 @@ from timeit import Timer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from openskydive_bridge.element_labels import ElementLabels
+from openskydive_bridge.gate import needs_confirmation
 
 
 class AlwaysScan(OrderedDict):
@@ -20,6 +21,24 @@ class AlwaysScan(OrderedDict):
 
     def __bool__(self):
         return True
+
+
+def check_safety():
+    before, after = ElementLabels(), ElementLabels()
+    before._menu = AlwaysScan()
+    code = 'computer.app("Display").element(9).click()'
+    for tree, in_menu in (
+        ("Tree: full\n9 button โอนเงิน", False),
+        ("Tree: full\nPopup for window=1:\n9 menu item View", True),
+        ("Tree: diff\n~8 button View", True),
+        ("Tree: full\n9 button Next", False),
+    ):
+        before.saw(tree)
+        after.saw(tree)
+        assert vars(before) == vars(after)
+        assert after.in_menu(code) is in_menu
+        assert needs_confirmation("Next", code, label=after.of(code))
+    print("Both scans retain the Thai transfer warning and agree on menu membership after each read.")
 
 
 def compare(count):
@@ -44,6 +63,7 @@ def compare(count):
 
 if __name__ == "__main__":
     print(f"Python {platform.python_version()}, {platform.machine()}, median ms per warm read")
+    check_safety()
     print("Elements   always scan   current ms   speedup")
     for count in (100, 1000, 5000):
         compare(count)

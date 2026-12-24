@@ -1,7 +1,7 @@
 """Time only the colour check on synthetic pictures. No screen access, models or input.
 
 Run from the repository root with bridge/.venv/bin/python qa/bench_color_block.py.
-Numbers are median milliseconds per candidate, not desktop click rates.
+Numbers are median milliseconds per candidate or area scan, not desktop click rates.
 """
 
 import platform
@@ -15,7 +15,7 @@ from timeit import Timer
 from PIL import Image, ImageStat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from openskydive_bridge.color_block import MIN_SIDE, TOLERANCE, Block, Box, Why, _reach, grow
+from openskydive_bridge.color_block import COLOUR, MIN_SIDE, TOLERANCE, Block, Box, Why, _each, _reach, grow, matches
 
 
 # The original flood fill from openSkydive v0.3.0, kept here solely for the comparison.
@@ -76,6 +76,81 @@ def check_equivalence():
     print("5,000 seeded RGB/RGBA cases matched v0.3.0, including refusal codes")
 
 
+def checkpoint_search(image, area, kept, lines):
+    """The area scan from 627c399, using the same point checks as the current build."""
+    step = max(1, min(kept.size) // 2)
+    pixels = image.load()
+    looked = []
+    for y in range(area[1], area[3], step):
+        for x in range(area[0], area[2], step):
+            if any(b[0] <= x < b[2] and b[1] <= y < b[3] for b in looked):
+                continue
+            if any(abs(a - b) > COLOUR for a, b in zip(pixels[x, y][:3], kept.colour)):
+                continue
+            block = matches(image, x, y, area, kept, lines)
+            if not isinstance(block, str):
+                looked.append(block.box)
+                yield block
+                continue
+            grown = grow(image, x, y, _reach(kept, x, y, area))
+            if not isinstance(grown, str):
+                looked.append(grown.box)
+
+
+def measure(before, after, repeats):
+    timers = Timer(before), Timer(after)
+    samples = [[], []]
+    for i in range(7):
+        for j in (i % 2, 1 - i % 2):
+            samples[j].append(timers[j].timeit(number=repeats) * 1000 / repeats)
+    return map(median, samples)
+
+
+def check_search():
+    """Compare the ordered candidates on small clipped images with overlapping distractors."""
+    rng = Random(114)
+    kept = Block((4, 4, 12, 12), (80, 120, 160), 0.0)
+    for i in range(128):
+        image = Image.new("RGBA" if i % 2 else "RGB", (32, 32))
+        lines = []
+        for _ in range(4):
+            x, y = rng.randrange(24), rng.randrange(24)
+            box = (x, y, x + rng.randrange(5, 12), y + rng.randrange(5, 12))
+            pixel = list(kept.colour)
+            pixel[rng.randrange(3)] += rng.choice((-31, -30, 0, 30, 31))
+            image.paste(tuple(pixel), box)
+            if rng.randrange(5) == 0:
+                lines.append(("ยืนยัน", box))
+        args = image, (2, 2, 30, 30), kept, lines
+        if list(checkpoint_search(*args)) != list(_each(*args)):
+            raise AssertionError(f"Different search results for image {i}")
+    print("128 seeded RGB/RGBA area searches matched the checkpoint scan, including order")
+
+
+def compare_scans():
+    print("Area scan       627c399 ms    current ms    speedup")
+    kept = Block((0, 0, 16, 16), (47, 107, 255), 0.0)
+    area = (0, 0, 128, 128)
+    boxes = [(x, y, x + 16, y + 16) for y in range(8, 128, 32) for x in range(8, 128, 32)]
+    for case in ("single", "text", "specks", "ambiguous"):
+        image = Image.new("RGB", area[2:])
+        lines = []
+        for box in boxes[:-1]:
+            if case == "text":
+                image.paste(kept.colour, box)
+                lines.append(("ซื้อ", box))
+            elif case == "specks":
+                image.putpixel(box[:2], kept.colour)
+        eligible = boxes[-2:] if case == "ambiguous" else boxes[-1:]
+        for box in eligible:
+            image.paste(kept.colour, box)
+        expected = [Block(box, kept.colour, 0.0) for box in eligible]
+        args = image, area, kept, lines
+        assert list(checkpoint_search(*args)) == list(_each(*args)) == expected
+        before, after = measure(lambda: list(checkpoint_search(*args)), lambda: list(_each(*args)), 10)
+        print(f"{case:<14} {before:>11.3f} {after:>13.3f} {before/after:>9.2f}x")
+
+
 def main():
     print(f"Python {platform.python_version()}, Pillow {Image.__version__}, {platform.machine()}")
     check_equivalence()
@@ -89,13 +164,11 @@ def main():
         kept = original(image, point, point, area)
         bound = _reach(kept, point, point, area)  # same size limit as matches()
         assert grow(image, point, point, bound) == original(image, point, point, bound) == kept
-        timers = [Timer(lambda fn=fn: fn(image, point, point, bound)) for fn in (original, grow)]
-        times = [[], []]
-        for i in range(7):
-            for j in (i % 2, 1 - i % 2):
-                times[j].append(timers[j].timeit(number=20) * 1000 / 20)
-        before, after = map(median, times)
+        args = image, point, point, bound
+        before, after = measure(lambda: original(*args), lambda: grow(*args), 20)
         print(f"{side:>5} x {side:<6} {before:>11.3f} {after:>13.3f} {before/after:>9.2f}x")
+    check_search()
+    compare_scans()
 
 
 if __name__ == "__main__":
