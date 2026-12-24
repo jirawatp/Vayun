@@ -47,7 +47,8 @@ _HEADING_ALONE = re.compile(r"^[A-Za-z][A-Za-z ]*(?: \[([^\]\n]*)\])?:\s*$")
 _SEGMENT = re.compile(r"^(\d+) (\S.*)$")
 # The driver's headings of a read's parts, at a line's start (computer-use 8f79c0b, presentation/headers.py): a menu
 # or popup that belongs to a window ("Menu for window=0: ..."), and the other parts that end one.
-_HOSTED_MENU = re.compile(r"^(?:Menu|Popup) for window=\d+:")
+# Search the whole result for a possible heading. Only a match at the start of a line counts in _menu_items.
+_HOSTED_MENU = re.compile(r"(?:Menu|Popup) for window=\d+:")
 _PART = re.compile(r"^(?:Window \d+[:,; ]|(?:Menu|Popup|Content) (?:for window=\d+|source \d+):|Application content source "
                    r"|Interface source |Application content$|App: )")
 # A read's header starts it (headers.interface_header): one result may hold several reads.
@@ -167,10 +168,13 @@ class ElementLabels:
                 self._risky[number] = (earlier + [w for w in labels.risky if w not in earlier])[:RISKY_PER_ELEMENT]
             elif number in self._risky:
                 self._risky.move_to_end(number)  # seen again: let go no sooner than the ordinary table would
-        for number, in_menu in _menu_items(text).items():
-            self._menu.pop(number, None)
-            if in_menu:
-                self._menu[number] = None
+        # Parsing the parts a second time can only add entries under a hosted menu, or remove
+        # entries from an earlier read when their numbers reappear in an ordinary window.
+        if self._menu or _HOSTED_MENU.search(text):
+            for number, in_menu in _menu_items(text).items():
+                self._menu.pop(number, None)
+                if in_menu:
+                    self._menu[number] = None
         while len(self._menu) > MAX_ELEMENTS:
             self._menu.popitem(last=False)
         while len(self._words) > MAX_ELEMENTS:

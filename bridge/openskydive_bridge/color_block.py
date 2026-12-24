@@ -10,15 +10,14 @@ click is held to what the user saw when asked (the swatch and size from the firs
   median within ``COLOUR`` of it: a dimming overlay changes it), of the **same size** (each side
   within ``SIZE`` of the agreed one, at least ``SIZE_PX``), and **without a text line** in it.
 
-Pixels are read through Pillow only (CI has no numpy), and the growing is bounded, so a block costs
-a few thousand pixel reads.
+Pillow compares the colours inside the search box. The flood fill visits whole runs of neighbouring
+pixels instead of queueing each pixel in Python.
 """
 
-from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from PIL import ImageStat
+from PIL import Image, ImageChops, ImageOps, ImageStat
 
 TOLERANCE = 24  # per channel, from the point's colour, for a pixel to be in the block
 SPREAD = 18.0  # per channel standard deviation over the block's box
@@ -68,26 +67,37 @@ def grow(image, x: int, y: int, bound: Box) -> Block | Why:
     left, top, right, bottom = bound
     if not (left <= x < right and top <= y < bottom):
         return Why("the point is outside the area", "outside_area")
-    pixels = image.load()
-    seed = pixels[x, y][:3]
-    seen = {(x, y)}
-    queue = deque([(x, y)])
-    x0 = x1 = x
-    y0 = y1 = y
-    while queue:
-        px, py = queue.popleft()
-        for nx, ny in ((px + 1, py), (px - 1, py), (px, py + 1), (px, py - 1)):
-            if (nx, ny) in seen:
-                continue
-            if not (left <= nx < right and top <= ny < bottom):
-                if _near(pixels[nx, ny][:3] if 0 <= nx < image.width and 0 <= ny < image.height else None, seed):
-                    return Why("the block of the point's colour is larger than a target can be here", "too_large")
-                continue
-            if _near(pixels[nx, ny][:3], seed):
-                seen.add((nx, ny))
-                queue.append((nx, ny))
-                x0, x1, y0, y1 = min(x0, nx), max(x1, nx), min(y0, ny), max(y1, ny)
-    box = (x0, y0, x1 + 1, y1 + 1)
+    # Include one pixel beyond the bound to distinguish a block touching it from a block crossing it.
+    # A separate zero border stops the row searches at the edges of the actual picture.
+    ox, oy = max(0, left - 1), max(0, top - 1)
+    crop = image.crop((ox, oy, min(image.width, right + 1), min(image.height, bottom + 1)))
+    mask = _near_mask(crop, image.getpixel((x, y))[:3])
+    stride = mask.width
+    remaining = bytearray(mask.tobytes())
+    ox -= 1  # origin of the padded mask, in window coordinates
+    oy -= 1
+    start = (y - oy) * stride + x - ox
+    spans = [(start, start + 1)]
+    x0, y0, x1, y1 = x, y, x + 1, y + 1
+    while spans:
+        start, stop = spans.pop()
+        # Only runs overlapping the parent span are connected (never diagonals). Clear each
+        # whole run on first visit, even when the next row splits and then rejoins it.
+        while (point := remaining.find(1, start, stop)) != -1:
+            lo = remaining.rfind(0, 0, point) + 1
+            hi = remaining.find(0, point)
+            row, col = divmod(lo, stride)
+            px, py = ox + col, oy + row
+            end = px + hi - lo
+            if px < left or end > right or not top <= py < bottom:
+                return Why("the block of the point's colour is larger than a target can be here", "too_large")
+            x0, y0 = min(x0, px), min(y0, py)
+            x1, y1 = max(x1, end), max(y1, py + 1)
+            remaining[lo:hi] = bytes(hi - lo)
+            spans.append((lo - stride, hi - stride))
+            spans.append((lo + stride, hi + stride))
+            start = hi
+    box = (x0, y0, x1, y1)
     if box[2] - box[0] < MIN_SIDE or box[3] - box[1] < MIN_SIDE:
         return Why("the point is on something too small to be told by its colour", "too_small")
     crop = image.crop(box).convert("RGB")
@@ -95,8 +105,14 @@ def grow(image, x: int, y: int, bound: Box) -> Block | Why:
     return Block(box, tuple(int(v) for v in stat.median), max(stat.stddev))
 
 
-def _near(colour, seed) -> bool:
-    return colour is not None and all(abs(a - b) <= TOLERANCE for a, b in zip(colour, seed))
+def _near_mask(crop, seed):
+    """One where every RGB channel is within tolerance of the seed, zero elsewhere and around the edges."""
+    if crop.mode != "RGB":
+        crop = crop.convert("RGB")
+    red, green, blue = ImageChops.difference(crop, Image.new("RGB", crop.size, seed)).split()
+    largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    mask = largest.point([1] * (TOLERANCE + 1) + [0] * (255 - TOLERANCE))
+    return ImageOps.expand(mask, border=1, fill=0)
 
 
 def agreed(image, x: int, y: int, area: Box, lines) -> Block | Why:
