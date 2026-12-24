@@ -43,6 +43,10 @@ class ScriptedModel:
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
+            # Buffer small JSON replies with their headers. With the default unbuffered
+            # writer, a client can see the headers before the body has been submitted.
+            wbufsize = -1
+
             def log_message(self, *args: object) -> None:
                 return
 
@@ -73,6 +77,7 @@ class ScriptedModel:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                    self.wfile.flush()
                 except OSError:
                     return  # the client hung up: a stopped run
 
@@ -90,6 +95,7 @@ class ScriptedModel:
 
     def close(self) -> None:
         self._server.shutdown()
+        self._server.server_close()
 
 
 class Turn:
