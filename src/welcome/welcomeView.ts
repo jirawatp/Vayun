@@ -6,6 +6,7 @@ import { DEMO_MODEL, isDemoModel } from "../core/modelRef";
 import { keysLabel, type Platform } from "../core/shortcuts";
 import { createModelPicker, isReady, whileLocked, type ModelChoice, type ModelPickerApi } from "../settings/modelPicker";
 import { el, setShown, setText } from "../ui/dom";
+import { wordmark } from "../ui/brand";
 import { ProviderList } from "./providerList";
 import { CLOUD_SOURCES, VoiceChecklist, type CloudSource, type VoiceSetupApi, type VoiceSource } from "../ui/voiceChecklist";
 
@@ -72,12 +73,12 @@ type Step = PermissionStep | "model" | "voice" | "ready";
 
 const PERMISSION_PAGES: Record<PermissionStep, { title: string; body: string; name: string }> = {
   accessibility: {
-    title: "Let openSkydive use your apps",
-    body: `Accessibility lets the agent click and type for you. In the list that opens, turn on ${HELPER}: it is the helper openSkydive works through.`,
+    title: "Let Vayun use your apps",
+    body: `Accessibility lets the agent click and type for you. In the list that opens, turn on ${HELPER}: it is the helper Vayun works through.`,
     name: "Accessibility",
   },
   screen: {
-    title: "Let openSkydive see your screen",
+    title: "Let Vayun see your screen",
     body: `Screen Recording lets the agent see what it is doing. Turn on ${HELPER} in the list, as before.`,
     name: "Screen Recording",
   },
@@ -96,6 +97,7 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
   } catch (error) {
     root.replaceChildren(
       el("main", { class: "welcome" }, [
+        wordmark(),
         el("h1", {}, ["Finish setting up"]),
         el("p", {}, [error instanceof Error ? error.message : String(error)]),
         actions(button("Close", "primary", () => api.close())),
@@ -200,7 +202,7 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
     }
     return [
       el("h1", {}, ["Choose your model"]),
-      el("p", {}, [mac ? `Use a cloud provider or a model on this computer. ${later}` : `openSkydive looked for keys in your environment variables and the system keychain. ${later}`]),
+      el("p", {}, [mac ? `Use a cloud provider or a model on this computer. ${later}` : `Vayun looked for keys in your environment variables and the system keychain. ${later}`]),
       createModelPicker(api, { inUse: choice, saveLabel: "Save and continue", actions: [demo, skip], saved: chosen, ...list }),
       error,
       el("p", { class: "hint" }, [
@@ -211,13 +213,18 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
 
   function readyPage(): HTMLElement[] {
     const howDemo = el("p", {}, [
-      `Demo is on: it plays a scripted task. No model runs, nothing is sent over the network, and nothing is clicked or typed. Press `,
+      "Demo is on. The mic starts off. No model runs, and the scripted task sends nothing over the network. It never clicks or types in your apps.",
+    ]);
+    const tryDemo = el("p", {}, [
+      "Press ",
       el("kbd", {}, [shortcut]),
-      `, then type anything to play it. The mic starts off. To use a local or cloud model, go to Settings → Models.`,
+      ", then type anything to play the demo. Press ",
+      el("kbd", {}, ["Esc"]),
+      " twice to stop. To use a local or cloud model, go to Settings → Models.",
     ]);
     if (isDemoModel(choice.model)) {
       const choose = mac ? [] : [button("Choose a model", "", () => go(-1))];
-      return [el("h1", {}, ["You're set"]), howDemo, actions(button("Start", "primary", () => api.close()), ...choose)];
+      return [el("h1", {}, ["You're set"]), howDemo, tryDemo, actions(button("Start", "primary", () => api.close()), ...choose)];
     }
     const missing = [
       ...(granted.accessibility ? [] : ["Accessibility"]),
@@ -247,7 +254,8 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
 
   function render(): void {
     const step = steps[index] ?? "ready";
-    root.replaceChildren(el("main", { class: "welcome" }, [progress(), ...pages[step]()]));
+    const header = el("header", {}, [wordmark(), progress()]);
+    root.replaceChildren(el("main", { class: "welcome" }, [header, ...pages[step]()]));
     root.querySelector<HTMLElement>("select")?.focus();
   }
 

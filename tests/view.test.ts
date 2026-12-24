@@ -621,7 +621,7 @@ describe("private mode", () => {
 });
 
 describe("when listening stops on its own", () => {
-  const WHY = "Dictation is off on this Mac. Turn it on in System Settings → Keyboard → Dictation, then reopen openSkydive.";
+  const WHY = "Dictation is off on this Mac. Turn it on in System Settings → Keyboard → Dictation, then reopen Vayun.";
   const prompt = state([{ type: "ui/open" }]);
   const note = (): HTMLElement => root.querySelector<HTMLElement>("[data-part=voice-note]") as HTMLElement;
 
@@ -1164,7 +1164,7 @@ describe("a question's picture", () => {
     const target = "the <script>alert(1)</script> cell";
     live([...working, ask(PNG, { screen_text, target })]);
     const block = (part: string): HTMLElement => root.querySelector(`[data-part=${part}]`) as HTMLElement;
-    expect(block("question-block").querySelector(".ask-label")?.textContent).toBe("openSkydive");
+    expect(block("question-block").querySelector(".ask-label")?.textContent).toBe("Vayun");
     expect(block("screen-text").querySelector(".ask-label")?.textContent).toBe("Text in the area, as read from your window");
     expect(block("target").querySelector(".ask-label")?.textContent).toBe("The assistant describes it as");
     expect([...block("screen-text").querySelectorAll("li")].map((li) => li.textContent)).toEqual(screen_text);
@@ -1914,13 +1914,13 @@ describe("an area agreement", () => {
   });
 
   it("shows a notice when the bar could not be made clickable again", () => {
-    const notice = "openSkydive could not be made clickable again: the bar may not take clicks. Restart it if it stays so.";
+    const notice = "Vayun could not be made clickable again: the bar may not take clicks. Restart it if it stays so.";
     show(state([...started, busy, { type: "hands", task: "t1", state: "free", agreement: "a1", notice }]));
     expect(text("[data-part=pill] [data-part=title]")).toBe(notice);
   });
 
   it("keeps a question's title over that notice, which goes under it", () => {
-    const notice = "openSkydive could not be made clickable again: the bar may not take clicks. Restart it if it stays so.";
+    const notice = "Vayun could not be made clickable again: the bar may not take clicks. Restart it if it stays so.";
     show(
       state([
         ...started,
@@ -2600,7 +2600,7 @@ describe("the voice alert on the pill", () => {
   });
 
   it("gives way to a failed restore notice", () => {
-    const notice = "openSkydive could not be made clickable again: the bar may not take clicks. Restart it if it stays so.";
+    const notice = "Vayun could not be made clickable again: the bar may not take clicks. Restart it if it stays so.";
     show(state([...working, voiceOn, alert, { type: "hands", task: "t1", state: "free", agreement: "a1", notice }]));
     expect(text("[data-part=pill] [data-part=title]")).toBe(notice);
   });

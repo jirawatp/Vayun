@@ -2,6 +2,7 @@ import { historyMeta, inSentenceCase } from "../core/format";
 import { DEMO_MODEL, formatModelRef, isDemoModel } from "../core/modelRef";
 import { ACTIONS, findClashes, isGlobal, keysLabel, keysOf, type Action, type Bindings, type Platform } from "../core/shortcuts";
 import { el } from "../ui/dom";
+import { wordmark } from "../ui/brand";
 import { VOICE_UNAVAILABLE } from "../ui/voice";
 import type { View } from "../core/overlayState";
 import type { Appearance, HistoryItem, Language, Settings, SettingsApi, UpdateStatus } from "./api";
@@ -56,6 +57,7 @@ const barPlaces = (platform: Platform): [Appearance, string][] => [
 export const LANGUAGES: [Language, string][] = [
   ["auto", "Automatic"],
   ["en", "English"],
+  ["th", "ไทย"],
   ["zh-CN", "中文（简体）"],
   ["ja", "日本語"],
   ["ko", "한국어"],
@@ -91,7 +93,7 @@ function segments<T extends string>(name: string, label: string, options: [T, st
 
 /** The running version, and the newer release with its Download button when there is one. */
 function updateLine(status: UpdateStatus, download: () => Promise<void>): HTMLElement {
-  const line = el("div", { "data-part": "update" }, [el("p", {}, [`openSkydive ${status.current}`])]);
+  const line = el("div", { "data-part": "update" }, [el("p", {}, [`Vayun ${status.current}`])]);
   if (status.available === null) return line;
   const button = el("button", { type: "button", class: "btn primary" }, ["Download"]);
   button.addEventListener("click", () => {
@@ -289,7 +291,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           where.append(alert(`The system did not change Start at login. It is still ${now ? "on" : "off"}.`));
         }
       });
-      row.replaceChildren(field(label, input, "Opens openSkydive when you sign in. The microphone stays off and no task starts."));
+      row.replaceChildren(field(label, input, "Opens Vayun when you sign in. The microphone stays off and no task starts."));
       return on;
     };
     await fill();
@@ -350,7 +352,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
         picker,
         saved,
         el("p", { class: "hint" }, [
-          "Demo plays a scripted task so you can see openSkydive work with no key. No model runs, nothing is sent over the network, and nothing is clicked or typed.",
+          "Demo plays a scripted task so you can see Vayun work with no key. No model runs, nothing is sent over the network, and nothing is clicked or typed.",
         ]),
       );
       into.append(el("h3", {}, ["Fast local model"]), localModelLine());
@@ -469,7 +471,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           failed: (message) => into.append(alert(message)),
         }),
         toggle("Keep history", "keepHistory", "What you asked and how it ended. No screenshots.", into),
-        toggle("Let other agents use openSkydive (MCP)", "mcpEnabled", "Lets tools like Claude Code start tasks here.", into),
+        toggle("Let other agents use Vayun (MCP)", "mcpEnabled", "Lets tools like Claude Code start tasks here.", into),
       );
     },
     notes: (into) => notesPane(into, api),
@@ -504,10 +506,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     },
   };
 
-  const brand = el("div", { class: "brand" }, [
-    el("img", { src: "/brand/logo.svg", alt: "", width: "28", height: "28" }),
-    el("span", {}, ["openSkydive"]),
-  ]);
+  const brand = wordmark();
 
   const render = async (): Promise<void> => {
     nav.replaceChildren(

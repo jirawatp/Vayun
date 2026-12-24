@@ -180,7 +180,7 @@ describe("model picker", () => {
   it("uses the address from the shell when none is entered, and says so", async () => {
     api.addressFound = true;
     await open({ provider: "custom", model: "my-model" });
-    expect(control("Address").placeholder).toBe("OPENSKYDIVE_API_BASE is set");
+    expect(control("Address").placeholder).toBe("VAYUN_API_BASE is set");
     await save();
     expect(saved).toEqual([{ model: { provider: "custom", model: "my-model" }, customAddress: null }]);
   });

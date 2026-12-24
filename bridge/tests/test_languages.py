@@ -30,7 +30,15 @@ def test_a_line_carries_a_language_only_as_a_short_tag(kind, fields):
 def test_a_tag_this_bridge_does_not_know_is_automatic():
     assert language("tlh") is None and language(None) is None and language(7) is None
     assert language("zh-CN").name == "Simplified Chinese"
-    assert set(TAGS) == {"en", "zh-CN", "ja", "ko", "es", "fr", "de"}
+    assert set(TAGS) == {"en", "th", "zh-CN", "ja", "ko", "es", "fr", "de"}
+
+
+def test_thai_uses_the_thailand_locale_and_preserves_the_request():
+    picked = language("th")
+    assert picked.name == "Thai" and picked.bcp47 == "th-TH"
+    task = "สรุปขั้นตอนการเปิดเครื่องคิดเลข"
+    text = with_preamble("guide", task, language=picked.name)
+    assert request_in("guide", text) == task and "Thai" in request_of(text)
 
 
 @pytest.mark.parametrize("tag", TAGS)

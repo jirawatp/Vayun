@@ -227,7 +227,7 @@ class Optional {
 const PREVIEW_ALT = "The area the clicks are limited to";
 export const PICTURE_MISSING = "No picture of the area could be shown, so this cannot be allowed.";
 export const OPEN_TO_REVIEW = "Open the panel to review";
-const BRIDGE_LABEL = "openSkydive";
+const BRIDGE_LABEL = "Vayun";
 const SCREEN_TEXT_LABEL = "Text in the area, as read from your window";
 const TARGET_LABEL = "The assistant describes it as";
 /** The scroll hint, naming the question's own allow button. */

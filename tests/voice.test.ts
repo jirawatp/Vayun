@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { initialState, reduce, type OverlayInput, type OverlayState } from "../src/core/overlayState";
 import type { AgentCommand, AgentEvent } from "../src/core/protocol";
 import { Controller } from "../src/ui/controller";
@@ -276,6 +276,7 @@ describe("speechLocale", () => {
     expect(speechLocale("en", "zh-CN")).toBe("en-US");
     expect(speechLocale("fr", "fr-CA")).toBe("fr-CA");
     expect(speechLocale("ja", "en-US")).toBe("ja-JP");
+    expect(speechLocale("th", "en-US")).toBe("th-TH");
   });
 
   it("listens for Simplified Chinese when it is picked, whatever the system's Chinese", () => {
@@ -355,6 +356,19 @@ class FakeShell {
 }
 
 describe("NativeSpeechSource", () => {
+  it("keeps arbitrary driver errors out of the console", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const refusing: VoiceShell = { invoke: async () => { throw new Error("private driver details"); }, listen: () => () => {} };
+      const source = new NativeSpeechSource(refusing, { available: true, reason: null }, "en-US");
+      source.start(() => {});
+      await expect.poll(() => source.stopped).not.toBeNull();
+      expect(warn.mock.calls.flat().map(String).join(" ")).not.toContain("private driver details");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("says so when the app cannot start listening, unless it was stopped meanwhile", async () => {
     const refusing: VoiceShell = { invoke: async (command) => { if (command === "voice_start") throw new Error("no"); }, listen: () => () => {} };
     const source = new NativeSpeechSource(refusing, { available: true, reason: null }, "en-US");
@@ -435,7 +449,7 @@ describe("NativeSpeechSource", () => {
     const ended: string[] = [];
     const voice = new VoiceLink(source, { heard: () => {}, submit: () => {}, ended: (why) => ended.push(why) });
     voice.update(prompt);
-    const why = "Dictation is off on this Mac. Turn it on in System Settings → Keyboard → Dictation, then reopen openSkydive. You can type instead.";
+    const why = "Dictation is off on this Mac. Turn it on in System Settings → Keyboard → Dictation, then reopen Vayun. You can type instead.";
     shell.emit("voice-ended", { reason: why, kind: "lasting" });
     expect(ended).toEqual([why]);
     expect([source.available, source.reason, source.stopped]).toEqual([false, why, why]);

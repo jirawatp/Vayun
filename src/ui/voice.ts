@@ -9,6 +9,7 @@ const localeNow = (locale: Locale): string => (typeof locale === "string" ? loca
 /** Each picked language's region when the system's own locale is another language. */
 const REGIONS: Record<Exclude<Language, "auto">, string> = {
   en: "en-US",
+  th: "th-TH",
   "zh-CN": "zh-CN",
   ja: "ja-JP",
   ko: "ko-KR",
@@ -274,8 +275,8 @@ export class NativeSpeechSource implements SpeechSource, VoiceInfo {
       }),
     ];
     const session = this.unlisten;
-    this.shell.invoke("voice_start", { locale: localeNow(this.locale) }).catch((error: unknown) => {
-      console.warn(`Voice did not start: ${String(error)}`);
+    this.shell.invoke("voice_start", { locale: localeNow(this.locale) }).catch(() => {
+      console.warn("Vayun could not start dictation.");
       if (this.unlisten !== session) return;
       this.stoppedWhy = NOT_STARTED;
       this.stop();

@@ -1136,6 +1136,7 @@ describe("the voice that starts with the bar", () => {
     build({}, () => Promise.reject(new Error("no answer")));
     await opens();
     expect([turnedOn(), takesDictation(last()), told.mock.calls.length]).toEqual([[], true, 1]);
+    expect(told.mock.calls.flat().map(String).join(" ")).not.toContain("no answer");
     told.mockRestore();
   });
 

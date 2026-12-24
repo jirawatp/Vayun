@@ -70,6 +70,6 @@ export function createMascotView(root: HTMLElement, shell: Invoker, schedule: Sc
       const replay = pose === "sleepy" ? `?crash=${++crashes}` : "";
       picture.setAttribute("src", `/mascot/glide-${pose}.svg${replay}`);
     }
-    button.setAttribute("aria-label", line === "" ? "openSkydive: ready. Click to open." : `openSkydive: ${line}`);
+    button.setAttribute("aria-label", line === "" ? "Vayun: ready. Click to open." : `Vayun: ${line}`);
   };
 }

@@ -47,6 +47,21 @@ afterEach(() => {
   clearMocks();
 });
 
+it("keeps failed IPC details out of the console", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe(): void {} });
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    app("windows", [], (command) => {
+      if (command === "bar_listening") throw new Error("private IPC details");
+    });
+    await open("bar");
+    await expect.poll(() => error.mock.calls.length).toBe(1);
+    expect(error.mock.calls.flat().map(String).join(" ")).not.toContain("private IPC details");
+  } finally {
+    error.mockRestore();
+  }
+});
+
 describe.each(["windows", "mac"])("on %s", (platform) => {
   let asked: string[];
   beforeEach(() => app(platform, (asked = [])));

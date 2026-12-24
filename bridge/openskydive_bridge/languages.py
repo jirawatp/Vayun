@@ -23,6 +23,7 @@ class Language:
 
 LANGUAGES: dict[str, Language] = {
     "en": Language("English", "en-US", "The speaker mostly talks in English."),
+    "th": Language("Thai", "th-TH", "ผู้พูดใช้ภาษาไทยเป็นหลักและอาจพูดภาษาอังกฤษแทรกบ้าง"),
     "zh-CN": Language("Simplified Chinese", "cmn-Hans-CN", "说话人主要讲普通话，有时夹杂英文。"),
     "ja": Language("Japanese", "ja-JP", "話者は主に日本語で話し、ときどき英語を交えます。"),
     "ko": Language("Korean", "ko-KR", "화자는 주로 한국어로 말하고, 가끔 영어를 섞어 씁니다."),

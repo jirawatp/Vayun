@@ -161,7 +161,7 @@ export class VoiceChecklist {
         action("Use this key", () => void this.change(() => this.choose(id as VoiceSource)))];
     }
     const provider = PROVIDER_LIST.find(({ keyVariable }) => keyVariable === variables[0]);
-    if (provider === undefined) return [`Set ${variables.join(", ")} in your shell, then start openSkydive again.`];
+    if (provider === undefined) return [`Set ${variables.join(", ")} in your shell, then start Vayun again.`];
     return this.keyField(id as VoiceSource, provider.keyVariable as string, keyName, provider.keyPage);
   }
 

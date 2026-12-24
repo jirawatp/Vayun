@@ -219,7 +219,8 @@ describe("navigation", () => {
 describe("updates", () => {
   it("shows the running version when no newer release was found", async () => {
     await open("updates");
-    expect(text()).toContain("openSkydive 0.1.0");
+    expect(root.querySelector(".brand")?.textContent).toBe("Vayun");
+    expect(text()).toContain("Vayun 0.1.0");
     expect(text()).not.toContain("Update available");
     expect(root.querySelector("[data-part=update] button")).toBeNull();
   });
@@ -262,7 +263,7 @@ describe("models", () => {
     api.localModel = {
       status: "warn",
       text: "Fast local model: off: no local model backend: PyTorch is not installed (torch missing).",
-      fix: "To turn on the fast local model, see https://github.com/ThinkFlowLab/openSkydive/blob/main/docs/local-model.md#with-the-installed-app",
+      fix: "To turn on the fast local model, see https://github.com/jirawatp/Vayun/blob/vayun/preview/docs/local-model.md#with-the-installed-app",
     };
     await open("models");
     const line = root.querySelector("[data-part=local-model]");
@@ -720,12 +721,16 @@ describe("appearance", () => {
     const select = byLabel<HTMLSelectElement>("My language");
     expect(select.value).toBe("auto");
     expect([...select.options].map((option) => option.textContent)).toEqual([
-      "Automatic", "English", "中文（简体）", "日本語", "한국어", "Español", "Français", "Deutsch",
+      "Automatic", "English", "ไทย", "中文（简体）", "日本語", "한국어", "Español", "Français", "Deutsch",
     ]);
     select.value = "zh-CN";
     select.dispatchEvent(new Event("change"));
     await flush();
     expect(api.saved.at(-1)?.language).toBe("zh-CN");
+    select.value = "th";
+    select.dispatchEvent(new Event("change"));
+    await flush();
+    expect(api.saved.at(-1)?.language).toBe("th");
   });
 
   it("shows the language still in effect when the core refuses the change", async () => {
@@ -769,7 +774,7 @@ describe("start at login", () => {
     await open("appearance");
     expect(box().checked).toBe(false);
     expect(box().disabled).toBe(false);
-    expect(text()).toContain("Opens openSkydive when you sign in. The microphone stays off and no task starts.");
+    expect(text()).toContain("Opens Vayun when you sign in. The microphone stays off and no task starts.");
   });
 
   it("is on when the system has the login item", async () => {
@@ -1111,7 +1116,7 @@ describe("privacy and safety", () => {
     await open("privacy");
     change(byLabel("Private mode"), true);
     await flush();
-    change(byLabel("Let other agents use openSkydive (MCP)"), true);
+    change(byLabel("Let other agents use Vayun (MCP)"), true);
     await flush();
     expect(api.saved.at(-1)).toMatchObject({ privateMode: true, mcpEnabled: true });
   });

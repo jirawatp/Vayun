@@ -721,8 +721,8 @@ describe("an area agreement, while the bar lets clicks through", () => {
   });
 
   it("keeps the core's notice when the bar could not be made clickable again", () => {
-    const state = run([busy, { ...free, notice: "openSkydive could not be made clickable again" }], working());
-    expect(state).toMatchObject({ hands: null, handsNotice: "openSkydive could not be made clickable again" });
+    const state = run([busy, { ...free, notice: "Vayun could not be made clickable again" }], working());
+    expect(state).toMatchObject({ hands: null, handsNotice: "Vayun could not be made clickable again" });
   });
 });
 

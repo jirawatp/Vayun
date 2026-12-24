@@ -115,10 +115,10 @@ const click = async (label: string): Promise<void> => {
 describe("welcome", () => {
   it("asks for Accessibility first, then Screen Recording, then the model", async () => {
     await start();
-    expect(title()).toBe("Let openSkydive use your apps");
+    expect(title()).toBe("Let Vayun use your apps");
     expect(root.textContent).toContain("Step 1 of 4");
     await click("Not now");
-    expect(title()).toBe("Let openSkydive see your screen");
+    expect(title()).toBe("Let Vayun see your screen");
     await click("Not now");
     expect(title()).toBe("Choose your model");
   });
@@ -141,7 +141,7 @@ describe("welcome", () => {
     await timer.advance(1000);
     expect(root.textContent).toContain("Done");
     await timer.advance(600);
-    expect(title()).toBe("Let openSkydive see your screen");
+    expect(title()).toBe("Let Vayun see your screen");
   });
 
   it("offers a reset when the permission still does not arrive", async () => {
@@ -157,7 +157,7 @@ describe("welcome", () => {
     api.granted.accessibility = true;
     await timer.advance(1000);
     await timer.advance(STALE_MS);
-    expect(title()).toBe("Let openSkydive see your screen");
+    expect(title()).toBe("Let Vayun see your screen");
     expect(root.textContent).not.toContain("Reset and ask again");
   });
 
@@ -216,7 +216,7 @@ describe("welcome", () => {
     api.granted.accessibility = true;
     await timer.advance(1000);
     await timer.advance(600);
-    expect(title()).toBe("Let openSkydive see your screen");
+    expect(title()).toBe("Let Vayun see your screen");
   });
 
   it("stops checking once it has left the permission pages", async () => {
@@ -234,7 +234,7 @@ describe("welcome", () => {
   it("skips what is already in place", async () => {
     api.granted = { accessibility: true, screen: false };
     await start();
-    expect(title()).toBe("Let openSkydive see your screen");
+    expect(title()).toBe("Let Vayun see your screen");
     expect(root.textContent).toContain("Step 1 of 3");
   });
 
@@ -456,7 +456,10 @@ describe.each(["windows", "linux"] as const)("setup on %s", (platform) => {
     const check = api.keyStatus;
     api.keyStatus = (provider) => { checks++; return check(provider); };
     await start();
+    expect(root.querySelector(".brand")?.textContent).toBe("Vayun");
+    expect(root.querySelector(".brand img")?.getAttribute("src")).toBe("/brand/logo.svg");
     expect(root.textContent).toContain("The mic starts off");
+    expect(root.textContent).toContain("Esc twice to stop");
     expect(checks).toBe(0);
     await click("Choose a model");
     expect(title()).toBe("Choose your model");

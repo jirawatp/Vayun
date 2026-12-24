@@ -271,8 +271,8 @@ export class Controller {
       this.toggleLiveVoice({ type: "toggleLiveVoice", provider, screen, screenIdle });
       this.barVoice = "connecting";
       this.limitConnecting();
-    } catch (error) {
-      console.error("openSkydive: could not tell whether cloud voice starts with the bar", error);
+    } catch {
+      console.error("Vayun could not check whether cloud voice starts with the bar.");
     }
   }
 
@@ -316,7 +316,7 @@ export class Controller {
   }
 
   /**
-   * A driven task's steps come from another agent through MCP; openSkydive's own agent runs none of them. `remote`:
+   * A driven task's steps come from another agent through MCP; Vayun's own agent runs none of them. `remote`:
    * the waiting request of another agent this starts; the start names it, or the core hears it was not taken up.
    * Only the person's own words change a running task's course; another agent's request never does.
    */

@@ -1,4 +1,4 @@
-//! "My language" in Settings: the language the person speaks and writes to openSkydive in. Automatic, the default,
+//! "My language" in Settings: the language the person speaks and writes to Vayun in. Automatic, the default,
 //! leaves each model to guess as before. A picked language goes to the bridge as `language` on each request (the task
 //! model is told to answer in it) and on the cloud voice switch (each voice's speech recognition is told it).
 
@@ -12,6 +12,8 @@ pub enum Language {
     Auto,
     #[serde(rename = "en")]
     English,
+    #[serde(rename = "th")]
+    Thai,
     #[serde(rename = "zh-CN")]
     SimplifiedChinese,
     #[serde(rename = "ja")]
@@ -32,6 +34,7 @@ impl Language {
         Some(match self {
             Language::Auto => return None,
             Language::English => "en",
+            Language::Thai => "th",
             Language::SimplifiedChinese => "zh-CN",
             Language::Japanese => "ja",
             Language::Korean => "ko",
@@ -98,6 +101,7 @@ mod tests {
         let follow_up = r#"{"dir":"command","type":"follow_up","task":"t1","text":"继续"}"#;
         let voice = r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"}"#;
         assert_eq!(parsed(&with_language(START.into(), Language::English))["language"], "en");
+        assert_eq!(parsed(&with_language(START.into(), Language::Thai))["language"], "th");
         assert_eq!(parsed(&with_language(follow_up.into(), Language::SimplifiedChinese))["language"], "zh-CN");
         assert_eq!(parsed(&with_language(voice.into(), Language::Japanese))["language"], "ja");
         assert_eq!(parsed(&with_language(START.into(), Language::English))["text"], "Export");
@@ -133,6 +137,7 @@ mod tests {
     fn every_language_has_the_tag_the_bridge_reads() {
         let all = [
             (Language::English, "en"),
+            (Language::Thai, "th"),
             (Language::SimplifiedChinese, "zh-CN"),
             (Language::Japanese, "ja"),
             (Language::Korean, "ko"),

@@ -52,12 +52,12 @@ describe("createMascotView", () => {
 
   it("describes what is happening for screen readers", () => {
     show(state(working));
-    expect(root.querySelector("button")?.getAttribute("aria-label")).toBe("openSkydive: Clicking Export");
+    expect(root.querySelector("button")?.getAttribute("aria-label")).toBe("Vayun: Clicking Export");
   });
 
   it("says it is ready when idle", () => {
     show(initialState());
-    expect(root.querySelector("button")?.getAttribute("aria-label")).toBe("openSkydive: ready. Click to open.");
+    expect(root.querySelector("button")?.getAttribute("aria-label")).toBe("Vayun: ready. Click to open.");
   });
 
   it("shows only its pose, and leaves the words to the bar", () => {

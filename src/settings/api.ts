@@ -14,7 +14,7 @@ export type BrainId = "qwen-omni" | "gemini-live";
 export type TaskModel = "configured" | BrainId;
 
 /** "My language": the language the person speaks and types in, as a tag; "auto" lets each model guess (src-tauri/src/language.rs). */
-export type Language = "auto" | "en" | "zh-CN" | "ja" | "ko" | "es" | "fr" | "de";
+export type Language = "auto" | "en" | "th" | "zh-CN" | "ja" | "ko" | "es" | "fr" | "de";
 
 /** Mirrors `Settings` in src-tauri/src/settings.rs. */
 export interface Settings {
@@ -80,7 +80,7 @@ export interface KeyStatus {
   found: boolean;
   /** Where the key is; an environment variable wins over a saved key. Null without a key. */
   source: "environment" | "keychain" | null;
-  /** Whether OPENSKYDIVE_API_BASE gives an address for a provider without one of its own. */
+  /** Whether VAYUN_API_BASE gives an address for a provider without one of its own. */
   addressFound: boolean;
 }
 
@@ -140,7 +140,7 @@ export interface SettingsApi extends NotesApi {
   runningApps(): Promise<string[]>;
   /** Takes several seconds: the check starts the agent's runtime. */
   localModelStatus(): Promise<LocalModelStatus>;
-  /** Whether the system has openSkydive's login item switched on. Rejects with a message a person can read. */
+  /** Whether the system has Vayun's login item switched on. Rejects with a message a person can read. */
   startAtLogin(): Promise<boolean>;
   /** Adds or removes the login item. Rejects with a message a person can read. */
   setStartAtLogin(on: boolean): Promise<void>;

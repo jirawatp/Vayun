@@ -8,6 +8,11 @@ describe("the speaker button's saved choice", () => {
 
   it("is on before anybody chose", () => expect(loadVoiceSound(storage)).toBe(true));
 
+  it("uses a separate storage key for Vayun", () => {
+    saveVoiceSound(storage, false);
+    expect([...kept]).toEqual([["vayun.voiceSound", "off"]]);
+  });
+
   it("comes back as it was left", () => {
     for (const on of [false, true]) {
       saveVoiceSound(storage, on);

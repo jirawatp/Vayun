@@ -54,7 +54,7 @@
 {"dir":"command","type":"voice_pcm","pcm":"AAA="}
 {"dir":"command","type":"voice_device_failed"}
 {"dir":"command","type":"voice_device_failed","reason":"Echo cancellation could not start: The operation couldn’t be completed. (com.apple.coreaudio.avfaudio error -10875.)"}
-{"dir":"command","type":"voice_device_failed","reason":"The microphone is off for openSkydive. Turn it on in System Settings → Privacy & Security → Microphone, or type instead.","denied":true}
+{"dir":"command","type":"voice_device_failed","reason":"The microphone is off for Vayun. Turn it on in System Settings → Privacy & Security → Microphone, or type instead.","denied":true}
 {"dir":"command","type":"voice_device_failed","reason":"The microphone is off for desktop apps. Turn on \"Let desktop apps access your microphone\" in Settings → Privacy & security → Microphone, or type instead.","denied":true}
 {"dir":"event","type":"voice_audio","pcm":"AAA="}
 {"dir":"event","type":"voice_cut"}
@@ -88,5 +88,6 @@
 {"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openrouter","voice_screen":true,"voice_screen_idle":true,"voice_answers":true}
 {"dir":"event","type":"live_voice","on":true,"connected":true,"spent_usd":0.0031,"reason":"","voice_provider":"openrouter"}
 {"dir":"command","type":"start","task":"t5","text":"Open Notepad and write the date","mode":"act","language":"en"}
+{"dir":"command","type":"start","task":"th1","text":"สรุปขั้นตอนการเปิดเครื่องคิดเลข","mode":"guide","language":"th"}
 {"dir":"command","type":"follow_up","task":"t5","text":"继续","language":"zh-CN"}
 {"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai","voice_screen":true,"voice_screen_idle":true,"voice_answers":true,"language":"zh-CN"}

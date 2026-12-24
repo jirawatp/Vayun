@@ -154,7 +154,7 @@ class ModelPicker {
   }
 
   private showKey(status: KeyStatus | null): void {
-    this.address.placeholder = status?.addressFound === true ? "OPENSKYDIVE_API_BASE is set" : "https://your-server/v1";
+    this.address.placeholder = status?.addressFound === true ? "VAYUN_API_BASE is set" : "https://your-server/v1";
     this.note.classList.toggle("ok", status !== null && status.found);
     const noteOf = this.options.chooser === undefined ? keyNote : sourceNote;
     this.note.textContent = status === null ? "Could not check the API key." : noteOf(this.provider, status);
