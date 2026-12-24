@@ -704,6 +704,20 @@ async def test_the_counter_s_paid_button_is_still_reached_by_clicks_the_gate_can
     assert driver.paid == 0
 
 
+async def test_confirm_all_blocks_a_refused_point_even_when_the_canvas_has_no_label():
+    driver = CounterDriver(stock=0)
+    step = COUNTER + "app.click(at=app.point((830, 298)))\nprint(app.read().text)"
+    agent = CounterAgent(driver, step)
+    overlay = Overlay(agent, confirm=True, confirm_all=True)
+    await overlay.start()
+    await overlay.until("confirm")
+    assert driver.calls == 0
+    await overlay.send("answer", task="t1", id="c1", allow=False)
+    await overlay.until("done")
+    assert len(overlay.of("confirm")) == 1
+    assert driver.calls == driver.paid == 0
+
+
 @pytest.mark.parametrize("code", [
     "for _ in range(3):\n    app.element(3).click()",
     "for i in range(3):\n    p = (830, 298)\n    app.click(at=p)",  # assigned in the loop, but the same each turn

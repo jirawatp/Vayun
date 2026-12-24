@@ -576,11 +576,15 @@ async def test_speech_cuts_the_brain_s_reply_and_it_is_asked_for_again_after_the
 
 
 async def test_calls_that_come_after_the_cut_are_answered_as_not_run_and_a_cancelled_one_not_at_all():
-    async with gemini(Model([asyncio.Event()])) as server:
+    model = Model([asyncio.Event()])
+    async with gemini(model) as server:
         session = session_on(server)
         ear, brain = await Ear(session, lambda: True).open(), await hands_on(session)
         asking = asyncio.create_task(ask(brain))
-        await until(lambda: server.last.turns)
+        # The fake records the turn before scheduling its reply. Wait until the generator
+        # has reset _begun and consumed the scripted step, or it can erase our simulated
+        # in-flight reply and send no turnComplete when interrupted.
+        await until(lambda: server.last.turns and not model.task)
         server.last.reading.clear()  # they speak, and the server does not know yet
         await ear.say("wait", end=False)
         server.last._begun = True

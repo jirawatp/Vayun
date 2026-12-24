@@ -11,6 +11,9 @@ Vayun starts in **Demo** with scripted responses, no model and no desktop action
 and pause on input are enabled. The microphone, cloud voice, voice approvals, task history, MCP and
 update checks start off. Switching to a real model changes what the agent can see and do. Confirm All
 covers proposed actions. It does not promise approval before each model request or background read.
+Keep Confirm All on. A canvas can redraw a paid button under the same coordinates without exposing
+an accessibility label. With Confirm All off, the risk check can miss those clicks. Inspect the
+current target before accepting an action, even if the proposed title sounds harmless.
 
 The bundle ID and keychain service are both `com.jirawatp.vayun`. Vayun does not import openSkydive
 settings or keychain entries. Provider environment variables can still be shared in a real session.
