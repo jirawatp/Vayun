@@ -41,7 +41,7 @@ class Overlay:
 
     def __init__(
         self, agent, confirm=True, confirm_all=False, keys_timeout=1.0, hands_off=None, watch_every=0.005, scope=EveryApp(),
-        foreground=None, show=None,
+        foreground=None, show=None, hands_off_factory=None,
     ):
         self.events = []
         self.session = Session(
@@ -52,6 +52,7 @@ class Overlay:
             confirm_all=confirm_all,
             keys_timeout=keys_timeout,
             hands_off=hands_off,
+            hands_off_factory=hands_off_factory,
             watch_every=watch_every,
             foreground=foreground,
             show=show,
@@ -647,6 +648,56 @@ class Hands:
 
     def user_active(self):
         return self.active
+
+
+async def test_live_pause_on_input_wakes_a_disabled_monitor_and_preserves_the_pause_until_resume():
+    hands = Hands(active=True)
+    unblock = asyncio.Event()
+
+    async def run(on_event, authorize):
+        await unblock.wait()
+        assert await authorize(*CLICK) is None
+        return "done"
+
+    agent = Scripted(run)
+    overlay = Overlay(agent, hands_off_factory=lambda: hands)
+    await overlay.start()
+    await overlay.quiet()
+    assert not overlay.of("paused") and hands.starts == 0
+    await overlay.send("input_settings", confirm_all=False, confirm_risky=True, pause_on_input=True)
+    await overlay.until("paused")
+    await overlay.send("input_settings", confirm_all=False, confirm_risky=True, pause_on_input=False)
+    unblock.set()
+    await overlay.quiet()
+    assert not overlay.of("resumed") and not overlay.of("done")
+    await overlay.send("resume", task="t1")
+    await overlay.until("done")
+    assert len(overlay.of("paused")) == 1 and len(agent.conversations) == 1 and not agent.cancelled
+
+
+async def test_local_run_changes_risky_confirmations_without_skipping_an_outstanding_question():
+    overlay = Overlay(FakeAgent([SEND, SEND]), confirm=True)
+    await overlay.start()
+    await overlay.until("confirm")
+    await overlay.send("input_settings", confirm_all=False, confirm_risky=False, pause_on_input=False)
+    assert not overlay.of("step")
+    await overlay.send("answer", task="t1", id=overlay.of("confirm")[0].fields["id"], allow=True)
+    await overlay.until("done")
+    assert len(overlay.of("step")) == 2 and len(overlay.of("confirm")) == 1
+
+
+async def test_a_packaged_preview_cannot_drop_its_mandatory_confirmations():
+    events = []
+    session = Session(FakeAgent([CLICK]), events.append, scope=EveryApp(), confirm_all=True, fixed_input_settings=True)
+    await session.handle(command("input_settings", confirm_all=False, confirm_risky=False, pause_on_input=False))
+    await session.handle(command("start", task="t1", mode="act", text="Demo"))
+    try:
+        async with asyncio.timeout(2):
+            while not any(e.type in ("confirm", "step", "done") for e in events):
+                await asyncio.sleep(0.001)
+        assert events[-1].type == "confirm"
+    finally:
+        await session.handle(command("stop", task="t1"))
 
 
 async def test_using_the_mouse_pauses_before_a_click_and_resume_carries_on():

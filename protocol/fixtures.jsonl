@@ -41,6 +41,7 @@
 {"dir":"command","type":"set_live_voice","on":false,"why":"overlay_closed"}
 {"dir":"command","type":"set_live_voice","on":false,"why":"not_connected"}
 {"dir":"command","type":"private_mode","on":true}
+{"dir":"command","type":"input_settings","confirm_all":false,"confirm_risky":true,"pause_on_input":true}
 {"dir":"command","type":"voice_sound","on":false}
 {"dir":"command","type":"set_live_voice","on":true,"voice_provider":"gemini","voice_sound":false}
 {"dir":"event","type":"live_voice","on":true,"connected":false,"spent_usd":0.0,"reason":""}

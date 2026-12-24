@@ -229,10 +229,28 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
   };
 
   type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "voiceApprovals" | "earlyStart" | "keepHistory" | "mcpEnabled" | "micOn" | "showShortcutHints" | "checkUpdates";
+  // Each save replaces the whole file. Queue switch edits, building the snapshot only when its turn arrives.
+  let switchSaves = Promise.resolve();
   const toggle = (label: string, key: Switch, hint: string, where: HTMLElement) => {
     const input = el("input", { type: "checkbox" });
     input.checked = settings[key];
-    input.addEventListener("change", () => void save({ ...settings, [key]: input.checked }, where));
+    let latest = 0;
+    input.addEventListener("change", () => {
+      const checked = input.checked;
+      const edit = ++latest;
+      clearAlert(where);
+      switchSaves = switchSaves.then(async () => {
+        try {
+          await api.save({ ...settings, [key]: checked });
+          settings = { ...settings, [key]: checked };
+        } catch (error) {
+          // The file may have been saved even if the running bridge could not receive the new switches.
+          settings = await api.load().catch(() => settings);
+          if (edit === latest) input.checked = settings[key];
+          where.append(alert(messageOf(error)));
+        }
+      });
+    });
     return field(label, input, hint);
   };
 
@@ -421,6 +439,9 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       );
     },
     async privacy(into) {
+      into.append(el("p", { class: "hint" }, [
+        "Changes to confirmation and pause settings apply to the current task. An open question still needs your answer. A paused task waits for Resume.",
+      ]));
       into.append(
         toggle(
           "Ask before sending, deleting or paying",

@@ -36,6 +36,11 @@ notes change no confirmation. *Never send notes* keeps them stored and sends non
 
 ### How sure is "asks first"?
 
+In Settings → Privacy, the two confirmation switches and “Pause when I use the mouse or keyboard”
+take effect in the running task, including a task driven over MCP. Each new step uses the saved settings.
+An open question still needs your answer. A paused task waits for Resume. Turning on per-step approval
+ends any agreement for repeated clicks. A connected client such as Codex may ask for permission separately.
+
 Vayun judges whether a step is risky only from the words the agent uses to describe it. This catches most
 risky steps and misses some. For a hard guarantee, turn on Settings → Privacy and safety → *Ask before every
 click or keystroke*. With it on, every step that changes anything waits for you.

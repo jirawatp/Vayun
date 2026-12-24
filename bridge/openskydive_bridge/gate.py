@@ -624,6 +624,10 @@ class Gate:
         self._confirm = confirm
         self._confirm_all = confirm_all or isinstance(scope, TaskPolicy)
 
+    def with_confirmations(self, *, confirm: bool, confirm_all: bool) -> "Gate":
+        """Keep the running task's mode and scope, including any mandatory per-step policy."""
+        return Gate(self._mode, self._scope, confirm=confirm, confirm_all=confirm_all)
+
     def approval_title(self, title: str, code: str) -> str:
         """A model's title cannot describe a different operation on a task policy's consent card."""
         return self._scope.approval_title(code) if isinstance(self._scope, TaskPolicy) else title

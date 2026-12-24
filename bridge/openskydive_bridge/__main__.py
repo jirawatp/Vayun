@@ -251,6 +251,8 @@ async def _run(args, redactor: Redactor) -> None:
         confirm=not args.no_confirm,
         confirm_all=args.confirm_all,
         hands_off=_hands_off(args),
+        hands_off_factory=None if args.fake or restricted else lambda: HandsOff(desktop_idle()),
+        fixed_input_settings=POLICY_VARIABLE in os.environ,
         screen=screen_size(),
         driving=Driving(desktop, answer) if desktop is not None else None,
         scope=scope,

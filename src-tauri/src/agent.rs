@@ -123,11 +123,16 @@ impl Agent {
 
     /// Gives a line to the bridge that runs now, if one does; starts none. For news the core alone has, such as
     /// Private mode being chosen while a task keeps the old bridge.
-    pub fn tell_if_running(&self, line: &str) {
+    pub fn tell_if_running(&self, line: &str) -> std::io::Result<()> {
         let mut running = self.running.lock().unwrap();
-        if let Some(started) = running.as_mut().filter(|r| r.alive.load(Ordering::SeqCst)) {
-            let _ = started.backend.send(line);
+        if let Some(started) = running.as_mut().filter(|r| r.is_up()) {
+            return started.backend.send(line);
         }
+        // A future bridge reads the saved settings at startup. A busy one must receive them now.
+        if self.is_busy() {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
     }
 
     /// True while a task the bridge was given has not ended.
@@ -339,6 +344,16 @@ mod bridge_dir_tests {
     }
 }
 
+#[test]
+fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
+    let agent = Agent::new(|| panic!("unexpected startup"), Arc::new(|_| panic!("unexpected event")));
+    agent.tell_if_running("{}").unwrap();
+    agent.tracker.lock().unwrap().sent(r#"{"dir":"command","type":"drive","task":"t1"}"#);
+    let error = agent.tell_if_running("{}").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+    assert!(agent.is_busy());
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -466,6 +481,25 @@ mod tests {
         agent.send(pause);
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), pause, "the running bridge was replaced");
         assert!(agent.is_busy());
+    }
+
+    #[test]
+    fn a_running_drive_task_gets_the_saved_input_settings_on_its_own_bridge() {
+        let (agent, rx) = agent(ECHO);
+        let drive = START.replace("start", "drive");
+        agent.send(&drive);
+        assert_eq!(echoed(&rx), drive);
+        let line = include_str!("../../protocol/fixtures.jsonl")
+            .lines()
+            .find(|line| line.contains("\"input_settings\""))
+            .unwrap();
+        agent.tell_if_running(line).unwrap();
+        agent.restart();
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), line);
+        assert!(agent.is_busy());
+        let pause = r#"{"dir":"command","type":"pause","task":"t1"}"#;
+        agent.send(pause);
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), pause);
     }
 
     #[test]
@@ -618,7 +652,7 @@ mod tests {
         let (agent, _rx) = agent(ECHO);
         agent.start(|_| {
             // As save_settings does, on another thread: both take the lock on the running bridge.
-            agent.tell_if_running("{}");
+            agent.tell_if_running("{}").unwrap();
             agent.restart();
             true
         });

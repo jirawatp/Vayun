@@ -133,6 +133,8 @@ class Session:
         driving: Driving | None = None,
         *,
         scope: Scope,
+        hands_off_factory: Callable[[], HandsOff] | None = None,
+        fixed_input_settings: bool = False,
         foreground: Foreground | None = None,
         front_title: Callable[[], str | None] | None = None,
         show: Shower | None = None,
@@ -152,10 +154,15 @@ class Session:
         self._emit = self._to_the_app(emit)
         self._confirm = confirm
         self._confirm_all = confirm_all
+        self._fixed_input_settings = fixed_input_settings or isinstance(scope, TaskPolicy)
         self._keys_timeout = keys_timeout
         self._bar = bar  # whether the app's bar is over the screen, where a click could land on it
         self._hands_timeout = hands_timeout
         self._hands_off = hands_off
+        self._hands_off_factory = hands_off_factory
+        if hands_off is not None and hands_off_factory is None:
+            self._hands_off_factory = lambda: hands_off  # reuse an injected monitor when switched back on
+        self._watch_enabled = asyncio.Event()
         self._watch_every = watch_every
         self._screen = screen
         self._driving = driving
@@ -169,8 +176,6 @@ class Session:
         # that take over the real mouse and keyboard still ask first (the gate). Sent with start, drive and set_mode;
         # absent means Act.
         self._background = False
-        # The current task's pause on your input (``hands_off``); in Background it counts only during a takeover step.
-        self._task_hands_off: HandsOff | None = None
         self._conversations: dict[str, str] = {}
         self._confirmations = Confirmations()
         self._arbiter = Arbiter(confirming=lambda: self._confirmations.waiting)
@@ -197,6 +202,7 @@ class Session:
             "voice_queue_cancel": self._voice_queue_cancel,
             "voice_sound": self._voice_sound,
             "private_mode": self._private_mode,
+            "input_settings": self._input_settings,
         }
         # The overlay's switches for pictures to cloud voice (set_live_voice), off until it turns voice on with them.
         self._voice_screen = self._voice_screen_idle = False
@@ -464,6 +470,23 @@ class Session:
         if self.live is not None and self.live.on:
             await self.live.turn_off(device_failure(command.fields.get("reason"), command.fields.get("denied")))
 
+    async def _input_settings(self, command: Command) -> None:
+        """Apply one saved snapshot between decisions, without answering a question or releasing a pause."""
+        if self._fixed_input_settings:
+            return  # the packaged preview and restricted tasks keep their mandatory policy
+        self._confirm, self._confirm_all = command.confirm_risky, command.confirm_all
+        if not command.pause_on_input:
+            self._watch_enabled.clear()
+            self._hands_off = None
+        elif self._hands_off is None and self._hands_off_factory is not None:
+            self._hands_off = self._hands_off_factory()
+            self._hands_off.started()
+            self._watch_enabled.set()
+        if self._running() and self._authorize is not None:
+            self._authorize.update_input_settings(
+                confirm=self._confirm, confirm_all=self._confirm_all, hands_off=self._hands_off,
+            )
+
     async def _private_mode(self, command: Command) -> None:
         """The app's core says Private mode was chosen or left while this bridge runs: cloud voice goes off at once,
         and so does a realtime brain. Its run ends now with why, and this bridge asks it nothing more (the core starts
@@ -569,7 +592,7 @@ class Session:
                 return False
             # Hands on the desk in Act mode: they hold it now. Not while a question is open (your hands answer it), and
             # not in Guide or Dry run, where your hands do the work.
-            hands_on = self._hands_pause() and self._task_hands_off.user_active()
+            hands_on = self._hands_pause() and self._hands_off.user_active()
             if hands_on and self._arbiter.signal(user_input(YOU_MOVED_WHILE_VOICE)):
                 if self._authorize is not None:
                     self._authorize.paused(by_your_input=True)
@@ -719,7 +742,11 @@ class Session:
     async def _watch(self, run: Run) -> None:
         """Pause the moment you use the mouse or keyboard, not only just before a step."""
         while not run.ended:
+            if self._hands_off is None:
+                await self._watch_enabled.wait()
             await asyncio.sleep(self._watch_every)
+            if self._hands_off is None:
+                continue
             self._hands_off.observe()  # busy or not: input that follows on from a start is traced through
             # Input while voice holds the task (the user speaking, or a spoken pause) turns that hold into your hands'
             # pause. Only a sentence begun after it (a spoken "继续" quoting the whole sentence) lets it go.
@@ -732,7 +759,7 @@ class Session:
     def _hands_pause(self) -> bool:
         """Whether your mouse and keyboard pause the task now: always in Act; in Background only while a step that
         took them over runs (your decision, 2026-12-21); never in Guide or Dry run, where your hands do the work."""
-        if self._mode != "act" or self._task_hands_off is None:
+        if self._mode != "act" or self._hands_off is None:
             return False
         return not self._background or (self._authorize is not None and self._authorize.taking_over_now)
 
@@ -753,7 +780,6 @@ class Session:
             return
         self._driver = agent if isinstance(agent, Driver) else None
         run = Run(task, self._emit, self._keys_timeout, screen=self._screen, hands_timeout=self._hands_timeout)
-        self._task_hands_off = self._hands_off
         self._arbiter.begin(run.say, on_resume=self._resumed, steer=getattr(agent, "steer", None),
                             on_change=getattr(agent, "hold_changed", lambda event, by: None))
         authorize = Authorizer(
@@ -763,7 +789,7 @@ class Session:
             self._arbiter,
             on_refused=_shown_when_refused(self._mode, run),
             on_allowed=run.pointed if self._mode == "guide" else lambda title, code: None,
-            hands_off=self._task_hands_off,
+            hands_off=self._hands_off,
             # Background mode: your mouse and keyboard pause only a step that takes them over (asked first).
             hands_only_taking_over=self._background,
             app_input_takes_over=APP_INPUT_TAKES_OVER,
@@ -774,8 +800,8 @@ class Session:
             acts_on_apps=self._mode == "act",
             bar=self._bar,
         )
-        if self._task_hands_off is not None:
-            self._task_hands_off.started()
+        if self._hands_off is not None:
+            self._hands_off.started()
         self._run = run
         run.asked_for = asked_for
         self._asked_for = asked_for  # the user's own words: what is said about this task is in their language
@@ -848,7 +874,8 @@ class Session:
             if was_live and run.ended:
                 worker.cancel()
 
-        watcher = asyncio.create_task(self._watch(run)) if self._task_hands_off and self._mode == "act" else None
+        can_watch = self._hands_off is not None or self._hands_off_factory is not None
+        watcher = asyncio.create_task(self._watch(run)) if can_watch and self._mode == "act" else None
         stopped = finished = False
         result = ""  # of a task that ended by itself, for the voice to say
         try:

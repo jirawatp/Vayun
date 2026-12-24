@@ -216,6 +216,62 @@ async def test_a_step_waits_while_the_user_has_paused_the_task():
     assert (await driven.answered(1)).outcome == "ran"
 
 
+async def test_input_settings_apply_to_the_next_step_of_the_same_drive_turn():
+    driven = Driven(confirm_all=True)
+    await driven.begin()
+    try:
+        await driven.step(CLICK)
+        await driven.until(lambda: driven.of("confirm"))
+        question = driven.of("confirm")[0]
+        await driven.send("input_settings", confirm_all=False, confirm_risky=True, pause_on_input=False)
+        await asyncio.sleep(0)
+        assert driven.of("confirm") == [question] and driven.answer(1) is None and not driven.desk.calls
+        await driven.send("answer", task="t1", id=question.fields["id"], allow=False)
+        assert (await driven.answered(1)).outcome == "not_run"
+        await driven.step(CLICK, 2)
+        assert (await driven.answered(2)).outcome == "ran"
+        await driven.step(SEND, 3)
+        await driven.until(lambda: len(driven.of("confirm")) == 2)
+        await driven.send("answer", task="t1", id=driven.of("confirm")[-1].fields["id"], allow=False)
+        assert (await driven.answered(3)).outcome == "not_run"
+        await driven.send("input_settings", confirm_all=True, confirm_risky=True, pause_on_input=False)
+        await driven.step(CLICK, 4)
+        await driven.until(lambda: len(driven.of("confirm")) == 3)
+        assert driven.answer(4) is None and driven.desk.calls == [CLICK] and driven.desk.turns == 1
+    finally:
+        await driven.send("stop", task="t1")
+
+
+async def test_changing_input_settings_during_a_pause_never_resumes_or_changes_scope():
+    driven = Driven(confirm_all=True, scope=OneApp("Mail"))
+    await driven.begin()
+    try:
+        await driven.send("pause", task="t1")
+        await driven.step(READ)
+        await driven.send("input_settings", confirm_all=False, confirm_risky=False, pause_on_input=False)
+        await asyncio.sleep(0.02)
+        assert not driven.of("resumed") and not driven.answers and not driven.desk.calls
+        await driven.send("resume", task="t1")
+        assert (await driven.answered(1)).outcome == "ran"
+        await driven.step(CLICK, 2)
+        assert "Private mode" in (await driven.answered(2)).note
+        assert driven.desk.calls == [READ] and driven.desk.turns == 1
+    finally:
+        await driven.send("stop", task="t1")
+
+
+async def test_changing_confirmation_switches_does_not_turn_a_dry_run_into_input():
+    driven = Driven(confirm_all=True)
+    await driven.begin(mode="dry")
+    try:
+        await driven.send("input_settings", confirm_all=False, confirm_risky=False, pause_on_input=False)
+        await driven.step(CLICK)
+        assert (await driven.answered(1)).outcome == "not_run"
+        assert not driven.desk.calls
+    finally:
+        await driven.send("stop", task="t1")
+
+
 async def test_a_step_for_a_task_that_is_not_being_driven_is_refused():
     driven = Driven()
     await driven.step(READ)

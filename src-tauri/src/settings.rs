@@ -282,8 +282,8 @@ impl Settings {
         }
     }
 
-    /// Whether going to `after` needs a new bridge, which reads these settings only when it starts. A bridge running
-    /// a task is replaced once the task ends, so a change applies from the next task.
+    /// Refresh the startup options once the bridge is idle. Input switches are also delivered
+    /// to the current task immediately. Other startup options apply from the next task.
     pub fn restarts_bridge(&self, after: &Settings) -> bool {
         self.model != after.model
             || self.custom_address != after.custom_address

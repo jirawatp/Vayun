@@ -36,6 +36,8 @@ _REQUIRED: Mapping[str, Mapping[str, tuple]] = {
     # Only the overlay sends it: whether voice may be heard. Off, it still listens, and says things on screen only.
     "voice_sound": {"on": _BOOLEAN},
     "private_mode": {"on": _BOOLEAN},
+    # The desktop core sends a complete snapshot after saving the person's choices.
+    "input_settings": {"confirm_all": _BOOLEAN, "confirm_risky": _BOOLEAN, "pause_on_input": _BOOLEAN},
 }
 # Why the overlay turns cloud voice off: its switch, the overlay closing (it never listens unseen), Private mode,
 # the overlay going away, or no connection in time after it started with the bar.
@@ -138,6 +140,8 @@ def parse_command(line: str) -> Command | None:
     kind = data.get("type")
     required = _REQUIRED.get(kind) if isinstance(kind, str) else None
     if required is None or not _well_formed(data, required):
+        return None
+    if kind == "input_settings" and data.keys() != {"dir", "type", *required}:
         return None
     fields = {name: value for name, value in data.items() if name not in ("dir", "type")}
     return Command(kind, MappingProxyType(fields))

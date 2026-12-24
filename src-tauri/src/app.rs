@@ -264,7 +264,7 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     // when the overlay's start names the waiting request's id, and the person's when it names none. A start that
     // names a request no longer waited for is neither: it is not made, and the overlay hears so.
     if !voice_line_allowed(&line, core.store.load().private_mode) {
-        eprintln!("Vayun: dropped a cloud voice line from the overlay's page");
+        eprintln!("Vayun: dropped a restricted command from the overlay's page");
         return;
     }
     if line.contains("set_live_voice") {
@@ -315,15 +315,19 @@ fn remote_declined(core: tauri::State<'_, Core>, request: String) {
     }
 }
 
-/// Whether a line from the overlay's page may go to the bridge as far as cloud voice goes: Private mode is the core's
-/// to tell (`private_mode`, never from the page), and cloud voice cannot be turned on while it is chosen.
+/// Only the core sends input preferences, Private mode and device data. The page may not turn on
+/// cloud voice while Private mode is chosen.
 fn voice_line_allowed(line: &str, private_mode: bool) -> bool {
     use serde_json::Value;
+    // The bridge reads one line at a time. Even a single valid object must fit on one line.
+    if line.contains(['\r', '\n']) {
+        return false;
+    }
     let Ok(Value::Object(command)) = serde_json::from_str::<Value>(line) else {
         return false; // never accept multiple commands packed into one line
     };
     match command.get("type").and_then(Value::as_str) {
-        Some("private_mode" | "voice_pcm" | "voice_device_failed") => false,
+        Some("input_settings" | "private_mode" | "voice_pcm" | "voice_device_failed") => false,
         Some("set_live_voice") => !private_mode || command.get("on") == Some(&Value::Bool(false)),
         _ => true,
     }
@@ -768,9 +772,48 @@ fn get_settings(core: tauri::State<'_, Core>) -> Settings {
 }
 
 #[tauri::command]
-fn save_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Settings) -> Result<(), String> {
-    let settings = settings.from_window(&core.store.load());
+fn save_settings(
+    app: AppHandle,
+    window: WebviewWindow,
+    core: tauri::State<'_, Core>,
+    settings: Settings,
+) -> Result<(), String> {
+    let settings = settings_from_page(window.label(), settings, &core.store.load())?;
     keep_settings(app, core, settings)
+}
+
+fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) -> Result<Settings, String> {
+    match label {
+        SETTINGS => {}
+        WELCOME => {
+            // Setup saves the model and voice. Its copy of the input switches may be stale.
+            settings.confirm_all = before.confirm_all;
+            settings.confirm_risky = before.confirm_risky;
+            settings.pause_on_input = before.pause_on_input;
+        }
+        _ => return Err("Open Settings to change these preferences.".into()),
+    }
+    Ok(settings.from_window(before))
+}
+
+/// Deliver only the three input switches, together, so the next decision sees one saved policy.
+fn update_input_settings(
+    before: &Settings,
+    after: &Settings,
+    send: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<(), String> {
+    if before.confirm_all == after.confirm_all
+        && before.confirm_risky == after.confirm_risky
+        && before.pause_on_input == after.pause_on_input
+    {
+        return Ok(());
+    }
+    let line = serde_json::json!({
+        "dir": "command", "type": "input_settings",
+        "confirm_all": after.confirm_all, "confirm_risky": after.confirm_risky,
+        "pause_on_input": after.pause_on_input,
+    });
+    send(&line.to_string()).map_err(|_| "Settings saved, but the running agent could not receive the changes.".into())
 }
 
 /// Saves the settings and puts what changed into effect.
@@ -787,8 +830,10 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
         core.agent.duplex.stop();
         // A running task keeps its bridge until it ends: that bridge is told now, and turns cloud voice off.
         let line = serde_json::json!({ "dir": "command", "type": "private_mode", "on": settings.private_mode });
-        core.agent.tell_if_running(&line.to_string());
+        let _ = core.agent.tell_if_running(&line.to_string());
     }
+    // A busy bridge stays in place. Keep the normal restart for the next task even if the pipe failed.
+    let input_update = update_input_settings(&before, &settings, |line| core.agent.tell_if_running(line));
     if before.restarts_bridge(&settings) {
         core.agent.restart();
         start_bridge(&app);
@@ -802,7 +847,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
         bind_shortcuts(&app, &settings);
     }
     let _ = app.emit("settings-changed", &settings);
-    Ok(())
+    input_update
 }
 
 #[tauri::command]
@@ -2101,7 +2146,7 @@ mod tests {
         let private = r#"{"dir":"command","type":"private_mode","on":false}"#;
         assert!(super::voice_line_allowed(on, false) && super::voice_line_allowed(off, true));
         assert!(!super::voice_line_allowed(on, true));
-        for kind in ["voice_pcm", "voice_device_failed"] {
+        for kind in ["voice_pcm", "voice_device_failed", "input_settings"] {
             let frame = serde_json::json!({"type":kind,"dir":"command"}).to_string();
             assert!(!super::voice_line_allowed(&frame, false));
             assert!(!super::voice_line_allowed(&format!("{off}\n{frame}"), false));
@@ -2111,6 +2156,64 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn only_the_settings_window_can_edit_input_switches() {
+        let before = Settings::default();
+        let changed = Settings {
+            confirm_all: false,
+            confirm_risky: false,
+            pause_on_input: false,
+            ..before.clone()
+        };
+        assert_eq!(settings_from_page(SETTINGS, changed.clone(), &before).unwrap(), changed);
+        assert_eq!(settings_from_page(WELCOME, changed.clone(), &before).unwrap(), before);
+        for label in [BAR, MASCOT, INK] {
+            assert!(settings_from_page(label, changed.clone(), &before).is_err());
+        }
+    }
+
+    #[test]
+    fn a_saved_input_change_sends_only_the_three_switches_and_only_from_the_core() {
+        let before = Settings::default();
+        let after = Settings { confirm_all: false, ..before.clone() };
+        let mut sent = String::new();
+        update_input_settings(&before, &after, |line| {
+            sent = line.to_string();
+            Ok(())
+        })
+        .unwrap();
+        let fixture = include_str!("../../protocol/fixtures.jsonl")
+            .lines()
+            .find(|line| line.contains("\"input_settings\""))
+            .unwrap();
+        let parse = |line: &str| serde_json::from_str::<serde_json::Value>(line).unwrap();
+        assert_eq!(parse(&sent), parse(fixture));
+        assert!(remote::parse_action(&sent).is_none());
+        assert!(!voice_line_allowed(&sent, false));
+        for separator in ["\n", "\r", "\r\n"] {
+            let nested = format!(r#"{{"type":"pause","value":{separator}{sent}{separator}}}"#);
+            assert!(!voice_line_allowed(&nested, false));
+        }
+    }
+
+    #[test]
+    fn every_input_switch_can_report_a_delivery_failure_and_other_edits_send_nothing() {
+        let before = Settings::default();
+        for after in [
+            Settings { confirm_all: false, ..before.clone() },
+            Settings { confirm_risky: false, ..before.clone() },
+            Settings { pause_on_input: false, ..before.clone() },
+        ] {
+            assert!(before.restarts_bridge(&after));
+            for (from, to) in [(&before, &after), (&after, &before)] {
+                let result = update_input_settings(from, to, |_| Err(std::io::ErrorKind::BrokenPipe.into()));
+                assert!(result.is_err());
+            }
+        }
+        let unrelated = Settings { show_mascot: !before.show_mascot, ..before.clone() };
+        update_input_settings(&before, &unrelated, |_| panic!("unexpected update")).unwrap();
+    }
 
     /// The highest alpha among the four corner pixels, and whether any pixel is fully drawn.
     fn corner_and_mark(image: &tauri::image::Image<'_>) -> (u8, bool) {

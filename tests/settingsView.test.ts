@@ -1033,6 +1033,58 @@ describe("shortcuts", () => {
 });
 
 describe("privacy and safety", () => {
+  it("saves rapid input changes in order without undoing the previous switch", async () => {
+    await open("privacy");
+    const save = api.save.bind(api);
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    api.save = async (next) => {
+      if (next.confirmAll && next.confirmRisky) await blocked;
+      await save(next);
+    };
+    change(byLabel("Ask before every click or keystroke"), true);
+    change(byLabel("Ask before sending, deleting or paying"), false);
+    change(byLabel("Pause when I use the mouse or keyboard"), false);
+    await flush();
+    release();
+    await flush();
+    expect(api.saved.map(({ confirmAll, confirmRisky, pauseOnInput }) => [confirmAll, confirmRisky, pauseOnInput])).toEqual([
+      [true, true, true], [true, false, true], [true, false, false],
+    ]);
+  });
+
+  it("restores an unsaved checkbox and shows the error when the next switch succeeds", async () => {
+    await open("privacy");
+    const save = api.save.bind(api);
+    api.save = async (next) => {
+      if (next.confirmAll) throw new Error("Could not save this change");
+      await save(next);
+    };
+    const every = byLabel<HTMLInputElement>("Ask before every click or keystroke");
+    change(every, true);
+    change(byLabel("Pause when I use the mouse or keyboard"), false);
+    await flush();
+    expect(every.checked).toBe(false);
+    expect(api.settings).toMatchObject({ confirmAll: false, pauseOnInput: false });
+    expect(root.querySelector("[role=alert]")?.textContent).toBe("Could not save this change");
+  });
+
+  it("keeps an input change saved before a live delivery failure", async () => {
+    await open("privacy");
+    const save = api.save.bind(api);
+    api.save = async (next) => {
+      await save(next);
+      if (next.pauseOnInput) throw new Error("The running agent did not receive the changes");
+    };
+    const every = byLabel<HTMLInputElement>("Ask before every click or keystroke");
+    change(every, true);
+    change(byLabel("Pause when I use the mouse or keyboard"), false);
+    await flush();
+    expect(every.checked).toBe(true);
+    expect(api.settings).toMatchObject({ confirmAll: true, pauseOnInput: false });
+    expect(root.querySelector("[role=alert]")?.textContent).toContain("did not receive");
+  });
+
   it("asks before risky steps by default", async () => {
     await open("privacy");
     expect(byLabel<HTMLInputElement>("Ask before sending, deleting or paying").checked).toBe(true);

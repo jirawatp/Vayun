@@ -218,6 +218,8 @@ class Agreement:
     _: KW_ONLY
     window: int
     used: int = field(default=0, init=False)
+    # An already authorised click may still be waiting for the last window-cover check.
+    revoked: bool = field(default=False, init=False)
     id: str = field(default_factory=lambda: uuid4().hex[:12], init=False)
 
     def covers(self, code: str) -> bool:
@@ -396,6 +398,8 @@ class Authorizer:
         self._confirmations = confirmations
         self._arbiter = arbiter
         self._admission = (arbiter.epoch, confirmations.withdrawals)
+        self._dispatch_allowed: Callable[[], bool] | None = None
+        self._repeat_epoch = 0
         self._on_refused = on_refused
         self._on_allowed = on_allowed
         self._hands_off = hands_off
@@ -430,6 +434,17 @@ class Authorizer:
         self._listed: dict[int, tuple[str, tuple[str, ...], int | None]] = {}
         self._listing = False  # the step last allowed lists the apps: its result is read for them
         self._shown: str | None = None  # the app last brought forward, its name with case ignored
+
+    def update_input_settings(self, *, confirm: bool, confirm_all: bool, hands_off: HandsOff | None) -> None:
+        """Apply the user's switches without answering a question or releasing a pause."""
+        self._gate = self._gate.with_confirmations(confirm=confirm, confirm_all=confirm_all)
+        self._hands_off = hands_off
+        if not self._gate.allows_repeat:
+            # A pending question must not grant a new agreement even if the switch flips back before the answer.
+            self._repeat_epoch += 1
+            for token, _ in self._repeats.values():
+                token.revoked = True
+            self.revoke_all()
 
     async def __call__(
         self,
@@ -469,6 +484,7 @@ class Authorizer:
         # no agreement can substitute for individual approval, even without a probe.
         if (probe or repeat is not None) and not self._gate.allows_repeat:
             return "Not run: individual approval is on. Request one click at a time."
+        repeat_epoch = self._repeat_epoch
         shown = None
         if preview is not None or screen_text is not None or target is not None:
             if not sendable(preview, screen_text, target, self.scrub):
@@ -503,14 +519,18 @@ class Authorizer:
         if self._confirmations.withdrawals != withdrawn:
             return STEERED_NOTE
         agreed = repeat is not None and not always_ask
-        if repeat is not None and not repeat.covers(code):
+        if repeat is not None and (repeat_epoch != self._repeat_epoch or repeat.revoked or not repeat.covers(code)):
             return REPEAT_ENDED
         if agreed and not self._agreed(repeat):
             return REPEAT_ENDED
         continuing = continues_drag(code, self._drags)  # the same drag, asked about when it began
         taking_over = takes_over_input(code) or (self._missed and is_input(code) and not continuing)
-        decision = self._gate.check(title, code, taking_over, risky=risky, label=self._labels.of(code),
-                                    always_ask=always_ask)
+        gate, label = self._gate, self._labels.of(code)
+
+        def check(current: Gate) -> Decision | OutOfScope:
+            return current.check(title, code, taking_over, risky=risky, label=label, always_ask=always_ask)
+
+        decision = check(gate)
         match decision:
             case OutOfScope(note=note):
                 return note
@@ -537,15 +557,33 @@ class Authorizer:
         await self._arbiter.admit()
         if asked and asked_at != self.holds:
             return STEERED_NOTE if self._confirmations.withdrawals != withdrawn else INTERRUPTED
-        if is_input(code) and (taking_over or continuing or not self._hands_only_taking_over):
+        watch_input = is_input(code) and (taking_over or continuing or not self._hands_only_taking_over)
+        checked_hands = self._hands_off
+        if watch_input:
             await self._hands_off_first()
         if self._confirmations.withdrawals != withdrawn:
             return STEERED_NOTE  # a new instruction came while it waited (a pause, your hands): it never runs
         if agreed and not (self._agreed(repeat) and repeat.covers(code)):
             return REPEAT_ENDED  # paused, stopped or revoked while it waited: the agreement does not outlast that
+
+        def still_allowed() -> bool:
+            # The gate may change while waiting for focus, Esc or the last dispatch turn. Preserve a real
+            # individual yes, but never send an unasked step that now needs consent.
+            if repeat is not None:
+                if repeat.revoked or repeat_epoch != self._repeat_epoch:
+                    return False
+            elif not asked and gate is not self._gate and check(self._gate) is not Decision.ALLOW:
+                return False
+            if watch_input and self._hands_off is not None and self._hands_off is not checked_hands:
+                if self._hands_off.user_active():
+                    self.user_moved()
+                    return False
+            return True
+
         # Handing back focus and Esc can both yield to the microphone. Even a quick
         # pause/resume invalidates the target we just checked.
         self._admission = (self.holds, withdrawn)
+        self._dispatch_allowed = still_allowed
         await self._show_app(code)  # a pause or new instruction while it is brought forward: before_dispatch stops it
         if keys and not aimed_here and not await self._in_front(self._keys_go_to, settle=asked):
             return self._keys_not_run(self._front(), moved=True)
@@ -586,7 +624,8 @@ class Authorizer:
         """Check the current step again after the last wait, immediately before sending it."""
         epoch, withdrawn = self._admission
         steered = withdrawn != self._confirmations.withdrawals
-        if not cancelled and not steered and self._arbiter.free and self.holds == epoch:
+        if (not cancelled and not steered and self._arbiter.free and self.holds == epoch
+                and (self._dispatch_allowed is None or self._dispatch_allowed())):
             return None
         # No tool result will arrive to return Esc for a step we never dispatched.
         self._run.step_over()
@@ -750,6 +789,7 @@ class Authorizer:
 
     def step_ended(self, kind: str, data: Mapping[str, Any]) -> None:
         """A step is over: read where it left the front app, and note global input nobody asked about."""
+        self._dispatch_allowed = None
         code, self._step = self._step, None
         if code is not None:
             self._takeover_until = time.monotonic() + TAKEOVER_TAIL_S

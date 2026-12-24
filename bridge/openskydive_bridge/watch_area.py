@@ -910,6 +910,9 @@ class AreaClicker:
                         ended, detail = "cover_unknown", (f"the read of the windows over the area was "
                                                           f"{self._clock() - cover_at:.3f} s old at the click")
                         break
+                if agreement.revoked:
+                    ended, detail = "held", "Individual approval ended the repeated clicks."
+                    break
                 cycle["read_to_click_ms"] = round(age * 1000, 1)  # only clicks that are sent
                 stage("sent")
                 stale = 0

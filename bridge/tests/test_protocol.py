@@ -52,6 +52,15 @@ def test_start_requires_text_and_a_known_mode():
     assert protocol.parse_command('{"dir":"command","type":"start","task":"t1","text":"x","mode":"fly"}') is None
 
 
+def test_input_settings_require_a_complete_snapshot_of_booleans_only():
+    snapshot = next(item for item in COMMANDS if item["type"] == "input_settings")
+    for key in ("confirm_all", "confirm_risky", "pause_on_input"):
+        assert protocol.parse_command(json.dumps({k: v for k, v in snapshot.items() if k != key})) is None
+        for invalid in (0, 1, "false", None, []):
+            assert protocol.parse_command(json.dumps({**snapshot, key: invalid})) is None
+    assert protocol.parse_command(json.dumps({**snapshot, "mode": "act"})) is None
+
+
 def test_start_carries_its_fields():
     command = protocol.parse_command('{"dir":"command","type":"start","task":"t1","text":"Export","mode":"dry"}')
     assert (command.task, command.text, command.mode) == ("t1", "Export", "dry")

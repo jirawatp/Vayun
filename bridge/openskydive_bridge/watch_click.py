@@ -666,6 +666,8 @@ class WatchAndClick:
             cycle["cover_age_ms"] = round(cover_age * 1000, 1)
             if cover_age > COVER_SEND_MAX:
                 return "cover_unknown", f"the read of the windows over the control was {cover_age:.3f} s old"
+        if token.revoked:
+            return "held", "Individual approval ended the repeated clicks."
         self._watch.acting()
         started = self._last_click = self._clock()
         try:
