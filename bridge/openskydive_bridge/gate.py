@@ -143,9 +143,11 @@ _RISKY_LABEL = re.compile(
 # (a link that says buy, 购买 or checkout still asks by its words). Not read in a title or
 # the code: typing a price into a sheet or a form ("Type $5 in cell B2") is not paying, and code holds "$" for
 # other reasons.
+_CURRENCY_CODES = ("USD", "EUR", "CNY", "RMB", "JPY", "GBP", "THB")
+_PRICE_CODE = "(?:" + "|".join(_CURRENCY_CODES) + ")"
 _PRICE = re.compile(
-    r"(?:[$¥￥€£₩₹฿]|\b(?:USD|EUR|CNY|RMB|JPY|GBP|THB)\s?)\d"
-    r"|\d(?:[\d,.]*\d)?\s?(?:[€£¥￥₩₹฿]|บาท|元(?!素)|円|원|块|\b(?:USD|EUR|CNY|RMB|JPY|GBP|THB)\b)"
+    rf"(?:[$¥￥€£₩₹฿]|\b{_PRICE_CODE}\s?)\d"
+    rf"|\d(?:[\d,.]*\d)?\s?(?:[€£¥￥₩₹฿]|บาท|元(?!素)|円|원|块|\b{_PRICE_CODE}\b)"
 )
 # Rows, cells, lists and links (their first word, as _role_and_name gives it): a price on one does not ask.
 _LISTED = {"row", "cell", "outline", "list", "table", "link", "行", "单元格", "列表", "表格", "链接"}
@@ -168,6 +170,7 @@ _NOT_PRESSED = {"text", "static text", "textfield", "text field", "text area", "
 # A label's words. Devanagari combining marks (vowel signs, the virama, nukta, anusvara and the rest) are
 # not word characters to Python, so without them भेजें splits into भ and ज; keep them with their letter.
 _LETTERS = re.compile(r"(?:[^\W\d_]|[\u0900-\u0903\u093a-\u094f\u0951-\u0957\u0962-\u0963])+")
+_ASCII_LETTERS = re.compile(r"[A-Za-z]+")
 
 
 def _role_and_name(line: str) -> tuple[str, str]:
@@ -195,9 +198,13 @@ def _may_be_risky(label: str) -> bool:
     runs of letters (the role, the states and what follows a comma are cut at characters that are not
     letters), so one of them is a risky word, or starts the checkout phrase or a Hindi phrase or
     compound (जमा करें, भेज दो: no single word of theirs is risky), or a CJK word is in it."""
-    # All CJK and Thai alternatives require at least one non-ASCII character. Prices
-    # and words like "Send" must still be checked in every script.
-    if not label.isascii() and (_RISKY_CJK.search(label) or _CONFIRM_CJK.search(label) or _RISKY_THAI.search(label)):
+    # In ASCII, only a dollar sign or currency code can make a price. The only
+    # possible letter runs are A-Z and a-z. Keep the same word and price checks.
+    if label.isascii():
+        if ("$" in label or any(code in label for code in _CURRENCY_CODES)) and _PRICE.search(label):
+            return True
+        return any(map(_risky_label_word, _ASCII_LETTERS.findall(label)))
+    if _RISKY_CJK.search(label) or _CONFIRM_CJK.search(label) or _RISKY_THAI.search(label):
         return True
     return bool(_PRICE.search(label)) or any(
         _risky_label_word(w) or w in _HINDI_PHRASE_STARTS or w[:6].casefold() == "оформи"

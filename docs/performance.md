@@ -84,6 +84,25 @@ the old and new gate checks measured 48.35 and 45.31 ms for the mixed tree and 5
 34,000 distinct labels exceeded two seconds twice during earlier builds. Its latest run
 after the change took 1.17 s. The existing timing limits remain in place.
 
+### ASCII label filtering
+
+The 6,000-label check still crossed its 500 ms budget during a concurrent build. For
+an ASCII label, the filter now splits words into runs of A–Z and a–z. It checks those
+words with the same multilingual rules. Only a dollar sign or one of the currency codes
+can start or end an ASCII price, so other ASCII labels can skip the price expression.
+The expression itself is unchanged. Labels containing any non-ASCII characters use the
+general filter, including the checks for Thai payments and transfers.
+
+Seven cold rounds of the same two label workloads, alternating the filter from
+`8b126805` and the updated filter in one Python process, gave medians of **397.27
+and 113.85 ms** for ASCII (3.49×). The earlier filter reached 571.60 ms and the
+updated filter peaked at 132.89 ms. The mixed tree measured 81.03 and 70.39 ms.
+Mixed timings varied enough between runs to rule out a reliable speedup claim.
+All three ordered tables matched after every read. The filters agreed on 5,000 seeded
+ASCII cases including currency codes, punctuation and risky words. The
+[regression tests](../bridge/tests/test_ascii_labels.py) also cover every currency code
+in both positions and the distinction between a listed price and a button.
+
 ## Checked batching
 
 [The plan benchmark](../qa/bench_plan.py) compares four single-step `run_plan` calls with one
