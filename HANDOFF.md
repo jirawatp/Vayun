@@ -3,7 +3,29 @@
 ทำงานบน [vayun/preview](https://github.com/jirawatp/Vayun/tree/vayun/preview) เท่านั้น
 เริ่มต่อจาก `627c3997` บนฐาน [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0)
 (`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
-ยังไม่มีการ merge เข้า main, เปิด PR, ติดตั้งตัวแอปบนเครื่อง หรือเผยแพร่ไฟล์ติดตั้ง
+ติดตั้งแอปเพื่อทดลองในเครื่องแล้ว ยังไม่มีการ merge เข้า main, เปิด PR หรือเผยแพร่ไฟล์ติดตั้ง
+
+## มาสคอตและ Codex Desktop
+
+- `bba9ecc3` รองรับ [มาสคอตส่วนตัว](docs/using.md#personal-mascot) จาก `mascot-spritesheet.png`
+  ข้างไฟล์ตั้งค่า เปิดแอปใหม่เมื่อเปลี่ยนภาพ ชุดติดตั้งใช้ Glide เมื่อไม่มีภาพส่วนตัวหรือเปิดภาพไม่ได้
+  ภาพและหน้าพรีวิวเฉพาะเครื่องอยู่นอก Git ไอคอนแอปและไอคอนถาดระบบยังใช้โลโก้ Vayun
+- 13 ท่าจากสถานะเดิมของแถบงานและทิศที่ลาก ท่ามองรอบตัวใช้ชื่อขั้นตอน Drive เป็นคำใบ้
+  ใช้แถบอนุมัติเพื่อตรวจสอบคำขอจริงเสมอ ภาพเคลื่อนไหวไม่มีผลต่อการอนุมัติ
+- เปิด MCP เป็นรายเครื่องผ่าน `vayun.exe --mcp --tools drive` ให้ Codex เลือกใช้
+  `begin`, `observe`, `act`, `finish`, `task_status`, `stop` โดยมีการถามก่อน `observe` กับ `act`
+  และยังคง Confirm All ในแอป การติดตั้งใหม่ยังปิด MCP โดยปริยาย
+  Drive ใช้โมเดลฝั่งผู้เรียก ไม่ต้องตั้ง API key ใน Vayun โปรไฟล์ `ollama/vayun-drive-only`
+  เป็นค่าแทนสำหรับการทดลองนี้ การเรียกโมเดลจากแถบ Vayun โดยตรงยังไม่ได้ตั้งค่า
+  ตรวจผ่าน Codex app-server ที่เริ่มใหม่ด้วย `mcpServerStatus/list` และ `task_status` เท่านั้น
+- ผลรอบมาสคอตบน Windows ใช้คำสั่งเดียวกับตารางด้านล่าง
+  `npm run typecheck` ผ่าน, Vitest 1,277 เคสใน 31 ไฟล์, Vite 49 โมดูล,
+  Rust 445 ผ่าน ข้าม 3 และ Clippy ผ่าน ชุด portable_demo แยกรันกับ `build/preview/Vayun-Demo`
+  ผ่านอีก 1 เคส ชุด bridge แบบ `-m "not live"` ผ่าน 5,414 ข้าม 204, xfailed 3,
+  ตัด live 3 และมี warnings 2,790 รายการ ชุดสคริปต์ 189 เคสผ่าน 150 ข้าม 39
+  จากนั้นระบุ checkout ของไดรเวอร์แล้วรัน `scripts.tests.test_computer_use_patches.TheRealPatches`
+  ผ่าน 7 เคส รวม 3 เคสที่ข้ามก่อนหน้า ตรวจ 13 ท่าแบบจำลองด้วย Chromium ในเครื่อง
+  โดยไม่มีคำสั่งถึงเดสก์ท็อปจาก Vayun
 
 ## ขอบเขตของการทดลอง
 
@@ -162,18 +184,31 @@ Linux ใช้ WSL Ubuntu 24.04 เปิด environment เฉพาะ subshe
   เก็บตัวช่วย Windows เดิมไว้พร้อม manifest ที่ตรงกัน ตัวโมดูลตรงกับ wheel ใหม่ทุกไบต์
   ตรวจ `driver_patches.missing()` และทดสอบ Demo ผ่านอีกครั้ง สแกนไฟล์ staging 33,404 ไฟล์แล้ว
   ไม่พบพาธ home หรือ checkout แบบตรงตัว การตรวจนี้ไม่รับรองว่าไม่มีข้อมูลอ่อนไหวชนิดอื่น
-  ตัวติดตั้งรอบสุดท้ายสร้างด้วย `makensis /INPUTCHARSET UTF8 /V2 installer.nsi` จากสคริปต์ที่ Tauri สร้างไว้
-  ได้ `src-tauri/target/release/bundle/nsis/Vayun_0.3.0_x64-setup.exe` ขนาด 167,058,417 ไบต์
+  ตัวติดตั้งก่อนเพิ่มมาสคอตสร้างด้วย `makensis /INPUTCHARSET UTF8 /V2 installer.nsi` จากสคริปต์ที่ Tauri สร้างไว้
+  เก็บสำเนาไว้ที่ `build/Vayun_0.3.0_x64-before-mascot-setup.exe` ขนาด 167,058,417 ไบต์
   SHA-256 `88c63188963e0c6021f6689dbab7b4f232b5cc43500c05a5fad099cdd8aabb91`
   NSIS แจ้ง warning 6040 สำหรับชื่อสำรอง `choowHowToInstall` ในหน้า reinstall
   ไฟล์ภาษาอังกฤษมีชื่อหลัก `chooseHowToInstall` อยู่แล้ว ยังไม่ได้เปิดหน้าติดตั้งเพื่อตรวจจริง
+- บิลด์มาสคอตด้วย `scripts/build-windows-app.ps1 -WithRuntime` และ `npm run tauri -- bundle --bundles nsis`
+  พร้อม config สำหรับ runtime, licenses, screen stream ของ Windows และ zlib
+  ได้ `src-tauri/target/release/bundle/nsis/Vayun_0.3.0_x64-setup.exe` ขนาด 167,104,508 ไบต์
+  SHA-256 `3275a8788dc8d214c1b11d96b9c6877f610d636efa14b5e11ed60f667470b595`
+  `scripts/check_windows_paths.py` และ `scripts/check_runtime.py` ผ่านโดยไม่เรียก `--list-displays`
+  เทียบไฟล์รันไทม์และทรัพยากรกับรุ่นเดิมที่ติดตั้งแล้ว 33,403 ไฟล์ ตรงกันทุกไฟล์
+  ตัวติดตั้งนี้ยังไม่ได้เซ็นและไม่ได้เผยแพร่ ไฟล์ ZIP ของ Demo ข้างต้นเป็นรุ่นก่อนเพิ่มมาสคอต
+- อัปเดตแบบ `/S /UPDATE` หลังตรวจ `task_status` ว่าง ตัวติดตั้งคืนค่า 0 ไฟล์ตั้งค่าคงเดิม
+  SHA-256 ของ `vayun.exe` ที่ติดตั้งตรงกับไฟล์ที่ Tauri ใส่ข้อมูล NSIS ก่อนแพ็ก
+  `128fb272609882f3ce55726d865f41633c77345da3147236c8714d5c7df9da21`
+  เมื่อเปิดอีกครั้ง หน้าต่างมาสคอตรายงานว่าพร้อมใช้และ MCP ฟังที่ loopback เท่านั้น
+  Codex app-server รายงาน `connected` พร้อมเครื่องมือ Drive 6 รายการและสถานะ `idle`
+  การป้องกันการจับภาพของหน้าต่างยังเปิดอยู่ จึงตรวจภาพจากพรีวิวในเครื่องที่ใช้โค้ดแสดงผลชุดเดียวกัน
 - หลังเพิ่มการตรวจโมดูลไดรเวอร์ ตรวจ syntax PowerShell 4 ไฟล์, การรักษา Rust flags เดิม 3 กรณี
   และรัน `& $py -m unittest scripts.tests.test_windows_paths scripts.tests.test_bundle_runtime_windows scripts.tests.test_release_checksums`
   ผ่าน 11 เคส ชุดสคริปต์ 189 เคสข้างต้นรันก่อนการปรับไดรเวอร์รอบสุดท้าย
 
 ## สิ่งที่ยังไม่ได้ทดสอบ
 
-- ไม่ได้เปิดหน้าต่าง Vayun, ลงตัวติดตั้ง, ใช้ไมค์, เรียกโมเดลจริง, โหลดน้ำหนัก GUI-Actor-2B,
+- ไม่ได้ใช้ไมค์, เรียกโมเดลจริง, โหลดน้ำหนัก GUI-Actor-2B,
   ส่ง input, อ่านหน้าต่างผู้ใช้, เรียก `--list-displays`, `scripts/test-live.sh` หรือ `qa/live`
   เพราะอยู่นอกขอบเขตรอบนี้ การทดสอบ Demo ครอบคลุม bridge และการเชื่อมต่อผ่าน Rust
 - ไม่มี macOS หรือ X11/Xvfb พร้อมไดรเวอร์และ screen stream helper จึงยังไม่ได้ทดสอบ
