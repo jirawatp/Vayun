@@ -29,7 +29,7 @@ function bar(preferences: Preferences = {}) {
     clock: () => 0,
     newTaskId: () => `t${++tasks}`,
     openPane: () => {},
-    preferences,
+    preferences: { micOn: true, ...preferences },
   });
   const box = (): HTMLTextAreaElement => root.querySelector<HTMLTextAreaElement>("[data-part=input]")!;
   const press = (key: string): void => void box().dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));

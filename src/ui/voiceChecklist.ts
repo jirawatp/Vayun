@@ -22,7 +22,7 @@ export interface VoiceModels {
 
 /** What setting up cloud voice needs from the core. Every call rejects with a message a person can read. */
 export interface VoiceSetupApi {
-  /** The voice in use: the one the person picked, or the one their keys decide. */
+  /** The selected voice, or dictation if none was selected. */
   chosen(): Promise<VoiceSource>;
   key(source: VoiceSource): Promise<VoiceKey>;
   /** Keeps the voice, and with it the consent to use its key. It turns nothing on now. */
@@ -48,7 +48,7 @@ export interface CloudSource {
 
 /** In the order the list shows them. */
 export const CLOUD_SOURCES: Record<VoiceProvider, CloudSource> = {
-  gemini: { id: "gemini", label: "Gemini", note: "", maker: "Gemini", keyName: "Gemini", billing: "It listens whenever you open the bar, unless you turn it off or pick Dictation. Billed to your Gemini key. Speak over a reply to interrupt." },
+  gemini: { id: "gemini", label: "Gemini", note: "", maker: "Gemini", keyName: "Gemini", billing: "Left on, it listens whenever you open the bar. Billed to your Gemini key. Speak over a reply to interrupt." },
   openai: { id: "openai", label: "GPT Realtime", note: "", maker: "OpenAI", keyName: "OpenAI", billing: "Left on, it listens whenever you open the bar. Billed to your OpenAI key. Speak over a reply to interrupt." },
   openrouter: { id: "openrouter", label: "OpenRouter", note: "GPT Realtime", maker: "OpenRouter and OpenAI", keyName: "OpenRouter", billing: "Left on, it listens whenever you open the bar. Billed to your OpenRouter key. Speak over a reply to interrupt." },
   qwen: { id: "qwen", label: "Qwen", note: "Voice only", maker: "Qwen", keyName: "DashScope", billing: "Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt. Silent screen tasks are unavailable." },

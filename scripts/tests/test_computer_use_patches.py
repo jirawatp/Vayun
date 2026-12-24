@@ -40,6 +40,41 @@ class TheRealPatches(unittest.TestCase):
         # The bridge requires its leftover.py marker before opening a real connection.
         self.assertIn("0003-end-what-a-call-leaves-running.patch", [p.name for p in cup.patches()])
 
+    @unittest.skipUnless(PINNED, "needs OPENSKYDIVE_CU_CHECKOUT, a checkout of the pinned commit (CI's driver-patches)")
+    def test_the_patched_driver_never_creates_a_session_journal(self):
+        import json
+        import runpy
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        # Exercise the driver's real journal without installing or starting the desktop SDK.
+        sdk = {"computer_use.diagnostics": SimpleNamespace(SDK_VERSION="test"), "computer_use.json": json}
+        checkout = Path(PINNED)
+        with cup.Checkout(checkout) as c, patch.dict(sys.modules, sdk):
+            c.apply()
+            try:
+                module = runpy.run_path(str(checkout / "interface_adapter/mcp/diagnostics.py"))
+            finally:
+                c.restore()
+        for source in ("default", "environment", "argument"):
+            with self.subTest(source), tempfile.TemporaryDirectory() as tmp:
+                with patch.dict(os.environ), patch.object(Path, "home", return_value=Path(tmp)):
+                    os.environ.pop("COMPUTER_USE_LOG_DIR", None)
+                    if source == "environment":
+                        os.environ["COMPUTER_USE_LOG_DIR"] = str(Path(tmp) / "configured")
+                    directory = Path(tmp) / "explicit" if source == "argument" else None
+                    journal = module["Journal"](directory, allow_global_input=False)
+                    journal.record(dict(kind="execution_start", code="print('sample')"))
+                    journal.record_pipeline("{}\n", 3)
+                    journal.record_observation(b'{}', b'{"text":"sample"}')
+                    journal.record(dict(kind="execution_end"))
+                    metadata = journal.metadata()
+                    self.assertEqual(list(Path(tmp).iterdir()), [])
+                    self.assertEqual(metadata, {})
+        # IPC still uses the same module to encode data for the worker.
+        event = dict(kind="pipeline", phase="start")
+        self.assertEqual(json.loads(module["dumps"](event)), event)
+
     def test_each_patch_says_what_it_is_for_and_when_it_goes(self):
         for patch in cup.patches():
             note = patch.read_text(encoding="utf-8").split("diff --git", 1)[0]

@@ -36,6 +36,7 @@ beforeEach(() => {
   opened = [];
   let id = 0;
   controller = new Controller({
+    preferences: { micOn: true },
     transport,
     render: (state) => shown.push(state),
     clock: () => now,
@@ -638,6 +639,8 @@ describe("cloud voice", () => {
   });
 
   it("requests Qwen explicitly and reports the active provider", () => {
+    // The person allowed spoken approvals.
+    controller.handle({ type: "setPreferences", chosen: { defaultView: "pill", sharing: { kind: "all" }, voiceApprovals: true } });
     controller.handle({ type: "toggleLiveVoice", provider: "qwen" });
     expect(transport.sent.at(-1)).toEqual({ type: "set_live_voice", on: true, voice_provider: "qwen", voice_answers: true });
     transport.deliver({ type: "live_voice", voice_provider: "qwen", on: true, connected: true, spent_usd: 0, reason: "" });
@@ -645,6 +648,8 @@ describe("cloud voice", () => {
   });
 
   it("treats GPT Realtime (openai) as a full ear: pictures, answers, and spoken tasks and changes are taken", () => {
+    // The person allowed spoken approvals.
+    controller.handle({ type: "setPreferences", chosen: { defaultView: "pill", sharing: { kind: "all" }, voiceApprovals: true } });
     controller.handle({ type: "toggleLiveVoice", provider: "openai", screen: true, screenIdle: true, continuous: true });
     expect(transport.sent.at(-1)).toEqual({
       type: "set_live_voice", on: true, voice_provider: "openai", voice_screen: true, voice_screen_idle: true, voice_answers: true,
@@ -658,6 +663,8 @@ describe("cloud voice", () => {
   });
 
   it("keeps continuous audio out of Qwen and Gemini, and gives Gemini the same pictures and answers as Qwen", () => {
+    // The person allowed spoken approvals.
+    controller.handle({ type: "setPreferences", chosen: { defaultView: "pill", sharing: { kind: "all" }, voiceApprovals: true } });
     controller.handle({ type: "toggleLiveVoice", provider: "qwen", screen: true, screenIdle: false, continuous: true });
     expect(transport.sent.at(-1)).toEqual({ type: "set_live_voice", on: true, voice_provider: "qwen", voice_screen: true, voice_answers: true });
     controller.handle({ type: "toggleLiveVoice" }); // off again
@@ -831,9 +838,8 @@ describe("cloud voice", () => {
     const asked = (id = "c1", preview?: string): void =>
       transport.deliver({ type: "confirm", task: "t1", id, question: "Send?", allow: "Send", ...(preview === undefined ? {} : { preview }) });
 
-    it("is on by default, and asks the bridge for them only with the switch on and only for Qwen and Gemini", () => {
-      expect(last().voiceApprovals).toBe(true);
-      approvals(false);
+    it("keeps voice approval off until explicitly enabled", () => {
+      expect(last().voiceApprovals).toBe(false);
       controller.handle({ type: "open" });
       controller.handle({ type: "toggleLiveVoice", provider: "qwen" });
       expect(transport.sent.at(-1)).toEqual({ type: "set_live_voice", on: true, voice_provider: "qwen" });
@@ -1103,7 +1109,7 @@ describe("the voice that starts with the bar", () => {
     controller.dispose();
     transport = new RecordingTransport();
     controller = new Controller({
-      transport, render: (state) => shown.push(state), clock: () => now, newTaskId: () => "t1", openPane: () => {}, preferences,
+      transport, render: (state) => shown.push(state), clock: () => now, newTaskId: () => "t1", openPane: () => {}, preferences: { micOn: true, voiceApprovals: true, ...preferences },
       voiceOnOpen: voiceOnOpen ?? (async () => {
         asked++;
         return answers.length > 1 ? (answers.shift() as VoiceProvider | null) : (answers[0] as VoiceProvider | null);

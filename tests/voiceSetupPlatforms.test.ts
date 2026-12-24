@@ -171,7 +171,7 @@ it.each(["windows", "mac"])("on %s, starts the voice left on with its ticked pic
     calls.push({ command, args });
     switch (command) {
       case "get_settings": return { model: MODEL, micOn: true, defaultView: "pill", privateMode: false, privateApp: null, appearance: "pill",
-        voiceSource: "qwen", voiceOn: true, voicePictures: { qwen: { task: true, idle: true } } };
+        voiceSource: "qwen", voiceOn: true, voiceApprovals: true, voicePictures: { qwen: { task: true, idle: true } } };
       case "voice_in_use": case "voice_on_open": return "qwen";
       case "voice_key": return { state: "ready", variables: [], demo: false };
       case "voice_models": return { missingBytes: 0, problem: null };

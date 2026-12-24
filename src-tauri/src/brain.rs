@@ -138,6 +138,7 @@ pub fn statuses(linux: bool, lookup: &dyn Fn(&str) -> Option<String>) -> BTreeMa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_ref::ModelRef;
     use crate::settings::TaskModel;
 
     fn all(name: &str) -> Option<String> {
@@ -149,11 +150,19 @@ mod tests {
     }
 
     fn brain() -> Settings {
-        Settings { task_model: TaskModel::QwenOmni, ..Settings::default() }
+        Settings {
+            model: ModelRef::parse("ollama/example").unwrap(),
+            task_model: TaskModel::QwenOmni,
+            ..Settings::default()
+        }
     }
 
     fn streaming() -> Settings {
-        Settings { task_model: TaskModel::GeminiLive, ..Settings::default() }
+        Settings {
+            model: ModelRef::parse("ollama/example").unwrap(),
+            task_model: TaskModel::GeminiLive,
+            ..Settings::default()
+        }
     }
 
     fn names(settings: &Settings) -> Vec<String> {

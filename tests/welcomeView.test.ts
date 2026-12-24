@@ -450,9 +450,15 @@ describe.each(["windows", "linux"] as const)("setup on %s", (platform) => {
     expect(title()).toBe("Choose your model");
   });
 
-  it("offers a real model again after Demo", async () => {
+  it("shows Demo before checking credentials and still offers a real model", async () => {
     api.inUse = DEMO_MODEL;
+    let checks = 0;
+    const check = api.keyStatus;
+    api.keyStatus = (provider) => { checks++; return check(provider); };
     await start();
+    expect(root.textContent).toContain("The mic starts off");
+    expect(checks).toBe(0);
+    await click("Choose a model");
     expect(title()).toBe("Choose your model");
     await click("Not now");
     expect(root.textContent).toContain("Demo is on");
@@ -617,7 +623,7 @@ describe("the voice step", () => {
     expect(root.textContent).toContain("When you turn it on, your speech goes to OpenAI");
     list.value = "gemini";
     list.dispatchEvent(new Event("change"));
-    expect(root.textContent).toContain("Gemini listens whenever you open the bar, and gets your speech");
+    expect(root.textContent).toContain("When you turn it on, your speech goes to Gemini");
   });
 
   it("can go back to dictation while something is missing", async () => {

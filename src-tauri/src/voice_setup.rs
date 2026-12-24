@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{pump, Invocation};
 use crate::keys::{self, key_variable, KeyVault};
 use crate::login_env;
-use crate::brain::Brain;
 use crate::settings::{Settings, VoiceSource};
 use crate::update::hide_console;
 
@@ -29,31 +28,15 @@ fn needs(source: VoiceSource) -> &'static [&'static str] {
     }
 }
 
-/// Whether the person gave openSkydive this voice's key: pasted here, or in use for tasks. One that is only in the
-/// shell may be there for another tool.
-fn given(source: VoiceSource, settings: &Settings, vault: &dyn KeyVault) -> bool {
-    let task_key = key_variable(&settings.model.provider);
-    let streams = source == VoiceSource::Gemini && settings.brain() == Some(Brain::GeminiLive);
-    streams || needs(source).iter().all(|name| task_key == Some(*name) || keys::find_key(name, &|_| None, vault).is_some())
+/// A saved API key never selects a voice. Dictation itself requires a separate microphone opt-in.
+pub fn in_use(settings: &Settings) -> VoiceSource {
+    settings.voice_source.unwrap_or(VoiceSource::Dictation)
 }
 
-/// The voice the person picked, or else Gemini once they gave its key, and dictation without it.
-pub fn in_use(settings: &Settings, shell: &dyn Fn(&str) -> Option<String>, vault: &dyn KeyVault) -> VoiceSource {
-    let gemini = || {
-        given(VoiceSource::Gemini, settings, vault)
-            && needs(VoiceSource::Gemini).iter().all(|name| keys::find_key(name, shell, vault).is_some())
-    };
-    match settings.voice_source {
-        Some(picked) => picked,
-        None if gemini() => VoiceSource::Gemini,
-        None => VoiceSource::Dictation,
-    }
-}
-
-/// The voice in use, where it may start with the bar: one whose switch was left on, or Gemini until its switch is clicked.
+/// Only a voice the person explicitly switched on can resume when the bar opens.
 fn starting(settings: &Settings, shell: &dyn Fn(&str) -> Option<String>, vault: &dyn KeyVault) -> Option<VoiceSource> {
-    let source = in_use(settings, shell, vault);
-    let starts = settings.voice_on.unwrap_or(source == VoiceSource::Gemini) && source != VoiceSource::Dictation;
+    let source = in_use(settings);
+    let starts = settings.voice_on == Some(true) && source != VoiceSource::Dictation;
     (starts && credentials(settings, shell, vault).len() == needs(source).len()).then_some(source)
 }
 
@@ -80,7 +63,7 @@ pub fn credentials(
     if settings.private_mode || settings.model.is_demo() {
         return vec![];
     }
-    needs(in_use(settings, shell, vault))
+    needs(in_use(settings))
         .iter()
         .filter_map(|name| keys::find_key(name, shell, vault).map(|value| ((*name).into(), value)))
         .collect()
@@ -115,7 +98,7 @@ pub fn key(
     let missing: Vec<&'static str> =
         needs(source).iter().copied().filter(|name| keys::find_key(name, shell, vault).is_none()).collect();
     let task_key = key_variable(&settings.model.provider);
-    let given = in_use(settings, shell, vault) == source || needs(source).iter().all(|name| task_key == Some(name));
+    let given = in_use(settings) == source || needs(source).iter().all(|name| task_key == Some(name));
     let (state, variables) = match (missing.is_empty(), given) {
         (false, _) => (KeyState::Missing, missing),
         (true, true) => (KeyState::Ready, needs(source).to_vec()),

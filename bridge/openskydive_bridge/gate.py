@@ -69,6 +69,14 @@ _RISKY_CJK = re.compile(
     "|送信|提出|支払|削除|購入|投稿|公開|振込|注文"
     "|제출|전송|보내기|결제|지불|삭제|구매|게시|송금|주문"
 )
+# Thai does not normally separate words with spaces. Match common commitments inside longer
+# phrases. For the short verb ลบ, avoid matching the end of a word like กลับ or ผลบวก.
+_RISKY_THAI = re.compile(
+    r"ส่ง(?:ข้อความ|เมล|อีเมล|แบบฟอร์ม|คำขอ|เงิน|ข้อมูล|ไฟล์|เอกสาร|เลย|ทันที|ต่อ|$)|ชำระ|จ่าย|โอนเงิน"
+    r"|ซื้อ|สั่งซื้อ|เผยแพร่|โพสต์|ยืนยัน|รหัสผ่าน|รหัสลับ|รหัส\s*OTP"
+    r"|ลบ(?:ไฟล์|ข้อมูล|รูป|เอกสาร|รายการ|ทั้งหมด|ถาวร|บัญชี|ข้อความ|เมล|ออก)|(?<![ก-๙])ลบ(?![ก-๙])"
+    r"|(?<![ก-๙])ส่ง(?![ก-๙])", re.IGNORECASE,
+)
 # Confirm commits on a button ("Confirm", "确定", "확인", every dialog's OK in some languages), but a title
 # or typed text says it to mean "check" ("Confirm the display shows 84", "結果を確認する", "输入确认码"):
 # these are read only in an element's label.
@@ -135,8 +143,8 @@ _RISKY_LABEL = re.compile(
 # the code: typing a price into a sheet or a form ("Type $5 in cell B2") is not paying, and code holds "$" for
 # other reasons.
 _PRICE = re.compile(
-    r"(?:[$¥￥€£₩₹]|\b(?:USD|EUR|CNY|RMB|JPY|GBP)\s?)\d"
-    r"|\d(?:[\d,.]*\d)?\s?(?:[€£¥￥₩₹]|元(?!素)|円|원|块|\b(?:USD|EUR|CNY|RMB|JPY|GBP)\b)"
+    r"(?:[$¥￥€£₩₹฿]|\b(?:USD|EUR|CNY|RMB|JPY|GBP|THB)\s?)\d"
+    r"|\d(?:[\d,.]*\d)?\s?(?:[€£¥￥₩₹฿]|บาท|元(?!素)|円|원|块|\b(?:USD|EUR|CNY|RMB|JPY|GBP|THB)\b)"
 )
 # Rows, cells, lists and links (their first word, as _role_and_name gives it): a price on one does not ask.
 _LISTED = {"row", "cell", "outline", "list", "table", "link", "行", "单元格", "列表", "表格", "链接"}
@@ -186,7 +194,8 @@ def _may_be_risky(label: str) -> bool:
     runs of letters (the role, the states and what follows a comma are cut at characters that are not
     letters), so one of them is a risky word, or starts the checkout phrase or a Hindi phrase or
     compound (जमा करें, भेज दो: no single word of theirs is risky), or a CJK word is in it."""
-    return bool(_RISKY_CJK.search(label) or _CONFIRM_CJK.search(label) or _PRICE.search(label)) or any(
+    return bool(_RISKY_CJK.search(label) or _CONFIRM_CJK.search(label)
+                or _RISKY_THAI.search(label) or _PRICE.search(label)) or any(
         _risky_label_word(w) or w in _HINDI_PHRASE_STARTS or w[:6].casefold() == "оформи"
         for w in _LETTERS.findall(label))
 
@@ -206,7 +215,7 @@ def risky_element(label: str) -> bool:
         role, name = _role_and_name(line)
         if role in _NOT_PRESSED or not name:
             continue
-        if _RISKY_CJK.search(name) or _CONFIRM_CJK.search(name):
+        if _RISKY_CJK.search(name) or _CONFIRM_CJK.search(name) or _RISKY_THAI.search(name):
             return True
         # A price in brackets counts too ("Gift wrap (+$5)"): _role_and_name drops brackets as states.
         if role not in _LISTED and _PRICE.search(_TAIL.sub("", line)):
@@ -229,7 +238,7 @@ def risky_words(text: str) -> bool:
     return bool(text) and bool(_RISKY.search(text) or _RISKY_ELSEWHERE.search(text) or _CHECKOUT.search(text)
                                or _RISKY_CJK.search(text) or _RISKY_HINDI.search(text)
                                or _RISKY_HINDI_PHRASE.search(text) or _RISKY_HINDI_COMPOUND.search(text)
-                               or _PASSWORD_HINDI.search(text))
+                               or _PASSWORD_HINDI.search(text) or _RISKY_THAI.search(text))
 
 
 _PRESS_KEY = re.compile(r"\.press_key\s*\(")
@@ -603,6 +612,11 @@ class Gate:
         self._scope = scope
         self._confirm = confirm
         self._confirm_all = confirm_all
+
+    @property
+    def allows_repeat(self) -> bool:
+        """A single consent for a series of clicks conflicts with per-step approval."""
+        return not self._confirm_all
 
     @property
     def mode(self) -> str:

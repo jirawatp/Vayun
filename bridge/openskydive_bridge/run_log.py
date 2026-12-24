@@ -5,8 +5,8 @@ It is written for finding where a run's time went (preparing, the model, the dri
 run and check), not for replaying it, so it holds no user content: no task text, typed text,
 code, window title or tree, only their lengths where a length helps.
 
-Where: ``OPENSKYDIVE_RUN_LOGS`` names a folder, or ``off``; by default ``runs`` beside the file the
-app writes for the bridge (``app_link.mcp_file``). Writing never fails a run: a file that cannot
+Vayun writes timings only when OPENSKYDIVE_RUN_LOGS names a folder.
+Writing never fails a run: a file that cannot
 be written is given up on, once, with a log line.
 """
 
@@ -14,12 +14,9 @@ import json
 import logging
 import os
 import re
-import sys
 import time
 from pathlib import Path
 from typing import Callable, Mapping
-
-from .app_link import mcp_file
 
 VARIABLE = "OPENSKYDIVE_RUN_LOGS"
 MAX_AGE = 7 * 24 * 3600  # seconds a run is kept; older ones go when a new one starts
@@ -31,14 +28,12 @@ _RUN_NAME = re.compile(r"\d{8}-\d{6}-\d+-\d{6}" + re.escape(SUFFIX))
 _LOG = logging.getLogger(__name__)
 
 
-def folder(env: Mapping[str, str], platform: str = sys.platform, home: Path | None = None) -> Path | None:
-    """Where run logs go, or None when they are turned off."""
+def folder(env: Mapping[str, str]) -> Path | None:
+    """Only an explicit directory enables local timing logs."""
     chosen = (env.get(VARIABLE) or "").strip()
-    if chosen.lower() in ("off", "0", "false", "no"):
+    if not chosen or chosen.lower() in ("off", "0", "false", "no"):
         return None
-    if chosen:
-        return Path(chosen).expanduser()
-    return mcp_file(env, platform, home or Path.home()).parent / "runs"
+    return Path(chosen).expanduser()
 
 
 class RunLog:
@@ -67,11 +62,11 @@ class RunLog:
         if directory is None:
             return cls.off()
         try:
-            directory.mkdir(parents=True, exist_ok=True)
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             _prune(directory, keep - 1, now() - MAX_AGE)
             stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now()))
             path = directory / f"{stamp}-{os.getpid()}-{time.monotonic_ns() % 1_000_000:06d}{SUFFIX}"
-            path.touch()
+            path.touch(mode=0o600, exist_ok=False)
         except OSError as error:
             _LOG.info("Run log not written: %s", type(error).__name__)
             return cls.off()

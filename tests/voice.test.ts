@@ -26,7 +26,7 @@ class FakeSpeech implements SpeechSource {
   }
 }
 
-const state = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState());
+const state = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState({ micOn: true }));
 const prompt = state([{ type: "ui/open" }]);
 const promptMicOff = state([{ type: "ui/open" }, { type: "ui/toggleMic" }]);
 
@@ -173,7 +173,7 @@ describe("VoiceLink", () => {
 
   it("does not listen on its own when a task ends in a panel nobody opened", () => {
     const { source, voice } = link();
-    voice.update([...running, ended.done].reduce(reduce, initialState({ defaultView: "panel" })));
+    voice.update([...running, ended.done].reduce(reduce, initialState({ defaultView: "panel", micOn: true })));
     expect(source.listening).toBe(false);
   });
 
@@ -232,6 +232,7 @@ describe("dictation through the bar", () => {
       submit: (text) => bar.handle({ type: "submit", text }),
     });
     const bar: Controller = new Controller({
+      preferences: { micOn: true },
       transport: { send: (command) => void sent.push(command), onEvent: (handler) => { agent = handler; return () => {}; } },
       render: (shown) => voice.update(shown),
       clock: () => 0,

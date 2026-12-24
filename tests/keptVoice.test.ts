@@ -24,7 +24,7 @@ function barWith(starts: VoiceProvider | null, keepVoice: VoiceKeeper | undefine
   const bar = new Controller({
     transport: { send: (command) => sent.push(command), onEvent: (listener) => { deliver = listener; return () => {}; } },
     render: () => {}, clock: () => 0, newTaskId: () => "t1", openPane: () => {},
-    voiceOnOpen: async () => starts, keepVoice, preferences: { voicePictures: PICTURES },
+    voiceOnOpen: async () => starts, keepVoice, preferences: { micOn: true, voiceApprovals: true, voicePictures: PICTURES },
   });
   bars.push(bar);
   return bar;

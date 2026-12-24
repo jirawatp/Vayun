@@ -38,6 +38,9 @@ Each patch's note says what it does in full. In short:
 - `0008-prestart-a-clean-worker-after-reset.patch`: with `COMPUTER_USE_PRESTART_WORKER=1` (the bridge sets it on
   macOS and Linux), a reset starts the next clean worker and its native connection, so the next task's first call
   does not wait for them. Not on Windows: that worker's native driver would start without the session's input guard.
+- `0009-disable-session-journal.patch` stops this fork's MCP driver from writing step code, typed text and
+  window observations to disk, even with `COMPUTER_USE_LOG_DIR` set. The bridge checks the revision in
+  `diagnostics.py` before using the driver. Existing logs, temporary files and app history are separate.
 
 ## Adding a patch
 

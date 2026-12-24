@@ -14,7 +14,7 @@ let show: (state: OverlayState) => void;
 const MIC_OFF = "Type what to do (mic is off, click the mic to turn it on)";
 new Date(0).toLocaleString(); // The first call loads the locale's data: on a slow Windows runner that is longer than a test may take.
 
-const state = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState());
+const state = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState({ micOn: true }));
 const started: OverlayInput[] = [
   { type: "ui/open" },
   { type: "ui/submit", task: "t1", text: "Export this report", at: 0 },
@@ -667,7 +667,7 @@ describe("who is listening", () => {
   const note = (): HTMLElement => root.querySelector<HTMLElement>("[data-part=voice-note]") as HTMLElement;
   const input = (): HTMLTextAreaElement => root.querySelector("textarea") as HTMLTextAreaElement;
   const pressed = (): string | null => button("Microphone").getAttribute("aria-pressed");
-  const inPanel = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState({ defaultView: "panel" }));
+  const inPanel = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState({ defaultView: "panel", micOn: true }));
 
   beforeEach(() => {
     show = createView(root, (intent) => intents.push(intent), () => keyLabels(defaultBindings("mac"), "mac"), mac, noHistory);

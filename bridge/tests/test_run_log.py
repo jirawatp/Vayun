@@ -22,14 +22,12 @@ def lines(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def test_the_folder_is_beside_the_apps_file_unless_named_or_off(tmp_path):
-    home = Path("/home/someone")
-    assert folder({}, "darwin", home) == \
-        home / "Library" / "Application Support" / "dev.thinkflowlab.openskydive" / "runs"
-    assert folder({"XDG_DATA_HOME": "/data"}, "linux", home) == Path("/data/dev.thinkflowlab.openskydive/runs")
-    assert folder({"OPENSKYDIVE_RUN_LOGS": str(tmp_path)}, "darwin", home) == tmp_path
-    for off in ("off", "OFF", "0", "no"):
-        assert folder({"OPENSKYDIVE_RUN_LOGS": off}, "darwin", home) is None
+def test_explicit_timing_folder_and_off_values(tmp_path):
+    assert folder({}) is None
+    assert folder({"OPENSKYDIVE_MCP_FILE": str(tmp_path / "mcp.json")}) is None
+    assert folder({"OPENSKYDIVE_RUN_LOGS": str(tmp_path)}) == tmp_path
+    for off in ("", "off", "OFF", "0", "no", "false"):
+        assert folder({"OPENSKYDIVE_RUN_LOGS": off}) is None
 
 
 def test_each_mark_is_one_line_timed_from_the_start(tmp_path):

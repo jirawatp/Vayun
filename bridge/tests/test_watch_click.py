@@ -418,7 +418,7 @@ async def test_a_reply_without_the_picture_or_the_lines_gives_no_look():
 
 # --- with the bridge's own Authorizer (review round 3, N2) -------------------------------------------------------
 
-def authorizer_for(confirm=False):
+def authorizer_for(confirm=False, *, confirm_all=False):
     from openskydive_bridge.arbiter import Arbiter
     from openskydive_bridge.authorizer import Authorizer
     from openskydive_bridge.confirmation import Confirmations
@@ -434,7 +434,7 @@ def authorizer_for(confirm=False):
     run = Run("t1", emit)
     arbiter = Arbiter(lambda: confirmations.waiting)
     arbiter.begin(run.say)
-    authorizer = Authorizer(run, Gate("act", EveryApp(), confirm=confirm), confirmations, arbiter,
+    authorizer = Authorizer(run, Gate("act", EveryApp(), confirm=confirm, confirm_all=confirm_all), confirmations, arbiter,
                             on_refused=lambda title, code: None)
     return authorizer, arbiter, questions
 

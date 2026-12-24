@@ -9,7 +9,7 @@
   uv run scripts/run-times.py --limit 5       only the latest five
 
 The folder is the one `bridge/openskydive_bridge/run_log.py` writes to: the folder
-OPENSKYDIVE_RUN_LOGS names, or `runs` beside the file the app writes for the bridge.
+OPENSKYDIVE_RUN_LOGS names. Vayun leaves timing logs off by default.
 Times are seconds. Preparing is from the task coming in to the first model call (building
 the agent and connecting the driver are in it); model is the model calls; driver is the
 tool calls, which run through the driver; steps is the run and check of each `run_plan`
@@ -32,28 +32,16 @@ import statistics
 import sys
 from pathlib import Path
 
-APP_ID = "dev.thinkflowlab.openskydive"  # as in bridge/openskydive_bridge/app_link.py
 RESULT = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,40}")  # answered, stopped, or an exception's name
 PHASES = ("preparing", "model", "driver", "steps", "total")
 
 
-def default_folder(env: dict, platform: str = sys.platform, home: Path | None = None) -> Path | None:
-    """Where run logs go, or None when they are turned off: run_log.folder, without the bridge."""
+def default_folder(env: dict) -> Path | None:
+    """Match the explicit timing directory used by the bridge."""
     chosen = (env.get("OPENSKYDIVE_RUN_LOGS") or "").strip()
-    if chosen.lower() in ("off", "0", "false", "no"):
+    if not chosen or chosen.lower() in ("off", "0", "false", "no"):
         return None
-    if chosen:
-        return Path(chosen).expanduser()
-    if env.get("OPENSKYDIVE_MCP_FILE"):
-        return Path(env["OPENSKYDIVE_MCP_FILE"]).parent / "runs"
-    home = home or Path.home()
-    if platform == "darwin":
-        data = home / "Library" / "Application Support"
-    elif platform == "win32":
-        data = Path(env["APPDATA"]) if env.get("APPDATA") else home / "AppData" / "Roaming"
-    else:
-        data = Path(env["XDG_DATA_HOME"]) if env.get("XDG_DATA_HOME") else home / ".local" / "share"
-    return data / APP_ID / "runs"
+    return Path(chosen).expanduser()
 
 
 def _ms(value: object) -> float | None:

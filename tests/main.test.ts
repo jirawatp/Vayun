@@ -20,6 +20,9 @@ it("says at once that the mic is off after a short word was kept in the entry", 
   document.body.innerHTML = '<div id="root"></div>';
   Object.assign(window, { webkitSpeechRecognition: PageRecognition });
   await import("../src/main");
+  await expect.poll(note).toContain("The mic is off");
+  expect(PageRecognition.live).toBeNull();
+  document.querySelector<HTMLElement>("[aria-label=Microphone]")?.click();
   await expect.poll(() => PageRecognition.live).not.toBeNull();
   say("Export");
   expect(note()).toContain("That is short for a task");

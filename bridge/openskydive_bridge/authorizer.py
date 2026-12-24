@@ -465,6 +465,10 @@ class Authorizer:
         or the target break their limits as they will be sent (after the scrub, which can lengthen them),
         and not when the overlay cannot show it (``pictures``).
         """
+        # Only watch_and_click uses the preflight probe. Also check every dispatch so
+        # no agreement can substitute for individual approval, even without a probe.
+        if (probe or repeat is not None) and not self._gate.allows_repeat:
+            return "Not run: individual approval is on. Request one click at a time."
         shown = None
         if preview is not None or screen_text is not None or target is not None:
             if not sendable(preview, screen_text, target, self.scrub):

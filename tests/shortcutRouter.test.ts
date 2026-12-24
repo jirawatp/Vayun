@@ -3,7 +3,7 @@ import { initialState, reduce, type OverlayInput, type OverlayState } from "../s
 import { activityOf, routeKey, routeShortcut } from "../src/core/shortcutRouter";
 import { defaultBindings } from "../src/core/shortcuts";
 
-const state = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState());
+const state = (inputs: OverlayInput[]): OverlayState => inputs.reduce(reduce, initialState({ micOn: true }));
 const started: OverlayInput[] = [{ type: "ui/open" }, { type: "ui/submit", task: "t1", text: "Export", at: 0 }];
 const working = state([...started, { type: "step", task: "t1", n: 1, title: "x", dry: false }]);
 const paused = reduce(working, { type: "paused", task: "t1", reason: "r", resumable: true });

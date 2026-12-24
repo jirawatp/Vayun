@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { adoptedRequest, canAllow, chosenIn, initialState, partsToSee, preferencesIn, reduce, takesSteering, type OverlayInput, type OverlayState, type Sharing } from "../src/core/overlayState";
 
-const run = (inputs: OverlayInput[], from: OverlayState = initialState()): OverlayState =>
+const run = (inputs: OverlayInput[], from: OverlayState = initialState({ micOn: true })): OverlayState =>
   inputs.reduce(reduce, from);
 
 const submitted = (mode: "act" | "dry" | "guide" = "act"): OverlayState =>
@@ -26,8 +26,8 @@ describe("the model a task uses", () => {
 });
 
 describe("opening and closing the bar", () => {
-  it("starts idle with the mic on and Act mode", () => {
-    expect(initialState()).toMatchObject({ phase: "idle", micOn: true, mode: "act", task: null });
+  it("starts idle with typing, no voice approvals and Act mode", () => {
+    expect(initialState()).toMatchObject({ phase: "idle", micOn: false, voiceApprovals: false, mode: "act", task: null });
   });
 
   it("opens the prompt from idle", () => {
@@ -650,7 +650,7 @@ describe("private mode", () => {
 
   it("starts from the stored settings, or from its own defaults when there are none", () => {
     const stored = { micOn: false, defaultView: "panel", privateMode: true, privateApp: "Mail" } as const;
-    expect(preferencesIn(stored)).toEqual({ micOn: false, mode: "act", defaultView: "panel", sharing: mail, voiceApprovals: true, voicePictures: {} });
+    expect(preferencesIn(stored)).toEqual({ micOn: false, mode: "act", defaultView: "panel", sharing: mail, voiceApprovals: false, voicePictures: {} });
     expect(preferencesIn(null)).toEqual({});
   });
 

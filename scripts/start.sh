@@ -29,7 +29,7 @@ if [ "$(uname)" = "Linux" ]; then
 fi
 
 # setup-agent.sh writes this when it finishes; a newer setup changes the number.
-SETUP_VERSION=11
+SETUP_VERSION=12
 READY="$ROOT/bridge/.venv/.openskydive-ready"
 if [ "$(cat "$READY" 2>/dev/null)" != "$SETUP_VERSION" ]; then
   echo "Setting up the agent. This takes a few minutes, once."

@@ -67,7 +67,7 @@ impl TaskModel {
 }
 
 /// How the person talks: dictation, or cloud voice through one provider. Picking a provider is also the consent to
-/// use its key for voice. Gemini then starts with the bar (`voice_setup::on_open`); the others wait for their switch.
+/// use its key for voice. All providers wait for an explicit choice to turn cloud voice on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceSource {
@@ -106,11 +106,9 @@ pub struct Settings {
     pub confirm_all: bool,
     /// Pause before a click or keystroke when you have just used the mouse or keyboard.
     pub pause_on_input: bool,
-    /// A spoken yes or no through Qwen cloud voice may answer the question on screen, as its buttons do. On by default
-    /// (and in files from before it), so voice does not send the person to the mouse; it can be turned off. The overlay
-    /// reads it, and gives it to the bridge when cloud voice is turned on.
+    /// Allow spoken approvals only if the person explicitly enables them.
     pub voice_approvals: bool,
-    /// The voice the person picked; none until they do, and then their keys decide (`voice_setup::in_use`).
+    /// The voice the person picked. No choice keeps cloud voice off, regardless of saved keys.
     #[serde(deserialize_with = "picked_voice")]
     pub voice_source: Option<VoiceSource>,
     /// Where the person left cloud voice's switch, for the voice in use; none until they click it.
@@ -137,7 +135,7 @@ pub struct Settings {
     pub show_shortcut_hints: bool,
     /// Ask GitHub once a day whether a newer release exists.
     pub check_updates: bool,
-    /// Whether the setup window was shown. On Windows and Linux it opens once even when nothing is missing.
+    /// Whether the setup window was shown. First launch explains the scripted Demo on every platform.
     pub setup_seen: bool,
 }
 
@@ -186,21 +184,18 @@ pub struct LookChange {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            model: ModelRef {
-                provider: "openrouter".into(),
-                model: "qwen/qwen4-35b-a3b".into(),
-            },
+            model: ModelRef::demo(),
             custom_address: None,
             task_model: TaskModel::default(),
             appearance: Appearance::default(),
             show_mascot: true,
             default_view: View::default(),
             mode: OverlayMode::default(),
-            mic_on: true,
+            mic_on: false,
             confirm_risky: true,
-            confirm_all: false,
+            confirm_all: true,
             pause_on_input: true,
-            voice_approvals: true,
+            voice_approvals: false,
             voice_source: None,
             voice_on: None,
             voice_pictures: BTreeMap::new(),
@@ -209,11 +204,11 @@ impl Default for Settings {
             background_input: false,
             private_mode: false,
             private_app: None,
-            keep_history: true,
+            keep_history: false,
             mcp_enabled: false,
             shortcuts: BTreeMap::new(),
             show_shortcut_hints: true,
-            check_updates: true,
+            check_updates: false,
             setup_seen: false,
         }
     }
@@ -265,15 +260,15 @@ impl Settings {
         self
     }
 
-    /// The voice the switch is for: with none picked, only Gemini can be in use.
+    /// The switch applies only to the explicitly selected cloud provider.
     fn cloud_voice(&self) -> VoiceSource {
-        self.voice_source.unwrap_or(VoiceSource::Gemini)
+        self.voice_source.unwrap_or(VoiceSource::Dictation)
     }
 
     /// Cloud voice as the person left its switch: on with `source`, or off. A voice that is not the saved one is
     /// refused: another one would start with the bar.
     pub fn with_voice_on(self, source: Option<VoiceSource>) -> Result<Self, String> {
-        if source.is_some_and(|on| on != self.cloud_voice()) {
+        if source.is_some_and(|on| on == VoiceSource::Dictation || on != self.cloud_voice()) {
             return Err("another voice is saved. Pick this one again under Voice.".into());
         }
         Ok(Settings { voice_on: Some(source.is_some()), ..self })
@@ -381,20 +376,15 @@ mod tests {
     }
 
     #[test]
-    fn defaults_use_qwen4_through_openrouter() {
-        assert_eq!(
-            Settings::default().model.to_string(),
-            "openrouter/qwen/qwen4-35b-a3b"
-        );
-    }
-
-    #[test]
-    fn defaults_are_the_top_pill_with_the_mic_on_and_confirmations_on() {
+    fn fresh_install_uses_demo_without_voice_history_remote_access_or_updates() {
         let settings = Settings::default();
+        assert_eq!(settings.model, ModelRef::demo());
         assert_eq!(settings.appearance, Appearance::Pill);
-        assert!(settings.mic_on && settings.confirm_risky && settings.keep_history);
+        assert!(settings.confirm_risky && settings.confirm_all);
+        assert!(!settings.mic_on && !settings.voice_approvals && !settings.early_start);
+        assert_eq!((settings.voice_source, settings.voice_on), (None, None));
         assert!(!settings.mcp_enabled && !settings.private_mode);
-        assert!(!settings.confirm_all);
+        assert!(!settings.keep_history && !settings.check_updates);
         assert_eq!(settings.default_view, View::Pill);
         assert!(settings.pause_on_input);
     }
@@ -539,7 +529,10 @@ mod tests {
         assert_eq!(given(&custom(Some("https://entered/v1")), &shell).as_deref(), Some("https://entered/v1"));
         assert_eq!(given(&custom(None), &shell).as_deref(), Some("http://from-shell/v1"));
         assert_eq!(given(&custom(None), &|_| None), None);
-        let openrouter = Settings { model: Settings::default().model, ..custom(Some("https://entered/v1")) };
+        let openrouter = Settings {
+            model: ModelRef::parse("openrouter/example").unwrap(),
+            ..custom(Some("https://entered/v1"))
+        };
         assert_eq!(given(&openrouter, &shell), None);
     }
 
@@ -578,36 +571,29 @@ mod tests {
     }
 
     #[test]
-    fn update_checks_are_on_unless_switched_off_even_in_an_older_file() {
+    fn older_files_use_safe_defaults_and_explicit_choices_round_trip() {
         let (_dir, store) = store();
         store.save(&Settings::default()).unwrap();
         fs::write(&store.path, r#"{"appearance":"popover","showShortcutHints":false}"#).unwrap();
         let loaded = store.load();
-        assert!(loaded.check_updates);
         assert!(!loaded.show_shortcut_hints);
-        let off = Settings {
-            check_updates: false,
-            ..Settings::default()
+        assert_eq!(loaded.model, ModelRef::demo());
+        assert!(!loaded.check_updates && !loaded.keep_history && !loaded.mic_on && !loaded.voice_approvals);
+        assert!(loaded.confirm_all);
+        let opted_in = Settings {
+            model: ModelRef::parse("ollama/example").unwrap(),
+            check_updates: true,
+            keep_history: true,
+            mic_on: true,
+            voice_approvals: true,
+            confirm_all: false,
+            ..loaded
         };
-        store.save(&off).unwrap();
-        assert!(!store.load().check_updates);
-        assert_eq!(serde_json::to_value(&off).unwrap()["checkUpdates"], false);
-    }
-
-    #[test]
-    fn approving_by_voice_is_on_by_default_and_in_files_from_before_it_and_stays_off_once_turned_off() {
-        assert!(Settings::default().voice_approvals);
-        let (_dir, store) = store();
-        store.save(&Settings::default()).unwrap();
-        fs::write(&store.path, r#"{"micOn": false}"#).unwrap();
-        assert!(store.load().voice_approvals);
-        let off = Settings {
-            voice_approvals: false,
-            ..Settings::default()
-        };
-        store.save(&off).unwrap();
-        assert!(!store.load().voice_approvals);
-        assert_eq!(serde_json::to_value(&off).unwrap()["voiceApprovals"], false);
+        store.save(&opted_in).unwrap();
+        assert_eq!(store.load(), opted_in);
+        let json = serde_json::to_value(&opted_in).unwrap();
+        assert_eq!(json["checkUpdates"], true);
+        assert_eq!(json["voiceApprovals"], true);
     }
 
     fn talking_to_qwen() -> Settings {
@@ -654,13 +640,14 @@ mod tests {
         assert_eq!(on(unset.clone(), Some(VoiceSource::Qwen)), Ok(Some(true)));
         assert!(on(unset, Some(VoiceSource::Gemini)).is_err());
         assert_eq!(on(talking_to_qwen(), None), Ok(Some(false)));
-        assert_eq!(on(Settings::default(), Some(VoiceSource::Gemini)), Ok(Some(true)));
+        assert!(on(Settings::default(), Some(VoiceSource::Gemini)).is_err());
+        assert!(on(Settings::default(), Some(VoiceSource::Dictation)).is_err());
         assert!(on(Settings::default(), Some(VoiceSource::OpenAi)).is_err());
     }
 
     #[test]
     fn picking_gemini_where_it_is_the_voice_already_keeps_it_turned_off() {
-        let off = Settings { voice_on: Some(false), ..Settings::default() };
+        let off = Settings { voice_source: Some(VoiceSource::Gemini), voice_on: Some(false), ..Settings::default() };
         let picked = Settings { voice_source: Some(VoiceSource::Gemini), ..off.clone() };
         assert_eq!(picked.with_voice_consent_since(&off).voice_on, Some(false));
     }
@@ -732,7 +719,7 @@ mod tests {
                 ..before.clone()
             },
             Settings {
-                confirm_all: true,
+                confirm_all: false,
                 ..before.clone()
             },
             Settings {
@@ -788,7 +775,7 @@ mod tests {
             },
             // The overlay reads it, and gives it to the bridge when cloud voice is turned on.
             Settings {
-                voice_approvals: false,
+                voice_approvals: true,
                 ..before.clone()
             },
             // The core puts it on each request and on cloud voice turned on, from the file as it is then.

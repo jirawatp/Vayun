@@ -1,6 +1,5 @@
 // The first-run window: one page per missing permission, one for the model and its key, then how to start.
-// Windows and Linux need no permission. There the model page always shows, with where each key was found, and the last
-// page says how the agent works.
+// Start with the Demo instructions before checking any permissions or keys. Windows and Linux also offer a model list.
 // Pages that are already done are left out, and a permission page moves on by itself once
 // the permission is turned on in System Settings.
 import { DEMO_MODEL, isDemoModel } from "../core/modelRef";
@@ -117,7 +116,7 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
           ...voiceStep(api),
           "ready",
         ];
-  let index = 0;
+  let index = isDemoModel(choice.model) ? steps.length - 1 : 0;
   let stopPolling: () => void = () => {};
 
   const go = (by: 1 | -1): void => {
@@ -132,6 +131,7 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
   const back = (): HTMLElement[] => (mac || index === 0 ? [] : [button("Back", "", () => go(-1))]);
 
   function progress(): HTMLElement {
+    if (isDemoModel(choice.model) && steps[index] === "ready") return el("div", { class: "progress" }, ["Demo"]);
     return el("div", { class: "progress", "aria-label": `Step ${index + 1} of ${steps.length}` }, [
       el("span", { class: "dots" }, steps.map((_, i) => el("span", { class: i === index ? "dot on" : i < index ? "dot past" : "dot" }))),
       `Step ${index + 1} of ${steps.length}`,
@@ -213,10 +213,11 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
     const howDemo = el("p", {}, [
       `Demo is on: it plays a scripted task. No model runs, nothing is sent over the network, and nothing is clicked or typed. Press `,
       el("kbd", {}, [shortcut]),
-      `, then say or type anything to play it. Pick a real model in Settings → Models when you have a key.`,
+      `, then type anything to play it. The mic starts off. To use a local or cloud model, go to Settings → Models.`,
     ]);
     if (isDemoModel(choice.model)) {
-      return [el("h1", {}, ["You're set"]), howDemo, actions(button("Start", "primary", () => api.close()), ...back())];
+      const choose = mac ? [] : [button("Choose a model", "", () => go(-1))];
+      return [el("h1", {}, ["You're set"]), howDemo, actions(button("Start", "primary", () => api.close()), ...choose)];
     }
     const missing = [
       ...(granted.accessibility ? [] : ["Accessibility"]),
@@ -224,7 +225,7 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
       ...(modelReady ? [] : ["a model"]),
     ];
     if (!mac) return howItWorks(api, shortcut, missing, [button("Start", "primary", () => api.close()), ...back()]);
-    const how = el("p", {}, [`Press `, el("kbd", {}, [shortcut]), `, then say or type what to do. Press Esc twice to stop it.`]);
+    const how = el("p", {}, [`Press `, el("kbd", {}, [shortcut]), `, then type what to do. Press Esc twice to stop it.`]);
     if (missing.length === 0) {
       return [el("h1", {}, ["You're set"]), how, actions(button("Start", "primary", () => api.close()))];
     }
@@ -255,15 +256,14 @@ export async function createWelcomeView(root: HTMLElement, api: WelcomeApi, time
 
 /** The last page on Windows and Linux: how to start, pause and stop the agent, and when it asks. */
 function howItWorks(api: WelcomeApi, shortcut: string, missing: string[], buttons: HTMLElement[]): HTMLElement[] {
-  const talks = api.voice !== null || api.dictation;
   const voice = api.voice === null
     ? "Cloud voice and Streaming are not available on Linux yet."
-    : "If Gemini is your voice, it listens whenever you open the bar, unless you turn it off. Other cloud voices do once you turn them on under Voice.";
+    : "Cloud voice stays off until you turn it on under Voice.";
   const lines: (string | HTMLElement)[][] = [
-    ["Press ", el("kbd", {}, [shortcut]), `, then ${talks ? "say or type" : "type"} what to do.`],
+    ["Press ", el("kbd", {}, [shortcut]), `, then type what to do.`],
     ["It sees your screen and uses your mouse and keyboard. Use them yourself, and it pauses."],
     ["Press ", el("kbd", {}, ["Esc"]), " twice to stop it."],
-    ["It asks before steps that look risky, such as sending, deleting or paying."],
+    ["By default, it asks before each step that clicks or types. Check the target and content before allowing it."],
     [voice],
     ["To change a key, open Setup and keys… from the tray icon."],
   ];
@@ -292,8 +292,7 @@ function withoutCloud(api: WelcomeApi): [title: string, about: string] {
   return ["Dictation", `${where} Free.`];
 }
 
-const speechGoes = ({ id, maker }: CloudSource): string =>
-  id === "gemini" ? "Gemini listens whenever you open the bar, and gets your speech." : `When you turn it on, your speech goes to ${maker}.`;
+const speechGoes = ({ maker }: CloudSource): string => `When you turn it on, your speech goes to ${maker}.`;
 
 /** How the person talks. Picking cloud voice keeps the choice and turns no microphone on here. */
 function voicePage(
@@ -319,7 +318,7 @@ function voicePage(
     setShown(details, online);
     setShown(list, cloud.box.checked);
     setText(goes, stream.box.checked
-      ? "For typed tasks too, Google gets your request, window text and screenshots. It gets your speech whenever you open the bar."
+      ? "For typed tasks too, Google gets your request, window text and screenshots. It gets your speech when you turn on cloud voice."
       : speechGoes(picked()));
     checklist.show(online ? picked() : null);
   }

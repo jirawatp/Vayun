@@ -79,7 +79,7 @@ export type Chosen = Pick<OverlayState, "defaultView" | "sharing"> & Partial<Pic
 
 export function chosenIn(settings: Pick<Settings, "defaultView" | "privateMode" | "privateApp"> & VoiceSettings): Chosen {
   const { defaultView, privateMode, privateApp, voicePictures = {} } = settings;
-  const voiceApprovals = settings.voiceApprovals !== false; // on unless turned off (settings from before it: on)
+  const voiceApprovals = settings.voiceApprovals === true;
   if (!privateMode) return { defaultView, sharing: { kind: "all" }, voiceApprovals, voicePictures };
   return {
     defaultView,
@@ -321,8 +321,8 @@ export function initialState(preferences: Preferences = {}): OverlayState {
   return {
     phase: "idle",
     mode: "act",
-    micOn: true,
-    voiceApprovals: true,
+    micOn: false,
+    voiceApprovals: false,
     voiceSound: true,
     voicePictures: {},
     unsaved: "",

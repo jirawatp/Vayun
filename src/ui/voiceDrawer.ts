@@ -55,7 +55,7 @@ class Choice {
 
 /**
  * Where speech goes: dictation, or a cloud provider with what it receives and costs. Cloud voice is off until the
- * person clicks its switch here or, with Gemini set up or the switch left on, opens the bar: no remote request or spoken
+ * person clicks its switch here or, with the switch left on, opens the bar: no remote request or spoken
  * word turns it on.
  */
 export class VoiceDrawer {

@@ -948,10 +948,10 @@ async fn voice_key(app: AppHandle, source: VoiceSource) -> voice_setup::VoiceKey
     voice_setup::key(source, &settings, &login_env::lookup, &SystemVault)
 }
 
-/// The voice the person talks with: the one they picked, or the one their keys decide.
+/// The voice selected by the person. Keys never select a voice.
 #[tauri::command]
 async fn voice_in_use(app: AppHandle) -> VoiceSource {
-    voice_setup::in_use(&app.state::<Core>().store.load(), &login_env::lookup, &SystemVault)
+    voice_setup::in_use(&app.state::<Core>().store.load())
 }
 
 /// The cloud voice to turn on as the person opens the bar, if any. It may start the bridge's Python (`voice_models`).
@@ -1130,7 +1130,7 @@ fn close_welcome(app: AppHandle) {
 }
 
 /// Whether the welcome window should open: the agent is missing a permission or what its model needs, or the person has
-/// not seen the window's instructions yet (Windows and Linux).
+/// not seen the instructions for Demo yet, or setup on Windows and Linux.
 fn needs_welcome(app: &AppHandle) -> bool {
     let granted = || permissions::check(&bridge_dir(app.path().resource_dir().ok())).is_ok_and(|given| given.all());
     let settings = app.state::<Core>().store.load();
@@ -1145,7 +1145,7 @@ fn setup_is_needed(
     vault: &dyn KeyVault,
     granted: impl FnOnce() -> bool,
 ) -> bool {
-    let unseen = !mac && !settings.setup_seen;
+    let unseen = !settings.setup_seen && (!mac || settings.model.is_demo());
     unseen || (!settings.model.is_demo() && !(model_is_ready(settings, shell, vault) && granted()))
 }
 
@@ -1175,7 +1175,7 @@ fn show_welcome(app: &AppHandle) {
         .build()
         .map(|w| w.set_focus());
     let core = app.state::<Core>();
-    if !cfg!(target_os = "macos") && shown.is_ok() && !core.store.load().setup_seen {
+    if shown.is_ok() && !core.store.load().setup_seen {
         if let Err(error) = core.store.mark_setup_seen() {
             eprintln!("openSkydive: could not note that setup was shown: {error}");
         }
@@ -2103,12 +2103,16 @@ mod tests {
         (corners.into_iter().max().unwrap(), rgba.chunks(4).any(|pixel| pixel[3] == 255))
     }
 
-    #[test]
-    fn choosing_demo_starts_the_bridge_with_fake_and_no_key_variable() {
-        let settings = Settings {
-            model: crate::model_ref::ModelRef::demo(),
+    fn configured_model() -> Settings {
+        Settings {
+            model: crate::model_ref::ModelRef::parse("openrouter/example").unwrap(),
             ..Settings::default()
-        };
+        }
+    }
+
+    #[test]
+    fn first_launch_starts_the_bridge_with_fake_and_no_key_variable() {
+        let settings = Settings::default();
         let invocation = invocation_for(&settings, std::path::Path::new("/bridge"), false, false);
         assert!(invocation.args.iter().any(|arg| arg == "--fake"), "{:?}", invocation.args);
         assert!(invocation
@@ -2144,7 +2148,7 @@ mod tests {
                 .find(|(name, _)| name == "OPENSKYDIVE_BACKGROUND_INPUT")
                 .map(|(_, value)| value)
         };
-        let picked: Settings = serde_json::from_str(r#"{"backgroundInput":true}"#).unwrap();
+        let picked = Settings { background_input: true, ..configured_model() };
         assert_eq!(background(&Settings::default(), false, true).as_deref(), Some("0"));
         assert_eq!(background(&picked, false, true).as_deref(), Some("1"));
         assert_eq!(background(&picked, true, true).as_deref(), Some("0"));
@@ -2177,7 +2181,7 @@ mod tests {
                 .extend(key.map(|name| (name.to_string(), "test-key".to_string())));
             has_what_it_needs(settings, &invocation)
         };
-        let openrouter = Settings::default();
+        let openrouter = configured_model();
         assert!(ready(&openrouter, Some("OPENROUTER_API_KEY")));
         assert!(!ready(&openrouter, None));
         assert!(!ready(&openrouter, Some("OPENAI_API_KEY")));
@@ -2188,17 +2192,17 @@ mod tests {
         assert!(ready(&custom, Some("OPENSKYDIVE_API_BASE")));
         assert!(!ready(&custom, Some("OPENSKYDIVE_API_KEY")));
         // A brain replaces the configured provider: its own key counts, and the configured model's does not.
-        let streaming = Settings { task_model: TaskModel::GeminiLive, ..Settings::default() };
+        let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
         assert!(ready(&streaming, Some("GEMINI_API_KEY")));
         assert!(!ready(&streaming, Some("OPENROUTER_API_KEY")));
-        assert!(!ready(&Settings { task_model: TaskModel::QwenOmni, ..Settings::default() }, Some("DASHSCOPE_API_KEY")));
+        assert!(!ready(&Settings { task_model: TaskModel::QwenOmni, ..configured_model() }, Some("DASHSCOPE_API_KEY")));
         assert!(ready(&Settings { model: crate::model_ref::ModelRef::demo(), ..streaming }, None));
     }
 
     #[test]
     fn a_gemini_key_kept_in_the_keychain_is_enough_for_streaming() {
         use crate::settings::TaskModel;
-        let streaming = Settings { task_model: TaskModel::GeminiLive, ..Settings::default() };
+        let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
         let vault = OneKey("GEMINI_API_KEY");
         let lookup = key_lookup(&|_| None, &vault);
         assert_eq!(crate::brain::check(&Settings::default(), &streaming, false, &lookup), Ok(()));
@@ -2246,8 +2250,10 @@ mod tests {
         let ready = |json, shell: &dyn Fn(&str) -> Option<String>, key| model_is_ready(&settings(json), shell, &OneKey(key));
         let custom = r#"{"model":{"provider":"custom","model":"m"}}"#;
         let entered = r#"{"model":{"provider":"custom","model":"m"},"customAddress":"https://my-server/v1"}"#;
-        assert!(ready("{}", &|_| None, "OPENROUTER_API_KEY"));
-        assert!(!ready("{}", &address_in_shell, "OPENAI_API_KEY"));
+        let openrouter = r#"{"model":{"provider":"openrouter","model":"m"}}"#;
+        assert!(ready("{}", &|_| None, ""));
+        assert!(ready(openrouter, &|_| None, "OPENROUTER_API_KEY"));
+        assert!(!ready(openrouter, &address_in_shell, "OPENAI_API_KEY"));
         assert!(ready(r#"{"model":{"provider":"ollama","model":"m"}}"#, &|_| None, ""));
         assert!(!ready(custom, &|_| None, "OPENSKYDIVE_API_KEY"));
         assert!(ready(custom, &address_in_shell, ""));
@@ -2255,26 +2261,30 @@ mod tests {
     }
 
     #[test]
-    fn setup_opens_without_a_permission_or_a_ready_model_and_never_in_demo() {
+    fn setup_opens_without_a_permission_or_a_ready_model_and_once_in_demo() {
         let needed = |settings: &Settings, granted: bool, key| {
             setup_is_needed(settings, true, &|_| None, &OneKey(key), || granted)
         };
-        let openrouter = Settings::default();
+        let openrouter = configured_model();
         assert!(!needed(&openrouter, true, "OPENROUTER_API_KEY"));
         assert!(needed(&openrouter, false, "OPENROUTER_API_KEY"));
         assert!(needed(&openrouter, true, ""));
-        let demo = Settings {
-            model: crate::model_ref::ModelRef::demo(),
-            ..Settings::default()
-        };
-        assert!(!needed(&demo, false, ""));
+        for mac in [false, true] {
+            for setup_seen in [false, true] {
+                let demo = Settings { setup_seen, ..Settings::default() };
+                assert_eq!(
+                    setup_is_needed(&demo, mac, &|_| None, &OneKey(""), || panic!("Demo needs no permissions")),
+                    !setup_seen
+                );
+            }
+        }
     }
 
     #[test]
     fn setup_opens_once_off_the_mac_even_with_a_key() {
         let needed = |settings: &Settings, mac: bool, key| setup_is_needed(settings, mac, &|_| None, &OneKey(key), || true);
-        let new = Settings::default();
-        let seen = Settings { setup_seen: true, ..Settings::default() };
+        let new = configured_model();
+        let seen = Settings { setup_seen: true, ..configured_model() };
         assert!(needed(&new, false, "OPENROUTER_API_KEY"));
         assert!(!needed(&new, true, "OPENROUTER_API_KEY"));
         assert!(!needed(&seen, false, "OPENROUTER_API_KEY"));
@@ -2294,19 +2304,20 @@ mod tests {
         };
         // Always set, so a value the app was started with never turns it on.
         assert_eq!(brain(&Settings::default()), [""]);
-        let picked = Settings { task_model: TaskModel::QwenOmni, ..Settings::default() };
+        let picked = Settings { task_model: TaskModel::QwenOmni, ..configured_model() };
         assert_eq!(brain(&picked), ["qwen-omni"]);
         assert_eq!(brain(&Settings { private_mode: true, ..picked }), [""]);
-        let streaming = Settings { task_model: TaskModel::GeminiLive, ..Settings::default() };
+        let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
         assert_eq!(brain(&streaming), ["gemini-live"]);
         assert_eq!(brain(&Settings { private_mode: true, ..streaming }), [""]);
     }
 
     #[test]
     fn a_real_model_does_not_start_the_bridge_with_fake() {
-        let invocation = invocation_for(&Settings::default(), std::path::Path::new("/bridge"), false, false);
+        let invocation = invocation_for(&configured_model(), std::path::Path::new("/bridge"), false, false);
+        assert!(invocation.args.iter().any(|arg| arg == "--confirm-all"));
         assert!(!invocation.args.iter().any(|arg| arg == "--fake"), "{:?}", invocation.args);
-        let from_env = invocation_for(&Settings::default(), std::path::Path::new("/bridge"), true, false);
+        let from_env = invocation_for(&configured_model(), std::path::Path::new("/bridge"), true, false);
         assert!(from_env.args.iter().any(|arg| arg == "--fake"));
     }
 
