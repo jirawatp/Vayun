@@ -10,11 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from openskydive_bridge import watch_click
+from openskydive_bridge import driver_options, watch_click
 from openskydive_bridge.gate import Gate, takes_over_input
 from openskydive_bridge.locate_model import Located
 from openskydive_bridge.scope import EveryApp
-from openskydive_bridge.watch_click import MAX_CLICKS, MAX_SECONDS, TARGET_LIMIT, TextFrames, WatchAndClick, click_code
+from openskydive_bridge.watch_click import MAX_CLICKS, MAX_SECONDS, TARGET_LIMIT, TextFrames, WatchAndClick
 
 from .control_scenes import Button, Text, page, window
 
@@ -129,7 +129,9 @@ def clicks(desk):
     return [entry for entry in desk.log if isinstance(entry, tuple)]
 
 
-CLICK = click_code("Wizard", *POINT, 0)
+# The stand-in has no quick options. At module import pytest has not yet replaced the installed driver.
+TARGET = f'computer.app("Wizard").point(({POINT[0]:g}, {POINT[1]:g}), window=0)'
+CLICK = f"computer.click(target={TARGET})"
 
 
 async def test_it_checks_scope_looks_asks_then_takes_the_control_and_clicks_each_time_through_the_bridge():
@@ -914,11 +916,15 @@ async def test_the_reason_a_stream_could_not_be_had_names_no_path_of_this_machin
     assert "scripts/build-screen-stream.sh" in done.text and "No such file" in done.text
 
 
-async def test_on_windows_the_control_mode_takes_the_control_and_clicks_as_on_macos():
+@pytest.mark.parametrize("supported, expected", [(False, CLICK), (True, f'computer.click(target={TARGET}, observe="none")')])
+async def test_on_windows_the_control_mode_takes_the_control_and_clicks_as_on_macos(monkeypatch, supported, expected):
+    monkeypatch.setattr(watch_click, "QUICK_CLICK", True)
+    monkeypatch.setattr(driver_options, "supported", lambda: supported)
     desk = Desk()
     done = await loop(desk, system="win32")({"app": "Wizard", "target": "the Next button", "max_clicks": 3})
-    assert done.clicks == 3 and desk.log == ["probe", "look", "ask", "look", "let", ("click", CLICK)] + [
-        "look", "let", ("click", CLICK)] * 2
+    assert done.clicks == 3 and desk.log == ["probe", "look", "ask", "look", "let", ("click", expected)] + [
+        "look", "let", ("click", expected)] * 2
+    assert [code for _, code, _ in desk.asked[1:]] == [expected] * 4  # approval, then each dispatch
     desk = Desk()
     done = await loop(desk, system="win32", watch=Hands(after=1))({"app": "Wizard", "target": "Next", "max_clicks": 5})
     assert done.ended == "user_input" and done.clicks == 1

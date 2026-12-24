@@ -21,6 +21,7 @@ checks its results before reporting timings. Use a normal Python interpreter wit
 $py = 'bridge/.venv/Scripts/python.exe'
 & $py qa/bench_color_block.py
 & $py qa/bench_element_labels.py
+& $py qa/bench_safety.py
 & $py qa/bench_plan.py
 & $py -m pytest -q bridge/tests/test_color_block.py bridge/tests/test_color_block_spans.py bridge/tests/test_element_labels.py bridge/tests/test_element_labels_scan.py bridge/tests/test_plan_runner.py bridge/tests/test_desktop_policy.py
 ```
@@ -55,9 +56,33 @@ timings can vary considerably with load.
   ordered candidates. Unit tests also check ambiguous targets, clipped edges, misleading
   colours, text, size, uneven fills, all RGB thresholds and changes between frames.
 
-The separate cold-read test for 34,000 distinct labels exceeded its two-second limit
-twice under heavy build load (4.58 s and 3.31 s). An isolated rerun passed in 1.92 s.
-The warm results do not predict the worst-case time to process a completely new tree.
+## Cold privacy and safety checks
+
+Two checks were sensitive to concurrent builds. The [name scrubber](../bridge/openskydive_bridge/watch_area.py)
+used to try thousands of possible names at each word boundary. It now checks the possible
+initials there using the same Unicode case rules before trying the full names. For an ASCII
+label the [gate](../bridge/openskydive_bridge/gate.py) can rule out patterns requiring Thai,
+Chinese, Japanese or Korean characters immediately. Prices and word checks still apply.
+
+The [safety benchmark](../qa/bench_safety.py) clears the expression and verdict caches before
+each of five rounds. Run the same script against the reviewed `65952b43` bridge and the
+current bridge. Compare the printed SHA-256 of the complete synthetic results. All six
+pairs matched here, including the order and contents of the label tables.
+
+| Workload | 65952b43 median (ms) | Updated median (ms) |
+| --- | ---: | ---: |
+| Status with 3,000 user folders | 983.26 | 41.29 |
+| Same, with a name repeated in uppercase and beside Thai text | 1,004.43 | 126.05 |
+| Area diagnostic with 3,000 user folders | 989.50 | 46.84 |
+| Same, with the repeated name | 993.40 | 138.65 |
+| 6,000 long ASCII labels | 468.16 | 364.04 |
+| 6,000 short labels with eight distinct captions in several scripts | 51.91 | 76.31 |
+
+The mixed-label timing varied under load. A separate nine-round comparison alternating
+the old and new gate checks measured 48.35 and 45.31 ms for the mixed tree and 527.60 and
+350.88 ms for ASCII. The mixed workload shows no reliable speedup. The cold-read test for
+34,000 distinct labels exceeded two seconds twice during earlier builds. Its latest run
+after the change took 1.17 s. The existing timing limits remain in place.
 
 ## Checked batching
 

@@ -238,6 +238,19 @@ def test_a_number_some_text_also_shows_does_not_hide_the_button():
     assert needs_confirmation("Pulsa", CLICK_5, label=labels.of(CLICK_5))
 
 
+def test_an_ascii_label_does_not_scan_for_non_ascii_scripts(monkeypatch):
+    from openskydive_bridge import gate
+
+    class Unexpected:
+        def search(self, label):
+            raise AssertionError("scanned an ASCII label for non-ASCII characters")
+
+    monkeypatch.setattr(gate, "_RISKY_CJK", Unexpected())
+    assert not risky_element("button Next")
+    assert gate._may_be_risky("button Send")
+    assert gate._may_be_risky("button USD 50")
+
+
 def test_the_table_is_built_in_one_pass_and_kept_small():
     """(review 6, item 3) It runs on the event loop: 6000 elements in well under a second; labels and the
     table have a bound."""

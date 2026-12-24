@@ -1329,8 +1329,13 @@ def without_user_folders(text: str, names: Iterable[str] = ()) -> str:
     spaced = sorted((word for word in words if not _NO_SPACES.search(word)), key=len, reverse=True)
     unspaced = sorted((word for word in words if _NO_SPACES.search(word)), key=len, reverse=True)
     if spaced:
-        either = "|".join(re.escape(word) + (r"(?!:[\\/])" if len(word) == 1 else "") for word in spaced)
-        text = re.sub(rf"(?i)(?<!{_SPACED_LETTER})(?:{either})(?!{_SPACED_LETTER})", "~", text)
+        # A diagnostic can list thousands of users. Test their possible initials once at
+        # each boundary, with the same Unicode case rules as the complete names.
+        initials = re.escape("".join(sorted({word[0] for word in spaced})))
+        start = rf"(?i)(?<!{_SPACED_LETTER})(?=[{initials}])"
+        if re.search(start, text):
+            either = "|".join(re.escape(word) + (r"(?!:[\\/])" if len(word) == 1 else "") for word in spaced)
+            text = re.sub(rf"{start}(?:{either})(?!{_SPACED_LETTER})", "~", text)
     if unspaced:
         text = re.sub("(?i)" + "|".join(map(re.escape, unspaced)), "~", text)
     return text

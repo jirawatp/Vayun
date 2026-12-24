@@ -350,6 +350,33 @@ def test_a_tilde_before_a_number_or_alone_takes_no_name(said) -> None:
             assert (word in left) == (word in said), (said, left)
 
 
+def test_missing_initials_do_not_build_an_alternation_of_every_user(monkeypatch):
+    import re
+
+    from openskydive_bridge.watch_area import without_user_folders
+
+    escaped = []
+    escape = re.escape
+
+    def record(word):
+        escaped.append(word)
+        return escape(word)
+
+    names = [f"u{n}x" for n in range(1000)]
+    with monkeypatch.context() as patch:
+        patch.setattr(re, "escape", record)
+        assert without_user_folders("file missing", names) == "file missing"
+    assert not set(names).intersection(escaped)
+
+
+def test_user_initials_match_with_the_same_unicode_case_and_punctuation_rules():
+    from openskydive_bridge.watch_area import without_user_folders
+
+    names = ["sample", "info", "]42", "^32", "-27", "x"]
+    text = "ſample İNFO ıNFO ]42 ^32 -27 ของSampleครับ X:/drive examples"
+    assert without_user_folders(text, names) == "~ ~ ~ ~ ~ ~ ของ~ครับ X:/drive examples"
+
+
 @pytest.mark.parametrize(("said", "gone"), [
     (" ".join(f"/home/u{n:04d}x{chr(97 + n % 26)}/f 张{n % 50}三" for n in range(3000)), "u0042x"),
     (" ".join(f"/home/{chr(0x4E00 + n)}{chr(0x5000 + n)}/f 是{chr(0x4E00 + n)}{chr(0x5000 + n)}的" for n in range(4000)),

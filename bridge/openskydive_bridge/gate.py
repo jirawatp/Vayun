@@ -195,8 +195,11 @@ def _may_be_risky(label: str) -> bool:
     runs of letters (the role, the states and what follows a comma are cut at characters that are not
     letters), so one of them is a risky word, or starts the checkout phrase or a Hindi phrase or
     compound (जमा करें, भेज दो: no single word of theirs is risky), or a CJK word is in it."""
-    return bool(_RISKY_CJK.search(label) or _CONFIRM_CJK.search(label)
-                or _RISKY_THAI.search(label) or _PRICE.search(label)) or any(
+    # All CJK and Thai alternatives require at least one non-ASCII character. Prices
+    # and words like "Send" must still be checked in every script.
+    if not label.isascii() and (_RISKY_CJK.search(label) or _CONFIRM_CJK.search(label) or _RISKY_THAI.search(label)):
+        return True
+    return bool(_PRICE.search(label)) or any(
         _risky_label_word(w) or w in _HINDI_PHRASE_STARTS or w[:6].casefold() == "оформи"
         for w in _LETTERS.findall(label))
 
