@@ -10,14 +10,17 @@ You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs), [Node.js](
 packages in `scripts/linux-packages.txt`. On Debian or Ubuntu:
 
 ```bash
-git clone https://github.com/jirawatp/Vayun && cd Vayun
+git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git && cd Vayun
 sudo apt install $(cat scripts/linux-packages.txt)
-scripts/start.sh
+scripts/start.sh --demo
 ```
 
-The window that opens asks only for a model key. Cloud voice does not run on Linux yet: it waits to be checked on
-real hardware ([#337](https://github.com/jirawatp/Vayun/issues/337)). Linux has no permissions for the
-window to request. Keys go to the Secret Service keyring (GNOME Keyring or KWallet). The agent reads apps through AT-SPI, the Linux accessibility bus.
+Demo skips the welcome window and requires no model key. Press **Ctrl+Shift+Space** or choose
+**Open Vayun** from the tray. Cloud voice is unavailable on Linux.
+
+Before using a real model, read [Privacy](privacy.md). Quit Vayun and restart without `--demo` to configure
+a model through **Setup and keys…** in the tray. Saved keys go to the Secret Service keyring
+(GNOME Keyring or KWallet). The agent reads apps through AT-SPI, the Linux accessibility bus.
 That part runs on the system Python, `/usr/bin/python3`. Set `COMPUTER_USE_PYTHON` to use another one. The agent's
 authors test on Debian 13 and report that listing apps can time out on Debian 12.
 
@@ -34,7 +37,8 @@ What differs on Linux:
 
 ## The .deb package
 
-The released `.deb` needs a system whose python3 is 3.11 to 3.14, such as Ubuntu 24.04 or 26.04 or Debian 12 or
+The preview is [source only](../README.md#download). A locally built `.deb` needs a system whose python3
+is 3.11 to 3.14, such as Ubuntu 24.04 or 26.04 or Debian 12 or
 13. Install it with `sudo apt install ./Vayun-Linux.deb`. On Ubuntu 22.04, whose python3 is 3.10, apt refuses
 it with `Depends: python3 (>= 3.11) but 3.10… is to be installed`: the agent's driver runs on the system python3 and
 needs 3.11 or newer, so install Vayun on Ubuntu 24.04 or newer. What the package depends on, and how to

@@ -25,6 +25,11 @@ Closing the job ends associated processes. This cannot prevent a process from re
 network connections or reaching the desktop. Neither the job nor Private mode provides an OS sandbox.
 Use a disposable VM with synthetic files, no shared clipboard and blocked egress when testing untrusted tasks.
 
+The [Windows scripted preview](building.md#windows-demo-preview) omits the desktop driver and
+third-party Python packages. Its launcher forces Demo and disables the MCP listener, history and
+automatic update polling. The overlay still has the ordinary settings and system integration controls.
+Leave them at their defaults. The launcher does not block network connections or isolate the webview.
+
 Treat instructions inside web pages, screenshots and documents as untrusted data. Check the application,
 recipient, amount and exact operation before authorizing a send, transfer, purchase, deletion or settings
 change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot undo an action already sent.
@@ -139,6 +144,11 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   Windows, voice depends on the microphone settings of the system.
 
 ## Files Vayun keeps on your computer
+
+`VAYUN_HOME` redirects the configuration and data files below. The Windows preview launcher
+selects `%LOCALAPPDATA%\Vayun-Demo` for them. Running the executable directly skips this override.
+The webview stores the voice sound preference (`vayun.voiceSound`) in local storage. Neither this
+storage nor the system keychain is redirected by `VAYUN_HOME`.
 
 Vayun's own files are in its application data, a folder named `com.jirawatp.vayun`:
 

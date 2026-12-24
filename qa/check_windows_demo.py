@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from threading import Timer
 
@@ -15,9 +16,12 @@ def check(bridge: Path, allow: bool) -> None:
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "COMSPEC") if k in os.environ}
         for name in ("TEMP", "TMP", "VAYUN_HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
             env[name] = home
-        command = [python, "-B", "-s", "-E", "-X", "utf8", "-m", "openskydive_bridge",
+        env.update(VAYUN_BAR="1", VAYUN_TASK_POLICY="demo-only", VAYUN_PROVIDER="demo",
+                   VAYUN_PAUSE_ON_INPUT="1", PYTHONUNBUFFERED="1")
+        command = [python, "-B", "-s", "-E", "-m", "openskydive_bridge",
                    "--fake", "--step-delay", "0", "--confirm-all"]
         with subprocess.Popen(command, env=env, cwd=bridge, stdin=subprocess.PIPE,
+                              creationflags=subprocess.CREATE_NO_WINDOW,
                               stdout=subprocess.PIPE, text=True, encoding="utf-8") as child:
             def send(kind, **fields):
                 line = {"dir": "command", "type": kind, "task": "demo", **fields}
@@ -60,5 +64,6 @@ def check(bridge: Path, allow: bool) -> None:
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parents[1]
+    folder = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else root / "src-tauri/target/release/bridge"
     for consent in (False, True):
-        check(root / "src-tauri/target/release/bridge", consent)
+        check(folder, consent)

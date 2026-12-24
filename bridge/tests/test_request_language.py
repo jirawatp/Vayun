@@ -13,6 +13,10 @@ from openskydive_bridge.request_language import LATIN, language_of
     ("メモ帳を開いて、明日の会議と書いて", "Japanese"),
     ("메모장을 열고 내일 회의라고 써 줘", "Korean"),
     ("打开 Chrome", "Chinese"),  # a Chinese request naming an app keeps its language
+    ("ช่วยสรุปข้อความในหน้าต่างนี้ให้หน่อย", "Thai"),
+    ("เปิดเครื่องคิดเลขแล้วคำนวณ 12 × 7", "Thai"),
+    ("เปิด Notepad", "Thai"),
+    ("ช่วยเปิด Google Chrome ให้หน่อย", "Thai"),
     ("Open Notepad and write: tomorrow meeting at 3 p.m.", LATIN),
     ("Open Notepad now", LATIN),
     ("Ouvre le Bloc-notes et écris : réunion demain à 15 h.", LATIN),  # accents are Latin letters too
@@ -50,6 +54,33 @@ def test_a_script_it_does_not_know_says_nothing(text):
 ])
 def test_a_mix_of_scripts_names_no_language(text):
     assert language_of(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Type สวัสดีครับ", "Write กรุณาเปิดหน้าต่างใหม่", "Type เปิดเครื่องคิดเลข into Notepad",
+    "Open รายงานประจำเดือน.pdf", "รายงานประจำเดือน.xlsx", "เอกสาร/รายงานประจำเดือน",
+    "เลขที่_รายงานสรุป", "๑๒๓๔", "฿๑๐๐", "ตกลง", "ครับ", "ได้", "ต่อ", "เปิด", "ๆๆๆๆๆๆๆ",
+    "ช่วยแปล 你好 เป็นภาษาไทย", "ช่วยเปิด Chrome and send mail", "ช่วยสรุปข้อความ please",
+    "ช่วยเปิด Visual Studio Code", "ช่วยเปิด Chrome แล้วไปที่ Excel", "เปิดไฟล์ отчёт",
+    "ช่วยพิมพ์ Hello World", "รายงานประจำเดือน.เอกสาร", "ช่วยแปลเป็นภาษาไทย Please",
+])
+def test_thai_fragments_filenames_and_mixed_instructions_are_ambiguous(text):
+    assert language_of(text) is None
+
+
+@pytest.mark.parametrize("mode", ["act", "dry", "guide"])
+def test_automatic_thai_ignores_app_notes_and_respects_an_explicit_choice(mode):
+    from openskydive_bridge.live_brain import request_of
+    from openskydive_bridge.preamble import language_named
+
+    request = "ช่วยเปิดโปรแกรมจดบันทึก"
+    text = "Notes for Notepad: Date first.\n\n" + request
+    automatic = with_preamble(mode, text, request=request)
+    assert language_named(mode, automatic) == "Thai"
+    assert "Thai" in request_of(automatic) and request_of(automatic).endswith(text)
+    explicit = with_preamble(mode, text, request=request, language="English")
+    assert language_named(mode, explicit) == "English"
+    assert "Thai" not in request_of(explicit) and request_of(explicit).endswith(text)
 
 
 def test_the_katakana_middle_dot_and_long_mark_are_not_kana():

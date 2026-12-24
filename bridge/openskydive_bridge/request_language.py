@@ -1,8 +1,10 @@
 """The script a request is written in, read from its text alone, so the preamble can say what it knows of the language.
 
 A model told only to answer "in the same language as the request below" answered English requests in Chinese
-(Windows report 12-22, finding 3: qwen4-35b-a3b in both Act and Background). Read from the script alone, with no
-word lists, and said only where the script leaves no doubt:
+(Windows report 12-22, finding 3: qwen4-35b-a3b in both Act and Background). Use the script where it is clear.
+
+- Thai for a Thai-led request with enough letters, allowing one short app name after a Thai app cue.
+  Short replies, paths and mixed instructions keep the generic language rule.
 
 - Chinese, Japanese or Korean when those characters make most of the request: at least three for every two words in
   the Latin alphabet, and fewer than three such words ("打开 Chrome" is Chinese). An English request with something
@@ -22,7 +24,9 @@ import re
 import unicodedata
 
 LATIN = "Latin"  # not a language: the request's letters are all in the Latin alphabet
-LANGUAGES = ("Chinese", "Japanese", "Korean", LATIN)  # every answer language_of gives
+LANGUAGES = ("Chinese", "Japanese", "Korean", "Thai", LATIN)  # every answer language_of gives
+_THAI = re.compile(r"[ก-ฮะาำเ-ไ]")  # base letters only, excluding digits, tone marks and repetition signs
+_APP = re.compile(r"(?<!\S)[A-Z][A-Za-z]{1,22}(?:[ \t]+[A-Z][A-Za-z]{1,22})?(?!\w)")
 _KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")  # kana letters: not ・ (U+30FB) or ー (U+30FC), used in Chinese
 _HANGUL = re.compile(r"[\uac00-\ud7a3\u1100-\u11ff\u3131-\u318e]")
 _HAN = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]")
@@ -42,10 +46,28 @@ def _capitalised(token: str) -> bool:
     return first.isupper()
 
 
+def _thai_request(text: str) -> bool:
+    """An app name can follow a Thai instruction such as เปิด. An English prefix or a path is ambiguous."""
+    text = text.strip()
+    if not _THAI.match(text) or re.search(r"[\\/@_]|\.\w", text):
+        return False
+    app = _APP.search(text)
+    if app:
+        before = text[:app.start()].rstrip()
+        if not before.endswith(("เปิด", "ปิด", "ใน", "บน", "จาก", "ผ่าน", "แอป", "โปรแกรม", "ไปที่")):
+            return False
+        text = before + text[app.end():]
+    if any(c.isalpha() and not ("\u0e01" <= c <= "\u0e4e") for c in text):
+        return False
+    return len(_THAI.findall(text)) >= 6 or (app is not None and text in ("เปิด", "ปิด"))
+
+
 def language_of(text: str) -> str | None:
-    """Chinese, Japanese or Korean, or LATIN, when the request's script says so without doubt; else None."""
+    """A named language or LATIN when the request's script is clear, else None."""
     if not isinstance(text, str):
         return None
+    if _THAI.search(text):
+        return "Thai" if _thai_request(text) else None
     kana, hangul, han = len(_KANA.findall(text)), len(_HANGUL.findall(text)), len(_HAN.findall(text))
     letters = [letter for letter in _LETTER.findall(text) if letter not in _MARKS]
     latin = [letter for letter in letters if _latin(letter)]

@@ -50,11 +50,12 @@ npm run tauri -- dev
 
 `VAYUN_FAKE` 强制使用演示脚本。`VAYUN_HOME` 将设置和数据保存在 `build/demo-home`。
 使用新的演示目录即可从默认设置开始。这两个变量只影响当前终端及其子进程。
+如需构建不含桌面驱动的便携版本，请参阅 [Windows Demo 预览版](docs/building.md#windows-demo-preview)。
 
 ### 运行第一个桌面任务
 
-1. 保留 **Demo**，选择 **Start**。在 Windows 上按 **Alt+Space** 打开面板。
-   如果其他启动器占用了此快捷键，请试试 **Ctrl+Shift+Space**。
+1. 设置 `VAYUN_FAKE=1` 后，应用会跳过欢迎窗口。右键点击 Windows 系统托盘里的 Vayun 图标，
+   选择 **Open Vayun**。也可以按 **Alt+Space** 或 **Ctrl+Shift+Space** 打开面板。
 2. 输入 `Export a sample report`，按 **Run**。无论输入什么，都会模拟相同的四个步骤。
    遇到确认提示时，可以试试 **Allow** 或 **Skip**。演示不会真的导出文件。
 3. 再运行一次，连按两次 **Esc** 停止任务。执行真实任务时，停止操作无法撤销已经完成的步骤。

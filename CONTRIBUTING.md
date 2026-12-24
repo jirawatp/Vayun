@@ -25,18 +25,19 @@ it safe to run. Everything else is here to make your first pull request quick.
 ## Set up a checkout
 
 You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and Git.
-On macOS also the Command Line Tools (`xcode-select --install`); on Debian or Ubuntu, the packages in
-`scripts/linux-packages.txt`.
+On Windows, follow the [PowerShell quick start](README.md#quick-start) for a scripted Demo.
+On macOS install the Command Line Tools (`xcode-select --install`). On Debian or Ubuntu install the packages
+in `scripts/linux-packages.txt`. For either Unix platform, start from the preview branch.
 
 ```bash
-git clone https://github.com/<you>/Vayun && cd Vayun
+git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git && cd Vayun
 scripts/start.sh --demo
 ```
 
 The first run takes a few minutes, once. It installs the agent and the bridge into `bridge/.venv` and the
 overlay's packages into `node_modules`, then opens the overlay with a scripted agent. `--demo` needs no model
-key and clicks nothing. To run the real agent, start without `--demo` and add a key:
-[Quick start](README.md#quick-start).
+key and clicks nothing. It skips the welcome window. Open the panel from the tray or menu bar with
+**Open Vayun**. Read [Privacy](docs/privacy.md) before configuring a real model.
 
 The bridge is installed with the extras `dev`, `mcp` and `live`, as continuous integration installs it; the tests
 that use `websockets` need `live`, and `dev` brings `opencc` (cloud voice compares traditional and simplified Chinese
@@ -46,7 +47,7 @@ Setup runs again at the next `scripts/start.sh` after a change raises `SETUP_VER
 patch: it applies the patches again and rebuilds the driver's native helper. On macOS you may then have to grant the
 helper Accessibility and Screen Recording again.
 
-On Windows, in PowerShell: `scripts\setup-agent.ps1`, then `npm install` and `npx tauri dev`.
+For the Windows native helper, see [Windows setup](docs/install.md#windows).
 
 ## Check your change
 

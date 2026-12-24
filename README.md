@@ -50,11 +50,12 @@ npm run tauri -- dev
 
 `VAYUN_FAKE` forces the scripted agent. `VAYUN_HOME` keeps settings and data under `build/demo-home`.
 Use a fresh demo folder to start with the defaults. Both variables apply to this shell and its children.
+To build a portable copy without a desktop driver, see [Windows Demo preview](docs/building.md#windows-demo-preview).
 
 ### Run your first desktop task
 
-1. Leave **Demo** on and choose **Start**. Press **Alt+Space** to open the panel on Windows.
-   If another launcher uses that shortcut, try **Ctrl+Shift+Space**.
+1. With `VAYUN_FAKE=1`, the welcome window is skipped. Right-click the Vayun icon in the Windows system
+   tray and choose **Open Vayun**. You can also press **Alt+Space** or **Ctrl+Shift+Space**.
 2. Type `Export a sample report` and press **Run**. Any prompt plays the same four simulated steps.
    Try **Allow** or **Skip** when asked. The demo creates no exported document.
 3. Run it again and press **Esc twice** to stop. On a real task, stopping cannot undo earlier actions.

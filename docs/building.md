@@ -40,6 +40,32 @@ scripts\build-exe.ps1
 This builds the agent (`scripts\bundle-runtime.ps1`) and a setup `.exe` in `src-tauri\target\release\bundle\nsis\`
 that includes it. Add `-Install` to run it silently for the current user.
 
+## Windows Demo preview
+
+For an offline scripted export, build the ordinary release executable first. The preview
+uses the same Windows overlay, but ships a separate Python runtime with its standard
+library only. No provider package, screen stream helper or desktop driver is bundled.
+The script requires an unused destination and a clean uv-managed CPython 3.12 installation.
+
+```powershell
+npm ci
+npm run tauri -- build --no-bundle
+$python = uv python find --managed-python 3.12
+& $python -B -I scripts/build_windows_demo.py build/Vayun-Demo
+$env:VAYUN_DEMO_DIR = (Resolve-Path build/Vayun-Demo).Path
+cargo test --locked --manifest-path src-tauri/Cargo.toml --test portable_demo -- --ignored
+```
+
+Keep the directory together. After reviewing the build, use `Start-Vayun-Demo.cmd`.
+The launcher selects the bundled bridge, forces Demo and separates the settings. Open
+the bar from the tray or press Ctrl+Shift+Space. Enter a made-up task. The same export
+plays each time. Denying both questions skips both clicks and leaves two simulated reads.
+Approving both produces four simulated steps. Press Esc twice to stop a running task.
+
+Use synthetic text only. Leave voice, external services and credentials unconfigured.
+The overlay still contains normal settings and helper controls. Driver and provider
+features are unavailable in this preview. See the [privacy limits](privacy.md#first-launch-and-boundaries).
+
 ## Linux .deb
 
 ```bash

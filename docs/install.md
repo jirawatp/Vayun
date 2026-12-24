@@ -66,50 +66,48 @@ What stays on Windows after you uninstall Vayun: [Privacy](privacy.md#files-vayu
 ## Run from source
 
 For all platforms, use a recent Node.js 22 release (22.12 or later in the 22.x line) to match CI.
+Use the `vayun/preview` branch. **Demo** plays a scripted export without a model key or real desktop actions.
+On macOS and Linux, `scripts/start.sh --demo` sets `VAYUN_FAKE=1` and skips the welcome window.
+Choose **Open Vayun** from the menu bar or tray. The first run installs development dependencies.
+
+The microphone and [cloud voice](live-voice.md) start off. Saving a Gemini key does not select a voice
+or start listening. A cloud voice you explicitly enable and leave on may resume when you open the bar
+for a real task. Review [Privacy](privacy.md) before leaving Demo.
 
 ### macOS
 
 ```bash
-git clone https://github.com/jirawatp/Vayun && cd Vayun
-scripts/start.sh
+git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git && cd Vayun
+scripts/start.sh --demo
 ```
 
-The first run sets everything up (a few minutes, once). Then a window asks for the two things the agent needs,
-and skips any you already have:
-
-1. **Permissions.** Accessibility and Screen Recording. The window opens System Settings at the right place;
-   turn on **Jiuwen CUA**, the helper Vayun sees and clicks through. The window moves on by itself once
-   each permission is on.
-2. **A model.** Pick any [provider](models.md), enter a model ID and paste its key, which goes to the system keychain.
-   OpenRouter with `qwen/qwen4-35b-a3b` is filled in. The window skips this step when that provider's key is
-   already in your shell profile, such as `OPENROUTER_API_KEY`.
-
-Open that window again any time from the menu bar: **Permissions and key…**
+The default shortcut is **⌥Space**. Demo needs no Accessibility or Screen Recording permission.
+To configure a real task later, quit Vayun, restart without `--demo` and choose a
+[model](models.md) under **Settings → Models**. Review the permissions for **Jiuwen CUA** under
+**Permissions and key…** in the menu bar. This helper reads the screen and controls your apps.
 
 You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and the
 Command Line Tools (`xcode-select --install`). `start.sh` says which one is missing.
 
-On Windows and Linux the window opens once, even when a key is already found, and again whenever the model has none:
-
-1. **A model.** The list says which providers have a key, and whether it comes from an environment variable or was saved
-   in the app. Paste a key to replace a saved one. A variable wins over a saved key: change it there and choose
-   **Check again**, with no restart. After removing a variable, restart Vayun.
-2. **How you talk** (Windows only). Dictation, [Cloud voice](live-voice.md) or Streaming. With a Gemini key saved in the app, Gemini is
-   picked already, and it listens when you open the bar once its speech models are downloaded.
-3. **How it works.** The shortcut, how to pause and stop the agent, and when it asks.
-
-Open it again from the tray icon: **Setup and keys…**
-
-Without a key, `scripts/start.sh --demo` plays a scripted agent. It needs no key and clicks nothing.
-
 ### Windows
+
+For a first run, use the [PowerShell quick start](../README.md#quick-start) or build a
+[Windows Demo preview without the native driver](building.md#windows-demo-preview).
+With `VAYUN_FAKE=1`, Vayun skips the welcome window. Click the Vayun icon in the Windows system tray
+or right-click it and choose **Open Vayun**. Check the hidden icons beside the clock if needed.
+**Alt+Space** and **Ctrl+Shift+Space** also open the panel with the default shortcuts.
+
+For a full setup, quit Vayun and use a fresh PowerShell window without `VAYUN_FAKE`.
+Open **Setup and keys…** from the tray if you decide to configure a [model](models.md).
+An environment variable takes precedence over a key stored in the app.
 
 You need Windows x64 with .NET Framework 4.8 (the agent's Windows driver is compiled with its C# compiler),
 [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs), [Node.js](https://nodejs.org), Git and the Visual
 Studio C++ Build Tools. In PowerShell:
 
 ```powershell
-git clone https://github.com/jirawatp/Vayun; cd Vayun
+git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git
+Set-Location Vayun
 Set-ExecutionPolicy -Scope Process Bypass -Force
 scripts\build-exe.ps1 -Install
 ```
@@ -131,10 +129,10 @@ You need [uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs), [Node.js](
 packages in `scripts/linux-packages.txt`. On Debian or Ubuntu:
 
 ```bash
-git clone https://github.com/jirawatp/Vayun && cd Vayun
+git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git && cd Vayun
 sudo apt install $(cat scripts/linux-packages.txt)
-scripts/start.sh
+scripts/start.sh --demo
 ```
 
-The window that opens asks only for a model key. The overlay, voice and Guide mode differ a little on Linux: see
+Press **Ctrl+Shift+Space** to open the panel. For details on the overlay, voice and Guide mode, see
 [Vayun on Linux](linux.md).
