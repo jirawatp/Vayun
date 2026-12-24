@@ -23,14 +23,14 @@ from pathlib import Path
 VERSIONS = ((3, 11), (3, 12), (3, 13), (3, 14))
 # Inside the bundled runtime's site-packages (computer_use.paths.LINUX_RUNTIME under the wheel's _resources).
 DRIVER = Path("computer_use/_resources/os_adapter/linux/.build/runtime")
-GUARD = "openskydive_python"
+GUARD = "vayun_python"
 # What computer-use's stage_linux_runtime (scripts/native.py) writes; a different __main__.py stops the build, so
 # a new computer-use commit that changes it is looked at.
 UPSTREAM_VERSION = re.compile(r"sys\.version_info\[:2\] != \((\d+), (\d+)\)")
 UPSTREAM_ENTRY = "from computer_use_linux.__main__ import main\n\nraise SystemExit(main())\n"
 
 MAIN = f"""\
-# Written by openSkydive's scripts/linux_driver_pythons.py in place of computer-use's single-version check.
+# Written by Vayun's scripts/linux_driver_pythons.py in place of computer-use's single-version check.
 import {GUARD}  # noqa: F401  (exits on a system Python the driver is not staged for)
 
 {UPSTREAM_ENTRY}"""
@@ -39,7 +39,7 @@ import {GUARD}  # noqa: F401  (exits on a system Python the driver is not staged
 def guard_source(versions=VERSIONS) -> str:
     first, last = (f"{major}.{minor}" for major, minor in (versions[0], versions[-1]))
     return f'''\
-"""Written by openSkydive's scripts/linux_driver_pythons.py: the Python versions this driver is staged for."""
+"""Written by Vayun's scripts/linux_driver_pythons.py: the Python versions this driver is staged for."""
 import sys
 import sysconfig
 
@@ -52,8 +52,8 @@ if (
     or not _soabi.startswith("cpython-%d%d-" % sys.version_info[:2])
 ):
     raise SystemExit(
-        "openSkydive's desktop driver runs on the system python3 {first} to {last} (CPython, with the GIL); "
-        "this is %s %d.%d (%s). Install openSkydive on a system whose python3 is {first} to {last}."
+        "Vayun's desktop driver runs on the system python3 {first} to {last} (CPython, with the GIL); "
+        "this is %s %d.%d (%s). Install Vayun on a system whose python3 is {first} to {last}."
         % (sys.implementation.name, *sys.version_info[:2], _soabi or "unknown ABI")
     )
 '''

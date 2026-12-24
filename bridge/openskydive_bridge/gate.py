@@ -10,6 +10,7 @@ from typing import Any
 from .driver_options import background_input
 from .protocol import MODES
 from .scope import Scope
+from .task_policy import TaskPolicy
 
 # Methods of the computer-use SDK that send input or change an application.
 _INPUT_CALL = re.compile(
@@ -611,7 +612,11 @@ class Gate:
         self._mode = mode
         self._scope = scope
         self._confirm = confirm
-        self._confirm_all = confirm_all
+        self._confirm_all = confirm_all or isinstance(scope, TaskPolicy)
+
+    def approval_title(self, title: str, code: str) -> str:
+        """A model's title cannot describe a different operation on a task policy's consent card."""
+        return self._scope.approval_title(code) if isinstance(self._scope, TaskPolicy) else title
 
     @property
     def allows_repeat(self) -> bool:
@@ -635,6 +640,9 @@ class Gate:
         if background_input() and (takes_over or takes_over_input(code)):
             return OutOfScope("Windows background input is on. Use App or Element only. "
                               "If the control cannot accept directed input, stop and tell the user.")
+        if isinstance(self._scope, TaskPolicy):
+            # Even a read shares data. A background probe (Authorizer.may_look) cannot ask and will refuse.
+            return Decision.CONFIRM
         if not is_input(code):
             return Decision.ALLOW
         if always_ask:

@@ -9,13 +9,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping, TypedDict
 
+from .task_policy import BLOCKED, TaskPolicy, VARIABLE as POLICY_VARIABLE
+
 DEFAULT_PROVIDER = "openrouter"
 DEFAULT_MODEL = "qwen/qwen4-35b-a3b"
-PROVIDER_VARIABLE = "OPENSKYDIVE_PROVIDER"
-MODEL_VARIABLE = "OPENSKYDIVE_MODEL"
-CUSTOM_BASE_VARIABLE = "OPENSKYDIVE_API_BASE"
-CUSTOM_KEY_VARIABLE = "OPENSKYDIVE_API_KEY"
-MAX_TOKENS_VARIABLE = "OPENSKYDIVE_MAX_TOKENS"
+PROVIDER_VARIABLE = "VAYUN_PROVIDER"
+MODEL_VARIABLE = "VAYUN_MODEL"
+CUSTOM_BASE_VARIABLE = "VAYUN_API_BASE"
+CUSTOM_KEY_VARIABLE = "VAYUN_API_KEY"
+MAX_TOKENS_VARIABLE = "VAYUN_MAX_TOKENS"
 # Each call's output limit. Unset, OpenRouter reserves the model's maximum against the balance,
 # so a small balance fails every call; one step of computer use needs far less.
 MAX_OUTPUT_TOKENS = 8192
@@ -147,13 +149,21 @@ def _resolve(provider: str, model: str, env: Mapping[str, str]) -> ModelSettings
 
 
 def from_env(env: Mapping[str, str]) -> ModelSettings:
-    """Settings chosen by OPENSKYDIVE_PROVIDER and OPENSKYDIVE_MODEL."""
+    """Settings chosen by VAYUN_PROVIDER and VAYUN_MODEL."""
     provider = (env.get(PROVIDER_VARIABLE) or "").strip() or DEFAULT_PROVIDER
     model = (env.get(MODEL_VARIABLE) or "").strip() or DEFAULT_MODEL
-    return replace(resolve(provider, model, env), max_tokens=_max_tokens(env))
+    settings = resolve(provider, model, env)
+    if POLICY_VARIABLE in env:
+        try:
+            policy = TaskPolicy.parse(env[POLICY_VARIABLE])
+        except ValueError as error:
+            raise ConfigError(str(error)) from None
+        if settings.api_key_env is not None or settings.api_base != policy.model_origin + "/v1":
+            raise ConfigError(BLOCKED)
+    return replace(settings, max_tokens=_max_tokens(env))
 
 
-REASONING_VARIABLE = "OPENSKYDIVE_REASONING"
+REASONING_VARIABLE = "VAYUN_REASONING"
 # OpenRouter's one reasoning setting for every model it serves (its "reasoning" request field).
 REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 # What an OpenRouter model is asked with nothing set, where that was measured to be faster and as good: the effort, and the
@@ -163,7 +173,7 @@ NOTHING_ASKED = ("", "")
 
 
 def reasoning_request(settings: ModelSettings, env: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """The reasoning effort to ask of the model, from OPENSKYDIVE_REASONING: through OpenRouter's own field, the same
+    """The reasoning effort to ask of the model, from VAYUN_REASONING: through OpenRouter's own field, the same
     for every model it serves. Unset asks what ``FAST`` has for the model; "default" or an unknown value asks nothing; other
     providers are asked nothing (direct Anthropic keeps its thinking settings)."""
     if settings.provider != "openrouter":
@@ -172,11 +182,11 @@ def reasoning_request(settings: ModelSettings, env: Mapping[str, str]) -> dict[s
     return {"reasoning": {"effort": effort}} if effort in REASONING_EFFORTS else {}
 
 
-HOSTS_VARIABLE = "OPENSKYDIVE_HOSTS"
+HOSTS_VARIABLE = "VAYUN_HOSTS"
 
 
 def routing_request(settings: ModelSettings, env: Mapping[str, str]) -> dict[str, dict[str, dict[str, list[str]]]]:
-    """Which of OpenRouter's hosts to try first, from OPENSKYDIVE_HOSTS (names with commas between them), else from ``FAST``;
+    """Which of OpenRouter's hosts to try first, from VAYUN_HOSTS (names with commas between them), else from ``FAST``;
     it goes on to its others when none of them answers, and "default" names none. Hosts differ several times over in how
     fast they answer."""
     named = (env.get(HOSTS_VARIABLE) or "").strip() or FAST.get(settings.model, NOTHING_ASKED)[1]

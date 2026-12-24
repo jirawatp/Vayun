@@ -1,5 +1,5 @@
 // Checks the benchmark page's statistics logic with a fake clock.
-// Usage: node tests/manual/openskydive/check_logic.mjs
+// Usage: node tests/manual/vayun/check_logic.mjs
 // Extracts the pure block between BEGIN-LOGIC / END-LOGIC from click_benchmark.html;
 // does not exercise the DOM or the trusted-event path.
 import { readFileSync } from 'node:fs';

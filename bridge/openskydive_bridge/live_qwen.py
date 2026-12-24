@@ -51,7 +51,7 @@ IDLE_NOT = ("change", "stop", "pause", "resume", "cancel_queued")
 # Calls judged with the user's words (``voice_decide``: the evidence must be in the transcript): held until the transcript of the sentence has come.
 WAITS_FOR_WORDS = (INTENT, STEER, START_TASK, PAUSE, RESUME, STOP, ANSWER)
 
-RELAY_VARIABLE = "OPENSKYDIVE_QWEN_URL"  # QA: a loopback relay (ws://127.0.0.1:PORT/api-ws/...), nothing else
+RELAY_VARIABLE = "VAYUN_QWEN_URL"  # QA: a loopback relay (ws://127.0.0.1:PORT/api-ws/...), nothing else
 
 
 def address(env):

@@ -2,7 +2,7 @@
 
 Run by run_demo.py with the bridge's python, in the checkout's bridge/ folder and with the configuration's
 environment, so it asks the same functions the bridge asks when it builds its agent:
-  agent      jiuwen_agent.chosen(env): "jiuwen", or "default" for computer-use's own agent (OPENSKYDIVE_AGENT=classic
+  agent      jiuwen_agent.chosen(env): "jiuwen", or "default" for computer-use's own agent (VAYUN_AGENT=classic
              since the jiuwen agent became the default; a bridge without the module: "default")
   run_plan   the jiuwen tools' run_plan tool is there (jiuwen_tools.TOOL)
   locate     locate_model.choose(env): the backend it would load, or why there is none (weights included)
@@ -21,7 +21,7 @@ try:
     from openskydive_bridge import jiuwen_agent
     out["agent"] = "jiuwen" if jiuwen_agent.chosen(os.environ) else "default"
 except ImportError:
-    out["agent"] = "jiuwen" if (os.environ.get("OPENSKYDIVE_AGENT") or "").strip() else "default"
+    out["agent"] = "jiuwen" if (os.environ.get("VAYUN_AGENT") or "").strip() else "default"
     if out["agent"] == "jiuwen":
         out["errors"].append("no jiuwen_agent in this bridge")
 except ValueError as e:

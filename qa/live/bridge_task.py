@@ -1,10 +1,10 @@
 """Run one task config (calc or form) through the real bridge: 1 cold run + N warm runs in one bridge process.
 
-Run with the bridge venv's python (it must import openskydive_bridge and openskydive):
+Run with the bridge venv's python (it must import openskydive_bridge and vayun):
   python bridge_task.py --task calc|form --agent default|fast --runs 3 --out DIR
 
-The agent and model come from the environment that run.py sets (OPENSKYDIVE_AGENT, OPENSKYDIVE_PROVIDER,
-OPENSKYDIVE_MODEL, ...). Success is decided here from the app, never from the agent's own words:
+The agent and model come from the environment that run.py sets (VAYUN_AGENT, VAYUN_PROVIDER,
+VAYUN_MODEL, ...). Success is decided here from the app, never from the agent's own words:
   calc  Calculator is quit and reopened, then cleared (Escape twice, it restores its last result on launch);
         its display, read from the accessibility tree through the same desktop driver, must be 0 before the
         run and exactly 84 after it.
@@ -43,7 +43,7 @@ EDIT_START = "Shopping list\nmilk 2\neggs 12\nbread 1\n"
 EDIT_WANT = ["Shopping list", "milk 2", "eggs 6", "bread 1", "apples 4"]
 EDITOR = None  # a command list, or None where no editor is set
 FORM_GOAL = {"name": "Ada", "fruit": "Banana", "starred": True, "submitted": True}
-TASK_RUNS = Path.home() / "Library/Caches/openskydive/task-runs"  # the fast agent's own per-run records
+TASK_RUNS = Path.home() / "Library/Caches/vayun/task-runs"  # the fast agent's own per-run records
 INPUT_TAP = Path(__file__).resolve().parents[2] / "agent/native/dist/SkydiveInput.app/Contents/MacOS/skydive-input"
 
 
@@ -143,7 +143,7 @@ class Bridge:
             flags += ["--private-app", private_app]
         self.label = label
         self.logs = run_profile.log_folder(os.environ, out, label)
-        env, cmd = {**os.environ, "OPENSKYDIVE_RUN_LOGS": str(self.logs)}, [sys.executable, "-m", "openskydive_bridge", *flags]
+        env, cmd = {**os.environ, "VAYUN_RUN_LOGS": str(self.logs)}, [sys.executable, "-m", "openskydive_bridge", *flags]
         if wants_proxy(env):  # a provider's own address replaced by a recording proxy (anthropic_proxy.py)
             cmd = [sys.executable, str(Path(__file__).with_name("anthropic_proxy.py")), *flags]
         self.tap = None
@@ -284,7 +284,7 @@ def main():
     try:
         for i in range(a.runs + 1):
             rec = run_once(bridge, a.task, i, out, label, scratch, a.timeout, a.confirm)
-            rec.update(label=label, agent=a.agent, model=os.environ.get("OPENSKYDIVE_MODEL"))
+            rec.update(label=label, agent=a.agent, model=os.environ.get("VAYUN_MODEL"))
             with open(out / "runs.jsonl", "a") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             print(json.dumps({k: rec[k] for k in ("label", "run", "wall_s", "ending", "ok", "valid", "paused", "asked")}), flush=True)

@@ -20,7 +20,7 @@ pub static PROVIDERS: LazyLock<Vec<Provider>> = LazyLock::new(|| {
 });
 
 /// The variable that gives the bridge the address of a server of the person's own.
-pub const ADDRESS_VARIABLE: &str = "OPENSKYDIVE_API_BASE";
+pub const ADDRESS_VARIABLE: &str = "VAYUN_API_BASE";
 
 /// The variable a task cannot start without: the key, or the address of a server of the person's own, whose key is
 /// optional. None for a provider that runs locally.

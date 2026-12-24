@@ -2249,8 +2249,8 @@ async def test_a_brain_that_gave_up_ends_the_task_as_failed_not_done(monkeypatch
         return shell
 
     monkeypatch.setattr(live_brain, "model", model)
-    agent = JiuwenAgent({live_brain.BRAIN_VARIABLE: live_brain.QWEN_OMNI, "OPENSKYDIVE_RUN_LOGS": "off",
-                         "OPENSKYDIVE_LOCATE": "off"})
+    agent = JiuwenAgent({live_brain.BRAIN_VARIABLE: live_brain.QWEN_OMNI, "VAYUN_RUN_LOGS": "off",
+                         "VAYUN_LOCATE": "off"})
     overlay = Overlay(agent)
     try:
         await overlay.start()

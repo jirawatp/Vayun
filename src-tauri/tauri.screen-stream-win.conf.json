@@ -1,7 +1,7 @@
 {
   "bundle": {
     "resources": {
-      "../build/native/screen-stream-win/openskydive-screen-stream.exe": "bridge/screen-stream-win/openskydive-screen-stream.exe"
+      "../build/native/screen-stream-win/vayun-screen-stream.exe": "bridge/screen-stream-win/vayun-screen-stream.exe"
     }
   }
 }

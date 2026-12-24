@@ -79,7 +79,7 @@ const LSR_DICTATION_OFF: isize = 201;
 pub fn stopped_reason(domain: &str, code: isize, description: &str) -> Stopped {
     if domain == LSR_DOMAIN && code == LSR_DICTATION_OFF {
         return Stopped::lasting(
-            "Dictation is off on this Mac. Turn it on in System Settings → Keyboard → Dictation, then reopen openSkydive. You can type instead.",
+            "Dictation is off on this Mac. Turn it on in System Settings → Keyboard → Dictation, then reopen Vayun. You can type instead.",
         );
     }
     Stopped::passing(&format!("Speech recognition stopped: {description}"))
@@ -104,7 +104,7 @@ impl Status {
 /// The microphone permission is off: the only device failure whose text points to System Settings.
 #[cfg(not(windows))]
 pub(crate) const DENIED_MIC: &str =
-    "The microphone is off for openSkydive. Turn it on in System Settings → Privacy & Security → Microphone, or type instead.";
+    "The microphone is off for Vayun. Turn it on in System Settings → Privacy & Security → Microphone, or type instead.";
 /// Windows asks no question for desktop apps: the privacy switch alone decides, and the capture is refused.
 #[cfg(windows)]
 pub(crate) const DENIED_MIC: &str =
@@ -166,7 +166,7 @@ impl Voice {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = locale;
-            Status::unavailable("This system has no built-in listener in openSkydive yet.")
+            Status::unavailable("This system has no built-in listener in Vayun yet.")
         }
     }
 
@@ -176,7 +176,7 @@ impl Voice {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (locale, events);
-            Err("This system has no built-in listener in openSkydive yet.".into())
+            Err("This system has no built-in listener in Vayun yet.".into())
         }
     }
 

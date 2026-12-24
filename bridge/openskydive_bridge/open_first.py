@@ -1,4 +1,4 @@
-"""Open the app a spoken request asks for before the brain's first call (on unless OPENSKYDIVE_OPEN_FIRST=0).
+"""Open the app a spoken request asks for before the brain's first call (on unless VAYUN_OPEN_FIRST=0).
 
 For "打开计算器，算 12*7" with Calculator closed the brain spent its first call (about 1.6 s on the Mac) only on
 reading Calculator, which opens it. With the switch on:
@@ -13,7 +13,7 @@ reading Calculator, which opens it. With the switch on:
   ear made up or translated opens nothing.
 * The bridge then opens and reads it with the code the model would write (reading a closed app opens it), through
   the model's own path (``RealAgent._take_first_look``): code_check, the run's Authorizer (Private mode, app sharing,
-  the gate), pause and stop. The model gets it as its first call with a note saying openSkydive made it.
+  the gate), pause and stop. The model gets it as its first call with a note saying Vayun made it.
 * When the ear said that opening is the whole request and the open succeeded, the task ends there with no model call.
 
 A running app is read as before (first_look.py), never opened again. Typed tasks get no hint and open nothing.
@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 from .first_look import OWN_APP, _names, running_apps
 
-SWITCH = "OPENSKYDIVE_OPEN_FIRST"
+SWITCH = "VAYUN_OPEN_FIRST"
 
 OPEN_APP = {"type": "string", "description": (
     "The app the user clearly asks you to open or to use now for this task, as they named it; otherwise an empty "
@@ -65,12 +65,12 @@ def with_closed(opening: str) -> str:
     return "every = computer.list_apps()\napps = [a for a in every if a.is_running]\n" + opening[len(_LISTED):] + CLOSED_LIST
 
 
-OPENED_NOTE = ("\n(openSkydive made this call before your first turn, not you: the request asks for {app}, which was "
-               "not running, so openSkydive opened it and read its window. Nothing else was done.)")
+OPENED_NOTE = ("\n(Vayun made this call before your first turn, not you: the request asks for {app}, which was "
+               "not running, so Vayun opened it and read its window. Nothing else was done.)")
 
 
 def enabled(env) -> bool:
-    """On unless OPENSKYDIVE_OPEN_FIRST is 0."""
+    """On unless VAYUN_OPEN_FIRST is 0."""
     return (env.get(SWITCH) or "").strip() != "0"
 
 
@@ -91,7 +91,7 @@ def offered(env, platform: str | None = None) -> bool:
 
 
 CARRY_S = 300.0  # a follow-up after this long is a new start: the open is not carried to it
-CARRIED_NOTE = ("(Earlier in this conversation openSkydive opened {app} and read its window before the model's first "
+CARRIED_NOTE = ("(Earlier in this conversation Vayun opened {app} and read its window before the model's first "
                 "call; opening it was the whole request, and that task ended. The window may have changed since, and "
                 "the element numbers of that read are not current: read {app} again before acting on it.)")
 

@@ -47,8 +47,8 @@ class Site:
 def site(monkeypatch, tmp_path) -> Site:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    monkeypatch.delenv("OPENSKYDIVE_VOICE_MODEL", raising=False)
-    monkeypatch.delenv("OPENSKYDIVE_VAD_MODEL", raising=False)
+    monkeypatch.delenv("VAYUN_VOICE_MODEL", raising=False)
+    monkeypatch.delenv("VAYUN_VAD_MODEL", raising=False)
     monkeypatch.setattr(voice_models, "PACKAGES", ("json",))
     for name, data in (("ASR", ASR), ("VAD", VAD)):
         pinned = voice_models.Download(getattr(voice_models, name).url, len(data), hashlib.sha256(data).hexdigest())
@@ -182,9 +182,9 @@ def test_a_disk_that_cannot_lock_is_not_called_a_running_download(site, monkeypa
 
 
 def test_a_folder_of_the_persons_own_without_the_model_is_named_and_never_filled(site, monkeypatch, tmp_path):
-    monkeypatch.setenv("OPENSKYDIVE_VOICE_MODEL", str(tmp_path / "mine"))
-    assert "OPENSKYDIVE_VOICE_MODEL" in voice_models.status()["problem"]
-    with pytest.raises(voice_models.Refused, match="OPENSKYDIVE_VOICE_MODEL"):
+    monkeypatch.setenv("VAYUN_VOICE_MODEL", str(tmp_path / "mine"))
+    assert "VAYUN_VOICE_MODEL" in voice_models.status()["problem"]
+    with pytest.raises(voice_models.Refused, match="VAYUN_VOICE_MODEL"):
         voice_models.download(site.open, lambda done, total: None)
     assert site.asked == []
 

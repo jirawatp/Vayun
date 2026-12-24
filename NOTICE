@@ -1,0 +1,13 @@
+Vayun (วายุน)
+https://github.com/jirawatp/Vayun
+
+Derived from openSkydive v0.3.0 by ThinkFlowLab and its contributors.
+https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0
+
+Vayun contributors changed the product identity, packaging, defaults, driver
+privacy checks, task restrictions, Thai support and local execution paths.
+Vayun is an independent fork.
+
+See LICENSE for the Apache License, Version 2.0. The original citation is
+preserved in CITATION.cff. Installer builds include THIRD_PARTY_LICENSES.txt
+for bundled dependencies and adapted code, including GUI-Actor.

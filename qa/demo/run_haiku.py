@@ -46,7 +46,7 @@ def main() -> int:
         calc = Path("/usr/share/applications/org.gnome.Calculator.desktop")
         (data / "applications" / calc.name).symlink_to(calc)
         env.update(XDG_DATA_DIRS=str(data), XDG_DATA_HOME=str(out / "user-data"), DEMO_PRIVATE_XVFB="1",
-                   OPENSKYDIVE_RUN_LOGS="off")
+                   VAYUN_RUN_LOGS="off")
         r = subprocess.run([sys.executable, str(run_demo.HERE / "run_demo.py"), "--worker", "--agent", "jiuwen",
                             "--items", a.item, "--runs", "0", "--seeds", a.seed, "--out", str(out)],
                            cwd=run_demo.REPO / "bridge", env=env)

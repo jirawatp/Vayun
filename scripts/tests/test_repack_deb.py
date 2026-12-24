@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "repack_deb.py"
-BRIDGE = Path("usr/lib/openSkydive/bridge")
+BRIDGE = Path("usr/lib/Vayun/bridge")
 CONTROL = "Package: open-skydive\nVersion: 1.0\nArchitecture: all\nMaintainer: t\nDepends: python3\nDescription: t\n"
 
 

@@ -605,7 +605,7 @@ class WatchAndClick:
             return "window_changed", moved
         why, cover_at = await cover_now(source, self._run, self._clock, cycle)
         if why is not None and why[0] == "covered" and not why[1].startswith(shell_ui.PREFIX):  # it may be our bar:
-            return "covered", f"{why[1]}; {OWN_OVER}"  # the control mode does not ask openSkydive's to step aside
+            return "covered", f"{why[1]}; {OWN_OVER}"  # the control mode does not ask Vayun's to step aside
         if why is None and cover_at is not None and self._clock() - cover_at > COVER_SEND_MAX:
             cycle["cover_again"] = True
             why, cover_at = await cover_now(source, self._run, self._clock, cycle)
@@ -709,7 +709,7 @@ _WHY = {
 }
 
 
-OWN_OVER = ("if that is openSkydive's own bar or question, move it off the control; if it is the mascot, ask the person to "
+OWN_OVER = ("if that is Vayun's own bar or question, move it off the control; if it is the mascot, ask the person to "
             "turn it off in Settings, Appearance; or use the area mode (region), where they step aside")
 
 

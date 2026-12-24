@@ -151,7 +151,7 @@ async def test_the_jiuwen_agent_gives_the_brain_its_run_log_and_checks_its_eleme
     pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,mcp]")
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
-    env = {live_brain.BRAIN_VARIABLE: live_brain.QWEN_OMNI, "OPENSKYDIVE_RUN_LOGS": "off", "OPENSKYDIVE_LOCATE": "off",
+    env = {live_brain.BRAIN_VARIABLE: live_brain.QWEN_OMNI, "VAYUN_RUN_LOGS": "off", "VAYUN_LOCATE": "off",
            "DASHSCOPE_API_KEY": "k", "DASHSCOPE_REGION": "cn-beijing", "DASHSCOPE_WORKSPACE_ID": "ws-test"}
     made = []
     real = live_brain.model

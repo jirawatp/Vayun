@@ -110,14 +110,14 @@ pub fn round_corners(window: &WebviewWindow) {
     });
     let glass = match made {
         Ok(glass) => glass,
-        Err(error) => return eprintln!("openSkydive: could not draw the bar's glass: {error}"),
+        Err(error) => return eprintln!("Vayun: could not draw the bar's glass: {error}"),
     };
     let bar = window.clone();
     let fit = move || {
         let (Ok(size), Ok(scale)) = (bar.inner_size(), bar.scale_factor()) else { return };
         let size = Size { Width: size.width as f32, Height: size.height as f32 };
         if let Err(error) = glass.fit(size, scale) {
-            eprintln!("openSkydive: could not fit the bar's glass: {error}");
+            eprintln!("Vayun: could not fit the bar's glass: {error}");
         }
     };
     fit();

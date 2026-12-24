@@ -107,7 +107,7 @@ class GuiActorMLX:
         self.side = side
         self._prefix = None  # (the system prompt's token ids, its cached state)
         self._lock = threading.Lock()  # one pass at a time: a stopped call's pass may still be running
-        self._watch = Stopwatch(timing, mx.eval)  # OPENSKYDIVE_MODEL_TIMING: off unless measuring
+        self._watch = Stopwatch(timing, mx.eval)  # VAYUN_MODEL_TIMING: off unless measuring
 
     def locate(self, image, description: str) -> Located:
         with self._lock:

@@ -1,9 +1,9 @@
-//! A development switch: `OPENSKYDIVE_HOME` keeps settings and data in one folder of your choosing,
+//! A development switch: `VAYUN_HOME` keeps settings and data in one folder of your choosing,
 //! so a demo or a recording never touches the real settings.
 
 use std::path::PathBuf;
 
-pub const VARIABLE: &str = "OPENSKYDIVE_HOME";
+pub const VARIABLE: &str = "VAYUN_HOME";
 
 /// The config and data folders: both the override when it is set, else the platform's own.
 pub fn folders(home: Option<&str>, config: PathBuf, data: PathBuf) -> (PathBuf, PathBuf) {

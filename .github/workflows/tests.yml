@@ -157,7 +157,7 @@ jobs:
           python-version: "3.12"
       # live: websockets, which Cloud voice's connections (Qwen, Gemini, GPT Realtime) and their tests use.
       - run: python -m pip install --quiet -e ".[dev,mcp,live]"
-      # Live tests skip themselves unless OPENSKYDIVE_LIVE=1. Xvfb gives the X11 tests a display. -rs lists each skip.
+      # Live tests skip themselves unless VAYUN_LIVE=1. Xvfb gives the X11 tests a display. -rs lists each skip.
       - run: xvfb-run -a python -m pytest -q -rs
 
   # The jiuwen agent's own build against the newest openjiuwen release: bridge-jiuwen.yml, which also runs daily.
@@ -257,14 +257,14 @@ jobs:
       - run: |
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- sh -c \
             'openbox & sleep 1; bridge/.venv/bin/python qa/linux-remote-start/check.py \
-              --app src-tauri/target/debug/openskydive --out "$RUNNER_TEMP/linux-remote-start"'
+              --app src-tauri/target/debug/vayun --out "$RUNNER_TEMP/linux-remote-start"'
       - name: One Escape keeps working, a pair stops the task
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/escape-test"
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- sh -ec \
             'openbox & sleep 1; bridge/.venv/bin/python qa/linux-remote-start/check.py --check-escape \
-              --app src-tauri/target/debug/openskydive --out "$RUNNER_TEMP/escape-test"' \
+              --app src-tauri/target/debug/vayun --out "$RUNNER_TEMP/escape-test"' \
             2>&1 | tee "$RUNNER_TEMP/escape-test/check.log"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Real typing, payment consent and input takeover on a private X display
@@ -347,7 +347,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- sh -c \
             'openbox & xterm -maximized & sleep 2; bridge/.venv/bin/python qa/linux-smoke/smoke.py \
-              --app src-tauri/target/debug/openskydive --out "$RUNNER_TEMP/linux-smoke"'
+              --app src-tauri/target/debug/vayun --out "$RUNNER_TEMP/linux-smoke"'
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -404,7 +404,7 @@ jobs:
           git -C "$RUNNER_TEMP/computer-use" checkout -q FETCH_HEAD
       - run: python -m unittest discover -v -s scripts/tests -p test_computer_use_patches.py
         env:
-          OPENSKYDIVE_CU_CHECKOUT: ${{ runner.temp }}/computer-use
+          VAYUN_CU_CHECKOUT: ${{ runner.temp }}/computer-use
       # The patch tests restore the checkout. Build from the same patch series the installer uses.
       - name: Build the Windows driver and check the bridge input policy
         if: runner.os == 'Windows'

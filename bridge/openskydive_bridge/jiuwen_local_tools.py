@@ -48,7 +48,7 @@ def logged(record: dict) -> dict:
 class LocateTool(Tool):
     def __init__(self, locate: Locate, record: Callable[[Found], None] = lambda found: None):
         super().__init__(
-            ToolCard(id=f"openskydive.{TOOL}", name=TOOL, description=TOOL_DESCRIPTION, idempotent=True,
+            ToolCard(id=f"vayun.{TOOL}", name=TOOL, description=TOOL_DESCRIPTION, idempotent=True,
                      input_params=TOOL_SCHEMA)
         )
         self._locate = locate
@@ -72,7 +72,7 @@ class WatchAndClickTool(Tool):
                  region: bool = True):
         schema, description, _ = watch_click.offered(region)
         super().__init__(
-            ToolCard(id=f"openskydive.{watch_click.TOOL}", name=watch_click.TOOL, description=description,
+            ToolCard(id=f"vayun.{watch_click.TOOL}", name=watch_click.TOOL, description=description,
                      input_params=schema)
         )
         self._loop = loop

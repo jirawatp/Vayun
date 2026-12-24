@@ -1,4 +1,4 @@
-//! `openSkydive --mcp [args]` runs the bridge's MCP server on this process's stdio instead of the app,
+//! `Vayun --mcp [args]` runs the bridge's MCP server on this process's stdio instead of the app,
 //! so other agents get one stable command in every installed app and in a checkout.
 
 use std::ffi::OsString;
@@ -37,7 +37,7 @@ pub fn print_config_with_other_arguments(arguments: &[String]) -> bool {
 /// Reports `--print-config` combined with other arguments and returns the usage-error exit code.
 pub fn print_config_usage_error() -> i32 {
     eprintln!(
-        "openSkydive {FLAG} {PRINT_CONFIG_FLAG}: {PRINT_CONFIG_FLAG} takes no other arguments. \
+        "Vayun {FLAG} {PRINT_CONFIG_FLAG}: {PRINT_CONFIG_FLAG} takes no other arguments. \
          Use {FLAG} {PRINT_CONFIG_FLAG} on its own to print the client entries."
     );
     2
@@ -54,13 +54,13 @@ pub fn print_config() -> i32 {
             }
             None => {
                 eprintln!(
-                    "openSkydive {FLAG} {PRINT_CONFIG_FLAG}: this program's path is not valid Unicode: {executable:?}"
+                    "Vayun {FLAG} {PRINT_CONFIG_FLAG}: this program's path is not valid Unicode: {executable:?}"
                 );
                 1
             }
         },
         Err(error) => {
-            eprintln!("openSkydive {FLAG} {PRINT_CONFIG_FLAG}: could not find this program's path: {error}");
+            eprintln!("Vayun {FLAG} {PRINT_CONFIG_FLAG}: could not find this program's path: {error}");
             1
         }
     }
@@ -71,10 +71,10 @@ fn config_text(executable: &str, windows: bool) -> String {
     format!(
         "\
 Claude Code:
-claude mcp add openskydive -- {} --mcp
+claude mcp add vayun -- {} --mcp
 
 Codex (config.toml):
-[mcp_servers.openskydive]
+[mcp_servers.vayun]
 command = {}
 args = [\"--mcp\"]
 tool_timeout_sec = 600
@@ -82,7 +82,7 @@ tool_timeout_sec = 600
 Cursor (mcp.json):
 {{
   \"mcpServers\": {{
-    \"openskydive\": {{
+    \"vayun\": {{
       \"command\": {},
       \"args\": [\"--mcp\"]
     }}
@@ -150,7 +150,7 @@ pub fn serve(bridge_dir: &Path, arguments: &[String]) -> i32 {
     match hand_over(&invocation) {
         Ok(status) => exit_code(status),
         Err(error) => {
-            eprintln!("openSkydive {FLAG}: could not start {}: {error}", invocation.program.display());
+            eprintln!("Vayun {FLAG}: could not start {}: {error}", invocation.program.display());
             1
         }
     }
@@ -234,24 +234,24 @@ mod tests {
 
     #[test]
     fn a_windows_path_with_spaces_is_quoted_for_every_client() {
-        let executable = r"C:\Users\A B\AppData\Local\openSkydive\openskydive.exe";
+        let executable = r"C:\Users\A B\AppData\Local\Vayun\vayun.exe";
         assert_eq!(
             config_text(executable, true),
             "\
 Claude Code:
-claude mcp add openskydive -- \"C:\\Users\\A B\\AppData\\Local\\openSkydive\\openskydive.exe\" --mcp
+claude mcp add vayun -- \"C:\\Users\\A B\\AppData\\Local\\Vayun\\vayun.exe\" --mcp
 
 Codex (config.toml):
-[mcp_servers.openskydive]
-command = 'C:\\Users\\A B\\AppData\\Local\\openSkydive\\openskydive.exe'
+[mcp_servers.vayun]
+command = 'C:\\Users\\A B\\AppData\\Local\\Vayun\\vayun.exe'
 args = [\"--mcp\"]
 tool_timeout_sec = 600
 
 Cursor (mcp.json):
 {
   \"mcpServers\": {
-    \"openskydive\": {
-      \"command\": \"C:\\\\Users\\\\A B\\\\AppData\\\\Local\\\\openSkydive\\\\openskydive.exe\",
+    \"vayun\": {
+      \"command\": \"C:\\\\Users\\\\A B\\\\AppData\\\\Local\\\\Vayun\\\\vayun.exe\",
       \"args\": [\"--mcp\"]
     }
   }
@@ -262,23 +262,23 @@ Cursor (mcp.json):
 
     #[test]
     fn a_windows_path_with_a_single_quote_uses_a_toml_basic_string() {
-        let text = config_text(r"C:\Users\O'Brien\openSkydive\openskydive.exe", true);
-        assert!(text.contains(r#"command = "C:\\Users\\O'Brien\\openSkydive\\openskydive.exe""#), "{text}");
+        let text = config_text(r"C:\Users\O'Brien\Vayun\vayun.exe", true);
+        assert!(text.contains(r#"command = "C:\\Users\\O'Brien\\Vayun\\vayun.exe""#), "{text}");
     }
 
     #[test]
     fn a_unix_path_with_spaces_and_a_single_quote_is_quoted_for_every_client() {
-        let text = config_text("/Users/A B/it's/openskydive", false);
-        assert!(text.contains("claude mcp add openskydive -- '/Users/A B/it'\\''s/openskydive' --mcp"), "{text}");
-        assert!(text.contains("command = \"/Users/A B/it's/openskydive\""), "{text}");
-        assert!(text.contains("\"command\": \"/Users/A B/it's/openskydive\""), "{text}");
+        let text = config_text("/Users/A B/it's/vayun", false);
+        assert!(text.contains("claude mcp add vayun -- '/Users/A B/it'\\''s/vayun' --mcp"), "{text}");
+        assert!(text.contains("command = \"/Users/A B/it's/vayun\""), "{text}");
+        assert!(text.contains("\"command\": \"/Users/A B/it's/vayun\""), "{text}");
     }
 
     #[test]
     fn a_plain_unix_path_needs_no_shell_quotes() {
-        let text = config_text("/usr/bin/openskydive", false);
-        assert!(text.contains("claude mcp add openskydive -- /usr/bin/openskydive --mcp"), "{text}");
-        assert!(text.contains("command = \"/usr/bin/openskydive\""), "{text}");
+        let text = config_text("/usr/bin/vayun", false);
+        assert!(text.contains("claude mcp add vayun -- /usr/bin/vayun --mcp"), "{text}");
+        assert!(text.contains("command = \"/usr/bin/vayun\""), "{text}");
     }
 
     #[test]

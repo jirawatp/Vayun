@@ -7,8 +7,8 @@ That is what the comparison is about, and `selftest.mjs` proves it for every pag
 
 | Configuration (`--agents`) | What it is |
 | --- | --- |
-| `default` | v1, the classic agent ([what it is](../../docs/jiuwen-agent.md#the-classic-agent-v1)): `OPENSKYDIVE_AGENT=classic`; unset for a `--src` bridge from before v2 became the default. The name is from when it was the default: screenshots, and the cloud model gives coordinates. Nothing is turned off; this is its best way to do these tasks |
-| `jiuwen` | v2, the default agent (`OPENSKYDIVE_AGENT=jiuwen`), with `OPENSKYDIVE_LOCATE=off`: the fast path (`run_plan`), no local model |
+| `default` | v1, the classic agent ([what it is](../../docs/jiuwen-agent.md#the-classic-agent-v1)): `VAYUN_AGENT=classic`; unset for a `--src` bridge from before v2 became the default. The name is from when it was the default: screenshots, and the cloud model gives coordinates. Nothing is turned off; this is its best way to do these tasks |
+| `jiuwen` | v2, the default agent (`VAYUN_AGENT=jiuwen`), with `VAYUN_LOCATE=off`: the fast path (`run_plan`), no local model |
 | `jiuwen+local` | v2 with the local model on: `locate` and `watch_and_click` (no switch of its own: it comes with `locate`). In every run so far the cloud model never called either on these tasks, so this set-up has measured v2, not the local model |
 | `fake`, `fake:sloppy` | offline only: a scripted agent drives the page in a headless Chrome, doing the task right or making one typical mistake |
 
@@ -59,7 +59,7 @@ Read from the branches before they were merged; to be confirmed on the desktop.
 ## Result format
 
 Each page keeps its own verdict in `window.__demo.result()` and posts it to `server.py`
-(schema `openskydive.demo/1`, see `pages/common.js`): `ok`, `finished`, `reason`, `metrics`, `steps`,
+(schema `vayun.demo/1`, see `pages/common.js`): `ok`, `finished`, `reason`, `metrics`, `steps`,
 every click with its time, point, target hit and distance to the target's centre (`err_px`), and every
 event. Times are epoch ms, so the runner lines them up with the bridge's events and the proxy's model
 calls. Only trusted input counts.
@@ -95,9 +95,9 @@ watch and cache judge warm runs only. With no warm valid run they fail and say s
 place.
 
 The ending is the bridge's own code, read from its run log in `<results>/<config>.logs/`, or where
-`OPENSKYDIVE_RUN_LOGS` says. `run_demo.py` keeps, per run, only each `watch_and_click` line's `ended` and `clicks`
+`VAYUN_RUN_LOGS` says. `run_demo.py` keeps, per run, only each `watch_and_click` line's `ended` and `clicks`
 (`watch_ended`). The run log holds no user content by its design; no text of a tool's result is read or kept. If
-`OPENSKYDIVE_RUN_LOGS=off` is set, the runner keeps it off: then no ending is read, and the ended check fails for any
+`VAYUN_RUN_LOGS=off` is set, the runner keeps it off: then no ending is read, and the ended check fails for any
 run that called `watch_and_click`.
 
 Exit codes: 0 every check passes; 1 one fails; 2 no `jiuwen+local` run of these items, or `--baseline` names a file
@@ -264,7 +264,7 @@ items (pre-#18 commit, 2026-12-16, load average 9); `tonight` is about 10–15 m
 
 Before it takes the desktop it checks, and stops otherwise: Google Chrome has quit, no other check or bridge is
 running (judged by what a process runs, not by what its command line mentions: a running bridge
-`python -m openskydive_bridge` and the processes under it, a desk script in `DESK_SCRIPTS` run by python (not with `--dry-run`), `openskydive run`,
+`python -m openskydive_bridge` and the processes under it, a desk script in `DESK_SCRIPTS` run by python (not with `--dry-run`), `vayun run`,
 or the computer-use driver itself; a shell or a pytest that only names the bridge does not count), and nobody has used the
 mouse or keyboard for 8 s (it waits up to 60 s for that). It records the load average and the busiest processes before
 and after, and the report prints them: background work makes the times longer.

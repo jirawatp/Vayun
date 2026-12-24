@@ -71,7 +71,7 @@ def _marks(body: dict) -> list:
 
 @pytest.mark.parametrize("agent_type", [RealAgent, JiuwenAgent])
 async def test_openrouter_marks_the_tools_and_the_conversation_for_anthropics_prompt_cache(agent_type):
-    body = await _openai_body(agent_type, {"OPENROUTER_API_KEY": "k", "OPENSKYDIVE_MODEL": "anthropic/claude-haiku-5.5"})
+    body = await _openai_body(agent_type, {"OPENROUTER_API_KEY": "k", "VAYUN_MODEL": "anthropic/claude-haiku-5.5"})
     system, user = body["messages"]
     assert body["tools"][-1]["cache_control"] == EPHEMERAL
     assert system["content"] == [{"type": "text", "text": "You use the desktop.", "cache_control": EPHEMERAL}]
@@ -85,14 +85,14 @@ async def test_openrouter_sends_no_marks_and_logs_no_warning_for_a_model_that_do
     import logging
 
     with caplog.at_level(logging.WARNING):
-        body = await _openai_body(agent_type, {"OPENROUTER_API_KEY": "k", "OPENSKYDIVE_MODEL": "openai/gpt-5.6"})
+        body = await _openai_body(agent_type, {"OPENROUTER_API_KEY": "k", "VAYUN_MODEL": "openai/gpt-5.6"})
     assert _marks(body) == []
     assert body["messages"] == _messages()
     assert not [r for r in caplog.records if "prompt caching" in r.getMessage()]
 
 
 async def test_another_openai_compatible_provider_sends_its_body_as_before():
-    env = {"OPENSKYDIVE_PROVIDER": "openai", "OPENAI_API_KEY": "k", "OPENSKYDIVE_MODEL": "gpt-5.6"}
+    env = {"VAYUN_PROVIDER": "openai", "OPENAI_API_KEY": "k", "VAYUN_MODEL": "gpt-5.6"}
     body = await _openai_body(RealAgent, env)
     assert _marks(body) == []
     assert body["messages"] == _messages()
@@ -102,7 +102,7 @@ async def test_the_direct_anthropic_path_keeps_its_own_client_and_marks():
     import anthropic
 
     http = pytest.importorskip("httpx2")  # the Anthropic SDK's own copy of httpx
-    env = {"OPENSKYDIVE_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "k", "OPENSKYDIVE_MODEL": "claude-haiku-5-5"}
+    env = {"VAYUN_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "k", "VAYUN_MODEL": "claude-haiku-5-5"}
     model = RealAgent(env)._model(from_env(env))
     assert model.model_client_config.endpoint_profile is None
     sent: list = []

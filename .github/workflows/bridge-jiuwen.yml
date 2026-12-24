@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Fetch computer-use at the pinned commit, with openSkydive's patches
+      - name: Fetch computer-use at the pinned commit, with Vayun's patches
         run: |
           repo=$(sed -n 's/^repo=//p' scripts/computer-use.ref)
           ref=$(python3 scripts/computer_use_patches.py ref)

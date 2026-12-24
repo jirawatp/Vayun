@@ -89,7 +89,7 @@ class VoiceBridge:
 
     def __init__(self, root: Path, logs: Path, apps: tuple[str, ...]) -> None:
         self.stderr = (logs / "bridge.stderr.log").open("w")
-        env = {**os.environ, "OPENSKYDIVE_AGENT": "jiuwen", "OPENSKYDIVE_RUN_LOGS": str(logs),
+        env = {**os.environ, "VAYUN_AGENT": "jiuwen", "VAYUN_RUN_LOGS": str(logs),
                "PYTHONPATH": str(root / "bridge")}
         self.process = subprocess.Popen([sys.executable, str(HERE / "locked_bridge.py"), *apps], text=True, env=env,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr)

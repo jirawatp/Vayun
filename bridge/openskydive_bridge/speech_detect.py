@@ -147,8 +147,8 @@ class FloorDetector(_Blocks):
 
 
 def silero_path() -> Path | None:
-    configured = os.environ.get("OPENSKYDIVE_VAD_MODEL")
-    path = Path(configured) if configured else Path.home() / ".cache" / "openskydive" / "voice" / "silero_vad.onnx"
+    configured = os.environ.get("VAYUN_VAD_MODEL")
+    path = Path(configured) if configured else Path.home() / ".cache" / "vayun" / "voice" / "silero_vad.onnx"
     return path if path.is_file() else None
 
 

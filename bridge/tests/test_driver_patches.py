@@ -114,5 +114,5 @@ def test_each_way_to_the_driver_checks_it(monkeypatch):
     monkeypatch.setattr("openskydive_bridge.real_agent.from_env", lambda env: None)  # no model is reached
     monkeypatch.setattr("openskydive_bridge.jiuwen_agent.from_env", lambda env: None)
     for build in (RealAgent({})._build, JiuwenAgent({})._build, ComputerUseDesktop()._connected):
-        with pytest.raises(AgentFailed, match="lacks openSkydive's patch"):
+        with pytest.raises(AgentFailed, match="lacks Vayun's patch"):
             build()

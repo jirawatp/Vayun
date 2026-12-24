@@ -40,8 +40,15 @@ def snapshot(root: Path, content=None, *, linked=True) -> dict:
     for name, data in content.items():
         if linked:
             blob = MANIFEST[name].sha256  # the cache names a blob by its hash: trusting the name is not enough
-            (repo / "blobs" / blob).write_bytes(data)
-            os.symlink(f"../../blobs/{blob}", folder / name)
+            source = repo / "blobs" / blob
+            source.write_bytes(data)
+            try:
+                os.symlink(f"../../blobs/{blob}", folder / name)
+            except OSError as error:
+                # A Windows account without the symlink privilege can still link the same temporary blob.
+                if getattr(error, "winerror", None) != 1314:
+                    raise
+                os.link(source, folder / name)
         else:
             (folder / name).write_bytes(data)
     return {"HF_HUB_CACHE": str(root), "XDG_CACHE_HOME": str(root / "own")}
@@ -76,16 +83,16 @@ def test_linux_windows_and_macs_without_mlx_get_pytorch_where_it_is_installed(tm
 
 def test_a_backend_can_be_named(tmp_path):
     env = snapshot(tmp_path)
-    assert pick({**env, "OPENSKYDIVE_LOCATE_BACKEND": "torch"}).name == "gui-actor-2b-torch"
-    found = pick({**env, "OPENSKYDIVE_LOCATE_BACKEND": "mlx"}, "linux", "aarch64")
+    assert pick({**env, "VAYUN_LOCATE_BACKEND": "torch"}).name == "gui-actor-2b-torch"
+    found = pick({**env, "VAYUN_LOCATE_BACKEND": "mlx"}, "linux", "aarch64")
     assert isinstance(found, Unavailable) and "MLX needs Apple silicon" in found.reason
-    assert isinstance(pick({**env, "OPENSKYDIVE_LOCATE_BACKEND": "onnx"}), Unavailable)
+    assert isinstance(pick({**env, "VAYUN_LOCATE_BACKEND": "onnx"}), Unavailable)
 
 
 def test_turned_off_means_unavailable_whatever_the_machine(tmp_path):
     env = snapshot(tmp_path)
     for value in ("off", "OFF", "0", "false", "no"):
-        assert pick({**env, "OPENSKYDIVE_LOCATE": value}) == Unavailable("turned off with OPENSKYDIVE_LOCATE")
+        assert pick({**env, "VAYUN_LOCATE": value}) == Unavailable("turned off with VAYUN_LOCATE")
 
 
 def test_with_no_backend_installed_it_says_why_for_each(tmp_path):
@@ -115,8 +122,8 @@ def test_a_file_of_another_size_is_refused_before_anything_is_read(tmp_path):
 def test_a_folder_named_by_the_setting_is_used_instead_of_the_cache(tmp_path):
     env = snapshot(tmp_path / "cache")
     folder = Path(env["HF_HUB_CACHE"]) / f"models--{REPO.replace('/', '--')}" / "snapshots" / REVISION
-    assert weights_folder({"OPENSKYDIVE_LOCATE_WEIGHTS": str(folder)}, MANIFEST) == folder
-    assert isinstance(weights_folder({"OPENSKYDIVE_LOCATE_WEIGHTS": str(tmp_path / "none")}, MANIFEST), Unavailable)
+    assert weights_folder({"VAYUN_LOCATE_WEIGHTS": str(folder)}, MANIFEST) == folder
+    assert isinstance(weights_folder({"VAYUN_LOCATE_WEIGHTS": str(tmp_path / "none")}, MANIFEST), Unavailable)
 
 
 # Content, not names: a blob named by the right hash, or a plain file, with other bytes of the same size.
@@ -129,6 +136,21 @@ def test_files_whose_content_is_not_the_pinned_one_do_not_load(tmp_path, monkeyp
     with pytest.raises(BackendError, match="content differs"):
         backend.locate(None, "x")
     assert loads == []
+
+
+def test_linked_snapshot_rechecks_a_blob_changed_through_its_hash_name(tmp_path):
+    folder = locate_weights.folder_of(snapshot(tmp_path))
+    blob = folder.parents[1] / "blobs" / MANIFEST[WEIGHTS_FILE].sha256
+    path = folder / WEIGHTS_FILE
+    assert path.samefile(blob)
+    if os.name != "nt":
+        assert path.is_symlink() and path.resolve() == blob.resolve()
+    record = tmp_path / "verified.json"
+    assert verify(folder, record, MANIFEST)[WEIGHTS_FILE].samefile(blob)
+    blob.write_bytes(b"WEIGHTS")  # same size as the good file
+    os.utime(blob, ns=(1, 1))
+    with pytest.raises(WeightsError, match="content differs"):
+        verify(folder, record, MANIFEST)
 
 
 async def test_a_failed_content_check_leaves_the_weights_folder_to_the_log_and_out_of_what_locate_says(
@@ -234,7 +256,7 @@ def test_pytorch_on_a_shared_card_waits_for_memory_instead_of_failing_for_good(t
     loads = fake_backends(monkeypatch)
     free = [3.0]
     monkeypatch.setitem(sys.modules, "torch", fake_torch(free))
-    backend = pick({**snapshot(tmp_path), "OPENSKYDIVE_LOCATE_BACKEND": "torch"}, "linux", "aarch64")
+    backend = pick({**snapshot(tmp_path), "VAYUN_LOCATE_BACKEND": "torch"}, "linux", "aarch64")
     with pytest.raises(NotNow, match="only 3.0 GB free on cuda"):
         backend.locate(None, "x")
     assert backend.failed is None and loads == []
@@ -303,7 +325,7 @@ def test_out_of_memory_while_loading_is_not_now_and_tried_again():
 
 
 def test_pytorch_is_available_only_with_a_transformers_it_has_run_the_model_on(tmp_path):
-    env = {**snapshot(tmp_path), "OPENSKYDIVE_LOCATE_BACKEND": "torch"}
+    env = {**snapshot(tmp_path), "VAYUN_LOCATE_BACKEND": "torch"}
     for good in ("5.27.1", "5.28.0", "5.99.0"):
         assert pick(env, "linux", "aarch64", version=lambda name, v=good: v).name == "gui-actor-2b-torch", good
     for bad in ("4.49.0", "4.52.4", "4.57.6", "5.0.0", "5.27.0", "6.0.0", None, "nonsense"):
@@ -333,7 +355,7 @@ def test_running_out_of_memory_on_mps_or_the_cpu_is_tried_again_later():
 
 def test_pytorch_needs_torchvision_too_for_the_models_processor(tmp_path):
     """transformers' Qwen2-VL processor builds its video part with torchvision (4.57 and 5.27 both)."""
-    env = {**snapshot(tmp_path), "OPENSKYDIVE_LOCATE_BACKEND": "torch"}
+    env = {**snapshot(tmp_path), "VAYUN_LOCATE_BACKEND": "torch"}
     found = pick(env, "linux", "aarch64", installed=lambda name: name != "torchvision")
     assert isinstance(found, Unavailable) and "torchvision missing" in found.reason
 
@@ -343,8 +365,8 @@ def test_a_machine_without_a_gpu_is_offered_locate_only_when_the_cpu_is_named(tm
     for system, machine in (("win32", "AMD64"), ("linux", "x86_64")):
         found = pick(env, system, machine, gpu=lambda: False)
         assert isinstance(found, Unavailable) and "no GPU" in found.reason
-        assert "OPENSKYDIVE_LOCATE_DEVICE=cpu" in found.reason and "1.9 s" in found.reason
-        named = pick({**env, "OPENSKYDIVE_LOCATE_DEVICE": "cpu"}, system, machine, gpu=lambda: False)
+        assert "VAYUN_LOCATE_DEVICE=cpu" in found.reason and "1.9 s" in found.reason
+        named = pick({**env, "VAYUN_LOCATE_DEVICE": "cpu"}, system, machine, gpu=lambda: False)
         assert named.name == "gui-actor-2b-torch"
     assert pick(env, "linux", "aarch64", gpu=lambda: True).name == "gui-actor-2b-torch"
 
@@ -361,7 +383,7 @@ def test_a_gpu_is_looked_for_without_importing_torch():
 @pytest.mark.parametrize("value, on", [("1", True), ("", False), ("0", False), ("yes", False)])
 def test_the_timing_switch_reaches_the_mlx_backend_only_when_it_is_1(tmp_path, monkeypatch, value, on):
     fake_backends(monkeypatch)
-    backend = pick({**snapshot(tmp_path), "OPENSKYDIVE_MODEL_TIMING": value})
+    backend = pick({**snapshot(tmp_path), "VAYUN_MODEL_TIMING": value})
     backend.locate(None, "x")
     assert backend.load().timing is on
 

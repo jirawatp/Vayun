@@ -138,14 +138,14 @@ class BridgeStarted(Exception):
 
 
 def worker_run_logs(chosen):
-    """The OPENSKYDIVE_RUN_LOGS that a bridge gets from run_real_worker, when it was set to `chosen`."""
+    """The VAYUN_RUN_LOGS that a bridge gets from run_real_worker, when it was set to `chosen`."""
     seen = []
 
     def start(*_):
-        seen.append(os.environ.get("OPENSKYDIVE_RUN_LOGS"))
+        seen.append(os.environ.get("VAYUN_RUN_LOGS"))
         raise BridgeStarted
 
-    with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"OPENSKYDIVE_RUN_LOGS": chosen}), \
+    with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"VAYUN_RUN_LOGS": chosen}), \
             mock.patch.dict(sys.modules, {"bridge_task": types.SimpleNamespace(Bridge=start)}):
         try:
             run_demo.run_real_worker(types.SimpleNamespace(out=d, agent="jiuwen+local", items="calc", confirm=None))
@@ -244,7 +244,7 @@ def local_floor_checks():
           "floor: with no warm run, watch and cache say so and fail (the cold run is not judged as warm)",
           str(judged))
     for chosen in ("/runs/of/mine", "off"):
-        check(worker_run_logs(chosen) == chosen, f"run log: the runner keeps OPENSKYDIVE_RUN_LOGS={chosen}")
+        check(worker_run_logs(chosen) == chosen, f"run log: the runner keeps VAYUN_RUN_LOGS={chosen}")
     v = verdicts(summary(), base)
     check(v == {"watch": True, "cache": True, "ended": True, "floor": True}, "floor: a good run passes every check", str(v))
     check(verdicts(summary(watch=(1, 0), ended=[[{"ended": "limit_seconds", "clicks": 30}], []]), base)["watch"] is False,
@@ -401,23 +401,23 @@ def switches():
             del os.environ[run_demo.KEY_VARIABLE]
         else:
             os.environ[run_demo.KEY_VARIABLE] = saved
-    check(envs["default"].get("OPENSKYDIVE_AGENT") == "classic", "env: default is the classic agent")
-    check(pre18.get("OPENSKYDIVE_AGENT") == "classic" and pre18.get("OPENSKYDIVE_MODEL") == "m",
+    check(envs["default"].get("VAYUN_AGENT") == "classic", "env: default is the classic agent")
+    check(pre18.get("VAYUN_AGENT") == "classic" and pre18.get("VAYUN_MODEL") == "m",
           "env: default@pre18 is the classic agent too")
-    check(mid_env.get("OPENSKYDIVE_AGENT") == "classic", "env: a bridge from before #175 (CLASSIC in jiuwen_agent.py) too")
-    check("OPENSKYDIVE_AGENT" not in before, "env: a bridge that has no classic agent runs its default with it unset")
-    check(all(e.get("OPENSKYDIVE_PROVIDER") == "openrouter" and e.get("QA_OPENROUTER_BASE") == "http://127.0.0.1:4000/api/v1"
-              and e.get(run_demo.KEY_VARIABLE) == "placeholder-not-a-key" and "OPENSKYDIVE_API_BASE" not in e
-              and "OPENSKYDIVE_API_KEY" not in e and "ANTHROPIC_API_KEY" not in e for e in envs.values()),
+    check(mid_env.get("VAYUN_AGENT") == "classic", "env: a bridge from before #175 (CLASSIC in jiuwen_agent.py) too")
+    check("VAYUN_AGENT" not in before, "env: a bridge that has no classic agent runs its default with it unset")
+    check(all(e.get("VAYUN_PROVIDER") == "openrouter" and e.get("QA_OPENROUTER_BASE") == "http://127.0.0.1:4000/api/v1"
+              and e.get(run_demo.KEY_VARIABLE) == "placeholder-not-a-key" and "VAYUN_API_BASE" not in e
+              and "VAYUN_API_KEY" not in e and "ANTHROPIC_API_KEY" not in e for e in envs.values()),
           "env: provider openrouter with its address replaced by the demo proxy, so the bridge marks the prompt for "
           "caching as it does for a person; no other key passed on")
-    check(envs["jiuwen"].get("OPENSKYDIVE_AGENT") == "jiuwen" and envs["jiuwen"].get("OPENSKYDIVE_LOCATE") == "off",
+    check(envs["jiuwen"].get("VAYUN_AGENT") == "jiuwen" and envs["jiuwen"].get("VAYUN_LOCATE") == "off",
           "env: jiuwen = fast path with the local model off")
-    check(envs["jiuwen+local"].get("OPENSKYDIVE_AGENT") == "jiuwen" and "OPENSKYDIVE_LOCATE" not in envs["jiuwen+local"],
+    check(envs["jiuwen+local"].get("VAYUN_AGENT") == "jiuwen" and "VAYUN_LOCATE" not in envs["jiuwen+local"],
           "env: jiuwen+local leaves the local model on")
-    check(envs["jiuwen+local"].get("OPENSKYDIVE_LOCATE_PRELOAD") == "1" and "OPENSKYDIVE_LOCATE_PRELOAD" not in envs["jiuwen"],
+    check(envs["jiuwen+local"].get("VAYUN_LOCATE_PRELOAD") == "1" and "VAYUN_LOCATE_PRELOAD" not in envs["jiuwen"],
           "env: jiuwen+local preloads the model, jiuwen does not")
-    same = {k for k in ("OPENSKYDIVE_PROVIDER", "QA_OPENROUTER_BASE", "OPENSKYDIVE_MODEL")
+    same = {k for k in ("VAYUN_PROVIDER", "QA_OPENROUTER_BASE", "VAYUN_MODEL")
             if len({e.get(k) for e in envs.values()}) == 1}
     check(len(same) == 3, "env: all three use the same provider, endpoint (the demo proxy) and model")
 
@@ -432,17 +432,17 @@ def desk_rule():
         (101, 1, "/venv/bin/python -m pytest tests/test_always_ask.py -k openskydive_bridge"),
         (102, 1, "/venv/bin/python -m openskydive_bridge --stdio"),
         (103, 102, "/venv/bin/python -c import worker"),
-        (104, 1, "/Users/x/.openskydive/computer-use/os_adapter/macos/.build/Jiuwen CUA.app/Contents/MacOS/computer-use-driver --serve"),
+        (104, 1, "/Users/x/.vayun/computer-use/os_adapter/macos/.build/Jiuwen CUA.app/Contents/MacOS/computer-use-driver --serve"),
         (105, 1, "/usr/bin/python3 /repo/qa/local-model/locate_bench.py --runs 3"),
         (106, 1, "python3 qa/demo/run_demo.py --agents fake,fake:sloppy --runs 1"),
         (107, 1, "/usr/bin/grep computer-use-driver"),
-        (108, 1, "/opt/bin/openskydive run click --grid 16"),
+        (108, 1, "/opt/bin/vayun run click --grid 16"),
         (109, 1, "/Applications/Visual Studio Code.app/Contents/MacOS/Electron qa/live/run.py"),
         (110, 1, "/venv/bin/python qa/local-model/click_bench.py --dry-run --area-only --out a1.json"),
     ]
     found = {int(x.split(" ", 1)[0]) for x in run_demo.busy_in(table, me)}
     check(found == {102, 103, 104, 105, 108}, "desk rule: a bridge and its children, the driver, desk scripts and "
-          "`openskydive run` count; shells, pytest, offline and dry runs, an editor and this suite's own processes do not",
+          "`vayun run` count; shells, pytest, offline and dry runs, an editor and this suite's own processes do not",
           str(sorted(found)))
     load = run_demo.system_load()
     check(load.get("loadavg") and load.get("top_cpu") and load.get("cpus"), "system load: load average and top CPU names",
@@ -574,7 +574,7 @@ def capabilities():
     os.environ.setdefault(run_demo.KEY_VARIABLE, "placeholder-not-a-key")
     try:
         on, off = run_demo.agent_env("jiuwen+local", "m", 1), run_demo.agent_env("jiuwen+local", "m", 1, None, False)
-        check("OPENSKYDIVE_LOCATE" not in on and "DEMO_NO_WATCH" not in on and off.get("DEMO_NO_WATCH") == "1",
+        check("VAYUN_LOCATE" not in on and "DEMO_NO_WATCH" not in on and off.get("DEMO_NO_WATCH") == "1",
               "env: jiuwen+local offers watch_and_click with locate; --no-watch tells the client not to declare the picture")
     finally:
         if os.environ.get(run_demo.KEY_VARIABLE) == "placeholder-not-a-key":
@@ -620,7 +620,7 @@ def end_to_end():
                   str(rate.get((item, "fake:sloppy"))))
         runs = [json.loads(l) for l in open(out / "runs.jsonl")]
         demo = [r for r in runs if not r.get("skipped")]
-        check(all(r["page"].get("schema") == "openskydive.demo/1" for r in demo), "runs.jsonl: every run has the page's result")
+        check(all(r["page"].get("schema") == "vayun.demo/1" for r in demo), "runs.jsonl: every run has the page's result")
         check(all({"item", "agent", "run", "seed", "wall_s", "ending", "ok", "valid", "asked"} <= r.keys() for r in demo),
               "runs.jsonl: the fields the summary reads")
         seeds = {(r["agent"], r["item"]): [] for r in demo}

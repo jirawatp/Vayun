@@ -116,8 +116,8 @@ def test_a_model_call_that_never_answered_is_waited_on_as_the_brain():
 
 
 def test_the_logs_folder_already_set_for_the_bridge_is_the_one_read(tmp_path):
-    assert run_profile.log_folder({"OPENSKYDIVE_RUN_LOGS": "/logs"}, tmp_path, "v2") == Path("/logs")
-    assert run_profile.log_folder({"OPENSKYDIVE_RUN_LOGS": "~/logs"}, tmp_path, "v2") == Path.home() / "logs"
+    assert run_profile.log_folder({"VAYUN_RUN_LOGS": "/logs"}, tmp_path, "v2") == Path("/logs")
+    assert run_profile.log_folder({"VAYUN_RUN_LOGS": "~/logs"}, tmp_path, "v2") == Path.home() / "logs"
     assert run_profile.log_folder({}, tmp_path, "v2") == tmp_path / "v2.logs"
 
 

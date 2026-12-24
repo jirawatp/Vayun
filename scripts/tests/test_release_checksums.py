@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / ".github" / "workflows" / "build.yml"
 README = ROOT / "README.md"
-INSTALLERS = ("openSkydive-macOS.dmg", "openSkydive-Windows-setup.exe", "openSkydive-Linux.deb")
+INSTALLERS = ("Vayun-macOS.dmg", "Vayun-Windows-setup.exe", "Vayun-Linux.deb")
 
 
 def release_job() -> str:
@@ -30,7 +30,7 @@ class ReleaseChecksums(unittest.TestCase):
     def test_the_readme_download_section_links_sha256sums(self):
         text = README.read_text(encoding="utf-8")
         download = text[text.index("## Download"):text.index("\n## ", text.index("## Download") + 1)]
-        self.assertIn("https://github.com/ThinkFlowLab/openSkydive/releases/latest/download/SHA256SUMS", download)
+        self.assertIn("https://github.com/jirawatp/Vayun/releases/latest/download/SHA256SUMS", download)
 
     def test_the_readme_check_works_with_one_installer_downloaded(self):
         text = README.read_text(encoding="utf-8")
@@ -42,7 +42,7 @@ class ReleaseChecksums(unittest.TestCase):
     def test_the_readme_gives_a_windows_check(self):
         text = README.read_text(encoding="utf-8")
         download = text[text.index("## Download"):text.index("\n## ", text.index("## Download") + 1)]
-        self.assertIn("Get-FileHash openSkydive-Windows-setup.exe -Algorithm SHA256", download)
+        self.assertIn("Get-FileHash Vayun-Windows-setup.exe -Algorithm SHA256", download)
         # Get-FileHash prints capitals, SHA256SUMS has small letters.
         self.assertIn("comparison ignores case", download)
 

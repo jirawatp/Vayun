@@ -3,7 +3,7 @@
 
 use crate::providers::{self, PROVIDERS};
 
-pub const SERVICE: &str = "dev.thinkflowlab.openskydive";
+pub const SERVICE: &str = "com.jirawatp.vayun";
 
 pub trait KeyVault: Send + Sync {
     fn get(&self, variable: &str) -> Option<String>;
@@ -45,7 +45,7 @@ pub fn find_key(variable: &str, shell: &dyn Fn(&str) -> Option<String>, vault: &
 
 pub fn store_key(vault: &dyn KeyVault, variable: &str, key: &str) -> Result<(), String> {
     if !is_known(variable) {
-        return Err(format!("{variable} is not a key openSkydive uses"));
+        return Err(format!("{variable} is not a key Vayun uses"));
     }
     let key = key.trim();
     if key.is_empty() {
@@ -121,7 +121,7 @@ mod tests {
             ("deepseek", Some("DEEPSEEK_API_KEY")),
             ("ollama", None),
             ("lmstudio", None),
-            ("custom", Some("OPENSKYDIVE_API_KEY")),
+            ("custom", Some("VAYUN_API_KEY")),
         ];
         for (provider, variable) in expected {
             assert_eq!(key_variable(provider), variable, "{provider}");

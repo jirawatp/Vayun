@@ -20,7 +20,7 @@ from .driver_fixtures import CALCULATOR
 SYSTEM = {"role": "system", "content": "You are the jiuwen agent (a long prompt the brain does not send)."}
 TOOLS = [{"type": "function", "function": {"name": n, "description": "", "parameters": {"type": "object"}}}
          for n in ("computer_use", "run_plan")]
-ENV = {"OPENSKYDIVE_BRAIN": "qwen-omni", "DASHSCOPE_API_KEY": "k", "DASHSCOPE_REGION": "cn-beijing",
+ENV = {"VAYUN_BRAIN": "qwen-omni", "DASHSCOPE_API_KEY": "k", "DASHSCOPE_REGION": "cn-beijing",
        "DASHSCOPE_WORKSPACE_ID": "ws-test"}
 
 
@@ -200,7 +200,7 @@ def test_a_window_number_is_an_apps_own_and_ends_with_the_driver_session():
 
 
 def test_the_start_looks_at_the_front_window_by_its_title_where_its_app_has_no_name():
-    listing = ("[app=0 'openskydive' (running) · 7 windows 'openSkydive', 'openSkydive ring',\n"
+    listing = ("[app=0 'vayun' (running) · 7 windows 'Vayun', 'Vayun ring',\n"
                " app=2 'Google Chrome' (running) · 1 window 'Gmail - Google Chrome',\n"
                " app=5 'Microsoft Edge' (running) · 1 window 'New tab - Microsoft\\u200b Edge']")
     for title, app in (("Gmail - Google Chrome", 2), ("New tab - Microsoft\u200b Edge", 5)):
@@ -362,7 +362,7 @@ def test_a_grown_context_or_too_many_pictures_reopens():
 
 
 def test_the_spend_cap_stops_the_next_call():
-    b = brain([live_brain.Reply(calls=[act(1, "apps")], usd=0.6, input_tokens=5)], OPENSKYDIVE_BRAIN_CAP_USD="0.5")
+    b = brain([live_brain.Reply(calls=[act(1, "apps")], usd=0.6, input_tokens=5)], VAYUN_BRAIN_CAP_USD="0.5")
     history = [SYSTEM, {"role": "user", "content": "Task"}]
     ask(b, history)
     with pytest.raises(live_brain.SpendCapped):
@@ -371,20 +371,20 @@ def test_the_spend_cap_stops_the_next_call():
 
 def test_the_log_has_no_text(tmp_path):
     log = tmp_path / "brain.jsonl"
-    b = brain([[act(1, "type", app=1, title="secret title", text="secret")]], OPENSKYDIVE_BRAIN_LOG=str(log))
+    b = brain([[act(1, "type", app=1, title="secret title", text="secret")]], VAYUN_BRAIN_LOG=str(log))
     ask(b, [SYSTEM, {"role": "user", "content": "secret task"}])
     assert "secret" not in log.read_text()
 
 
 def test_choice_and_relay_address_are_checked():
     assert live_brain.chosen({}) is None and live_brain.model_name({}) is None
-    assert live_brain.chosen({"OPENSKYDIVE_BRAIN": " Qwen-Omni "}) == live_brain.QWEN_OMNI
-    assert live_brain.chosen({"OPENSKYDIVE_BRAIN": "gemini-live"}) == live_brain.GEMINI_LIVE
+    assert live_brain.chosen({"VAYUN_BRAIN": " Qwen-Omni "}) == live_brain.QWEN_OMNI
+    assert live_brain.chosen({"VAYUN_BRAIN": "gemini-live"}) == live_brain.GEMINI_LIVE
     with pytest.raises(ValueError, match="'gemini' is not a brain: set it to 'qwen-omni' or 'gemini-live' or 'qwen4-local', or leave it"):
-        live_brain.chosen({"OPENSKYDIVE_BRAIN": "gemini"})
-    assert live_qwen.address({"OPENSKYDIVE_QWEN_URL": "ws://127.0.0.1:18521/api-ws/v1/realtime?model=m"})
+        live_brain.chosen({"VAYUN_BRAIN": "gemini"})
+    assert live_qwen.address({"VAYUN_QWEN_URL": "ws://127.0.0.1:18521/api-ws/v1/realtime?model=m"})
     with pytest.raises(ValueError):
-        live_qwen.address({"OPENSKYDIVE_QWEN_URL": "wss://example.com/api-ws/v1/realtime?model=m"})
+        live_qwen.address({"VAYUN_QWEN_URL": "wss://example.com/api-ws/v1/realtime?model=m"})
 
 
 def test_picture_size_reads_png_and_jpeg_headers():
@@ -592,7 +592,7 @@ def test_pictures_can_be_sent_smaller_as_jpeg_while_points_use_the_drivers_size(
     assert live_brain.picture_size(small) == (1000, 500) and base64.b64decode(small)[:2] == b"\xff\xd8"
     assert live_brain.cheaper(big, 0) == big and live_brain.cheaper("not a picture", 1000) == "not a picture"
     b = brain([[act(1, "look", app=1)], [act(2, "click", app=1, title="t", at=[500, 500])]],
-              OPENSKYDIVE_BRAIN_PICTURE_MAX="1000")
+              VAYUN_BRAIN_PICTURE_MAX="1000")
     history = [SYSTEM, {"role": "user", "content": "Go"}]
     ask(b, history)
     code = ask(b, history + result("c1", "w", big)).calls[0]["args"]["code"]
@@ -1053,7 +1053,7 @@ def test_with_the_check_set_a_first_finish_is_sent_back_once_to_compare_with_the
     pic = png(100, 100)
     b = brain([[act(1, "look", app=1)], [act(2, "click", app=1, title="A", element=1)],
                [act(3, "finish", answer="done")], [act(4, "finish", answer="done, A shown")]],
-              OPENSKYDIVE_BRAIN_CHECK="1")
+              VAYUN_BRAIN_CHECK="1")
     history = [SYSTEM, {"role": "user", "content": "Go"}]
     ask(b, history)
     history += result("c1", "w", pic)
@@ -1386,7 +1386,7 @@ def test_when_looks_keep_failing_the_brain_stops_relooking_and_the_model_hears_t
 
 
 # ---- which brain, and the wire it is given ------------------------------------------------------------------------
-GEMINI = {"OPENSKYDIVE_BRAIN": "gemini-live"}
+GEMINI = {"VAYUN_BRAIN": "gemini-live"}
 
 
 def test_an_unpriced_region_is_refused_when_the_brain_is_made_and_one_wire_serves_each_connection():

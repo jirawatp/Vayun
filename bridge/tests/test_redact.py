@@ -18,7 +18,7 @@ ENV = {"OPENROUTER_API_KEY": KEY}
 
 @pytest.mark.parametrize("variable", [
     "OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY",
-    "OPENSKYDIVE_API_KEY", "DASHSCOPE_API_KEY",
+    "VAYUN_API_KEY", "DASHSCOPE_API_KEY",
 ])
 def test_each_providers_key_is_scrubbed_even_without_a_bearer_prefix(variable):
     redactor = Redactor.from_env({variable: KEY})
@@ -99,7 +99,7 @@ def test_text_printed_past_the_logger_is_written_without_the_key(scrubbed_stderr
 
 
 @pytest.mark.parametrize(
-    "variable", ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENSKYDIVE_API_KEY"]
+    "variable", ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VAYUN_API_KEY"]
 )
 def test_the_key_of_every_provider_is_scrubbed(variable):
     assert Redactor.from_env({variable: KEY}).scrub(f"refused {KEY}.") == f"refused {REDACTED}."
@@ -110,7 +110,7 @@ def test_the_key_is_scrubbed_even_when_its_variable_has_spaces_around_it():
 
 
 def test_a_longer_key_that_starts_with_a_shorter_one_is_scrubbed_whole():
-    redactor = Redactor.from_env({"OPENAI_API_KEY": KEY, "OPENSKYDIVE_API_KEY": f"{KEY}tail99"})
+    redactor = Redactor.from_env({"OPENAI_API_KEY": KEY, "VAYUN_API_KEY": f"{KEY}tail99"})
     assert redactor.scrub(f"bad key {KEY}tail99") == f"bad key {REDACTED}"
 
 

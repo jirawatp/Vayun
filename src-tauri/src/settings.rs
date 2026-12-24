@@ -311,7 +311,7 @@ impl FileStore {
         }
         let moved = serde_json::to_string_pretty(&fields).map_err(io::Error::from).and_then(|text| fs::write(&self.path, text));
         if let Err(error) = moved {
-            eprintln!("openSkydive: could not take the old background switch out of the settings: {error}");
+            eprintln!("Vayun: could not take the old background switch out of the settings: {error}");
         }
     }
 
@@ -523,7 +523,7 @@ mod tests {
     fn the_bridge_gets_the_entered_address_before_the_shells_and_only_for_a_custom_server() {
         let shell = |name: &str| (name == ADDRESS_VARIABLE).then(|| "http://from-shell/v1".to_string());
         let given = |settings: &Settings, shell: &dyn Fn(&str) -> Option<String>| settings.address_env(shell).map(|(name, value)| {
-            assert_eq!(name, "OPENSKYDIVE_API_BASE");
+            assert_eq!(name, "VAYUN_API_BASE");
             value
         });
         assert_eq!(given(&custom(Some("https://entered/v1")), &shell).as_deref(), Some("https://entered/v1"));

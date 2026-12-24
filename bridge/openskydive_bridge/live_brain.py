@@ -1,6 +1,6 @@
 """The multimodal brain: a live model decides, the jiuwen agent's computer-use tool acts.
 
-``OPENSKYDIVE_BRAIN`` puts a live model in the jiuwen agent's model seat, each behind a ``brain_port.BrainWire``
+``VAYUN_BRAIN`` puts a live model in the jiuwen agent's model seat, each behind a ``brain_port.BrainWire``
 (``BRAINS``): ``qwen-omni`` is ``qwen3.8-omni-flash-realtime`` on a connection of its own (``QwenWire``); ``gemini-live``
 is the Gemini Live session that is the voice too, given to the agent by whoever opens it. The model is not given the agent's tools or its long prompt, written for a chat model that writes driver code. It gets a
 short prompt and a few actions of its own, made for a model that looks at pictures and points well:
@@ -25,7 +25,7 @@ A scope may refuse the list of apps and let only ``computer.app("<name>")`` thro
 The model then opens an app by its name, the brain numbers the names, and the code it writes names them (``_plainly``).
 When a task may start while the person still speaks (``early_speech``), the model gets the agent's ``listen`` too.
 
-Spend: the price of every reply, as the wire gives it, counts against ``OPENSKYDIVE_BRAIN_CAP_USD`` for the life
+Spend: the price of every reply, as the wire gives it, counts against ``VAYUN_BRAIN_CAP_USD`` for the life
 of the bridge (default 3 dollars); past it the brain refuses to ask, and the task fails with that reason.
 
 What leaves the computer: the request and what the actions return (window trees, screenshots), with ``qwen-omni`` to
@@ -67,9 +67,9 @@ QWEN_OMNI = ONLY_WHOLE
 GEMINI_LIVE = "gemini-live"
 QWEN4_LOCAL = "qwen4-local"
 KEY_VARIABLE = "DASHSCOPE_API_KEY"
-CAP_VARIABLE = "OPENSKYDIVE_BRAIN_CAP_USD"
-LOG_VARIABLE = "OPENSKYDIVE_BRAIN_LOG"  # QA: one JSON line per model call (no text, no pictures, no key)
-TRACE_VARIABLE = "OPENSKYDIVE_BRAIN_TRACE"  # QA on a test machine only: calls' arguments and results' text
+CAP_VARIABLE = "VAYUN_BRAIN_CAP_USD"
+LOG_VARIABLE = "VAYUN_BRAIN_LOG"  # QA: one JSON line per model call (no text, no pictures, no key)
+TRACE_VARIABLE = "VAYUN_BRAIN_TRACE"  # QA on a test machine only: calls' arguments and results' text
 DEFAULT_CAP_USD = 3.0
 REPLY_SECONDS = 120.0
 NUDGES = 2  # a reply that neither acts nor finishes is asked again this many times
@@ -332,12 +332,12 @@ NOT_SCROLLED = ("Not run: the list may continue below what the picture shows, an
                 "Scroll down first and act on the matching rows that appear; when a scroll no longer moves the "
                 "picture, the list has ended and this step may come.")
 # A first finish is sent back once to compare the last picture with each part of the request (off unless set to 1).
-CHECK_VARIABLE = "OPENSKYDIVE_BRAIN_CHECK"
+CHECK_VARIABLE = "VAYUN_BRAIN_CHECK"
 CHECK = ("Before the task ends, check once: go through each part of the request (which items, how many, where, which "
          "value or colour) and compare it with what the last picture shows; a counter or a status line on screen "
          "counts. If every part matches, call finish again with what the picture shows. If any part differs, fix it "
          "first.")
-PICTURE_VARIABLE = "OPENSKYDIVE_BRAIN_PICTURE_MAX"  # longest side of the pictures sent, as JPEG; unset or 0: as given
+PICTURE_VARIABLE = "VAYUN_BRAIN_PICTURE_MAX"  # longest side of the pictures sent, as JPEG; unset or 0: as given
 _APP_LINE = re.compile(r"app=(\d+) [^\n]*?\((running)\)[^\n]*?· (\d+) windows?")
 # A running app's line with its name and window titles: what open is checked against.
 def _names_app(wanted: str, name: str, titles: list[str]) -> bool:
@@ -365,7 +365,7 @@ _UNCONFIRMED = re.compile(r"(?m)^OUTCOME: unconfirmed\b.*$")
 
 
 def spend_cap(env: Mapping[str, str]) -> float:
-    """The brain's spending cap in dollars: ``OPENSKYDIVE_BRAIN_CAP_USD`` when it is a finite number, zero or more, and
+    """The brain's spending cap in dollars: ``VAYUN_BRAIN_CAP_USD`` when it is a finite number, zero or more, and
     the default otherwise. The core reads it the same way (``brain::cap``), so Settings shows what is enforced."""
     try:
         cap = float((env.get(CAP_VARIABLE) or "").strip() or DEFAULT_CAP_USD)
@@ -2470,7 +2470,7 @@ def _local_name(env: Mapping[str, str]) -> str:
     return PurePath(env.get(MODEL_VARIABLE) or "").name or QWEN4_LOCAL
 
 
-# Every brain that OPENSKYDIVE_BRAIN can name.
+# Every brain that VAYUN_BRAIN can name.
 BRAINS = {QWEN_OMNI: Brain(lambda env: live_qwen.MODEL, _qwen_wires),
           GEMINI_LIVE: Brain(lambda env: live_gemini.DEFAULT_MODEL, _shared_session),
           QWEN4_LOCAL: Brain(_local_name, _local_wires)}

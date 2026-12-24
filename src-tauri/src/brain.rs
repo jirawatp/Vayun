@@ -13,9 +13,9 @@ use serde::Serialize;
 use crate::settings::Settings;
 
 /// The bridge's variable (`live_brain.BRAIN_VARIABLE`).
-pub const BRAIN_VARIABLE: &str = "OPENSKYDIVE_BRAIN";
+pub const BRAIN_VARIABLE: &str = "VAYUN_BRAIN";
 /// What the brain may spend in one bridge's life, in dollars (`live_brain.CAP_VARIABLE`, `DEFAULT_CAP_USD`).
-pub const CAP_VARIABLE: &str = "OPENSKYDIVE_BRAIN_CAP_USD";
+pub const CAP_VARIABLE: &str = "VAYUN_BRAIN_CAP_USD";
 pub const DEFAULT_CAP_USD: f64 = 3.0;
 /// What Qwen Omni needs to reach the person's Model Studio workspace.
 pub const NEEDS: [&str; 3] = ["DASHSCOPE_API_KEY", "DASHSCOPE_REGION", "DASHSCOPE_WORKSPACE_ID"];
@@ -83,7 +83,7 @@ pub fn credentials(settings: &Settings, lookup: &dyn Fn(&str) -> Option<String>)
     env
 }
 
-/// The spending cap: `OPENSKYDIVE_BRAIN_CAP_USD` when it is a number of dollars, zero or more; the default otherwise.
+/// The spending cap: `VAYUN_BRAIN_CAP_USD` when it is a number of dollars, zero or more; the default otherwise.
 pub fn cap(lookup: &dyn Fn(&str) -> Option<String>) -> f64 {
     lookup(CAP_VARIABLE)
         .and_then(|value| value.trim().parse::<f64>().ok())

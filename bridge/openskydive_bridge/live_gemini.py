@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 KEY_VARIABLE = "GEMINI_API_KEY"
-MODEL_VARIABLE = "OPENSKYDIVE_LIVE_MODEL"
+MODEL_VARIABLE = "VAYUN_LIVE_MODEL"
 DEFAULT_MODEL = "gemini-4-live"
 INVALID_SETUP = 1007  # how the server closes on a setup with a value it does not take, such as an unknown language code
 URL = ("wss://generativelanguage.googleapis.com/ws/"

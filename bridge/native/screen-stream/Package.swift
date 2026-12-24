@@ -3,11 +3,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "openskydive-screen-stream",
+    name: "vayun-screen-stream",
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "CShim", path: "Sources/CShim"),
-        .executableTarget(name: "openskydive-screen-stream", dependencies: ["CShim"],
-                          path: "Sources/openskydive-screen-stream"),
+        .executableTarget(name: "vayun-screen-stream", dependencies: ["CShim"],
+                          path: "Sources/vayun-screen-stream"),
     ]
 )

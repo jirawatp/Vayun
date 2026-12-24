@@ -382,7 +382,7 @@ async def stream_run(call, read_resource, app, region, content, backend, seconds
             "cycles": cycles}
 
 
-PR6_SCREEN = Path("/Users/hongxing/Projects/openSkydive-upstream/.claude/worktrees/pr6-verify-f24c2c/agent/openskydive/"
+PR6_SCREEN = Path("/Users/hongxing/Projects/Vayun-upstream/.claude/worktrees/pr6-verify-f24c2c/agent/vayun/"
                   "streams/screen.py")  # PR #6's capture helper wrapper (812ba40), loaded by path: frames only
 
 

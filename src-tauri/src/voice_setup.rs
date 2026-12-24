@@ -15,7 +15,7 @@ use crate::settings::{Settings, VoiceSource};
 use crate::update::hide_console;
 
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
-pub const NO_ANSWER: &str = "The agent's runtime did not answer. Reinstall openSkydive, or run scripts/start.sh in a checkout.";
+pub const NO_ANSWER: &str = "The agent's runtime did not answer. Reinstall Vayun, or run scripts/start.sh in a checkout.";
 
 /// The variables a provider needs. Qwen's say which workspace to reach as well.
 fn needs(source: VoiceSource) -> &'static [&'static str] {

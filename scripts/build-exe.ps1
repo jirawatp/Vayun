@@ -1,4 +1,4 @@
-# Builds the openSkydive installer for Windows (an NSIS setup .exe). The installer includes the agent's
+# Builds the Vayun installer for Windows (an NSIS setup .exe). The installer includes the agent's
 # runtime (scripts\bundle-runtime.ps1), so the app runs without a checkout.
 # Usage: scripts\build-exe.ps1 [-Install]
 #   -Install  also runs the installer silently for the current user
@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
-function Need($what, $how) { throw "Building openSkydive needs $what. $how" }
+function Need($what, $how) { throw "Building Vayun needs $what. $how" }
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Need "Rust" "Install it from https://rustup.rs" }
 if (-not (Get-Command npm -ErrorAction SilentlyContinue)) { Need "Node.js" "Install it from https://nodejs.org" }
 
@@ -31,9 +31,9 @@ npx tauri build --bundles nsis --config src-tauri\tauri.runtime.conf.json --conf
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $userPath = $env:PYTHONPATH
 $env:PYTHONPATH = "$Root\src-tauri\target\release\bridge"
-$env:OPENSKYDIVE_CHECK_SCREEN_STREAM = "1"
+$env:VAYUN_CHECK_SCREEN_STREAM = "1"
 try { & "src-tauri\target\release\bridge\runtime\python.exe" -B -s "$Root\scripts\check_runtime.py"; $failed = $LASTEXITCODE }
-finally { $env:PYTHONPATH = $userPath; Remove-Item Env:OPENSKYDIVE_CHECK_SCREEN_STREAM }
+finally { $env:PYTHONPATH = $userPath; Remove-Item Env:VAYUN_CHECK_SCREEN_STREAM }
 if ($failed) { throw "The installer's copy of the agent runtime is incomplete." }
 
 $exe = Get-ChildItem "src-tauri\target\release\bundle\nsis\*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1

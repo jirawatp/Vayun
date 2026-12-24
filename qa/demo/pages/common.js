@@ -1,7 +1,7 @@
 // What the three demo pages share: URL parameters, a seeded random source, the event log, the
 // page's own verdict (window.__demo.result()), and posting that verdict to the page server.
 //
-// Result format (schema "openskydive.demo/1"), one object per page load:
+// Result format (schema "vayun.demo/1"), one object per page load:
 //   { schema, task, params: {seed, level, variant, timescale, ...}, started_at (epoch ms),
 //     finished (bool: the task reached an end the page can judge), ok (bool), reason (string),
 //     metrics: {...task-specific numbers...}, steps: [{name, ok, at, detail}],
@@ -59,7 +59,7 @@
 
   function result() {
     return {
-      schema: "openskydive.demo/1",
+      schema: "vayun.demo/1",
       task,
       params,
       started_at: startedAt,

@@ -1,4 +1,4 @@
-//! `openSkydive --doctor [--ping] [--json]` says what the agent needs, what is missing and how to fix it.
+//! `Vayun --doctor [--ping] [--json]` says what the agent needs, what is missing and how to fix it.
 //! The bridge's Python reports on the runtime, the model settings and the ping; this module reads the rest.
 
 use std::ffi::OsString;
@@ -25,8 +25,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
 const HELPER_APP: &str = "Jiuwen CUA";
 /// Where docs/local-model.md says how to add the local model, for an installed app and for a checkout.
 const LOCAL_MODEL_INSTALLED: &str =
-    "https://github.com/ThinkFlowLab/openSkydive/blob/main/docs/local-model.md#with-the-installed-app";
-const LOCAL_MODEL_CHECKOUT: &str = "https://github.com/ThinkFlowLab/openSkydive/blob/main/docs/local-model.md#1-install-a-backend-into-the-bridges-environment-in-a-checkout";
+    "https://github.com/jirawatp/Vayun/blob/vayun/preview/docs/local-model.md#with-the-installed-app";
+const LOCAL_MODEL_CHECKOUT: &str = "https://github.com/jirawatp/Vayun/blob/vayun/preview/docs/local-model.md#1-install-a-backend-into-the-bridges-environment-in-a-checkout";
 
 /// What `--doctor` was asked to do: ping the model, and print JSON instead of the text report.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -98,7 +98,7 @@ pub struct Ping {
 /// folder in the reasons. "Offered" is not "loads": the model loads at its first use.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LocalModel {
-    /// The agent that runs uses them: the default one, not `OPENSKYDIVE_AGENT=classic`. When false, `reason`
+    /// The agent that runs uses them: the default one, not `VAYUN_AGENT=classic`. When false, `reason`
     /// says why and the tools say only what this machine could offer.
     pub agent: bool,
     pub locate: bool,
@@ -264,7 +264,7 @@ fn runtime_line(probe: &Result<Probe, String>, checkout: bool) -> Line {
     let fix = if checkout {
         "Run scripts/start.sh once to set up the agent."
     } else {
-        "Reinstall openSkydive from the latest release."
+        "Reinstall Vayun from the latest release."
     };
     match problem {
         Some(problem) => line("agent_runtime", Status::Missing, format!("Agent runtime: {problem}"), Some(fix.into())),
@@ -356,13 +356,13 @@ pub fn lines(facts: &Facts) -> Vec<Line> {
 
 /// The printed report, and whether everything the agent needs is in place.
 pub fn report(lines: &[Line], ping_asked: bool) -> (String, bool) {
-    let mut text = String::from("openSkydive setup check\n");
+    let mut text = String::from("Vayun setup check\n");
     for check in lines {
         let _ = writeln!(text, "{:<8} {}", check.status.name(), check.text);
     }
     let fixes: Vec<&String> = lines.iter().filter_map(|check| check.fix.as_ref()).collect();
     if fixes.is_empty() {
-        text.push_str("\nEverything openSkydive needs is in place.\n");
+        text.push_str("\nEverything Vayun needs is in place.\n");
     } else {
         text.push_str("\nTo fix:\n");
         for (number, fix) in fixes.iter().enumerate() {
@@ -446,7 +446,7 @@ fn background_input_reaches_the_windows_tool_probe() {
         probe_invocation(Path::new("/bridge"), &model, false, windows, enabled)
             .env
             .into_iter()
-            .find(|(name, _)| name == "OPENSKYDIVE_BACKGROUND_INPUT")
+            .find(|(name, _)| name == "VAYUN_BACKGROUND_INPUT")
             .map(|(_, value)| value)
     };
     assert_eq!(option(true, true).as_deref(), Some("1"));

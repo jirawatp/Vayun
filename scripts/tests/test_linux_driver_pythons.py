@@ -90,7 +90,7 @@ class Stage(unittest.TestCase):
             self.assertTrue((self.driver / f"PIL/_imaging.cpython-{major}{minor}-x86_64-linux-gnu.so").is_file())
         main = (self.driver / "__main__.py").read_text(encoding="utf-8")
         self.assertNotIn("version_info", main)
-        self.assertTrue(main.startswith("# Written by openSkydive") and f"import {ldp.GUARD}" in main)
+        self.assertTrue(main.startswith("# Written by Vayun") and f"import {ldp.GUARD}" in main)
         self.assertTrue((self.driver / f"{ldp.GUARD}.py").is_file())
 
     def test_refuses_a_main_computer_use_no_longer_writes(self):

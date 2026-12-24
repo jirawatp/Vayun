@@ -271,9 +271,9 @@ LISTING = '''
     bundleID="com.apple.Notes"
     bundle path="/System/Applications/Notes.app"
     pid = 4242 type="Foreground" flavor=3
- 3) "openSkydive" ASN:0x0-0x2b02b:
-    bundleID="dev.thinkflowlab.openskydive"
-    bundle path="/Applications/openSkydive.app"
+ 3) "Vayun" ASN:0x0-0x2b02b:
+    bundleID="com.jirawatp.vayun"
+    bundle path="/Applications/Vayun.app"
     pid = 99 type="Foreground" flavor=3
 '''
 
@@ -288,9 +288,9 @@ def test_an_app_shown_in_the_persons_language_is_found_by_that_name_or_its_bundl
     assert running_bundle(listing, "Notes") == "/System/Applications/Notes.app"
 
 
-@pytest.mark.parametrize("name", ["loginwindow", "openSkydive", "Calculator", ""],
+@pytest.mark.parametrize("name", ["loginwindow", "Vayun", "Calculator", ""],
                          ids=["no-window", "own-bar", "not-running", "empty"])
-def test_an_app_with_no_window_openskydive_itself_or_one_not_running_is_not_found(name):
+def test_an_app_with_no_window_vayun_itself_or_one_not_running_is_not_found(name):
     assert running_bundle(LISTING, name) is None
 
 
@@ -316,7 +316,7 @@ def test_on_macos_and_windows_something_shows_apps_and_elsewhere_nothing():
 # --- Windows: the app's window restored and made the foreground window --------------------------------------------
 # A faked user32: these run on every OS. Checked on a real Windows desktop as the pull request says.
 
-WINDOWS = [(0x10, "openSkydive", "openSkydive"), (0x20, "Untitled - Notepad", "notepad"),
+WINDOWS = [(0x10, "Vayun", "Vayun"), (0x20, "Untitled - Notepad", "notepad"),
            (0x30, "Calculator", "ApplicationFrameHost"), (0x40, "notes.txt - Notepad", "notepad")]
 
 
@@ -399,7 +399,7 @@ def test_the_bridge_can_show_apps_unless_it_is_the_demo(monkeypatch, fake, shown
 
     monkeypatch.setattr(main, "app_shower", lambda: "shower")
     # The old launch-time variable no longer decides anything: the overlay's mode does, per task.
-    monkeypatch.setenv("OPENSKYDIVE_WORK_IN_BACKGROUND", "1")
+    monkeypatch.setenv("VAYUN_WORK_IN_BACKGROUND", "1")
     assert (main._show(SimpleNamespace(fake=fake)) == "shower") is shown
 
 

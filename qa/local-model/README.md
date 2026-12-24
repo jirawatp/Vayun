@@ -38,11 +38,11 @@ It clicks and types nothing. It needs no model. It judges:
 
 ## b) locate_bench.py: the local model (no mouse; GPU fully used for a few minutes)
 
-Runs the backend the machine has: MLX on Apple silicon, else PyTorch (`OPENSKYDIVE_LOCATE_BACKEND` picks one). On this Mac that means MLX unless told otherwise.
+Runs the backend the machine has: MLX on Apple silicon, else PyTorch (`VAYUN_LOCATE_BACKEND` picks one). On this Mac that means MLX unless told otherwise.
 
 | Part | What | Pass when |
 |---|---|---|
-| first call | in two fresh processes in turn: default (load on first call) and `OPENSKYDIVE_LOCATE_PRELOAD=1`, each 5 s after building the backend | recorded, no threshold |
+| first call | in two fresh processes in turn: default (load on first call) and `VAYUN_LOCATE_PRELOAD=1`, each 5 s after building the backend | recorded, no threshold |
 | grid | 300 synthetic 16×16 grid pictures, "click the blue square" | p50 ≤ 716 ms per picture and ≥ 98% inside the lit cell (perf-roadmap-v4 T1) |
 | star | 50 rounds of the star on a page in its own Chrome window, read through the driver | the same thresholds, against where the page itself says it drew the star (its place in CSS px and the window's sizes, posted with each round, mapped into the window's picture). A round whose page said nothing, or with no picture, is not judged and counted, and at least 90% of the rounds must be judged. Finding the star's outline colour in the picture is a cross-check only (`colour_check`: found, agrees, missing, elsewhere); for the first three rounds where it is missing or elsewhere, the picture is saved next to the results with the colours seen where the star should be |
 | absent | 100 grid pictures with no lit cell: the model still points somewhere, its score must tell | ≥ 95% score below locate's floor (0.1; the probability inside the region pointed at) and ≥ 98% of the grid hits at or above it; every score is kept (`raw_scores`) and the best separating threshold recorded |

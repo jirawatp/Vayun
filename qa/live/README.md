@@ -1,6 +1,6 @@
 # Live QA: small desktop tasks against a baseline
 
-A repeatable live check of openSkydive on a real macOS desktop. It moves the mouse and types: do not
+A repeatable live check of Vayun on a real macOS desktop. It moves the mouse and types: do not
 touch the mouse or keyboard while it runs (the preflight prints the estimated screen time).
 
 ```sh
@@ -37,12 +37,12 @@ a failure. `e2e.py` has not been run on this branch.
 The `fast` agent value, the `click` benchmark task and the smoke checks `driver`, `capture`, `input-tap` and
 `click-model` belong to the fast agent in `agent/`. On a checkout without `agent/` they are skipped with the
 reason printed (`SKIP ...`), the defaults are `--tasks calc,form --agents default`, and the self-test skips the
-two checks that need `openskydive` importable. Where `agent/` is present they run as before; its helpers
+two checks that need `vayun` importable. Where `agent/` is present they run as before; its helpers
 (`agent/native/dist/`), the GUI-Actor-2B model and their permissions are then checked by the preflight.
 
 ### Agent values
 
-- `default`: v1, the classic agent (`OPENSKYDIVE_AGENT=classic`; the name is from when it was the bridge's
+- `default`: v1, the classic agent (`VAYUN_AGENT=classic`; the name is from when it was the bridge's
   default; [what it is](../../docs/jiuwen-agent.md#the-classic-agent-v1)) with provider `custom`, Anthropic's OpenAI-compatible endpoint through the
   recording proxy (no prompt caching). The baseline's configs use this one.
 - `default:anthropic`: v1 with provider `anthropic`, so the bridge uses openJiuwen's Anthropic
@@ -124,7 +124,7 @@ succeed), their times are not.
 ## End-to-end checks
 
 `qa/live/e2e.py` drives the real app the way a person does: the debug build (`npx tauri build --debug --no-bundle`)
-starts its own bridge and the bridge's default agent (v2), with a throwaway `OPENSKYDIVE_HOME` (never the real settings or
+starts its own bridge and the bridge's default agent (v2), with a throwaway `VAYUN_HOME` (never the real settings or
 keychain), provider `custom` through the recording proxy, microphone off. No voice.
 
 - `ui-text`: type the Calculator request into the app's input, press Return; passes when the app shows the task
@@ -179,10 +179,10 @@ answers. `.github/workflows/background-mode.yml` runs the scripted cases on Linu
 ## The edge ring on Linux (manual)
 
 `python3 qa/live/linux_ring_check.py` checks, on a Linux (X11) desktop where the edge ring shows (a task running,
-or the app in demo mode, `OPENSKYDIVE_FAKE=1`), that the ring takes no click and that the screen stream may lie
+or the app in demo mode, `VAYUN_FAKE=1`), that the ring takes no click and that the screen stream may lie
 under it:
 
-- there are four `openSkydive ring` windows, all mapped;
+- there are four `Vayun ring` windows, all mapped;
 - each one's input shape, and its top level's (the window manager's frame), is empty, 0 rectangles. tao's own
   click-through leaves 1 by 1 px; the stream helper lets a strip over the streamed window only with an empty one;
 - each strip is at most 32 px thick (the helper's limit);
@@ -199,7 +199,7 @@ verdict rules are in `selftest.py`.
 | --- | --- | --- | --- | --- |
 | calc | Calculator quit and reopened, then cleared; its display must read 0 | "Compute 12 times 7 in Calculator. Press AC first to clear it." through the bridge (mode `act`, questions answered as `--confirm` says) | after the run, Calculator's display, read from its accessibility tree through the same driver, is exactly 84 | wall time, cloud calls and each call's duration, output tokens |
 | form | the suite's form page (`form_page.py`) served fresh in a new Chrome `--app` window; its state must be `{}` | "In the form in the Google Chrome window, type the name Ada, pick Banana, light the star, then submit the form." | the page server's state equals `{name: Ada, fruit: Banana, starred: true, submitted: true}` | as calc |
-| click (fast agent only) | a fresh benchmark window from `agent/benchmarks/click/` | `openskydive run click` | the page's own result JSON | hits/min, mean reaction ms, accuracy % |
+| click (fast agent only) | a fresh benchmark window from `agent/benchmarks/click/` | `vayun run click` | the page's own result JSON | hits/min, mean reaction ms, accuracy % |
 
 Each calc/form config runs in one bridge process: run 0 is cold, runs 1..N warm. Medians use warm, valid runs.
 A run succeeds only if the app reaches the goal and the agent ends with `done`; ending `failed`, `stopped` or at
@@ -217,7 +217,7 @@ form runs in that section. They click and type; `--private-app` keeps the agent 
 the form away from your own Chrome windows.
 
 ```sh
-export OPENSKYDIVE_PROVIDER=ollama OPENSKYDIVE_MODEL=qwen3.5:9b OPENSKYDIVE_AGENT=jiuwen OPENSKYDIVE_LOCATE=off COMPUTER_USE_POINTER=0
+export VAYUN_PROVIDER=ollama VAYUN_MODEL=qwen3.5:9b VAYUN_AGENT=jiuwen VAYUN_LOCATE=off COMPUTER_USE_POINTER=0
 bridge/.venv/bin/python qa/live/bridge_task.py --task calc --agent jiuwen --timeout 240 --private-app Calculator --out /tmp/local-calc
 bridge/.venv/bin/python qa/live/bridge_task.py --task form --agent jiuwen --timeout 130 --private-app "Google Chrome for Testing" \
   --browser "/PATH/TO/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" --out /tmp/local-form
@@ -259,5 +259,5 @@ as in that job. Run each command from the repository root.
 xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- sh -ec \
   'openbox & sleep 1; bridge/.venv/bin/python qa/live/safety_x11.py'
 xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- sh -ec \
-  'openbox & sleep 1; bridge/.venv/bin/python qa/linux-remote-start/check.py --check-escape --app src-tauri/target/debug/openskydive'
+  'openbox & sleep 1; bridge/.venv/bin/python qa/linux-remote-start/check.py --check-escape --app src-tauri/target/debug/vayun'
 ```

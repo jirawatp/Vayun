@@ -149,7 +149,7 @@ def test_losing_the_app_ends_a_running_task_as_lost():
     state = after(event("thinking"))
     state.lost()
     assert state.current.as_dict() == {
-        "task": "t1", "phase": "lost", "steps": [], "failure": "The connection to openSkydive was lost",
+        "task": "t1", "phase": "lost", "steps": [], "failure": "The connection to Vayun was lost",
     }
     assert not state.busy and state.current.finished
 

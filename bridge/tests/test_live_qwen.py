@@ -12,9 +12,9 @@ from openskydive_bridge.realtime_backend import create_backend
 
 def test_workspace_and_selection():
     assert create_backend({}).name == "gemini"
-    assert create_backend({"OPENSKYDIVE_LIVE_BACKEND": "qwen"}).name == "qwen"
+    assert create_backend({"VAYUN_LIVE_BACKEND": "qwen"}).name == "qwen"
     with pytest.raises(ValueError):
-        create_backend({"OPENSKYDIVE_LIVE_BACKEND": "unknown"})
+        create_backend({"VAYUN_LIVE_BACKEND": "unknown"})
     for region in ("cn-beijing", "ap-southeast-1"):
         env = dict(DASHSCOPE_REGION=region, DASHSCOPE_WORKSPACE_ID="ws-example")
         assert endpoint(env).startswith(f"wss://ws-example.{region}.maas.aliyuncs.com/")
@@ -851,7 +851,7 @@ async def test_a_burst_of_speech_and_a_picture_never_waits_on_the_network(monkey
 
     monkeypatch.setattr(websockets, "connect", connect)
     q = QwenLive({"DASHSCOPE_API_KEY": "test", "DASHSCOPE_REGION": "cn-beijing",
-                  "OPENSKYDIVE_QWEN_URL": "ws://127.0.0.1:18611/api-ws/v1/realtime?model=m"})
+                  "VAYUN_QWEN_URL": "ws://127.0.0.1:18611/api-ws/v1/realtime?model=m"})
     await q._connect()
     assert seen["write_limit"] >= 5 * 150_000
 

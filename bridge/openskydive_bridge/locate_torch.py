@@ -1,10 +1,10 @@
 """How the PyTorch backend runs here: which device, which precision, how many threads, and whether it fits.
 
 Nothing is fixed to one device. By default the first that is there: CUDA, then Apple's MPS, then
-the CPU. ``OPENSKYDIVE_LOCATE_DEVICE`` names one instead (``cuda``, ``cuda:1``, ``mps``, ``cpu``);
+the CPU. ``VAYUN_LOCATE_DEVICE`` names one instead (``cuda``, ``cuda:1``, ``mps``, ``cpu``);
 a named device that is not there makes the backend unavailable, it does not fall back.
 
-Precision follows the device unless ``OPENSKYDIVE_LOCATE_DTYPE`` says otherwise (``float32``,
+Precision follows the device unless ``VAYUN_LOCATE_DTYPE`` says otherwise (``float32``,
 ``float16``, ``bfloat16``): bfloat16 on a CUDA card that supports it, else float16; float16 on
 MPS; float32 on the CPU, where bfloat16 halves the memory but is slow without bf16 instructions.
 
@@ -13,7 +13,7 @@ working room. A CUDA card shared with other programs may have less free than it 
 answer is "not now, only N GB free", not a crash halfway through loading. Where free memory
 cannot be read (macOS), loading goes ahead.
 
-``OPENSKYDIVE_LOCATE_THREADS`` limits the CPU threads PyTorch uses (default: PyTorch's own).
+``VAYUN_LOCATE_THREADS`` limits the CPU threads PyTorch uses (default: PyTorch's own).
 
 Everything here takes the ``torch`` module as an argument, so it is tested without PyTorch.
 """
@@ -25,9 +25,9 @@ from typing import Callable, Mapping
 
 from .locate_model import BackendError, NotNow
 
-DEVICE = "OPENSKYDIVE_LOCATE_DEVICE"
-DTYPE = "OPENSKYDIVE_LOCATE_DTYPE"
-THREADS = "OPENSKYDIVE_LOCATE_THREADS"
+DEVICE = "VAYUN_LOCATE_DEVICE"
+DTYPE = "VAYUN_LOCATE_DTYPE"
+THREADS = "VAYUN_LOCATE_THREADS"
 
 PARAMETERS = 2_227_495_156  # model.safetensors holds them in bfloat16: 4454990312 bytes / 2
 WORKING = 1_500_000_000  # activations for one window picture, the processor, the allocator's slack

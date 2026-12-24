@@ -428,9 +428,9 @@ CLEARED_SAID = ("Note: the computer_use worker was reset before this call (after
 NOT_CLEARED_SAID = ("Note: the driver did not confirm that the computer_use worker was reset (after a pause, a stop "
                     "or the end of a task): code of an earlier call may still be running in it, and its variables "
                     "may or may not be there. Do not rely on either, and do not start threads or other programs.")
-NOT_CLEARED_TOLD = ("openSkydive could not confirm that the computer-use driver ended what this task's code left "
+NOT_CLEARED_TOLD = ("Vayun could not confirm that the computer-use driver ended what this task's code left "
                     "running. If the computer does something you did not ask for, press Stop, or quit and restart "
-                    "openSkydive.")
+                    "Vayun.")
 RESET_SAID = ("The code's worker was reset: its Python variables are gone, and some of its input may have been "
               "sent; read the window before acting again.")
 NOT_RESET_SAID = ("The driver did not confirm that the code's worker was reset: the code may still be running, and "

@@ -1,4 +1,4 @@
-"""Runs and follows tasks in the openSkydive app on behalf of another agent."""
+"""Runs and follows tasks in the Vayun app on behalf of another agent."""
 
 import asyncio
 import os
@@ -14,13 +14,13 @@ from .remote_state import DONE, FAILED, STOPPED, RemoteState, TaskView
 
 ACCEPT_TIMEOUT = 5.0
 WAIT_TIMEOUT = 600.0
-BUSY = "openSkydive is busy with another task"
-NO_ANSWER = "openSkydive did not answer in time; check the app"
+BUSY = "Vayun is busy with another task"
+NO_ANSWER = "Vayun did not answer in time; check the app"
 NO_TEXT = "Say what the task is."
 STILL_RUNNING = "Still running. Call task_status to check on it, or stop to end it."
 IDLE = {"phase": "idle"}
 NOT_DRIVING = "No task is being driven. Call begin first."
-NO_STEP_ANSWER = "openSkydive did not answer this step in time. Call task_status to see where the task is, or stop."
+NO_STEP_ANSWER = "Vayun did not answer this step in time. Call task_status to see where the task is, or stop."
 # The bridge's word for a step's fate, as the calling agent reads it; the user ended a stopped task.
 STEP_OUTCOMES = {"ran": "ran", "not_run": "not_run", "stopped": "stopped_by_user", "failed": "failed", "no_task": "no_task"}
 ENDED_AS = {STOPPED: "stopped_by_user", FAILED: "failed", DONE: "no_task"}
@@ -45,7 +45,7 @@ class Rejected(RuntimeError):
     """The app did not take the task up, for a reason other than being busy."""
 
     def __init__(self, reason: str) -> None:
-        super().__init__(f"openSkydive did not take the task: {reason}")
+        super().__init__(f"Vayun did not take the task: {reason}")
 
 
 class NoAnswer(RuntimeError):

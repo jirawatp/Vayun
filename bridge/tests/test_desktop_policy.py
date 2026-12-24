@@ -28,8 +28,8 @@ def test_sensitive_thai_title(title):
 
 def test_timing_logs_are_opt_in(tmp_path):
     assert folder({}) is None
-    assert folder({"OPENSKYDIVE_RUN_LOGS": "   "}) is None
-    assert folder({"OPENSKYDIVE_RUN_LOGS": str(tmp_path)}) == tmp_path
+    assert folder({"VAYUN_RUN_LOGS": "   "}) is None
+    assert folder({"VAYUN_RUN_LOGS": str(tmp_path)}) == tmp_path
 
 
 async def test_per_step_approval_disallows_repeat_at_probe_and_at_dispatch():

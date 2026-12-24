@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds openSkydive for Linux: a .deb package that includes the agent's runtime
+# Builds Vayun for Linux: a .deb package that includes the agent's runtime
 # (scripts/bundle-runtime.sh), so the app runs without a checkout.
 # Usage: scripts/build-linux.sh [--install]
 #   --install  also installs the .deb with apt (asks for your password)
@@ -10,7 +10,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/opt/node/bin:$HOME/.local/bin:$PATH"
 cd "$ROOT"
 
 need() {
-  echo "Building openSkydive needs $1. $2" >&2
+  echo "Building Vayun needs $1. $2" >&2
   exit 1
 }
 [ "$(uname)" = "Linux" ] || need "Linux" "Use scripts/build-dmg.sh on a Mac and scripts\\build-exe.ps1 on Windows."
@@ -59,7 +59,7 @@ unpacked="$(mktemp -d)"
 trap 'rm -rf "$unpacked"' EXIT
 dpkg-deb -x "$deb" "$unpacked/deb"
 for bridge in "$unpacked"/deb/usr/lib/*/bridge; do
-  PYTHONPATH="$bridge" OPENSKYDIVE_CHECK_SCREEN_STREAM=1 \
+  PYTHONPATH="$bridge" VAYUN_CHECK_SCREEN_STREAM=1 \
     "$bridge/runtime/bin/python3" -B -s "$ROOT/scripts/check_runtime.py" ||
     { echo "The packaged copy of the agent runtime in $bridge is incomplete." >&2; exit 1; }
 done
@@ -68,5 +68,5 @@ echo "Package:  $ROOT/$deb"
 
 if [ "$install" = 1 ]; then
   sudo apt install -y "$ROOT/$deb"
-  echo "Installed. Start openSkydive from your app menu."
+  echo "Installed. Start Vayun from your app menu."
 fi

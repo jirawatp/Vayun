@@ -3,6 +3,8 @@ mod app;
 pub mod backend;
 pub mod bar_spot;
 pub mod brain;
+#[cfg(windows)]
+mod bridge_job;
 pub mod dev_home;
 pub mod doctor;
 pub mod esc_esc;

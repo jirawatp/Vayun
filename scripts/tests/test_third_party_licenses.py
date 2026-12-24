@@ -410,7 +410,7 @@ class UsageTest(unittest.TestCase):
 
 
 class AdaptedTest(unittest.TestCase):
-    """Code from other projects adapted into openSkydive's own files: listed with its source, copyright and licence."""
+    """Code from other projects adapted into Vayun's own files: listed with its source, copyright and licence."""
 
     def setUp(self) -> None:
         sys.path.insert(0, str(SCRIPT.parent))
@@ -432,7 +432,7 @@ class AdaptedTest(unittest.TestCase):
     def test_it_is_listed_with_its_source_copyright_files_and_the_standard_text(self) -> None:
         write(self.root / "src" / "pointer.py", '"""Adapted from github.com/example/pointer."""\n')
         text = self.module.render([], self.texts, [self.entry], self.root)
-        for line in ("Code adapted into openSkydive's own files (1)", "Pointer (MIT)",
+        for line in ("Code adapted into Vayun's own files (1)", "Pointer (MIT)",
                      "Source: https://github.com/example/pointer", "Copyright: Copyright (c) 2025 Example",
                      "In: src/pointer.py", "Standard MIT text."):
             self.assertIn(line, text)

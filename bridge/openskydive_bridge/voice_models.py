@@ -53,7 +53,7 @@ class Refused(Exception):
 
 
 def folder() -> Path:
-    return Path.home() / ".cache" / "openskydive" / "voice"
+    return Path.home() / ".cache" / "vayun" / "voice"
 
 
 def missing() -> list[Download]:
@@ -62,7 +62,7 @@ def missing() -> list[Download]:
 
 def problem() -> str | None:
     """What a download cannot fix: a path of the person's own with no model in it, or packages not installed."""
-    for variable, found in (("OPENSKYDIVE_VOICE_MODEL", model_dir), ("OPENSKYDIVE_VAD_MODEL", silero_path)):
+    for variable, found in (("VAYUN_VOICE_MODEL", model_dir), ("VAYUN_VAD_MODEL", silero_path)):
         if os.environ.get(variable) and found() is None:
             return f"{variable} is set, but there is no speech model at its path."
     absent = [name for name in PACKAGES if importlib.util.find_spec(name) is None]

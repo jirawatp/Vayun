@@ -28,6 +28,7 @@ from .protocol import Command, Event, StepAnswer
 from . import live_openai, voice_screen
 from .live_voice import ON_SCREEN, PRIVATE_REFUSAL, SAY_QUESTION, SAY_RESULT, WITHDRAWN, LiveVoice, VoiceHands
 from .scope import OneApp, Scope
+from .task_policy import NEW_TASK, TaskPolicy
 from .hands_off import HandsOff
 from .task_outcome import TaskOutcome
 from .textedit_save import TextEditSave
@@ -210,6 +211,15 @@ class Session:
         self.live: LiveVoice | None = live_voice(self._voice_hands(), emit) if live_voice is not None else None
 
     async def handle(self, command: Command) -> None:
+        if isinstance(self._scope, TaskPolicy):
+            # Bind the bridge to its first task. Neither a new start nor an unknown recap can reuse it.
+            if ((command.type == "start" and self._conversations)
+                    or (command.type == "follow_up" and command.task not in self._conversations)):
+                await self._halt()
+                self._emit(Event("failed", {"task": command.task, "reason": NEW_TASK, "detail": "nothing changed"}))
+                return
+            if command.type == "answer" and command.task not in self._conversations:
+                return
         await self._commands[command.type](command)
 
     def _to_the_app(self, emit: Callable[[Event], None]) -> Callable[[Event], None]:

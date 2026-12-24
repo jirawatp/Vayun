@@ -108,7 +108,7 @@ def server() -> Iterator[Model]:
 
 
 def env(base: str, **more: str) -> dict[str, str]:
-    return {"OPENSKYDIVE_API_BASE": base, "OPENSKYDIVE_MODEL": "/weights/qwen4", "OPENSKYDIVE_API_KEY": KEY, **more}
+    return {"VAYUN_API_BASE": base, "VAYUN_MODEL": "/weights/qwen4", "VAYUN_API_KEY": KEY, **more}
 
 
 async def opened(server: Model, **more: str) -> ChatWire:
@@ -135,7 +135,7 @@ def assert_grows(before: dict, after: dict) -> None:
 def test_an_address_off_this_computer_is_refused_in_a_sentence_without_repeating_it(base):
     with pytest.raises(ConfigError) as error:
         ChatWire(env(base))
-    assert "OPENSKYDIVE_API_BASE must be the address of a model server on this computer" in str(error.value)
+    assert "VAYUN_API_BASE must be the address of a model server on this computer" in str(error.value)
     assert "example" not in str(error.value) and "pw" not in str(error.value)
 
 
@@ -145,11 +145,11 @@ def test_a_loopback_address_is_accepted(host):
 
 
 def test_a_missing_model_or_a_key_that_cannot_be_sent_is_named_without_the_key():
-    with pytest.raises(ConfigError, match="Set OPENSKYDIVE_MODEL"):
-        ChatWire(env("http://127.0.0.1:1/v1", OPENSKYDIVE_MODEL=" "))
+    with pytest.raises(ConfigError, match="Set VAYUN_MODEL"):
+        ChatWire(env("http://127.0.0.1:1/v1", VAYUN_MODEL=" "))
     for key in ("secret\nline", "sécret"):
-        with pytest.raises(ConfigError, match="OPENSKYDIVE_API_KEY") as error:
-            ChatWire(env("http://127.0.0.1:1/v1", OPENSKYDIVE_API_KEY=key))
+        with pytest.raises(ConfigError, match="VAYUN_API_KEY") as error:
+            ChatWire(env("http://127.0.0.1:1/v1", VAYUN_API_KEY=key))
         assert key not in str(error.value)
 
 
@@ -197,7 +197,7 @@ async def test_only_reply_asks_and_the_request_has_the_settings_measured_for_thi
 
 async def test_without_a_key_no_authorization_is_sent(server):
     server.will(streamed(said("Hi"), *ended("stop")))
-    await (await opened(server, OPENSKYDIVE_API_KEY="")).reply(5)
+    await (await opened(server, VAYUN_API_KEY="")).reply(5)
     assert server.asked[0]["key"] is None
 
 

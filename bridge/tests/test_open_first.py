@@ -1,5 +1,5 @@
 """Opening the app a spoken request asks for before the brain's first call (open_first.py), on unless
-OPENSKYDIVE_OPEN_FIRST=0: the ear names the app, the bridge finds it among the closed apps the driver lists, opens and
+VAYUN_OPEN_FIRST=0: the ear names the app, the bridge finds it among the closed apps the driver lists, opens and
 reads it through the model's own checks, and tells the model truthfully that it did."""
 
 import json
@@ -16,7 +16,7 @@ ON = {}  # on by default
 OFF = {SWITCH: "0"}
 RUNNING = "'Notes' 1 window(s)\n'Terminal' 1 window(s)"
 CLOSED = ("'计算器' 0 window(s), also 'Calculator'\n'科学计算器' 0 window(s)\n'日历' 0 window(s), also 'Calendar'\n"
-          "'Google Chrome' 0 window(s)\n'Google Chrome for Testing' 0 window(s)\n'openSkydive Helper' 0 window(s)")
+          "'Google Chrome' 0 window(s)\n'Google Chrome for Testing' 0 window(s)\n'Vayun Helper' 0 window(s)")
 
 
 def act(text):
@@ -104,7 +104,7 @@ def test_the_app_the_ear_names_is_opened_only_when_closed_named_in_the_words_and
     assert choose_open("Chrome", "打开Chrome", running, closed) is None  # two apps it could be
     assert choose_open("日历", "打开计算器", running, closed) is None  # an app the words do not name
     assert choose_open("", "打开计算器", running, closed) is None
-    assert choose_open("openSkydive Helper", "open openSkydive Helper", running, closed) is None  # never itself
+    assert choose_open("Vayun Helper", "open Vayun Helper", running, closed) is None  # never itself
 
 
 class Toolkit:
@@ -238,8 +238,8 @@ async def test_the_ear_offers_the_fields_and_its_answer_is_kept_for_the_words_on
 
     offered = open_first.offered
     monkeypatch.setattr(open_first, "offered", lambda env: offered(env, "darwin"))  # as on a Mac
-    monkeypatch.delenv("OPENSKYDIVE_AGENT", raising=False)
-    monkeypatch.delenv("OPENSKYDIVE_BRAIN", raising=False)
+    monkeypatch.delenv("VAYUN_AGENT", raising=False)
+    monkeypatch.delenv("VAYUN_BRAIN", raising=False)
     for on in (False, True):
         hints = Hints()
         monkeypatch.setattr(open_first, "HINTS", hints)
@@ -518,9 +518,9 @@ def test_the_ear_is_offered_the_fields_only_where_an_open_can_happen():
 
     assert offered({}, "darwin") and not offered({SWITCH: "0"}, "darwin")
     assert not offered({}, "linux") and not offered({}, "win32")  # their drivers do not list closed apps this needs
-    assert not offered({"OPENSKYDIVE_AGENT": "classic"}, "darwin")  # the classic agent never opens
-    assert not offered({"OPENSKYDIVE_BRAIN": "qwen-omni"}, "darwin")  # nor the Qwen brain
+    assert not offered({"VAYUN_AGENT": "classic"}, "darwin")  # the classic agent never opens
+    assert not offered({"VAYUN_BRAIN": "qwen-omni"}, "darwin")  # nor the Qwen brain
     # Nor the experimental brains: Gemini Live, whose one session is ear and brain, and the local brain.
-    assert not offered({"OPENSKYDIVE_BRAIN": "gemini-live"}, "darwin")
-    assert not offered({"OPENSKYDIVE_BRAIN": "qwen4-local"}, "darwin")
-    assert not offered({"OPENSKYDIVE_AGENT": "nonsense"}, "darwin")  # a choice the bridge refuses
+    assert not offered({"VAYUN_BRAIN": "gemini-live"}, "darwin")
+    assert not offered({"VAYUN_BRAIN": "qwen4-local"}, "darwin")
+    assert not offered({"VAYUN_AGENT": "nonsense"}, "darwin")  # a choice the bridge refuses

@@ -33,7 +33,7 @@ REPO = HERE.parent.parent
 NO_AX = "accessibility permission unavailable"
 NO_SCREEN = "screen recording permission denied"
 CLEAR_LABELS = ("全部清除", "All Clear", "AC", "清除", "Clear")
-FAST = (REPO / "agent" / "openskydive").is_dir()  # the fast agent (PR #6) is in this checkout
+FAST = (REPO / "agent" / "vayun").is_dir()  # the fast agent (PR #6) is in this checkout
 NO_FAST = "this checkout has no agent/, so the fast agent's checks are skipped"
 
 
@@ -144,9 +144,9 @@ def check_capture() -> Result:
     global _frame
     t = time.time()
     try:
-        from openskydive.streams.screen import ScreenStream, ScreenRecordingPermissionError, helper_path
+        from vayun.streams.screen import ScreenStream, ScreenRecordingPermissionError, helper_path
     except ImportError as e:
-        return Result("capture", False, f"openskydive not importable: {e}", "install agent[...] into this venv")
+        return Result("capture", False, f"vayun not importable: {e}", "install agent[...] into this venv")
     app = Path(helper_path()).parents[2]
     if not app.exists():
         return Result("capture", False, f"{app} not built", "cd agent && native/build.sh")
@@ -167,9 +167,9 @@ def check_capture() -> Result:
 def check_input_tap() -> Result:
     t = time.time()
     try:
-        from openskydive.executor.watch import InputWatch, InputMonitoringPermissionError
+        from vayun.executor.watch import InputWatch, InputMonitoringPermissionError
     except ImportError as e:
-        return Result("input-tap", False, f"openskydive not importable: {e}", "install agent[...] into this venv")
+        return Result("input-tap", False, f"vayun not importable: {e}", "install agent[...] into this venv")
     w = InputWatch(on_user=lambda ev: None)
     app = w.helper.parents[2]
     try:
@@ -189,7 +189,7 @@ def check_click_model() -> Result:
     t = time.time()
     try:
         import numpy as np
-        from openskydive.loop.engines import default_engine, load_engine
+        from vayun.loop.engines import default_engine, load_engine
         name = default_engine()
         engine = load_engine(name)
         pixels = _frame if _frame is not None else np.zeros((448, 448, 4), np.uint8)

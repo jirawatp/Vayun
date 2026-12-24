@@ -29,7 +29,7 @@ def agent_with(replies, connection, delay=0.0):
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
     model = ScriptedModel(replies, delay)
-    agent = JiuwenAgent({**model.env, "OPENSKYDIVE_EARLY_START": "1"})
+    agent = JiuwenAgent({**model.env, "VAYUN_EARLY_START": "1"})
     agent._agent = agent._build()
     agent._agent.toolkit.connection = connection
     agent.ledger.given('computer.app("Calculator").read(full=True)', "Tree: full")
@@ -377,7 +377,7 @@ async def test_a_finished_task_is_remembered_by_the_whole_sentence_it_was_asked_
 async def test_which_steps_wait_for_the_end_of_the_sentence(risky, step, note):
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
-    agent = JiuwenAgent({"OPENSKYDIVE_EARLY_START": "1"})
+    agent = JiuwenAgent({"VAYUN_EARLY_START": "1"})
     assert agent._waits(risky, *step) is None  # nobody is speaking
     agent.expect_more("Open the mail")
     assert agent._waits(risky, *step) == note
@@ -488,7 +488,7 @@ async def test_a_task_stopped_before_it_began_leaves_nothing_for_the_next_one():
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
     session = App(Early()).session
-    agent = session._agent = JiuwenAgent({"OPENSKYDIVE_EARLY_START": "1"})
+    agent = session._agent = JiuwenAgent({"VAYUN_EARLY_START": "1"})
     begun = []
     session._begin = lambda *args, **options: begun.append(args) or asyncio.sleep(0)  # it never runs
     await session._start(command("start", "Open Calculator and", mode="act", early=True))
@@ -527,7 +527,7 @@ async def test_a_step_planned_after_listen_in_the_same_reply_is_planned_again(ne
 def test_a_step_waits_for_what_its_button_says_and_for_any_question(tree, confirm, confirm_all, note):
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
-    agent = JiuwenAgent({"OPENSKYDIVE_EARLY_START": "1"})
+    agent = JiuwenAgent({"VAYUN_EARLY_START": "1"})
     agent._authorize = authorizer_that_saw(tree, confirm, confirm_all)
     agent.expect_more("Open the mail")
     assert agent._waits(False, "Press the button", "app = computer.app(1)\napp.element(34).click()") == note
@@ -594,7 +594,7 @@ async def test_a_call_after_listen_is_skipped_with_the_reason_as_its_result(need
 async def test_a_step_that_a_plan_marks_waits_whichever_mark_it_has(marked):
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
-    agent = JiuwenAgent({"OPENSKYDIVE_EARLY_START": "1"})
+    agent = JiuwenAgent({"VAYUN_EARLY_START": "1"})
     agent.expect_more("Open the mail")
     assert await agent._gated("Read it", "app.read()", **{marked: True}) == NOT_YET
 

@@ -2,7 +2,7 @@
 //! on this Mac only.
 //!
 //! Both run in the app's own process, so the Microphone and Speech Recognition permissions the person gives
-//! openSkydive apply, with the reasons from Info.plist.
+//! Vayun apply, with the reasons from Info.plist.
 
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -34,7 +34,7 @@ const SEND_AUDIO_TO_APPLE: bool = false;
 
 /// Plays this 16 kHz WAV file instead of opening the microphone, to check the whole path without anyone
 /// speaking. For development only.
-const WAV_VARIABLE: &str = "OPENSKYDIVE_VOICE_WAV";
+const WAV_VARIABLE: &str = "VAYUN_VOICE_WAV";
 
 /// How long to wait for the person to answer a permission prompt.
 const ASK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -45,7 +45,7 @@ const QUICK_ERROR: Duration = Duration::from_secs(2);
 const MAX_QUICK_ERRORS: u32 = 3;
 
 const DENIED_SPEECH: &str =
-    "Speech Recognition is off for openSkydive. Turn it on in System Settings → Privacy & Security → Speech Recognition, or type instead.";
+    "Speech Recognition is off for Vayun. Turn it on in System Settings → Privacy & Security → Speech Recognition, or type instead.";
 use super::DENIED_MIC;
 
 pub struct MacVoice {
@@ -138,7 +138,7 @@ fn recognizer(locale: &str) -> Result<(Retained<SFSpeechRecognizer>, bool), Stri
         let on_device = recognizer.supportsOnDeviceRecognition();
         if !on_device && !SEND_AUDIO_TO_APPLE {
             return Err(format!(
-                "Speech recognition for {locale} does not run on this Mac, and openSkydive does not send your voice to Apple. \
+                "Speech recognition for {locale} does not run on this Mac, and Vayun does not send your voice to Apple. \
                  Add the language under System Settings → Keyboard → Dictation, or type instead."
             ));
         }

@@ -174,7 +174,7 @@ class Module:
 
 
 def test_the_stream_is_started_on_the_window_at_the_drivers_scale_with_its_area_watched_or_not_at_all(monkeypatch):
-    own = "dev.thinkflowlab.openskydive"
+    own = "com.jirawatp.vayun"
     monkeypatch.setattr(area_stream.sys, "platform", "darwin")  # Linux takes the window by itself (``MODES``)
     module = Module([window()])
     caption = 'Window 0: "Board", App: Board'
@@ -183,12 +183,12 @@ def test_the_stream_is_started_on_the_window_at_the_drivers_scale_with_its_area_
     # its own pixels; the area in screen points, for the windows over it
     assert module.started == [{"region": None, "window_id": 1, "scale": 1.0, "front_own": own,
                                "cover_area": (110, 70, 200, 200), "cover_own": own,
-                               "cover_pass": ("openSkydive ring", "openSkydive ink")}]
+                               "cover_pass": ("Vayun ring", "Vayun ink")}]
     module = Module([window()])
     open_window_stream(caption, "Board", (600, 500), module=module, mode="region")
     assert module.started == [{"region": (10, 20, 600, 500), "window_id": 1, "scale": 1.0, "front_own": own,
                                "cover_area": (10.0, 20.0, 600.0, 500.0), "cover_own": own,
-                               "cover_pass": ("openSkydive ring", "openSkydive ink")}]  # no area: the window
+                               "cover_pass": ("Vayun ring", "Vayun ink")}]  # no area: the window
     assert open_window_stream(caption, "Board", (600, 500), module=Module([], offered="not macOS")) == "not macOS"
     assert "no on-screen window" in open_window_stream(caption, "Board", (600, 500), module=Module([]))
     assert "does not name its app" in open_window_stream("Window 0", "Board", (600, 500), module=Module([window()]))
@@ -235,7 +235,8 @@ def test_the_area_is_watched_in_screen_points_at_the_drivers_scale():
 def test_with_a_stale_cover_read_the_system_is_asked_with_cover_wait(monkeypatch):
     from openskydive_bridge.area_stream import COVER_WAIT
 
-    monkeypatch.setattr(area_stream.sys, "platform", "darwin")  # the cover read is macOS's only
+    # Simulate macOS only in the stream selector. The clock still uses the host's time functions.
+    monkeypatch.setattr(area_stream, "sys", SimpleNamespace(platform="darwin"))
 
     asked = []
     module = Module([window()])
@@ -248,8 +249,8 @@ def test_with_a_stale_cover_read_the_system_is_asked_with_cover_wait(monkeypatch
     opened = open_window_stream('Window 0: "Board", App: Board', "Board", (600, 500), (100, 50, 300, 250),
                                 module=module, system="darwin")
     assert opened.cover()[:2] == (True, None)  # the stand-in stream publishes nothing: the system is asked
-    assert asked == [(1, (110, 70, 200, 200), "dev.thinkflowlab.openskydive", COVER_WAIT,
-                      ("openSkydive ring", "openSkydive ink"))]
+    assert asked == [(1, (110, 70, 200, 200), "com.jirawatp.vayun", COVER_WAIT,
+                      ("Vayun ring", "Vayun ink"))]
 
 
 def test_what_is_over_the_area_comes_from_the_helper_only_while_its_read_is_current():
@@ -311,7 +312,7 @@ def test_what_is_over_the_area_comes_from_the_helper_only_while_its_read_is_curr
     assert not hasattr(WindowStream(Frames([]), (600, 500)), "cover")  # Linux, Windows: the loop asks nothing
 
 
-def test_only_openSkydives_click_through_overlays_are_left_out_and_they_are_the_apps_own():
+def test_only_Vayuns_click_through_overlays_are_left_out_and_they_are_the_apps_own():
     """The titles left out are titles app.rs gives its windows (the ring's strips, the ink), so a renamed window
     fails here; the bar and the questions take clicks, the mascot does while the agent rests, and none is among them.
     That the ring and the ink are click-through is the app's (shown through show_click_through on every system) and
@@ -325,7 +326,7 @@ def test_only_openSkydives_click_through_overlays_are_left_out_and_they_are_the_
     app = (Path(__file__).resolve().parents[2] / "src-tauri" / "src" / "app.rs").read_text()
     titles = set(re.findall(r'\.title\("([^"]+)"\)', app))
     assert set(OVERLAY_TITLES) <= set(titles), titles
-    for title in ("openSkydive", "openSkydive mascot", "openSkydive Settings", "Welcome to openSkydive"):
+    for title in ("Vayun", "Vayun mascot", "Vayun Settings", "Welcome to Vayun"):
         assert title in titles and title not in OVERLAY_TITLES
 
 
@@ -366,7 +367,7 @@ def test_a_still_frame_is_handed_out_again_only_on_the_streams_own_recent_confir
 
 
 def test_the_app_in_front_comes_from_the_helper_only_while_its_answer_is_current():
-    """``front``: as foreground.MacForeground.front (the pid; None for openSkydive's own bar or none), from the
+    """``front``: as foreground.MacForeground.front (the pid; None for Vayun's own bar or none), from the
     helper's read if at most FRONT_GAP old; otherwise not known, and the loop asks the system."""
     from openskydive_bridge.area_stream import FRONT_GAP
 
@@ -380,7 +381,7 @@ def test_the_app_in_front_comes_from_the_helper_only_while_its_answer_is_current
     frames.latest = screen_stream.FrontApp(77, now - 20_000_000, False)
     assert source.front() == (True, 77)
     frames.latest = screen_stream.FrontApp(77, now - 20_000_000, True)
-    assert source.front() == (True, None)  # openSkydive's own bar: None, as MacForeground gives
+    assert source.front() == (True, None)  # Vayun's own bar: None, as MacForeground gives
     frames.latest = screen_stream.FrontApp(0, now - 20_000_000, False)
     assert source.front() == (True, None)  # no app in front
     frames.latest = screen_stream.FrontApp(77, now - int((FRONT_GAP + 0.01) * 1e9), False)
@@ -475,7 +476,7 @@ def test_a_frames_time_is_its_capture_when_the_helper_gives_it_and_that_is_earli
 def test_our_own_process_is_the_bridges_parent_or_the_one_named_and_only_if_it_is_the_app():
     from openskydive_bridge.area_stream import own_app_pid
 
-    programs = {40: "/usr/bin/openskydive", 41: "/usr/bin/python3", 42: "/opt/x/openskydive (deleted)"}
+    programs = {40: "/usr/bin/vayun", 41: "/usr/bin/python3", 42: "/opt/x/vayun (deleted)"}
 
     def program(pid):
         if pid not in programs:
@@ -484,11 +485,11 @@ def test_our_own_process_is_the_bridges_parent_or_the_one_named_and_only_if_it_i
 
     assert own_app_pid({}, parent=lambda: 40, program=program) == 40  # the app started the bridge
     assert own_app_pid({}, parent=lambda: 41, program=program) is None  # a shell or an MCP client did
-    assert own_app_pid({"OPENSKYDIVE_APP_PID": "40"}, parent=lambda: 41, program=program) == 40  # beside the app
-    assert own_app_pid({"OPENSKYDIVE_APP_PID": "41"}, parent=lambda: 40, program=program) is None  # not the app
-    assert own_app_pid({"OPENSKYDIVE_APP_PID": "42"}, parent=lambda: 40, program=program) is None  # replaced since
-    assert own_app_pid({"OPENSKYDIVE_APP_PID": "43"}, parent=lambda: 40, program=program) is None  # gone
-    assert own_app_pid({"OPENSKYDIVE_APP_PID": "x"}, parent=lambda: 40, program=program) is None
+    assert own_app_pid({"VAYUN_APP_PID": "40"}, parent=lambda: 41, program=program) == 40  # beside the app
+    assert own_app_pid({"VAYUN_APP_PID": "41"}, parent=lambda: 40, program=program) is None  # not the app
+    assert own_app_pid({"VAYUN_APP_PID": "42"}, parent=lambda: 40, program=program) is None  # replaced since
+    assert own_app_pid({"VAYUN_APP_PID": "43"}, parent=lambda: 40, program=program) is None  # gone
+    assert own_app_pid({"VAYUN_APP_PID": "x"}, parent=lambda: 40, program=program) is None
     assert own_app_pid({}, parent=lambda: 1, program=program) is None  # orphaned
 
 

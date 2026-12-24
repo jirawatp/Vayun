@@ -75,7 +75,7 @@ async def test_without_the_app_the_error_says_what_to_do():
     remote = RemoteControl(absent)
     with pytest.raises(AppUnavailable) as error:
         await remote.run_task("Export this report")
-    assert str(error.value) == "openSkydive is not running, or MCP is off in Settings → Privacy and safety"
+    assert str(error.value) == "Vayun is not running, or MCP is off in Settings → Privacy and safety"
 
 
 async def test_a_task_the_app_rejects_as_busy_is_reported_as_busy():
@@ -84,7 +84,7 @@ async def test_a_task_the_app_rejects_as_busy_is_reported_as_busy():
         remote = control(app)
         with pytest.raises(Busy) as error:
             await remote.run_task("Export this report")
-        assert str(error.value) == "openSkydive is busy with another task"
+        assert str(error.value) == "Vayun is busy with another task"
         await remote.close()
 
 
@@ -107,7 +107,7 @@ async def test_a_rejection_for_another_reason_says_the_reason():
         await app.raw('{"type":"rejected","reason":"locked"}')
         with pytest.raises(Rejected) as error:
             await running
-        assert str(error.value) == "openSkydive did not take the task: locked"
+        assert str(error.value) == "Vayun did not take the task: locked"
         await remote.close()
 
 
@@ -116,7 +116,7 @@ async def test_an_app_that_does_not_answer_in_time_is_an_error_of_its_own():
         remote = control(app, accept_timeout=QUICK)
         with pytest.raises(NoAnswer) as error:
             await remote.run_task("Export this report")
-        assert str(error.value) == "openSkydive did not answer in time; check the app"
+        assert str(error.value) == "Vayun did not answer in time; check the app"
         await remote.close()
 
 
@@ -212,7 +212,7 @@ async def test_the_app_going_away_ends_the_wait_with_the_task_lost():
         await app.drop_clients()
         assert await asyncio.wait_for(running, 2) == {
             "task": "app-1", "outcome": "lost", "steps": ["Reading the window"],
-            "failure": "The connection to openSkydive was lost",
+            "failure": "The connection to Vayun was lost",
         }
         await remote.close()
 
@@ -474,7 +474,7 @@ async def test_a_step_whose_app_went_away_says_the_connection_was_lost():
         await app.drop_clients()
         result = await asyncio.wait_for(acting, 2)
         assert result.status["outcome"] == "failed" and result.status["phase"] == "lost"
-        assert result.status["failure"] == "The connection to openSkydive was lost"
+        assert result.status["failure"] == "The connection to Vayun was lost"
 
 
 async def test_a_step_whose_code_raised_is_marked_as_an_error():
@@ -537,7 +537,8 @@ async def test_a_task_reaches_the_caller_with_no_key_and_no_users_folder_in_its_
         await until(lambda: app.busy)
         await app.step(1, f"Opening {SPACED_HOME}")
         await app.emit("confirm", id="c1", question=f"Upload {SPACED_HOME} with {KEY_SHAPED}?")
-        await until(lambda: remote.state.current.phase == "waiting_for_user")
+        # The fake app can become busy before the client has read its acceptance.
+        await until(lambda: remote.state.current and remote.state.current.phase == "waiting_for_user")
         status = await remote.task_status()
         assert status["waiting_for"] == "Upload ~/Documents/Q3 report.pdf with [redacted]?"
         await app.emit("paused", reason=f"You are using {KNOWN_KEY}", resumable=True)

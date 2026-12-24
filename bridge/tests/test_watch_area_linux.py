@@ -751,15 +751,15 @@ def test_on_linux_without_a_frame_source_the_area_mode_does_not_run_and_says_how
     done = go(loop(desk, system="linux"), most=3)  # in a checkout: how to build it, and to restart
     assert done.ended == "unsafe" and done.clicks == 0 and clicked(desk) == []
     assert "clicks only with the screen stream" in done.text and "scripts/build-screen-stream.sh" in done.text
-    assert "restart openSkydive" in done.text and str(tmp_path) not in done.text  # no path of this machine
+    assert "restart Vayun" in done.text and str(tmp_path) not in done.text  # no path of this machine
     assert all(keywords.get("probe") for *_, keywords in desk.asked)  # ends before the question to you
-    installed = tmp_path / "usr" / "lib" / "openSkydive" / "bridge" / "openskydive_bridge" / "screen_stream.py"
+    installed = tmp_path / "usr" / "lib" / "Vayun" / "bridge" / "openskydive_bridge" / "screen_stream.py"
     monkeypatch.setattr(screen_stream, "__file__", str(installed))  # the .deb's bridge: no native sources beside it
     done = go(loop(LinuxDesk(moving(6)), system="linux"), most=3)
-    assert done.ended == "unsafe" and "reinstall openSkydive" in done.text and "scripts/" not in done.text
+    assert done.ended == "unsafe" and "reinstall Vayun" in done.text and "scripts/" not in done.text
     monkeypatch.setattr(screen_stream, "helper_path", lambda system=None: Path(sys.executable))  # there since
     done = go(loop(LinuxDesk(moving(6)), system="linux"), most=3)
-    assert done.ended == "unsafe" and "restart openSkydive to use it" in done.text
+    assert done.ended == "unsafe" and "restart Vayun to use it" in done.text
 
 
 def test_on_linux_a_stream_that_cannot_be_opened_or_used_ends_it_before_any_click():

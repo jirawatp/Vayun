@@ -1,6 +1,6 @@
-# Contributing to openSkydive
+# Contributing to Vayun
 
-Thanks for helping. openSkydive sees your screen and clicks and types in your apps, so a few rules below keep
+Thanks for helping. Vayun sees your screen and clicks and types in your apps, so a few rules below keep
 it safe to run. Everything else is here to make your first pull request quick.
 
 ## Ways to help without writing code
@@ -9,17 +9,17 @@ it safe to run. Everything else is here to make your first pull request quick.
   OS, display scale, keyboard layout, language or app. A success is useful too.
 - **Reproduce an open bug**, or confirm that a fix works for you, on the issue or pull request.
 - **Review a pull request.** Read the change, ask a question, or describe a case the author missed.
-- **Answer a question** in [Q&A](https://github.com/ThinkFlowLab/openSkydive/discussions/categories/q-a).
+- **Answer a question** in [Q&A](https://github.com/jirawatp/Vayun/discussions/categories/q-a).
 - **Improve the docs.** If a step in the README did not work for you, the fix is a good first pull request.
 
 ## Find something to work on
 
-- Issues labelled [`good first issue`](https://github.com/ThinkFlowLab/openSkydive/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
-  are small and say what done looks like. [`help wanted`](https://github.com/ThinkFlowLab/openSkydive/issues?q=is%3Aopen+label%3A%22help+wanted%22)
+- Issues labelled [`good first issue`](https://github.com/jirawatp/Vayun/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
+  are small and say what done looks like. [`help wanted`](https://github.com/jirawatp/Vayun/issues?q=is%3Aopen+label%3A%22help+wanted%22)
   issues are larger.
 - Say on the issue that you are taking it, so two people do not build the same thing.
 - Small fixes and docs can go straight to a pull request. For a new feature, a change to the protocol, or
-  anything that changes when the agent asks first, open a [proposal](https://github.com/ThinkFlowLab/openSkydive/issues/new?template=proposal.yml)
+  anything that changes when the agent asks first, open a [proposal](https://github.com/jirawatp/Vayun/issues/new?template=proposal.yml)
   and agree on the scope before you build it.
 
 ## Set up a checkout
@@ -29,7 +29,7 @@ On macOS also the Command Line Tools (`xcode-select --install`); on Debian or Ub
 `scripts/linux-packages.txt`.
 
 ```bash
-git clone https://github.com/<you>/openSkydive && cd openSkydive
+git clone https://github.com/<you>/Vayun && cd Vayun
 scripts/start.sh --demo
 ```
 
@@ -92,7 +92,7 @@ To change the logo or the menu bar glyph, edit `brand/app-icon.svg` or `brand/tr
 
 ## Where things live
 
-The README says what openSkydive is, how to start it and what a person must know before running it. Settings,
+The README says what Vayun is, how to start it and what a person must know before running it. Settings,
 steps and limits go into a guide in [`docs/`](docs/README.md). A new guide gets a line in that index.
 
 `README.zh-CN.md` is a translation of `README.md`, with the same sections in the same order. Change both in the same pull
@@ -108,7 +108,7 @@ request. The guides are in English only.
 | Pause, resume and stop | `bridge/openskydive_bridge/arbiter.py`, `hands_off.py` |
 | Private mode: which apps the agent may use | `bridge/openskydive_bridge/scope.py` |
 | Models and providers | `bridge/openskydive_bridge/providers.json`, `model_config.py` |
-| The agents | `jiuwen_agent.py` (default), `real_agent.py` (classic, `OPENSKYDIVE_AGENT=classic`), `fake_agent.py` (`--demo` and tests) |
+| The agents | `jiuwen_agent.py` (default), `real_agent.py` (classic, `VAYUN_AGENT=classic`), `fake_agent.py` (`--demo` and tests) |
 | The MCP server | `bridge/openskydive_bridge/mcp_server.py` |
 | Keys kept out of text and logs | `bridge/openskydive_bridge/redact.py` |
 | The contract every part tests against | `protocol/fixtures.jsonl` |
@@ -150,8 +150,8 @@ deleting, paying, buying, publishing.
 3. Add cases to `bridge/tests/test_risky_elsewhere.py`: titles and labels that must ask, and harmless ones that
    must not.
 
-[#41](https://github.com/ThinkFlowLab/openSkydive/pull/41) added Russian this way. Say on
-[#83](https://github.com/ThinkFlowLab/openSkydive/issues/83) which language you are taking.
+[#41](https://github.com/jirawatp/Vayun/pull/41) added Russian this way. Say on
+[#83](https://github.com/jirawatp/Vayun/issues/83) which language you are taking.
 
 ### Add a model provider
 

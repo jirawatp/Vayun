@@ -1,4 +1,4 @@
-// openskydive-screen-stream for Linux (X11): one window's own pixels, as they change, into POSIX shared memory.
+// vayun-screen-stream for Linux (X11): one window's own pixels, as they change, into POSIX shared memory.
 //
 // The macOS helper (bridge/native/screen-stream, ScreenCaptureKit) does the same; this one speaks its protocol, so
 // bridge/openskydive_bridge/screen_stream.py reads both. The layout below must match it.
@@ -37,11 +37,11 @@
 //     the window manager, not the target. H_WIN_BY and H_WIN_BY_KIND say which window counted and what kind it is.
 //     Nothing is confirmed while covered. A stacking order that cannot be read counts as covered.
 //     With --cover-area x,y,w,h (root coordinates, X pixels: the area the loop clicks in, as on macOS) only a
-//     window over that part of the target counts, every window as above, openSkydive's own included; the area
+//     window over that part of the target counts, every window as above, Vayun's own included; the area
 //     moves with the window. It is rounded outwards to whole pixels. An area that is not four finite numbers with
 //     a size above 0, or not wholly inside the window when the stream starts, is not used: the whole window counts,
 //     as without the flag.
-//   * With --own-pid, openSkydive's own click-through strips (the edge ring) are not over the target, and nothing
+//   * With --own-pid, Vayun's own click-through strips (the edge ring) are not over the target, and nothing
 //     else is let through: a window above counts as over it unless all of these are read and hold. Its input shape
 //     is empty (SHAPE 1.1: the X server sends it no pointer event, nor any window inside it); its thinner side is at
 //     most THIN_MOST px; and every window in it, itself included, is owned by the client whose process is --own-pid,
@@ -218,7 +218,7 @@ typedef struct {
     int synth_w, synth_h;
     int list_displays, list_windows;
     const char *front_own;
-    unsigned long own_pid;  // openSkydive's process: its click-through strips are not over the target (0: none are)
+    unsigned long own_pid;  // Vayun's process: its click-through strips are not over the target (0: none are)
     int without_shape, without_res;  // tests: act as if the X server lacked SHAPE or X-Resource
     int has_cover;     // --cover-area given and read as four numbers (whether it is used: set_cover_area)
     double cover[4];   // root coordinates when given: x, y, w, h
@@ -406,7 +406,7 @@ static int overlaps(int x, int y, int w, int h, const Bounds *b) {
     return x < b->x + b->w && b->x < x + w && y < b->y + b->h && b->y < y + h;
 }
 
-// --- openSkydive's own click-through strips -----------------------------------------------------------------------
+// --- Vayun's own click-through strips -----------------------------------------------------------------------
 
 #define THIN_MOST 32    // px: the edge ring is 6 logical px a side, 24 at a scale of 4
 #define OWN_MOST 256    // windows in one top-level's tree, at most (openbox's frame has ~80), else it counts
@@ -486,7 +486,7 @@ static long owner_pid(Window w) {
     return (long)data[3];
 }
 
-// Whether `top`, a window above the target `w` x `h` px, is one of openSkydive's own click-through strips (see the
+// Whether `top`, a window above the target `w` x `h` px, is one of Vayun's own click-through strips (see the
 // header); 0 whenever any part of that cannot be read.
 static int own_click_through(Window top, int w, int h) {
     if (!opts.own_pid || (w > THIN_MOST && h > THIN_MOST)) return 0;

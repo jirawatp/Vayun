@@ -24,10 +24,10 @@ def lines(path: Path) -> list[dict]:
 
 def test_explicit_timing_folder_and_off_values(tmp_path):
     assert folder({}) is None
-    assert folder({"OPENSKYDIVE_MCP_FILE": str(tmp_path / "mcp.json")}) is None
-    assert folder({"OPENSKYDIVE_RUN_LOGS": str(tmp_path)}) == tmp_path
+    assert folder({"VAYUN_MCP_FILE": str(tmp_path / "mcp.json")}) is None
+    assert folder({"VAYUN_RUN_LOGS": str(tmp_path)}) == tmp_path
     for off in ("", "off", "OFF", "0", "no", "false"):
-        assert folder({"OPENSKYDIVE_RUN_LOGS": off}) is None
+        assert folder({"VAYUN_RUN_LOGS": off}) is None
 
 
 def test_each_mark_is_one_line_timed_from_the_start(tmp_path):
@@ -53,7 +53,7 @@ def test_only_the_latest_runs_are_kept(tmp_path):
 
 
 def test_other_jsonl_files_in_the_folder_are_never_removed(tmp_path):
-    """(review 1, item 12) OPENSKYDIVE_RUN_LOGS may name a folder that holds other files."""
+    """(review 1, item 12) VAYUN_RUN_LOGS may name a folder that holds other files."""
     for n in range(5):
         other = tmp_path / f"data-{n}.jsonl"
         other.write_text("{}\n")

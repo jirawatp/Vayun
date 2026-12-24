@@ -5,7 +5,7 @@
   <key>NSMicrophoneUsageDescription</key>
   <string>Use local dictation or speak to your chosen Cloud voice provider. The optional GPT-Live preview streams your microphone continuously to OpenAI while enabled.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>openSkydive turns what you say into a task.</string>
+  <string>Vayun turns what you say into a task.</string>
   <key>LSUIElement</key>
   <true/>
 </dict>

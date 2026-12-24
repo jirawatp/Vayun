@@ -207,8 +207,8 @@ def live_agent(replies, connection):
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
     FakeWire.opened = []
-    agent = JiuwenAgent({"OPENSKYDIVE_BRAIN": "gemini-live", "OPENSKYDIVE_EARLY_START": "1",
-                         "OPENSKYDIVE_RUN_LOGS": "off", "OPENSKYDIVE_LOCATE": "off"}, lambda: Hears(replies))
+    agent = JiuwenAgent({"VAYUN_BRAIN": "gemini-live", "VAYUN_EARLY_START": "1",
+                         "VAYUN_RUN_LOGS": "off", "VAYUN_LOCATE": "off"}, lambda: Hears(replies))
     agent._agent = agent._build()
     agent._agent.toolkit.connection = connection
     return agent
@@ -241,7 +241,7 @@ async def test_a_live_brain_opens_the_app_early_and_does_the_rest_after_the_sent
 async def test_the_gemini_brain_without_a_session_fails_the_task_with_what_to_do(needs_computer_use):  # noqa: F811
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
-    agent = JiuwenAgent({"OPENSKYDIVE_BRAIN": "gemini-live", "OPENSKYDIVE_RUN_LOGS": "off"})
+    agent = JiuwenAgent({"VAYUN_BRAIN": "gemini-live", "VAYUN_RUN_LOGS": "off"})
     try:
         with pytest.raises(AgentFailed, match="Streaming needs a Gemini API key. Add it in Settings"):
             await agent.run("Open Calculator", "g3", lambda kind, data: None, _allow)

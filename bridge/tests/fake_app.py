@@ -1,4 +1,4 @@
-"""A stand-in for the openSkydive app's MCP socket, for tests."""
+"""A stand-in for the Vayun app's MCP socket, for tests."""
 
 import asyncio
 import json

@@ -1,4 +1,4 @@
-"""The socket to the running openSkydive app: where it is, and one connection to it."""
+"""The socket to the running Vayun app: where it is, and one connection to it."""
 
 import asyncio
 import json
@@ -6,14 +6,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping
 
-APP_ID = "dev.thinkflowlab.openskydive"
+APP_ID = "com.jirawatp.vayun"
 FILE_NAME = "mcp.json"
-FILE_VARIABLE = "OPENSKYDIVE_MCP_FILE"
+FILE_VARIABLE = "VAYUN_MCP_FILE"
 HOST = "127.0.0.1"
 CONNECT_TIMEOUT = 3.0
 MAX_LINE = 64 * 1024 * 1024  # a step's answer may carry several screenshots
-NOT_AVAILABLE = "openSkydive is not running, or MCP is off in Settings → Privacy and safety"
-REFUSED = "openSkydive refused the connection; restart it or turn MCP off and on again in Settings"
+NOT_AVAILABLE = "Vayun is not running, or MCP is off in Settings → Privacy and safety"
+REFUSED = "Vayun refused the connection; restart it or turn MCP off and on again in Settings"
 GREETING = "hello"
 REPLIES = ("accepted", "rejected")
 

@@ -22,7 +22,7 @@ const onlyCase = opt("--case");
 
 export function checkFormat(r) {
   const p = [];
-  if (r?.schema !== "openskydive.demo/1") p.push("schema is " + r?.schema);
+  if (r?.schema !== "vayun.demo/1") p.push("schema is " + r?.schema);
   for (const k of ["task", "params", "started_at", "finished", "ok", "reason", "metrics", "steps", "clicks", "events"])
     if (!(k in (r || {}))) p.push("missing " + k);
   if (r && typeof r.ok !== "boolean") p.push("ok is not boolean");

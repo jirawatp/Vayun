@@ -13,22 +13,22 @@ HOME = Path("/Users/mara")
 
 
 def test_the_file_is_wherever_the_environment_says():
-    assert mcp_file({"OPENSKYDIVE_MCP_FILE": "/tmp/x/mcp.json"}, "darwin", HOME) == Path("/tmp/x/mcp.json")
+    assert mcp_file({"VAYUN_MCP_FILE": "/tmp/x/mcp.json"}, "darwin", HOME) == Path("/tmp/x/mcp.json")
 
 
 def test_on_a_mac_the_file_is_in_application_support():
-    assert mcp_file({}, "darwin", HOME) == HOME / "Library/Application Support/dev.thinkflowlab.openskydive/mcp.json"
+    assert mcp_file({}, "darwin", HOME) == HOME / "Library/Application Support/com.jirawatp.vayun/mcp.json"
 
 
 def test_on_windows_the_file_is_in_appdata():
     env = {"APPDATA": r"C:\Users\mara\AppData\Roaming"}
     found = mcp_file(env, "win32", Path(r"C:\Users\mara"))
-    assert PureWindowsPath(found) == PureWindowsPath(r"C:\Users\mara\AppData\Roaming\dev.thinkflowlab.openskydive\mcp.json")
+    assert PureWindowsPath(found) == PureWindowsPath(r"C:\Users\mara\AppData\Roaming\com.jirawatp.vayun\mcp.json")
 
 
 def test_on_linux_the_file_is_in_the_data_home():
-    assert mcp_file({}, "linux", HOME) == HOME / ".local/share/dev.thinkflowlab.openskydive/mcp.json"
-    assert mcp_file({"XDG_DATA_HOME": "/data"}, "linux", HOME) == Path("/data/dev.thinkflowlab.openskydive/mcp.json")
+    assert mcp_file({}, "linux", HOME) == HOME / ".local/share/com.jirawatp.vayun/mcp.json"
+    assert mcp_file({"XDG_DATA_HOME": "/data"}, "linux", HOME) == Path("/data/com.jirawatp.vayun/mcp.json")
 
 
 def test_the_file_gives_the_port_and_token(tmp_path):
@@ -55,7 +55,7 @@ def test_a_file_that_cannot_be_used_means_the_app_is_not_available(tmp_path, con
 
 
 def test_the_error_says_what_the_user_can_do():
-    assert str(AppUnavailable()) == "openSkydive is not running, or MCP is off in Settings → Privacy and safety"
+    assert str(AppUnavailable()) == "Vayun is not running, or MCP is off in Settings → Privacy and safety"
 
 
 def test_the_token_is_never_shown_when_an_endpoint_is_printed():
@@ -85,7 +85,7 @@ async def test_a_wrong_token_is_a_refusal_that_says_what_to_do():
         with pytest.raises(AppRefused) as error:
             await AppLink.open(Endpoint(app.port, "wrong"))
         assert str(error.value) == (
-            "openSkydive refused the connection; restart it or turn MCP off and on again in Settings"
+            "Vayun refused the connection; restart it or turn MCP off and on again in Settings"
         )
 
 

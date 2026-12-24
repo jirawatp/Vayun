@@ -1,4 +1,4 @@
-"""End-to-end checks through openSkydive's own window: the real app, which starts its own bridge and agent.
+"""End-to-end checks through Vayun's own window: the real app, which starts its own bridge and agent.
 
   ui-text       type the Calculator request into the app's input and press Return, as a person would;
                 passes when the app shows the task done and Calculator's display reads 84.
@@ -7,7 +7,7 @@
                 then Resume is clicked and the task must still finish with 84. If the Shift press lands
                 inside one of the agent's own steps it is ignored by design; it is retried up to 3 times.
 
-The app runs with a throwaway OPENSKYDIVE_HOME (settings there, never the real ones or the keychain), the
+The app runs with a throwaway VAYUN_HOME (settings there, never the real ones or the keychain), the
 default agent through the recording proxy (provider "custom"), microphone off, pause-on-input on. A pause the
 test did not cause is recorded as "unprompted" (the known HandsOff issue, see the report), resumed, and makes
 the case UNTRUSTED rather than failed. No voice.
@@ -23,7 +23,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-APP_BIN = REPO / "src-tauri" / "target" / "debug" / "openskydive"
+APP_BIN = REPO / "src-tauri" / "target" / "debug" / "vayun"
 BRIDGE_PY = REPO / "bridge" / ".venv" / "bin" / "python"
 REQUEST = "Compute 12 times 7 in Calculator. Press AC first to clear it."  # bridge_task.TASKS["calc"]
 PAUSE_WITHIN = 2.0  # HandsOff checks every 0.25 s; the app needs a moment to draw
@@ -133,10 +133,10 @@ def settings(model: str) -> dict:
 
 
 def app_env(home: Path, port: int, key: str) -> dict:
-    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and not k.startswith("OPENSKYDIVE_")
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and not k.startswith("VAYUN_")
            and k != "ANTHROPIC_BASE_URL"}
-    env.update(OPENSKYDIVE_HOME=str(home), OPENSKYDIVE_BRIDGE_DIR=str(REPO / "bridge"),
-               OPENSKYDIVE_API_BASE=f"http://127.0.0.1:{port}/v1/", OPENSKYDIVE_API_KEY=key,
+    env.update(VAYUN_HOME=str(home), VAYUN_BRIDGE_DIR=str(REPO / "bridge"),
+               VAYUN_API_BASE=f"http://127.0.0.1:{port}/v1/", VAYUN_API_KEY=key,
                BENCH_GRANTED_DRIVER="0", COMPUTER_USE_POINTER="0")
     return env
 
@@ -149,8 +149,8 @@ def preconditions() -> list[str]:
         miss.append("ANTHROPIC_API_KEY is not set")
     if not BRIDGE_PY.exists():
         miss.append(f"{BRIDGE_PY} missing (the bridge venv)")
-    if subprocess.run(["pgrep", "-x", "openskydive"], capture_output=True).returncode == 0:
-        miss.append("another openSkydive is running: quit it first (shortcuts and the overlay would clash)")
+    if subprocess.run(["pgrep", "-x", "vayun"], capture_output=True).returncode == 0:
+        miss.append("another Vayun is running: quit it first (shortcuts and the overlay would clash)")
     return miss
 
 

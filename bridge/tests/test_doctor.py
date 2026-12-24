@@ -20,7 +20,7 @@ from openskydive_bridge.doctor import Ping, Probe, probe
 from openskydive_bridge.real_agent import OPENJIUWEN_LOGS
 from openskydive_bridge.redact import Redactor
 
-OPENROUTER = {"OPENSKYDIVE_PROVIDER": "openrouter", "OPENSKYDIVE_MODEL": "a/b", "OPENROUTER_API_KEY": "sk-secret"}
+OPENROUTER = {"VAYUN_PROVIDER": "openrouter", "VAYUN_MODEL": "a/b", "OPENROUTER_API_KEY": "sk-secret"}
 BRIDGE = Path(__file__).parents[1]
 ANSWER = json.dumps({"choices": [{"message": {"content": "OK"}}]}).encode()
 
@@ -110,7 +110,7 @@ def test_the_module_that_builds_the_agent_is_named_when_only_its_package_imports
 
 def test_an_optional_device_adapter_without_its_package_is_not_a_runtime_problem(tmp_path: Path) -> None:
     """The driver's computer_use.devices holds adapters for phones, each needing a package installed on its own
-    (harmony_phone needs openjiuwen-computeruse-harmonyos). openSkydive's own code does not import them and the
+    (harmony_phone needs openjiuwen-computeruse-harmonyos). Vayun's own code does not import them and the
     installers do not carry those packages, so the check leaves them out and still walks the rest of computer_use."""
     for module in ("devices/__init__.py", "devices/harmony_phone.py", "mobile/__init__.py", "mobile/session.py"):
         (tmp_path / module).parent.mkdir(parents=True, exist_ok=True)
@@ -311,22 +311,22 @@ def test_a_helper_that_cannot_run_gives_its_reason() -> None:
 
 
 def test_demo_needs_no_key_and_is_never_pinged() -> None:
-    env = {"OPENSKYDIVE_PROVIDER": "demo", "OPENSKYDIVE_MODEL": "scripted"}
+    env = {"VAYUN_PROVIDER": "demo", "VAYUN_MODEL": "scripted"}
     assert probe(True, env, READY, never) == Probe(runtime=None, model=None, ping=None)
 
 
 def test_an_unknown_provider_is_a_model_problem() -> None:
-    result = probe(False, {"OPENSKYDIVE_PROVIDER": "acme"}, READY, never)
+    result = probe(False, {"VAYUN_PROVIDER": "acme"}, READY, never)
     assert result.model is not None and "acme" in result.model
 
 
 def test_a_custom_endpoint_without_an_address_is_a_model_problem() -> None:
-    result = probe(False, {"OPENSKYDIVE_PROVIDER": "custom", "OPENSKYDIVE_MODEL": "m"}, READY, never)
-    assert result.model is not None and "OPENSKYDIVE_API_BASE" in result.model
+    result = probe(False, {"VAYUN_PROVIDER": "custom", "VAYUN_MODEL": "m"}, READY, never)
+    assert result.model is not None and "VAYUN_API_BASE" in result.model
 
 
 def test_a_missing_key_is_not_a_model_problem_and_skips_the_ping() -> None:
-    env = {"OPENSKYDIVE_PROVIDER": "openrouter", "OPENSKYDIVE_MODEL": "a/b"}
+    env = {"VAYUN_PROVIDER": "openrouter", "VAYUN_MODEL": "a/b"}
     assert probe(True, env, READY, never) == Probe(runtime=None, model=None, ping=None)
 
 
@@ -344,7 +344,7 @@ def test_a_ping_asks_the_chosen_model_for_a_short_answer_with_the_key() -> None:
 
 def test_deepseek_ping_uses_the_builtin_endpoint_and_selected_model() -> None:
     sent, send = answers(ANSWER)
-    env = {"OPENSKYDIVE_PROVIDER": "deepseek", "OPENSKYDIVE_MODEL": "deepseek-chat", "DEEPSEEK_API_KEY": "placeholder"}
+    env = {"VAYUN_PROVIDER": "deepseek", "VAYUN_MODEL": "deepseek-chat", "DEEPSEEK_API_KEY": "placeholder"}
     assert probe(True, env, READY, send).ping == Ping(ok=True, reason="")
     [request] = sent
     assert request.full_url == "https://api.deepseek.com/chat/completions"
@@ -355,7 +355,7 @@ def test_deepseek_ping_uses_the_builtin_endpoint_and_selected_model() -> None:
 
 def test_a_local_model_is_pinged_without_a_key() -> None:
     sent, send = answers(ANSWER)
-    probe(True, {"OPENSKYDIVE_PROVIDER": "ollama", "OPENSKYDIVE_MODEL": "llama3"}, READY, send)
+    probe(True, {"VAYUN_PROVIDER": "ollama", "VAYUN_MODEL": "llama3"}, READY, send)
     assert sent[0].full_url == "http://localhost:11434/v1/chat/completions"
     assert sent[0].get_header("Authorization") is None
 
@@ -409,7 +409,7 @@ def test_the_probe_prints_one_json_line_without_the_key(capsys: pytest.CaptureFi
 
 def run_module(model: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
     # PYTHONPATH makes the probe this checkout's, whatever copy of the bridge the environment has installed.
-    env = {**os.environ, "PYTHONPATH": str(BRIDGE), "OPENSKYDIVE_PROVIDER": "custom", "OPENSKYDIVE_MODEL": "m", **model}
+    env = {**os.environ, "PYTHONPATH": str(BRIDGE), "VAYUN_PROVIDER": "custom", "VAYUN_MODEL": "m", **model}
     command = [sys.executable, "-m", "openskydive_bridge.doctor", *arguments]
     # The probe runs from a folder of its own, which it must leave empty: openJiuwen writes ./logs unless told not to.
     with tempfile.TemporaryDirectory() as folder:
@@ -420,7 +420,7 @@ def run_module(model: dict[str, str], *arguments: str) -> subprocess.CompletedPr
 
 def run_probe(*arguments: str) -> subprocess.CompletedProcess[str]:
     # Port 9 on loopback refuses at once, so the ping fails without the network.
-    return run_module({"OPENSKYDIVE_API_BASE": "http://127.0.0.1:9/v1"}, *arguments)
+    return run_module({"VAYUN_API_BASE": "http://127.0.0.1:9/v1"}, *arguments)
 
 
 def test_the_module_pings_only_when_asked() -> None:
@@ -436,13 +436,13 @@ def test_the_module_refuses_an_unknown_argument() -> None:
 
 def test_the_module_prints_a_failed_ping_without_the_key_it_echoes() -> None:
     key = "c7-41d9e8b2f06a35"  # no generic shape matches it: only its variable's value can catch it
-    endpoint = {"OPENSKYDIVE_API_BASE": f"http://127.0.0.1:9/{key}/v1", "OPENSKYDIVE_API_KEY": key}
+    endpoint = {"VAYUN_API_BASE": f"http://127.0.0.1:9/{key}/v1", "VAYUN_API_KEY": key}
     line = run_module(endpoint, "--ping").stdout
     assert key not in line
     assert json.loads(line)["ping"]["reason"].startswith("Couldn't reach http://127.0.0.1:9/[redacted]/v1")
 
 
-ANTHROPIC = {"OPENSKYDIVE_PROVIDER": "anthropic", "OPENSKYDIVE_MODEL": "claude-opus-5-5", "ANTHROPIC_API_KEY": "sk-ant"}
+ANTHROPIC = {"VAYUN_PROVIDER": "anthropic", "VAYUN_MODEL": "claude-opus-5-5", "ANTHROPIC_API_KEY": "sk-ant"}
 MESSAGE = json.dumps({"type": "message", "role": "assistant", "content": [{"type": "text", "text": "OK"}]}).encode()
 
 

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 
 mod common;
 
-const APP: &str = env!("CARGO_BIN_EXE_openskydive");
+const APP: &str = env!("CARGO_BIN_EXE_vayun");
 
 fn bridge_with_python(script: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -22,7 +22,7 @@ fn app(bridge: &Path, arguments: &[&str]) -> Command {
     let mut command = Command::new(APP);
     command
         .args(arguments)
-        .env("OPENSKYDIVE_BRIDGE_DIR", bridge)
+        .env("VAYUN_BRIDGE_DIR", bridge)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     command
@@ -63,8 +63,8 @@ fn print_config_prints_this_binarys_entries_without_starting_the_server() {
     assert!(output.stderr.is_empty());
     let printed = String::from_utf8(output.stdout).unwrap();
     let executable = Path::new(APP).canonicalize().unwrap();
-    assert!(printed.contains(&format!("claude mcp add openskydive -- {} --mcp", executable.display())), "{printed}");
-    assert!(printed.contains("[mcp_servers.openskydive]"), "{printed}");
+    assert!(printed.contains(&format!("claude mcp add vayun -- {} --mcp", executable.display())), "{printed}");
+    assert!(printed.contains("[mcp_servers.vayun]"), "{printed}");
     assert!(printed.contains("tool_timeout_sec = 600"), "{printed}");
     assert!(printed.contains("\"mcpServers\""), "{printed}");
     assert!(printed.contains(&format!("\"command\": \"{}\"", executable.display())), "{printed}");

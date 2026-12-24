@@ -105,7 +105,7 @@ impl Agent {
             return; // started or replaced meanwhile: this invocation may have old settings
         }
         if let Err(error) = self.ensure_running(&mut running, || invocation) {
-            eprintln!("openSkydive: couldn't start the agent early: {error}");
+            eprintln!("Vayun: couldn't start the agent early: {error}");
         }
     }
 
@@ -224,7 +224,7 @@ impl Agent {
 /// Where the bridge lives: in the app's resources when the installer bundled a runtime there,
 /// else next to the sources this app was built from.
 pub fn bridge_dir(resources: Option<PathBuf>) -> PathBuf {
-    if let Ok(dir) = std::env::var("OPENSKYDIVE_BRIDGE_DIR") {
+    if let Ok(dir) = std::env::var("VAYUN_BRIDGE_DIR") {
         return PathBuf::from(dir);
     }
     let bundled = resources.map(|dir| without_verbatim_prefix(dir).join("bridge"));
@@ -280,18 +280,18 @@ mod bridge_dir_tests {
     fn the_resource_folder_loses_the_verbatim_prefix_the_driver_cannot_start_from() {
         let plain = |text: &str| without_verbatim_prefix(PathBuf::from(text));
         assert_eq!(
-            plain(r"\\?\C:\Users\me\AppData\Local\openSkydive"),
-            PathBuf::from(r"C:\Users\me\AppData\Local\openSkydive")
+            plain(r"\\?\C:\Users\me\AppData\Local\Vayun"),
+            PathBuf::from(r"C:\Users\me\AppData\Local\Vayun")
         );
         assert_eq!(
-            plain(r"\\?\UNC\server\share\openSkydive"),
-            PathBuf::from(r"\\server\share\openSkydive")
+            plain(r"\\?\UNC\server\share\Vayun"),
+            PathBuf::from(r"\\server\share\Vayun")
         );
         // Paths without the prefix, and prefixed ones with no plain equivalent, stay as they are.
         for kept in [
-            r"C:\Program Files\openSkydive",
-            "/Applications/openSkydive.app/Contents/Resources",
-            r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\openSkydive",
+            r"C:\Program Files\Vayun",
+            "/Applications/Vayun.app/Contents/Resources",
+            r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\Vayun",
         ] {
             assert_eq!(plain(kept), PathBuf::from(kept));
         }

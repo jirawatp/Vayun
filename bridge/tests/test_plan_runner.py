@@ -758,7 +758,7 @@ async def test_a_read_that_raises_ends_the_plan_as_a_failed_read():
 
 async def test_a_step_or_read_that_raises_with_a_local_path_does_not_give_the_path_to_the_model():
     """An error's words can name this computer's folders; the model, which may be a remote one, gets them without."""
-    missing = FileNotFoundError(2, "No such file", "/Users/alice/.openskydive/computer-use/x")
+    missing = FileNotFoundError(2, "No such file", "/Users/alice/.vayun/computer-use/x")
     desktop = Calculator()
     act = desktop.act
 

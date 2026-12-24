@@ -1,6 +1,6 @@
 # Builds the Windows screen stream helper (bridge/native/screen-stream-win) that
 # bridge/openskydive_bridge/screen_stream.py starts.
-# Output: build/native/screen-stream-win/openskydive-screen-stream.exe (Windows 10 2004 or later: the helper
+# Output: build/native/screen-stream-win/vayun-screen-stream.exe (Windows 10 2004 or later: the helper
 # turns the cursor off in the capture, which the WinRT metadata has from 2004).
 #
 # Needs nothing to install: it compiles with the .NET Framework 4.8 C# compiler that ships with Windows, against
@@ -22,7 +22,7 @@ foreach ($path in @($compiler) + $references) {
 }
 $out = Join-Path $root "build\native\screen-stream-win"
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$exe = Join-Path $out "openskydive-screen-stream.exe"
+$exe = Join-Path $out "vayun-screen-stream.exe"
 $arguments = @("/nologo", "/target:exe", "/platform:x64", "/optimize+", "/out:$exe") +
     ($references | ForEach-Object { "/reference:$_" }) +
     @((Join-Path $root "bridge\native\screen-stream-win\ScreenStream.cs"))

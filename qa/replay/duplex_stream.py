@@ -90,7 +90,7 @@ async def replay(args):
             factory = lambda: ScriptedQwen(args.language)
             live = LiveVoice(factory, hands, em, cap_usd_per_hour=args.cap)
         else:
-            env = dict(os.environ, OPENSKYDIVE_LIVE_BACKEND=provider)
+            env = dict(os.environ, VAYUN_LIVE_BACKEND=provider)
             factory = lambda: realtime_backend.create_backend(env)
             live = LiveVoice(factory, hands, em, cap_usd_per_hour=args.cap,
                              detector_factory=speech_detect.default_detector,

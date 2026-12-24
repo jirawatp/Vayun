@@ -1,17 +1,17 @@
-"""Manual check on Linux (X11): openSkydive's edge ring takes no click, the screen stream may lie under it, and the bar
+"""Manual check on Linux (X11): Vayun's edge ring takes no click, the screen stream may lie under it, and the bar
 is no taller than what it shows.
 
-Run it while the ring shows (a task is running, or the app's demo mode, OPENSKYDIVE_FAKE=1), on the desktop the
+Run it while the ring shows (a task is running, or the app's demo mode, VAYUN_FAKE=1), on the desktop the
 app is on: python3 qa/live/linux_ring_check.py. Standard library only; it loads libX11, libXext and libXtst.
 
-For every window titled "openSkydive ring" (and "openSkydive ink" when it is up) it reads, from the X server:
+For every window titled "Vayun ring" (and "Vayun ink" when it is up) it reads, from the X server:
 - the input shape of the window and of its top-level window (the window manager's frame, or itself): it must be
   empty, 0 rectangles. tao's own click-through leaves 1 by 1 px; the screen stream helper (--own-pid) lets a
   strip lie over the window it streams only when its top level's input shape is empty;
 - its size: a strip's thinner side must be at most THIN_MOST px (the helper's limit);
 - where the pointer lands at the middle of each strip: the X server must put it in a window that is not the
   strip's. This moves the pointer (XTest) and puts it back after; --no-pointer leaves it alone.
-There must be four strips, all mapped. The bar (the window titled "openSkydive"), when it is mapped, must be less than
+There must be four strips, all mapped. The bar (the window titled "Vayun"), when it is mapped, must be less than
 BAR_BELOW px tall: while a task acts it shows a 48 px pill, and GTK keeps a window that is not resizable at least
 200 px tall, whose clear part then lies over the window being worked on (run it while the pill shows, not while a
 question is open). It prints one line per check and exits 0 when all pass, 1 when one fails,
@@ -31,11 +31,11 @@ import ctypes.util
 import sys
 import time
 
-TITLES = ("openSkydive ring", "openSkydive ink")
+TITLES = ("Vayun ring", "Vayun ink")
 STRIPS = 4
 THIN_MOST = 32  # px, as THIN_MOST in bridge/native/screen-stream-linux/screen_stream.c
 SHAPE_INPUT = 2  # ShapeInput
-BAR = "openSkydive"
+BAR = "Vayun"
 BAR_BELOW = 150  # px: under GTK's 200 px floor for a window that is not resizable, over the pill at a scale of 2
 VANISHED = {3: "BadWindow", 8: "BadMatch", 9: "BadDrawable"}  # X error codes when a window closed while being read
 REQUESTS = {3: "GetWindowAttributes", 14: "GetGeometry", 15: "QueryTree", 20: "GetProperty", 38: "QueryPointer",
@@ -258,7 +258,7 @@ def main():
         return 2
     windows = read(x, not a.no_pointer)
     if not any(w["title"] == TITLES[0] for w in windows):
-        print("FAIL  no window titled 'openSkydive ring': show the ring first (a running task, or OPENSKYDIVE_FAKE=1)")
+        print("FAIL  no window titled 'Vayun ring': show the ring first (a running task, or VAYUN_FAKE=1)")
         return 2
     results = verdict(windows) + [x.error_check()]
     for ok, line in results:

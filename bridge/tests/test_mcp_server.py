@@ -107,9 +107,9 @@ async def test_act_tells_the_calling_agent_how_it_is_checked_and_shown():
     assert sorted(tools["act"].inputSchema["required"]) == ["code", "title"]
 
 
-async def test_every_tool_says_what_it_does_to_openskydive():
+async def test_every_tool_says_what_it_does_to_vayun():
     tools = await build_server(RemoteControl(absent), EVERY_TOOL_SET).list_tools()
-    assert all("openSkydive" in tool.description for tool in tools)
+    assert all("Vayun" in tool.description for tool in tools)
 
 
 async def test_run_task_tells_the_calling_agent_what_to_expect():
@@ -160,7 +160,7 @@ async def test_status_stop_and_mode_reach_the_app():
 async def test_without_the_app_the_tool_fails_with_what_to_do():
     with pytest.raises(ToolError) as error:
         await build_server(RemoteControl(absent), EVERY_TOOL_SET).call_tool("run_task", {"text": "Export this report"})
-    assert "openSkydive is not running, or MCP is off in Settings → Privacy and safety" in str(error.value)
+    assert "Vayun is not running, or MCP is off in Settings → Privacy and safety" in str(error.value)
 
 
 async def test_a_busy_app_fails_the_tool_with_a_plain_sentence():
@@ -169,7 +169,7 @@ async def test_a_busy_app_fails_the_tool_with_a_plain_sentence():
         server, remote = serving(app)
         with pytest.raises(ToolError) as error:
             await server.call_tool("run_task", {"text": "Export this report"})
-        assert "openSkydive is busy with another task" in str(error.value)
+        assert "Vayun is busy with another task" in str(error.value)
         await remote.close()
 
 
@@ -180,7 +180,7 @@ async def test_the_program_finds_the_app_through_its_file_and_serves_the_tools(t
         program = StdioServerParameters(
             command=sys.executable,
             args=["-m", "openskydive_bridge.mcp_server"],
-            env={"OPENSKYDIVE_MCP_FILE": str(location), "PATH": os.environ.get("PATH", "")},
+            env={"VAYUN_MCP_FILE": str(location), "PATH": os.environ.get("PATH", "")},
         )
         async with stdio_client(program) as (reading, writing), ClientSession(reading, writing) as session:
             await session.initialize()

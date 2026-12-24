@@ -172,7 +172,7 @@ class Tests(unittest.TestCase):
                     model_proxy, "handler", wraps=model_proxy.handler) as upstream:
                 with self.assertRaises(InterruptedError):
                     run_cassettes.run("calc", record)
-            self.assertEqual(worker.call_args.kwargs["env"]["OPENSKYDIVE_MODEL"], run_cassettes.RECORDED_MODEL)
+            self.assertEqual(worker.call_args.kwargs["env"]["VAYUN_MODEL"], run_cassettes.RECORDED_MODEL)
             self.assertEqual([call.args[0] for call in upstream.call_args_list], upstreams)
 
     def test_reject_private_response(self):

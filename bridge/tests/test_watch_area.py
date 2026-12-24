@@ -583,7 +583,7 @@ def test_a_model_that_cannot_run_ends_it_with_no_local_folder_in_what_the_model_
 
     class Broken(Model):
         def locate(self, image, description):
-            raise BackendError("model.safetensors in /Users/someone/.cache/openskydive is not the pinned revision")
+            raise BackendError("model.safetensors in /Users/someone/.cache/vayun is not the pinned revision")
 
     desk = Desk([{"lit": (2, 3)}])
     done = go(loop(desk, model=Broken))
@@ -1256,7 +1256,7 @@ def test_another_app_in_front_by_the_sources_word_ends_it_before_the_click():
     assert done.ended == "front_changed" and done.clicks == 2
     stream = FrontStream(desk := StreamDesk([{"lit": (2, 3)}]), [{"lit": (2, 3)}] + moving(6, start=3), [(True, None)])
     done = go(loop(desk, frames=stream.open, front=lambda: 5), most=5)
-    assert done.ended == "front_changed" and done.clicks == 1  # openSkydive's own bar, or none: not the app
+    assert done.ended == "front_changed" and done.clicks == 1  # Vayun's own bar, or none: not the app
 
 
 def test_the_area_question_reaches_the_bridges_authorizer_through_the_agent_with_its_picture_text_and_target():

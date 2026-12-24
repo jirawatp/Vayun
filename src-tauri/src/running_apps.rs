@@ -23,10 +23,14 @@ pub fn parse(output: &str) -> Option<Vec<String>> {
 }
 
 pub fn list(bridge_dir: &Path) -> Result<Vec<String>, String> {
+    list_with(bridge_dir, LISTER)
+}
+
+fn list_with(bridge_dir: &Path, script: &str) -> Result<Vec<String>, String> {
     let python = python(bridge_dir, cfg!(windows));
     let dir = bridge_dir.to_string_lossy();
     let mut args = python.flags.to_vec();
-    args.extend(["-c", LISTER, &dir]);
+    args.extend(["-c", script, &dir]);
     let output = run_with_timeout(&python.program.to_string_lossy(), &args, TIMEOUT)
         .ok_or_else(|| "Couldn't list the running apps: run scripts/start.sh once to set up the agent.".to_string())?;
     parse(&output).ok_or_else(|| "Couldn't read the list of running apps.".to_string())
@@ -54,7 +58,19 @@ mod tests {
         if !bridge.join(".venv").is_dir() {
             return;
         }
-        let names = list(&bridge).unwrap();
-        assert!(names.iter().all(|name| !name.is_empty()), "{names:?}");
+        // Keep the real interpreter, lister, stdout and parser. Never enumerate personal
+        // windows in a unit test or depend on permission to run the native helper.
+        let fake = r#"
+import sys, types
+class Computer:
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def list_apps(self):
+        return [dict(display_name=name, is_running=running) for name, running in
+                [('Notes', True), ('', True), ('Mail', False), ('Notes', True), ('สมุด', True)]]
+sys.modules['computer_use'] = types.SimpleNamespace(Computer=Computer)
+"#;
+        let names = list_with(&bridge, &format!("{fake}\n{LISTER}")).unwrap();
+        assert_eq!(names, ["Notes", "สมุด"]);
     }
 }

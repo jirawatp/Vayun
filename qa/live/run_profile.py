@@ -204,7 +204,7 @@ def read_logs(folder: Path, known: set[Path]) -> list[list[dict]]:
 
 def log_folder(env: Mapping[str, str], out: Path, label: str) -> Path:
     """Where the bridge writes its run logs: the folder already set for it, or one of this benchmark's own."""
-    chosen = env.get("OPENSKYDIVE_RUN_LOGS")
+    chosen = env.get("VAYUN_RUN_LOGS")
     return Path(chosen).expanduser() if chosen else out / f"{label}.logs"
 
 

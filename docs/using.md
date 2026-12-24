@@ -1,6 +1,6 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
-# Use openSkydive
+# Use Vayun
 
 ## Modes
 
@@ -36,7 +36,7 @@ notes change no confirmation. *Never send notes* keeps them stored and sends non
 
 ### How sure is "asks first"?
 
-openSkydive judges whether a step is risky only from the words the agent uses to describe it. This catches most
+Vayun judges whether a step is risky only from the words the agent uses to describe it. This catches most
 risky steps and misses some. For a hard guarantee, turn on Settings → Privacy and safety → *Ask before every
 click or keystroke*. With it on, every step that changes anything waits for you.
 
@@ -90,7 +90,7 @@ Settings → Appearance has three choices, each independent of the others:
 
 - **Show mascot** (on by default): Glide the owl sits in the bottom-right corner and shows by its pose how the task is
   going. Click it to open the bar, or drag it anywhere on the screen; it stays there. Right-click it and choose
-  **Hide until next start** to send it away until you open openSkydive again, or until you turn **Show mascot** off
+  **Hide until next start** to send it away until you open Vayun again, or until you turn **Show mascot** off
   and on. While the agent clicks and types, clicks pass through it.
 - **Bar position**: **Top of screen** (default) or **Under the menu bar icon** (**By the tray icon** on Windows). On
   Linux the bar opens at the top either way. When a step uses the shared mouse, its clicks pass through the bar for
@@ -125,7 +125,8 @@ on again with the microphone button: it listens once the box has no text you typ
 ### My language
 
 Settings → Appearance → **My language**: Automatic (the default), English, 中文（简体）, 日本語, 한국어, Español,
-Français or Deutsch. Automatic leaves each model to tell your language from what you say and type. Pick yours when it
+Français, Deutsch or ไทย (Thai, `th-TH`). Speech support depends on the provider.
+Automatic leaves each model to tell your language from what you say and type. Pick yours when it
 guesses wrong, for example when a short English request gets Chinese steps, or when cloud voice writes "继续" as "繼續"
 or hears "click it" as another language. A picked language:
 

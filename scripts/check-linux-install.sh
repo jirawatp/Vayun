@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Installs a built openSkydive .deb with apt, as a user does, checks what the installed app runs, and removes it.
-# Usage: scripts/check-linux-install.sh path/to/openSkydive.deb
+# Installs a built Vayun .deb with apt, as a user does, checks what the installed app runs, and removes it.
+# Usage: scripts/check-linux-install.sh path/to/Vayun.deb
 # Needs sudo (asks for your password twice: install, remove) and an X display (DISPLAY; xvfb-run in CI).
-# It installs and then removes the package: if openSkydive was already installed, it is removed afterwards.
+# It installs and then removes the package: if Vayun was already installed, it is removed afterwards.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 deb="$(realpath "$1")"
@@ -16,7 +16,7 @@ dpkg -s "$pkg" | grep -E '^(Status|Version):'
 
 bridge="$(dpkg -L "$pkg" | grep -E '^/usr/lib/[^/]+/bridge$' | head -n 1)"
 app="$(dpkg -L "$pkg" | grep -E '^/usr/bin/[^/]+$' | head -n 1)"
-helper="$bridge/screen-stream-linux/openskydive-screen-stream"
+helper="$bridge/screen-stream-linux/vayun-screen-stream"
 echo "app: $app"
 echo "bridge: $bridge"
 
@@ -26,7 +26,7 @@ ls -l "$helper"
 ldd "$helper" | grep -E 'not found' && { echo "the helper misses a library" >&2; exit 1; }
 
 step "The installed runtime is complete, and its bridge runs the installed helper"
-PYTHONPATH="$bridge" OPENSKYDIVE_CHECK_SCREEN_STREAM=1 "$bridge/runtime/bin/python3" -B -s "$ROOT/scripts/check_runtime.py"
+PYTHONPATH="$bridge" VAYUN_CHECK_SCREEN_STREAM=1 "$bridge/runtime/bin/python3" -B -s "$ROOT/scripts/check_runtime.py"
 
 step "The agent's desktop driver loads on the system python3 ($(/usr/bin/python3 -V 2>&1))"
 driver="$(echo "$bridge"/runtime/lib/python3.*/site-packages/computer_use/_resources/os_adapter/linux/.build/runtime)"

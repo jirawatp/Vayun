@@ -71,8 +71,8 @@ def test_the_start_of_an_app_s_name_names_it_when_no_other_app_shares_it():
     assert choose_app([("Google Chrome", 1), ("Google Chrome for Testing", 1)], "In Google Chrome, reload") == "Google Chrome"
 
 
-def test_openskydive_itself_is_never_looked_at():
-    assert choose_app([("openSkydive", 1), ("openSkydive Duplex", 1)], "show openSkydive and openSkydive Duplex") is None
+def test_vayun_itself_is_never_looked_at():
+    assert choose_app([("Vayun", 1), ("Vayun Duplex", 1)], "show Vayun and Vayun Duplex") is None
 
 
 def test_the_look_is_a_whole_tree_read_the_driver_shows_itself():

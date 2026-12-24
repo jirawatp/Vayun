@@ -5,7 +5,7 @@ It is written for finding where a run's time went (preparing, the model, the dri
 run and check), not for replaying it, so it holds no user content: no task text, typed text,
 code, window title or tree, only their lengths where a length helps.
 
-Vayun writes timings only when OPENSKYDIVE_RUN_LOGS names a folder.
+Vayun writes timings only when VAYUN_RUN_LOGS names a folder.
 Writing never fails a run: a file that cannot
 be written is given up on, once, with a log line.
 """
@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable, Mapping
 
-VARIABLE = "OPENSKYDIVE_RUN_LOGS"
+VARIABLE = "VAYUN_RUN_LOGS"
 MAX_AGE = 7 * 24 * 3600  # seconds a run is kept; older ones go when a new one starts
 KEEP = 2000  # and at most this many runs, the oldest going first: a bound on the folder, not the usual limit
 SUFFIX = ".jsonl"

@@ -1,9 +1,33 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
 # Privacy: what leaves your computer
 
-This page describes what openSkydive sends, to whom, and what it keeps on your computer. The
+This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
+
+## First launch and boundaries
+
+Vayun starts in **Demo** with scripted responses, no model and no desktop actions. Confirm All, risk checks
+and pause on input are enabled. The microphone, cloud voice, voice approvals, task history, MCP and
+update checks start off. Switching to a real model changes what the agent can see and do. Confirm All
+covers proposed actions. It does not promise approval before each model request or background read.
+
+The bundle ID and keychain service are both `com.jirawatp.vayun`. Vayun does not import openSkydive
+settings or keychain entries. Provider environment variables can still be shared in a real session.
+A bridge launched from the app in Demo or with the [read-only task policy](task-policy.md) receives a
+limited environment without provider keys, Python path overrides, tracing variables or inherited HTTP proxies.
+The restricted profile also prevents the app from opening its MCP listener, recording history or polling updates.
+
+On Windows a [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+bounds the lifetime of the Demo and restricted bridges and workers created in the job. The app attaches
+it after process creation, before sending any task. If attachment fails the app stops that bridge.
+Closing the job ends associated processes. This cannot prevent a process from reading files, opening
+network connections or reaching the desktop. Neither the job nor Private mode provides an OS sandbox.
+Use a disposable VM with synthetic files, no shared clipboard and blocked egress when testing untrusted tasks.
+
+Treat instructions inside web pages, screenshots and documents as untrusted data. Check the application,
+recipient, amount and exact operation before authorizing a send, transfer, purchase, deletion or settings
+change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot undo an action already sent.
 
 ## Model providers
 
@@ -14,24 +38,24 @@ This page describes what openSkydive sends, to whom, and what it keeps on your c
   Outside Private mode, a task's first request also carries the names of the apps running then (each with its other
   names and its number of open windows, not their window titles), and, when the request names one app, that app's
   accessibility text, read before the model asks for it. On macOS, with Cloud voice, a closed app a spoken request
-  names may be opened for that read (`OPENSKYDIVE_OPEN_FIRST=0` turns this off).
+  names may be opened for that read (`VAYUN_OPEN_FIRST=0` turns this off).
   Only the provider you select gets these requests, at the address below, with the key from the variable named beside it:
 
   | Provider | Address | Key |
   | --- | --- | --- |
-  | OpenRouter (the default) | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+  | OpenRouter (optional) | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
   | Anthropic | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
   | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
   | Google | `https://generativelanguage.googleapis.com/v1beta/openai/` | `GEMINI_API_KEY` |
   | DeepSeek | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
   | Ollama | `http://localhost:11434/v1` (your computer) | none |
   | LM Studio | `http://localhost:1234/v1` (your computer) | none |
-  | Custom server | the address you enter | `OPENSKYDIVE_API_KEY`, optional |
+  | Custom server | the address you enter | `VAYUN_API_KEY`, optional |
 
-  OpenRouter passes a request on to a company that runs the model you chose. For the default, `qwen/qwen4-35b-a3b`, openSkydive names
-  the companies to try first (PrimeIntellect, Inworld, DeepInfra). `OPENSKYDIVE_HOSTS` names others, or `default` none.
+  OpenRouter passes a request on to a company that runs the model you chose. For the OpenRouter example, `qwen/qwen4-35b-a3b`, Vayun names
+  the companies to try first (PrimeIntellect, Inworld, DeepInfra). `VAYUN_HOSTS` names others, or `default` none.
 - **Early start** (off by default; **Settings → Privacy and safety → Start while I am still speaking (experimental)** turns it
-  on for Cloud voice, and `OPENSKYDIVE_EARLY_START=1` for a bridge run without the app) sends your task model the words
+  on for Cloud voice, and `VAYUN_EARLY_START=1` for a bridge run without the app) sends your task model the words
   of a sentence while you still say it, from its first three words on, when no task runs. This includes words meant for
   somebody else in the room: whether they were a request is decided only at the end of the sentence. On macOS, and on
   Windows with a realtime task model, the bridge also reads the window in front at once and names that app to the model. The window's text goes to the model only after
@@ -39,21 +63,21 @@ This page describes what openSkydive sends, to whom, and what it keeps on your c
   sentence is over while the model still answers, it is asked again at once with the whole sentence. After a click that
   changed nothing, a "done" is asked about once more. With OpenRouter, an answer that takes over three seconds is asked for
   a second time. These requests go to the same provider and are paid for like any other.
-- **A custom server** receives the same model requests, and `OPENSKYDIVE_API_KEY` if it is set, at the address you enter.
+- **A custom server** receives the same model requests, and `VAYUN_API_KEY` if it is set, at the address you enter.
   The address is kept in `settings.json` on your computer.
 - **The Qwen brain** is off by default. Only **Settings → Models → How tasks run → Another realtime model → Qwen Omni (realtime)** turns
   it on in the app, never another agent, a shortcut or something said; it cannot be picked without the DashScope
   variables below, and it is never used in Private mode, where your configured model runs, or in Demo. A change applies from the
   next task, and the panel shows which model a task uses. The app then hands `DASHSCOPE_API_KEY`,
   `DASHSCOPE_REGION` and `DASHSCOPE_WORKSPACE_ID` from your environment or login shell to the bridge it starts; they
-  are not written to any file. A bridge run on its own (QA) is turned on by `OPENSKYDIVE_BRAIN=qwen-omni` instead.
+  are not written to any file. A bridge run on its own (QA) is turned on by `VAYUN_BRAIN=qwen-omni` instead.
   It replaces the jiuwen agent's configured model for desktop tasks. Each action of a task then sends
   the request and what the action read back, the app's window tree as text and a screenshot of that app's window,
   to the selected Alibaba Cloud workspace at `{workspace}.{region}.maas.aliyuncs.com` over WebSocket
   (`qwen3.8-omni-flash-realtime`, `DASHSCOPE_API_KEY` in the Authorization header, `DASHSCOPE_WORKSPACE_ID` and
   `DASHSCOPE_REGION` as for Cloud voice). Each screenshot rides on 0.2 s of silence, because the realtime API takes
   pictures only with audio; no microphone audio is sent by the brain. Every action still runs through the jiuwen
-  agent's computer-use tool and asks first as any model's would. Spending stops at `OPENSKYDIVE_BRAIN_CAP_USD`
+  agent's computer-use tool and asks first as any model's would. Spending stops at `VAYUN_BRAIN_CAP_USD`
   (3 dollars by default) per bridge run.
 - **My language**, when you pick one in Settings → Appearance, goes only to providers you already use: its name with
   each request to the task model's provider (and to the Qwen brain), and a language hint to GPT Realtime, OpenRouter
@@ -64,11 +88,11 @@ This page describes what openSkydive sends, to whom, and what it keeps on your c
   said. It cannot be picked without a Gemini API key or on Linux, and it is never used in Private mode or Demo. While it is picked,
   the app hands `GEMINI_API_KEY` from your environment, login shell or keychain to the bridge it starts, for typed tasks
   too and whichever voice you use. A key you paste there is kept in the system keychain. A bridge run on its own (QA) is
-  turned on by `OPENSKYDIVE_BRAIN=gemini-live` instead. The session that Cloud voice opens with Google then also chooses
+  turned on by `VAYUN_BRAIN=gemini-live` instead. The session that Cloud voice opens with Google then also chooses
   the desktop actions. For each action Google gets the request, the window tree of the task's app as text and a screenshot of that window, beside your speech. The two
   picture switches of Cloud voice do not limit these screenshots. A typed task opens the session too, without microphone
   audio. Only your own speech can start, change, stop or approve a task: the bridge refuses these calls when they come
-  from a turn about the screen. The actions stop at `OPENSKYDIVE_BRAIN_CAP_USD`, and the voice has the hourly limit
+  from a turn about the screen. The actions stop at `VAYUN_BRAIN_CAP_USD`, and the voice has the hourly limit
   described below. With early start on, Google gets the names of the running apps with your
   first words, and the text and picture of the window in front only after the sentence proved to be a request. Up to 35
   seconds of the sentence you are saying are then kept in memory.
@@ -76,12 +100,12 @@ This page describes what openSkydive sends, to whom, and what it keeps on your c
   that recognizer heard nothing, or when the sentence has an amount, an account or a number of three or more digits. If
   Google returns no transcript of a sentence with such a number, the task pauses, reads the number back and waits for your yes.
 - **Local Qwen4 with a short prompt** (experimental) is off by default, and there is no switch for it in the app: a
-  bridge is started with `OPENSKYDIVE_BRAIN=qwen4-local`. It sends the request, window text and screenshots to the
-  model server at `OPENSKYDIVE_API_BASE`, and only an address on this computer is accepted. Cloud voice, when it is on,
+  bridge is started with `VAYUN_BRAIN=qwen4-local`. It sends the request, window text and screenshots to the
+  model server at `VAYUN_API_BASE`, and only an address on this computer is accepted. Cloud voice, when it is on,
   still sends what you say to its provider.
 - **Your keys** stay in the system keychain (or your environment) and go only to the provider they belong to. The
   keychain is Keychain on macOS, Credential Manager on Windows and Secret Service on Linux, and the entries are
-  under `dev.thinkflowlab.openskydive`. openSkydive can replace a saved key but never deletes one: remove it in the
+  under `com.jirawatp.vayun`. Vayun can replace a saved key but never deletes one: remove it in the
   keychain itself.
 - **Setup on Windows and Linux** looks for every listed provider's key and shows the variable's name and where the key was
   found, never the key. **Check again** reads those variables again, and the ones Qwen and a custom server need: from your
@@ -93,7 +117,7 @@ This page describes what openSkydive sends, to whom, and what it keeps on your c
   The bridge sees every variable the app itself was started with, whatever you pick.
 - **The speech models for Cloud voice** are downloaded from `github.com` (which redirects to GitHub's file servers) when
   you click **Download**, and at no other time. The request has no key and nothing about you or your tasks. The files are
-  kept in `~/.cache/openskydive/voice`, with an empty `download.lock` that keeps two downloads apart.
+  kept in `~/.cache/vayun/voice`, with an empty `download.lock` that keeps two downloads apart.
 - **The setup check** (`--doctor`) sends nothing to a model unless you add `--ping`. It then sends the selected provider
   one short fixed request with your key ([setup check](setup-check.md)).
 - **Notes for one app** stay on your computer, in `app-notes.json`. An app's notes go to the model provider with a
@@ -107,22 +131,22 @@ This page describes what openSkydive sends, to whom, and what it keeps on your c
   that the agent works through. Accessibility lets it read the text and controls of your apps, and click and type in
   them. Screen Recording lets it take pictures of windows and of the screen.
 - **Screen Recording for the screen stream on macOS** is a second, separate permission. macOS lists it as
-  `OpenSkydiveScreenStream`. It is asked for only when the area mode of `watch_and_click` first needs it
+  `VayunScreenStream`. It is asked for only when the area mode of `watch_and_click` first needs it
   ([the screen stream](local-model.md#the-screen-stream-macos)).
-- **Microphone and Speech Recognition on macOS** go to openSkydive. Dictation needs both, and Cloud voice needs the
+- **Microphone and Speech Recognition on macOS** go to Vayun. Dictation needs both, and Cloud voice needs the
   microphone. macOS asks the first time you use them.
-- **Windows and Linux** have no permission for openSkydive to request for reading the screen, clicking or typing. On
+- **Windows and Linux** have no permission for Vayun to request for reading the screen, clicking or typing. On
   Windows, voice depends on the microphone settings of the system.
 
-## Files openSkydive keeps on your computer
+## Files Vayun keeps on your computer
 
-openSkydive's own files are in its application data, a folder named `dev.thinkflowlab.openskydive`:
+Vayun's own files are in its application data, a folder named `com.jirawatp.vayun`:
 
 | System | Folder |
 | --- | --- |
-| macOS | `~/Library/Application Support/dev.thinkflowlab.openskydive` |
-| Windows | `%APPDATA%\dev.thinkflowlab.openskydive` |
-| Linux | `~/.config/dev.thinkflowlab.openskydive` for `settings.json`, `bar-spot.json` and `mascot-spot.json`, `~/.local/share/dev.thinkflowlab.openskydive` for the rest |
+| macOS | `~/Library/Application Support/com.jirawatp.vayun` |
+| Windows | `%APPDATA%\com.jirawatp.vayun` |
+| Linux | `~/.config/com.jirawatp.vayun` for `settings.json`, `bar-spot.json` and `mascot-spot.json`, `~/.local/share/com.jirawatp.vayun` for the rest |
 
 | File | What it has |
 | --- | --- |
@@ -133,33 +157,24 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
 | `history.jsonl` | Your history, described below. |
 | `mcp.json` | The port and token for other agents, described below. |
 | `live-voice-spend.jsonl` | What Cloud voice cost and when ([Cloud voice](#cloud-voice)). |
-| `runs` | The run logs, described below. |
 
-- **History** stays on your computer and keeps no screenshots. It is on by default. For each finished task it keeps your
+- **History** stays on your computer and keeps no screenshots. It is off by default. When enabled, for each finished task it keeps your
   request in full, the mode, how the task ended, the agent's summary, the number of steps, the time and the duration.
   The summary can name what was on your screen. The file is plain text and has no size limit; Settings shows
   the latest 200 tasks. Private mode writes nothing to it. Turning off **Settings → Privacy and safety → Keep history**
   stops new entries and keeps the old ones. **Settings → History → Clear history** deletes the file.
-- **The connection file for other agents**, `mcp.json`, exists only after you turn on *Let other agents use openSkydive
+- **The connection file for other agents**, `mcp.json`, exists only after you turn on *Let other agents use Vayun
   (MCP)*. It has the port of the local socket and a token. A program that can read the file can start tasks and drive
-  apps through openSkydive. On macOS and Linux only your user account can read it (mode `0600`); on Windows it has the
+  apps through Vayun. On macOS and Linux only your user account can read it (mode `0600`); on Windows it has the
   access rights of your user folder. The token is new each time the app starts or you turn the setting on. Turning the
   setting off deletes the file. Quitting leaves it, with a token that no longer works.
-  `OPENSKYDIVE_MCP_FILE` names another place for it. `live-voice-spend.jsonl` and, unless `OPENSKYDIVE_RUN_LOGS` names a
-  folder, `runs` then go to the same folder as that file.
-- **Run logs** of the agent stay on your computer: one JSONL file per task, kept 7 days (at most 2000), in the `runs` folder of
-  openSkydive's application data (`~/Library/Application Support/dev.thinkflowlab.openskydive/runs` on macOS). They hold timings, step kinds, what paused or resumed the task (your mouse or keyboard, a button, your voice), the model's id, token counts and generation ids, not your task, window titles, trees or code; typed
-  text only by its length. `OPENSKYDIVE_RUN_LOGS=off` turns them off, and a folder name there moves them.
-- **The driver's own log** is a second log, kept apart from the run logs, and it also stays on your computer. The
-  computer-use driver writes one JSONL file per session to `.computer-use/logs` in your user folder
-  (`~/.computer-use/logs`; on Windows `%USERPROFILE%\.computer-use\logs`). It holds the code of every step. Text
-  the agent types is part of that code and is kept in plain text, a password or a private message included. It
-  also holds the titles and text the agent read from your windows. It holds no pictures. Private mode does not
-  turn it off, and openSkydive has no setting for it. On macOS and Linux other users of the computer cannot read
-  the files: the driver creates the folder with mode `0700` and each file with mode `0600`. On Windows they have
-  the access rights of your user folder. The driver never deletes these files and sets no limit on their number
-  or size, which can reach many gigabytes, and uninstalling openSkydive leaves them. To remove them, quit openSkydive and delete the files in
-  that folder.
+  `VAYUN_MCP_FILE` names another place for it. The voice spending ledger follows that folder.
+- **Timing logs** are off unless `VAYUN_RUN_LOGS` explicitly names a folder. They can include the model ID,
+  timings, token counts, generation IDs, action kinds and text lengths. Old files are pruned on a new run
+  after seven days or at 2,000 files. Restrict access to the folder. The task policy disables these logs.
+- **Driver journal** recording is disabled by patch 0009 even if a directory is supplied. The bridge checks the
+  worker cleanup and journal revision markers before connecting. These checks do not authenticate the whole
+  driver. Existing logs from other versions remain untouched. Temporary files can still contain observed text.
 - **The driver's temporary files:** when the window text it has read outgrows its memory limit, the driver writes the
   older part, compressed, to a folder named `computer-use-delivered-…` in the system's temporary folder. It removes
   the folder when its worker exits normally; a worker that is killed can leave it. It also makes small lock files and
@@ -167,26 +182,26 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
 - **The installed app's copy of the driver** is unpacked to `~/.computer-use/runtime` the first time it is needed. On macOS
   it includes **Jiuwen CUA**, the helper that has the Accessibility and Screen Recording permissions. On Windows the
   folder is used only when the driver cannot run from the app's own folder. It has programs and none of your data. It
-  stays after you remove openSkydive: delete the folder, and on macOS remove Jiuwen CUA from both permission lists.
-- **The screen stream's helper** on macOS is copied from the app to `~/Library/Application Support/openSkydive/` the first
+  stays after you remove Vayun: delete the folder, and on macOS remove Jiuwen CUA from both permission lists.
+- **The screen stream's helper** on macOS is copied from the app to `~/Library/Application Support/Vayun/` the first
   time it is needed. It is a program and has none of your data.
-- **The local models** are files you download yourself. `~/.cache/openskydive/locate` has links to the files of the
-  [local model](local-model.md) and the result of checking them, and `~/.cache/openskydive/voice` has the speech models
+- **The local models** are files you download yourself. `~/.cache/vayun/locate` has links to the files of the
+  [local model](local-model.md) and the result of checking them, and `~/.cache/vayun/voice` has the speech models
   for Cloud voice. Neither has any of your data.
 - **The webview** that draws the windows keeps its own cache. On macOS it is in a folder named after the app in
-  `~/Library/WebKit` and in `~/Library/Caches`. openSkydive stores nothing of yours in it.
-- **Test logs of the Qwen brain** are written only if you set a variable that names a file. `OPENSKYDIVE_BRAIN_LOG`
-  gets counts, timings and errors. `OPENSKYDIVE_BRAIN_TRACE` gets your request, the model's actions, the text they
+  `~/Library/WebKit` and in `~/Library/Caches`. Vayun stores nothing of yours in it.
+- **Test logs of the Qwen brain** are written only if you set a variable that names a file. `VAYUN_BRAIN_LOG`
+  gets counts, timings and errors. `VAYUN_BRAIN_TRACE` gets your request, the model's actions, the text they
   returned and, in a folder beside the file, every picture the model was given. Do not set it on a computer with private content.
-- **Running from source** puts the computer-use driver in `~/.openskydive/computer-use`. The setup fetches it from GitHub and
+- **Running from source** puts the computer-use driver in `~/.vayun/computer-use`. The setup fetches it from GitHub and
   the packages from PyPI, npm and crates.io.
-- **What uninstalling leaves** on Windows: openSkydive's own files, listed above, in
-  `%APPDATA%\dev.thinkflowlab.openskydive` (ticking "Delete the application data" in the uninstaller removes them),
+- **What uninstalling leaves** on Windows: Vayun's own files, listed above, in
+  `%APPDATA%\com.jirawatp.vayun` (ticking "Delete the application data" in the uninstaller removes them),
   the driver's log, `%USERPROFILE%\.computer-use\runtime` if it was used, your keys in Credential Manager,
-  the files in `%USERPROFILE%\.cache\openskydive`, any PyTorch you added for the local model in
-  `%LOCALAPPDATA%\openSkydive\bridge` ([how to remove it](local-model.md#with-the-installed-app)), and the
+  the files in `%USERPROFILE%\.cache\vayun`, any PyTorch you added for the local model in
+  `%LOCALAPPDATA%\Vayun\bridge` ([how to remove it](local-model.md#with-the-installed-app)), and the
   local model's files in the Hugging Face cache, which other programs share. The webview's own data
-  (`EBWebView`, about 30 MB in `%LOCALAPPDATA%\dev.thinkflowlab.openskydive`) goes with the app.
+  (`EBWebView`, about 30 MB in `%LOCALAPPDATA%\com.jirawatp.vayun`) goes with the app.
 - **Demo recordings** are opt-in developer files. Running the Linux demo with `--record-cassettes`
   sends synthetic tasks to OpenRouter and writes model replies and request fingerprints under
   `qa/demo/cassettes/`. These replies may quote screen text. Review them before sharing.
@@ -202,18 +217,18 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
   runs. The memory is removed when the stream stops. Nothing of it is sent anywhere. On macOS it needs its own Screen
   Recording [permission](#permissions). On Linux it asks the X
   server for that window's pixels and the app in front, and needs no permission; the .deb installs it beside the
-  bridge, in `/usr/lib/openSkydive/bridge/screen-stream-linux`. On Windows it captures the
+  bridge, in `/usr/lib/Vayun/bridge/screen-stream-linux`. On Windows it captures the
   screen at that window's place with Windows.Graphics.Capture, into a named mapping of your login session that
   other users cannot open, and needs no permission; Windows draws a yellow border around the captured screen
   while it runs.
 
 ## Other agents, the update check and start at login
 
-- **Other agents through MCP** (off until you turn on *Let other agents use openSkydive (MCP)*) talk to the app
+- **Other agents through MCP** (off until you turn on *Let other agents use Vayun (MCP)*) talk to the app
   through a socket on 127.0.0.1. Whatever they get also goes to their own model provider. Of a task any agent
   started, every connected agent gets the step titles, the question a step waits on, why the task paused, and the
   summary or failure. Step titles and reasons are written from what is on your screen, so they can name what is
-  there. An agent that drives also gets the screenshots and text its own steps return. openSkydive's MCP server
+  there. An agent that drives also gets the screenshots and text its own steps return. Vayun's MCP server
   takes keys and paths out of those titles, questions, reasons, summaries and failures, but only the paths: a
   path in your user folder becomes `~` plus the rest (`~/Documents/Q3 report.pdf` still names the folder and
   file), and any other path keeps its last part (`…/plan.txt`). Your name anywhere else, such as in a window
@@ -222,17 +237,18 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
   started yourself, an agent learns only that the task is working, waiting for you, paused or over. No agent gets
   the picture or window text shown with a question, where a guide mark sits on your screen, what voice heard, or
   the keys you use.
-- **The update check** is one GET request to `api.github.com` for the latest release, at launch, once a day and when you
-  turn the check on. It has the user agent `openSkydive-update-check` and nothing else about you. GitHub sees your IP
-  address, as any server you connect to does. Turn it off in Settings → Updates. openSkydive installs nothing itself:
+- **The update check** is off by default. When enabled it sends one GET to
+  `https://api.github.com/repos/jirawatp/Vayun/releases/latest` at launch, once a day and when you
+  turn the check on. It has the user agent `Vayun-update-check` and nothing else about you. GitHub sees your IP
+  address, as any server you connect to does. Turn it off in Settings → Updates. Vayun installs nothing itself:
   choosing the update opens its `github.com` address in your browser.
 - **Start at login** is in Settings → Appearance and is off by default. Turning it on adds a login item for your
-  account only, and turning it off removes it. On Windows the item is the value `openSkydive` under
+  account only, and turning it off removes it. On Windows the item is the value `Vayun` under
   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. Where Windows already has the key
   `HKEY_CURRENT_USER\...\Explorer\StartupApproved\Run`, which Task Manager's "Startup apps" reads, turning it on
-  also writes a value `openSkydive` there that marks the item enabled; that value stays after you turn it off. On
-  macOS it is the file `~/Library/LaunchAgents/openSkydive.plist`, on Linux the file
-  `~/.config/autostart/openSkydive.desktop`. Nothing about it is stored in openSkydive's own files or sent
+  also writes a value `Vayun` there that marks the item enabled; that value stays after you turn it off. On
+  macOS it is the file `~/Library/LaunchAgents/Vayun.plist`, on Linux the file
+  `~/.config/autostart/Vayun.desktop`. Nothing about it is stored in Vayun's own files or sent
   anywhere.
 
 ## Voice
@@ -244,16 +260,9 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
 
 ## Cloud voice
 
-- **Cloud voice** starts in two ways, both yours: the switch under **Voice**, before a task, or opening the bar, with a voice you left on or with Gemini as your voice.
-  Another agent's request never starts it. Closing the overlay or choosing Private mode stops it. The microphone and
-  both picture permissions require separate choices.
-- **Gemini starts with the bar** when it is your voice, its key is there and both speech models are downloaded. It is your
-  voice if you picked it under **Voice** or in setup. If you never picked a voice, it is also yours once you gave
-  openSkydive a Gemini key: one saved in the app, or the one your Google task model or Streaming uses. A
-  `GEMINI_API_KEY` that is only in your environment does not count until you click **Use this key**. From then on Google
-  gets what you say while the bar is open, billed to your key, with the pictures you ticked for Gemini and none otherwise. Pick **Dictation** under **Voice** to stop this for good.
-  A key given to the app changes nothing if a version from before this default saved your settings, or if setup saved
-  **Dictation**: pick Gemini under **Voice** once.
+- **Cloud voice** is off at first launch. Saving a key or selecting a provider does not grant microphone
+  access or start a session. Turn the voice on explicitly. Picture sharing and approval by voice are separate
+  choices. Closing the overlay or choosing Private mode stops the session.
 - **A voice you left on** (Gemini, GPT Realtime, OpenRouter or Qwen) starts when you open the bar, also after a restart of the app, with
   the pictures you ticked for it. It is on while you have not clicked **Turn off** since you turned it on.
   **Turn off** keeps a voice off, also after a restart, until you turn it on or pick another voice. Private mode forgets
@@ -291,7 +300,7 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
     Qwen receives the task state (idle or running) with each reply request. With `voice_screen` on (below), while a
     task runs, it also gets before a sentence a status line with the task's step count and the title of its last
     step (written by the task's model from what is on your screen, so it can name what is there). Prior session summaries stay local for Qwen. [Limits and pricing](qwen-omni-live.md).
-    With **Settings → Privacy and safety → Approve confirmations by voice** on (on by default; turn it off to answer only by clicking), while a question is on screen
+    With **Settings → Privacy and safety → Approve confirmations by voice** on (off by default), while a question is on screen
     Qwen is also told that one is open, and may answer it with its one tool, `intent` (kind answer, allow or deny,
     with your words quoted); with `voice_screen` on it also gets the question's words (written from what is on your
     screen) as a status line before a sentence. The answer counts only if the quoted words are the whole of what you
@@ -334,7 +343,7 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
     your Mac; the server keeps no session; forgotten when the task ends or Cloud voice goes off). Holding words
     ("停一下", "暂停", "wait") are recognised on your Mac and are not sent, unless you had already paused the task; "继续" and "cancel" are sent. When you start
     speaking is told on your Mac by the Silero VAD model (`silero_vad.onnx`), and short commands by a local speech
-    model, both read from `~/.cache/openskydive/voice/` (or `OPENSKYDIVE_VAD_MODEL`, `OPENSKYDIVE_VOICE_MODEL`); the
+    model, both read from `~/.cache/vayun/voice/` (or `VAYUN_VAD_MODEL`, `VAYUN_VOICE_MODEL`); the
     app downloads them only when you click **Download** (see [Model providers](#model-providers)).
   - *Pictures with a sentence while a task runs* (`voice_screen` on `set_live_voice`, Qwen, Gemini, GPT Realtime and OpenRouter, off unless the
     overlay sends it): with each sentence that goes to the model, at most one picture: the newest picture the task's
@@ -360,7 +369,7 @@ openSkydive's own files are in its application data, a folder named `dev.thinkfl
   - *Cost cap:* $5.00 in any rolling hour. The bridge checks before sending more and turns off at the limit.
     Billing arrives after each reply, so the final reply can exceed the remaining budget. A reply whose
     cost the server does not report is counted as $0.05, several times what one costs. What it spent is kept on
-    your computer, amounts and times only, in `live-voice-spend.jsonl` in openSkydive's application data
-    (`~/Library/Application Support/dev.thinkflowlab.openskydive/` on macOS), so a restart does not reset it.
-  - Run logs record that a sentence was heard and what was done, with text lengths and how loud it was,
+    your computer, amounts and times only, in `live-voice-spend.jsonl` in Vayun's application data
+    (`~/Library/Application Support/com.jirawatp.vayun/` on macOS), so a restart does not reset it.
+  - If enabled, timing logs record that a sentence was heard and what was done, with text lengths and how loud it was,
     never your words.

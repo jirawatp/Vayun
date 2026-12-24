@@ -11,7 +11,7 @@ FAILED = "failed"
 STOPPED = "stopped"
 LOST = "lost"
 FINISHED = frozenset((DONE, FAILED, STOPPED, LOST))
-CONNECTION_LOST = "The connection to openSkydive was lost"
+CONNECTION_LOST = "The connection to Vayun was lost"
 
 
 @dataclass

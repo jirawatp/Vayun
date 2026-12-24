@@ -2,10 +2,10 @@
 
 use std::ffi::OsString;
 
-use openskydive_lib::doctor::*;
-use openskydive_lib::keys::KeySource;
-use openskydive_lib::model_ref::ModelRef;
-use openskydive_lib::permissions::Permissions;
+use vayun_lib::doctor::*;
+use vayun_lib::keys::KeySource;
+use vayun_lib::model_ref::ModelRef;
+use vayun_lib::permissions::Permissions;
 
 fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
@@ -109,7 +109,7 @@ fn a_complete_setup_passes_and_names_where_the_key_was_found_without_its_value()
     assert!(lines.iter().all(|l| l.status == Status::Ok), "{text}");
     assert!(text.contains("ok       Model key: OPENROUTER_API_KEY found in the keychain"), "{text}");
     assert!(text.contains("ok       Model: openrouter/some/model"), "{text}");
-    assert!(text.contains("Everything openSkydive needs is in place."), "{text}");
+    assert!(text.contains("Everything Vayun needs is in place."), "{text}");
     assert!(text.contains("Add --ping"), "{text}");
     assert!(!text.contains("To fix"), "{text}");
 }
@@ -117,7 +117,7 @@ fn a_complete_setup_passes_and_names_where_the_key_was_found_without_its_value()
 #[test]
 fn deepseek_report_names_the_missing_key() {
     let model = ModelRef::parse("deepseek/deepseek-chat").unwrap();
-    let key = openskydive_lib::keys::key_variable(&model.provider).map(|name| (name, None));
+    let key = vayun_lib::keys::key_variable(&model.provider).map(|name| (name, None));
     let (text, healthy) = report(&lines(&Facts { model, key, ..facts() }), false);
     assert!(!healthy);
     assert!(text.contains("DEEPSEEK_API_KEY"), "{text}");
@@ -126,10 +126,10 @@ fn deepseek_report_names_the_missing_key() {
 #[test]
 fn a_custom_server_without_a_key_is_healthy() {
     let model = ModelRef::parse("custom/my-model").unwrap();
-    let key = Some(("OPENSKYDIVE_API_KEY", None));
+    let key = Some(("VAYUN_API_KEY", None));
     let (text, healthy) = report(&lines(&Facts { model, key, ..facts() }), false);
     assert!(healthy, "{text}");
-    assert!(text.contains("ok       Model key: OPENSKYDIVE_API_KEY not set, and custom works without one"), "{text}");
+    assert!(text.contains("ok       Model key: VAYUN_API_KEY not set, and custom works without one"), "{text}");
 }
 
 #[test]
@@ -305,7 +305,7 @@ fn a_key_from_the_environment_says_so_and_a_local_model_needs_none() {
 fn a_model_problem_from_the_bridge_is_shown_with_where_to_pick_another() {
     let facts = Facts {
         probe: Ok(Probe {
-            model: Some("Set OPENSKYDIVE_API_BASE to use the custom provider.".into()),
+            model: Some("Set VAYUN_API_BASE to use the custom provider.".into()),
             ..clean()
         }),
         ..facts()
@@ -410,7 +410,7 @@ mod binary {
     use std::path::Path;
     use std::process::{Command, Output};
 
-    const APP: &str = env!("CARGO_BIN_EXE_openskydive");
+    const APP: &str = env!("CARGO_BIN_EXE_vayun");
     const GRANTED: &str = r#"{"accessibility":true,"input":true,"screenCapture":true}"#;
 
     /// A bridge whose Python answers the permission check and, for the probe, records what it was given.
@@ -421,7 +421,7 @@ mod binary {
         let seen = dir.path().join("seen");
         let script = format!(
             "#!/bin/sh\ncase \"$*\" in\n*openskydive_bridge.doctor*)\n  \
-             echo \"$* $OPENSKYDIVE_PROVIDER $OPENSKYDIVE_MODEL ${{OPENROUTER_API_KEY:+key}}\" > '{}'\n  \
+             echo \"$* $VAYUN_PROVIDER $VAYUN_MODEL ${{OPENROUTER_API_KEY:+key}}\" > '{}'\n  \
              echo '{probe}';;\n*) echo '{GRANTED}';;\nesac\n",
             seen.display()
         );
@@ -439,8 +439,8 @@ mod binary {
         .unwrap();
         Command::new(APP)
             .args(arguments)
-            .env("OPENSKYDIVE_BRIDGE_DIR", bridge)
-            .env("OPENSKYDIVE_HOME", &home)
+            .env("VAYUN_BRIDGE_DIR", bridge)
+            .env("VAYUN_HOME", &home)
             .env("OPENROUTER_API_KEY", "sk-never-printed")
             .output()
             .unwrap()
@@ -477,7 +477,7 @@ mod binary {
         let text = String::from_utf8(output.stdout).unwrap();
         assert_eq!(output.status.code(), Some(1), "{text}");
         assert!(text.contains("missing  Agent runtime: not found or not working at"), "{text}");
-        assert!(text.contains("Reinstall openSkydive"), "{text}");
+        assert!(text.contains("Reinstall Vayun"), "{text}");
     }
 
     #[test]
@@ -600,7 +600,7 @@ fn the_classic_agent_is_a_warning_first_even_with_both_tools_there() {
         Some(LocalModel {
             agent: false,
             reason: Some(
-                "the classic agent is chosen (OPENSKYDIVE_AGENT=classic); only the default agent, jiuwen, uses the \
+                "the classic agent is chosen (VAYUN_AGENT=classic); only the default agent, jiuwen, uses the \
                  local model"
                     .into(),
             ),
@@ -611,7 +611,7 @@ fn the_classic_agent_is_a_warning_first_even_with_both_tools_there() {
     assert_eq!(line.status, Status::Warn);
     assert_eq!(
         line.text,
-        "Fast local model: not used: the classic agent is chosen (OPENSKYDIVE_AGENT=classic); only the default \
+        "Fast local model: not used: the classic agent is chosen (VAYUN_AGENT=classic); only the default \
          agent, jiuwen, uses the local model."
     );
     assert!(line.fix.is_some());

@@ -25,8 +25,8 @@ from typing import Mapping
 REPO = "microsoft/GUI-Actor-2B-Qwen2-VL"
 REVISION = "8f87b366d004425a9823502553e2097c71116ece"
 WEIGHTS_FILE = "model.safetensors"
-WEIGHTS_SETTING = "OPENSKYDIVE_LOCATE_WEIGHTS"
-DOCS = "https://github.com/ThinkFlowLab/openSkydive/blob/main/docs/local-model.md#2-download-the-files-about-45-gb-at-the-pinned-revision"
+WEIGHTS_SETTING = "VAYUN_LOCATE_WEIGHTS"
+DOCS = "https://github.com/jirawatp/Vayun/blob/vayun/preview/docs/local-model.md#2-download-the-files-about-45-gb-at-the-pinned-revision"
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,7 @@ def hub_cache(env: Mapping[str, str]) -> Path:
 def own_cache(env: Mapping[str, str]) -> Path:
     """Where the bridge keeps the staged folder and the verification results."""
     base = Path(env["XDG_CACHE_HOME"]).expanduser() if env.get("XDG_CACHE_HOME") else Path.home() / ".cache"
-    return base / "openskydive" / "locate"
+    return base / "vayun" / "locate"
 
 
 def folder_of(env: Mapping[str, str]) -> Path:

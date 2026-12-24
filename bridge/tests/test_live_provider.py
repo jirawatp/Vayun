@@ -17,7 +17,7 @@ from .test_local_words import FakeSpotter
 
 @pytest.fixture
 def configured(monkeypatch, tmp_path):
-    env = {"OPENAI_API_KEY": "configured", "OPENSKYDIVE_MCP_FILE": str(tmp_path / "mcp.json")}
+    env = {"OPENAI_API_KEY": "configured", "VAYUN_MCP_FILE": str(tmp_path / "mcp.json")}
     monkeypatch.setattr(bridge_main, "os", SimpleNamespace(environ=env))
     monkeypatch.setattr(live_openai, "installed", lambda: True)
     monkeypatch.setattr(speech_detect, "default_detector", _silero_stand_in)
@@ -41,7 +41,7 @@ async def enable(session, **fields):
 
 @pytest.mark.parametrize("switch", ["1", "0"])
 async def test_cloud_voice_starts_tasks_early_only_with_the_switch_and_needs_the_local_words(configured, switch):
-    configured.update(GEMINI_API_KEY="configured", OPENSKYDIVE_EARLY_START=switch)
+    configured.update(GEMINI_API_KEY="configured", VAYUN_EARLY_START=switch)
     session, _ = new_session()
     session.live._hands.hear = lambda words: None
     assert session.live._may_start_early() is (switch == "1") and session.live._require_local is True

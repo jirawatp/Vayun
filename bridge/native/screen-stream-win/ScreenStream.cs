@@ -1,4 +1,4 @@
-// openskydive-screen-stream (Windows): a continuous capture of one screen region into named shared memory.
+// vayun-screen-stream (Windows): a continuous capture of one screen region into named shared memory.
 //
 // The Windows counterpart of bridge/native/screen-stream (macOS, ScreenCaptureKit). The reader is
 // bridge/openskydive_bridge/screen_stream.py; the arguments, handshake and shared-memory layout (version 1) are the
@@ -42,7 +42,7 @@ using Windows.Graphics.Capture;
 using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 
-namespace OpenSkydive.ScreenStream
+namespace Vayun.ScreenStream
 {
     // MARK: layout (must match screen_stream.py and the macOS helper)
     static class H

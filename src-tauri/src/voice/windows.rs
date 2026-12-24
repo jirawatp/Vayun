@@ -102,7 +102,7 @@ mod device {
     /// The DSP has nothing yet because no stream plays on the speaker; it passes as soon as one does.
     const NO_ACTIVE_RENDER_STREAM: HRESULT = HRESULT(0x87cc000a_u32 as i32);
     /// The development recording that replaces the microphone, as for dictation on macOS.
-    const WAV_VARIABLE: &str = "OPENSKYDIVE_VOICE_WAV";
+    const WAV_VARIABLE: &str = "VAYUN_VOICE_WAV";
 
     fn fail(what: &str) -> impl Fn(::windows::core::Error) -> String + '_ {
         move |e| describe(what, e.code().0, &e.message())

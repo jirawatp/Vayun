@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const MARKER: &str = "__OPENSKYDIVE_VALUE__";
+pub const MARKER: &str = "__VAYUN_VALUE__";
 
 /// The value a shell printed after the marker, ignoring anything its profile printed before.
 pub fn value_after_marker(output: &str) -> Option<String> {
@@ -207,25 +207,25 @@ mod tests {
         assert_eq!(set_now("OS").as_deref(), Some("Windows_NT"));
         // Kept as "%SystemRoot%" in the registry.
         assert!(set_now("windir").is_some_and(|dir| !dir.contains('%')));
-        assert_eq!(set_now("OPENSKYDIVE_NO_SUCH_VARIABLE"), None);
+        assert_eq!(set_now("VAYUN_NO_SUCH_VARIABLE"), None);
     }
 
     #[test]
     fn reads_the_value_after_the_marker() {
         assert_eq!(
-            value_after_marker("motd noise\n__OPENSKYDIVE_VALUE__abc123"),
+            value_after_marker("motd noise\n__VAYUN_VALUE__abc123"),
             Some("abc123".into())
         );
     }
 
     #[test]
     fn trims_a_trailing_line_break() {
-        assert_eq!(value_after_marker("__OPENSKYDIVE_VALUE__abc\n"), Some("abc".into()));
+        assert_eq!(value_after_marker("__VAYUN_VALUE__abc\n"), Some("abc".into()));
     }
 
     #[test]
     fn an_empty_value_is_none() {
-        assert_eq!(value_after_marker("__OPENSKYDIVE_VALUE__"), None);
+        assert_eq!(value_after_marker("__VAYUN_VALUE__"), None);
     }
 
     #[test]

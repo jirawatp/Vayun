@@ -21,8 +21,8 @@ async def _allow(title: str, code: str) -> bool:
 
 async def test_a_real_run_logs_only_to_the_scrubbed_stderr_and_writes_no_files(model_server, monkeypatch, tmp_path):
     api_base, _ = model_server
-    env = {"OPENSKYDIVE_PROVIDER": "custom", "OPENSKYDIVE_API_BASE": api_base, "OPENSKYDIVE_MODEL": "m",
-           "OPENSKYDIVE_API_KEY": KEY}
+    env = {"VAYUN_PROVIDER": "custom", "VAYUN_API_BASE": api_base, "VAYUN_MODEL": "m",
+           "VAYUN_API_KEY": KEY}
     root = logging.getLogger()
     handlers, level, openjiuwen_config = root.handlers[:], root.level, get_log_config_snapshot()
     stderr = io.StringIO()

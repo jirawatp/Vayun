@@ -70,7 +70,7 @@ b8588af8caaf643f88d35eb80f9ba345924b2e35e10546ab74f78993d69df460
 
 build/qwen-zh.log 和 build/qwen-en.log 分别有 1、2 次 response.done，均带输入输出用量，合计 $0.001427396，未核对账户账单。两次都没走到 0.9 判断，不能归因于相似度。模型未收到已有任务的上下文可能影响选择，尚无因果证据。英文切掉的是本机排队音频，不能证明远端取消生效。
 
-原生测试另准备 Tingting「读一下表格的第一行。」和 Samantha “Read the first row of the table.”。本地 build/native_prepare.py 已离线检查三段 WAV 并映射为 start.wav、first.wav 和 change.wav。实际运行需设置 OPENSKYDIVE_LIVE_BACKEND=qwen 并取消 OPENSKYDIVE_QA_QWEN_SCRIPT。该版本只运行 Python 路径。
+原生测试另准备 Tingting「读一下表格的第一行。」和 Samantha “Read the first row of the table.”。本地 build/native_prepare.py 已离线检查三段 WAV 并映射为 start.wav、first.wav 和 change.wav。实际运行需设置 VAYUN_LIVE_BACKEND=qwen 并取消 VAYUN_QA_QWEN_SCRIPT。该版本只运行 Python 路径。
 
 ### 逐轮状态版本 a4f5569
 
@@ -125,7 +125,7 @@ a4f5569 首次连接时一律暴露五个工具，音频 commit 后才更新指�
 
 Python 按 turn_done 分隔音频事件，计入关闭前未结束的出声回合，调用次数包括未执行的请求。旧原生日志只能从两次成功意图和切音确认下限。新中文日志直接统计调用事件及含音频的响应。原生两种语言均暂停一次、接纳改令、完成第二行读取并关闭。中文复验无溢出或断言失败。Python 与 Native 启动方式、计时起点和语音段数不同，不能直接比较延迟。
 
-同口径原生对照使用同一 Rust 二进制、每种语言相同三段 WAV、模拟 Rows、同一桥接及控制器。build/gemnative.py 选择 OPENSKYDIVE_LIVE_BACKEND=gemini，直接连接 gemini-4-live，未接任务 A 大脑。仅 Mac 本地 Python 进程读取凭据，输出经 Redactor 和字段白名单检查。build/gemnative-zh.log 和 build/gemnative-en.log 均记录一次暂停、三次模型工具调用，其中一次被桥接丢弃，start_task 和 steer 各成功执行一次。按 turn_done 分隔出声回合。中英文分别收到五份用量，对应五次回复结束，估算 $0.01926450 和 $0.02102625，合计 $0.04029075。每次启用 $0.05 停机线，另各留 $0.05 末次费用余量，预留不计入已报用量。未补跑。
+同口径原生对照使用同一 Rust 二进制、每种语言相同三段 WAV、模拟 Rows、同一桥接及控制器。build/gemnative.py 选择 VAYUN_LIVE_BACKEND=gemini，直接连接 gemini-4-live，未接任务 A 大脑。仅 Mac 本地 Python 进程读取凭据，输出经 Redactor 和字段白名单检查。build/gemnative-zh.log 和 build/gemnative-en.log 均记录一次暂停、三次模型工具调用，其中一次被桥接丢弃，start_task 和 steer 各成功执行一次。按 turn_done 分隔出声回合。中英文分别收到五份用量，对应五次回复结束，估算 $0.01926450 和 $0.02102625，合计 $0.04029075。每次启用 $0.05 停机线，另各留 $0.05 末次费用余量，预留不计入已报用量。未补跑。
 
 这组样本中 Gemini 首帧至启动和改令接纳耗时均较短。中文两者切音均为 101 ms，英文 Gemini 119 ms、Qwen 160 ms。切音延迟从输入改令首帧开始计时，被切队列长度取决于当时排队的音频。每项仅一次，不能估计稳定性或归纳常规速度。
 
@@ -163,7 +163,7 @@ a4f5569 在每次 response.create 前通过 session.update 完整替换指令，
 
 本地进程设置 `DASHSCOPE_API_KEY`、`DASHSCOPE_WORKSPACE_ID` 和 `DASHSCOPE_REGION`，本次指定 cn-beijing。另支持 ap-southeast-1。连接模板为
 `wss://{WorkspaceId}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime`。
-密钥只进 Authorization 请求头。面板默认关闭，默认提供商 Gemini，缺配置时拒绝启动。独立入口 realtime_backend.create_backend(env) 读取 OPENSKYDIVE_LIVE_BACKEND。tool_result 静默，respond 请求续答。task 拒绝无声启动，context 和 note 不发送。只在已发语音且仍获准时立即发一帧，不排队。取消后忽略旧回复，晚于 response.done 的转写丢弃，可能导致该轮改令失败。
+密钥只进 Authorization 请求头。面板默认关闭，默认提供商 Gemini，缺配置时拒绝启动。独立入口 realtime_backend.create_backend(env) 读取 VAYUN_LIVE_BACKEND。tool_result 静默，respond 请求续答。task 拒绝无声启动，context 和 note 不发送。只在已发语音且仍获准时立即发一帧，不排队。取消后忽略旧回复，晚于 response.done 的转写丢弃，可能导致该轮改令失败。
 
 ## 本次执行检查
 
@@ -176,5 +176,5 @@ a4f5569 在每次 response.create 前通过 session.update 完整替换指令，
 - tsc --noEmit 通过，vitest run --no-cache 22 文件 753 项通过。
 - bridge 下 Python 3.12 执行 `python -m pytest -q -rs tests/test_live_qwen.py tests/test_live_voice*.py tests/test_protocol.py tests/test_model_config.py`，254 通过，13 项因缺 openjiuwen 跳过。
 - `python qa/replay/duplex_stream.py --fake --language zh` 和 en 均 interrupted、held、taken、changed。
-- src-tauri 下分别设 LANG_CODE 为 zh 和 en，执行 `env -i HOME="$HOME" PATH="$PATH" OPENSKYDIVE_QA_QWEN_SCRIPT="$LANG_CODE" cargo test --offline --lib duplex_native_replay -- --ignored --nocapture`。两轮各 1 通过，319 项过滤。记录见本地 build/native-zh.log 和 build/native-en.log。
+- src-tauri 下分别设 LANG_CODE 为 zh 和 en，执行 `env -i HOME="$HOME" PATH="$PATH" VAYUN_QA_QWEN_SCRIPT="$LANG_CODE" cargo test --offline --lib duplex_native_replay -- --ignored --nocapture`。两轮各 1 通过，319 项过滤。记录见本地 build/native-zh.log 和 build/native-en.log。
 - 未跑 scripts/test.sh 全套、完整 Rust 套件与真实设备验收。真实模型费用见各次回放，未部署。无依据重跑、重复索要授权、错绑构建与无信息重复实验未统计。

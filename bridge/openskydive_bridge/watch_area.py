@@ -226,7 +226,7 @@ Read = Callable[..., Awaitable[tuple[Frame, dict] | str]]
 Authorize = Callable[..., Awaitable[str | None]]
 Call = Callable[[str, dict], Awaitable[Any]]
 
-OPEN_AGAIN = ("If it names the helper as missing or older, reinstall openSkydive (in a checkout: "
+OPEN_AGAIN = ("If it names the helper as missing or older, reinstall Vayun (in a checkout: "
               "scripts/build-screen-stream.sh) and restart it; else keep the window in front and still, and ask "
               "again.")
 
@@ -1282,7 +1282,7 @@ def home_names(home: str, text: str) -> list[str]:
     """This machine's user name, to leave out of ``text``. A home in a user's folder ("/Users/ann",
     "C:\\Users\\ann\\AppData\\Roaming", "/home/ann/.local") always gives that folder's name. One anywhere else
     ("/var/lib/ann", "D:\\Profiles\\ann") gives its last folder, and only when that home is in the text: the last folder of a service's home is often a
-    word ("/srv/agent", "/root", "/var/lib/openskydive"), left alone when nothing in the text points at it."""
+    word ("/srv/agent", "/root", "/var/lib/vayun"), left alone when nothing in the text points at it."""
     home = unicodedata.normalize("NFC", home.strip().rstrip("\\/"))
     users = USER_FOLDER.match(home + "/")
     if users:  # "/Users/ann/Library/Containers/x/Data" is ann's

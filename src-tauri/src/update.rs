@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-pub const LATEST_RELEASE: &str = "https://api.github.com/repos/ThinkFlowLab/openSkydive/releases/latest";
+pub const LATEST_RELEASE: &str = "https://api.github.com/repos/jirawatp/Vayun/releases/latest";
 /// How often a check is due, and how often the watcher wakes to see whether one is.
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
@@ -19,7 +19,7 @@ pub const DAILY: Timing = Timing {
     every: Duration::from_secs(86_400),
     tick: Duration::from_secs(3_600),
 };
-const LINK_PREFIX: &str = "https://github.com/ThinkFlowLab/openSkydive/";
+const LINK_PREFIX: &str = "https://github.com/jirawatp/Vayun/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
@@ -61,9 +61,9 @@ impl Os {
     /// The installer's name on a release, as `.github/workflows/build.yml` uploads it.
     pub fn asset_name(self) -> &'static str {
         match self {
-            Os::MacOs => "openSkydive-macOS.dmg",
-            Os::Windows => "openSkydive-Windows-setup.exe",
-            Os::Linux => "openSkydive-Linux.deb",
+            Os::MacOs => "Vayun-macOS.dmg",
+            Os::Windows => "Vayun-Windows-setup.exe",
+            Os::Linux => "Vayun-Linux.deb",
         }
     }
 }
@@ -232,7 +232,7 @@ impl Fetch for Curl {
         let mut command = Command::new("curl");
         command
             .args(["--silent", "--show-error", "--location", "--max-time", "20"])
-            .args(["--user-agent", "openSkydive-update-check"])
+            .args(["--user-agent", "Vayun-update-check"])
             .args(["--header", "Accept: application/vnd.github+json"])
             .args(["--write-out", "\n%{http_code}", url])
             .stdin(Stdio::null());
@@ -274,8 +274,8 @@ pub fn open_link(url: &str) -> std::io::Result<()> {
     let url = url.to_string();
     std::thread::spawn(move || match child.wait() {
         Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("openSkydive: opening {url} failed: {status}"),
-        Err(error) => eprintln!("openSkydive: opening {url} failed: {error}"),
+        Ok(status) => eprintln!("Vayun: opening {url} failed: {status}"),
+        Err(error) => eprintln!("Vayun: opening {url} failed: {error}"),
     });
     Ok(())
 }

@@ -1,18 +1,18 @@
 name: Proposal
-description: An idea for openSkydive. Agree on a small first step here before writing a large change.
+description: An idea for Vayun. Agree on a small first step here before writing a large change.
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Check [open issues](https://github.com/ThinkFlowLab/openSkydive/issues) and
-        [Ideas](https://github.com/ThinkFlowLab/openSkydive/discussions/categories/ideas) first.
+        Check [open issues](https://github.com/jirawatp/Vayun/issues) and
+        [Ideas](https://github.com/jirawatp/Vayun/discussions/categories/ideas) first.
         Not sure yet? Start in Ideas; a proposal can come later.
   - type: textarea
     id: problem
     attributes:
       label: What is hard today?
-      description: One real example. Which app, which system, and what you would like openSkydive to do.
+      description: One real example. Which app, which system, and what you would like Vayun to do.
     validations:
       required: true
   - type: textarea

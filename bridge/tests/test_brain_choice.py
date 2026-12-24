@@ -1,4 +1,4 @@
-"""The Qwen brain as the person's choice: the app sets OPENSKYDIVE_BRAIN from Settings, Private mode never runs it,
+"""The Qwen brain as the person's choice: the app sets VAYUN_BRAIN from Settings, Private mode never runs it,
 and each run tells the panel which model it asks."""
 
 import asyncio
@@ -16,7 +16,7 @@ from openskydive_bridge.scope import EveryApp
 
 from .test_session import command
 
-BRAIN = {"OPENSKYDIVE_BRAIN": "qwen-omni"}
+BRAIN = {"VAYUN_BRAIN": "qwen-omni"}
 
 
 def _args(*argv):
@@ -24,18 +24,18 @@ def _args(*argv):
 
 
 def _clean(monkeypatch):
-    for name in ("OPENSKYDIVE_BRAIN", "OPENSKYDIVE_AGENT", "OPENSKYDIVE_PROVIDER", "OPENSKYDIVE_MODEL"):
+    for name in ("VAYUN_BRAIN", "VAYUN_AGENT", "VAYUN_PROVIDER", "VAYUN_MODEL"):
         monkeypatch.delenv(name, raising=False)
 
 
 @pytest.mark.parametrize("brain", ["qwen-omni", "gemini-live"])
 def test_private_mode_drops_the_brain_from_the_agents_environment(monkeypatch, brain):
     _clean(monkeypatch)
-    monkeypatch.setenv("OPENSKYDIVE_BRAIN", brain)
-    assert bridge_main._agent_env(_args())["OPENSKYDIVE_BRAIN"] == brain
+    monkeypatch.setenv("VAYUN_BRAIN", brain)
+    assert bridge_main._agent_env(_args())["VAYUN_BRAIN"] == brain
     for private in (_args("--private-app", "Mail"), _args("--private-app", "")):
         env = bridge_main._agent_env(private)
-        assert "OPENSKYDIVE_BRAIN" not in env
+        assert "VAYUN_BRAIN" not in env
         assert bridge_main._task_model(private, env) == ("openrouter/qwen/qwen4-35b-a3b", False)
 
 
@@ -43,14 +43,14 @@ def test_the_label_names_the_brain_only_when_the_jiuwen_agent_runs_it(monkeypatc
     _clean(monkeypatch)
     args = _args()
     assert bridge_main._task_model(args, {}) == ("openrouter/qwen/qwen4-35b-a3b", False)
-    assert bridge_main._task_model(args, {"OPENSKYDIVE_PROVIDER": "ollama", "OPENSKYDIVE_MODEL": "qwen3-vl"}) == (
+    assert bridge_main._task_model(args, {"VAYUN_PROVIDER": "ollama", "VAYUN_MODEL": "qwen3-vl"}) == (
         "ollama/qwen3-vl", False)
     assert bridge_main._task_model(args, BRAIN) == (live_qwen.MODEL, True)
-    assert bridge_main._task_model(args, {"OPENSKYDIVE_BRAIN": "gemini-live"}) == (live_gemini.DEFAULT_MODEL, True)
+    assert bridge_main._task_model(args, {"VAYUN_BRAIN": "gemini-live"}) == (live_gemini.DEFAULT_MODEL, True)
     # The classic agent has no brain seat: it runs the configured model, and the label says so.
-    assert bridge_main._task_model(args, {**BRAIN, "OPENSKYDIVE_AGENT": "classic"})[1] is False
+    assert bridge_main._task_model(args, {**BRAIN, "VAYUN_AGENT": "classic"})[1] is False
     # A misspelt choice runs no model (each task fails with why): no label.
-    assert bridge_main._task_model(args, {"OPENSKYDIVE_BRAIN": "gemini"}) is None
+    assert bridge_main._task_model(args, {"VAYUN_BRAIN": "gemini"}) is None
     assert bridge_main._task_model(_args("--fake"), BRAIN) is None
 
 
@@ -137,8 +137,8 @@ def test_the_brain_ignores_a_cap_that_is_not_a_finite_amount_zero_or_more():
 
 
 # ---- qwen4-local: a model server on this computer ----
-LOCAL = {"OPENSKYDIVE_BRAIN": "qwen4-local", "OPENSKYDIVE_API_BASE": "http://127.0.0.1:18094/v1",
-         "OPENSKYDIVE_MODEL": "/models/qwen4"}
+LOCAL = {"VAYUN_BRAIN": "qwen4-local", "VAYUN_API_BASE": "http://127.0.0.1:18094/v1",
+         "VAYUN_MODEL": "/models/qwen4"}
 
 
 def test_local_qwen4_needs_no_cloud_settings_and_is_named_by_its_folder(monkeypatch):
@@ -150,6 +150,6 @@ def test_local_qwen4_needs_no_cloud_settings_and_is_named_by_its_folder(monkeypa
 
 
 def test_local_qwen4_refuses_a_server_elsewhere_and_a_missing_model():
-    for env in ({**LOCAL, "OPENSKYDIVE_API_BASE": "https://openrouter.ai/api/v1"}, {**LOCAL, "OPENSKYDIVE_MODEL": ""}):
+    for env in ({**LOCAL, "VAYUN_API_BASE": "https://openrouter.ai/api/v1"}, {**LOCAL, "VAYUN_MODEL": ""}):
         with pytest.raises(ConfigError):
             live_brain.wires(env, None)

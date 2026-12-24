@@ -23,8 +23,8 @@ async def run():
         print(encode_event(event, scrub), flush=True)
 
     def build(hands, em):
-        language = os.environ.get("OPENSKYDIVE_QA_QWEN_SCRIPT")
-        provider = os.environ.get("OPENSKYDIVE_LIVE_BACKEND", "gemini")
+        language = os.environ.get("VAYUN_QA_QWEN_SCRIPT")
+        provider = os.environ.get("VAYUN_LIVE_BACKEND", "gemini")
         if language:
             from qwen_script import ScriptedQwen
             provider = "qwen"

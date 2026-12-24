@@ -1,4 +1,4 @@
-"""Runs one task in a running openSkydive through its MCP socket, then optionally a follow-up.
+"""Runs one task in a running Vayun through its MCP socket, then optionally a follow-up.
 
 Development only: scripts/record-overlay.sh uses it to put the overlay through its paces.
 Usage: drive_demo.py <mcp.json> <task> [follow-up]

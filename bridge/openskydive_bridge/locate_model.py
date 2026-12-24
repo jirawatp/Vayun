@@ -6,14 +6,14 @@ The model is GUI-Actor-2B, from the same files on every machine (``locate_weight
 * **PyTorch**, wherever ``torch`` and ``transformers`` are installed: CUDA, Apple's MPS or the
   CPU, chosen when it loads (``locate_torch``).
 
-By default the first that can run here, in that order; ``OPENSKYDIVE_LOCATE_BACKEND`` names one
+By default the first that can run here, in that order; ``VAYUN_LOCATE_BACKEND`` names one
 (``mlx``, ``torch``). Both need numpy and Pillow. With none, the ``locate`` tool is not offered
-and the agent works from the app's tree as before. ``OPENSKYDIVE_LOCATE=off`` turns it off.
+and the agent works from the app's tree as before. ``VAYUN_LOCATE=off`` turns it off.
 
 Choosing is cheap (installed packages, files there with their pinned sizes). Loading is not:
 the files' content is checked against the pinned SHA-256, only those files are staged, and the
 model loads, which takes seconds and holds it in memory. By default that happens at the first
-``locate`` call; ``OPENSKYDIVE_LOCATE_PRELOAD=1`` starts it in the background when the agent is
+``locate`` call; ``VAYUN_LOCATE_PRELOAD=1`` starts it in the background when the agent is
 built (off by default until the two are measured against each other).
 
 A load that fails is remembered and not tried again in this process (each try costs seconds);
@@ -37,13 +37,13 @@ from typing import Any, Callable, Mapping, Protocol
 from . import locate_weights
 from .locate_weights import MANIFEST, REPO, REVISION, WEIGHTS_FILE, Pinned, WeightsError, hub_cache  # noqa: F401
 
-SWITCH = "OPENSKYDIVE_LOCATE"
-CHOICE = "OPENSKYDIVE_LOCATE_BACKEND"
+SWITCH = "VAYUN_LOCATE"
+CHOICE = "VAYUN_LOCATE_BACKEND"
 WEIGHTS = locate_weights.WEIGHTS_SETTING
-PRELOAD = "OPENSKYDIVE_LOCATE_PRELOAD"
+PRELOAD = "VAYUN_LOCATE_PRELOAD"
 # For measuring only: with 1 the MLX backend splits each look's time into its stages (Located.parts), forcing MLX's
 # lazy work at each so it lands in its own stage. Off (the default) nothing is timed and nothing extra is forced.
-TIMING = "OPENSKYDIVE_MODEL_TIMING"
+TIMING = "VAYUN_MODEL_TIMING"
 
 _LOG = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class Located:
     x: float
     y: float
     confidence: float
-    # With OPENSKYDIVE_MODEL_TIMING=1 only: the monotonic time the look began ("entered") and ms per stage.
+    # With VAYUN_MODEL_TIMING=1 only: the monotonic time the look began ("entered") and ms per stage.
     parts: dict | None = field(default=None, compare=False)
 
 
@@ -215,7 +215,7 @@ def choose(
         if why is None and kind == "torch" and not cpu_named(env):
             if not (gpu() if gpu is not None else gpu_present(system, machine)):
                 why = ("PyTorch found no GPU (no nvidia-smi); on the CPU a frame takes about 1.9 s, so it is used only "
-                       "with OPENSKYDIVE_LOCATE_DEVICE=cpu")
+                       "with VAYUN_LOCATE_DEVICE=cpu")
         if why is not None:
             reasons.append(why)
             continue
@@ -254,7 +254,7 @@ def _out_of_memory(error: BaseException) -> bool:
 
 
 def cpu_named(env: Mapping[str, str]) -> bool:
-    return (env.get("OPENSKYDIVE_LOCATE_DEVICE") or "").strip().lower() == "cpu"
+    return (env.get("VAYUN_LOCATE_DEVICE") or "").strip().lower() == "cpu"
 
 
 class OnFirstUse:
@@ -314,7 +314,7 @@ def preload_asked(env: Mapping[str, str]) -> bool:
 
 
 def preload(env: Mapping[str, str], backend: Backend) -> threading.Thread | None:
-    """With ``OPENSKYDIVE_LOCATE_PRELOAD=1``, start loading the model in the background now."""
+    """With ``VAYUN_LOCATE_PRELOAD=1``, start loading the model in the background now."""
     if not preload_asked(env) or not isinstance(backend, OnFirstUse):
         return None
 

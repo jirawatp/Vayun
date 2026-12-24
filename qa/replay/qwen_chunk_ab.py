@@ -1,5 +1,5 @@
 """Long spoken starts through the real QwenLive, sent in 20/100/200 ms pieces, interleaved: commit lag and speech end
-to call. QA only: the key or relay token comes from the environment (DASHSCOPE_API_KEY, OPENSKYDIVE_QWEN_URL, ...).
+to call. QA only: the key or relay token comes from the environment (DASHSCOPE_API_KEY, VAYUN_QWEN_URL, ...).
 
     python qa/replay/qwen_chunk_ab.py --rounds 4 --chunks 20,100,200 --out ab.jsonl zh/request.wav en/request.wav
 """

@@ -9,7 +9,7 @@ The model always points somewhere, even when the target is not there, and its sc
 tell the two apart: on a real machine (Windows, CPU) absent targets scored 0.66 to 0.92, about
 as high as present ones (0.69 to 0.996), each at the element most like the description. So a
 point is said to be where the target, or what looks most like it, is, never proof that it is
-there. Below ``MIN_SCORE`` (``OPENSKYDIVE_LOCATE_MIN_SCORE``) the answer is "not found with
+there. Below ``MIN_SCORE`` (``VAYUN_LOCATE_MIN_SCORE``) the answer is "not found with
 enough confidence", with its score and no point at all (not even as a guess): that catches a
 spread with nothing standing out, not an absent target. The score is the
 model's probability inside the region it points at (``gui_actor.point_from_logits``), so it does
@@ -93,7 +93,7 @@ TOOL_SCHEMA = {
 }
 MIN_SCORE = 0.1  # a floor for "nothing stands out" (an even spread scores 0), not a test that the target is there
 LOW_SCORE = 0.5  # below it, without a region, the answer suggests a region around the candidate
-SCORE_SETTING = "OPENSKYDIVE_LOCATE_MIN_SCORE"
+SCORE_SETTING = "VAYUN_LOCATE_MIN_SCORE"
 FINE_SIDE = 448  # the model's input side (gui_actor.SIDE): a crop this size is seen at its own pixels
 MIN_REGION = 112  # px: 4 image tokens, so a target can be less than half of what the model sees
 # Limits, so that no call of locate waits for ever. A timed-out driver call answers as a failed one; the
@@ -325,7 +325,7 @@ async def locate_with(backend: Backend, image, target: str, run: Run, record: di
         record.update(result="model failed", error="not finite")
         return "Not available: the local model's answer was not a number."
     parts = getattr(point, "parts", None)
-    if parts:  # OPENSKYDIVE_MODEL_TIMING=1 only
+    if parts:  # VAYUN_MODEL_TIMING=1 only
         record["model_parts"] = {"queue": round((parts["entered"] - asked) * 1000, 1),
                                  **{name: ms for name, ms in parts.items() if name != "entered"}}
     return point
@@ -375,7 +375,7 @@ def fine_box(x: float, y: float, width: int, height: int, side: int = FINE_SIDE)
 
 
 def min_score(env) -> float:
-    """``OPENSKYDIVE_LOCATE_MIN_SCORE``, or ``MIN_SCORE``."""
+    """``VAYUN_LOCATE_MIN_SCORE``, or ``MIN_SCORE``."""
     try:
         value = float(env.get(SCORE_SETTING) or MIN_SCORE)
     except ValueError:

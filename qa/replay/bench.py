@@ -218,7 +218,7 @@ class Hands:
 
 
 def app_locator():
-    """The local model the app would load (OPENSKYDIVE_LOCATE and its weights), or exit saying why not."""
+    """The local model the app would load (VAYUN_LOCATE and its weights), or exit saying why not."""
     import os
 
     from openskydive_bridge.locate_model import Unavailable, choose

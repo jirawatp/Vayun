@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CU_DIR="${1:-$HOME/.openskydive/computer-use}"
+CU_DIR="${1:-$HOME/.vayun/computer-use}"
 case "$CU_DIR" in /*) ;; *) CU_DIR="$PWD/$CU_DIR" ;; esac  # the same folder after cd bridge below
 cu_value() { sed -n "s/^$1=//p" "$ROOT/scripts/computer-use.ref"; }
 CU_REPO="$(cu_value repo)"
@@ -28,7 +28,7 @@ if [ "$(uname)" = "Linux" ]; then
 fi
 
 # Setup marks the commit it checked out, so commits made on top of it are known as the user's own.
-SETUP_MARK="refs/openskydive/setup/head"  # --glob below adds /* to refs/openskydive/setup
+SETUP_MARK="refs/vayun/setup/head"  # --glob below adds /* to refs/vayun/setup
 fetch_ref() {
   git -C "$CU_DIR" fetch -q --depth 1 "$CU_REPO" "$CU_REF" &&
     git -C "$CU_DIR" checkout -q FETCH_HEAD &&
@@ -38,7 +38,7 @@ fetch_ref() {
 # A checkout an earlier setup made has no mark, but its FETCH_HEAD is the commit it fetched.
 own_commits() {
   fetched="$(git -C "$CU_DIR" rev-parse -q --verify FETCH_HEAD)"
-  [ -n "$(git -C "$CU_DIR" rev-list -n 1 HEAD --not --remotes --glob=refs/openskydive/setup $fetched)" ]
+  [ -n "$(git -C "$CU_DIR" rev-list -n 1 HEAD --not --remotes --glob=refs/vayun/setup $fetched)" ]
 }
 # Changes other than the patches an earlier setup applied.
 # 2: it cannot be told, which is no answer: setup stops rather than move or keep the checkout on a guess.
@@ -75,7 +75,7 @@ elif ! git -C "$CU_DIR" rev-parse -q --verify HEAD >/dev/null; then
   fetch_ref || { echo "Fetching computer-use ${CU_REF:0:7} from $CU_REPO failed." >&2; exit 1; }
 elif [ "$(git -C "$CU_DIR" rev-parse HEAD)" != "$CU_REF" ]; then
   if [ $# -gt 0 ]; then
-    echo "Note: $CU_DIR is not at computer-use ${CU_REF:0:7}, the commit openSkydive is tested with; using it as it is."
+    echo "Note: $CU_DIR is not at computer-use ${CU_REF:0:7}, the commit Vayun is tested with; using it as it is."
   elif own_changes || own_commits; then
     what="changes"
     own_changes || what="commits"
@@ -83,7 +83,7 @@ elif [ "$(git -C "$CU_DIR" rev-parse HEAD)" != "$CU_REF" ]; then
     echo "Keep them by passing it: scripts/setup-agent.sh $CU_DIR; or remove it to start over." >&2
     exit 1
   else
-    echo "Moving $CU_DIR to computer-use ${CU_REF:0:7}, the commit openSkydive is tested with."
+    echo "Moving $CU_DIR to computer-use ${CU_REF:0:7}, the commit Vayun is tested with."
     patches restore "$CU_DIR"  # only the patches' edits; patched again below
     fetch_ref
   fi
@@ -98,4 +98,4 @@ uv pip install --python .venv -e ".[dev,mcp,live]" -e "$CU_DIR[agent]" opentelem
 # Builds the native helper (Swift on macOS, C# on Windows, AT-SPI on Linux) that sees and uses apps.
 (cd "$CU_DIR" && "$ROOT/bridge/.venv/bin/computer-use-build")
 
-echo "The agent is set up. openSkydive asks for permissions and a key when it starts."
+echo "The agent is set up. Vayun asks for permissions and a key when it starts."

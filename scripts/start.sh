@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts openSkydive. The first run sets everything up (a few minutes, once); later runs start at once.
+# Starts Vayun. The first run sets everything up (a few minutes, once); later runs start at once.
 # The app then asks for what it still needs: macOS permissions and a model key.
 # On Linux it needs an X11 session; it warns on Wayland.
 # Usage: scripts/start.sh [--demo | --gpt-live]    --demo plays a scripted agent: no key, nothing is clicked.
@@ -9,7 +9,7 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/opt/node/bin:$HOME/.local/bin:$PATH"
 cd "$ROOT"
 
 need() {
-  echo "openSkydive needs $1. $2" >&2
+  echo "Vayun needs $1. $2" >&2
   exit 1
 }
 command -v uv >/dev/null || need "uv" "Install it with: curl -LsSf https://astral.sh/uv/install.sh | sh"
@@ -30,7 +30,7 @@ fi
 
 # setup-agent.sh writes this when it finishes; a newer setup changes the number.
 SETUP_VERSION=12
-READY="$ROOT/bridge/.venv/.openskydive-ready"
+READY="$ROOT/bridge/.venv/.vayun-ready"
 if [ "$(cat "$READY" 2>/dev/null)" != "$SETUP_VERSION" ]; then
   echo "Setting up the agent. This takes a few minutes, once."
   "$ROOT/scripts/setup-agent.sh"
@@ -38,17 +38,17 @@ if [ "$(cat "$READY" 2>/dev/null)" != "$SETUP_VERSION" ]; then
 fi
 [ -d node_modules ] || npm install
 
-if [ "${1:-}" = "--demo" ]; then export OPENSKYDIVE_FAKE=1; fi
+if [ "${1:-}" = "--demo" ]; then export VAYUN_FAKE=1; fi
 if [ "${1:-}" = "--gpt-live" ]; then
   [ "$(uname)" = "Darwin" ] || need "macOS" "The GPT-Live preview uses the native Mac audio device."
   uv pip install --python "$ROOT/bridge/.venv/bin/python" -e "$ROOT/bridge[gpt-live]"
-  if [ -z "${OPENSKYDIVE_VAD_MODEL:-}" ] && [ ! -f "$HOME/.cache/openskydive/voice/silero_vad.onnx" ]; then
+  if [ -z "${VAYUN_VAD_MODEL:-}" ] && [ ! -f "$HOME/.cache/vayun/voice/silero_vad.onnx" ]; then
     # Only the ONNX weights are needed. Keep the optional package out of the bridge's import path.
-    export OPENSKYDIVE_VAD_MODEL="$ROOT/build/silero/silero_vad/data/silero_vad.onnx"
-    if [ ! -f "$OPENSKYDIVE_VAD_MODEL" ]; then
+    export VAYUN_VAD_MODEL="$ROOT/build/silero/silero_vad/data/silero_vad.onnx"
+    if [ ! -f "$VAYUN_VAD_MODEL" ]; then
       uv pip install --python "$ROOT/bridge/.venv/bin/python" --no-deps --target "$ROOT/build/silero" silero-vad==6.2.0
     fi
   fi
-  export OPENSKYDIVE_GPT_LIVE=1
+  export VAYUN_GPT_LIVE=1
 fi
 exec npx tauri dev

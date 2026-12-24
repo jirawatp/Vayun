@@ -79,7 +79,7 @@ Opener = Callable[[str, str, tuple[int, int], tuple[int, int, int, int]], "Frame
 def missing(system: str | None = None) -> str:
     """Why this machine has no screen stream, in words for the person and the model (no file path), with how to
     get one. The bridge decides whether it has one when it starts, so a helper built or installed since needs a
-    restart of openSkydive."""
+    restart of Vayun."""
     import os
     import sys
     from pathlib import Path
@@ -101,11 +101,11 @@ def missing(system: str | None = None) -> str:
             checkout = (Path(screen_stream.__file__).resolve().parents[1] / "native").is_dir()
             if checkout:
                 return ("the screen stream helper is not built: run scripts/build-screen-stream.sh, then restart "
-                        "openSkydive")
-            return "the screen stream helper is missing from this installation: reinstall openSkydive"
+                        "Vayun")
+            return "the screen stream helper is missing from this installation: reinstall Vayun"
     except Exception as error:  # noqa: BLE001 - only the words depend on it
         return f"the screen stream could not be checked ({type(error).__name__})"
-    return "the screen stream helper was not there when openSkydive started: restart openSkydive to use it"
+    return "the screen stream helper was not there when Vayun started: restart Vayun to use it"
 
 
 def opener(system: str | None = None) -> tuple[Opener | None, str]:

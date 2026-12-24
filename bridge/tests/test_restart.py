@@ -359,4 +359,4 @@ def test_a_live_brain_is_given_no_listing_or_first_look(brain):
     and opens nothing."""
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
-    assert not JiuwenAgent({"OPENSKYDIVE_BRAIN": brain})._gives_apps()
+    assert not JiuwenAgent({"VAYUN_BRAIN": brain})._gives_apps()

@@ -126,7 +126,7 @@ def detector_maker(name: str):
     made = type(speech_detect.default_detector()).__name__
     if made != name:
         raise SystemExit(f"default_detector() made {made}, not {name}: is sherpa-onnx importable and the Silero model "
-                         "at ~/.cache/openskydive/voice/silero_vad.onnx?")
+                         "at ~/.cache/vayun/voice/silero_vad.onnx?")
     return speech_detect.default_detector, made
 
 

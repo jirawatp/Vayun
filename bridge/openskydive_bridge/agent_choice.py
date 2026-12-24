@@ -1,10 +1,10 @@
-"""Which agent the bridge runs: the jiuwen agent (the default) or the classic one (``OPENSKYDIVE_AGENT=classic``).
+"""Which agent the bridge runs: the jiuwen agent (the default) or the classic one (``VAYUN_AGENT=classic``).
 
 Apart from ``jiuwen_agent``, which needs openJiuwen, so that ``local_status`` (the doctor, Settings) can tell it
 on a runtime that does not import.
 """
 
-AGENT_VARIABLE = "OPENSKYDIVE_AGENT"
+AGENT_VARIABLE = "VAYUN_AGENT"
 CHOICE = "jiuwen"
 # The agent that was the default until the jiuwen agent became it (real_agent.RealAgent).
 CLASSIC = "classic"
@@ -12,7 +12,7 @@ DEFAULT_CHOICES = ("", "default", CHOICE)
 
 
 def chosen(env) -> bool:
-    """Whether the bridge runs the jiuwen agent, the default, rather than the classic one (``OPENSKYDIVE_AGENT=classic``).
+    """Whether the bridge runs the jiuwen agent, the default, rather than the classic one (``VAYUN_AGENT=classic``).
 
     Any other value is refused, not taken for the default: a misspelt choice would otherwise run the
     agent the user did not pick without a word (PR #6 coverage review).

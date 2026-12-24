@@ -1,4 +1,4 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
 # Private mode
 
@@ -8,7 +8,7 @@ pill and the panel show the app, for example "Sharing: Mail". With Private mode 
 does not start. The bar says to pick an app, and Settings opens at Privacy and safety. A task from another agent
 through MCP is turned down with the same reason.
 
-Before each step runs, openSkydive checks the step's Python code. The check passes a step only if every use of
+Before each step runs, Vayun checks the step's Python code. The check passes a step only if every use of
 the desktop is `computer.app("Mail")`, with the name of the app you picked. It refuses:
 
 - screenshots and reads of the whole screen,
@@ -30,7 +30,7 @@ reading openJiuwen's source. It was not tested on each system.
 ## What Private mode does not guarantee
 
 - **Code written to get past the check could still reach another app.** The check reads the code text before
-  it runs. The code then runs as Python with openSkydive's rights, and openJiuwen has no setting that limits it
+  it runs. The code then runs as Python with Vayun's rights, and openJiuwen has no setting that limits it
   to one app. The check refuses only the routes listed above. Python may have other routes that the check
   misses.
 - **Saved methods for the shared app run code the check does not read.** openJiuwen can add methods saved

@@ -1,6 +1,6 @@
 """Live runs: the real bridge, the real computer-use agent, the real model and the real screen.
 
-Skipped unless OPENSKYDIVE_LIVE=1, because they cost a little and read what is on screen.
+Skipped unless VAYUN_LIVE=1, because they cost a little and read what is on screen.
 They use dry run, so nothing is clicked or typed: the dry-run test checks that every call
 which really ran only looked. Run them with scripts/test-live.sh.
 """
@@ -23,12 +23,12 @@ from openskydive_bridge.real_agent import RealAgent
 from openskydive_bridge.scope import EveryApp
 from openskydive_bridge.session import Session
 
-LIVE = os.environ.get("OPENSKYDIVE_LIVE") == "1"
+LIVE = os.environ.get("VAYUN_LIVE") == "1"
 ENDINGS = ("done", "failed", "stopped")
 # The first call builds the agent and starts the native helper; a few model calls follow.
 RUN_TIMEOUT = 240
 
-pytestmark = [pytest.mark.live, pytest.mark.skipif(not LIVE, reason="live run: set OPENSKYDIVE_LIVE=1")]
+pytestmark = [pytest.mark.live, pytest.mark.skipif(not LIVE, reason="live run: set VAYUN_LIVE=1")]
 
 
 def run_bridge(text: str, mode: str, env: dict[str, str], log: Path, timeout: float = RUN_TIMEOUT) -> list[dict]:
@@ -60,8 +60,8 @@ def run_bridge(text: str, mode: str, env: dict[str, str], log: Path, timeout: fl
 
 
 def bridge_env(**overrides: str) -> dict[str, str]:
-    env = {**os.environ, "PYTHONUNBUFFERED": "1", "OPENSKYDIVE_PROVIDER": "openrouter"}
-    env.pop("OPENSKYDIVE_MODEL", None)
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "VAYUN_PROVIDER": "openrouter"}
+    env.pop("VAYUN_MODEL", None)
     env.update(overrides)
     return env
 

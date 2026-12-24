@@ -1,4 +1,4 @@
-"""The default agent: one assembled here on openJiuwen's DeepAgent. OPENSKYDIVE_AGENT=classic runs the
+"""The default agent: one assembled here on openJiuwen's DeepAgent. VAYUN_AGENT=classic runs the
 previous default instead.
 
 The classic agent (``real_agent.RealAgent``) is computer-use's ``ComputerUseAgent``. That agent
@@ -43,7 +43,7 @@ from .run_log import RunLog, folder
 from .steering import Steering
 from .window_frames import DeliveredFrames
 
-NAME = "openskydive_agent"
+NAME = "vayun_agent"
 DESCRIPTION = "Operates desktop applications for the user through their user interfaces."
 # How long a stop waits for the framework to wind its loop down before the cancellation alone ends it.
 ABORT_WAIT = 0.5

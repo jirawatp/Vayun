@@ -1,361 +1,96 @@
 <p align="center">
-  <img src="brand/banner.svg" width="840" alt="openSkydive. 话音刚落，桌面就动。任意模型。比传统电脑操作智能体快 10 倍。">
+  <img src="brand/banner.svg" width="840" alt="Vayun。每一步操作都可以由你确认的桌面智能体。">
 </p>
 
-# openSkydive：OpenAI Skydive 的开源替代
+# Vayun (วายุน)
 
-[English](README.md) · **简体中文**
+[English](README.md) · [快速开始](#快速开始) · [隐私](docs/privacy.md) · [使用指南](docs/README.md)
 
-**openSkydive 是一个免费的桌面智能体，支持 macOS、Windows 和 Linux。** 说出或输入一个任务，智能体就会在你的应用里点击和打字，把它完成。你可以使用任何模型，包括通过 Ollama 或 LM Studio 在自己电脑上运行的模型。Claude Code、Codex、Cursor 和其他 MCP 客户端也可以驱动它。
-
-https://github.com/user-attachments/assets/86c48cc8-d33d-4a9b-8b21-6c6cd51c13e8
-
-<p align="center"><sub>90 秒了解 openSkydive。点击测试是实时速度。四个任务是下面的脚本演示，经过加速。旁白由 AI 生成。</sub></p>
-
-<p align="center">
-  <b><a href="#下载">下载</a></b> ·
-  <a href="#它能做什么">演示</a> ·
-  <a href="#openskydive-与传统电脑操作智能体对比">与传统智能体对比</a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#openskydive-与-openai-skydive-对比">与 OpenAI Skydive 对比</a> ·
-  <b><a href="#使用指南">使用指南</a></b> ·
-  <a href="#常见问题">常见问题</a> ·
-  <a href="https://thinkflowlab.ai/openskydive/">网站</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/ThinkFlowLab/openSkydive/actions/workflows/build.yml"><img src="https://github.com/ThinkFlowLab/openSkydive/actions/workflows/build.yml/badge.svg" alt="构建安装包"></a>
-  <a href="https://github.com/ThinkFlowLab/openSkydive/releases/latest"><img src="https://img.shields.io/github/v/release/ThinkFlowLab/openSkydive?label=alpha&color=orange" alt="最新 alpha 发布版"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="许可证：Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 或更高版本">
-  <img src="https://img.shields.io/badge/Windows-supported-0078D4?logo=windows" alt="Windows">
-  <img src="https://img.shields.io/badge/Linux-X11-FCC624?logo=linux&logoColor=black" alt="Linux，X11 会话">
-  <img src="https://img.shields.io/badge/MCP-server-6E56CF" alt="MCP 服务器">
-</p>
+Vayun 在一个小面板中展示桌面智能体准备执行的操作。你可以批准或跳过某一步，也可以停止任务。
+这个预览版基于 [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0)，
+首次运行时默认使用 **Demo**。你可以先模拟一次导出，无需模型或 API 密钥，也不会在应用里实际点击。
 
 ## 下载
 
-在下面选择安装包，然后[试用演示或运行第一个任务](#快速开始)。安装包是最新发布版。需要 `main` 上尚未发布的改动时，请[从源码运行](docs/install.md#run-from-source)。
+**目前仅提供源码。** 此预览版尚未发布 Vayun 安装包。请使用
+[`vayun/preview` 分支](https://github.com/jirawatp/Vayun/tree/vayun/preview)，按照
+[Windows 快速开始](#快速开始)运行。
 
-<p align="center">
-  <a href="https://github.com/ThinkFlowLab/openSkydive/releases/latest/download/openSkydive-macOS.dmg"><img src="brand/download-macos.svg" width="260" alt="下载 openSkydive：macOS 14 或更高版本，Apple 芯片（DMG）"></a>
-  <a href="https://github.com/ThinkFlowLab/openSkydive/releases/latest/download/openSkydive-Windows-setup.exe"><img src="brand/download-windows.svg" width="260" alt="下载 openSkydive：Windows x64（安装程序 .exe）"></a>
-  <a href="https://github.com/ThinkFlowLab/openSkydive/releases/latest/download/openSkydive-Linux.deb"><img src="brand/download-linux.svg" width="260" alt="下载 openSkydive：Linux x64（.deb）"></a>
-</p>
+将来发布安装包后，请从 [Vayun 发布页](https://github.com/jirawatp/Vayun/releases) 下载，
+把**同一版本**的 `SHA256SUMS` 存到安装包所在的目录。
+[最新版本的校验文件](https://github.com/jirawatp/Vayun/releases/latest/download/SHA256SUMS)
+将在发布时提供。打开安装包前，请先校验文件。
 
-| 系统 | 首次启动 |
+| 系统 | 校验命令 |
 | --- | --- |
-| macOS 14 或更高版本，Apple 芯片 | 把 openSkydive 拖到“应用程序”并打开。这个应用还没有用 Apple Developer ID 签名，所以 macOS 会拦截首次启动。点击**完成**，然后打开**系统设置 → 隐私与安全性**，点击**仍要打开**。截图步骤在表格下方。 |
-| Windows x64 | 安装包没有签名，所以 SmartScreen 会发出警告。选择**更多信息 → 仍要运行**。如果 Windows 拦截了 openSkydive，又没有显示**仍要运行**，请看[智能应用控制](docs/install.md#smart-app-control-on-windows)。[Windows 步骤（英文）](docs/install.md#windows-smartscreen) |
-| Linux x64 | `sudo apt install ./openSkydive-Linux.deb`。需要 X11 会话，并且系统的 python3 为 3.11 到 3.14，例如 Ubuntu 24.04 或 26.04，或 Debian 12 或 13。[更多 Linux 说明](docs/linux.md) |
+| Windows PowerShell | `Get-FileHash Vayun-Windows-setup.exe -Algorithm SHA256` |
+| Linux | `sha256sum -c --ignore-missing SHA256SUMS` |
+| macOS | `shasum -a 256 -c --ignore-missing SHA256SUMS` |
 
-<details>
-<summary>macOS 首次启动的截图步骤</summary>
-
-macOS 会提示无法验证 openSkydive，因为这个应用还没有用 Apple Developer ID 签名，也没有经过 Apple 公证。允许它运行之前，请先按下方的说明，用 `SHA256SUMS` 核对下载的文件。
-
-1. 在“未打开 openSkydive”的提示里点击**完成**。突出显示的按钮**移到废纸篓**会把应用从“应用程序”里移除。
-2. 打开**系统设置 → 隐私与安全性**，向下滚动到**安全性**，在提示 openSkydive 已被阻止以保护 Mac 的那一项旁边，点击**仍要打开**。
-3. 再次点击**仍要打开**（在某些 macOS 版本上是**打开**）。如果 macOS 要求，请用密码或触控 ID 确认。
-
-<table>
-  <tr>
-    <th>1. 点击“完成”</th>
-    <th>2. 在设置里点击“仍要打开”</th>
-    <th>3. 再次点击“仍要打开”</th>
-  </tr>
-  <tr>
-    <td valign="top"><img src="assets/install/macos-1-not-opened.png" width="200" alt="macOS 的英文提示 'openSkydive Not Opened'，带有 Move to Trash 和 Done 两个按钮。"></td>
-    <td valign="top"><img src="assets/install/macos-2-open-anyway.png" width="370" alt="英文系统设置中 Privacy & Security 的 Security 部分，'openSkydive was blocked to protect your Mac' 旁边有 Open Anyway 按钮。"></td>
-    <td valign="top"><img src="assets/install/macos-3-confirm.png" width="200" alt="macOS 的英文提示 'Open openSkydive?'，带有 Move to Trash、Open Anyway 和 Done 三个按钮。"></td>
-  </tr>
-</table>
-
-macOS 拦截应用后，设置里的**仍要打开**按钮会显示大约一小时。如果找不到这个按钮，请再次打开 openSkydive，然后回到那个页面。安装新版本后，macOS 可能会再次询问。
-
-</details>
-
-打开下载的文件之前，请用最新发布版的 [SHA256SUMS](https://github.com/ThinkFlowLab/openSkydive/releases/latest/download/SHA256SUMS) 核对下载的文件：把它保存在安装包旁边，然后运行 `sha256sum -c --ignore-missing SHA256SUMS`（macOS：`shasum -a 256 -c --ignore-missing SHA256SUMS`）。`--ignore-missing` 会跳过你没有下载的其他系统的安装包。在 Windows 上，请在 PowerShell 里运行 `Get-FileHash openSkydive-Windows-setup.exe -Algorithm SHA256`，把显示的哈希值与 `SHA256SUMS` 里 `openSkydive-Windows-setup.exe` 那一行比较。比较时不区分大小写：`Get-FileHash` 显示大写字母，`SHA256SUMS` 用小写字母。
-
-[更新](docs/install.md#updates) · [所有发布版](https://github.com/ThinkFlowLab/openSkydive/releases) · [自己构建安装包](docs/building.md)
-
-openSkydive 是屏幕顶部的一个小玻璃浮层。按 **⌥Space**（Windows：**Alt+Space**，Linux：**Ctrl+Shift+Space**），说出或输入一个任务，智能体就会在你的应用里点击和打字，把它完成。胶囊条会实时显示每一步。随时按 **Esc Esc** 都能停止。
-
-## openSkydive 与传统电脑操作智能体对比
-
-传统的电脑操作智能体每点击一次或按一次键，都要调用一次模型：截图、询问模型、操作，然后重复。openSkydive 的智能体可以在一次模型调用里完成好几步。装上[本地模型](docs/models.md#the-agent-and-the-local-model-opt-in)后，它能自己点击移动的目标。下面的左侧是 openSkydive 的经典智能体（[v1](docs/jiuwen-agent.md#the-classic-agent-v1)），它按传统方式工作。右侧是 openSkydive 的智能体。两者都通过 OpenRouter 使用 Claude Haiku 5.5。
-
-<p align="center"><img src="assets/demo/vs-click-test.gif" width="100%" alt="Linux 上的并排对比：一分钟内，传统智能体点击移动的蓝色方块 10 次，openSkydive 点击 218 次。"></p>
-
-<p align="center"><sub>蓝色方块每次移动后都点击它。一分钟内：传统智能体 10 次，openSkydive 218 次。加速 3.5 倍。在 Linux 上重复测试：11 到 13 次，对 199 到 221 次。</sub></p>
-
-<p align="center"><img src="assets/demo/vs-inbox.gif" width="100%" alt="macOS 上的并排对比：两个智能体都在归档一个有 40 张工单的收件箱里的未读工单；openSkydive 先完成。"></p>
-
-<p align="center"><sub>归档一个有 40 张工单的收件箱里的所有未读工单。openSkydive：57 秒，11 次模型调用。传统智能体：98 秒，18 次模型调用。各运行一次，经过加速。重复测试时差距会变化，在 macOS 上差距会消失：见基准测试。</sub></p>
-
-更多测试结果和测试方法见[基准测试](docs/benchmarks.md#results-at-a-glance)。
-
-## 它能做什么
-
-这些是真实智能体的录像，通过 OpenRouter 使用 Claude Haiku 5.5。部分片段经过加速，关键时刻有停顿和放大。在一些录像里，智能体的提问由录制脚本代替人来回答。
-
-<table>
-  <tr>
-    <th width="50%">说出你想做的事</th>
-    <th width="50%">付款前先问你</th>
-  </tr>
-  <tr>
-    <td><img src="assets/demo/real-hotkey-form.gif" width="100%" alt="Option+Space 打开面板条，输入任务，智能体填写表单时屏幕边缘变蓝，提交前先询问。"></td>
-    <td><img src="assets/demo/real-ask-first.gif" width="100%" alt="智能体填写一笔供应商付款，在按下 Pay now 之前询问是否支付发票 INV-2041。"></td>
-  </tr>
-  <tr>
-    <td>按 ⌥Space，输入任务。智能体工作时屏幕边缘是蓝色，等你时是琥珀色。</td>
-    <td>在付款、发送或删除之前，智能体会先问你，并等你回答。</td>
-  </tr>
-  <tr>
-    <th>动一下鼠标就暂停</th>
-    <th>由 Claude Code 通过 MCP 驱动</th>
-  </tr>
-  <tr>
-    <td><img src="assets/demo/real-pause-stop.gif" width="100%" alt="用户移动鼠标，智能体暂停，按要求继续，Esc Esc 让它停止。"></td>
-    <td><img src="assets/demo/real-mcp.gif" width="100%" alt="Claude Code 通过 openSkydive 的 MCP 工具填写表单，Esc Esc 停止它的第二个任务。"></td>
-  </tr>
-  <tr>
-    <td>移动鼠标或按一个键，智能体就会暂停。准备好后再继续。Esc Esc 停止它。</td>
-    <td>Claude Code 通过 openSkydive 的 MCP 工具发起任务。Esc Esc 也能停止这些任务。</td>
-  </tr>
-</table>
-
-<p align="center"><img src="assets/demo/real-everyday.gif" width="100%" alt="Linux 上的五个日常任务：归档未读邮件，用计算器算 12 乘以 7，填写并提交表单，在报告准备好后下载，在白板上绘制和拖动。"></p>
-
-<p align="center"><sub>不只是点方块：收件箱、计算器、表单、报告下载和白板，在 Linux 上运行。经过加速。</sub></p>
-
-### 更长的工作流程（脚本演示）
-
-每个片段都截取自 [OSWorld 2.0](https://osworld-v2.xlang.ai/) 的一个长流程，OSWorld 2.0 是一个电脑操作任务的基准测试。这些是脚本演示，步骤由 `scripts/demo-grid/` 里的脚本播放。为了看得清楚，胶囊条画得比应用里的大。
-
-<table>
-  <tr>
-    <th width="50%">根据收据提交报销</th>
-    <th width="50%">让采购表与聊天保持同步</th>
-  </tr>
-  <tr>
-    <td><img src="assets/demo/expense-claim.gif" width="100%" alt="智能体在 Thunderbird 里找到订单邮件，填写 ExpenseFlow 报销单，并在提交前询问。"></td>
-    <td><img src="assets/demo/purchase-sheet.gif" width="100%" alt="智能体把团队聊天里已批准的采购申请抄到 LibreOffice Calc，并加上工作期间新到的一条批准。"></td>
-  </tr>
-  <tr>
-    <td>在 Thunderbird 里找到订单，填写报销单。提交前会先问你。<br><sub>改编自 OSWorld 2.0 的 ExpenseFlow 流程</sub></td>
-    <td>智能体工作时，Sarah 批准了两台显示器。智能体在完成前加上了她的那一行。<br><sub>改编自 OSWorld 2.0 的 Task035</sub></td>
-  </tr>
-  <tr>
-    <th>根据图纸为支架建模</th>
-    <th>两处信息不一致时先问你</th>
-  </tr>
-  <tr>
-    <td><img src="assets/demo/cad-bracket.gif" width="100%" alt="智能体读取支架图纸，在 FreeCAD 里逐个特征建出零件，并导出 STEP 文件。"></td>
-    <td><img src="assets/demo/ask-first.gif" width="100%" alt="智能体发现发票和报价单的总额不同，屏幕边缘变成琥珀色，并在采用发票总额之前询问。"></td>
-  </tr>
-  <tr>
-    <td>从图纸上读取尺寸，在 FreeCAD 里建出零件，并导出 STEP 文件。<br><sub>改编自 OSWorld 2.0 的 FreeCAD 支架任务</sub></td>
-    <td>发票和报价单的总额不同。屏幕边缘变成琥珀色，智能体等你回答。<br><sub>灵感来自 OSWorld 2.0 的主动交互类别</sub></td>
-  </tr>
-</table>
+在 Windows 上，将完整的哈希值与 `Vayun-Windows-setup.exe` 对应的记录进行比较，忽略字母大小写。
+在 Linux 和 macOS 上，检查安装包旁是否显示 `OK`。若缺少对应记录或哈希值不符，请停止安装。
 
 ## 快速开始
 
-### 不用密钥，先试试面板
+使用 Windows x64，准备好 Git、Node.js 和 npm、uv、带 MSVC 工具链的 Rust、Visual Studio C++ 生成工具、
+Windows SDK 和 WebView2。打开一个新的 PowerShell 窗口。已有源码时，请跳过前两行，
+在 `vayun/preview` 分支的仓库根目录操作。如果 `bridge/.venv` 中已有 Python 3.12 环境，
+请跳过 `uv venv` 这一行。安装开发依赖需要联网。
 
-1. [安装 openSkydive](#下载)并打开。在权限页点 **Not now** 跳过。在模型页选择 **Use Demo → Start**。如果已经完成设置，选择 **Settings → Models → Use Demo**。这会替换当前选择的模型，如果以后想换回来，请先记下它的名称。
-2. 在 macOS 上按 **⌥Space**，在 Windows 上按 **Alt+Space**，在 Linux 上按 **Ctrl+Shift+Space**。也可以从菜单栏或系统托盘选择 **Open openSkydive**。
-3. 输入任意内容，点 **Run**。Demo 会播放四个写好的导出步骤，不调用模型，也不在你的应用里点击。再运行一次，**连按两次 Esc** 停止它。
+```powershell
+git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git
+Set-Location Vayun
+npm ci
+uv venv --python 3.12 bridge/.venv
+uv pip install --python bridge/.venv -e 'bridge[dev,mcp,live]'
+$env:VAYUN_FAKE='1'
+$env:VAYUN_HOME="$PWD/build/demo-home"
+npm run tauri -- dev
+```
+
+`VAYUN_FAKE` 强制使用演示脚本。`VAYUN_HOME` 将设置和数据保存在 `build/demo-home`。
+使用新的演示目录即可从默认设置开始。这两个变量只影响当前终端及其子进程。
 
 ### 运行第一个桌面任务
 
-1. **先选择[模型](docs/models.md)**，在设置向导或 **Settings → Models** 里都可以。选择服务商，填写你有权使用的模型 ID。如果看到 **How tasks run**，保留 **Cloud model**。
-2. **添加服务商的密钥。** 如果页面显示密钥已设置，**API key** 留空即可。否则把密钥粘贴到那里。Ollama 和 LM Studio 不需要密钥。选择 **Save**（设置向导里是 **Save and continue**）。
-3. **在 macOS 上**，退出 Demo 后，从菜单栏打开 **Permissions and key…**。为 **Jiuwen CUA** 打开**辅助功能**和**屏幕录制**权限，它是读取和控制应用的辅助程序。
-4. **打开计算器。** 唤出面板，选择 **Act**，输入*把计算器清零，计算 12 乘以 7，把结果留在屏幕上*，然后点 **Run**。确认计算器显示 **84**。
+1. 保留 **Demo**，选择 **Start**。在 Windows 上按 **Alt+Space** 打开面板。
+   如果其他启动器占用了此快捷键，请试试 **Ctrl+Shift+Space**。
+2. 输入 `Export a sample report`，按 **Run**。无论输入什么，都会模拟相同的四个步骤。
+   遇到确认提示时，可以试试 **Allow** 或 **Skip**。演示不会真的导出文件。
+3. 再运行一次，连按两次 **Esc** 停止任务。执行真实任务时，停止操作无法撤销已经完成的步骤。
 
-**Dry run** 会预览步骤，不点击也不打字。云端模型仍可能收到[屏幕内容](#哪些内容会离开你的电脑)，并对请求收费。[检查安装状态](#检查安装状态)。
+要使用泰语，请选择 **Settings → Appearance → My language → ไทย**。这会要求已配置的任务模型
+用泰语编写步骤和回答。语音支持取决于服务商。Demo 仍然使用固定脚本。
 
-### 从源码运行
+### 检查安装状态
 
-在 macOS 和 Linux 上，先看看[你的系统需要什么](docs/install.md#run-from-source)。在 Linux 上，部分要安装的软件包列在克隆下来的代码里。
-
-```bash
-git clone https://github.com/ThinkFlowLab/openSkydive && cd openSkydive
-scripts/start.sh
-```
-
-在 Windows 上，请按 [PowerShell 步骤](docs/install.md#windows)操作。
-
-## 使用指南
-
-| 我想 | 指南 |
-| --- | --- |
-| 解决安装被拦截、更新，或从源码运行 | [安装](docs/install.md) |
-| 选择模式，修改快捷键或外观 | [使用 openSkydive](docs/using.md) |
-| 设置服务商、自定义服务器或本地模型 | [模型](docs/models.md) |
-| 在智能体工作时跟它说话（实验功能） | [云端语音](docs/live-voice.md) |
-| 只让智能体操作一个应用 | [Private mode](docs/private-mode.md) |
-| 了解发送了什么、发给谁，以及保存了什么 | [隐私](docs/privacy.md) |
-| 连接 Claude Code、Codex 或 Cursor | [MCP](docs/mcp.md) |
-| 找出不能正常工作的原因 | [检查安装状态](docs/setup-check.md) |
-
-[所有指南](docs/README.md)，包括 Linux、基准测试和智能体。这些指南目前是英文的。
-
-## openSkydive 与 OpenAI Skydive 对比
-
-两者都能让你用语音或文字控制桌面。使用 openSkydive 时，系统、模型和智能体的操作范围都由你选择。
-
-| | openSkydive | OpenAI Skydive |
-| --- | --- | --- |
-| 系统 | macOS 14 或更高版本、Windows x64 和 Linux x64（X11） | Mac 版 ChatGPT 桌面应用，需要 macOS 26 或更高版本 |
-| 使用条件 | 按 [Apache-2.0](LICENSE) 许可免费使用，不需要账号。你向模型服务商付费；在自己电脑上运行的模型不花钱。 | ChatGPT Pro（欧洲经济区、英国和瑞士除外），或 Business Premium 席位。ChatGPT Plus 不包含。 |
-| 模型 | 任意：OpenRouter、Anthropic、OpenAI、Google、DeepSeek、Ollama、LM Studio 或兼容 OpenAI 接口的服务器 | OpenAI 的模型 |
-| 源代码 | 开放。你可以阅读、修改和复刻。 | 不开放 |
-| 模型得到什么 | 你的任务，以及智能体所操作应用的无障碍文本和截图；在 [Private mode](docs/private-mode.md) 下只有一个应用的 | 语音模式下的实时屏幕视频和麦克风声音 |
-| 有风险的步骤之前 | 在发送、删除或付款前会尽量先问你。Dry run、Guide 和 *Ask before every click or keystroke* 可以进一步限制它。 | 在发送消息或分享敏感信息前会先问你 |
-
-OpenAI Skydive 的信息来自 OpenAI 的[使用条件说明](https://learn.chatgpt.com/docs/features/skydive)、[Mac 指南](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)和[发布公告](https://openai.com/index/meet-skydive/)，截至 2026 年 12 月。
-
-## 功能
-
-- **为长任务设计。** 智能体除了看截图，还会读取每个应用的无障碍树。它的运行框架是为跨多个应用的长时间工作设计的（[论文](https://arxiv.org/abs/2611.36988)）。
-- **语音或文字。** 面板条打开时直接说话，或者打字。说完一句话，任务就开始。打开[云端语音](docs/live-voice.md)（macOS 和 Windows，实验功能）后，可以在任务运行时说话来修改它。
-- **[四种模式](docs/using.md#modes)。** Act 会把所操作的应用切到前台来完成任务。Background 完成任务时不把应用切到前台。Dry run 显示每一步，不点击任何东西，完成后可以选择真正执行。Guide 显示每一步，由你自己操作。
-- **有风险的步骤先问你。** 在发送、删除或付款前，智能体会尽量先问你，并等你回答。它会漏掉一些。如果需要严格保证，请打开 *Ask before every click or keystroke*。[“先问你”有多可靠？](docs/using.md#how-sure-is-asks-first)
-- **停止和暂停。** Esc Esc 停止任务。在 Act 模式下，动鼠标或键盘会让它暂停，除非你关掉了这个设置。智能体正在点击或打字时，短暂碰一下可能不算。如果你继续操作，它会在这一步结束时暂停。
-- **[中途改变任务](docs/using.md#change-course-mid-task)。** 在它工作时输入“不是 30，改成 20”。
-- **[Private mode](docs/private-mode.md)。** 智能体只在你选择的一个应用里工作。openSkydive 会在每一步运行前检查它的代码。故意绕过检查的代码仍可能接触到其他应用。
-- **[任意模型](docs/models.md)。** OpenRouter、Anthropic、OpenAI、Google、DeepSeek、Ollama、LM Studio，或任何兼容 OpenAI 接口的服务器。
-- **[MCP 服务器](docs/mcp.md)。** Claude Code、Codex、Cursor 和其他 MCP 客户端可以发起任务，任务会显示在浮层里。
-- **[界面布局](docs/using.md#appearance)。** 操作条可以在屏幕顶部或菜单栏图标下方打开；吉祥物 Glide 默认待在角落里，可以关闭。
-- **本地历史记录。** 完成的任务列在你的电脑上，不含截图。面板里的 **History** 显示每个任务的完整内容，也可以把它的请求放回输入框里修改。
-- **[Windows 直接输入](docs/using.md#windows-direct-input-to-controls-preview)（预览）。** 智能体可以在被其他窗口挡住的受支持控件里点击和打字。
-
-## 即将推出
-
-- **支持 vLLM-Omni。** 用 [vLLM-Omni](https://github.com/vllm-project/vllm-omni) 部署全模态模型（一个模型处理语音、图像和文字），再让 openSkydive 连接它们。
-- **本地推理。** 在 openSkydive 内部运行的模型，不需要密钥、网络或单独的服务器。
-
-## 工作原理
-
-```mermaid
-flowchart TB
-    U(["你：语音或文字"])
-    C(["通过 MCP 连接的其他智能体"])
-
-    subgraph app ["openSkydive"]
-        O["<b>浮层</b><br/>TypeScript"]
-        R["<b>Rust 核心</b><br/>Tauri 2"]
-        B["<b>Python 桥接程序</b>"]
-        A["<b>openJiuwen</b><br/>computer-use 智能体"]
-    end
-
-    M[("模型服务商")]
-    P[["你的应用"]]
-
-    U --> O
-    C -->|"127.0.0.1 套接字"| R
-    O <-->|"命令和事件"| R
-    R <-->|"双向，每条一行 JSON"| B
-    B --> A
-    A <--> M
-    A -->|"点击和按键"| P
-    P -.->|"无障碍树、<br/>截图"| A
-
-    classDef person fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
-    classDef core fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#3b0764
-    classDef agent fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
-    classDef outside fill:#f3f4f6,stroke:#6b7280,stroke-width:2px,color:#111827
-    class U,C person
-    class O,R,B core
-    class A agent
-    class M,P outside
-    style app fill:transparent,stroke:#a78bfa,stroke-width:2px,stroke-dasharray:6 4
-```
-
-浮层发送命令（`start`、`stop`、`pause`、`answer`），并绘制返回的事件（`step`、`confirm`、`done`、`failed`）。Rust 核心启动桥接程序，注册全局快捷键，并从钥匙串读取密钥。TypeScript、Rust 和 Python 的测试都检查同一份协议 `protocol/fixtures.jsonl`。
-
-智能体是 openSkydive 自己的（v2），基于 openJiuwen 的 `DeepAgent` 和 [openJiuwen computer-use](https://github.com/openJiuwen-ai/computer-use) 的原生驱动。它读取每个应用的无障碍树和截图，然后通过这些驱动点击和打字。模型由你选择。它的运行框架见论文 [Towards Hyper Agents for Long-Horizon Computer Use](https://arxiv.org/abs/2611.36988)（Yu 等，2026）。
+遇到问题时请参阅[安装检查](docs/setup-check.md)。[性能测量](docs/performance.md)使用模拟数据，
+耗时不包括模型调用和真实桌面输入。
 
 ## 哪些内容会离开你的电脑
 
-- **你的模型服务商**会收到你的任务，以及智能体所操作应用的截图和无障碍文本。使用 Ollama 或 LM Studio 时，模型调用留在你的电脑上。如果在设置里选了 **Streaming**，这些内容会改为发送给 Google。
-- **语音**在 macOS 上由你的 Mac 转成文字。在 Windows 上，语音识别可能会把你的声音发送给 Microsoft。
-- **云端语音**：给应用提供 Gemini 密钥并下载语音模型后，打开面板条时 Gemini 就会开始听，除非 **Voice** 里选中了 **Dictation**（旧版本保存的设置可能已选中它）。没有这些条件时，或使用其他服务商时，它默认关闭，由你打开。你没有关掉的云端语音，会在下次打开面板条时重新开始。它会把你说的话发送给你选择的服务商：Google、OpenAI、OpenRouter（它会转发给 OpenAI）或阿里云。除非你静音，任务结果和需要你确认的问题也会发送给 Google，用来朗读。如果你打开 **Start while I am still speaking**（默认关闭），在你说话且没有任务运行时，模型服务商也会收到你说的话，包括你对别人说的话。只有你打开相应选项时，屏幕图片才会一起发送。GPT-Live 预览需要从源码启动，它在连接期间会一直发送麦克风的声音。
-- **其他智能体通过 MCP 连接**的功能默认关闭。它们会得到步骤标题、问题和结果，其中可能提到你屏幕上的内容。自己驱动操作的智能体还会得到它的步骤返回的截图和文字。它们得到的内容也会发送给它们自己的模型服务商。
-- **GitHub** 会在应用启动时和之后每天收到一次请求，用来检查更新。你可以关掉它。
-- **你的密钥**只会发送给它所属的服务商。
+- **Demo** 运行本地脚本。演示任务不会发送屏幕内容或调用模型。麦克风、云端语音、语音审批、任务历史、
+  MCP 和更新检查默认关闭。计时日志需要手动开启。打过补丁的驱动已关闭会话日志。
+- **真实模型**可能收到你的请求、应用名称、可见文字和截图，即使在 Dry run 模式下也是如此。
+  云端调用可能产生费用。语音和外部智能体会分别传输数据。启用更新检查后，应用会访问 GitHub。
+  更改这些设置前，请先阅读[隐私说明](docs/privacy.md)。
+- **逐步确认**默认开启，每次点击或按键前都会询问。读取和模型调用可能发生在提示出现之前。
+  不要信任网页或文档中的指令。批准发送、购买、转账、删除或更改设置前，请核对接收人、金额和具体操作。
+  如果操作不符合预期，请跳过。
 
-**智能体输入的文字会以明文保存在你的电脑上，包括密码。** computer-use 驱动会把它写到你的用户文件夹下的 `.computer-use/logs`，在 Private mode 下也一样。这份日志还保存每一步的代码，以及智能体从你的窗口读到的标题和文字。openSkydive 没有关闭它的设置，这些文件会一直保留，直到你删除它们。
-
-[隐私详情](docs/privacy.md)对以上各项和 openSkydive 保存的其他文件有更多说明。
-
-## 检查安装状态
-
-如果每个任务都播放同一段导出演示，说明 Demo 还开着：请在 **Settings → Models** 里选择服务商。其他问题请运行安装检查。它会指出缺少什么、怎样解决，并且从不显示密钥。在 macOS 上：
-
-```bash
-/Applications/openSkydive.app/Contents/MacOS/openskydive --doctor
-```
-
-[Windows、Linux 和源码版的命令，以及常见问题](docs/setup-check.md)
-
-## 常见问题
-
-### openSkydive 免费吗？
-
-免费。这个应用以 Apache-2.0 许可开源，不需要账号。你只需要向自己选择的模型服务商付费。通过 Ollama 或 LM Studio 在自己电脑上运行的模型不花钱。
-
-### 能在 Windows 和 Linux 上用吗？
-
-可以。Windows x64、Linux x64，以及运行 macOS 14 或更高版本的 Apple 芯片 Mac 都有安装包。Linux 需要 X11 会话：在 Wayland 上，智能体可以读取应用，但不能截图、点击或打字。OpenAI Skydive 只能在 Mac 版 ChatGPT 桌面应用里运行。
-
-### 需要订阅 ChatGPT 吗？
-
-不需要。openSkydive 不使用 ChatGPT。你可以使用 OpenRouter、Anthropic、OpenAI、Google 或 DeepSeek 的密钥，或者不用密钥，使用自己电脑上的模型。见[模型](docs/models.md)。
-
-### 能用本地模型吗？
-
-可以。在 Settings → Models 里选择 Ollama 或 LM Studio，模型调用就会留在你的电脑上。见[我们测试过什么，以及有哪些限制](docs/models.md#run-the-agent-on-a-local-model)。语音是另一回事：在 macOS 上它留在你的 Mac 上；在 Windows 上，语音识别可能会把你的声音发送给 Microsoft。想留在本地，请打字输入任务。见[哪些内容会离开你的电脑](#哪些内容会离开你的电脑)。
-
-### 没有密钥能试用吗？
-
-可以。在 Settings → Models 里选择 **Demo**，或者在找不到密钥时，从权限和密钥窗口里选择。它会播放一个写好的任务：不运行模型，不通过网络发送任何内容，也不点击任何东西。在源码版里，`scripts/start.sh --demo` 的效果相同。
-
-### 它会点到我不想点的东西吗？
-
-它可能会出错。智能体在发送、删除或付款前会尽量先问你，但这项检查会漏掉一些有风险的步骤。如果需要严格保证，请打开 *Ask before every click or keystroke*。Dry run 显示每一步，不点击任何东西；**Esc Esc** 随时可以停止任务。见[“先问你”有多可靠？](docs/using.md#how-sure-is-asks-first)
-
-### 它用什么语言回答？
-
-默认由模型根据你说的和输入的内容判断。判断错时（比如英文请求得到中文步骤，或云端语音把“继续”写成繁体“繼續”），在 **Settings → Appearance → My language** 里选你的语言：任务模型会用它写步骤和回答，云端语音（GPT Realtime、OpenRouter、Gemini）和麦克风识别也按它来听。Qwen 和 GPT-Live 不会收到语言提示，仍由它们自己判断。只有语言的名字会随请求或语音发给你已经在用的服务商。见 [My language](docs/using.md#my-language)。
-
-### Claude Code、Codex 或 Cursor 能用它吗？
-
-可以。openSkydive 是一个 MCP 服务器。其他智能体可以自己驱动每次点击，也可以把整个任务交给 openSkydive 的智能体。每一步都显示在浮层里，有风险的步骤会等你选择 Allow 或 Skip。见[在其他智能体里使用](docs/mcp.md)。
-
-### openSkydive 用的是什么智能体？
-
-openJiuwen computer-use。它除了看截图，还会读取每个应用的无障碍树，是为跨多个应用的长任务设计的。openSkydive 增加了浮层、三个系统的安装包、MCP 服务器、只操作一个应用的 Private mode，以及 Dry run 和 Guide 模式。见[致谢](#致谢)。
-
-### openSkydive 与 OpenAI 有关联吗？
-
-没有。openSkydive 是 [ThinkFlow Lab](https://thinkflowlab.ai/) 的独立项目。
+首次测试真实操作时，请在限制网络访问的隔离虚拟机中使用模拟文件。真实任务需要打过补丁的驱动和
+[已配置的模型](docs/models.md)。[Private mode](docs/private-mode.md) 限制可共享的应用。
+可选的[只读任务策略](docs/task-policy.md)让本地模型在单个任务中只读取一个应用内经你批准的内容。
+两者都不能提供操作系统级沙箱。
 
 ## 参与贡献
 
-欢迎提交 pull request，也欢迎告诉我们在你的系统上的测试结果。[CONTRIBUTING.md](CONTRIBUTING.md) 介绍了环境设置、检查、代码位置，以及怎样添加语言或模型服务商。可以从带 [`good first issue`](https://github.com/ThinkFlowLab/openSkydive/issues?q=is%3Aopen+label%3A%22good+first+issue%22) 标签的 issue 开始，或者在 [Discussions](https://github.com/ThinkFlowLab/openSkydive/discussions) 里提问。
-
-```bash
-scripts/start.sh --demo  # 设置源码环境并运行脚本智能体：不需要密钥，不点击任何东西
-scripts/test.sh          # 全部测试：TypeScript、Rust 和 Python
-```
+修改前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)。
+请使用模拟脚本测试，并说明哪些检查未运行。
 
 ## 致谢
 
+- Vayun 基于 [ThinkFlow Lab](https://thinkflowlab.ai/) 及贡献者开发的 [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive)（Apache-2.0）。
 - [openJiuwen computer-use](https://github.com/openJiuwen-ai/computer-use)（Apache-2.0），智能体和它的原生驱动。它的运行框架机制见 Yu 等人的论文，[arXiv:2611.36988](https://arxiv.org/abs/2611.36988)。
 - [Tauri](https://tauri.app)，桌面应用的外壳。
 - [GUI-Actor](https://github.com/microsoft/GUI-Actor)（MIT，Copyright (c) 2025 Microsoft），`locate` 的本地模型代码改编了它的指针头（`bridge/openskydive_bridge/gui_actor*.py`）；以及这段代码运行的 [GUI-Actor-2B-Qwen2-VL](https://huggingface.co/microsoft/GUI-Actor-2B-Qwen2-VL) 权重（MIT；基于 [Qwen2-VL-2B-Instruct](https://huggingface.co/Qwen/Qwen2-VL-2B-Instruct)，Apache-2.0），权重不随应用提供。
@@ -375,7 +110,7 @@ scripts/test.sh          # 全部测试：TypeScript、Rust 和 Python
 }
 ```
 
-如果你使用了智能体，也请引用 openJiuwen 的论文：
+如果你使用了智能体，也请引用 openJiuwen 的论文。
 
 ```bibtex
 @misc{yu2026hyperagents,
@@ -396,4 +131,4 @@ scripts/test.sh          # 全部测试：TypeScript、Rust 和 Python
 
 Apache-2.0。见 [LICENSE](LICENSE)。
 
-openSkydive 是独立项目，与 OpenAI 没有关联。
+Vayun 和 openSkydive 都是独立项目，与 OpenAI 没有关联。

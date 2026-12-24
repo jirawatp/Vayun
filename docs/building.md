@@ -1,4 +1,4 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
 # Build the installers
 
@@ -14,16 +14,16 @@ to do when the pinned commit changes: [scripts/computer-use-patches/README.md](.
 scripts/build-dmg.sh
 ```
 
-This builds `openSkydive.app` and a disk image you drag into Applications. The app includes the agent: a
+This builds `Vayun.app` and a disk image you drag into Applications. The app includes the agent: a
 portable Python 3.12 with computer-use and its helper, built by `scripts/bundle-runtime.sh` (about 4 minutes on an
 Apple silicon Mac). On Apple silicon the runtime also has the local model's MLX backend (about 460 MB unpacked,
 without the dataset, audio and video packages mlx-vlm asks for and GUI-Actor never loads); the model's weights are
 not bundled ([docs/local-model.md](local-model.md)). The disk image (not with `--universal`) is compressed with LZMA
 (`ULMO`) in a separate `hdiutil convert` step, because `hdiutil create` leaves unused space in a compressed image. The app
-also includes the screen stream helper, `Contents/Helpers/OpenSkydiveScreenStream.app`, built by
-`scripts/build-screen-stream.sh` and signed on its own with the fixed identifier `dev.thinkflowlab.openskydive.capture`
+also includes the screen stream helper, `Contents/Helpers/VayunScreenStream.app`, built by
+`scripts/build-screen-stream.sh` and signed on its own with the fixed identifier `com.jirawatp.vayun.capture`
 (with `APPLE_SIGNING_IDENTITY`: that identity and the hardened runtime), so the user's Screen Recording permission
-for it survives updates. On first use the app copies it to `~/Library/Application Support/openSkydive/` and runs that
+for it survives updates. On first use the app copies it to `~/Library/Application Support/Vayun/` and runs that
 copy ([docs/local-model.md](local-model.md#the-screen-stream-macos)). Add `--install` to copy the app into `/Applications` straight away. Without `APPLE_SIGNING_IDENTITY`
 the build is ad-hoc signed. The first time, open it, then choose Open Anyway in System Settings → Privacy &
 Security.
@@ -62,11 +62,11 @@ your keys, wheel and other buttons apart by kind for the area mode of `watch_and
 
 To check a built `.deb` as a user gets it, run `scripts/check-linux-install.sh` on a machine where you have sudo and
 an X display, and that you do not mind changing: it installs the package with apt, checks the installed app (the
-screen stream helper, the runtime, a first frame from the stream, `openskydive --doctor`, the app starting), and
+screen stream helper, the runtime, a first frame from the stream, `vayun --doctor`, the app starting), and
 removes it again. It asks for your password twice. It passes when it ends with "Installed, checked and removed".
 
 ```bash
-DISPLAY=:0 scripts/check-linux-install.sh src-tauri/target/release/bundle/deb/openSkydive_0.3.0_arm64.deb
+DISPLAY=:0 scripts/check-linux-install.sh src-tauri/target/release/bundle/deb/Vayun_0.3.0_arm64.deb
 ```
 
 The nightly build runs it on x86_64, on ubuntu-24.04 (the `linux-deb-install` job). No arm64 machine runs it in
@@ -79,9 +79,8 @@ driver on their python3 (`scripts/linux_driver_pythons.py check`), and checks th
 `.github/workflows/build.yml` builds the installers for all three systems on GitHub
 every night from `main`, and on demand with `gh workflow run build.yml --ref <branch>`. It attaches them to the
 run as artifacts. Pushing a `v*` tag also creates a draft GitHub Release with them, named
-`openSkydive-macOS.dmg`, `openSkydive-Windows-setup.exe` and `openSkydive-Linux.deb`, and a `SHA256SUMS`
-file. The download buttons in the [README](../README.md#download) link to these names. A maintainer
-publishes the draft from the Releases page after checking it. Until then the download buttons and the app's
-update check still get the previous release, because both read the latest published release. A second run
+`Vayun-macOS.dmg`, `Vayun-Windows-setup.exe` and `Vayun-Linux.deb`, and a `SHA256SUMS`
+file. A maintainer publishes the draft from the Releases page after checking it.
+The optional update check only reads the latest published release. A second run
 of the release job for the same tag stops until the earlier draft is deleted. The released Linux package needs
 a system python3 3.11 to 3.14; the build machine, Ubuntu 22.04, has python3 3.10, which it does not need.

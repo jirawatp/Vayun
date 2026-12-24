@@ -1,4 +1,4 @@
-"""What `openskydive --doctor` asks the bridge's Python: does the agent runtime load, do the model settings
+"""What `vayun --doctor` asks the bridge's Python: does the agent runtime load, do the model settings
 resolve, is the local model offered (``local_status``) and, with --ping, does the model answer. Prints one JSON
 line; the app turns it into the report.
 """
@@ -31,7 +31,7 @@ LOG_CONFIG = "openjiuwen.core.common.logging.log_config"
 WALKED = (
     "openskydive_bridge", "computer_use_agent", "computer_use_mcp", "computer_use", "computer_use_native_tools.native",
 )
-# Packages inside the walked ones that openSkydive's own code does not import, left out of the walk with everything
+# Packages inside the walked ones that Vayun's own code does not import, left out of the walk with everything
 # below them. computer_use.devices holds optional phone adapters, each needing a package installed on its own
 # (harmony_phone needs openjiuwen-computeruse-harmonyos), which the installers do not carry. The driver's tool
 # description tells the model how to import harmony_phone; without that package it gets the adapter's own error.

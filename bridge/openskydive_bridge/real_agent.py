@@ -40,7 +40,7 @@ NOT_INSTALLED = "The computer-use agent is not installed"
 OPENJIUWEN_LOGS = {"output": [], "interface_output": [], "performance_output": []}
 NO_RUN = "Not run: no task is running."
 UNREADABLE = "Not run: the arguments were not one JSON object with a code string. Send the call again."
-CHECK_FAILED = "Not run: openSkydive could not check this step. Write it another way, or finish."
+CHECK_FAILED = "Not run: Vayun could not check this step. Write it another way, or finish."
 
 _LOG = logging.getLogger(__name__)
 
@@ -171,7 +171,7 @@ class RealAgent:
         it, the run's limits, pause and stop apply, and its element numbers count as the model's.
 
         With a hint from the ear (open_first.py) naming a closed app the request names, the same read opens it first;
-        the reply then says openSkydive made the call. When opening was the whole request and it opened, nothing is
+        the reply then says Vayun made the call. When opening was the whole request and it opened, nothing is
         given: the run ends with no model call (``_opened_only``)."""
         request = self._asked_for()
         apps = running_apps(listing) if listing else []
@@ -281,7 +281,7 @@ class RealAgent:
         # Routing is off so that computer_use is the only tool that can act,
         # which makes it the only tool the authorize rail has to guard.
         # The agent's own wait for an idle desktop stays off: typing the task counts as input
-        # to it, and nothing outside can end that wait. openSkydive pauses instead (hands_off.py).
+        # to it, and nothing outside can end that wait. Vayun pauses instead (hands_off.py).
         config = AgentConfig(pause_on_user_input=False, routing=RoutingConfig(enabled=False),
                              allow_global_input=not background_input(self._env))
         return with_prestart(config, self._env)

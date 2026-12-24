@@ -432,7 +432,7 @@ impl Hands {
         if !failures.is_empty() {
             let message = failures.join("; ");
             host.log(&format!("could not undo the area agreement: {message}"));
-            line["notice"] = json!(format!("openSkydive could not be made clickable again: {message}. Restart it if it stays so."));
+            line["notice"] = json!(format!("Vayun could not be made clickable again: {message}. Restart it if it stays so."));
         }
         if let Err(error) = host.show(&line.to_string()) {
             host.log(&format!("could not tell the overlay the area agreement is over: {error}"));

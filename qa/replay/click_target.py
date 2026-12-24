@@ -8,10 +8,10 @@ import tkinter
 
 log, x, y, w, h = sys.argv[1], *map(int, sys.argv[2:6])
 root = tkinter.Tk()
-root.title("openSkydive click target")
+root.title("Vayun click target")
 root.geometry(f"{w}x{h}+{x}+{y}")
 root.attributes("-topmost", True)
-label = tkinter.Label(root, text="openSkydive voice bench: clicks land here", bg="#ddeeff")
+label = tkinter.Label(root, text="Vayun voice bench: clicks land here", bg="#ddeeff")
 label.pack(fill="both", expand=True)
 count = 0
 

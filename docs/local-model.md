@@ -1,4 +1,4 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
 # The local model (`locate`, `watch_and_click`)
 
@@ -27,13 +27,13 @@ is missing to the runtime that came with the app, not to a checkout's `bridge/.v
 | Installed app | Runtime | Steps |
 | --- | --- | --- |
 | macOS 26.2 or later, Apple silicon (the DMG) | inside the app, with the MLX backend | only [step 2](#2-download-the-files-about-45-gb-at-the-pinned-revision) |
-| Windows (`build-exe.ps1`'s installer, installed for the current user) | `%LOCALAPPDATA%\openSkydive\bridge\runtime\python.exe` | PyTorch as below, then step 2 |
-| Linux (`build-linux.sh`'s `.deb`) | `/usr/lib/openSkydive/bridge/runtime/bin/python3` | PyTorch as below (installed and found without a GPU; not run with an NVIDIA card), then step 2 |
+| Windows (`build-exe.ps1`'s installer, installed for the current user) | `%LOCALAPPDATA%\Vayun\bridge\runtime\python.exe` | PyTorch as below, then step 2 |
+| Linux (`build-linux.sh`'s `.deb`) | `/usr/lib/Vayun/bridge/runtime/bin/python3` | PyTorch as below (installed and found without a GPU; not run with an NVIDIA card), then step 2 |
 
 **Windows, with an NVIDIA card.** In PowerShell, with [uv](https://docs.astral.sh/uv/) installed:
 
 ```powershell
-$py = "$env:LOCALAPPDATA\openSkydive\bridge\runtime\python.exe"
+$py = "$env:LOCALAPPDATA\Vayun\bridge\runtime\python.exe"
 uv pip install --python $py --break-system-packages --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match "torch==2.11.0+cu128" "torchvision==0.26.0+cu128" "transformers==5.27.1" "safetensors==0.8.0"
 ```
 
@@ -48,10 +48,10 @@ there, and they are in the app's `bridge` folder. Checked on 2026-12-19 on the s
 remove them in PowerShell with
 
 ```powershell
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\openSkydive\bridge"
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Vayun\bridge"
 ```
 
-The empty `%LOCALAPPDATA%\openSkydive` folder stays after that; delete it too if you like. An app installed
+The empty `%LOCALAPPDATA%\Vayun` folder stays after that; delete it too if you like. An app installed
 elsewhere with `/D=` has its `bridge` folder there instead.
 
 Installing the app again over them with `/S` kept them on the same day. Not run, read from Tauri's installer: the
@@ -61,20 +61,20 @@ installing" leaves them too. The model's files from step 2 stay as well, in the 
 **Linux, with an NVIDIA card.** By analogy with Windows:
 
 ```bash
-sudo uv pip install --python /usr/lib/openSkydive/bridge/runtime/bin/python3 --break-system-packages --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match "torch==2.11.0+cu128" "torchvision==0.26.0+cu128" "transformers==5.27.1" "safetensors==0.8.0"
+sudo uv pip install --python /usr/lib/Vayun/bridge/runtime/bin/python3 --break-system-packages --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match "torch==2.11.0+cu128" "torchvision==0.26.0+cu128" "transformers==5.27.1" "safetensors==0.8.0"
 ```
 
 This command, with an NVIDIA card, has not been run. What was checked, on 2026-12-18, is the same install without
 a GPU: an arm64 Ubuntu 24.04.5 virtual machine, the `.deb` built from main `7c8f066`, and the CPU index
 (`--index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple`, with the same
-versions). It installed `torch 2.11.0+cpu` into the app's runtime in about a minute, and `/usr/lib/openSkydive`
+versions). It installed `torch 2.11.0+cpu` into the app's runtime in about a minute, and `/usr/lib/Vayun`
 grew from 701 MB to 1.4 GB. The bridge then found PyTorch and said why it does not offer `locate` (no GPU; on the
-CPU only with `OPENSKYDIVE_LOCATE_DEVICE=cpu`). The model was not downloaded or run there.
+CPU only with `VAYUN_LOCATE_DEVICE=cpu`). The model was not downloaded or run there.
 
 The runtime is under `/usr`, so this writes files that the package manager does not know about. In that check,
 `sudo apt install --reinstall` of the same `.deb` kept them, and `sudo apt remove open-skydive` left them behind:
-689 MB in `/usr/lib/openSkydive/bridge`. Delete that folder by hand after removing the package
-(`sudo rm -rf /usr/lib/openSkydive`). An upgrade to a newer version has not been checked. A checkout with
+689 MB in `/usr/lib/Vayun/bridge`. Delete that folder by hand after removing the package
+(`sudo rm -rf /usr/lib/Vayun`). An upgrade to a newer version has not been checked. A checkout with
 `bridge/.venv` (step 1) is still the tested way to run the model on Linux.
 
 The PyTorch backend on Linux and Windows still needs the model's files from step 2; step 3 says what the bridge
@@ -88,9 +88,9 @@ Neither is installed by default. Pick one:
 | --- | --- | --- |
 | Apple silicon | MLX | `uv pip install --python bridge/.venv -e "bridge[local-mlx]"` |
 | Linux or Windows with an NVIDIA card | PyTorch on CUDA | install the CUDA build of `torch` and `torchvision` for the machine, together (pytorch.org gives the command), then `uv pip install --python bridge/.venv -e "bridge[local-torch]"` |
-| Any other (CPU only) | PyTorch on the CPU, only when `OPENSKYDIVE_LOCATE_DEVICE=cpu` is set: about 1.9 s a frame on a 24-thread Xeon, so it is not offered unasked | the CPU build of `torch` and `torchvision`, then the same `local-torch` extra |
+| Any other (CPU only) | PyTorch on the CPU, only when `VAYUN_LOCATE_DEVICE=cpu` is set: about 1.9 s a frame on a 24-thread Xeon, so it is not offered unasked | the CPU build of `torch` and `torchvision`, then the same `local-torch` extra |
 
-With both installed, MLX is used; `OPENSKYDIVE_LOCATE_BACKEND=torch` picks PyTorch.
+With both installed, MLX is used; `VAYUN_LOCATE_BACKEND=torch` picks PyTorch.
 
 What it takes on disk, besides the model's files (step 2), measured in a fresh Python 3.12 environment
 on an Apple silicon Mac: `local-mlx` about 780 MB (69 packages: mlx and mlx-metal, mlx-vlm,
@@ -130,7 +130,7 @@ them; nothing else changes.
 
 | What | Where | Size |
 | --- | --- | --- |
-| The 11 files above, revision `8f87b366` | `~/.cache/huggingface/hub/models--microsoft--GUI-Actor-2B-Qwen2-VL/snapshots/8f87b366…/` (what `hf download` makes), or any folder named by `OPENSKYDIVE_LOCATE_WEIGHTS` | about 4.5 GB, almost all `model.safetensors` |
+| The 11 files above, revision `8f87b366` | `~/.cache/huggingface/hub/models--microsoft--GUI-Actor-2B-Qwen2-VL/snapshots/8f87b366…/` (what `hf download` makes), or any folder named by `VAYUN_LOCATE_WEIGHTS` | about 4.5 GB, almost all `model.safetensors` |
 
 ### Licences
 
@@ -138,7 +138,7 @@ them; nothing else changes.
   model card's metadata states (the repository has no licence file of its own). It is fine-tuned
   from `Qwen/Qwen2-VL-2B-Instruct`, which is under the Apache License 2.0 (its repository's
   `LICENSE`, "Copyright 2024 Alibaba Cloud"); the base's terms apply to what is derived from it.
-  You download the weights yourself; openSkydive does not redistribute them.
+  You download the weights yourself; Vayun does not redistribute them.
 - **The code**: the pointer head and its scoring in `bridge/openskydive_bridge/gui_actor.py`,
   `gui_actor_mlx.py` and `gui_actor_torch.py` are adapted from GUI-Actor
   (https://github.com/microsoft/GUI-Actor), Copyright (c) 2025 Microsoft, MIT License. Each file
@@ -155,9 +155,9 @@ them; nothing else changes.
 - **When the model loads**: the SHA-256 of each file's content, against the list in
   `bridge/openskydive_bridge/locate_weights.py` (`MANIFEST`), whether the file is a link into the
   cache or a plain file. Hashing the 4.5 GB takes about 2 s; the result is kept per file (by its
-  path, size and modification time) in `~/.cache/openskydive/locate/verified.json`, so later loads
+  path, size and modification time) in `~/.cache/vayun/locate/verified.json`, so later loads
   skip it until a file changes.
-- Then it links exactly those files into `~/.cache/openskydive/locate/staged/<revision>/` and
+- Then it links exactly those files into `~/.cache/vayun/locate/staged/<revision>/` and
   loads from there, so no other file next to them is read.
 
 Files that fail the check are not loaded, and `locate` answers "not available". The reason goes only to the bridge's log,
@@ -177,10 +177,10 @@ It must print `63c798ba4fe73c9a92c4d15fa58ca9739774d83bfcd7911d5d2c58310fbd9146`
 
 ## 4. Check that it is on
 
-Restart openSkydive first: the agent looks for the model when it is built, which happens when the app opens.
+Restart Vayun first: the agent looks for the model when it is built, which happens when the app opens.
 
 Settings → Models says, under "Fast local model", whether `locate` and `watch_and_click` are on and, if not,
-why not. `openskydive --doctor` prints the same line (`local_model`; see [Check your setup](setup-check.md)).
+why not. `vayun --doctor` prints the same line (`local_model`; see [Check your setup](setup-check.md)).
 Both run the checks below without loading the model, and both take a few seconds (Settings keeps the answer
 for a minute). "On" means the tools are offered: the model loads at its first use.
 
@@ -201,14 +201,14 @@ bridge's log says it when the agent starts.
 
 | Variable | Effect |
 | --- | --- |
-| `OPENSKYDIVE_LOCATE=off` | Never offer `locate`, nor `watch_and_click`. |
-| `OPENSKYDIVE_LOCATE_BACKEND=mlx\|torch` | Use this backend (default: MLX where it can run, else PyTorch). |
-| `OPENSKYDIVE_LOCATE_WEIGHTS=<folder>` | Read the files from this folder instead of the cache. They must be the pinned ones. |
-| `OPENSKYDIVE_LOCATE_PRELOAD=1` | Load the model in the background when the first task starts. The agent is then also built at that task, not when the app opens. Off by default: the model then loads at the first `locate` call, which takes several seconds. |
-| `OPENSKYDIVE_MODEL_TIMING=1` | For measuring only (MLX): each look's time is split into the wait for the model's thread and its stages (`model_parts` in the run log: `queue`, `prep`, `vision`, `language`, `head`). It forces MLX's work at each stage, so a look may take a little longer. Off by default: nothing is timed or forced. |
-| `OPENSKYDIVE_LOCATE_DEVICE=cuda\|cuda:N\|mps\|cpu` | PyTorch only. Default: CUDA, then MPS, the first that is there; the CPU only when named (`cpu`), since a frame takes seconds there. A named device that is not there makes `locate` unavailable. |
-| `OPENSKYDIVE_LOCATE_DTYPE=float32\|float16\|bfloat16` | PyTorch only. Default: bfloat16 on CUDA cards that support it, else float16; float16 on MPS; float32 on the CPU. |
-| `OPENSKYDIVE_LOCATE_THREADS=<n>` | PyTorch only: at most this many CPU threads. |
+| `VAYUN_LOCATE=off` | Never offer `locate`, nor `watch_and_click`. |
+| `VAYUN_LOCATE_BACKEND=mlx\|torch` | Use this backend (default: MLX where it can run, else PyTorch). |
+| `VAYUN_LOCATE_WEIGHTS=<folder>` | Read the files from this folder instead of the cache. They must be the pinned ones. |
+| `VAYUN_LOCATE_PRELOAD=1` | Load the model in the background when the first task starts. The agent is then also built at that task, not when the app opens. Off by default: the model then loads at the first `locate` call, which takes several seconds. |
+| `VAYUN_MODEL_TIMING=1` | For measuring only (MLX): each look's time is split into the wait for the model's thread and its stages (`model_parts` in the run log: `queue`, `prep`, `vision`, `language`, `head`). It forces MLX's work at each stage, so a look may take a little longer. Off by default: nothing is timed or forced. |
+| `VAYUN_LOCATE_DEVICE=cuda\|cuda:N\|mps\|cpu` | PyTorch only. Default: CUDA, then MPS, the first that is there; the CPU only when named (`cpu`), since a frame takes seconds there. A named device that is not there makes `locate` unavailable. |
+| `VAYUN_LOCATE_DTYPE=float32\|float16\|bfloat16` | PyTorch only. Default: bfloat16 on CUDA cards that support it, else float16; float16 on MPS; float32 on the CPU. |
+| `VAYUN_LOCATE_THREADS=<n>` | PyTorch only: at most this many CPU threads. |
 
 ## What the tools answer
 
@@ -220,7 +220,7 @@ OCR; on Linux the bridge's own, RapidOCR, when installed: see below), for the ag
 or that it could not check (no text there, or no text recognition, as on Linux without RapidOCR). With no text right under the point, the nearest line within 24 px is
 given with its distance: the model's point often lands on a button's edge.
 
-Only a score below 0.1 (`OPENSKYDIVE_LOCATE_MIN_SCORE`) is answered "not found": that is a picture
+Only a score below 0.1 (`VAYUN_LOCATE_MIN_SCORE`) is answered "not found": that is a picture
 where nothing stands out. Any other point is a candidate. Near a given floor, devices answer
 differently: the same absent target scored 0.48 on a Linux GPU and 0.57 on a Windows CPU. For a
 small target in a large window, give `region` around where it should be: in a 1944x1215 picture a
@@ -250,8 +250,8 @@ There is no switch of its own. It comes with `locate`, on the same model and the
 more to download), and is offered when all of these hold:
 
 - `locate` is offered (the v2 agent, a backend and the files: sections 1 to 4 above).
-  `OPENSKYDIVE_LOCATE=off` turns both off.
-- The model is not on the CPU: with `OPENSKYDIVE_LOCATE_DEVICE=cpu` it is not offered (a picture is
+  `VAYUN_LOCATE=off` turns both off.
+- The model is not on the CPU: with `VAYUN_LOCATE_DEVICE=cpu` it is not offered (a picture is
   about 2 s old before the model answers).
 - The window's text can be read: the driver's text recognition on macOS and Windows. On Linux the driver
   has none; the bridge reads it itself with RapidOCR, when the `local-ocr` extra is installed:
@@ -457,30 +457,30 @@ click on and the area mode stops with "the pictures were too old to click on, se
 None of the checks is relaxed with or without it.
 
 It is macOS only. **The macOS app** (`scripts/build-dmg.sh`, the DMG) has it inside
-(`openSkydive.app/Contents/Helpers/OpenSkydiveScreenStream.app`). The first time the area mode needs it, the bridge
-copies it to `~/Library/Application Support/openSkydive/` and runs that copy: inside the app, macOS counts it as
-part of openSkydive for Screen Recording, and the app's own signature changes with every update. The copy is
+(`Vayun.app/Contents/Helpers/VayunScreenStream.app`). The first time the area mode needs it, the bridge
+copies it to `~/Library/Application Support/Vayun/` and runs that copy: inside the app, macOS counts it as
+part of Vayun for Screen Recording, and the app's own signature changes with every update. The copy is
 started only when it has the same files and bytes as the helper inside the app, and a new copy's signature and
 identifier are checked first, so a program put there that only carries the same identifier is not started. It is
 replaced when an update brings a different one, never while it is running; a different copy that is running is
 not used. Limits of this check: the helper is started by its path a moment after the check, and a program running
 as you could also start its own copy with that identifier, so it does not stand against such a program; the
 comparison covers file contents and links, not permissions, extended attributes or empty folders; and
-`OPENSKYDIVE_SCREEN_STREAM` (below) skips it. **A checkout** builds it from source, once:
+`VAYUN_SCREEN_STREAM` (below) skips it. **A checkout** builds it from source, once:
 
 ```sh
 scripts/build-screen-stream.sh     # needs the Command Line Tools (xcode-select --install)
 ```
 
-This writes `build/native/OpenSkydiveScreenStream.app` (`OPENSKYDIVE_SCREEN_STREAM` points the bridge at a
+This writes `build/native/VayunScreenStream.app` (`VAYUN_SCREEN_STREAM` points the bridge at a
 build elsewhere). Either way, switch it on in System Settings → Privacy & Security → Screen & System Audio
-Recording, where it shows as `OpenSkydiveScreenStream` (macOS adds it to that list the first time it starts
+Recording, where it shows as `VayunScreenStream` (macOS adds it to that list the first time it starts
 without the permission). It is signed with a fixed identifier, so the permission survives rebuilds and app
 updates.
 
 What macOS keeps with the permission is the requirement the helper was signed with when it was granted. For an
 ad-hoc build (no `APPLE_SIGNING_IDENTITY`, today's DMG) that is only the identifier
-`dev.thinkflowlab.openskydive.capture`: any program you run that is ad-hoc signed with that identifier gets the
+`com.jirawatp.vayun.capture`: any program you run that is ad-hoc signed with that identifier gets the
 same Screen Recording permission (the bridge itself runs only a copy identical to the app's helper). A build signed with a Developer ID also names the signing team, so only that
 team's builds match. The ad-hoc gap is accepted for now; signing the app with a Developer ID will close
 it. Going from an ad-hoc build to a Developer ID one should keep the permission (the kept
@@ -507,14 +507,14 @@ the screen stream and RapidOCR, **the checks read the stream instead, and the dr
   words in the area. A stream that keeps vouching for an old picture finds no such frame, and the loop stops.
 - A stream frame that records another window over the target ends the loop: the driver's picture there shows
   the window's own pixels under the cover, so the loop never goes on with the driver instead.
-- **openSkydive's edge ring** is not counted as over the window, so a maximized window, or one against the
+- **Vayun's edge ring** is not counted as over the window, so a maximized window, or one against the
   screen's edge, can be streamed with the ring up. The helper lets a window above the target through only when
   the X server itself says that all of these hold: its input shape is empty (SHAPE 1.1: a click there goes
   through); its thinner side is at most 32 px; and every window in it is the app's (X-Resource 1.2: the process
   of the client that made it) or the window manager's (its frame), with at least one the app's. Any of these it
   cannot read, a window of another client, or one that takes clicks (the bar, a question) counts as over the
-  window, as before. The app's process is the bridge's parent (`OPENSKYDIVE_APP_PID` names it for a bridge
-  started beside the app), and only if its program is `openskydive`; with none, every window counts. A title or
+  window, as before. The app's process is the bridge's parent (`VAYUN_APP_PID` names it for a bridge
+  started beside the app), and only if its program is `vayun`; with none, every window counts. A title or
   `_NET_WM_PID`, which any X client can set, is not used. The app gives its strips (and the ink) an empty input
   shape on Linux; tao's click-through left the top-left pixel taking clicks.
 
@@ -526,9 +526,9 @@ control (its box with the 8 px slack) and whether the window moved, with the sam
 Instead of clicking without that check, `watch_and_click` does not run, and nothing is clicked, when:
 
 - no helper is built or offered. This is checked before you are asked. The answer says why without the helper's
-  path: in a checkout "not built: run scripts/build-screen-stream.sh, then restart openSkydive", in the installed
-  app "missing from this installation: reinstall openSkydive", and when it is there now but was not when
-  openSkydive started, "restart openSkydive to use it" (the bridge looks for it once, when it starts);
+  path: in a checkout "not built: run scripts/build-screen-stream.sh, then restart Vayun", in the installed
+  app "missing from this installation: reinstall Vayun", and when it is there now but was not when
+  Vayun started, "restart Vayun to use it" (the bridge looks for it once, when it starts);
 - the stream cannot be opened or used: no window in the helper's list matches the driver's, the helper does not
   answer or fails to start, the window moved before the helper started, no first frame came (in the area mode, also
   a first frame that does not agree with the driver's picture: in both modes, as the helper finds the window by
@@ -544,7 +544,7 @@ Either way nothing more is clicked. The reasons name no path of this computer. m
 unchanged (without the stream, the driver every cycle). Without RapidOCR (the `local-ocr` extra), Linux does not
 offer `watch_and_click` at all.
 
-In the control mode openSkydive's own bar, question and mascot count as over the control (in the area mode the bar
+In the control mode Vayun's own bar, question and mascot count as over the control (in the area mode the bar
 and the mascot step aside; in the control mode they do not): the run then ends with `covered`, and says to move the
 bar, turn the mascot off or use the area mode.
 

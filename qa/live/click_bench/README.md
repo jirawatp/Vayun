@@ -1,4 +1,4 @@
-# openskydive click benchmark
+# vayun click benchmark
 
 `click_benchmark.html` is a standalone page (no build, no network) for measuring how fast and how
 accurately an agent clicks a lit cell on a square grid (16×16 by default). The page measures everything itself; the agent
@@ -6,9 +6,9 @@ under test only sees screen pixels and sends OS mouse clicks.
 
 ## Opening it
 
-- Double-click the file, or open `file:///…/tests/manual/openskydive/click_benchmark.html?duration=60&seed=1`.
+- Double-click the file, or open `file:///…/tests/manual/vayun/click_benchmark.html?duration=60&seed=1`.
 - If a browser drops the query string for `file://` pages, serve the folder:
-  `python3 -m http.server 8765 --directory tests/manual/openskydive` and open
+  `python3 -m http.server 8765 --directory tests/manual/vayun` and open
   `http://127.0.0.1:8765/click_benchmark.html?...`.
 - Keep the browser zoom at 100% so `size` is the on-screen CSS size.
 
@@ -85,7 +85,7 @@ canvas; the rule is that the agent does not.)
 
 ## Checking the maths
 
-`node tests/manual/openskydive/check_logic.mjs` extracts the pure logic block (`BEGIN-LOGIC` … `END-LOGIC`)
+`node tests/manual/vayun/check_logic.mjs` extracts the pure logic block (`BEGIN-LOGIC` … `END-LOGIC`)
 from the page and runs it with a fake clock: zero clicks, all misses, a mixed run, a run ending
 mid-target, start-by-click, early hits, percentiles and seed repeatability. It does not test the DOM
 or the trusted-event path.

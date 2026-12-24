@@ -1,11 +1,11 @@
 # Security
 
-openSkydive sees your screen and clicks and types in your apps. A bug that lets it do more than you allowed is
+Vayun sees your screen and clicks and types in your apps. A bug that lets it do more than you allowed is
 a security problem, even when no attacker is involved.
 
 ## Report a problem privately
 
-Use GitHub's [private report form](https://github.com/ThinkFlowLab/openSkydive/security/advisories/new).
+Use GitHub's [private report form](https://github.com/jirawatp/Vayun/security/advisories/new).
 Only the maintainers see it. Please do not open a public issue, pull request or discussion for it.
 
 Include:
@@ -28,8 +28,8 @@ unless you would rather not be named.
 - The installers or the update check fetch or run something other than what they should.
 
 A model that does a task badly is a bug, not a security problem. Report it with the
-[bug form](https://github.com/ThinkFlowLab/openSkydive/issues/new?template=bug.yml).
+[bug form](https://github.com/jirawatp/Vayun/issues/new?template=bug.yml).
 
 ## Supported versions
 
-Fixes go into `main` and the next release. Use the [latest release](https://github.com/ThinkFlowLab/openSkydive/releases/latest).
+Fixes go into `main` and the next release. Use the [latest release](https://github.com/jirawatp/Vayun/releases/latest).

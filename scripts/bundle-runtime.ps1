@@ -4,7 +4,7 @@
 # Usage: scripts\bundle-runtime.ps1
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
-# The computer-use commit openSkydive is tested with, and its repository: scripts\computer-use.ref.
+# The computer-use commit Vayun is tested with, and its repository: scripts\computer-use.ref.
 function CuValue([string]$key) {
   ((Get-Content (Join-Path $PSScriptRoot "computer-use.ref")) | Where-Object { $_ -match "^$key=" }) -replace "^$key=", ""
 }
@@ -74,7 +74,7 @@ Run "Leaving out the packages the app never imports"
 # One process: with -j 0 the worker processes start by importing standard modules (pickle, _compat_pickle, ...)
 # from this same Lib while compileall replaces their .pyc files, and Windows refuses to replace a file another
 # process has open (PermissionError: [WinError 5]), so builds failed at random.
-& "$Runtime\python.exe" -m compileall -q -f -j 1 --invalidation-mode unchecked-hash "$Runtime\Lib"
+& "$Runtime\python.exe" -m compileall -q -f -j 1 -s $Runtime --invalidation-mode unchecked-hash "$Runtime\Lib"
 Run "Compiling the runtime's bytecode"
 
 $userPath = $env:PYTHONPATH

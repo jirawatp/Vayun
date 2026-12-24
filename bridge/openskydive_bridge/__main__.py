@@ -11,22 +11,25 @@ from .driver import Desktop, Driving
 from .fake_agent import DEMO_SCRIPT, DemoDesktop, FakeAgent
 from .foreground import app_shower, desktop_foreground, front_title_reader
 from .hands_off import HandsOff, desktop_idle
-from .locate_model import preload_asked
+from .locate_model import SWITCH as LOCATE_VARIABLE, preload_asked
+from .model_config import ConfigError, from_env
 from .pointer import screen_size
-from .early_speech import BRAIN_VARIABLE, early_start
+from .early_speech import BRAIN_VARIABLE, EARLY_VARIABLE, early_start
 from .protocol import Event, StepAnswer, encode_event, encode_reply
 from .redact import Redactor, scrub_stderr
+from .run_log import VARIABLE as RUN_LOG_VARIABLE
 from .scope import EveryApp, OneApp, Scope
 from .server import CLOSE_SECONDS, end_within, serve
 from .session import Session
 from .stdio import claim_stdout, stdin_reader
+from .task_policy import BLOCKED, TaskPolicy, VARIABLE as POLICY_VARIABLE
 
-PAUSE_VARIABLE = "OPENSKYDIVE_PAUSE_ON_INPUT"
-BAR_VARIABLE = "OPENSKYDIVE_BAR"  # set by the app, whose bar is over the screen and answers ``pointer``
+PAUSE_VARIABLE = "VAYUN_PAUSE_ON_INPUT"
+BAR_VARIABLE = "VAYUN_BAR"  # set by the app, whose bar is over the screen and answers ``pointer``
 
 
 def _arguments(argv):
-    parser = argparse.ArgumentParser(prog="openskydive-bridge", description=__doc__)
+    parser = argparse.ArgumentParser(prog="vayun-bridge", description=__doc__)
     parser.add_argument("--fake", action="store_true", help="Play a demo script instead of using a model.")
     parser.add_argument("--step-delay", type=float, default=1.0, help="Seconds each demo step takes.")
     parser.add_argument("--no-confirm", action="store_true", help="Never ask before risky steps.")
@@ -41,7 +44,7 @@ def _scope(args) -> Scope:
 
 
 class Refused:
-    """The agent when OPENSKYDIVE_AGENT names none: each task fails at once with why, which the app shows as the
+    """The agent when VAYUN_AGENT names none: each task fails at once with why, which the app shows as the
     task's reason. Stopping the bridge instead left the app only "The agent stopped unexpectedly"."""
 
     def __init__(self, reason: str):
@@ -57,7 +60,7 @@ class Refused:
 
 
 def _one_session(args):
-    """The Gemini Live session the voice and the brain share, with OPENSKYDIVE_BRAIN=gemini-live and a key; else None."""
+    """The Gemini Live session the voice and the brain share, with VAYUN_BRAIN=gemini-live and a key; else None."""
     from . import live_brain, live_gemini
     from .agent_choice import chosen
 
@@ -82,18 +85,23 @@ def _agent(args, session):
         jiuwen = chosen(os.environ)
     except ValueError as error:
         # A misspelt choice runs no agent, and says so on every task: it does not run the other agent without a word.
-        print(f"openSkydive bridge: {error}", file=sys.stderr, flush=True)
+        print(f"Vayun bridge: {error}", file=sys.stderr, flush=True)
         return Refused(str(error))
     if jiuwen:
         return JiuwenAgent(_agent_env(args), session.brain if session else None)
     from .real_agent import RealAgent
 
-    return RealAgent(os.environ)
+    return RealAgent(_agent_env(args))
 
 
 def _agent_env(args):
     """The agent's environment. Private mode never runs a realtime brain, whatever the environment says: the app
     leaves it out there, and the bridge drops it here as well, so the configured model runs."""
+    if POLICY_VARIABLE in os.environ:
+        env = dict(os.environ)
+        env.pop(BRAIN_VARIABLE, None)
+        env.update({EARLY_VARIABLE: "0", LOCATE_VARIABLE: "off", RUN_LOG_VARIABLE: "off"})
+        return env
     if args.private_app is None or BRAIN_VARIABLE not in os.environ:
         return os.environ
     return {name: value for name, value in os.environ.items() if name != BRAIN_VARIABLE}
@@ -218,10 +226,25 @@ async def _run(args, redactor: Redactor) -> None:
     def answer(step: StepAnswer) -> None:
         print(encode_reply(step, redactor.scrub), file=events, flush=True)
 
-    one_session = _one_session(args)
-    agent = _agent(args, one_session)
-    desktop = _desktop(args)
-    live_voice = _live_voice(args, one_session)
+    restricted = not args.fake and POLICY_VARIABLE in os.environ
+    if restricted:
+        # Install no other path to the screen. Reject bad settings before any model or driver is built.
+        desktop = live_voice = None
+        try:
+            scope = TaskPolicy.parse(os.environ[POLICY_VARIABLE])
+            if scope.name != args.private_app:
+                raise ConfigError(BLOCKED)
+            from_env(_agent_env(args))
+        except ValueError:
+            scope, agent = OneApp(""), Refused(BLOCKED)
+        else:
+            agent = _agent(args, None)
+    else:
+        scope = _scope(args)
+        one_session = _one_session(args)
+        agent = _agent(args, one_session)
+        desktop = _desktop(args)
+        live_voice = _live_voice(args, one_session)
     session = Session(
         agent,
         write,
@@ -229,14 +252,14 @@ async def _run(args, redactor: Redactor) -> None:
         confirm_all=args.confirm_all,
         hands_off=_hands_off(args),
         screen=screen_size(),
-        driving=Driving(desktop, answer),
-        scope=_scope(args),
-        foreground=None if args.fake else desktop_foreground(),
-        front_title=None if args.fake else front_title_reader(),
-        show=_show(args),
+        driving=Driving(desktop, answer) if desktop is not None else None,
+        scope=scope,
+        foreground=None if args.fake or restricted else desktop_foreground(),
+        front_title=None if args.fake or restricted else front_title_reader(),
+        show=None if restricted else _show(args),
         on_app_gone=lambda: end_within(CLOSE_SECONDS),
         live_voice=live_voice,
-        task_model=_task_model(args, _agent_env(args)),
+        task_model=None if isinstance(agent, Refused) else _task_model(args, _agent_env(args)),
         bar=os.environ.get(BAR_VARIABLE) == "1",
     )
     if live_voice is not None:
@@ -247,7 +270,8 @@ async def _run(args, redactor: Redactor) -> None:
         await serve(stdin_reader(), session, on_input_end=lambda: end_within(CLOSE_SECONDS))
     finally:
         await agent.close()
-        await desktop.close()
+        if desktop is not None:
+            await desktop.close()
 
 
 def main(argv=None) -> int:

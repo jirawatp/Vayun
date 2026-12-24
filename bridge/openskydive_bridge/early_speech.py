@@ -14,8 +14,8 @@ from typing import Mapping, NamedTuple
 from .gate import needs_confirmation
 
 LISTEN = "listen"  # the tool that waits for more words (jiuwen_tools.ListenTool)
-EARLY_VARIABLE = "OPENSKYDIVE_EARLY_START"
-BRAIN_VARIABLE = "OPENSKYDIVE_BRAIN"
+EARLY_VARIABLE = "VAYUN_EARLY_START"
+BRAIN_VARIABLE = "VAYUN_BRAIN"
 ONLY_WHOLE = "qwen-omni"  # the brain that starts on whole sentences only: early start was never tried live with it
 NEW_WORDS = 5  # this many new words are passed on at once,
 PAUSE_S = 0.6  # and fewer once the person has said nothing more for this long

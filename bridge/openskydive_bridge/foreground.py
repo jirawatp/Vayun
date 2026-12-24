@@ -32,9 +32,9 @@ _PID = re.compile(r'"pid"\s*=\s*(\d+)|^\s*pid = (\d+)', re.M)
 _BUNDLE = re.compile(r'"LSBundlePath"\s*=\s*"([^"]+)"|^\s*bundle path="([^"]+)"', re.M)
 _NAME = re.compile(r'"LSDisplayName"\s*=\s*"([^"]+)"|^"([^"]+)" ASN:', re.M)
 _BUNDLE_ID = re.compile(r'"CFBundleIdentifier"\s*=\s*"([^"]+)"|^\s*bundleID="([^"]+)"', re.M)
-# openSkydive's own bar: clicking it to answer a question brings it to the front, but it is
+# Vayun's own bar: clicking it to answer a question brings it to the front, but it is
 # never the app keys should go to or the one to bring back (src-tauri/tauri.conf.json).
-OWN_BUNDLE_ID = "dev.thinkflowlab.openskydive"
+OWN_BUNDLE_ID = "com.jirawatp.vayun"
 _TIMEOUT = 2.0
 
 
@@ -63,7 +63,7 @@ class MacForeground:
     """
 
     def front(self) -> int | None:
-        """The app in front; None for openSkydive's own bar, or if it cannot be read."""
+        """The app in front; None for Vayun's own bar, or if it cannot be read."""
         try:
             asn = _lsappinfo("front").strip()
             if not asn:
@@ -237,7 +237,7 @@ _ENTRY_ID = re.compile(r'^\s*bundleID="([^"]+)"', re.M)
 
 
 def running_bundle(listing: str, name: str) -> str | None:
-    """The bundle of the running app ``lsappinfo list`` names ``name`` (case ignored), never openSkydive's own.
+    """The bundle of the running app ``lsappinfo list`` names ``name`` (case ignored), never Vayun's own.
 
     computer-use names a running app as macOS shows it, in the person's language (访达); a name the model wrote
     itself may be the bundle's own (Finder), so that is tried after."""
@@ -399,12 +399,12 @@ def _kernel32():
         return None
 
 
-OWN_PROGRAM = "openskydive"  # openSkydive's own program on Windows, without .exe
+OWN_PROGRAM = "vayun"  # Vayun's own program on Windows, without .exe
 TITLE_MAX = 1024  # ponytail: a longer title is cut and matches no app, so the model chooses; read its length if that happens
 
 
 class WindowsFrontTitle:
-    """The title of the window in front on Windows, None for openSkydive's own bar or when it cannot be read. The driver
+    """The title of the window in front on Windows, None for Vayun's own bar or when it cannot be read. The driver
     names an app its own way there ("Google Chrome" for chrome.exe), so its list of apps is matched by window title."""
 
     def __init__(self, user32, kernel32):

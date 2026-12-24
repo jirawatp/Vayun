@@ -8,7 +8,7 @@ Driver commit: a42ba925ad758566959737faf4af3d5f4f3e957c
 Linux driver commit: 8f79c0b750aa7549c15d9632d83467f9c7c5ea9a
 Upstream: local privacy policy for this fork.
 Remove when: both pinned drivers can disable session persistence and the bridge verifies that setting.
-Test: scripts/tests/test_computer_use_patches.py with OPENSKYDIVE_CU_CHECKOUT set to each pinned checkout.
+Test: scripts/tests/test_computer_use_patches.py with VAYUN_CU_CHECKOUT set to each pinned checkout.
 
 diff --git a/interface_adapter/mcp/diagnostics.py b/interface_adapter/mcp/diagnostics.py
 index db54dc1..ceaa26e 100644

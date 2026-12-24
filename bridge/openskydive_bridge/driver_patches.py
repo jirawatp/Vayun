@@ -1,4 +1,4 @@
-"""Whether the computer-use driver in use has openSkydive's patches (scripts/computer-use-patches) that the
+"""Whether the computer-use driver in use has Vayun's patches (scripts/computer-use-patches) that the
 bridge relies on, read from the installed driver's own files, not from the setup's version number.
 
 Without patch 0003 a reset kills the driver's worker only, and what a call's code left running (a thread, another
@@ -23,7 +23,7 @@ REQUIRED = {
 
 _find = importlib.util.find_spec  # where the driver's package is, without importing it (tests stand in for it)
 
-UNPATCHED = ("The computer-use driver installed here lacks openSkydive's patch {names}, or has an older version of "
+UNPATCHED = ("The computer-use driver installed here lacks Vayun's patch {names}, or has an older version of "
              "it. This fork requires worker cleanup and a disabled session journal. "
              "Run scripts\\setup-agent.ps1 on Windows, "
              "or scripts/setup-agent.sh on macOS and Linux.")

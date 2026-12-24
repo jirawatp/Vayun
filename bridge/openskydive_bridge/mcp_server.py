@@ -1,4 +1,4 @@
-"""An MCP server that lets another agent use the user's desktop through the running openSkydive app.
+"""An MCP server that lets another agent use the user's desktop through the running Vayun app.
 
 The calling agent either drives a task itself (begin, observe, act, finish) or hands one over (run_task).
 Either way the app shows each step in its overlay, asks the user before risky ones, and stops on Esc Esc.
@@ -22,9 +22,9 @@ DRIVE, HANDOFF = "drive", "handoff"
 EVERY_TOOL_SET = frozenset((DRIVE, HANDOFF))
 
 INSTRUCTIONS = (
-    "openSkydive is a desktop app that operates the user's desktop apps visibly, on the user's own screen, "
+    "Vayun is a desktop app that operates the user's desktop apps visibly, on the user's own screen, "
     "and shows each step in an overlay. There are two ways to use it. Drive: call begin, then observe and act "
-    "one step at a time with your own judgment, then finish. Hand off: run_task gives openSkydive's own agent "
+    "one step at a time with your own judgment, then finish. Hand off: run_task gives Vayun's own agent "
     "a task in plain words and returns its result. "
     "Before a step that looks risky (sending, deleting, paying and the like) it asks the user in the overlay, "
     "so a step may wait on the user. Spotting such steps is best effort; the user can make it ask before every step. "
@@ -48,12 +48,12 @@ def _sdk_guide() -> str:
     return DESCRIPTION
 
 
-ACT = """Carry out one step on the user's desktop through openSkydive, as computer-use Python code.
+ACT = """Carry out one step on the user's desktop through Vayun, as computer-use Python code.
 
 Call begin first. title is a short imperative phrase in the user's language that says what the
-step does ("Click Send", "Type the subject"); the user sees it in openSkydive's overlay. If the step
+step does ("Click Send", "Type the subject"); the user sees it in Vayun's overlay. If the step
 sends, deletes, pays, buys, submits, posts, publishes or transfers something, or types a password,
-start the title with that word: openSkydive reads titles and code to decide when it asks the user
+start the title with that word: Vayun reads titles and code to decide when it asks the user
 first, and such a step waits until the user picks Allow or Skip.
 
 The first content block is JSON: outcome is "ran", "not_run" (with a note: the user chose Skip, or
@@ -62,7 +62,7 @@ end your work), "failed", "no_task" or "no_answer". After it come the text and s
 produced. If the user moves the mouse the task pauses and this call waits until they resume.
 
 In guide mode nothing is clicked: name the spot to click as computer.point((x, y)) in pixels of
-your latest screenshot and openSkydive circles it for the user.
+your latest screenshot and Vayun circles it for the user.
 
 """
 
@@ -92,9 +92,9 @@ def _content(result: StepResult) -> list[TextContent | ImageContent]:
 def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
     @server.tool()
     async def begin(goal: str, mode: str = "act") -> dict[str, Any]:
-        """Start a task in openSkydive that you carry out yourself, step by step, with act.
+        """Start a task in Vayun that you carry out yourself, step by step, with act.
 
-        goal is what the task is for, in plain words; the user sees it in openSkydive's overlay.
+        goal is what the task is for, in plain words; the user sees it in Vayun's overlay.
         mode: "act" does the steps; "dry" shows each step as a plan and clicks nothing; "guide"
         shows the user where to click so they do it themselves. Refused while another task runs,
         whoever started it. End with finish.
@@ -103,7 +103,7 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
 
     @server.tool()
     async def observe(app: str = "") -> list[TextContent | ImageContent]:
-        """Look at the screen through openSkydive: the accessibility tree and a screenshot.
+        """Look at the screen through Vayun: the accessibility tree and a screenshot.
 
         With app (an app name such as "Mail"), looks at that app's window; without, at the whole desktop.
         Same result as act, and it never clicks or types.
@@ -118,16 +118,16 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
 
     @server.tool()
     async def finish(summary: str) -> dict[str, Any]:
-        """End the task you began in openSkydive, with a one-line summary the user sees, and return its outcome."""
+        """End the task you began in Vayun, with a one-line summary the user sees, and return its outcome."""
         return await remote.finish(summary)
 
 
 def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
     @server.tool()
     async def run_task(text: str, mode: str = "act", wait: bool = True) -> dict[str, Any]:
-        """Ask openSkydive to carry out a task in the user's desktop apps.
+        """Ask Vayun to carry out a task in the user's desktop apps.
 
-        openSkydive operates the user's desktop apps visibly: it clicks and types on
+        Vayun operates the user's desktop apps visibly: it clicks and types on
         the user's real screen and shows each step in its overlay. Say what you want
         done in plain words, as you would to a person, e.g. "Export the open report
         as a PDF to the Desktop".
@@ -149,7 +149,7 @@ def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
 
     @server.tool()
     async def set_mode(mode: str) -> dict[str, Any]:
-        """Set the mode openSkydive uses for tasks the user starts next: "act", "dry" or "guide".
+        """Set the mode Vayun uses for tasks the user starts next: "act", "dry" or "guide".
 
         "act" operates the user's apps, "dry" only plans, "guide" shows the user
         what to do. run_task and begin take their own mode and do not need this.
@@ -158,7 +158,7 @@ def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
 
 
 def build_server(remote: RemoteControl, tool_set: frozenset[str]) -> FastMCP:
-    server = FastMCP("openskydive", instructions=INSTRUCTIONS)
+    server = FastMCP("vayun", instructions=INSTRUCTIONS)
     if DRIVE in tool_set:
         _add_drive_tools(server, remote)
     if HANDOFF in tool_set:
@@ -166,19 +166,19 @@ def build_server(remote: RemoteControl, tool_set: frozenset[str]) -> FastMCP:
 
     @server.tool()
     async def task_status() -> dict[str, Any]:
-        """Report the task openSkydive is running, or the last one it ran.
+        """Report the task Vayun is running, or the last one it ran.
 
         Gives the task id, its phase (working, waiting_for_user, paused, done,
         failed, stopped, lost, or idle when nothing has run), the titles of the
         steps so far, and the summary or failure. "waiting_for_user" means the user
         has a question to answer in the overlay; "waiting_for" says which. Of a task
-        the user started in openSkydive, only its id and phase are given.
+        the user started in Vayun, only its id and phase are given.
         """
         return await remote.task_status()
 
     @server.tool()
     async def stop() -> dict[str, Any]:
-        """Stop the task openSkydive is running, whoever started it, and report its status.
+        """Stop the task Vayun is running, whoever started it, and report its status.
 
         Steps already taken in the user's apps are not undone.
         """
@@ -188,7 +188,7 @@ def build_server(remote: RemoteControl, tool_set: frozenset[str]) -> FastMCP:
 
 
 def _arguments(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="openskydive-mcp", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="vayun-mcp", description=__doc__.splitlines()[0])
     parser.add_argument("--tools", default="drive,handoff", help="Tool sets to offer: drive, handoff or both.")
     return parser.parse_args(argv)
 
@@ -198,7 +198,7 @@ def main() -> None:
     try:
         tool_set = tool_sets(args.tools)
     except ValueError as error:
-        sys.exit(f"openskydive-mcp: {error}")
+        sys.exit(f"vayun-mcp: {error}")
     location = mcp_file(os.environ, sys.platform, Path.home())
     build_server(RemoteControl(lambda: AppLink.open(read_endpoint(location))), tool_set).run()
 

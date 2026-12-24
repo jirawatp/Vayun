@@ -8,14 +8,14 @@ guess), starts the stream at the driver picture's scale, so a frame's pixels are
 hands out frames as pictures the area loop can check like the driver's (``frame_source.Shot``).
 
 On macOS the stream captures the window by itself (``MODE`` "window"): its own pixels, as the driver's picture is (the driver
-captures the window by itself too, so a window of another app over it shows in neither). That keeps openSkydive's own
+captures the window by itself too, so a window of another app over it shows in neither). That keeps Vayun's own
 overlays out of the frames without hiding them from capture's cost: a region stream (the window's place on screen,
 "region", kept to compare) of a screen that shows a capture-protected window made every look ~55 ms slower on the
 desktop. Either tracks the window's place: a frame taken after it moved or changed size is not used.
 
 What a window's own pixels cannot show is another window over the area. The helper reads that from the window list
 every 10 ms (``screen_stream.Cover``: every window in front of this one that overlaps the area counts, transparent or
-not, except openSkydive's click-through overlays; whether the area is all on one display; whether the window was on
+not, except Vayun's click-through overlays; whether the area is all on one display; whether the window was on
 screen at all), and the loop asks :meth:`CoveredWindowStream.cover`
 before every click. A read older than ``COVER_GAP`` is not taken for "nothing over it": the system is asked once more
 (``screen_stream.read_cover``), and with no answer within ``COVER_WAIT`` the loop stops.
@@ -70,10 +70,10 @@ FRONT_GAP = 0.05
 # longer than COVER_WAIT s stops the loop. The helper reads the window list anew every 10 ms (~0.2 ms a read).
 COVER_GAP = 0.05
 COVER_WAIT = 0.5
-# openSkydive's own windows a click goes through (src-tauri/src/app.rs: the edge ring's strips and the guide ink, both
+# Vayun's own windows a click goes through (src-tauri/src/app.rs: the edge ring's strips and the guide ink, both
 # kept click-through): the only windows over the area that do not count. Its bar and questions take
 # clicks, and its mascot does while the agent rests.
-OVERLAY_TITLES = ("openSkydive ring", "openSkydive ink")
+OVERLAY_TITLES = ("Vayun ring", "Vayun ink")
 
 
 def match_window(windows: list[dict], app: str, title: str, content: tuple[int, int],
@@ -194,7 +194,7 @@ class WindowStream:
         return Shot(self._last[1], self._monotonic() - since - DELIVERY, seq)
 
     def front(self) -> tuple[bool, int | None]:
-        """The app in front, as ``foreground.MacForeground.front`` gives it (its pid; None for openSkydive's own bar
+        """The app in front, as ``foreground.MacForeground.front`` gives it (its pid; None for Vayun's own bar
         or none), from the helper's latest read: ``(True, pid)``. ``(False, None)`` when the helper cannot vouch for
         it (no read yet, the latest older than ``FRONT_GAP``, the stream unreadable): ask the system instead."""
         read = getattr(self._stream, "front", None)
@@ -370,16 +370,16 @@ def cover_area(window: dict, scale: float, area: tuple[int, int, int, int] | Non
     return (window["x"] + x0 / scale, window["y"] + y0 / scale, (x1 - x0) / scale, (y1 - y0) / scale)
 
 
-APP_PROGRAM = "openskydive"  # the app's program on Linux (src-tauri's binary)
-APP_PID_VARIABLE = "OPENSKYDIVE_APP_PID"
+APP_PROGRAM = "vayun"  # the app's program on Linux (src-tauri's binary)
+APP_PID_VARIABLE = "VAYUN_APP_PID"
 
 
 def own_app_pid(environ=os.environ, parent=os.getppid, program=lambda pid: os.readlink(f"/proc/{pid}/exe")):
-    """openSkydive's own process on Linux, whose click-through edge strips the stream helper does not count as over
+    """Vayun's own process on Linux, whose click-through edge strips the stream helper does not count as over
     the window (``--own-pid``); None when there is none to name.
 
     The app starts the bridge, so it is the bridge's parent; a bridge started beside the app (a benchmark) names it
-    with ``OPENSKYDIVE_APP_PID``. Either way only a process whose program is the app's is named."""
+    with ``VAYUN_APP_PID``. Either way only a process whose program is the app's is named."""
     raw = environ.get(APP_PID_VARIABLE, "").strip()
     try:
         pid = int(raw) if raw else parent()
@@ -443,13 +443,13 @@ def open_window_stream(caption: str, title: str, content: tuple[int, int], area=
     except (module.ScreenStreamError, OSError, ValueError, subprocess.SubprocessError) as error:  # no permission, no helper, a bad answer
         if system.startswith("linux") and isinstance(error, screen_stream.ScreenStreamLayout):  # there, not trusted
             return Refused(f"the screen stream could not start: {error}: rebuild it (scripts/build-screen-stream.sh) "
-                           "or reinstall openSkydive")
+                           "or reinstall Vayun")
         return f"the screen stream could not start: {error}"
     rules = getattr(stream, "rules", 0)
     if system.startswith("linux") and rules != module.LINUX_RULES:  # an older helper: its older cover rules, unseen
         stream.close()  # and the area mode ends: without the stream nothing tells a window over the area
         return Refused(f"the screen stream helper follows cover rules {rules}, this bridge needs "
-                       f"{module.LINUX_RULES}: rebuild it (scripts/build-screen-stream.sh) or reinstall openSkydive")
+                       f"{module.LINUX_RULES}: rebuild it (scripts/build-screen-stream.sh) or reinstall Vayun")
     if system.startswith("linux") and area is not None:
         # The area was put in root pixels from where the window list saw the window; the helper keeps it as an
         # offset from where it found the window when it started. A window that moved in between would have the

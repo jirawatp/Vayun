@@ -1,12 +1,12 @@
 """b) The local model (GUI-Actor-2B): first-call time, time per frame, hits, and its score as a "not found" signal.
 
-Runs the backend this machine has (MLX on Apple silicon, else PyTorch; OPENSKYDIVE_LOCATE_BACKEND
+Runs the backend this machine has (MLX on Apple silicon, else PyTorch; VAYUN_LOCATE_BACKEND
 picks one). Needs it installed in the bridge venv and the pinned files (docs/local-model.md). It
 checks both first and stops with the reason if either is missing; it never installs or downloads.
 
 Five parts:
 1. first call, in two fresh processes: loading at the first call (the default) and
-   OPENSKYDIVE_LOCATE_PRELOAD=1 with ``--gap`` seconds between building and the first call. Recorded:
+   VAYUN_LOCATE_PRELOAD=1 with ``--gap`` seconds between building and the first call. Recorded:
    each one's first-call time (no threshold: it decides the default).
 2. grid (no desktop): ``--frames`` pictures of PR #6's 16x16 click benchmark drawn here (640 pt grid at
    2x, one lit cell, instruction "click the blue square" as in PR #6). Judged: p50 time per frame
@@ -173,7 +173,7 @@ def first_call(mode: str, gap: float) -> dict:
 
     from openskydive_bridge.locate_model import Unavailable, choose, preload
 
-    env = dict(os.environ, **({"OPENSKYDIVE_LOCATE_PRELOAD": "1"} if mode == "preload" else {}))
+    env = dict(os.environ, **({"VAYUN_LOCATE_PRELOAD": "1"} if mode == "preload" else {}))
     built = time.monotonic()
     backend = choose(env)
     if isinstance(backend, Unavailable):

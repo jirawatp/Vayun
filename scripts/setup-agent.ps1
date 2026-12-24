@@ -1,5 +1,5 @@
 # Installs the bridge and the openJiuwen computer-use agent it drives (Windows).
-param([string]$CuDir = "$env:USERPROFILE\.openskydive\computer-use")
+param([string]$CuDir = "$env:USERPROFILE\.vayun\computer-use")
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) { throw "uv is needed: https://docs.astral.sh/uv/" }
@@ -26,7 +26,7 @@ function OwnChanges {
   $LASTEXITCODE -eq 0
 }
 # Setup marks the commit it checked out, so commits made on top of it are known as the user's own.
-$SetupMark = "refs/openskydive/setup/head"
+$SetupMark = "refs/vayun/setup/head"
 function FetchRef {
   git -C $CuDir fetch -q --depth 1 $CuRepo $CuRef; if ($LASTEXITCODE) { throw "Fetching computer-use failed." }
   git -C $CuDir checkout -q FETCH_HEAD; if ($LASTEXITCODE) { throw "Checking out computer-use failed." }
@@ -36,7 +36,7 @@ function FetchRef {
 # A checkout an earlier setup made has no mark, but its FETCH_HEAD is the commit it fetched.
 function OwnCommits {
   $fetched = @(git -C $CuDir rev-parse -q --verify FETCH_HEAD)
-  [bool](git -C $CuDir rev-list -n 1 HEAD --not --remotes --glob=refs/openskydive/setup @fetched)
+  [bool](git -C $CuDir rev-list -n 1 HEAD --not --remotes --glob=refs/vayun/setup @fetched)
 }
 # Test-Path is true for a git worktree's .git file too.
 if (-not (Test-Path "$CuDir\.git")) {
@@ -62,13 +62,13 @@ if (-not (Test-Path "$CuDir\.git")) {
   FetchRef
 } elseif ((git -C $CuDir rev-parse HEAD) -ne $CuRef) {
   if ($PSBoundParameters.ContainsKey("CuDir")) {
-    Write-Host "Note: $CuDir is not at computer-use $($CuRef.Substring(0, 7)), the commit openSkydive is tested with; using it as it is."
+    Write-Host "Note: $CuDir is not at computer-use $($CuRef.Substring(0, 7)), the commit Vayun is tested with; using it as it is."
   } elseif (OwnChanges) {
     throw "$CuDir has changes of its own, so it is not moved to computer-use $($CuRef.Substring(0, 7)). Keep them by passing -CuDir $CuDir; or remove it to start over."
   } elseif (OwnCommits) {
     throw "$CuDir has commits of its own, so it is not moved to computer-use $($CuRef.Substring(0, 7)). Keep them by passing -CuDir $CuDir; or remove it to start over."
   } else {
-    Write-Host "Moving $CuDir to computer-use $($CuRef.Substring(0, 7)), the commit openSkydive is tested with."
+    Write-Host "Moving $CuDir to computer-use $($CuRef.Substring(0, 7)), the commit Vayun is tested with."
     # Only the patches' edits; patched again below.
     Patches restore $CuDir; if ($LASTEXITCODE) { throw "Undoing the computer-use patches in $CuDir failed." }
     FetchRef

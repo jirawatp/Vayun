@@ -128,7 +128,7 @@ async def test_a_model_that_cannot_run_is_told_as_not_available_and_its_reason_s
     # it gets a plain sentence and the bridge's own log gets the reason.
     from openskydive_bridge.locate_model import BackendError
 
-    folder = "/Users/someone/.cache/openskydive/gui-actor"
+    folder = "/Users/someone/.cache/vayun/gui-actor"
     model = Failing(BackendError(f"model.safetensors in {folder} is not the pinned revision 8f87b366: its content "
                                  "differs"))
     with caplog.at_level("WARNING", logger="openskydive_bridge.locate"):
@@ -176,7 +176,7 @@ async def test_a_failed_load_is_said_at_once_on_later_calls_and_the_load_time_is
 
     def broken():
         loads.append(1)
-        raise FileNotFoundError(2, "No such file", "/Users/someone/.cache/openskydive/staged/model.safetensors")
+        raise FileNotFoundError(2, "No such file", "/Users/someone/.cache/vayun/staged/model.safetensors")
 
     locate = Locate(Frames(frame(on_screen=True)), OnFirstUse("stand-in", broken))
     first = await locate({"app": "A", "target": "x"})
@@ -200,8 +200,8 @@ async def test_a_low_score_is_not_found_and_its_guess_is_not_given_as_a_point():
 async def test_the_threshold_comes_from_the_setting():
     from openskydive_bridge.locate import MIN_SCORE, min_score
 
-    assert min_score({}) == MIN_SCORE and min_score({"OPENSKYDIVE_LOCATE_MIN_SCORE": "0.4"}) == 0.4
-    assert min_score({"OPENSKYDIVE_LOCATE_MIN_SCORE": "x"}) == MIN_SCORE
+    assert min_score({}) == MIN_SCORE and min_score({"VAYUN_LOCATE_MIN_SCORE": "0.4"}) == 0.4
+    assert min_score({"VAYUN_LOCATE_MIN_SCORE": "x"}) == MIN_SCORE
     found = await Locate(Frames(frame()), Model(Located(10, 10, 0.3)), min_score=0.4)({"app": "A", "target": "x"})
     assert found.point is None
 
@@ -321,7 +321,6 @@ async def test_a_low_score_is_a_candidate_above_the_floor_with_a_region_suggeste
 async def test_a_model_that_does_not_answer_in_time_is_not_available_and_later_calls_wait_for_it(monkeypatch):
     from openskydive_bridge import locate as module
 
-    monkeypatch.setattr(module, "MODEL_TIMEOUT", 0.01)
     release = asyncio.Event()
 
     async def run(function, *args):
@@ -329,7 +328,11 @@ async def test_a_model_that_does_not_answer_in_time_is_not_available_and_later_c
         return function(*args)
 
     locate = Locate(Frames(frame()), Model(), run=run)
-    first = await locate({"app": "A", "target": "x"})
+    # Only the deliberately blocked call needs an artificial deadline. A Windows
+    # event loop tick can exceed 10 ms even when the subsequent model is ready.
+    with monkeypatch.context() as waiting:
+        waiting.setattr(module, "MODEL_TIMEOUT", 0.01)
+        first = await locate({"app": "A", "target": "x"})
     assert first.point is None and "did not answer within 0.01 s" in first.text
     assert first.record["result"] == "model timed out"
     second = await locate({"app": "A", "target": "x"})

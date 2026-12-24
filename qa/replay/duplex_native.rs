@@ -28,7 +28,7 @@ fn synthetic(
     overflow: &AtomicBool,
 ) -> Result<(), String> {
     let load = |name| {
-        if std::env::var_os("OPENSKYDIVE_QA_QWEN_SCRIPT").is_some() {
+        if std::env::var_os("VAYUN_QA_QWEN_SCRIPT").is_some() {
             return (0..24)
                 .map(|n| Frame {
                     samples: vec![if n < 8 { 0.0 } else { 0.25 }; 320],
@@ -110,7 +110,7 @@ fn synthetic(
 }
 
 #[test]
-#[ignore = "paid live voice unless OPENSKYDIVE_QA_QWEN_SCRIPT is set"]
+#[ignore = "paid live voice unless VAYUN_QA_QWEN_SCRIPT is set"]
 fn duplex_native_replay() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let (tx, rx) = mpsc::channel();

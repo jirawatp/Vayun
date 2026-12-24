@@ -21,6 +21,8 @@ pub struct Invocation {
 pub struct ProcessBackend {
     child: Child,
     stdin: ChildStdin,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
 }
 
 /// An interpreter and the flags it always runs with.
@@ -55,12 +57,22 @@ impl Invocation {
 
     /// How to start the MCP server that lives in `bridge_dir`, passing it `arguments`.
     pub fn mcp_server(bridge_dir: &Path, arguments: &[String], windows: bool) -> Self {
-        Self::python_module(bridge_dir, "openskydive_bridge.mcp_server", arguments.iter().cloned(), windows)
+        Self::python_module(
+            bridge_dir,
+            "openskydive_bridge.mcp_server",
+            arguments.iter().cloned(),
+            windows,
+        )
     }
 
     /// How to run the setup check's probe in `bridge_dir`, pinging the model when `ping`.
     pub fn doctor(bridge_dir: &Path, ping: bool, windows: bool) -> Self {
-        Self::python_module(bridge_dir, "openskydive_bridge.doctor", ping.then(|| "--ping".into()), windows)
+        Self::python_module(
+            bridge_dir,
+            "openskydive_bridge.doctor",
+            ping.then(|| "--ping".into()),
+            windows,
+        )
     }
 
     /// How to check the speech models cloud voice needs, or fetch the missing ones when `download`.
@@ -88,12 +100,59 @@ impl Invocation {
         }
     }
 
+    fn confined(&self) -> bool {
+        self.args.iter().any(|arg| arg == "--fake")
+            || (self.args.iter().any(|arg| arg == "openskydive_bridge")
+                && std::env::var_os("VAYUN_TASK_POLICY").is_some())
+    }
+
     pub(crate) fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
-        command
-            .args(&self.args)
-            .current_dir(&self.cwd)
-            .envs(self.env.iter().cloned());
+        command.args(&self.args).current_dir(&self.cwd);
+        if self.confined() {
+            // Never copy the shell's provider credentials, proxy settings, Python import
+            // overrides or trace switches into Demo or a read-only task.
+            command.env_clear();
+            for name in [
+                "SystemRoot",
+                "WINDIR",
+                "COMSPEC",
+                "PATH",
+                "PATHEXT",
+                "TEMP",
+                "TMP",
+                "TMPDIR",
+                "APPDATA",
+                "LOCALAPPDATA",
+                "USERPROFILE",
+                "HOME",
+                "LANG",
+                "LC_ALL",
+                "DISPLAY",
+                "XAUTHORITY",
+                "XDG_RUNTIME_DIR",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "VAYUN_TASK_POLICY",
+            ] {
+                if let Some(value) = std::env::var_os(name) {
+                    command.env(name, value);
+                }
+            }
+            for (name, value) in &self.env {
+                if matches!(
+                    name.as_str(),
+                    "VAYUN_PROVIDER" | "VAYUN_MODEL" | "VAYUN_BAR" | "PYTHONUNBUFFERED"
+                ) {
+                    command.env(name, value);
+                }
+            }
+            command
+                .env("PYTHONNOUSERSITE", "1")
+                .env("PYTHONUTF8", "1")
+                .env("VAYUN_PAUSE_ON_INPUT", "1");
+        } else {
+            command.envs(self.env.iter().cloned());
+        }
         command
     }
 }
@@ -136,6 +195,21 @@ impl ProcessBackend {
             .stderr(Stdio::inherit());
         own_process_group(&mut command);
         let mut child = command.spawn()?;
+        #[cfg(windows)]
+        let job = if invocation.confined() {
+            // Before handing any task or approval to Python. An attachment failure
+            // shuts down the child instead of quietly running without the job.
+            match crate::bridge_job::attach(&child) {
+                Ok(job) => Some(job),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let stdin = child
             .stdin
             .take()
@@ -145,7 +219,12 @@ impl ProcessBackend {
             .take()
             .ok_or_else(|| io::Error::other("the bridge has no output pipe"))?;
         thread::spawn(move || pump(stdout, on_line, on_exit));
-        Ok(Self { child, stdin })
+        Ok(Self {
+            child,
+            stdin,
+            #[cfg(windows)]
+            job,
+        })
     }
 }
 
@@ -158,6 +237,12 @@ impl AgentBackend for ProcessBackend {
 
 impl Drop for ProcessBackend {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = self.job.take() {
+            drop(job);
+            let _ = self.child.wait();
+            return;
+        }
         kill_tree(&mut self.child);
         let _ = self.child.wait();
     }
@@ -203,10 +288,24 @@ fn kill_tree(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{mpsc, Mutex};
+    use std::sync::mpsc;
+    #[cfg(unix)]
+    use std::sync::Mutex;
+    #[cfg(unix)]
     use std::time::Duration;
 
+    #[cfg(unix)]
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn scripted_agent_does_not_pass_provider_variables() {
+        let mut request = Invocation::bridge(Path::new("."), true, cfg!(windows));
+        request.env.push(("OPENAI_API_KEY".into(), String::new()));
+        assert!(!request
+            .command()
+            .get_envs()
+            .any(|(k, v)| k == "OPENAI_API_KEY" && v.is_some()));
+    }
 
     fn checkout() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -259,7 +358,15 @@ mod tests {
         assert_eq!(invocation.program, dir.path().join("runtime/bin/python3"));
         assert_eq!(
             invocation.args,
-            ["-B", "-s", "-E", "-m", "openskydive_bridge.mcp_server", "--tools", "drive"]
+            [
+                "-B",
+                "-s",
+                "-E",
+                "-m",
+                "openskydive_bridge.mcp_server",
+                "--tools",
+                "drive"
+            ]
         );
         assert_eq!(invocation.cwd, dir.path());
         assert_eq!(
@@ -318,8 +425,8 @@ mod tests {
     #[test]
     fn the_process_sees_the_environment_it_was_given() {
         let (tx, rx) = mpsc::channel();
-        let mut invocation = shell("echo $OPENSKYDIVE_MODEL");
-        invocation.env.push(("OPENSKYDIVE_MODEL".into(), "some/model".into()));
+        let mut invocation = shell("echo $VAYUN_MODEL");
+        invocation.env.push(("VAYUN_MODEL".into(), "some/model".into()));
         let _backend = ProcessBackend::spawn(&invocation, move |line| tx.send(line).unwrap(), || {}).unwrap();
         assert_eq!(rx.recv_timeout(WAIT).unwrap(), "some/model");
     }
@@ -338,18 +445,19 @@ mod tests {
     fn dropping_the_backend_also_ends_what_the_process_started() {
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
+        let (ended, eof) = mpsc::channel();
         let script = "sleep 30 & echo $!; wait";
         let backend = ProcessBackend::spawn(
             &shell(script),
             move |line| tx.lock().unwrap().send(line).unwrap(),
-            || {},
+            move || ended.send(()).unwrap(),
         )
         .unwrap();
         let pid = rx.recv_timeout(WAIT).unwrap();
         drop(backend);
-        std::thread::sleep(Duration::from_millis(200));
-        let alive = Command::new("kill").args(["-0", &pid]).status().unwrap().success();
-        assert!(!alive, "the helper {pid} outlived the bridge");
+        // Both the shell and sleep hold the output pipe. A surviving sleep keeps it open
+        // for 30 seconds. kill -0 can still see a dead process awaiting reaping by PID 1.
+        assert!(eof.recv_timeout(WAIT).is_ok(), "the helper {pid} outlived the bridge");
     }
 
     #[test]

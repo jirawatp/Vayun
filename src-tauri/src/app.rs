@@ -116,12 +116,12 @@ fn clock_ms() -> u64 {
 /// The overlay stays out of screenshots, so the agent never sees itself; a recording
 /// made for development (scripts/record-overlay.sh) turns that off.
 fn hidden_from_capture() -> bool {
-    std::env::var_os("OPENSKYDIVE_RECORDING").is_none()
+    std::env::var_os("VAYUN_RECORDING").is_none()
 }
 
 /// True when the scripted demo agent runs instead of a model (scripts/start.sh --demo).
 fn demo_from_env() -> bool {
-    std::env::var("OPENSKYDIVE_FAKE").is_ok_and(|v| v == "1")
+    std::env::var("VAYUN_FAKE").is_ok_and(|v| v == "1")
 }
 
 fn background_input(settings: &Settings, env_fake: bool) -> bool {
@@ -131,7 +131,7 @@ fn background_input(settings: &Settings, env_fake: bool) -> bool {
 /// Give the task and the tool availability probe the same policy, including an explicit off value.
 pub(crate) fn background_input_env(windows: bool, enabled: bool) -> Option<(String, String)> {
     let value = if enabled { "1" } else { "0" };
-    windows.then(|| ("OPENSKYDIVE_BACKGROUND_INPUT".into(), value.into()))
+    windows.then(|| ("VAYUN_BACKGROUND_INPUT".into(), value.into()))
 }
 
 /// How to start the bridge for `settings`, before any key is added. Choosing the Demo model
@@ -151,9 +151,9 @@ fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, wi
         invocation.args.extend(["--private-app".into(), app.into()]);
     }
     let pause = if settings.pause_on_input { "1" } else { "0" };
-    invocation.env.push(("OPENSKYDIVE_PAUSE_ON_INPUT".into(), pause.into()));
+    invocation.env.push(("VAYUN_PAUSE_ON_INPUT".into(), pause.into()));
     let early = if settings.early_start { "1" } else { "0" };
-    invocation.env.push(("OPENSKYDIVE_EARLY_START".into(), early.into()));
+    invocation.env.push(("VAYUN_EARLY_START".into(), early.into()));
     invocation
         .env
         .extend(background_input_env(windows, background_input(settings, env_fake)));
@@ -166,17 +166,18 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
     let settings = app.state::<Core>().store.load();
     let dir = bridge_dir(app.path().resource_dir().ok());
     let mut invocation = invocation_for(&settings, &dir, demo_from_env(), cfg!(windows));
+    invocation.env.push(("VAYUN_BAR".into(), "1".into()));
+    if invocation.args.iter().any(|arg| arg == "--fake") || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
+        return invocation;
+    }
     let task_key = key_variable(&settings.model.provider);
     // A separate voice provider only needs a Keychain lookup on an explicit preview launch.
-    let preview = std::env::var("OPENSKYDIVE_GPT_LIVE").as_deref() == Ok("1")
-        && !invocation.args.iter().any(|arg| arg == "--fake")
-        && task_key != Some("OPENAI_API_KEY");
+    let preview = std::env::var("VAYUN_GPT_LIVE").as_deref() == Ok("1") && task_key != Some("OPENAI_API_KEY");
     for name in task_key.into_iter().chain(preview.then_some("OPENAI_API_KEY")) {
         if let Some(value) = keys::find_key(name, &login_env::lookup, &SystemVault) {
             invocation.env.push((name.into(), value));
         }
     }
-    invocation.env.push(("OPENSKYDIVE_BAR".into(), "1".into()));
     invocation.env.extend(settings.address_env(&login_env::lookup));
     invocation.env.extend(crate::brain::credentials(&settings, &key_lookup(&login_env::lookup, &SystemVault)));
     invocation.env.extend(voice_setup::credentials(&settings, &login_env::lookup, &SystemVault));
@@ -262,7 +263,7 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     // when the overlay's start names the waiting request's id, and the person's when it names none. A start that
     // names a request no longer waited for is neither: it is not made, and the overlay hears so.
     if !voice_line_allowed(&line, core.store.load().private_mode) {
-        eprintln!("openSkydive: dropped a cloud voice line from the overlay's page");
+        eprintln!("Vayun: dropped a cloud voice line from the overlay's page");
         return;
     }
     if line.contains("set_live_voice") {
@@ -281,13 +282,13 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
         remote::Asker::Person => None,
         remote::Asker::Agent(reply) => Some(reply),
         remote::Asker::Lapsed(to_overlay) => {
-            eprintln!("openSkydive: did not start another agent's task: its request was no longer waited for");
+            eprintln!("Vayun: did not start another agent's task: its request was no longer waited for");
             let _ = app.emit_to(BAR, "agent-event", to_overlay);
             return;
         }
     };
     let Some(command) = hands::from_webview(line, move || reply, &hands_on_main(&app)) else {
-        eprintln!("openSkydive: dropped a hands_ready from the overlay's page");
+        eprintln!("Vayun: dropped a hands_ready from the overlay's page");
         return;
     };
     // A task another agent started is followed in full by remote clients; one the person started or continued
@@ -332,7 +333,7 @@ fn with_app_notes(core: &Core, line: String) -> String {
     match notes::line_for_bridge(&line, &core.notes, || core.focus.lock().unwrap().previous_name()) {
         Ok(with_notes) => with_notes,
         Err(error) => {
-            eprintln!("openSkydive: {error}");
+            eprintln!("Vayun: {error}");
             line
         }
     }
@@ -368,8 +369,8 @@ fn move_bar(bar: &WebviewWindow, core: &Core, next: Placement) {
     }
     *last = Some(next);
     let (x, y, w, h) = next;
-    if std::env::var_os("OPENSKYDIVE_TRACE_LAYOUT").is_some() {
-        eprintln!("openSkydive layout: place_bar {w}x{h} at {x},{y}");
+    if std::env::var_os("VAYUN_TRACE_LAYOUT").is_some() {
+        eprintln!("Vayun layout: place_bar {w}x{h} at {x},{y}");
     }
     let _ = bar.set_size(LogicalSize::new(w, h));
     let _ = bar.set_position(LogicalPosition::new(x, y));
@@ -428,13 +429,13 @@ fn place_again(app: &AppHandle) {
 fn save_spot(file: &SpotFile, spot: &Mutex<Option<Spot>>) {
     let spot = *spot.lock().unwrap();
     if let Err(error) = file.save(spot) {
-        eprintln!("openSkydive: could not save where a window was dragged: {error}");
+        eprintln!("Vayun: could not save where a window was dragged: {error}");
     }
 }
 
 fn saved_spot(file: &SpotFile) -> Option<Spot> {
     file.load().unwrap_or_else(|error| {
-        eprintln!("openSkydive: ignoring a saved window spot: {error}");
+        eprintln!("Vayun: ignoring a saved window spot: {error}");
         None
     })
 }
@@ -488,10 +489,10 @@ fn show_bar_for_held_task(app: &AppHandle) {
     match window(app, BAR) {
         Some(bar) => {
             if let Err(error) = bar.show() {
-                eprintln!("openSkydive: could not show the bar for another agent's task: {error}");
+                eprintln!("Vayun: could not show the bar for another agent's task: {error}");
             }
         }
-        None => eprintln!("openSkydive: no bar window for another agent's task"),
+        None => eprintln!("Vayun: no bar window for another agent's task"),
     }
 }
 
@@ -602,7 +603,7 @@ impl hands::Host for HandsHost<'_> {
     }
 
     fn log(&mut self, message: &str) {
-        eprintln!("openSkydive: {message}");
+        eprintln!("Vayun: {message}");
     }
 
     fn clock_ms(&mut self) -> u64 {
@@ -636,7 +637,7 @@ fn hands_on_main(app: &AppHandle) -> hands::OnMain {
 fn on_main_with_hands(app: &AppHandle, act: impl FnOnce(&mut Hands, &mut HandsHost<'_>) + Send + 'static) {
     let handle = app.clone();
     if let Err(error) = app.run_on_main_thread(move || with_hands(&handle, act)) {
-        eprintln!("openSkydive: could not reach the main thread for the area agreement: {error}");
+        eprintln!("Vayun: could not reach the main thread for the area agreement: {error}");
     }
 }
 
@@ -829,7 +830,7 @@ struct NewEntry {
 #[tauri::command]
 fn record_history(core: tauri::State<'_, Core>, entry: NewEntry) {
     let settings = core.store.load();
-    if !settings.keep_history || settings.private_mode {
+    if !settings.keep_history || settings.private_mode || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
         return;
     }
     let entry = HistoryEntry {
@@ -1084,7 +1085,7 @@ async fn local_model_status(app: AppHandle) -> serde_json::Value {
     }
 }
 
-/// Whether the system has openSkydive's login item switched on. The system is the only place that holds it.
+/// Whether the system has Vayun's login item switched on. The system is the only place that holds it.
 #[tauri::command]
 fn start_at_login(app: AppHandle) -> Result<bool, String> {
     login_item::for_app(&app)?
@@ -1092,7 +1093,7 @@ fn start_at_login(app: AppHandle) -> Result<bool, String> {
         .map_err(|error| error.to_string())
 }
 
-/// Adds or removes openSkydive's login item. The item passes no argument: a start at login is an ordinary start.
+/// Adds or removes Vayun's login item. The item passes no argument: a start at login is an ordinary start.
 #[tauri::command]
 fn set_start_at_login(app: AppHandle, on: bool) -> Result<(), String> {
     let item = login_item::for_app(&app)?;
@@ -1168,7 +1169,7 @@ fn show_welcome(app: &AppHandle) {
     // Windows and Linux list the providers with the keys found, which takes more room.
     let height = if cfg!(target_os = "macos") { 590.0 } else { 680.0 };
     let shown = WebviewWindowBuilder::new(app, WELCOME, url)
-        .title("Welcome to openSkydive")
+        .title("Welcome to Vayun")
         .inner_size(520.0, height)
         .resizable(false)
         .center()
@@ -1177,7 +1178,7 @@ fn show_welcome(app: &AppHandle) {
     let core = app.state::<Core>();
     if shown.is_ok() && !core.store.load().setup_seen {
         if let Err(error) = core.store.mark_setup_seen() {
-            eprintln!("openSkydive: could not note that setup was shown: {error}");
+            eprintln!("Vayun: could not note that setup was shown: {error}");
         }
     }
 }
@@ -1199,7 +1200,7 @@ fn show_settings(app: &AppHandle, pane: &str) {
     }
     let url = WebviewUrl::App(format!("index.html?view=settings&pane={pane}").into());
     let _ = WebviewWindowBuilder::new(app, SETTINGS, url)
-        .title("openSkydive Settings")
+        .title("Vayun Settings")
         .inner_size(860.0, 620.0)
         .min_inner_size(720.0, 520.0)
         .build()
@@ -1237,7 +1238,7 @@ fn build_mascot_menu(app: &AppHandle) -> tauri::Result<()> {
 
 fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
     let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App("index.html?view=bar".into()))
-        .title("openSkydive")
+        .title("Vayun")
         .transparent(true)
         .decorations(false)
         .always_on_top(true)
@@ -1260,7 +1261,7 @@ fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
     let bar = bar.build()?;
     round_corners(&bar);
     let ink = WebviewWindowBuilder::new(app, INK, WebviewUrl::App("index.html?view=ink".into()))
-        .title("openSkydive ink")
+        .title("Vayun ink")
         .transparent(true)
         .decorations(false)
         .always_on_top(true)
@@ -1275,7 +1276,7 @@ fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
         .visible(false)
         .build()?;
     WebviewWindowBuilder::new(app, MASCOT, WebviewUrl::App("index.html?view=mascot".into()))
-        .title("openSkydive mascot")
+        .title("Vayun mascot")
         .transparent(true)
         .decorations(false)
         .always_on_top(true)
@@ -1298,7 +1299,7 @@ fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
     follow_compositor(&ink);
     for side in ring::SIDES {
         let strip = tauri::window::WindowBuilder::new(app, side)
-            .title("openSkydive ring")
+            .title("Vayun ring")
             .decorations(false)
             .always_on_top(true)
             .skip_taskbar(true)
@@ -1390,12 +1391,12 @@ fn pass_every_click(win: &Window) {
             use gtk::prelude::WidgetExt;
             match again.gtk_window().ok().and_then(|gtk| gtk.window()) {
                 Some(window) => window.input_shape_combine_region(&gtk::cairo::Region::create(), 0, 0),
-                None => eprintln!("openSkydive: {} has no X window to give an empty input shape", again.label()),
+                None => eprintln!("Vayun: {} has no X window to give an empty input shape", again.label()),
             }
         });
     });
     if let Err(error) = queued {
-        eprintln!("openSkydive: could not give {} an empty input shape: {error}", win.label());
+        eprintln!("Vayun: could not give {} an empty input shape: {error}", win.label());
     }
 }
 
@@ -1579,7 +1580,7 @@ fn let_agent_click_past_mascot(app: &AppHandle, ring: Ring) {
 
 fn let_clicks_past(mascot: &WebviewWindow, on: bool) {
     if let Err(error) = mascot.set_ignore_cursor_events(on) {
-        eprintln!("openSkydive: could not change whether the mascot takes clicks: {error}");
+        eprintln!("Vayun: could not change whether the mascot takes clicks: {error}");
     }
     opaque_layer(&mascot.as_ref().window());
 }
@@ -1606,25 +1607,25 @@ const MENU_ICON: tauri::image::Image<'static> = tauri::include_image!("icons/32x
 const TRAY: &str = "main";
 
 fn tray_menu(app: &AppHandle, update: Option<&Update>) -> tauri::Result<Menu<tauri::Wry>> {
-    let menu = MenuBuilder::new(app).icon("about", "openSkydive", MENU_ICON);
+    let menu = MenuBuilder::new(app).icon("about", "Vayun", MENU_ICON);
     let menu = match update {
         Some(update) => menu.text("update", format!("Update available: {}", update.version)),
         None => menu,
     };
     menu.separator()
-        .text("open", "Open openSkydive")
+        .text("open", "Open Vayun")
         .text("history", "History")
         .text("settings", "Settings…")
         .text("welcome", permissions::SETUP_ITEM)
         .separator()
-        .text("quit", "Quit openSkydive")
+        .text("quit", "Quit Vayun")
         .build()
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let tray = TrayIconBuilder::with_id(TRAY)
         .menu(&tray_menu(app, None)?)
-        .tooltip("openSkydive")
+        .tooltip("Vayun")
         .show_menu_on_left_click(false);
     // macOS menu bars take a template glyph; Windows trays show the full-colour app icon.
     let tray = if cfg!(target_os = "macos") {
@@ -1652,7 +1653,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         "welcome" => show_welcome(app),
         "update" => {
             if let Err(error) = open_update(app.state::<Core>()) {
-                eprintln!("openSkydive: {error}");
+                eprintln!("Vayun: {error}");
             }
         }
         "quit" => app.exit(0),
@@ -1671,15 +1672,15 @@ fn set_update(app: &AppHandle, found: Option<Update>) {
         match (handle.tray_by_id(TRAY), menu) {
             (Some(tray), Ok(menu)) => {
                 if let Err(error) = tray.set_menu(Some(menu)) {
-                    eprintln!("openSkydive: could not update the tray menu: {error}");
+                    eprintln!("Vayun: could not update the tray menu: {error}");
                 }
             }
-            (None, _) => eprintln!("openSkydive: the tray icon is missing"),
-            (_, Err(error)) => eprintln!("openSkydive: could not build the tray menu: {error}"),
+            (None, _) => eprintln!("Vayun: the tray icon is missing"),
+            (_, Err(error)) => eprintln!("Vayun: could not build the tray menu: {error}"),
         }
     });
     if let Err(error) = shown {
-        eprintln!("openSkydive: could not update the tray menu: {error}");
+        eprintln!("Vayun: could not update the tray menu: {error}");
     }
 }
 
@@ -1687,7 +1688,7 @@ struct UpdateHost(AppHandle);
 
 impl update::Host for UpdateHost {
     fn checks_on(&self) -> bool {
-        self.0.state::<Core>().store.load().check_updates
+        std::env::var_os("VAYUN_TASK_POLICY").is_none() && self.0.state::<Core>().store.load().check_updates
     }
     fn now(&self) -> SystemTime {
         SystemTime::now()
@@ -1696,7 +1697,7 @@ impl update::Host for UpdateHost {
         set_update(&self.0, update);
     }
     fn log(&self, error: &CheckError) {
-        eprintln!("openSkydive: update check: {error}");
+        eprintln!("Vayun: update check: {error}");
     }
 }
 
@@ -1705,13 +1706,13 @@ fn watch_updates(app: AppHandle, nudges: mpsc::Receiver<()>) {
     let running = app.package_info().version.to_string();
     match Version::parse(&running) {
         Some(current) => update::watch(&UpdateHost(app), &Curl, current, Os::current(), &nudges, update::DAILY),
-        None => eprintln!("openSkydive: not checking for updates, {running} is not a release version"),
+        None => eprintln!("Vayun: not checking for updates, {running} is not a release version"),
     }
 }
 
 fn nudge_update_check(core: &Core, before: &Settings, after: &Settings) {
     if let Err(error) = update::nudge_on_change(&core.update_nudge, before.check_updates, after.check_updates) {
-        eprintln!("openSkydive: the update check is not running: {error}");
+        eprintln!("Vayun: the update check is not running: {error}");
     }
 }
 
@@ -1724,7 +1725,7 @@ fn set_remote(app: &AppHandle, on: bool) {
     core.pending_remote.clear();
     core.bar_inbox.lock().unwrap().clear();
     let _ = std::fs::remove_file(&core.mcp_file);
-    if !on {
+    if !on || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
         return;
     }
     let token = remote::new_token();
@@ -1780,7 +1781,7 @@ fn set_remote(app: &AppHandle, on: bool) {
                 *remote = Some(hub);
             }
         }
-        Err(error) => eprintln!("openSkydive: could not open the MCP socket: {error}"),
+        Err(error) => eprintln!("Vayun: could not open the MCP socket: {error}"),
     }
 }
 
@@ -1798,7 +1799,7 @@ fn bind_shortcuts(app: &AppHandle, settings: &Settings) {
             Ok(shortcut) if registry.register(shortcut).is_ok() => {
                 bound.insert(shortcut.id(), action);
             }
-            _ => eprintln!("openSkydive: could not bind {keys} for {action}"),
+            _ => eprintln!("Vayun: could not bind {keys} for {action}"),
         }
     }
     drop(bound);
@@ -1841,7 +1842,7 @@ fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
             std::process::exit(crate::mcp_mode::serve(&bridge_dir(resources.ok()), &arguments));
         }
         Some(Err(argument)) => {
-            eprintln!("openSkydive --mcp: this argument is not valid Unicode: {argument:?}");
+            eprintln!("Vayun --mcp: this argument is not valid Unicode: {argument:?}");
             std::process::exit(2);
         }
         None => {}
@@ -1855,7 +1856,7 @@ fn check_setup_if_asked(context: &tauri::Context) {
         None => return,
         Some(Ok(asked)) => asked,
         Some(Err(message)) => {
-            eprintln!("openSkydive --doctor: {message}");
+            eprintln!("Vayun --doctor: {message}");
             std::process::exit(2);
         }
     };
@@ -1979,7 +1980,7 @@ pub fn run() {
                 mascot_spot_file,
                 update: Mutex::new(None),
                 update_nudge: nudge,
-                mcp_file: std::env::var_os("OPENSKYDIVE_MCP_FILE")
+                mcp_file: std::env::var_os("VAYUN_MCP_FILE")
                     .map(PathBuf::from)
                     .unwrap_or(data.join("mcp.json")),
                 marks: Mutex::new(Marks::default()),
@@ -2066,7 +2067,7 @@ pub fn run() {
             crate::voice::voice_stop,
         ])
         .run(context)
-        .expect("openSkydive failed to start");
+        .expect("Vayun failed to start");
 }
 
 #[cfg(test)]
@@ -2117,7 +2118,7 @@ mod tests {
         assert!(invocation.args.iter().any(|arg| arg == "--fake"), "{:?}", invocation.args);
         assert!(invocation
             .env
-            .contains(&("OPENSKYDIVE_PROVIDER".to_string(), "demo".to_string())));
+            .contains(&("VAYUN_PROVIDER".to_string(), "demo".to_string())));
         assert_eq!(key_variable(&settings.model.provider), None);
     }
 
@@ -2125,7 +2126,7 @@ mod tests {
     fn the_bridge_is_not_told_at_launch_whether_to_work_in_the_background() {
         // Each task says so with its mode (the overlay's Background mode), not the bridge's environment.
         let invocation = invocation_for(&Settings::default(), std::path::Path::new("/bridge"), false, false);
-        assert!(!invocation.env.iter().any(|(name, _)| name == "OPENSKYDIVE_WORK_IN_BACKGROUND"));
+        assert!(!invocation.env.iter().any(|(name, _)| name == "VAYUN_WORK_IN_BACKGROUND"));
     }
 
     #[test]
@@ -2145,7 +2146,7 @@ mod tests {
             invocation_for(settings, std::path::Path::new("/bridge"), fake, windows)
                 .env
                 .into_iter()
-                .find(|(name, _)| name == "OPENSKYDIVE_BACKGROUND_INPUT")
+                .find(|(name, _)| name == "VAYUN_BACKGROUND_INPUT")
                 .map(|(_, value)| value)
         };
         let picked = Settings { background_input: true, ..configured_model() };
@@ -2161,7 +2162,7 @@ mod tests {
             invocation_for(settings, std::path::Path::new("/bridge"), false, false)
                 .env
                 .into_iter()
-                .filter(|(name, _)| name == "OPENSKYDIVE_EARLY_START")
+                .filter(|(name, _)| name == "VAYUN_EARLY_START")
                 .map(|(_, value)| value)
                 .collect::<Vec<_>>()
         };
@@ -2189,8 +2190,8 @@ mod tests {
         assert!(ready(&local, None));
         // A server of the person's own needs its address; its key is optional.
         let custom: Settings = serde_json::from_str(r#"{"model":{"provider":"custom","model":"m"}}"#).unwrap();
-        assert!(ready(&custom, Some("OPENSKYDIVE_API_BASE")));
-        assert!(!ready(&custom, Some("OPENSKYDIVE_API_KEY")));
+        assert!(ready(&custom, Some("VAYUN_API_BASE")));
+        assert!(!ready(&custom, Some("VAYUN_API_KEY")));
         // A brain replaces the configured provider: its own key counts, and the configured model's does not.
         let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
         assert!(ready(&streaming, Some("GEMINI_API_KEY")));
@@ -2240,8 +2241,8 @@ mod tests {
         assert_eq!(status("openai", &address_in_shell), expected(Some("OPENAI_API_KEY"), true, false));
         assert_eq!(status("anthropic", &|_| None), expected(Some("ANTHROPIC_API_KEY"), false, false));
         assert_eq!(status("ollama", &|_| None), expected(None, true, false));
-        assert_eq!(status("custom", &address_in_shell), expected(Some("OPENSKYDIVE_API_KEY"), false, true));
-        assert_eq!(status("custom", &|_| None), expected(Some("OPENSKYDIVE_API_KEY"), false, false));
+        assert_eq!(status("custom", &address_in_shell), expected(Some("VAYUN_API_KEY"), false, true));
+        assert_eq!(status("custom", &|_| None), expected(Some("VAYUN_API_KEY"), false, false));
     }
 
     #[test]
@@ -2255,7 +2256,7 @@ mod tests {
         assert!(ready(openrouter, &|_| None, "OPENROUTER_API_KEY"));
         assert!(!ready(openrouter, &address_in_shell, "OPENAI_API_KEY"));
         assert!(ready(r#"{"model":{"provider":"ollama","model":"m"}}"#, &|_| None, ""));
-        assert!(!ready(custom, &|_| None, "OPENSKYDIVE_API_KEY"));
+        assert!(!ready(custom, &|_| None, "VAYUN_API_KEY"));
         assert!(ready(custom, &address_in_shell, ""));
         assert!(ready(entered, &|_| None, ""));
     }
@@ -2298,7 +2299,7 @@ mod tests {
             invocation_for(settings, std::path::Path::new("/bridge"), false, false)
                 .env
                 .into_iter()
-                .filter(|(name, _)| name == "OPENSKYDIVE_BRAIN")
+                .filter(|(name, _)| name == "VAYUN_BRAIN")
                 .map(|(_, value)| value)
                 .collect::<Vec<_>>()
         };

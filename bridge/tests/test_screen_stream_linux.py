@@ -69,7 +69,7 @@ def test_a_region_or_a_scale_is_refused():
 def test_the_window_by_itself_its_place_and_changes(xterm):
     window, _ = xterm
     assert window["app"] == "XTerm"
-    with ss.ScreenStream(window_id=window["id"], front_own="dev.thinkflowlab.openskydive") as stream:
+    with ss.ScreenStream(window_id=window["id"], front_own="com.jirawatp.vayun") as stream:
         assert stream.mode == "window" and (stream.width, stream.height) == (window["width"], window["height"])
         assert stream.start_window.origin == (window["x"], window["y"])
         first = stream.wait_newer(0, timeout=2)
@@ -101,7 +101,7 @@ def test_the_window_by_itself_its_place_and_changes(xterm):
 
 def test_the_app_in_front_is_published_and_follows_a_switch(xterm):
     window, proc = xterm
-    with ss.ScreenStream(window_id=window["id"], front_own="dev.thinkflowlab.openskydive") as stream:
+    with ss.ScreenStream(window_id=window["id"], front_own="com.jirawatp.vayun") as stream:
         _xdotool("windowactivate", "--sync", str(window["id"]))
         front = _until(lambda: (lambda f: f if f and f.pid == proc.pid else None)(stream.front()))
         assert front is not None and not front.own and (ss.now_ns() - front.ns) / 1e6 < 50
@@ -280,7 +280,7 @@ def test_a_window_over_it_inside_its_frame_is_seen(xterm):
             inside.wait()
 
 
-# -- openSkydive's own click-through strips (the edge ring) with --own-pid ----------------------------------------------
+# -- Vayun's own click-through strips (the edge ring) with --own-pid ----------------------------------------------
 
 STRIP = r"""
 import ctypes, sys
@@ -322,7 +322,7 @@ x, y, w, h = (int(v) for v in sys.argv[1:5])
 flags = set(sys.argv[5:])
 dpy = X.XOpenDisplay(None)
 win = X.XCreateSimpleWindow(dpy, X.XDefaultRootWindow(dpy), x, y, w, h, 0, 0, 0x50AAFF)
-X.XStoreName(dpy, win, b"osss-target" if "target" in flags else b"openSkydive ring")
+X.XStoreName(dpy, win, b"osss-target" if "target" in flags else b"Vayun ring")
 if "framed" in flags:  # managed by the window manager, which puts it in a frame of its own, where it asks
     X.XSetWMNormalHints(dpy, win, ctypes.byref(SizeHints(flags=1 | 2, x=x, y=y, width=w, height=h)))  # USPosition|USSize
     if "target" not in flags:  # no title bar, as GTK asks for an undecorated window (the ring's strips)

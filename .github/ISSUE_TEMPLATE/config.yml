@@ -1,11 +1,11 @@
 blank_issues_enabled: true
 contact_links:
   - name: Ask a question
-    url: https://github.com/ThinkFlowLab/openSkydive/discussions/categories/q-a
+    url: https://github.com/jirawatp/Vayun/discussions/categories/q-a
     about: Setup, models, permissions, or how something works.
   - name: Share an idea
-    url: https://github.com/ThinkFlowLab/openSkydive/discussions/categories/ideas
+    url: https://github.com/jirawatp/Vayun/discussions/categories/ideas
     about: Talk an idea through before it becomes a proposal.
   - name: Report a security problem privately
-    url: https://github.com/ThinkFlowLab/openSkydive/security/advisories/new
+    url: https://github.com/jirawatp/Vayun/security/advisories/new
     about: Anything that lets the agent act, see or send more than it should. See SECURITY.md.

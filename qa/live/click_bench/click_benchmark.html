@@ -228,7 +228,7 @@ function createSession(opts) {
     session.finish();
     if (pendingShow) cancelAnimationFrame(pendingShow);
     renderLive(session.endAt());
-    var result = Object.assign({ benchmark: 'openskydive-click', version: 1 }, session.summary(rejected), {
+    var result = Object.assign({ benchmark: 'vayun-click', version: 1 }, session.summary(rejected), {
       params: Object.assign({ device_pixel_ratio: dpr }, params),
       finished_at: new Date().toISOString(),
     });

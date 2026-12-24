@@ -1,9 +1,9 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
 # The agent (v2, the jiuwen agent)
 
-Every task runs with openSkydive's agent, the jiuwen agent (v2), assembled on openJiuwen's `DeepAgent` with the
-computer-use driver's tools. Nothing needs to be set for it. The agent openSkydive used before it (v1, the
+Every task runs with Vayun's agent, the jiuwen agent (v2), assembled on openJiuwen's `DeepAgent` with the
+computer-use driver's tools. Nothing needs to be set for it. The agent Vayun used before it (v1, the
 classic agent) is still there as an option: see [The classic agent (v1)](#the-classic-agent-v1).
 
 It has two tools:
@@ -56,7 +56,7 @@ exceed the endpoint's limit. If the error persists, start a new task or check th
 
 ## The classic agent (v1)
 
-v1 is the agent computer-use ships, `ComputerUseAgent`, which openSkydive ran until v2 replaced it. It has
+v1 is the agent computer-use ships, `ComputerUseAgent`, which Vayun ran until v2 replaced it. It has
 `computer_use` alone (no `run_plan`, `locate` or `watch_and_click`), the same model settings, keys, modes, Private
 mode and checks, and no run log. A new instruction stops the task and starts it again with that instruction. It
 trims earlier screenshots and text before every model call, so its conversation grows more slowly (about 1,500
@@ -64,19 +64,19 @@ tokens a model call on the qa/demo tasks); openJiuwen's summariser, which comes 
 when the provider refuses the conversation as too long and then try again (that path was not measured here).
 
 **When to use it**: to compare v2 with what came before, or to go back to it if v2 does worse on a task of yours
-(please [report it](https://github.com/ThinkFlowLab/openSkydive/issues/new?template=bug.yml), naming the agent).
+(please [report it](https://github.com/jirawatp/Vayun/issues/new?template=bug.yml), naming the agent).
 On the tasks measured so far v2 succeeded about as often in total, with fewer model calls, and was clearly
 faster on the inbox task and, with the local model, on the click test ([Benchmarks](benchmarks.md#results-at-a-glance)).
 
-**How to switch**: set `OPENSKYDIVE_AGENT=classic`. The bridge reads it when it starts. An app opened from the
+**How to switch**: set `VAYUN_AGENT=classic`. The bridge reads it when it starts. An app opened from the
 Dock, the Start menu or a launcher does not see a variable set in a shell profile:
 
-- macOS: `launchctl setenv OPENSKYDIVE_AGENT classic`, then quit and open openSkydive
-  (`launchctl unsetenv OPENSKYDIVE_AGENT` to go back; it lasts until you log out);
+- macOS: `launchctl setenv VAYUN_AGENT classic`, then quit and open Vayun
+  (`launchctl unsetenv VAYUN_AGENT` to go back; it lasts until you log out);
 - Windows: Settings → System → About → Advanced system settings → Environment Variables, a user variable
-  `OPENSKYDIVE_AGENT` with the value `classic`, then quit and open openSkydive;
-- Linux: a line `OPENSKYDIVE_AGENT=classic` in a file in `~/.config/environment.d/`, then log out and in;
-- from a checkout: `OPENSKYDIVE_AGENT=classic scripts/start.sh`.
+  `VAYUN_AGENT` with the value `classic`, then quit and open Vayun;
+- Linux: a line `VAYUN_AGENT=classic` in a file in `~/.config/environment.d/`, then log out and in;
+- from a checkout: `VAYUN_AGENT=classic scripts/start.sh`.
 
 Unset, `jiuwen` or `default` runs v2. Any other value runs no agent: each task fails at once and the app shows why,
 naming the variable and its values, so a misspelling never runs an agent you did not pick.
@@ -89,7 +89,7 @@ text after the plan and, when a check fails, up to three short lines of what the
 keys held in the bridge's environment replaced.
 
 It keeps a run log on this computer, one JSONL file per run, kept 7 days (at most 2000), in `runs` beside the file the app
-writes for the bridge (or in the folder `OPENSKYDIVE_RUN_LOGS` names; `off` turns it off). It holds timings,
+writes for the bridge (or in the folder `VAYUN_RUN_LOGS` names; `off` turns it off). It holds timings,
 step kinds, the model's id, token counts and generation ids, not your task, window titles, trees or code; typed text only by its length. From a
 checkout, `uv run scripts/run-times.py` prints where the latest runs spent their time (preparing, the
 model, the driver and each plan step), per run and as medians.
@@ -107,10 +107,10 @@ tasks. Making everyday tasks use it is planned for a later version. No installer
 4.5 GB), and the Windows and Linux installers do not include PyTorch, which only it needs.
 
 The agent can also find a described target ("the third star") in an app's window with a vision model
-that runs on this computer, GUI-Actor-2B, and click it there. It is off by default: openSkydive does not ship
+that runs on this computer, GUI-Actor-2B, and click it there. It is off by default: Vayun does not ship
 the model or its runtime, and the bridge never downloads anything. It turns on when all three are there:
 
-1. **The v2 agent**: the default (not `OPENSKYDIVE_AGENT=classic`).
+1. **The v2 agent**: the default (not `VAYUN_AGENT=classic`).
 2. **A backend** in the bridge's environment, after `scripts/start.sh` has set it up once. On Apple silicon:
 
    ```bash
@@ -139,8 +139,8 @@ A call takes about 1 s. To see whether it is on, and why not:
 cd bridge && .venv/bin/python -c "import os; from openskydive_bridge.locate_model import choose, Unavailable; b = choose(os.environ); print('locate is not offered: ' + b.reason if isinstance(b, Unavailable) else 'locate is offered')"
 ```
 
-The bridge's log says the same line when the agent starts. `OPENSKYDIVE_LOCATE=off` turns it off again;
-`OPENSKYDIVE_LOCATE_PRELOAD=1` loads the model when the first task starts instead of at the first call. Settings,
+The bridge's log says the same line when the agent starts. `VAYUN_LOCATE=off` turns it off again;
+`VAYUN_LOCATE_PRELOAD=1` loads the model when the first task starts instead of at the first call. Settings,
 what `locate` answers and its known limits: [docs/local-model.md](local-model.md). Licences: the model's
 weights are MIT, built on Qwen2-VL-2B-Instruct (Apache 2.0); the code adapted from GUI-Actor is MIT (see
 [Acknowledgements](../README.md#acknowledgements)).
@@ -151,7 +151,7 @@ With `locate` on, the agent can also click the same kind of target again and aga
 mouse, using the same model and files (nothing more to download). There is no switch of its own: it is
 offered with `locate` on macOS and Windows (the driver's text recognition), where the desktop's idle time
 can be read, and on Linux under X11 with the `local-ocr` extra (RapidOCR) and the screen stream; not with
-`OPENSKYDIVE_LOCATE_DEVICE=cpu`. `OPENSKYDIVE_LOCATE=off` turns it off too. The bridge's log says when it is not
+`VAYUN_LOCATE_DEVICE=cpu`. `VAYUN_LOCATE=off` turns it off too. The bridge's log says when it is not
 offered, and why ([where it is offered](local-model.md#where-it-is-offered)).
 
 - **Control mode**: one control in one place (a counter's button, a Next button that stays put). Before each

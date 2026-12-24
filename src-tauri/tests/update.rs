@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use openskydive_lib::update::*;
+use vayun_lib::update::*;
 
 fn v(text: &str) -> Version {
     Version::parse(text).unwrap()
@@ -15,18 +15,18 @@ fn v(text: &str) -> Version {
 fn release(tag: &str, assets: &[&str]) -> Release {
     Release {
         tag_name: tag.into(),
-        html_url: format!("https://github.com/ThinkFlowLab/openSkydive/releases/tag/{tag}"),
+        html_url: format!("https://github.com/jirawatp/Vayun/releases/tag/{tag}"),
         assets: assets
             .iter()
             .map(|name| Asset {
                 name: (*name).into(),
-                browser_download_url: format!("https://github.com/ThinkFlowLab/openSkydive/releases/download/{tag}/{name}"),
+                browser_download_url: format!("https://github.com/jirawatp/Vayun/releases/download/{tag}/{name}"),
             })
             .collect(),
     }
 }
 
-const ALL: [&str; 3] = ["openSkydive-macOS.dmg", "openSkydive-Windows-setup.exe", "openSkydive-Linux.deb"];
+const ALL: [&str; 3] = ["Vayun-macOS.dmg", "Vayun-Windows-setup.exe", "Vayun-Linux.deb"];
 
 struct Answer(Result<(u16, String), CheckError>);
 
@@ -39,9 +39,9 @@ impl Fetch for Answer {
 
 fn json(tag: &str) -> String {
     format!(
-        r#"{{"tag_name":"{tag}","html_url":"https://github.com/ThinkFlowLab/openSkydive/releases/tag/{tag}","draft":false,
-        "assets":[{{"name":"openSkydive-Linux.deb","size":1,
-        "browser_download_url":"https://github.com/ThinkFlowLab/openSkydive/releases/download/{tag}/openSkydive-Linux.deb"}}]}}"#
+        r#"{{"tag_name":"{tag}","html_url":"https://github.com/jirawatp/Vayun/releases/tag/{tag}","draft":false,
+        "assets":[{{"name":"Vayun-Linux.deb","size":1,
+        "browser_download_url":"https://github.com/jirawatp/Vayun/releases/download/{tag}/Vayun-Linux.deb"}}]}}"#
     )
 }
 
@@ -64,20 +64,20 @@ fn only_plain_release_numbers_are_versions() {
 fn each_system_gets_its_own_installer() {
     let newest = release("v0.2.0", &ALL);
     let link = |os| newer(v("0.1.0"), &newest, os).unwrap().unwrap().url;
-    assert!(link(Os::MacOs).ends_with("/v0.2.0/openSkydive-macOS.dmg"));
-    assert!(link(Os::Windows).ends_with("/v0.2.0/openSkydive-Windows-setup.exe"));
-    assert!(link(Os::Linux).ends_with("/v0.2.0/openSkydive-Linux.deb"));
+    assert!(link(Os::MacOs).ends_with("/v0.2.0/Vayun-macOS.dmg"));
+    assert!(link(Os::Windows).ends_with("/v0.2.0/Vayun-Windows-setup.exe"));
+    assert!(link(Os::Linux).ends_with("/v0.2.0/Vayun-Linux.deb"));
 }
 
 #[test]
 fn a_release_without_this_systems_installer_links_to_its_page() {
-    let newest = release("v0.2.0", &["openSkydive-Linux.deb"]);
+    let newest = release("v0.2.0", &["Vayun-Linux.deb"]);
     let update = newer(v("0.1.0"), &newest, Os::MacOs).unwrap().unwrap();
     assert_eq!(
         update,
         Update {
             version: "v0.2.0".into(),
-            url: "https://github.com/ThinkFlowLab/openSkydive/releases/tag/v0.2.0".into()
+            url: "https://github.com/jirawatp/Vayun/releases/tag/v0.2.0".into()
         }
     );
 }
@@ -107,7 +107,7 @@ fn the_latest_release_is_read_from_githubs_answer() {
     let update = check(&Answer(Ok((200, json("v0.3.1")))), v("0.1.0"), Os::Linux).unwrap();
     assert_eq!(
         update.map(|u| u.url),
-        Some("https://github.com/ThinkFlowLab/openSkydive/releases/download/v0.3.1/openSkydive-Linux.deb".into())
+        Some("https://github.com/jirawatp/Vayun/releases/download/v0.3.1/Vayun-Linux.deb".into())
     );
 }
 
@@ -281,7 +281,7 @@ fn a_changed_switch_wakes_the_watcher_and_an_unchanged_one_does_not() {
 
 #[test]
 fn curl_that_cannot_fetch_is_a_network_error_with_its_exit_code() {
-    let result = Curl.get("file:///no/such/openskydive/file");
+    let result = Curl.get("file:///no/such/vayun/file");
     assert!(matches!(result, Err(CheckError::Network { code: Some(37), .. })), "{result:?}");
 }
 

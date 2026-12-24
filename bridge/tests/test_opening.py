@@ -156,7 +156,7 @@ async def test_a_typed_task_is_asked_as_with_early_start_off(needs_computer_use)
     asked = []
     for switch in ("0", "1"):
         model = ScriptedModel([text_reply("Hi.")])
-        agent = JiuwenAgent({**model.env, "OPENSKYDIVE_EARLY_START": switch})
+        agent = JiuwenAgent({**model.env, "VAYUN_EARLY_START": switch})
         agent._agent = agent._build()
         agent._agent.toolkit.connection = Connection()
         try:

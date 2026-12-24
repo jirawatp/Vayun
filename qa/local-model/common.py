@@ -73,7 +73,7 @@ def git_state() -> dict:
 
 
 def driver_version() -> str | None:
-    folder = Path.home() / ".openskydive" / "computer-use"
+    folder = Path.home() / ".vayun" / "computer-use"
     found = subprocess.run(["git", "-C", str(folder), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
     return found.stdout.strip() or None
 

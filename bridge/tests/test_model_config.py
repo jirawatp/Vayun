@@ -72,11 +72,11 @@ def test_an_openrouter_model_it_caches_sends_the_profile():
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "google", "ollama", "lmstudio"])
 def test_only_openrouter_names_an_endpoint_profile(provider):
     assert resolve(provider, "m", KEYS).endpoint_profile is None
-    assert resolve("custom", "m", {"OPENSKYDIVE_API_BASE": "https://llm.example/v1"}).endpoint_profile is None
+    assert resolve("custom", "m", {"VAYUN_API_BASE": "https://llm.example/v1"}).endpoint_profile is None
 
 
 def test_custom_stays_openai_compatible_even_for_claude_models():
-    env = {"OPENSKYDIVE_API_BASE": "https://llm.example/v1"}
+    env = {"VAYUN_API_BASE": "https://llm.example/v1"}
     assert resolve("custom", "claude-sonnet-5-5", env).client_provider == "OpenAI"
 
 
@@ -110,20 +110,20 @@ def test_settings_never_hold_the_key_itself():
 
 
 def test_custom_takes_its_address_and_key_from_the_environment():
-    env = {"OPENSKYDIVE_API_BASE": "https://llm.example/v1", "OPENSKYDIVE_API_KEY": "k"}
+    env = {"VAYUN_API_BASE": "https://llm.example/v1", "VAYUN_API_KEY": "k"}
     assert resolve("custom", "m", env) == ModelSettings(
-        api_base="https://llm.example/v1", api_key_env="OPENSKYDIVE_API_KEY", model="m", client_provider="OpenAI"
+        api_base="https://llm.example/v1", api_key_env="VAYUN_API_KEY", model="m", client_provider="OpenAI"
     )
 
 
 def test_custom_without_a_key_is_allowed_for_servers_that_need_none():
-    assert resolve("custom", "m", {"OPENSKYDIVE_API_BASE": "http://box:8000/v1"}).api_key_env is None
+    assert resolve("custom", "m", {"VAYUN_API_BASE": "http://box:8000/v1"}).api_key_env is None
 
 
 def test_custom_without_an_address_is_an_error_that_names_the_variable():
     with pytest.raises(MissingKey) as error:
         resolve("custom", "m", {})
-    assert str(error.value) == "Enter the server's address in Settings → Models, or set OPENSKYDIVE_API_BASE."
+    assert str(error.value) == "Enter the server's address in Settings → Models, or set VAYUN_API_BASE."
 
 
 def test_an_unknown_provider_is_an_error_that_lists_the_known_ones():
@@ -137,7 +137,7 @@ def test_provider_names_are_not_case_sensitive():
 
 
 def test_the_environment_picks_the_provider_and_model():
-    env = {"OPENSKYDIVE_PROVIDER": "ollama", "OPENSKYDIVE_MODEL": "qwen3"}
+    env = {"VAYUN_PROVIDER": "ollama", "VAYUN_MODEL": "qwen3"}
     assert from_env(env) == resolve("ollama", "qwen3", env)
 
 
@@ -151,29 +151,29 @@ def test_each_call_asks_for_a_bounded_number_of_output_tokens():
 
 
 def test_the_output_limit_can_be_changed():
-    assert from_env({**KEYS, "OPENSKYDIVE_MAX_TOKENS": "2048"}).max_tokens == 2048
+    assert from_env({**KEYS, "VAYUN_MAX_TOKENS": "2048"}).max_tokens == 2048
 
 
 @pytest.mark.parametrize("value", ["", "lots", "0", "-5"])
 def test_an_unusable_output_limit_falls_back_to_the_default(value):
-    assert from_env({**KEYS, "OPENSKYDIVE_MAX_TOKENS": value}).max_tokens == MAX_OUTPUT_TOKENS
+    assert from_env({**KEYS, "VAYUN_MAX_TOKENS": value}).max_tokens == MAX_OUTPUT_TOKENS
 
 
 def test_the_real_model_is_built_with_the_output_limit():
     pytest.importorskip("openjiuwen")
     from openskydive_bridge.real_agent import RealAgent
 
-    env = {"OPENROUTER_API_KEY": "k", "OPENSKYDIVE_MAX_TOKENS": "900"}
+    env = {"OPENROUTER_API_KEY": "k", "VAYUN_MAX_TOKENS": "900"}
     model = RealAgent(env)._model(from_env(env))
     assert model.model_config.max_tokens == 900
 
 
-def test_the_agents_own_input_wait_stays_off_because_openskydive_pauses_instead():
+def test_the_agents_own_input_wait_stays_off_because_vayun_pauses_instead():
     pytest.importorskip("openjiuwen")
     from openskydive_bridge.real_agent import RealAgent
 
     assert RealAgent({})._config().pause_on_user_input is False
-    assert RealAgent({"OPENSKYDIVE_PAUSE_ON_INPUT": "1"})._config().pause_on_user_input is False
+    assert RealAgent({"VAYUN_PAUSE_ON_INPUT": "1"})._config().pause_on_user_input is False
 
 
 @pytest.mark.parametrize(

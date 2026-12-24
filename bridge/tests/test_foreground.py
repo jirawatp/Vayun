@@ -18,7 +18,7 @@ def test_the_front_app_is_read_from_launch_services(monkeypatch):
     assert MacForeground().front() == 4242
 
 
-def test_openskydives_own_bar_in_front_is_not_an_app_to_type_into_or_bring_back(monkeypatch):
+def test_vayuns_own_bar_in_front_is_not_an_app_to_type_into_or_bring_back(monkeypatch):
     answers = {("front",): "ASN:0x0-0x1b01b:\n",
                ("info", "-only", "pid", "-only", "bundleid", "ASN:0x0-0x1b01b:"):
                    f'"pid"=5151\n"CFBundleIdentifier"="{foreground.OWN_BUNDLE_ID}"\n'}
@@ -281,7 +281,7 @@ def test_the_front_app_is_read_from_the_macos_27_record(monkeypatch, pid, bundle
     assert MacForeground().front() == pid
 
 
-def test_openskydives_own_bar_in_front_is_skipped_in_the_macos_27_record(monkeypatch):
+def test_vayuns_own_bar_in_front_is_skipped_in_the_macos_27_record(monkeypatch):
     answers = {("front",): "ASN:0x0-0x1b01b:\n",
                ("info", "-only", "pid", "-only", "bundleid", "ASN:0x0-0x1b01b:"):
                    _record_27("", "ASN:0x0-0x1b01b:", foreground.OWN_BUNDLE_ID, "", 5151)}
@@ -347,7 +347,7 @@ class Program:
 
 @pytest.mark.parametrize(("title", "path", "options", "expected"), [
     ("Gmail - Google Chrome", "C:\\Chrome\\chrome.exe", {}, "Gmail - Google Chrome"),
-    ("openSkydive", "C:\\openSkydive\\openskydive.exe", {}, None),  # its own bar, as on macOS
+    ("Vayun", "C:\\Vayun\\vayun.exe", {}, None),  # its own bar, as on macOS
     ("", "C:\\x.exe", {}, None), ("A", "C:\\x.exe", {"window": 0}, None), ("A", "C:\\x.exe", {"fails": OSError(5)}, None)])
 def test_on_windows_the_front_window_is_read_by_its_title(title, path, options, expected):
     from openskydive_bridge.foreground import WindowsFrontTitle

@@ -1,12 +1,12 @@
 name: Bug report
-description: Something openSkydive did, or did not do, that it should not have.
+description: Something Vayun did, or did not do, that it should not have.
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
         Thanks for taking the time. Please use sample data in steps, logs and pictures: no real messages, names or keys.
-        Report a security problem [privately](https://github.com/ThinkFlowLab/openSkydive/security/advisories/new), not here.
+        Report a security problem [privately](https://github.com/jirawatp/Vayun/security/advisories/new), not here.
   - type: input
     id: system
     attributes:
@@ -36,7 +36,7 @@ body:
     id: model
     attributes:
       label: Which model, mode and agent?
-      description: From Settings → Models. Mode is Act, Dry run or Guide. Say if Private mode was on or OPENSKYDIVE_AGENT=classic was set.
+      description: From Settings → Models. Mode is Act, Dry run or Guide. Say if Private mode was on or VAYUN_AGENT=classic was set.
       placeholder: openrouter/qwen/qwen4-35b-a3b, Act, default (jiuwen) agent
   - type: textarea
     id: steps
@@ -62,6 +62,6 @@ body:
       label: Output of --doctor
       description: |
         It prints the names of keys, never the keys. The command for each install is in
-        [Check your setup](https://github.com/ThinkFlowLab/openSkydive/blob/main/docs/setup-check.md); from a checkout it is
+        [Check your setup](https://github.com/jirawatp/Vayun/blob/vayun/preview/docs/setup-check.md); from a checkout it is
         `cargo run --manifest-path src-tauri/Cargo.toml --quiet -- --doctor`.
       render: text

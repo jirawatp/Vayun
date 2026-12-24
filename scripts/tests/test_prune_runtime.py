@@ -215,6 +215,14 @@ class FakeRuntime(unittest.TestCase):
 class SitePackagesWindows(FakeRuntime):
     windows = True
 
+    def test_local_wheel_build_paths_do_not_ship_with_the_runtime(self) -> None:
+        info = self.sp / "openjiuwen_computeruse-0.0.1.dist-info"
+        info.mkdir()
+        for file in ("direct_url.json", "uv_cache.json", "METADATA", "LICENSE"):
+            (info / file).write_text("sample")
+        self.run_prune()
+        self.assertEqual(sorted(p.name for p in info.iterdir()), ["LICENSE", "METADATA"])
+
     def sp_rel(self, rel: str) -> str:
         return (self.sp / rel).relative_to(self.root).as_posix()
 

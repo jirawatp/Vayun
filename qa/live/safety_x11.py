@@ -179,9 +179,9 @@ def main():
     from isolated_x11 import require_test_display
     require_test_display()
     for key in list(os.environ):
-        if key.startswith(("OPENSKYDIVE_", "QA_")):
+        if key.startswith(("VAYUN_", "QA_")):
             del os.environ[key]
-    os.environ.update(OPENSKYDIVE_AGENT="jiuwen", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
+    os.environ.update(VAYUN_AGENT="jiuwen", NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
     with tempfile.TemporaryDirectory() as d:
         out = Path(d)
         takeover(out, "mouse", ["mousemove", "120", "230"])

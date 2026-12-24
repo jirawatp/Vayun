@@ -24,7 +24,7 @@ import json, os, sys
 from pathlib import Path
 folder, how, frames, runs = Path(os.environ["FAKE"]), os.environ["FAKE_HOW"], 0, 0
 say = lambda **event: print(json.dumps(event), flush=True)
-(folder / "began.json").write_text(json.dumps([sys.argv[1:], os.environ["PYTHONPATH"], os.environ["OPENSKYDIVE_AGENT"]]))
+(folder / "began.json").write_text(json.dumps([sys.argv[1:], os.environ["PYTHONPATH"], os.environ["VAYUN_AGENT"]]))
 for line in sys.stdin:
     command = json.loads(line)
     assert command.pop("dir") == "command"
@@ -65,7 +65,7 @@ for line in sys.stdin:
         if how != "works":
             continue
         log = [{"event": "task_received", "t_ms": 0.0}, {"event": "model_call_ended", "t_ms": 9.0, "n": 1, "ms": 5.0}]
-        (Path(os.environ["OPENSKYDIVE_RUN_LOGS"]) / f"{runs}.jsonl").write_text(chr(10).join(map(json.dumps, log)))
+        (Path(os.environ["VAYUN_RUN_LOGS"]) / f"{runs}.jsonl").write_text(chr(10).join(map(json.dumps, log)))
         say(type="step", task=command["task"], preview="a picture")
         say(type="done", task=command["task"], summary="130,543")
 """

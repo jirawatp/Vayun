@@ -2,29 +2,29 @@
 # Records the bar while the demo agent runs a task and a follow-up, then measures the frames.
 # Development only. It uses its own settings folder, so your settings are not touched.
 #   scripts/record-overlay.sh [out-dir] [seconds]
-# OPENSKYDIVE_RECORD_VIEW=panel records the panel instead of the pill.
-# Quit any running openSkydive first. The app that runs this needs Screen Recording permission.
+# VAYUN_RECORD_VIEW=panel records the panel instead of the pill.
+# Quit any running Vayun first. The app that runs this needs Screen Recording permission.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$HOME/.local/opt/node/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 OUT="$(mkdir -p "${1:-$ROOT/logs/recording}" && cd "${1:-$ROOT/logs/recording}" && pwd)"
 LENGTH="${2:-16}"
-REGION="${OPENSKYDIVE_RECORD_REGION:-780,0,1000,420}"
+REGION="${VAYUN_RECORD_REGION:-780,0,1000,420}"
 HOME_DIR="$OUT/home"
 
 if lsof -nP -iTCP:1420 -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "Something is already serving port 1420 (a running openSkydive?). Quit it first." >&2
+  echo "Something is already serving port 1420 (a running Vayun?). Quit it first." >&2
   exit 1
 fi
 rm -rf "$OUT" && mkdir -p "$HOME_DIR" "$OUT/frames"
-VIEW="${OPENSKYDIVE_RECORD_VIEW:-pill}"
+VIEW="${VAYUN_RECORD_VIEW:-pill}"
 cat > "$HOME_DIR/settings.json" <<JSON
 {"appearance": "pill", "showMascot": false, "defaultView": "$VIEW", "micOn": false, "mcpEnabled": true, "keepHistory": false, "shortcuts": {}}
 JSON
 
-# OPENSKYDIVE_RECORD_REAL=1 uses the real agent (and your model key) instead of the demo.
-[ "${OPENSKYDIVE_RECORD_REAL:-0}" = "1" ] || export OPENSKYDIVE_FAKE=1
-export OPENSKYDIVE_HOME="$HOME_DIR" OPENSKYDIVE_MCP_FILE="$HOME_DIR/mcp.json" OPENSKYDIVE_TRACE_LAYOUT=1 OPENSKYDIVE_RECORDING=1
+# VAYUN_RECORD_REAL=1 uses the real agent (and your model key) instead of the demo.
+[ "${VAYUN_RECORD_REAL:-0}" = "1" ] || export VAYUN_FAKE=1
+export VAYUN_HOME="$HOME_DIR" VAYUN_MCP_FILE="$HOME_DIR/mcp.json" VAYUN_TRACE_LAYOUT=1 VAYUN_RECORDING=1
 set -m
 (cd "$ROOT" && exec npx tauri dev) >"$OUT/app.log" 2>&1 &
 APP=$!
@@ -37,7 +37,7 @@ sleep 3
 screencapture -x -v -V "$LENGTH" -R "$REGION" "$OUT/overlay.mov" &
 RECORDER=$!
 sleep 1.5
-DRIVER="${OPENSKYDIVE_RECORD_DRIVER:-$ROOT/scripts/drive_demo.py}"
+DRIVER="${VAYUN_RECORD_DRIVER:-$ROOT/scripts/drive_demo.py}"
 "$ROOT/bridge/.venv/bin/python" "$DRIVER" "$HOME_DIR/mcp.json" \
   "Export the Q3 report as a PDF" "Now email it to the team" | tee "$OUT/driver.log"
 wait "$RECORDER"

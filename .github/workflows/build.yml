@@ -151,10 +151,10 @@ jobs:
             echo "Could not check for a release for $GITHUB_REF_NAME. gh said: $err" >&2
             exit 1
           fi
-          cp artifacts/macos-dmg/*.dmg openSkydive-macOS.dmg
-          cp artifacts/windows-exe/*-setup.exe openSkydive-Windows-setup.exe
-          cp artifacts/linux-deb/*.deb openSkydive-Linux.deb
-          sha256sum openSkydive-macOS.dmg openSkydive-Windows-setup.exe openSkydive-Linux.deb > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" openSkydive-macOS.dmg openSkydive-Windows-setup.exe \
-            openSkydive-Linux.deb SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --title "openSkydive $GITHUB_REF_NAME" --generate-notes --draft
+          cp artifacts/macos-dmg/*.dmg Vayun-macOS.dmg
+          cp artifacts/windows-exe/*-setup.exe Vayun-Windows-setup.exe
+          cp artifacts/linux-deb/*.deb Vayun-Linux.deb
+          sha256sum Vayun-macOS.dmg Vayun-Windows-setup.exe Vayun-Linux.deb > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" Vayun-macOS.dmg Vayun-Windows-setup.exe \
+            Vayun-Linux.deb SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "Vayun $GITHUB_REF_NAME" --generate-notes --draft

@@ -916,8 +916,8 @@ def test_two_bridges_add_up_in_one_ledger(tmp_path):
 
 def test_with_a_key_but_voice_off_the_bridge_writes_no_run_log(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
-    monkeypatch.setenv("OPENSKYDIVE_RUN_LOGS", str(tmp_path / "runs"))
-    monkeypatch.setenv("OPENSKYDIVE_MCP_FILE", str(tmp_path / "mcp.json"))
+    monkeypatch.setenv("VAYUN_RUN_LOGS", str(tmp_path / "runs"))
+    monkeypatch.setenv("VAYUN_MCP_FILE", str(tmp_path / "mcp.json"))
     build = bridge_main._live_voice(type("Args", (), {"fake": False})(), None)
     events = []
     Session(FakeAgent([]), events.append, scope=EveryApp(), live_voice=build)
@@ -932,8 +932,8 @@ async def test_with_a_key_but_voice_off_no_local_voice_model_is_loaded(tmp_path,
     loaded = []
     monkeypatch.setattr(speech_detect, "default_detector", lambda: loaded.append(1) or speech_detect.FloorDetector())
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
-    monkeypatch.setenv("OPENSKYDIVE_RUN_LOGS", str(tmp_path / "runs"))
-    monkeypatch.setenv("OPENSKYDIVE_MCP_FILE", str(tmp_path / "mcp.json"))
+    monkeypatch.setenv("VAYUN_RUN_LOGS", str(tmp_path / "runs"))
+    monkeypatch.setenv("VAYUN_MCP_FILE", str(tmp_path / "mcp.json"))
     session = Session(FakeAgent([]), lambda event: None, scope=EveryApp(),
                       live_voice=bridge_main._live_voice(type("Args", (), {"fake": False})(), None))
     await session.handle(parse_command(json.dumps({"dir": "command", "type": "start", "task": "t1", "text": "x",
@@ -1369,7 +1369,7 @@ async def test_what_the_user_said_is_forgotten_when_the_task_ends_or_voice_goes_
 
 # --- the cap holds when the price or the usage is unknown ---------------------------------------------------
 async def test_a_model_without_prices_is_refused_before_anything_is_sent():
-    backend = live_gemini.GeminiLive({"GEMINI_API_KEY": KEY, "OPENSKYDIVE_LIVE_MODEL": "gemini-9-live"})
+    backend = live_gemini.GeminiLive({"GEMINI_API_KEY": KEY, "VAYUN_LIVE_MODEL": "gemini-9-live"})
     with pytest.raises(RuntimeError, match="no prices"):
         await backend.open("x", TOOLS, None)
 
@@ -1487,7 +1487,7 @@ async def test_a_device_failure_says_the_cores_reason_and_blames_permission_only
     said = app.of("live_voice")[-1].fields["reason"]
     assert not app.live.on and "-10875" in said and "System Settings" not in said
     await app.voice_on()
-    await app.send("voice_device_failed", reason="The microphone is off for openSkydive.", denied=True)
+    await app.send("voice_device_failed", reason="The microphone is off for Vayun.", denied=True)
     assert "Allow Microphone in System Settings" in app.of("live_voice")[-1].fields["reason"]
     await app.voice_on()
     await app.send("voice_device_failed")  # a core that does not say why

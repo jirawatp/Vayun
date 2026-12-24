@@ -6,9 +6,9 @@ from openskydive_bridge.locate_model import Unavailable
 
 READABLE = lambda: 5.0  # noqa: E731 - the desktop's idle time, readable
 DEFAULT = {}  # the jiuwen agent is the default
-CLASSIC = {"OPENSKYDIVE_AGENT": "classic"}
+CLASSIC = {"VAYUN_AGENT": "classic"}
 BACKEND = object()  # a backend that is there (not loaded: status never loads it)
-GUIDE = "https://github.com/ThinkFlowLab/openSkydive/blob/main/docs/local-model.md"
+GUIDE = "https://github.com/jirawatp/Vayun/blob/vayun/preview/docs/local-model.md"
 
 
 def test_no_backend_says_why_without_the_user() -> None:
@@ -36,9 +36,9 @@ def test_the_classic_agent_comes_first_even_when_both_tools_could_be_offered() -
 
 
 def test_a_misspelt_agent_is_named_as_the_bridge_names_it() -> None:
-    found = status({"OPENSKYDIVE_AGENT": "jiuwn"}, "darwin", backend=BACKEND, idle=READABLE, stream=None)
+    found = status({"VAYUN_AGENT": "jiuwn"}, "darwin", backend=BACKEND, idle=READABLE, stream=None)
     assert found["agent"] is False
-    assert found["reason"].startswith("OPENSKYDIVE_AGENT='jiuwn' is not an agent")
+    assert found["reason"].startswith("VAYUN_AGENT='jiuwn' is not an agent")
 
 
 def test_without_the_screen_stream_windows_reads_every_cycle_and_linux_has_no_area_mode() -> None:
@@ -58,7 +58,7 @@ def test_linux_without_text_recognition_offers_locate_only(monkeypatch) -> None:
 
 
 def test_the_cpu_and_an_unreadable_idle_time_are_the_reasons_local_tools_gives() -> None:
-    assert watch_unavailable({"OPENSKYDIVE_LOCATE_DEVICE": "cpu"}, "darwin", True, READABLE) == local_status.ON_CPU
+    assert watch_unavailable({"VAYUN_LOCATE_DEVICE": "cpu"}, "darwin", True, READABLE) == local_status.ON_CPU
     assert watch_unavailable({}, "darwin", True, None) == local_status.NO_IDLE
     assert watch_unavailable({}, "win32", False, READABLE) is None  # the driver reads the text there
 
@@ -216,12 +216,12 @@ def test_a_users_folder_next_to_or_inside_a_url_is_left_out_too(said) -> None:
 
 def test_other_folders_keep_their_last_part_and_urls_stay() -> None:
     nowhere = "/nobody"
-    assert without_paths("in /usr/lib/openSkydive/bridge/runtime/bin/python3 now", nowhere) == "in …/python3 now"
-    assert without_paths(r"at C:\Program Files\openSkydive\bridge", nowhere) == r"at …\bridge"
+    assert without_paths("in /usr/lib/Vayun/bridge/runtime/bin/python3 now", nowhere) == "in …/python3 now"
+    assert without_paths(r"at C:\Program Files\Vayun\bridge", nowhere) == r"at …\bridge"
     assert without_paths(r"on \\server\share\John\x.txt now", nowhere) == r"on …\x.txt now"
     assert without_paths(f"see {GUIDE}", nowhere) == f"see {GUIDE}"
     assert without_paths("on darwin/arm64", nowhere) == "on darwin/arm64"
-    assert without_paths("in ~/.cache/openskydive/locate", nowhere) == "in ~/.cache/openskydive/locate"
+    assert without_paths("in ~/.cache/vayun/locate", nowhere) == "in ~/.cache/vayun/locate"
 
 
 @pytest.mark.parametrize("said", [
@@ -302,7 +302,7 @@ def test_a_long_run_of_tildes_is_scrubbed_in_well_under_a_second(said) -> None:
 
 
 @pytest.mark.parametrize(("home", "said"), [
-    ("/var/lib/openskydive", f"see {GUIDE}; set OPENSKYDIVE_AGENT=classic"), ("/srv/agent", "the agent and the model"),
+    ("/var/lib/vayun", f"see {GUIDE}; set VAYUN_AGENT=classic"), ("/srv/agent", "the agent and the model"),
     ("/root", "the root cause"), ("/data", "the app data"), (r"D:\agent", "the agent and the model"),
 ])
 def test_a_home_outside_the_usual_folders_takes_no_word_unless_the_home_itself_is_in_the_text(home, said) -> None:
@@ -311,7 +311,7 @@ def test_a_home_outside_the_usual_folders_takes_no_word_unless_the_home_itself_i
     assert _no_paths(said, home) == _no_paths(said, "/nobody") and without_paths(said, home) == without_paths(said, "/nobody")
 
 
-@pytest.mark.parametrize("home", ["/var/lib/openskydive", "/srv/agent", "/root", "/data"])
+@pytest.mark.parametrize("home", ["/var/lib/vayun", "/srv/agent", "/root", "/data"])
 def test_this_files_cases_hold_whatever_this_machines_home_is(home, monkeypatch) -> None:
     # _no_paths and status take this machine's home when given none: the cases above must not depend on it.
     monkeypatch.setenv("HOME", home)
@@ -320,7 +320,7 @@ def test_this_files_cases_hold_whatever_this_machines_home_is(home, monkeypatch)
     test_a_misspelt_agent_is_named_as_the_bridge_names_it()
     from openskydive_bridge.watch_area import _no_paths
 
-    for said in (f"see {GUIDE}", "OPENSKYDIVE_AGENT=classic", "the agent and the model", "root cause", "app data"):
+    for said in (f"see {GUIDE}", "VAYUN_AGENT=classic", "the agent and the model", "root cause", "app data"):
         assert _no_paths(said) == _no_paths(said, "/nobody") and without_paths(said) == without_paths(said, "/nobody"), (home, said)
 
 

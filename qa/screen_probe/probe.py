@@ -5,7 +5,7 @@ session costs and buys. QA only; the product code is not changed by this script.
     python3 qa/screen_probe/probe.py capacity --shots DIR --audio DIR --out FILE [--fps 0.5,1,2] [--size big,small]
     python3 qa/screen_probe/probe.py designs  --shots DIR --audio DIR --out FILE [--designs a,b,c] [--seeds 12,13,14,15]
 
-Or with OPENSKYDIVE_QWEN_URL set to a loopback relay (qa/demo/live_relay.py) and DASHSCOPE_API_KEY its token.
+Or with VAYUN_QWEN_URL set to a loopback relay (qa/demo/live_relay.py) and DASHSCOPE_API_KEY its token.
 
 shots: PNGs from shots.mjs (whiteboard-<seed>.png, inbox-12.png). audio: 16 kHz mono 16-bit WAVs (deictic.wav
 "换成屏幕上方那个蓝色的圆点。", what.wav "屏幕上这是什么？").
@@ -299,7 +299,7 @@ def main():
     ap.add_argument("--lead", type=int, default=10)
     ap.add_argument("--frame-size", default="big")
     args = ap.parse_args()
-    env = {k: v for k, v in os.environ.items() if k.startswith(("DASHSCOPE_", "OPENSKYDIVE_QWEN"))}
+    env = {k: v for k, v in os.environ.items() if k.startswith(("DASHSCOPE_", "VAYUN_QWEN"))}
     with open(args.out, "a") as out:
         asyncio.run(capacity(args, env, out) if args.mode == "capacity" else designs(args, env, out))
 

@@ -21,7 +21,7 @@ from typing import Mapping
 
 _LOG = logging.getLogger(__name__)
 
-UNPATCHED = ("The computer-use driver installed here does not have openSkydive's patches "
+UNPATCHED = ("The computer-use driver installed here does not have Vayun's patches "
              "(scripts/computer-use-patches), so watch_and_click clicks without its quick options, more slowly. "
              "Run the setup again (scripts\\setup-agent.ps1 on Windows).")
 
@@ -29,7 +29,7 @@ UNPATCHED = ("The computer-use driver installed here does not have openSkydive's
 def background_input(env: Mapping[str, str] | None = None, system: str | None = None) -> bool:
     """Windows App/Element input only. The app restarts the bridge when this setting changes."""
     settings = os.environ if env is None else env
-    return (system or sys.platform) == "win32" and settings.get("OPENSKYDIVE_BACKGROUND_INPUT") == "1"
+    return (system or sys.platform) == "win32" and settings.get("VAYUN_BACKGROUND_INPUT") == "1"
 
 
 def _source() -> Path | None:

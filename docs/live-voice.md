@@ -1,13 +1,11 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
 # Cloud voice on macOS and Windows
 
 ## Try full-duplex voice (experimental)
 
-> **Experimental (preview).** Its behaviour and settings may change. With a Gemini key given to the app and the two
-> speech models downloaded, Gemini is the default voice and listens when you open the bar. Otherwise the bar uses
-> dictation, and Cloud voice is off until you turn it on. To keep dictation, pick **Dictation** under **Voice**
-> ([when it starts](privacy.md#cloud-voice)).
+> **Preview.** Cloud voice and voice approval both start off. Adding a key does not turn either on.
+> A voice you explicitly left on can [start again](privacy.md#cloud-voice) when the bar opens.
 
 With Cloud voice on, you talk to the agent while it works. You can change the task, queue the next one, pause
 it, or answer its questions, without the mouse. This section repeats the test we ran on macOS. It works the same
@@ -36,15 +34,15 @@ on Windows.
    set its three variables in your shell profile and click **Use this key**. You can also start the app with the key in
    its environment, and then click **Use this key**:
    - On macOS, an app opened from the Dock doesn't see your shell variables, so start it with
-     `open -n /Applications/openSkydive.app --env GEMINI_API_KEY="$GEMINI_API_KEY"`.
+     `open -n /Applications/Vayun.app --env GEMINI_API_KEY="$GEMINI_API_KEY"`.
    - For another ear, pass its variables the same way (`--env` once per variable).
    - From source, export the key before `scripts/start.sh`.
-   - On Windows, set `GEMINI_API_KEY` as a user environment variable, then start openSkydive.
+   - On Windows, set `GEMINI_API_KEY` as a user environment variable, then start Vayun.
 3. Set the desktop task model in **Settings → Models**:
    - pick **OpenRouter** and enter `qwen/qwen4-35b-a3b` (Qwen qwen4-35b-a3b, what we tested) or `anthropic/claude-haiku-5.5`;
    - paste the OpenRouter key in **API key** and choose **Save**;
    - leave **How tasks run** on **Cloud model** (**Your model** for a local or custom server).
-4. Check that **Settings → Privacy and safety → Approve confirmations by voice** is on (the default).
+4. Turn **Settings → Privacy and safety → Approve confirmations by voice** on only if you need it (off by default).
    Say “confirm”, “yes” or “确认” to approve a step, or “no” or “不要” to decline. “Okay” and “好的” leave
    the card open. In a shared space, turn voice approvals off to require a click. Voice cannot identify speakers.
 5. Open the panel (⌥Space, or Alt+Space on Windows) and choose **Act** (⌘1 / Ctrl+1).
@@ -76,9 +74,7 @@ on Windows.
 **If something fails**
 
 - The switch says what is missing.
-- Run logs are in `~/Library/Application Support/dev.thinkflowlab.openskydive/runs` on macOS, or
-  `%APPDATA%\dev.thinkflowlab.openskydive\runs` on Windows: one file per task, never your words.
-- The driver's log is in `~/.computer-use/logs` (`%USERPROFILE%\.computer-use\logs` on Windows).
+- Timing logs are off unless `VAYUN_RUN_LOGS` names a folder. The patched driver disables its session journal.
 - See also [Check your setup](setup-check.md).
 
 ## Cloud voice: the two local speech models
@@ -86,7 +82,7 @@ on Windows.
 Cloud voice needs two small speech models on your computer, and without them it does not turn on. Click
 **Download** under **Voice** in the panel, or on the voice page of the setup window: the app fetches what is missing
 (about 135 MB) from the sherpa-onnx releases on GitHub, checks each file's SHA-256 and keeps it in
-`~/.cache/openskydive/voice`. Nothing is downloaded before you click. Both are open weights:
+`~/.cache/vayun/voice`. Nothing is downloaded before you click. Both are open weights:
 
 | Model | What it does | Size | Licence |
 |---|---|---|---|
@@ -96,13 +92,13 @@ Cloud voice needs two small speech models on your computer, and without them it 
 To fetch them by hand:
 
 ```bash
-mkdir -p ~/.cache/openskydive/voice && cd ~/.cache/openskydive/voice
+mkdir -p ~/.cache/vayun/voice && cd ~/.cache/vayun/voice
 curl -LO https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05.tar.bz2
 tar xjf sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05.tar.bz2 && rm sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05.tar.bz2
 curl -L -o silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
 ```
 
-To keep them elsewhere, point `OPENSKYDIVE_VOICE_MODEL` at the extracted X-ASR folder and `OPENSKYDIVE_VAD_MODEL`
+To keep them elsewhere, point `VAYUN_VOICE_MODEL` at the extracted X-ASR folder and `VAYUN_VAD_MODEL`
 at `silero_vad.onnx`; the app then downloads nothing there. Cloud voice also needs the key of the voice provider you
 choose, for example `GEMINI_API_KEY` for Gemini; see [Setup](#setup).
 
@@ -149,7 +145,7 @@ Every change to cloud voice is checked against this rule.
   ends with "Opened Calculator." and no model call; a follow-up is told what was done. With no app named, a name two
   apps share, or an app already running, the task goes to the agent as before. A task that started on your first
   words (early start) opens nothing this way. The classic agent and the live brains never open, and on Windows and
-  Linux the ear is not asked for an app. Set `OPENSKYDIVE_OPEN_FIRST=0` where the bridge starts to turn it off.
+  Linux the ear is not asked for an app. Set `VAYUN_OPEN_FIRST=0` where the bridge starts to turn it off.
 
 ## GPT-Live-1.2 preview
 
@@ -158,9 +154,9 @@ model and permissions. You can interrupt a spoken answer. Speaking while a task 
 Use **Resume** to continue the task.
 
 1. Use a development checkout on macOS. Provide `OPENAI_API_KEY` in the launch environment or the
-   openSkydive Keychain entry for OpenAI. Keep it out of the webview and command arguments.
-2. The preview uses the Silero speech detector at `~/.cache/openskydive/voice/silero_vad.onnx` or
-   `OPENSKYDIVE_VAD_MODEL`. If neither is configured, the launcher downloads the `silero-vad` wheel to
+   Vayun Keychain entry for OpenAI. Keep it out of the webview and command arguments.
+2. The preview uses the Silero speech detector at `~/.cache/vayun/voice/silero_vad.onnx` or
+   `VAYUN_VAD_MODEL`. If neither is configured, the launcher downloads the `silero-vad` wheel to
    `build/silero/` for its ONNX weights. This mode does not need the local command recognizer.
 3. Run `scripts/start.sh --gpt-live`. It installs the optional `bridge[gpt-live]` dependencies and enables
    the OpenAI key lookup even if the desktop agent uses a different provider. The mic stays off.
@@ -203,7 +199,7 @@ cuts playback immediately on speech detection.
 
 The app only adjusts incoming audio. Already scheduled speech may still be audible. Slow or
 incorrect recognition can cut a reply by mistake. To enable the local check for GPT-Live, set
-`OPENSKYDIVE_VOICE_MODEL` to the extracted X-ASR directory before running `scripts/start.sh --gpt-live`.
+`VAYUN_VOICE_MODEL` to the extracted X-ASR directory before running `scripts/start.sh --gpt-live`.
 
 When interrupted, the app clears queued audio. It normally waits for 300 ms of silence before
 playing GPT-Live audio again. Gemini and Qwen normally wait for 500 ms before ending a turn.
@@ -239,7 +235,7 @@ answers without a gap can still confuse playback.
    | **Qwen · voice** | `DASHSCOPE_API_KEY`, `DASHSCOPE_REGION` and `DASHSCOPE_WORKSPACE_ID` (Alibaba Cloud Model Studio) |
 
    On macOS, an app opened from the Dock or Finder does not see variables you set in a terminal. Start it with them,
-   for example `open -n /Applications/openSkydive.app --env GEMINI_API_KEY="$GEMINI_API_KEY"`. From source,
+   for example `open -n /Applications/Vayun.app --env GEMINI_API_KEY="$GEMINI_API_KEY"`. From source,
    export the variable before `scripts/start.sh`. On Windows, set it as a user environment variable and start the
    app again.
 3. **Choose the desktop task model** in **Settings → Models**, as in the [quick start](../README.md#run-your-first-desktop-task).
@@ -326,7 +322,7 @@ desktop agent still uses its own model and sharing settings.
   Qwen brain, and not while something you said before still waits for its answer). It can then type or click on
   half-heard words: in a test "type the name Ada, pick Banana" typed "Ada Pi". The switch applies from the next task; if
   Cloud voice was on, turn it on again in the panel, or open the bar again. A
-  bridge run without the app reads `OPENSKYDIVE_EARLY_START=1` instead. With early start on, the agent gets your words as
+  bridge run without the app reads `VAYUN_EARLY_START=1` instead. With early start on, the agent gets your words as
   this computer's recognizer hears them. It takes steps that can be corrected. A step that sends, submits, deletes, pays, presses Return or enters digits waits until you
   have finished. So does any step that would open a question. On macOS the window in front is read when the task starts, and
   its text goes to the model once you have finished ([what is sent](privacy.md#model-providers)). The end of the sentence does not stop the step under way if
@@ -366,12 +362,12 @@ desktop agent still uses its own model and sharing settings.
   What it does not fix: four of the five synthetic Chinese voices are heard as "嗯哼" or "嗯嗯" on GPT Realtime with
   中文 picked (as kana on Automatic), and one voice still gets "繼續" on OpenRouter. The script is right more often,
   but a word can still be wrong. Gemini and Qwen made none of these mistakes, with or without a language.
-- `OPENSKYDIVE_LIVE_MODEL` picks the model; the default is `gemini-4-live`, and the only one with known prices: another
+- `VAYUN_LIVE_MODEL` picks the model; the default is `gemini-4-live`, and the only one with known prices: another
   model is refused, since its spend could not be held to the cap.
 - Required in the app, for short commands on this machine: the `local-words` extra (`sherpa-onnx`, `numpy`) and the X-ASR
   160 ms Chinese and English streaming model (open weights, Apache-2.0) in
-  `~/.cache/openskydive/voice/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05/`, or a
-  folder named by `OPENSKYDIVE_VOICE_MODEL`. **Download** under **Voice** fetches it and Silero VAD, and
+  `~/.cache/vayun/voice/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05/`, or a
+  folder named by `VAYUN_VOICE_MODEL`. **Download** under **Voice** fetches it and Silero VAD, and
   [Cloud voice: the two local speech models](#cloud-voice-the-two-local-speech-models) has the commands to fetch them by
   hand. Without it the app does not turn cloud voice on; until it has loaded (about a second after the switch), a sentence stays on this machine and keeps the task
   paused.
@@ -385,7 +381,7 @@ desktop agent still uses its own model and sharing settings.
 | Resume | lets go of a pause made by voice or by your mouse or keyboard, when the ear's resume quotes words you said ("继续", "continue", "好了，你继续做吧"); never of the pause button, a stop or an open question. No grace after it: the touch that paused the task is forgiven, and any later one pauses again at once |
 | Steer | a follow-up to the running task, in your words (the transcript), whatever words the model put in its call; the bridge hands it to the overlay (`voice_steer`), which sends it exactly as words typed while the task runs (`follow_up` with `"steer": true`): one at a time, a question held back meanwhile and withdrawn (answered no) once it is taken, kept with the task's changes for history and Retry. The hands stay held until the overlay has sent it and the agent took it; if the overlay does not send it within 3 s (another change is on its way, your hands have the desk), it was not taken, and the panel and the model are told so |
 | Start a task | your words (the transcript, never the model's text) go to the overlay, which submits them at once exactly as typed text; said while a task runs, they wait and start when it ends by itself (`voice_queue`) |
-| Answer a question, allow a step | **only with Settings → Privacy → Approve confirmations by voice on** (on by default, can be turned off; Qwen, Gemini, GPT Realtime and OpenRouter; read when you turn Cloud voice on). While a question is on screen the ear's `intent` may say kind answer (allow or deny), with your words quoted. It answers only the question that was on screen when you began speaking and is still open; the bridge hands it to the overlay (`voice_answer`), which answers it exactly as its buttons would, with their checks (the question's picture shown and seen, no new instruction on its way), or not at all; if the overlay does not answer within 2 s it was not done. Speaking while that question is open takes no "listening" hold (the run already waits at the question, and a hold would void the answer). The answer is the ear's, checked here: the words it quotes must be your whole sentence, and not a question; what the ear makes of them decides allow or deny ("批准粘贴", "可以。", "好", "OK", "嗯，可以" are allows, a bare "嗯" is not; "跳过" denies). A part of the sentence ("可以" out of "不可以", "好" out of "好像不太对") or a question ("可以吗？") answers nothing; otherwise nothing is answered, and the question stays open, listening, for your next sentence (or its buttons). Risky cards will also need the card's tail number (a later RFC, behind its own switch). Otherwise **no**: click on the screen |
+| Answer a question, allow a step | **only with Settings → Privacy → Approve confirmations by voice on** (off by default; Qwen, Gemini, GPT Realtime and OpenRouter; read when you turn Cloud voice on). While a question is on screen the ear's `intent` may say kind answer (allow or deny), with your words quoted. It answers only the question that was on screen when you began speaking and is still open; the bridge hands it to the overlay (`voice_answer`), which answers it exactly as its buttons would, with their checks (the question's picture shown and seen, no new instruction on its way), or not at all; if the overlay does not answer within 2 s it was not done. Speaking while that question is open takes no "listening" hold (the run already waits at the question, and a hold would void the answer). The answer is the ear's, checked here: the words it quotes must be your whole sentence, and not a question; what the ear makes of them decides allow or deny ("批准粘贴", "可以。", "好", "OK", "嗯，可以" are allows, a bare "嗯" is not; "跳过" denies). A part of the sentence ("可以" out of "不可以", "好" out of "好像不太对") or a question ("可以吗？") answers nothing; otherwise nothing is answered, and the question stays open, listening, for your next sentence (or its buttons). Risky cards will also need the card's tail number (a later RFC, behind its own switch). Otherwise **no**: click on the screen |
 | Pick a choice | **no**: there is no tool for it. Click on the screen |
 
 - **Only your voice asks.** The screen is untrusted. A tool call is taken only in the model's reply to a
@@ -421,7 +417,7 @@ desktop agent still uses its own model and sharing settings.
   heard, never to one still held on this machine. What cannot be passed on is shown on the bar for a few seconds
   ("say it again"). "确定", "删除吧", "删吧" answer a question yes.
 - **The run log says why an intent was not done** (`live_intent` field `why`: no_words, not_grounded, not_taken,
-  no_task, no_question, question_changed, stopped_after, ...). Never the words. The Silero VAD model (`~/.cache/openskydive/voice/silero_vad.onnx` or `OPENSKYDIVE_VAD_MODEL`, read
+  no_task, no_question, question_changed, stopped_after, ...). Never the words. The Silero VAD model (`~/.cache/vayun/voice/silero_vad.onnx` or `VAYUN_VAD_MODEL`, read
   only) starts it, some 100-250 ms after you start (about 70 ms slower than loudness), so a click, a key, a knock or a
   fan never holds the hands: a hold stops the next click (a full pause cuts the one under way), and noise would do
   that dozens of times a minute. Very loud steady noise (0-5 dB) can make it miss a short sentence. Only in tests,
@@ -501,13 +497,13 @@ the next one starts from a summary kept on this machine. Measured on 2026-12-18:
 - **Windows echo cancellation is checked on real laptops only by people.** The microphone goes through the system's
   Voice Capture DSP (system mode, single-channel echo cancellation, automatic gain control), with the
   default communications speaker as its reference; replies play there through WASAPI. CI and the test VM have no
-  audio hardware: they compile it and run it with `OPENSKYDIVE_VOICE_WAV` (a recording in place
+  audio hardware: they compile it and run it with `VAYUN_VOICE_WAV` (a recording in place
   of the microphone, development only).
 
 - **The cloud model may name an app you did not ask to open.** With synthesized voices, 4 of 68 sentences that
   asked for no app opened one (such as "别打开计算器", heard as "计算器"), and 2 of those 4 ended as "Opened …"
   without the agent seeing the request. It only opens a closed app; it types and clicks nothing. Not measured with
-  people's voices. `OPENSKYDIVE_OPEN_FIRST=0` turns it off.
+  people's voices. `VAYUN_OPEN_FIRST=0` turns it off.
 - **Short commands by the cloud model are misheard.** On 2026-12-18 a synthetic "停一下" was heard as "轻一点" 3 times
   in 4. With the local model, short commands no longer go to it; the local recognizer misses some single words too
   (it writes nothing for a lone "停" from some synthetic voices), and then the hands stay held. Tested on synthetic
@@ -550,18 +546,18 @@ process, on Windows only. The first needs Qwen settings in the environment and s
 second opens the real default audio endpoints; it needs the same settings to turn Cloud voice on but
 makes no model call.
 
-- `windows_device_with_a_recording_reaches_qwen_and_cuts`: `OPENSKYDIVE_VOICE_WAV` is a 16 kHz mono recording
+- `windows_device_with_a_recording_reaches_qwen_and_cuts`: `VAYUN_VOICE_WAV` is a 16 kHz mono recording
   that asks for a task, waits, then asks a question. When the spoken answer arrives, the device's next frames
-  carry `OPENSKYDIVE_QA_BARGE_WAV` (for example "等一下"). It checks the request, the reply audio taken by the
+  carry `VAYUN_QA_BARGE_WAV` (for example "等一下"). It checks the request, the reply audio taken by the
   device, and the cut.
 - `windows_device_failure_reaches_the_bridge_with_its_reason`: no recording. On a machine without a speaker
   or microphone, the device's reason (for example "No speaker: no device was found.") reaches the panel.
 
 ```powershell
-$env:OPENSKYDIVE_VOICE_WAV = "C:\path\to\request-then-question.wav"
-$env:OPENSKYDIVE_QA_BARGE_WAV = "C:\path\to\wait.wav"
+$env:VAYUN_VOICE_WAV = "C:\path\to\request-then-question.wav"
+$env:VAYUN_QA_BARGE_WAV = "C:\path\to\wait.wav"
 cd src-tauri; cargo test --release --lib windows_device_with_a_recording -- --ignored --nocapture
-Remove-Item Env:OPENSKYDIVE_VOICE_WAV
+Remove-Item Env:VAYUN_VOICE_WAV
 cargo test --release --lib windows_device_failure -- --ignored --nocapture
 ```
 

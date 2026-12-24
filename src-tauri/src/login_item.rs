@@ -1,4 +1,4 @@
-//! openSkydive's login item: the system entry that starts it when the person signs in, for their account only.
+//! Vayun's login item: the system entry that starts it when the person signs in, for their account only.
 
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use tauri::AppHandle;
@@ -17,7 +17,7 @@ pub fn build(name: &str, program: &str) -> Result<AutoLaunch, String> {
         .set_app_name(name)
         .set_app_path(program)
         .set_args(&[] as &[&str]);
-    // Windows: enable writes only under HKEY_CURRENT_USER, also when openSkydive runs as administrator.
+    // Windows: enable writes only under HKEY_CURRENT_USER, also when Vayun runs as administrator.
     #[cfg(windows)]
     builder.set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser);
     #[cfg(target_os = "macos")]
@@ -42,8 +42,8 @@ fn program(app: &AppHandle) -> Result<String, String> {
 mod tests {
     use super::build;
 
-    const NAME: &str = "openSkydive";
-    const PROGRAM: &str = "C:\\Program Files\\openSkydive\\openskydive.exe";
+    const NAME: &str = "Vayun";
+    const PROGRAM: &str = "C:\\Program Files\\Vayun\\vayun.exe";
 
     #[test]
     fn the_item_has_the_given_name_and_program_and_no_argument() {

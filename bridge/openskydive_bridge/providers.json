@@ -80,7 +80,7 @@
     "id": "custom",
     "name": "Custom server",
     "address": null,
-    "keyVariable": "OPENSKYDIVE_API_KEY",
+    "keyVariable": "VAYUN_API_KEY",
     "keyPage": null,
     "keyOptional": true,
     "suggestedModel": "",

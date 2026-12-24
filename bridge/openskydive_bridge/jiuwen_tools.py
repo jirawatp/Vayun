@@ -22,7 +22,7 @@ class RunPlanTool(Tool):
                  record: Callable[[Outcome], None] = lambda outcome: None,
                  watch: Callable[[], Watch] = Unwatched, frames: Callable[[], FrameSource | None] = lambda: None):
         super().__init__(
-            ToolCard(id=f"openskydive.{TOOL}", name=TOOL, description=TOOL_DESCRIPTION, idempotent=False,
+            ToolCard(id=f"vayun.{TOOL}", name=TOOL, description=TOOL_DESCRIPTION, idempotent=False,
                      input_params=TOOL_SCHEMA,
                      # Out of the framework's 300 s tool timeout: a plan waits for the user's answers and
                      # pauses, which are not tool time. It keeps its own budget instead (PLAN_BUDGET).
@@ -59,7 +59,7 @@ class ListenTool(Tool):
 
     def __init__(self, speech: Callable[[], SpokenSoFar | None]):
         super().__init__(ToolCard(
-            id="openskydive.listen", name=LISTEN, idempotent=False,
+            id="vayun.listen", name=LISTEN, idempotent=False,
             description="While the person is still speaking: wait for more of their words. Returns their words so far, "
                         "or the whole request once they have finished.",
             input_params={"type": "object", "properties": {}, "required": []},

@@ -8,7 +8,7 @@ from openskydive_bridge import driver_options, local_status, preamble
 from openskydive_bridge.gate import Decision, Gate, OutOfScope
 from openskydive_bridge.scope import EveryApp, OneApp
 
-SWITCH = "OPENSKYDIVE_BACKGROUND_INPUT"
+SWITCH = "VAYUN_BACKGROUND_INPUT"
 
 
 @pytest.fixture

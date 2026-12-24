@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds the screen stream helper that bridge/openskydive_bridge/screen_stream.py starts.
 #
-# Linux (X11): bridge/native/screen-stream-linux, one C file, into build/native/linux/openskydive-screen-stream.
+# Linux (X11): bridge/native/screen-stream-linux, one C file, into build/native/linux/vayun-screen-stream.
 # Needs a C compiler, pkg-config and the X11 development files (Debian/Ubuntu: build-essential pkg-config
 # libx11-dev libxext-dev libxcomposite-dev libxdamage-dev).
 #
 # macOS: bridge/native/screen-stream, wrapped in a small app bundle,
-# build/native/OpenSkydiveScreenStream.app (needs the Command Line Tools).
+# build/native/VayunScreenStream.app (needs the Command Line Tools).
 #
 # macOS records a Screen Recording grant against the code's designated requirement. A plain
 # `swift build` output is ad-hoc signed and its designated requirement is its own cdhash, so every
@@ -23,17 +23,17 @@ if [ "$(uname)" = "Linux" ]; then
   OUT="$ROOT/build/native/linux"
   mkdir -p "$OUT"
   # shellcheck disable=SC2046  # pkg-config's flags are words
-  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -o "$OUT/openskydive-screen-stream" \
+  "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -o "$OUT/vayun-screen-stream" \
     "$ROOT/bridge/native/screen-stream-linux/screen_stream.c" $(pkg-config --cflags --libs $LIBS) -lm
-  echo "$OUT/openskydive-screen-stream"
+  echo "$OUT/vayun-screen-stream"
   exit 0
 fi
 [ "$(uname)" = "Darwin" ] || { echo "The screen stream helper is built on macOS and Linux only." >&2; exit 1; }
 xcrun --find swift >/dev/null 2>&1 || { echo "Needs the Command Line Tools: xcode-select --install" >&2; exit 1; }
-ID="${OPENSKYDIVE_SCREEN_STREAM_ID:-dev.thinkflowlab.openskydive.capture}"
+ID="${VAYUN_SCREEN_STREAM_ID:-com.jirawatp.vayun.capture}"
 SRC="$ROOT/bridge/native/screen-stream"
-APP="$ROOT/build/native/OpenSkydiveScreenStream.app"
-EXE=openskydive-screen-stream
+APP="$ROOT/build/native/VayunScreenStream.app"
+EXE=vayun-screen-stream
 swift build -c release --package-path "$SRC" --scratch-path "$ROOT/build/native/.swift-build"
 mkdir -p "$APP/Contents/MacOS"
 cp "$ROOT/build/native/.swift-build/release/$EXE" "$APP/Contents/MacOS/$EXE"
@@ -42,7 +42,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>$ID</string>
-  <key>CFBundleName</key><string>OpenSkydiveScreenStream</string>
+  <key>CFBundleName</key><string>VayunScreenStream</string>
   <key>CFBundleExecutable</key><string>$EXE</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1</string>

@@ -1,8 +1,8 @@
-[← openSkydive](../README.md) · [All guides](README.md)
+[← Vayun](../README.md) · [All guides](README.md)
 
 # Benchmarks
 
-The tests in this repository that measure how fast and how well openSkydive works on a real desktop. For each one:
+The tests in this repository that measure how fast and how well Vayun works on a real desktop. For each one:
 what it measures, how to run it, and its latest recorded result. Every number is bound to the commit it ran on, the
 machine and the model. A number not measured is not given. Raw results and recordings are not kept in the repository.
 
@@ -19,7 +19,7 @@ All of them except the replay bench take the mouse and the front window while th
 `--dry-run` or self-test that touches nothing on the desktop.
 
 **v1 and v2.** v2 is the agent every task runs with (the jiuwen agent, [docs/jiuwen-agent.md](jiuwen-agent.md)); v1
-is the agent openSkydive used before it, still there as `OPENSKYDIVE_AGENT=classic`
+is the agent Vayun used before it, still there as `VAYUN_AGENT=classic`
 ([the classic agent](jiuwen-agent.md#the-classic-agent-v1)). The test harnesses call v1 `default`, the name it had
 when they were written, and v2 `jiuwen`; `jiuwen+local` is v2 with the local model.
 
@@ -93,9 +93,9 @@ took over 300 ms, against 0 with it off).
 
 Through the app, two agents were measured:
 
-- **v1** (the classic agent; the app's default at the time of these runs, now `OPENSKYDIVE_AGENT=classic`): the
+- **v1** (the classic agent; the app's default at the time of these runs, now `VAYUN_AGENT=classic`): the
   cloud model looks at the screen and clicks once per answer.
-- **v2 with the local model** (`OPENSKYDIVE_AGENT=jiuwen` at the time, the default now): the cloud model calls
+- **v2 with the local model** (`VAYUN_AGENT=jiuwen` at the time, the default now): the cloud model calls
   `watch_and_click` in area mode once; the local model finds and clicks each target.
 
 **Latest result through the app** (2026-12-18; grid 16, 640 px, seed 1, 60 s; every run 100% accurate, 0 misses;
@@ -175,13 +175,13 @@ else. The agent may use only the test's own apps. macOS, v2. How to run it is in
 ## Run profiles
 
 The live tasks, the spoken tasks and the comparison demo write a `.profile.svg` beside each run of v2, and its totals
-into the run's record. A demo run with a voice, or with `OPENSKYDIVE_RUN_LOGS=off`, has none. Four lanes: what the
+into the run's record. A demo run with a voice, or with `VAYUN_RUN_LOGS=off`, has none. Four lanes: what the
 person waits on, their words when the task is spoken, the brain (model calls) and the hands (tool calls). Zero is the
 end of the sentence, or the moment a typed task was sent. "Hearing" is the time from there to the first model call.
 "Between steps" is time after it in which neither the model nor a tool call runs, or a tool call that had not ended
 when the run did.
 `python qa/live/run_profile.py DIR` collects a folder's profiles on one page.
-The run logs behind them are in the results folder (`<label>.logs`, or `logs/<sentence>` for the spoken tasks), or where `OPENSKYDIVE_RUN_LOGS` says;
+The run logs behind them are in the results folder (`<label>.logs`, or `logs/<sentence>` for the spoken tasks), or where `VAYUN_RUN_LOGS` says;
 `scripts/run-times.py` takes that folder as its argument.
 
 ## Comparison demo
@@ -191,8 +191,8 @@ checkout:
 
 | Set-up | What it is |
 |---|---|
-| `default` | v1: `OPENSKYDIVE_AGENT=classic` (a bridge from before v2 became the default: no `OPENSKYDIVE_AGENT`). Every result below under this name is v1 |
-| `jiuwen` | v2, with `run_plan`; the local model off (`OPENSKYDIVE_LOCATE=off`) |
+| `default` | v1: `VAYUN_AGENT=classic` (a bridge from before v2 became the default: no `VAYUN_AGENT`). Every result below under this name is v1 |
+| `jiuwen` | v2, with `run_plan`; the local model off (`VAYUN_LOCATE=off`) |
 | `jiuwen+local` | v2 with the local model: `locate` and `watch_and_click` |
 
 The tasks are synthetic canvas pages with no readable controls (export a report, then download it; draw on a

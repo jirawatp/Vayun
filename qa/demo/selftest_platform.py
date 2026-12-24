@@ -46,7 +46,7 @@ def units() -> None:
     rd = load_run_demo("run_demo_units")
     check("windows bridge counts as desk use", rd.desk_user(n(r'"C:\v\Scripts\python.exe" -m openskydive_bridge')) == "bridge")
     check("windows desk script counts", rd.desk_user(n(r"C:\v\Scripts\python.exe C:\r\qa\live\run.py")) == "qa/live/run.py")
-    linux_driver = "/home/u/.openskydive/computer-use/os_adapter/linux/.venv/bin/python -m computer_use_linux"
+    linux_driver = "/home/u/.vayun/computer-use/os_adapter/linux/.venv/bin/python -m computer_use_linux"
     if not dp.WINDOWS and sys.platform != "darwin":
         check("linux driver counts as desk use", rd.desk_user(linux_driver) == "computer-use driver")
     check("a shell mentioning the driver does not count", rd.desk_user("/bin/grep computer_use_linux") is None)
@@ -98,9 +98,9 @@ def install_on_copy() -> None:
     check("controls untouched", "text" not in rd.ITEMS["calc"])
     os.environ["OPENROUTER_API_KEY"] = "token-for-the-test"
     env = rd.agent_env("jiuwen+local", "anthropic/claude-haiku-5.5", 1234)
-    check("local model backend is torch", env.get("OPENSKYDIVE_LOCATE_BACKEND") == "torch")
+    check("local model backend is torch", env.get("VAYUN_LOCATE_BACKEND") == "torch")
     env = rd.agent_env("default@pre18", "anthropic/claude-haiku-5.5", 1234)
-    check("default agent env unchanged apart from that", "OPENSKYDIVE_LOCATE_BACKEND" not in env and
+    check("default agent env unchanged apart from that", "VAYUN_LOCATE_BACKEND" not in env and
           env["OPENROUTER_API_KEY"] == "token-for-the-test")
     import bridge_task
     check("calc control replaced", bridge_task.calc_display is dp.calc_display and bridge_task.windows("x").get("skipped"))

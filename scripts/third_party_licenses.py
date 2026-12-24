@@ -1,4 +1,4 @@
-"""Writes the licence texts and notices of the third-party code an openSkydive installer redistributes."""
+"""Writes the licence texts and notices of the third-party code a Vayun installer redistributes."""
 
 # Usage: third_party_licenses.py --out FILE --standard-texts DIR --overrides FILE --adapted FILE
 #          --cargo-manifest src-tauri/Cargo.toml --rust-target TRIPLE [--rust-target TRIPLE] --node-root DIR
@@ -8,7 +8,7 @@
 # metadata states none; keying by version makes each upgrade need a fresh review. Its optional "embedded" part lists,
 # per Python distribution ("name version"), the code compiled into its binaries that its own licence files do not
 # cover (OpenCC's wheel links marisa-trie, darts-clone, RapidJSON and pybind11, its command-line tools TCLAP).
-# --adapted lists code from other projects adapted into openSkydive's own files: its source, licence, copyright
+# --adapted lists code from other projects adapted into Vayun's own files: its source, licence, copyright
 # line and the files it is in. Each file must exist and say where it comes from.
 
 from __future__ import annotations
@@ -288,7 +288,7 @@ def adapted_problems(adapted: list[Adapted], root: Path, standard_texts: Path) -
 
 
 def adapted_lines(adapted: list[Adapted]) -> list[str]:
-    lines = ["=" * 78, f"Code adapted into openSkydive's own files ({len(adapted)})", "=" * 78, ""]
+    lines = ["=" * 78, f"Code adapted into Vayun's own files ({len(adapted)})", "=" * 78, ""]
     for entry in sorted(adapted, key=lambda e: e["name"].lower()):
         lines += [RULE, f"{entry['name']} ({entry['license']})", "", f"Source: {entry['source']}",
                   f"Copyright: {entry['copyright']}", f"Adapted: {entry['what']}",
@@ -305,9 +305,9 @@ def render(sections: list[Section], standard_texts: Path, adapted: list[Adapted]
     if problems:
         raise LicenseError("\n".join(problems))
     lines = [
-        "Third-party software in openSkydive",
+        "Third-party software in Vayun",
         "",
-        "openSkydive includes the software listed below. Each entry names the package, its version and its",
+        "Vayun includes the software listed below. Each entry names the package, its version and its",
         "licence, followed by the licence texts and notices it ships with.",
         "",
     ]

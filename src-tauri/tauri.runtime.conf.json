@@ -1,7 +1,8 @@
 {
   "bundle": {
     "resources": {
-      "../bridge/openskydive_bridge": "bridge/openskydive_bridge",
+      "../bridge/openskydive_bridge/*.py": "bridge/openskydive_bridge/",
+      "../bridge/openskydive_bridge/providers.json": "bridge/openskydive_bridge/providers.json",
       "../build/runtime": "bridge/runtime"
     }
   }

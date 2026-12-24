@@ -1,4 +1,4 @@
-[← openSkydive](../README.md) · [All guides](README.md) · [简体中文 · 检查安装状态](../README.zh-CN.md#检查安装状态)
+[← Vayun](../README.md) · [All guides](README.md) · [简体中文 · 检查安装状态](../README.zh-CN.md#检查安装状态)
 
 # Check your setup
 
@@ -6,7 +6,7 @@
 | --- | --- |
 | Every task plays the same export | Demo is on. Pick a provider in **Settings → Models**, save, then check permissions. For a checkout started with `--demo`, restart without that flag. |
 | It asks for an OpenRouter key, and you have an OpenAI one | Pick **OpenAI** under **Provider** first, and check that the page names `OPENAI_API_KEY`. A key works only with its own provider. |
-| The shortcut does nothing or opens another app | Choose **Open openSkydive** from the menu bar or system tray. On a Mac, [Raycast](https://manual.raycast.com/settings) uses ⌥Space by default too. Change the shortcut in **Settings → Shortcuts**. |
+| The shortcut does nothing or opens another app | Choose **Open Vayun** from the menu bar or system tray. On a Mac, [Raycast](https://manual.raycast.com/settings) uses ⌥Space by default too. Change the shortcut in **Settings → Shortcuts**. |
 | On a Mac the panel opens, but the agent cannot read the screen | Open **Permissions and key…** and check both permissions of **Jiuwen CUA**. Screen Recording and Accessibility are turned on separately. |
 | A local model won't connect | Check the server and exact model ID. Ollama uses port `11434` by default and LM Studio uses `1234`. |
 | A task returns HTTP 413 | The request exceeded a server limit. Start a fresh task with the remaining steps or check the gateway limit. See [screenshot handling on main](jiuwen-agent.md#desktop-screenshots-and-http-413). |
@@ -20,14 +20,14 @@ the keychain or the environment, and whether the agent runtime loads. It prints 
 found them, never the keys. It exits with 0 when the agent has everything it needs, and with 1 otherwise.
 
 If the check reports a missing key, compare the provider in **Settings → Models** with the variable in
-the report. For example, OpenAI uses `OPENAI_API_KEY`, and the default provider, OpenRouter, uses
+the report. For example, OpenAI uses `OPENAI_API_KEY`, and OpenRouter uses
 `OPENROUTER_API_KEY`. The Models page says under **API key** whether the picked provider's key is set.
 
 It also says whether the fast local model (`locate`, `watch_and_click`) is on, and if not, why not and where
 [docs/local-model.md](local-model.md#with-the-installed-app) says how to turn it on. The model is optional, so
 this line is `ok` or `warn`, never `missing`, and does not change the exit code. `ok` means the agent offers
 the tools; the model loads at their first use, so a broken download or too little memory shows only then. With
-`OPENSKYDIVE_AGENT=classic` the line is `warn`, since that agent does not use them. Your home folder shows as `~`
+`VAYUN_AGENT=classic` the line is `warn`, since that agent does not use them. Your home folder shows as `~`
 and other folders by their last part only. Settings → Models shows the same line.
 
 Add `--ping` to send the chosen model one short request as well. The request uses a few tokens on your model
@@ -43,9 +43,9 @@ are never printed. `--json` and `--ping` combine: `--doctor --ping --json`.
 
 | Installed from | Command |
 | --- | --- |
-| macOS disk image | `/Applications/openSkydive.app/Contents/MacOS/openskydive --doctor` |
-| Windows setup `.exe` | `& "$env:LOCALAPPDATA\openSkydive\openskydive.exe" --doctor \| Out-Host` in PowerShell |
-| Linux `.deb` | `/usr/bin/openskydive --doctor` |
+| macOS disk image | `/Applications/Vayun.app/Contents/MacOS/vayun --doctor` |
+| Windows setup `.exe` | `& "$env:LOCALAPPDATA\Vayun\vayun.exe" --doctor \| Out-Host` in PowerShell |
+| Linux `.deb` | `/usr/bin/vayun --doctor` |
 | A checkout (`scripts/start.sh`) | `cargo run --manifest-path src-tauri/Cargo.toml --quiet -- --doctor` |
 
 On Windows the app has no console window of its own. The `| Out-Host` pipe makes PowerShell wait for the

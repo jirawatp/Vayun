@@ -89,7 +89,7 @@ def status(env: Mapping[str, str], system: str | None = None, *, backend=None, r
            idle=None, stream: str | None | bool = False) -> dict:
     """What the agent would offer here: ``locate`` and ``watch_and_click`` (bools), ``reason`` (why the first
     missing is not offered, or why neither is used), ``stream`` (what the area mode does without the screen
-    stream, or None) and ``agent`` (whether the agent that runs, the default unless ``OPENSKYDIVE_AGENT=classic``,
+    stream, or None) and ``agent`` (whether the agent that runs, the default unless ``VAYUN_AGENT=classic``,
     is the one that uses them). With ``agent`` false the tools say what this machine could offer; nothing uses
     them. The keyword arguments stand in for this machine in tests."""
     system = system or sys.platform

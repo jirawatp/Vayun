@@ -284,7 +284,7 @@ async def test_a_model_that_cannot_run_ends_it_with_no_local_folder_in_what_the_
 
     class Broken(Model):
         def locate(self, image, description):
-            raise BackendError("model.safetensors in /Users/someone/.cache/openskydive is not the pinned revision")
+            raise BackendError("model.safetensors in /Users/someone/.cache/vayun is not the pinned revision")
 
     desk = Desk()
     done = await loop(desk, Broken(desk))({"app": "Wizard", "target": "Next"})
@@ -897,17 +897,17 @@ async def test_on_linux_a_window_check_that_fails_ends_it_as_unsafe():
     assert done.ended == "unsafe" and done.clicks == 0 and "OSError" in done.text and source.closed
 
 
-async def test_on_linux_a_window_over_the_control_says_it_may_be_openskydives_own():
+async def test_on_linux_a_window_over_the_control_says_it_may_be_vayuns_own():
     opener, _ = opening(CoverSource(covered_after=0))
     done = await loop(Desk(), system="linux", frames=opener)({"app": "Wizard", "target": "Next", "max_clicks": 3})
-    assert done.ended == "covered" and "openSkydive's own bar" in done.text and "area mode" in done.text
+    assert done.ended == "covered" and "Vayun's own bar" in done.text and "area mode" in done.text
 
 
 async def test_the_reason_a_stream_could_not_be_had_names_no_path_of_this_machine():
     opener, _ = opening("the screen stream could not start: [Errno 2] No such file or directory: "
-                        "'/usr/lib/openSkydive/bridge/screen-stream-linux/openskydive-screen-stream'",
+                        "'/usr/lib/Vayun/bridge/screen-stream-linux/vayun-screen-stream'",
                         "the screen stream could not start: the screen stream helper is not built "
-                        "(/home/someone/openSkydive/build/native/linux/openskydive-screen-stream); run "
+                        "(/home/someone/Vayun/build/native/linux/vayun-screen-stream); run "
                         "scripts/build-screen-stream.sh")
     done = await loop(Desk(), system="linux", frames=opener)({"app": "Wizard", "target": "Next", "max_clicks": 3})
     assert done.ended == "unsafe" and "/usr/lib" not in done.text and "/home/" not in done.text
@@ -962,11 +962,11 @@ async def test_on_linux_the_desktops_own_ui_over_the_control_ends_it_without_the
     desk = Desk()
     done = await loop(desk, system="linux", frames=opener)({"app": "Wizard", "target": "Next", "max_clicks": 3})
     assert done.ended == "covered" and done.clicks == 0 and clicks(desk) == []
-    assert "overview" in done.text and "openSkydive's own bar" not in done.text
+    assert "overview" in done.text and "Vayun's own bar" not in done.text
 
 
 @pytest.mark.parametrize("said, left", [
-    (r"the helper C:\Program Files\openSkydive\screen-stream.exe failed", "the helper a file failed"),
+    (r"the helper C:\Program Files\Vayun\screen-stream.exe failed", "the helper a file failed"),
     (r"not built (C:\Users\Ann Smith\osk\helper.exe); run the build", "not built; run the build"),
     (r"on \\server\share\osk\helper.exe now", "on a file now"),
     ("open /usr/lib/x.so failed", "open a file failed"),

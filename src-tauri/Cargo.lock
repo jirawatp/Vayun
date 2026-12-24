@@ -2530,36 +2530,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "openskydive"
-version = "0.3.0"
-dependencies = [
- "auto-launch",
- "base64 0.21.7",
- "block2",
- "dirs 7.0.0",
- "getrandom 0.4.4",
- "gtk",
- "keyring",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-avf-audio",
- "objc2-foundation",
- "objc2-speech",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-global-shortcut",
- "tempfile",
- "thiserror 2.0.21",
- "windows",
- "windows-core",
- "windows-numerics",
- "windows-sys 0.101.0",
-]
-
-[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4172,6 +4142,36 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vayun"
+version = "0.3.0"
+dependencies = [
+ "auto-launch",
+ "base64 0.21.7",
+ "block2",
+ "dirs 7.0.0",
+ "getrandom 0.4.4",
+ "gtk",
+ "keyring",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-avf-audio",
+ "objc2-foundation",
+ "objc2-speech",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-global-shortcut",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

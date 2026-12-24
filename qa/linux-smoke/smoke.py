@@ -1,9 +1,9 @@
 """Linux UI smoke test with no compositor: the built app on Xvfb with openbox, the scripted agent, no model, no key.
 
   xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'openbox & sleep 1; bridge/.venv/bin/python qa/linux-smoke/smoke.py \
-      --app src-tauri/target/debug/openskydive'
+      --app src-tauri/target/debug/vayun'
 
-It starts the app in demo mode (OPENSKYDIVE_FAKE=1) with its settings and data in a temporary folder, turns on the
+It starts the app in demo mode (VAYUN_FAKE=1) with its settings and data in a temporary folder, turns on the
 MCP link there, and begins a task through it as another agent would, so the edge ring shows. The freshly started,
 idle app must answer that start; if it does not, that fails, and the bar is called up with its shortcut and the task
 begun again, to tell an idle-only failure from an app that takes no task at all. Then, on the X server:
@@ -204,10 +204,10 @@ def main() -> int:
         print(f"FAIL  no X display: {error}")
         return 1
 
-    home = Path(tempfile.mkdtemp(prefix="openskydive-home-"))
+    home = Path(tempfile.mkdtemp(prefix="vayun-home-"))
     (home / "settings.json").write_text(json.dumps({"mcpEnabled": True}))
     mcp_file = home / "mcp.json"
-    env = {**os.environ, "OPENSKYDIVE_FAKE": "1", "OPENSKYDIVE_HOME": str(home), "OPENSKYDIVE_MCP_FILE": str(mcp_file),
+    env = {**os.environ, "VAYUN_FAKE": "1", "VAYUN_HOME": str(home), "VAYUN_MCP_FILE": str(mcp_file),
            "RUST_BACKTRACE": "1"}
     log = out / "app.log"
     results: list[tuple[bool, str]] = []

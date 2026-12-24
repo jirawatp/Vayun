@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 
-# The computer-use commit openSkydive is tested with, and its repository: scripts/computer-use.ref.
+# The computer-use commit Vayun is tested with, and its repository: scripts/computer-use.ref.
 cu_value() { sed -n "s/^$1=//p" "$ROOT/scripts/computer-use.ref"; }
 CU_REPO="$(cu_value repo)"
 CU_REF="$(python3 "$ROOT/scripts/computer_use_patches.py" ref)"
@@ -73,7 +73,7 @@ fi
 # this runs before build-dmg.sh signs the app.
 "$RUNTIME/bin/python3" -B -s "$ROOT/scripts/prune_runtime.py" "$RUNTIME"
 # Hash-checked bytecode stays valid after copies reset file times, so Python never rewrites it in the app.
-"$RUNTIME/bin/python3" -m compileall -q -f -j 0 --invalidation-mode unchecked-hash "$RUNTIME/lib"
+"$RUNTIME/bin/python3" -m compileall -q -f -j 0 -s "$RUNTIME" --invalidation-mode unchecked-hash "$RUNTIME/lib"
 
 PYTHONPATH="$ROOT/bridge" "$RUNTIME/bin/python3" -B -s "$ROOT/scripts/check_left_out.py" \
   "${left_out[@]}" "$RUNTIME/lib/python3.12/site-packages"

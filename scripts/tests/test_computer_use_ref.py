@@ -92,7 +92,7 @@ class SetupFollowsTheRef(unittest.TestCase):
 
     @property
     def default_dir(self) -> Path:
-        return self.home / ".openskydive" / "computer-use"
+        return self.home / ".vayun" / "computer-use"
 
     def test_a_new_checkout_is_the_ref(self):
         r = self.setup()
@@ -231,7 +231,7 @@ class SetupFollowsTheRef(unittest.TestCase):
 
     def test_a_default_checkout_an_earlier_setup_made_moves_when_the_ref_changes(self):
         self.assertEqual(self.setup().returncode, 0)
-        git("update-ref", "-d", "refs/openskydive/setup/head", cwd=self.default_dir)  # as before this mark
+        git("update-ref", "-d", "refs/vayun/setup/head", cwd=self.default_dir)  # as before this mark
         self.point_ref_at(self.v2)
         r = self.setup()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -286,7 +286,7 @@ class SetupFollowsTheRef(unittest.TestCase):
 
     def test_a_checkout_patched_by_setup_moves_when_the_ref_and_the_patches_change(self):
         self.assertEqual(self.setup().returncode, 0)
-        # The next openSkydive has a new ref and a patch this checkout's setup never saw.
+        # The next Vayun has a new ref and a patch this checkout's setup never saw.
         (self.root / "scripts" / "computer-use-patches" / "0002-version.patch").write_text(
             "diff --git a/version.txt b/version.txt\n--- a/version.txt\n+++ b/version.txt\n@@ -1 +1 @@\n-2\n+2 patched\n"
             "diff --git a/added.txt b/added.txt\nnew file mode 100644\n--- /dev/null\n+++ b/added.txt\n@@ -0,0 +1 @@\n+new\n")

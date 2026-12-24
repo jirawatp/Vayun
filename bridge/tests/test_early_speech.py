@@ -180,9 +180,9 @@ def test_which_steps_enter_a_number(title, code, enters):
 
 
 @pytest.mark.parametrize(("env", "on"), [
-    ({}, False), ({"OPENSKYDIVE_EARLY_START": ""}, False), ({"OPENSKYDIVE_EARLY_START": "0"}, False),
-    ({"OPENSKYDIVE_EARLY_START": "1"}, True), ({"OPENSKYDIVE_EARLY_START": " 1 "}, True),
-    ({"OPENSKYDIVE_EARLY_START": "1", "OPENSKYDIVE_BRAIN": "qwen-omni"}, False)])  # that brain has no listen tool
+    ({}, False), ({"VAYUN_EARLY_START": ""}, False), ({"VAYUN_EARLY_START": "0"}, False),
+    ({"VAYUN_EARLY_START": "1"}, True), ({"VAYUN_EARLY_START": " 1 "}, True),
+    ({"VAYUN_EARLY_START": "1", "VAYUN_BRAIN": "qwen-omni"}, False)])  # that brain has no listen tool
 def test_when_a_task_may_start_early(env, on):
     assert early_start(env) is on
 

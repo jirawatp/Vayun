@@ -10,7 +10,7 @@ polling. Nothing is copied across the process boundary but the one frame a calle
 
 It is offered on macOS, on Linux under X11 and on Windows (:func:`offered` says why not elsewhere, or when
 the helper is not built). On macOS the helper needs Screen Recording, granted by the user to its app
-(``OpenSkydiveScreenStream.app``) in System Settings; without it :meth:`ScreenStream.start` raises
+(``VayunScreenStream.app``) in System Settings; without it :meth:`ScreenStream.start` raises
 :class:`ScreenRecordingPermission` and macOS adds the app to that list for the user to switch on.
 
 **Linux** (``bridge/native/screen-stream-linux``, C, built by the same script): the same arguments, shared
@@ -84,7 +84,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-# Shared-memory layout; must match bridge/native/screen-stream/Sources/openskydive-screen-stream/main.swift.
+# Shared-memory layout; must match bridge/native/screen-stream/Sources/vayun-screen-stream/main.swift.
 MAGIC = 0x5353534F  # "OSSS"
 VERSION = 2
 SLOT_TABLE = 512
@@ -95,7 +95,7 @@ _WINDOW = struct.Struct("<Q4dQQ")  # windowSeq, x, y, w, h, state, checked_ns at
 _WINDOW_AT = 128
 _CONFIRM = struct.Struct("<4Q")  # confirmSeq (lock), confirmed_seq, confirmed_ns, idle_count at 184
 _CONFIRM_AT = 184
-_FRONT = struct.Struct("<4Q")  # frontSeq (lock), pid, read_ns, flags (1: openSkydive's own) at 216 (``front_own``)
+_FRONT = struct.Struct("<4Q")  # frontSeq (lock), pid, read_ns, flags (1: Vayun's own) at 216 (``front_own``)
 _FRONT_AT = 216
 _COVER = struct.Struct("<6Q")  # coverSeq (lock), state, read_ns, count, first window, its pid at 248 (``cover_area``)
 _COVER_AT = 248
@@ -123,11 +123,11 @@ COVER_CLEAR, COVER_COVERED, COVER_OFF_DISPLAY, COVER_NO_WINDOW = 1, 2, 3, 4
 
 _SLICE = 0.25  # the longest wait_newer blocks before it looks whether the stream was closed
 
-APP = "OpenSkydiveScreenStream.app"
-EXE = "openskydive-screen-stream"
-EXE_WINDOWS = "openskydive-screen-stream.exe"
-ENV = "OPENSKYDIVE_SCREEN_STREAM"
-IDENTIFIER = "dev.thinkflowlab.openskydive.capture"  # scripts/build-screen-stream.sh signs the helper with it
+APP = "VayunScreenStream.app"
+EXE = "vayun-screen-stream"
+EXE_WINDOWS = "vayun-screen-stream.exe"
+ENV = "VAYUN_SCREEN_STREAM"
+IDENTIFIER = "com.jirawatp.vayun.capture"  # scripts/build-screen-stream.sh signs the helper with it
 _REPO = Path(__file__).resolve().parents[2]
 DEFAULT_HELPER = _REPO / "build" / "native" / APP / "Contents" / "MacOS" / EXE  # a checkout's build-screen-stream.sh
 DEFAULT_HELPER_LINUX = _REPO / "build" / "native" / "linux" / EXE
@@ -148,7 +148,7 @@ def now_ns() -> int:
 
 
 def bundled_helper(module_file: Path | str = __file__) -> Path | None:
-    """Where the installed app keeps the helper: ``openSkydive.app/Contents/Helpers`` (build-dmg.sh puts it there;
+    """Where the installed app keeps the helper: ``Vayun.app/Contents/Helpers`` (build-dmg.sh puts it there;
     the bridge is ``Contents/Resources/bridge``). None when this bridge is not inside an app."""
     contents = Path(module_file).resolve().parents[3]
     if contents.name != "Contents" or contents.parent.suffix != ".app":
@@ -156,10 +156,10 @@ def bundled_helper(module_file: Path | str = __file__) -> Path | None:
     return contents / "Helpers" / APP / "Contents" / "MacOS" / EXE
 
 
-# Where the installed app runs the helper from. Inside openSkydive.app macOS counts the helper as part of the app for
+# Where the installed app runs the helper from. Inside Vayun.app macOS counts the helper as part of the app for
 # Screen Recording (desktop, 2026-12-17: refused there, the same bundle granted at once outside it), and the app's
 # ad-hoc signature changes with every build; a copy of its own keeps its fixed identifier's grant across updates.
-SUPPORT = Path.home() / "Library" / "Application Support" / "openSkydive"
+SUPPORT = Path.home() / "Library" / "Application Support" / "Vayun"
 
 
 def support_helper(support: Path | None = None) -> Path:
@@ -174,13 +174,13 @@ def windows_app_helper(module_file: Path | str = __file__) -> Path:
 
 def linux_app_helper(module_file: Path | str = __file__) -> Path:
     """Where the installed Linux app keeps the helper: beside its bridge, ``<app>/bridge/screen-stream-linux``
-    (build-linux.sh puts it there; the bridge is ``<app>/bridge/openskydive_bridge``, /usr/lib/openskydive in the
+    (build-linux.sh puts it there; the bridge is ``<app>/bridge/openskydive_bridge``, /usr/lib/vayun in the
     .deb)."""
     return Path(module_file).resolve().parents[1] / "screen-stream-linux" / EXE
 
 
 def helper_path(system: str | None = None, module_file: Path | str = __file__) -> Path:
-    """The helper to run: ``OPENSKYDIVE_SCREEN_STREAM``, else on Linux and Windows the app's own (when this bridge is
+    """The helper to run: ``VAYUN_SCREEN_STREAM``, else on Linux and Windows the app's own (when this bridge is
     in the app) or a checkout's build, else (in the macOS app) its copy in Application Support, else a checkout's
     build."""
     if os.environ.get(ENV):
@@ -398,7 +398,7 @@ class Confirmed:
 @dataclass(frozen=True)
 class FrontApp:
     """The app in front as the helper read it at ``ns`` (:func:`now_ns` clock): ``pid`` (0: none), and whether it is
-    openSkydive's own bar (``own``). The helper reads it anew from Launch Services every 10 ms; ``ns`` is when that
+    Vayun's own bar (``own``). The helper reads it anew from Launch Services every 10 ms; ``ns`` is when that
     read began."""
 
     pid: int
@@ -413,7 +413,7 @@ class Cover:
     ``state`` is ``COVER_CLEAR`` (no window in front of the tracked one overlaps the area), ``COVER_COVERED``
     (``count`` do; ``window`` and ``pid`` name the front-most), ``COVER_OFF_DISPLAY`` (the area is not all on one
     display) or ``COVER_NO_WINDOW`` (the window was not on screen: nothing can be told). Every window counts, whatever
-    its transparency, except openSkydive's click-through overlays (``cover_own`` and ``cover_pass``)."""
+    its transparency, except Vayun's click-through overlays (``cover_own`` and ``cover_pass``)."""
 
     state: int
     ns: int
@@ -706,7 +706,7 @@ class ScreenStream:
             args += ["--scale", repr(float(scale))]
         if cursor:
             args.append("--cursor")
-        if front_own:  # the helper also publishes the app in front; this bundle id is flagged as openSkydive's own
+        if front_own:  # the helper also publishes the app in front; this bundle id is flagged as Vayun's own
             args += ["--front-own", front_own]
         if cover_area is not None:  # the helper also publishes the windows over this area (screen points)
             if window_id is None:
@@ -714,7 +714,7 @@ class ScreenStream:
             args += ["--cover-area", ",".join(repr(float(v)) for v in cover_area)]
             if cover_own:
                 args += ["--cover-own", cover_own]
-            for title in cover_pass:  # openSkydive's click-through overlays: a click goes through them
+            for title in cover_pass:  # Vayun's click-through overlays: a click goes through them
                 args += ["--cover-pass", title]
         if own_pid:  # Linux: this process's click-through strips (the edge ring) are not over the window
             args += ["--own-pid", str(int(own_pid))]

@@ -1,4 +1,4 @@
-# The openJiuwen computer-use commit openSkydive is tested with, and where it comes from: the one
+# The openJiuwen computer-use commit Vayun is tested with, and where it comes from: the one
 # definition for the development setup (setup-agent.sh, setup-agent.ps1) and the installers'
 # runtime (bundle-runtime.sh, bundle-runtime.ps1). When ref changes, also raise SETUP_VERSION in
 # start.sh, so that development setups move to it, and make the patches in computer-use-patches again for the new

@@ -6,8 +6,8 @@ model far away hearing two syllables right. Everything else is the ear's to deci
 A small streaming recognizer (``Spotter``, by default sherpa-onnx with the X-ASR 160 ms Chinese and English model,
 open weights, Apache-2.0, run on this machine, nothing sent).
 
-The model is fetched only when the person asks (voice_models.py). It is looked for in ``OPENSKYDIVE_VOICE_MODEL`` or
-``~/.cache/openskydive/voice/``; without it, or without sherpa-onnx, there is no spotter and every sentence goes
+The model is fetched only when the person asks (voice_models.py). It is looked for in ``VAYUN_VOICE_MODEL`` or
+``~/.cache/vayun/voice/``; without it, or without sherpa-onnx, there is no spotter and every sentence goes
 to the cloud model as before.
 """
 
@@ -87,8 +87,8 @@ class SherpaSpotter:
 
 
 def model_dir() -> Path | None:
-    configured = os.environ.get("OPENSKYDIVE_VOICE_MODEL")
-    path = Path(configured) if configured else Path.home() / ".cache" / "openskydive" / "voice" / MODEL_DIR
+    configured = os.environ.get("VAYUN_VOICE_MODEL")
+    path = Path(configured) if configured else Path.home() / ".cache" / "vayun" / "voice" / MODEL_DIR
     return path if (path / "tokens.txt").is_file() else None
 
 

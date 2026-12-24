@@ -9,7 +9,7 @@
   uv run scripts/run-times.py --limit 5       only the latest five
 
 The folder is the one `bridge/openskydive_bridge/run_log.py` writes to: the folder
-OPENSKYDIVE_RUN_LOGS names. Vayun leaves timing logs off by default.
+VAYUN_RUN_LOGS names. Vayun leaves timing logs off by default.
 Times are seconds. Preparing is from the task coming in to the first model call (building
 the agent and connecting the driver are in it); model is the model calls; driver is the
 tool calls, which run through the driver; steps is the run and check of each `run_plan`
@@ -38,7 +38,7 @@ PHASES = ("preparing", "model", "driver", "steps", "total")
 
 def default_folder(env: dict) -> Path | None:
     """Match the explicit timing directory used by the bridge."""
-    chosen = (env.get("OPENSKYDIVE_RUN_LOGS") or "").strip()
+    chosen = (env.get("VAYUN_RUN_LOGS") or "").strip()
     if not chosen or chosen.lower() in ("off", "0", "false", "no"):
         return None
     return Path(chosen).expanduser()
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     if not paths:
         folder = default_folder(os.environ)
         if folder is None:
-            print("Run logs are off (OPENSKYDIVE_RUN_LOGS), so there is nothing to read.", file=sys.stderr)
+            print("Run logs are off (VAYUN_RUN_LOGS), so there is nothing to read.", file=sys.stderr)
             return 1
         paths = [folder]
     files = log_files(paths, args.limit)

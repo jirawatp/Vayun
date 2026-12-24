@@ -88,18 +88,18 @@ checks["smoke: calc-click needs both changes: 7 then 0 passes; 0 before the clic
     and not smoke.click_took_effect({"typed": "0", "cleared": "0"})[0]
     and not smoke.click_took_effect({"error": "no All Clear button"})[0])
 try:
-    import openskydive.streams.screen as screen  # noqa: E402 - the fast agent (agent/)
+    import vayun.streams.screen as screen  # noqa: E402 - the fast agent (agent/)
 except ImportError:
     screen = None
 if screen is None:
     for name in ("smoke: a missing input helper fails input-tap with the build command",
                  "smoke: a missing capture helper fails capture with the build command"):
-        skips[name] = "openskydive (agent/) is not importable here"
+        skips[name] = "vayun (agent/) is not importable here"
 else:
-    os.environ["OPENSKYDIVE_INPUT_HELPER"] = "/nonexistent/SkydiveInput.app/Contents/MacOS/skydive-input"
+    os.environ["VAYUN_INPUT_HELPER"] = "/nonexistent/SkydiveInput.app/Contents/MacOS/skydive-input"
     r = smoke.check_input_tap()
     checks["smoke: a missing input helper fails input-tap with the build command"] = not r.ok and "native/build.sh" in r.fix
-    del os.environ["OPENSKYDIVE_INPUT_HELPER"]
+    del os.environ["VAYUN_INPUT_HELPER"]
     real_helper = screen.helper_path
     screen.helper_path = lambda: Path("/nonexistent/SkydiveCapture.app/Contents/MacOS/skydive-capture")
     r = smoke.check_capture()
@@ -166,8 +166,8 @@ with tempfile.TemporaryDirectory() as td:
 # e2e.py: reading the app's window and judging a case, on synthetic driver trees and timelines
 import e2e  # noqa: E402
 
-HEAD = 'App: "openskydive".\nReported AX focus in window 1 at capture: element 7.\n0 standard window openSkydive\n'
-T_IDLE = HEAD + "\t\t7 text field Ask openSkydive, Activate: perform_action(\"AXPress\")\n\t\t8 button Run"
+HEAD = 'App: "vayun".\nReported AX focus in window 1 at capture: element 7.\n0 standard window Vayun\n'
+T_IDLE = HEAD + "\t\t7 text field Ask Vayun, Activate: perform_action(\"AXPress\")\n\t\t8 button Run"
 T_RUN = HEAD + "\t\t3 text Working | 4 button Expand | 5 button Pause | 6 button Stop"
 T_PAUSED = HEAD + "\t\t3 text Paused: you used the mouse or keyboard\n\t\t4 button Resume | 6 button Stop"
 T_DONE = HEAD + "\t\t3 text 84 | 4 button Follow up | 5 button Dismiss"
@@ -198,8 +198,8 @@ checks["e2e: Shift is pressed while running, 2 s apart, at most 3, and not after
     and not e2e.should_inject("paused", 1.0, [], []))
 env = e2e.app_env(Path("/h"), 9, "k")
 checks["e2e: the app gets a throwaway home, the proxy and only the custom key"] = (
-    env["OPENSKYDIVE_HOME"] == "/h" and env["OPENSKYDIVE_API_BASE"] == "http://127.0.0.1:9/v1/"
-    and env["OPENSKYDIVE_API_KEY"] == "k" and "ANTHROPIC_API_KEY" not in env
+    env["VAYUN_HOME"] == "/h" and env["VAYUN_API_BASE"] == "http://127.0.0.1:9/v1/"
+    and env["VAYUN_API_KEY"] == "k" and "ANTHROPIC_API_KEY" not in env
     and e2e.settings("m")["model"] == {"provider": "custom", "model": "m"} and e2e.settings("m")["micOn"] is False)
 
 # run.py: which provider and address each agent value gets
@@ -219,14 +219,14 @@ else:
     os.environ["ANTHROPIC_API_KEY"] = saved_key
 checks["run: default and default:anthropic are the classic agent (the baseline's), jiuwen the bridge's default; "
        "fast is refused for calc and form (the bridge stops on it)"] = (
-    e_custom["OPENSKYDIVE_AGENT"] == "classic" and e_anth["OPENSKYDIVE_AGENT"] == "classic"
-    and e_jiuwen["OPENSKYDIVE_AGENT"] == "jiuwen" and e_jiuwen["OPENSKYDIVE_PROVIDER"] == "custom" and fast_refused)
+    e_custom["VAYUN_AGENT"] == "classic" and e_anth["VAYUN_AGENT"] == "classic"
+    and e_jiuwen["VAYUN_AGENT"] == "jiuwen" and e_jiuwen["VAYUN_PROVIDER"] == "custom" and fast_refused)
 checks["run: default goes OpenAI-compatible through the proxy; default:anthropic uses provider anthropic, "
        "its address replaced by the proxy only through QA_ANTHROPIC_BASE"] = (
-    e_custom["OPENSKYDIVE_PROVIDER"] == "custom" and e_custom["OPENSKYDIVE_API_BASE"] == "http://127.0.0.1:9/v1/"
+    e_custom["VAYUN_PROVIDER"] == "custom" and e_custom["VAYUN_API_BASE"] == "http://127.0.0.1:9/v1/"
     and "QA_ANTHROPIC_BASE" not in e_custom
-    and e_anth["OPENSKYDIVE_PROVIDER"] == "anthropic" and e_anth["QA_ANTHROPIC_BASE"] == "http://127.0.0.1:9"
-    and e_anth["ANTHROPIC_API_KEY"] == "k-test" and "OPENSKYDIVE_API_BASE" not in e_anth)
+    and e_anth["VAYUN_PROVIDER"] == "anthropic" and e_anth["QA_ANTHROPIC_BASE"] == "http://127.0.0.1:9"
+    and e_anth["ANTHROPIC_API_KEY"] == "k-test" and "VAYUN_API_BASE" not in e_anth)
 
 from bridge_task import answer_for  # noqa: E402
 
@@ -405,7 +405,7 @@ checks["verdict: a click benchmark whose cold run failed is not a PASS (summariz
     click_cfg is not None and overall(summ(click_cfg), base, 3) == "FAIL")
 
 from linux_ring_check import verdict as ring_verdict  # noqa: E402
-_strip = lambda w, h, rects=0, top=0, under=False: dict(title="openSkydive ring", viewable=True, width=w, height=h,
+_strip = lambda w, h, rects=0, top=0, under=False: dict(title="Vayun ring", viewable=True, width=w, height=h,
                                                          rects=rects, top_rects=top, pointer_in=under)
 _ring = [_strip(1920, 6), _strip(1920, 6), _strip(6, 1068), _strip(6, 1068)]
 checks["linux_ring_check: four thin strips with empty input shapes that the pointer goes through pass"] = all(
@@ -415,7 +415,7 @@ checks["linux_ring_check: tao's 1 px input shape, a framed strip whose frame tak
     not all(ok for ok, _ in ring_verdict(r)) for r in (
         [_strip(1920, 6, rects=1)] + _ring[1:], [_strip(1920, 6, top=1)] + _ring[1:], [_strip(1920, 600)] + _ring[1:],
         [_strip(1920, 6, under=True)] + _ring[1:], [_strip(1920, 6, rects=None)] + _ring[1:], _ring[1:]))
-_bar = lambda h: dict(title="openSkydive", viewable=True, width=640, height=h, rects=None, top_rects=None,
+_bar = lambda h: dict(title="Vayun", viewable=True, width=640, height=h, rects=None, top_rects=None,
                      pointer_in=None)
 checks["linux_ring_check: a bar the pill's height (48 px, 96 at 2x) passes; one GTK kept 200 px tall fails"] = (
     all(ok for ok, _ in ring_verdict(_ring + [_bar(48)])) and all(ok for ok, _ in ring_verdict(_ring + [_bar(96)]))

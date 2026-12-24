@@ -49,7 +49,7 @@ def run(item, record):
                 (menu / calc.name).symlink_to(calc)
                 env.update(XDG_DATA_DIRS=str(data), XDG_DATA_HOME=str(Path(out) / "user-data"))
                 env["DEMO_PRIVATE_XVFB"] = "1"
-                env["OPENSKYDIVE_RUN_LOGS"] = "off"
+                env["VAYUN_RUN_LOGS"] = "off"
                 result = subprocess.run([
                     sys.executable, str(run_demo.HERE / "run_demo.py"), "--worker", "--agent", "jiuwen",
                     "--items", item, "--runs", "0", "--seeds", "2" if item == "export" else "12", "--out", out,

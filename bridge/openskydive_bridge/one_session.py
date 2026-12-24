@@ -19,7 +19,7 @@ Each reply the server owes belongs to the side that asked for it, kept in order 
 * a brain's reply that talks and does not act is over for the brain at once: the server sends speech only as fast as it
   is spoken. The brain's next turn cuts the rest of it.
 
-With ``OPENSKYDIVE_EARLY_START`` the brain may ask during a sentence that began its task: the activity ends there as the
+With ``VAYUN_EARLY_START`` the brain may ask during a sentence that began its task: the activity ends there as the
 brain's, and the voice is told the whole sentence at its end (``SessionVoice._replay``).
 
 Context: compressed past 110,000 tokens back to 60,000. The brain starts again from a record past 100,000: a new start costs

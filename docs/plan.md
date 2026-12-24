@@ -1,4 +1,4 @@
-# openSkydive: design and build plan
+# Vayun: design and build plan
 
 Status: draft for approval, 2026-12-15. Nothing is built yet.
 Mock: https://claude.ai/artifact/CJGJ1NCxj77oiKeGEMRjGE
@@ -42,7 +42,7 @@ circle, label), `confirm` (see below), `paused`, `undone`, `done` (summary),
 `confirm` is `{type, task, id, question, allow, preview?, screen_text?, target?}`:
 
 - `question`: the bridge's own words, shown whole in the panel under the label
-  "openSkydive".
+  "Vayun".
 - `preview`: a picture of what is asked about, a `data:image/jpeg;base64,` or
   `data:image/png;base64,` URL of at most 98304 characters, up to 480 px on its
   long side (it may be an overview with a zoomed view of the target below). A

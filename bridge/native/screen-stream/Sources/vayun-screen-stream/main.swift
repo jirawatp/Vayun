@@ -1,4 +1,4 @@
-// openskydive-screen-stream: continuous macOS screen capture into POSIX shared memory.
+// vayun-screen-stream: continuous macOS screen capture into POSIX shared memory.
 //
 // Adapted from PR #6's skydive-capture (agent/native/Sources/skydive-capture). The reader is
 // bridge/openskydive_bridge/screen_stream.py; the layout below must match it.
@@ -19,7 +19,7 @@
 //   * With --cover-area the helper also reads, every 10 ms, the on-screen windows in front of the tracked window
 //     (CoreGraphics' window list, front to back) and publishes whether any of them overlaps that area (screen
 //     points), and whether the area lies on one display. Every window counts, transparent or not, except those
-//     of the app whose bundle id --cover-own names whose title is a --cover-pass one (openSkydive's click-through
+//     of the app whose bundle id --cover-own names whose title is a --cover-pass one (Vayun's click-through
 //     overlays), the system pointer, and the Dock's transparent backdrop away from its bar; it says so when the tracked window is not on screen. Guarded by its own sequence lock;
 //     the time is when the read began. A read that fails publishes nothing, so the reader sees the stamp age.
 //     --list-cover WINDOW --cover-area ... prints one such read with the windows that count, and exits.
@@ -55,7 +55,7 @@ enum H {  // header field offsets
     // frame): its arrival time, the newest published seq at that time, and how many idle callbacks came.
     static let confirmSeq = 184, confirmedSeq = 192, confirmedNS = 200, idleCount = 208
     // The app in front (``--front-own``): a sequence lock, its pid (0: none), when that read began, and flags
-    // (1: it is the app whose bundle id --front-own names, i.e. openSkydive's own bar).
+    // (1: it is the app whose bundle id --front-own names, i.e. Vayun's own bar).
     static let frontSeq = 216, frontPID = 224, frontNS = 232, frontFlags = 240
     // Windows over the area (``--cover-area``): a sequence lock, the state (kCover*), when that read began, how many
     // windows overlap the area, and the first of them (front-most): its window number and owner pid.
@@ -106,10 +106,10 @@ struct Options {
     var synthetic: (Int, Int)? = nil  // generate frames without ScreenCaptureKit (tests)
     var listDisplays = false
     var listWindows = false
-    var frontOwn: String? = nil  // publish the app in front; this bundle id is flagged as openSkydive's own
+    var frontOwn: String? = nil  // publish the app in front; this bundle id is flagged as Vayun's own
     var coverArea: CGRect? = nil  // publish the windows over this area (global points) in front of the tracked window
-    var coverOwn: String? = nil  // the bundle id of openSkydive, whose --cover-pass windows do not count
-    var coverPass: [String] = []  // titles of openSkydive's click-through overlays
+    var coverOwn: String? = nil  // the bundle id of Vayun, whose --cover-pass windows do not count
+    var coverPass: [String] = []  // titles of Vayun's click-through overlays
     var coverTest: String? = nil  // print coverIn on a made-up desktop (tests) and exit
     var listCover: CGWindowID? = nil  // print one cover read for this window and exit
 }
@@ -229,9 +229,9 @@ func windowBounds(_ id: CGWindowID) -> (CGRect, UInt64) {
     return (r, on ? kWinOnScreen : kWinOffScreen)
 }
 
-/// Which windows do not count as over the area: openSkydive's own click-through overlays, that is a window of the
+/// Which windows do not count as over the area: Vayun's own click-through overlays, that is a window of the
 /// app whose bundle id is `bundle` whose title is one of `passes` (the edge ring, the guide ink). A click goes through
-/// them. openSkydive's other windows count like any other: its bar and questions take clicks, and its mascot does while
+/// them. Vayun's other windows count like any other: its bar and questions take clicks, and its mascot does while
 /// the agent rests.
 final class OwnOverlays {
     let bundle: String?
@@ -345,7 +345,7 @@ func listed(_ w: [String: Any]) -> ListedWindow {
 
 /// What is over `area` (global points), given the windows in front of the tracked one (front to back), whether that
 /// window was on screen around the read, and the displays' bounds. Every window that overlaps the area counts,
-/// whatever its alpha or layer, and so does one whose bounds cannot be read; `passes` says which do not (openSkydive's
+/// whatever its alpha or layer, and so does one whose bounds cannot be read; `passes` says which do not (Vayun's
 /// click-through overlays, the system pointer and the Dock's backdrop).
 func coverIn(_ windows: [ListedWindow], area: CGRect, onScreen: Bool, displays: [CGRect],
              passes: (ListedWindow) -> Bool, detail: Bool = false) -> CoverRead {
@@ -590,7 +590,7 @@ final class FrameSlots {
         put64(H.confirmSeq, g &+ 2)
     }
 
-    /// The app in front as last read: its pid (0: none) and whether it is openSkydive's own bar. One writer (the
+    /// The app in front as last read: its pid (0: none) and whether it is Vayun's own bar. One writer (the
     /// front-app queue).
     func setFront(pid: UInt64, own: Bool, atNS: UInt64) {
         let g = get64(H.frontSeq)
@@ -698,7 +698,7 @@ final class LaunchServicesFront {
 /// A read that fails publishes nothing, so the stamp ages and the reader asks the system itself.
 func trackFront(_ slot: FrameSlots, own: String) {
     guard let ls = LaunchServicesFront() else {
-        FileHandle.standardError.write("openskydive-screen-stream: Launch Services front app calls not found\n".data(using: .utf8)!)
+        FileHandle.standardError.write("vayun-screen-stream: Launch Services front app calls not found\n".data(using: .utf8)!)
         return
     }
     let q = DispatchQueue(label: "front-app")

@@ -75,7 +75,7 @@ class RunTimesTest(unittest.TestCase):
         self.assertEqual(rows["median"], ["median", "1.25", "3.50", "3.00", "4.00", "8.25"])
 
     def test_reads_the_folder_the_run_logs_variable_names_and_limits_to_the_latest(self) -> None:
-        result = self.run_script("--limit", "1", env={"OPENSKYDIVE_RUN_LOGS": str(self.folder)})
+        result = self.run_script("--limit", "1", env={"VAYUN_RUN_LOGS": str(self.folder)})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("20261217-110000-42-000002", result.stdout)
         self.assertNotIn("20261217-100000-42-000001", result.stdout)
@@ -122,7 +122,7 @@ class RunTimesTest(unittest.TestCase):
         result = self.run_script(str(empty))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(str(empty), result.stderr)
-        off = self.run_script(env={"OPENSKYDIVE_RUN_LOGS": "off"})
+        off = self.run_script(env={"VAYUN_RUN_LOGS": "off"})
         self.assertNotEqual(off.returncode, 0)
         self.assertIn("off", off.stderr)
 

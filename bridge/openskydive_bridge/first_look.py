@@ -4,7 +4,7 @@ In the recorded demo runs (qa/demo/cassettes) the model's first call was a read 
 7 of 7 Haiku runs on the bench. When the user's request names exactly one running app with a window (by its whole name
 or the start of it, as ``choose_app`` says; Latin letters and digits around a name do not count), the bridge makes that
 read for it. An app the request
-does not name is never read, so nothing leaves the computer that the model would not have asked for; openSkydive
+does not name is never read, so nothing leaves the computer that the model would not have asked for; Vayun
 itself is never read. Otherwise, or when the read is refused (Private mode, a pause) or fails, the model reads as
 before.
 
@@ -20,7 +20,7 @@ import json
 import uuid
 import re
 
-OWN_APP = "openskydive"
+OWN_APP = "vayun"
 _QUOTED = r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\""
 _LINE = re.compile(rf"^({_QUOTED}) (\d+) window\(s\)((?:, also (?:{_QUOTED})(?:, (?:{_QUOTED}))*)?)$")
 

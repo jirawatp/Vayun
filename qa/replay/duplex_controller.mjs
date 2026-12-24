@@ -12,7 +12,7 @@ const controller = new Controller({
   }, clock: Date.now, newTaskId: () => "rows", render() {}, openPane() {}
 });
 controller.handle({type: "open"});
-const provider = process.env.OPENSKYDIVE_QA_QWEN_SCRIPT ? "qwen" : process.env.OPENSKYDIVE_LIVE_BACKEND;
+const provider = process.env.VAYUN_QA_QWEN_SCRIPT ? "qwen" : process.env.VAYUN_LIVE_BACKEND;
 controller.handle({type: "toggleLiveVoice", provider});
 
 createInterface({ input: process.stdin }).on("line", line => {

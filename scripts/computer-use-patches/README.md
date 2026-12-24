@@ -17,7 +17,7 @@ like any other.
 
 A patch's edits are not the user's own: when the pinned commit changes, setup undoes them (and removes the files a
 patch added) before it moves the checkout, then applies the patches again. It knows them by the tree it recorded
-in the checkout (`refs/openskydive/patched`), so this holds after the patches here have changed too.
+in the checkout (`refs/vayun/patched`), so this holds after the patches here have changed too.
 
 ## The patches
 
@@ -78,7 +78,7 @@ its own.
    this change. Delete the patch"; one that no longer applies names the commit it was made for. Upstream may fix
    the same thing another way (develop made the Swift property `private(set)`), and then the patch only stops
    applying: read the change upstream before you make it again.
-3. Check what openSkydive reads from the driver's output against the new commit: the bridge parses read results
+3. Check what Vayun reads from the driver's output against the new commit: the bridge parses read results
    and captions as text (`point_check.parse`, `window_frames`, `app_selector`). Run the live tests
    (`scripts/test-live.sh`) on each system.
 4. Run the tests above; CI's `driver-patches` job checks the result against the new commit.

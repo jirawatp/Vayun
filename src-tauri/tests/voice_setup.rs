@@ -1,10 +1,12 @@
 //! What cloud voice needs: which keys the bridge gets, what is missing, and how the models' download ends.
 
-use openskydive_lib::brain;
-use openskydive_lib::keys::KeyVault;
-use openskydive_lib::model_ref::ModelRef;
-use openskydive_lib::settings::{Settings, VoiceSource};
-use openskydive_lib::voice_setup::{credentials, download, in_use, key, models, on_open, KeyState, Models, NO_ANSWER};
+use vayun_lib::brain;
+use vayun_lib::keys::KeyVault;
+use vayun_lib::model_ref::ModelRef;
+use vayun_lib::settings::{Settings, VoiceSource};
+use vayun_lib::voice_setup::{credentials, in_use, key, on_open, KeyState, Models, NO_ANSWER};
+#[cfg(unix)]
+use vayun_lib::voice_setup::{download, models};
 use std::sync::Mutex;
 
 struct Vault(&'static [&'static str]);

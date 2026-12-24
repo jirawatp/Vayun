@@ -186,6 +186,17 @@ def walk(root: Path) -> list[Entry]:
     return sorted(entries, key=lambda entry: entry.parts)
 
 
+def local_wheel_records(site_packages: Path) -> list[Path]:
+    """uv may store the build machine's absolute path for our locally built driver wheel."""
+    return [
+        file
+        for info in site_packages.glob("openjiuwen_computeruse-*.dist-info")
+        if not is_link(str(info)) and info.is_dir()
+        for name in ("direct_url.json", "uv_cache.json")
+        if (file := info / name).is_file()
+    ]
+
+
 def plan(layout: Layout, entries: list[Entry]) -> dict[Rule, list[Entry]]:
     kept = [under(relative(layout, layout.site_packages) + folder) for folder in (NATIVE_HELPER, MLX_HEADERS)]
     claimed: dict[Rule, list[Entry]] = {rule: [] for rule in rules_for(layout)}
@@ -203,6 +214,10 @@ def plan(layout: Layout, entries: list[Entry]) -> dict[Rule, list[Entry]]:
             f"No file in {layout.root} matches these rules: {', '.join(unmatched)}. The runtime changed: update or drop "
             "the rule in scripts/prune_runtime.py."
         )
+    records = set(local_wheel_records(layout.site_packages))
+    if records:
+        metadata = Rule("local wheel metadata", "build paths", lambda entry: entry.path in records)
+        claimed[metadata] = [entry for entry in entries if metadata.matches(entry)]
     return claimed
 
 

@@ -116,13 +116,13 @@ REPEAT_ENDED = ("Not run: the repeated clicking the user agreed to has ended (a 
                 "instruction, its limits, or a click it does not cover); it is not asked about again here.")
 INTERRUPTED = "Not run: the task was interrupted before this step started. Check the screen again before acting."
 
-# Driver options openSkydive's own loops pass, through the driver patches (scripts/computer-use-patches): a click
+# Driver options Vayun's own loops pass, through the driver patches (scripts/computer-use-patches): a click
 # with no read after it (observe="none"), a read that does not wait for the last input to paint (settle="none").
 # Code from the model may not use them: it would not see what its click did. The loop's clicks reach the
 # Authorizer with their agreement (``agreed_click`` allows observe="none" there); its background check's read is
 # the bridge's own look (``may_look``), which does not come here.
 BRIDGE_ONLY = ("observe", "settle")
-BRIDGE_ONLY_NOTE = ("Not run: observe= and settle= are for openSkydive's own watch_and_click loop. Leave them out: "
+BRIDGE_ONLY_NOTE = ("Not run: observe= and settle= are for Vayun's own watch_and_click loop. Leave them out: "
                     "click, then read the result.")
 
 
@@ -239,7 +239,7 @@ _TAKES_BRIDGE_ONLY = frozenset({"click", "read"})
 _INDIRECT = frozenset({"partial", "partialmethod", "methodcaller", "__call__", "keywords"})
 SPELL_OUT_NOTE = ("Not run: in code that clicks or reads, write each argument of a call out by name, as "
                   "computer.click(target=...) or app.read(view=...): not through **, partial, methodcaller or "
-                  "__call__. openSkydive checks which options a click or a read is given.")
+                  "__call__. Vayun checks which options a click or a read is given.")
 
 
 def _literal_keys(value: ast.AST) -> bool:
@@ -531,7 +531,8 @@ class Authorizer:
         # A pause while the question is open invalidates the action, even if a
         # yes and a quick resume both arrive before the waiting task wakes.
         asked_at = self.holds
-        if asked and not await self._ask(title, taking_over, keys and not aimed_here, shown):
+        if asked and not await self._ask(self._gate.approval_title(title, code), taking_over,
+                                         keys and not aimed_here, shown):
             return NOT_RUN[self._gate.mode]
         await self._arbiter.admit()
         if asked and asked_at != self.holds:

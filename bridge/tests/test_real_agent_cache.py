@@ -73,7 +73,7 @@ def _marked(blocks) -> bool:
 
 
 async def _one_turn(address: str, model: str, monkeypatch) -> None:
-    env = {"ANTHROPIC_API_KEY": "k-test", "OPENSKYDIVE_PROVIDER": "anthropic", "OPENSKYDIVE_MODEL": model}
+    env = {"ANTHROPIC_API_KEY": "k-test", "VAYUN_PROVIDER": "anthropic", "VAYUN_MODEL": model}
     settings = replace(resolve("anthropic", model, env), api_base=address)
     monkeypatch.setattr(real_agent, "from_env", lambda _env: settings)
     agent = RealAgent(env)

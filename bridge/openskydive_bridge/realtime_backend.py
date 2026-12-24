@@ -3,7 +3,7 @@ from . import live_gemini, live_openai, live_openai_realtime, live_openrouter, l
 
 
 def create_backend(env, *, provider=None, video=False):
-    name = provider if provider is not None else env.get("OPENSKYDIVE_LIVE_BACKEND", "gemini")
+    name = provider if provider is not None else env.get("VAYUN_LIVE_BACKEND", "gemini")
     if name == "gemini":
         return live_gemini.GeminiLive(env)
     if name == "qwen":

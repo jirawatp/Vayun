@@ -25,23 +25,23 @@ def _args(argv=()):
 
 
 def test_the_jiuwen_agent_is_the_default_and_classic_runs_the_previous_one(monkeypatch):
-    monkeypatch.delenv("OPENSKYDIVE_AGENT", raising=False)
+    monkeypatch.delenv("VAYUN_AGENT", raising=False)
     assert type(bridge_main._agent(_args(), None)) is JiuwenAgent
     for default in ("", " ", "default", "Default", "jiuwen"):
-        monkeypatch.setenv("OPENSKYDIVE_AGENT", default)
+        monkeypatch.setenv("VAYUN_AGENT", default)
         assert type(bridge_main._agent(_args(), None)) is JiuwenAgent
     for classic in ("classic", " Classic "):
-        monkeypatch.setenv("OPENSKYDIVE_AGENT", classic)
+        monkeypatch.setenv("VAYUN_AGENT", classic)
         assert type(bridge_main._agent(_args(), None)) is RealAgent
     for unknown in ("fast", "jiuwenx", "classicx"):
         # A misspelt choice runs no agent, and each task fails with why (test_a_misspelt_agent_fails_each_task_...).
-        monkeypatch.setenv("OPENSKYDIVE_AGENT", unknown)
+        monkeypatch.setenv("VAYUN_AGENT", unknown)
         refused = bridge_main._agent(_args(), None)
         assert type(refused) is bridge_main.Refused
-        assert refused.reason.startswith(f"OPENSKYDIVE_AGENT='{unknown}' is not an agent")
-    monkeypatch.setenv("OPENSKYDIVE_AGENT", " Jiuwen ")
+        assert refused.reason.startswith(f"VAYUN_AGENT='{unknown}' is not an agent")
+    monkeypatch.setenv("VAYUN_AGENT", " Jiuwen ")
     assert type(bridge_main._agent(_args(), None)) is JiuwenAgent
-    assert chosen({"OPENSKYDIVE_AGENT": "jiuwen"}) and chosen({}) and not chosen({"OPENSKYDIVE_AGENT": "classic"})
+    assert chosen({"VAYUN_AGENT": "jiuwen"}) and chosen({}) and not chosen({"VAYUN_AGENT": "classic"})
 
 
 async def test_a_misspelt_agent_fails_each_task_with_why_and_the_bridge_stays_up(monkeypatch):
@@ -49,7 +49,7 @@ async def test_a_misspelt_agent_fails_each_task_with_why_and_the_bridge_stays_up
     Through the real Session each task now fails with the variable's own message, and nothing ran."""
     from .test_session import Overlay
 
-    monkeypatch.setenv("OPENSKYDIVE_AGENT", "jiuwn")
+    monkeypatch.setenv("VAYUN_AGENT", "jiuwn")
     overlay = Overlay(bridge_main._agent(_args(), None), confirm=False)
     try:
         for task in ("t1", "t2"):
@@ -58,14 +58,14 @@ async def test_a_misspelt_agent_fails_each_task_with_why_and_the_bridge_stays_up
         failures = overlay.of("failed")
         assert [f.fields["task"] for f in failures] == ["t1", "t2"]
         for failure in failures:
-            assert failure.fields["reason"].startswith("OPENSKYDIVE_AGENT='jiuwn' is not an agent: set it to 'classic'")
+            assert failure.fields["reason"].startswith("VAYUN_AGENT='jiuwn' is not an agent: set it to 'classic'")
             assert failure.fields["detail"] == "nothing changed"
     finally:
         await overlay.session.close()
 
 
 def test_the_demo_ignores_the_choice(monkeypatch):
-    monkeypatch.setenv("OPENSKYDIVE_AGENT", "jiuwen")
+    monkeypatch.setenv("VAYUN_AGENT", "jiuwen")
     assert type(bridge_main._agent(_args(argv=["--fake"]), None)).__name__ == "FakeAgent"
 
 
@@ -81,7 +81,7 @@ async def test_qwen_desktop_task_needs_only_dashscope(needs_computer_use, monkey
 
     wire = FakeWire([[act(1, "finish", answer="Ready")]])
     monkeypatch.setattr(live_brain, "QwenWire", lambda env: wire)
-    agent = JiuwenAgent({**ENV, "OPENSKYDIVE_RUN_LOGS": "off", "OPENSKYDIVE_LOCATE": "off"})
+    agent = JiuwenAgent({**ENV, "VAYUN_RUN_LOGS": "off", "VAYUN_LOCATE": "off"})
     try:
         agent._agent = agent._build()
         agent._agent.toolkit.connection = Connection()
@@ -631,7 +631,7 @@ async def test_a_stop_during_a_plan_returns_within_a_second(needs_computer_use):
 
 def _logged_agent(model: ScriptedModel, connection: Connection, folder) -> JiuwenAgent:
     """Built by its first run, as in the app, with the stand-in connection put in once it is."""
-    agent = JiuwenAgent({**model.env, "OPENSKYDIVE_RUN_LOGS": str(folder)})
+    agent = JiuwenAgent({**model.env, "VAYUN_RUN_LOGS": str(folder)})
     build = agent._build
 
     def built():
@@ -1104,14 +1104,14 @@ def test_the_agent_cursor_is_off_only_where_the_area_mode_can_run_and_an_explici
 def test_the_area_mode_is_possible_only_with_a_local_model_off_the_cpu_with_text_recognition(monkeypatch):
     from openskydive_bridge import screen_text
 
-    off = {"OPENSKYDIVE_LOCATE": "off"}
+    off = {"VAYUN_LOCATE": "off"}
     assert not area_possible(off, system="darwin")
-    assert not area_possible({"OPENSKYDIVE_LOCATE_DEVICE": "cpu"}, system="darwin")
+    assert not area_possible({"VAYUN_LOCATE_DEVICE": "cpu"}, system="darwin")
     monkeypatch.setattr(screen_text, "unavailable", lambda system=None: "RapidOCR is not installed")
     assert not area_possible({}, system="linux")
     monkeypatch.setattr(screen_text, "unavailable", lambda system=None: None)
     assert not area_possible(off, system="linux")
-    assert not area_possible({"OPENSKYDIVE_LOCATE_DEVICE": "cpu"}, system="linux")
+    assert not area_possible({"VAYUN_LOCATE_DEVICE": "cpu"}, system="linux")
 
 
 def test_the_cursor_setting_goes_into_the_drivers_launch_environment_and_keeps_the_rest():
@@ -1178,7 +1178,7 @@ def test_the_agents_gate_takes_every_option_the_authorizer_takes():
 async def test_once_the_run_has_read_its_last_instruction_it_takes_no_more(monkeypatch, brain, change):
     """After its last turn, the run clears the worker before it answers: words sent meanwhile are not taken (the
     app gives them back) instead of being said to be taken and then lost."""
-    agent = JiuwenAgent({"OPENSKYDIVE_BRAIN": brain, "OPENSKYDIVE_RUN_LOGS": "off"})
+    agent = JiuwenAgent({"VAYUN_BRAIN": brain, "VAYUN_RUN_LOGS": "off"})
     agent._agent = object()  # built
     turns, late = [], []
 

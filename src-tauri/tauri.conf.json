@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "openSkydive",
+  "productName": "Vayun",
   "version": "0.3.0",
-  "identifier": "dev.thinkflowlab.openskydive",
+  "identifier": "com.jirawatp.vayun",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -28,7 +28,8 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../bridge/openskydive_bridge": "bridge/openskydive_bridge"
+      "../bridge/openskydive_bridge/*.py": "bridge/openskydive_bridge/",
+      "../bridge/openskydive_bridge/providers.json": "bridge/openskydive_bridge/providers.json"
     },
     "macOS": {
       "minimumSystemVersion": "14.0",

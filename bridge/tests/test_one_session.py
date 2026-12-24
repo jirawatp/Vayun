@@ -82,11 +82,11 @@ class Ear:
 
 
 def session_on(server, **env):
-    return OneSession({"GEMINI_API_KEY": KEY, "OPENSKYDIVE_EARLY_START": "0", **env}, server.url)
+    return OneSession({"GEMINI_API_KEY": KEY, "VAYUN_EARLY_START": "0", **env}, server.url)
 
 
 def early_session(server):
-    return session_on(server, OPENSKYDIVE_EARLY_START="1")
+    return session_on(server, VAYUN_EARLY_START="1")
 
 
 async def hands_on(session):
@@ -1300,6 +1300,8 @@ async def test_what_the_voice_reads_out_is_played_and_can_call_nothing():
         ear = await Ear(session_on(server)).open()
         await ear.side.say("Tell them: done")
         await until(lambda: ear.of("turn_done"))
+        # The local turn can finish before the fake server reads the tool response.
+        await until(lambda: "c0" in server.last.answers)
         assert ear.kinds() == ["audio", "turn_done"] and server.last.turns[0].text == one_session.QUESTION + "Tell them: done"
         assert server.last.answers["c0"]["response"]["result"] == one_session.REFUSED and not server.wrong
 
@@ -1356,6 +1358,7 @@ async def test_the_step_named_in_the_reply_to_the_sentence_is_the_next_one_and_i
         turns = len(server.last.turns)
         reply = await brain.reply(5)
         assert [(c["name"], c["args"]) for c in reply.calls] == [("click", KEYS)]
+        await until(lambda: reply.calls[0]["id"] in server.last.answers)
         assert len(server.last.turns) == turns  # no second question
         assert server.last.answers[reply.calls[0]["id"]]["response"]["result"] == one_session.TAKEN and not server.wrong
         await app.session.close()
