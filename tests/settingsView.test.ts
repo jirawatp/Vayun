@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { defaultBindings, type Platform } from "../src/core/shortcuts";
 import { PROVIDER_LIST } from "../src/core/providers";
+import { decisionPicker } from "../src/settings/decisionPicker";
+import { thai } from "../src/settings/settingsCopy";
 import type { AppNotes, BrainId, BrainStatus, HistoryItem, KeyStatus, LocalModelStatus, Settings, SettingsApi, UpdateStatus } from "../src/settings/api";
 import { createSettingsView, type SettingsView } from "../src/settings/settingsView";
 
@@ -196,10 +198,106 @@ beforeEach(() => {
 });
 
 describe("navigation", () => {
+  it("opens MCP for connected users without hijacking explicit links", async () => {
+    api.settings.mcpEnabled = true;
+    await open("start");
+    expect(root.querySelector("h1")?.textContent).toBe("MCP connections");
+    expect(text()).toContain("Claude Code");
+    expect(text()).toContain("Cursor");
+    expect(root.querySelector(".decision-picker")).toBeNull();
+    await view.show("decision");
+    expect(root.querySelector(".decision-picker")).not.toBeNull();
+    await view.show("privacy");
+    expect(root.querySelector(".decision-picker")).toBeNull();
+    expect(byLabel("Private mode")).toBeTruthy();
+    await view.show("models");
+    expect(root.querySelector("h1")?.textContent).toBe("Models");
+    expect(api.saved).toEqual([]);
+  });
+
+  it("searches in either language, supports Enter and Escape and never searches personal values", async () => {
+    api.settings.decisionModel = "not-a-menu-term";
+    await open("mcp");
+    const input = root.querySelector<HTMLInputElement>("[type=search]")!;
+    const search = (q: string) => { input.value = q; input.dispatchEvent(new Event("input")); };
+    const results = () => [...root.querySelectorAll<HTMLElement>("nav button:not([hidden])")].map((b) => b.textContent);
+    search(api.settings.decisionModel);
+    expect(results()).toEqual([]);
+    search("ทดสอบ คีย์");
+    expect(results()).toEqual(["Decision model"]);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await flush();
+    expect(root.querySelector("h1")?.textContent).toBe("Decision model");
+    expect(input.value).toBe("");
+    search("claude");
+    expect(results()).toEqual(["MCP connections"]);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(results()).toHaveLength(9);
+    expect(api.saved).toEqual([]);
+    expect(api.testedDecisions).toHaveLength(0);
+  });
+
+  it("keeps the menu language separate from the task, provider and draft key", async () => {
+    api.settings.language = "th";
+    try {
+      await open("decision");
+      expect(root.querySelector("h1")?.textContent).toBe("โมเดลช่วยตัดสินใจ");
+      const menu = root.querySelector<HTMLSelectElement>("[name=settings-language]")!;
+      menu.value = "en";
+      menu.dispatchEvent(new Event("change"));
+      await flush();
+      expect(root.querySelector("h1")?.textContent).toBe("Decision model");
+      await open("mcp");
+      expect(root.querySelector("h1")?.textContent).toBe("MCP connections");
+      expect(api.saved).toEqual([]);
+      expect(api.storedKeys).toEqual([]);
+      expect(api.settings.language).toBe("th");
+    } finally {
+      localStorage.removeItem("vayun.settings.language");
+    }
+  });
+
+  it("never replaces a new pane with a prior slow load", async () => {
+    let release!: (entries: HistoryItem[]) => void;
+    api.history = () => new Promise((resolve) => { release = resolve; });
+    await open("mcp");
+    const loading = view.show("history");
+    await view.show("decision");
+    release([]);
+    await loading;
+    expect(root.querySelector("h1")?.textContent).toBe("Decision model");
+    expect(root.querySelector(".history")).toBeNull();
+  });
+
+  it("keeps a model draft if the active menu item is selected again", async () => {
+    await open("decision");
+    const input = byLabel<HTMLInputElement>("Model ID");
+    input.value = "my-model";
+    button("Decision model").click();
+    await flush();
+    expect(byLabel("Model ID")).toBe(input);
+    expect(input.value).toBe("my-model");
+    expect(api.saved).toEqual([]);
+  });
+
+  it("does not change panes when a private-mode save completes late", async () => {
+    await open("privacy");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const save = api.save.bind(api);
+    api.save = async (next) => { await held; await save(next); };
+    change(byLabel("Private mode"), true);
+    await view.show("shortcuts");
+    release();
+    await flush();
+    expect(api.settings.privateMode).toBe(true);
+    expect(root.querySelector("h1")?.textContent).toBe("Shortcuts");
+  });
+
   it("lists every pane and marks the open one", async () => {
     await open("models");
     const items = [...root.querySelectorAll("nav button")].map((b) => b.textContent);
-    expect(items).toEqual(["Models", "Appearance", "Shortcuts", "Privacy and safety", "Notes for one app", "History", "Updates"]);
+    expect(items).toEqual(["MCP connections", "Decision model", "Models", "Privacy and safety", "Appearance", "Shortcuts", "Notes for one app", "History", "Updates"]);
     expect(root.querySelector("nav [aria-current=page]")?.textContent).toBe("Models");
   });
 
@@ -491,7 +589,7 @@ describe("how tasks run", () => {
     await open("models");
     expect(picked()).toEqual(["configured"]);
     expect(row("configured").textContent).toContain("Cloud model");
-    expect(hint("configured")).toContain("More reliable, slower.");
+    expect(hint("configured")).toContain("Usually slower and more reliable.");
     expect(row("gemini-live").textContent).toContain("Experimental");
     expect(hint("gemini-live")).toContain("Faster, but it may get steps wrong.");
     expect(hint("gemini-live")).toContain("Google gets your request, window text and screenshots.");
@@ -620,7 +718,7 @@ describe("how tasks run", () => {
     api.brains = new Error("no answer");
     await open("models");
     expect(radio("gemini-live").disabled && radio("qwen-omni").disabled).toBe(true);
-    expect(text()).toContain("Streaming and Qwen Omni: not checked (no answer)");
+    expect(text()).toContain("Could not check Gemini Live and Qwen Omni. Try again.");
     expect(key().closest<HTMLElement>("[data-part=task-model-key]")?.hidden).toBe(true);
   });
 
@@ -1185,35 +1283,38 @@ describe("privacy and safety", () => {
     await open("privacy");
     change(byLabel("Private mode"), true);
     await flush();
+    await view.show("mcp");
     change(byLabel("Let other agents use Vayun (MCP)"), true);
     await flush();
     expect(api.saved.at(-1)).toMatchObject({ privateMode: true, mcpEnabled: true });
   });
 
   it("lets a trusted client ask first without changing which actions require approval", async () => {
-    await open("privacy");
+    await open("mcp");
     const host = byLabel<HTMLInputElement>("Ask in my MCP client first");
     expect(host.checked).toBe(false);
     expect(host.closest("label")?.textContent).toContain("Codex");
     change(host, true);
     await flush();
     expect(api.saved.at(-1)).toEqual({ ...DEFAULTS, mcpApprovals: true });
-    await view.show("privacy");
+    await view.show("mcp");
     expect(byLabel<HTMLInputElement>("Ask in my MCP client first").checked).toBe(true);
   });
 
   it("turns local status checks on and off independently of the planner and permissions", async () => {
-    await open("privacy");
+    await open("decision");
     const control = () => byLabel<HTMLInputElement>("Use the saved model for MCP plans");
     expect(control().checked).toBe(false);
     expect(control().closest("label")?.textContent).toContain("English and Thai");
+    await view.show("mcp");
     change(byLabel("Let other agents use Vayun (MCP)"), true);
     change(byLabel("Ask in my MCP client first"), true);
+    await view.show("decision");
     change(control(), true);
     await flush();
     const base = { ...DEFAULTS, mcpEnabled: true, mcpApprovals: true };
     expect(api.saved.at(-1)).toEqual({ ...base, localDecisionModel: true });
-    await view.show("privacy");
+    await view.show("decision");
     expect(control().checked).toBe(true);
     change(control(), false);
     await flush();
@@ -1227,7 +1328,7 @@ describe("MCP decision model", () => {
   const address = () => byLabel<HTMLInputElement>("Base URL");
   const key = () => byLabel<HTMLInputElement>("API key");
   const enabled = () => byLabel<HTMLInputElement>("Use the saved model for MCP plans");
-  const consent = () => byLabel<HTMLInputElement>("Allow Vayun to send short new status labels");
+  const consent = () => byLabel<HTMLInputElement>("Share status messages with");
   const vision = () => byLabel<HTMLInputElement>("Allow window screenshots for action choices");
   const revoke = () => button("Turn off screenshots now");
   const testKey = () => button("Test API key");
@@ -1240,13 +1341,44 @@ describe("MCP decision model", () => {
     await flush();
   };
 
+  it("shows the model groups, sharing choices and test result in Thai without translating the model or URL", async () => {
+    root.append(decisionPicker({
+      t: thai, api, settings: () => api.settings,
+      toggle: (label, hint) => {
+        const row = document.createElement("label");
+        row.textContent = label + hint;
+        return row;
+      },
+      apply: async () => true,
+    }));
+    expect([...root.querySelectorAll(".settings-group h2")].map((h) => h.textContent)).toEqual(["โมเดลที่บันทึกไว้", "เลือกโมเดล"]);
+    expect(text()).toContain("ใช้โมเดลนี้กับแผนงานผ่าน MCP");
+    const source = byLabel<HTMLSelectElement>("ผู้ให้บริการ");
+    source.value = "openai-decisions";
+    source.dispatchEvent(new Event("change"));
+    expect(byLabel<HTMLInputElement>("รหัสโมเดล").value).toBe("gpt-6-luna");
+    expect(byLabel<HTMLInputElement>("คีย์ API").type).toBe("password");
+    const notice = root.querySelector("#key-test-info")?.textContent;
+    expect(notice).toContain("https://api.openai.com/v1/decisions");
+    expect(notice).toContain("ไม่ส่งภาพหรือข้อมูลงาน");
+    expect(notice).toContain("อาจมีค่าบริการ API");
+    button("ทดสอบคีย์ API").click();
+    await flush();
+    expect(api.testedDecisions).toEqual([["openai-decisions", "", false, "gpt-6-luna"]]);
+    expect(text()).toContain("ทดสอบ Decisions API ผ่าน");
+    expect(byLabel<HTMLInputElement>("อนุญาตให้ส่งข้อความสถานะ").checked).toBe(false);
+    expect(byLabel<HTMLInputElement>("ให้โมเดลดูภาพหน้าต่าง").checked).toBe(false);
+    expect(api.saved).toEqual([]);
+  });
+
   it("offers only supported models and explains when status checks can run", async () => {
-    await open("privacy");
+    await open("decision");
     expect([...provider().options].map((option) => option.value)).toEqual([
       "builtin", "ollama", "lmstudio", "openai-decisions", "openai", "google", "deepseek", "openrouter", "custom",
     ]);
     expect(provider().value).toBe("builtin");
-    expect(text()).toContain("skip screenshots and stay off in Private mode");
+    expect(text()).toContain("checks status using text only");
+    expect(text()).toContain("It pauses in Private mode.");
     expect(key().closest("label")?.hidden).toBe(true);
     expect(model().closest("label")?.hidden).toBe(true);
     expect(button("Apply model").hidden).toBe(true);
@@ -1259,7 +1391,7 @@ describe("MCP decision model", () => {
   it("suggests Luna for Decisions and preserves the editable model ID on apply and reselect", async () => {
     Object.assign(api.settings, { decisionProvider: "openai", decisionModel: "chosen", decisionVision: true });
     api.decisionDestinations.push(["openai-decisions", ""]);
-    await open("privacy");
+    await open("decision");
     expect([...provider().options].map((option) => option.text).filter((name) => name.startsWith("OpenAI")))
       .toEqual(["OpenAI · Decisions", "OpenAI · Chat Completions"]);
     expect(provider().value).toBe("openai");
@@ -1284,7 +1416,7 @@ describe("MCP decision model", () => {
 
   it("warns about costs and tests the draft Decisions model once per click without changing permissions", async () => {
     api.settings.privateMode = true;
-    await open("privacy");
+    await open("decision");
     select("openai-decisions");
     const notice = () => root.querySelector("#key-test-info")?.textContent;
     expect(notice()).toContain("https://api.openai.com/v1/decisions");
@@ -1322,7 +1454,7 @@ describe("MCP decision model", () => {
   });
 
   it("rejects malformed Decisions model IDs before a test or a save", async () => {
-    await open("privacy");
+    await open("decision");
     select("openai-decisions");
     change(consent(), true);
     for (const invalid of ["", "invalid name", "https://example.test", "a".repeat(129)]) {
@@ -1338,7 +1470,7 @@ describe("MCP decision model", () => {
   });
 
   it("requires a fresh test after the model changes while the Decisions request is pending", async () => {
-    await open("privacy");
+    await open("decision");
     select("openai-decisions");
     let resolve!: () => void;
     let calls = 0;
@@ -1356,7 +1488,7 @@ describe("MCP decision model", () => {
   });
 
   it("only checks credentials for Chat Completions and prevents a paid probe under a stale notice", async () => {
-    await open("privacy");
+    await open("decision");
     select("openai");
     expect(text()).toContain("https://api.openai.com/v1/models");
     expect(text()).toContain("No screenshots or model runs");
@@ -1377,7 +1509,7 @@ describe("MCP decision model", () => {
     ["key_request", "rejected the test request"],
     ["key_timeout", "test timed out"],
   ])("explains %s without saving, retrying or falling back to Luna", async (code, message) => {
-    await open("privacy");
+    await open("decision");
     select("openai-decisions");
     change(model(), "edited-model");
     const calls: string[] = [];
@@ -1391,7 +1523,7 @@ describe("MCP decision model", () => {
   });
 
   it("only tests displayed HTTPS endpoints and gives a qualified result for custom servers", async () => {
-    await open("privacy");
+    await open("decision");
     for (const id of ["builtin", "ollama", "lmstudio", "custom"]) {
       select(id);
       expect(testKey().closest("[hidden]")).not.toBeNull();
@@ -1419,7 +1551,7 @@ describe("MCP decision model", () => {
   });
 
   it.each(["key", "provider", "address"])("drops late test results after a change of %s", async (field) => {
-    await open("privacy");
+    await open("decision");
     select("custom");
     change(address(), "https://one.example/v1");
     let resolve!: () => void;
@@ -1440,7 +1572,7 @@ describe("MCP decision model", () => {
   });
 
   it("shows fixed messages for key errors and never echoes an unexpected provider error", async () => {
-    await open("privacy");
+    await open("decision");
     select("openai");
     api.testDecisionKey = async () => { throw "key_missing"; };
     testKey().click();
@@ -1461,7 +1593,7 @@ describe("MCP decision model", () => {
   });
 
   it("saves a separate opt-in for a local vision model and keeps it paused in Private mode", async () => {
-    await open("privacy");
+    await open("decision");
     select("ollama");
     change(model(), "local-vision");
     expect(vision().checked).toBe(false);
@@ -1477,8 +1609,10 @@ describe("MCP decision model", () => {
     expect(revoke().hidden).toBe(false);
     expect(enabled().closest("label")?.textContent).toContain("screenshot choices allowed");
     change(enabled(), true);
+    await view.show("privacy");
     change(byLabel("Private mode"), true);
     await flush();
+    await view.show("decision");
     expect(vision().checked).toBe(true);
     expect(enabled().closest("label")?.textContent).toContain("Paused in Private mode");
     expect(api.settings).toMatchObject({ privateMode: true, decisionVision: true, localDecisionModel: true });
@@ -1488,7 +1622,7 @@ describe("MCP decision model", () => {
   });
 
   it("suggests an editable OpenAI vision model only for new choices and waits for consent", async () => {
-    await open("privacy");
+    await open("decision");
     api.decisionDestinations.push(["openai", ""]);
     select("openai");
     expect(model().value).toBe("gpt-5.4-mini");
@@ -1511,7 +1645,7 @@ describe("MCP decision model", () => {
 
   it("never infers permission to share screenshots from permission to send status labels", async () => {
     api.decisionDestinations.push(["openai", ""]);
-    await open("privacy");
+    await open("decision");
     select("openai");
     change(model(), "example");
     expect(vision().closest("label")?.textContent).toContain("https://api.openai.com/v1");
@@ -1535,7 +1669,7 @@ describe("MCP decision model", () => {
   });
 
   it("drops screenshot consent on edits to the provider, model or endpoint", async () => {
-    await open("privacy");
+    await open("decision");
     select("ollama");
     change(model(), "local");
     change(vision(), true);
@@ -1559,7 +1693,7 @@ describe("MCP decision model", () => {
 
   it("does not show a revoked permission as off when the save fails", async () => {
     Object.assign(api.settings, { decisionProvider: "ollama", decisionModel: "local", decisionVision: true });
-    await open("privacy");
+    await open("decision");
     api.rejectWith = "Could not save";
     revoke().click();
     await flush();
@@ -1570,7 +1704,7 @@ describe("MCP decision model", () => {
 
   it("keeps screenshot sharing off when a main model save overlaps revocation", async () => {
     Object.assign(api.settings, { decisionProvider: "ollama", decisionModel: "local", decisionVision: true });
-    await open("privacy");
+    await open("decision");
     const save = api.save.bind(api);
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
@@ -1590,7 +1724,7 @@ describe("MCP decision model", () => {
 
   it.each(["ollama", "lmstudio"])("saves %s separately and keeps the current on/off choice", async (id) => {
     api.decisionKeyStatus = async () => { throw Error("No key needed"); };
-    await open("privacy");
+    await open("decision");
     select(id);
     expect(key().closest("label")?.hidden).toBe(true);
     expect(text()).toContain("No key required");
@@ -1602,7 +1736,7 @@ describe("MCP decision model", () => {
     await apply();
     expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: id, decisionModel: "model:3b" });
     expect(text()).toContain("Turn on the switch above");
-    await view.show("privacy");
+    await view.show("decision");
     expect(provider().value).toBe(id);
     expect(model().value).toBe("model:3b");
     expect(enabled().closest("label")?.textContent).toContain(id === "ollama" ? "Ollama" : "LM Studio");
@@ -1616,7 +1750,7 @@ describe("MCP decision model", () => {
 
   it("requires explicit consent and a separate key, and keeps it out of settings and the main model", async () => {
     api.settings.localDecisionModel = true;
-    await open("privacy");
+    await open("decision");
     select("openai");
     model().value = "fast-model";
     expect(key().type).toBe("password");
@@ -1653,7 +1787,7 @@ describe("MCP decision model", () => {
     let answer!: (found: boolean) => void;
     const first = new Promise<boolean>((resolve) => { answer = resolve; });
     api.decisionKeyStatus = async (id) => id === "deepseek" ? first : false;
-    await open("privacy");
+    await open("decision");
     select("deepseek");
     change(consent(), true);
     key().value = crypto.randomUUID();
@@ -1678,7 +1812,7 @@ describe("MCP decision model", () => {
   });
 
   it("rejects invalid addresses without storing a key or saving the model", async () => {
-    await open("privacy");
+    await open("decision");
     select("custom");
     model().value = "example";
     for (const url of ["http://host.example", "http://localhost.example", "https://user@host.example", "https://host.example/v1?q=1",
@@ -1692,7 +1826,7 @@ describe("MCP decision model", () => {
   });
 
   it.each(["localhost", "127.0.0.1", "[::1]"])("permits keyless HTTP on %s but requires a key for HTTPS", async (host) => {
-    await open("privacy");
+    await open("decision");
     select("custom");
     model().value = "example";
     change(address(), `http://${host}:8100/v1`);
@@ -1709,7 +1843,7 @@ describe("MCP decision model", () => {
 
   it("conceals a rejected credential even if the vault includes it in an error", async () => {
     api.storeDecisionKey = async (_, __, pasted) => { throw Error(pasted); };
-    await open("privacy");
+    await open("decision");
     select("openrouter");
     model().value = "provider/model";
     change(consent(), true);
@@ -1724,11 +1858,19 @@ describe("MCP decision model", () => {
 
   it("saves on top of concurrent privacy edits without enabling the model", async () => {
     await open("privacy");
+    const save = api.save.bind(api);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    api.save = async (next) => { await held; await save(next); };
+    change(byLabel("Ask before every click or keystroke"), true);
+    await view.show("mcp");
+    change(byLabel("Let other agents use Vayun (MCP)"), true);
+    await view.show("decision");
     select("ollama");
     model().value = "small";
-    change(byLabel("Ask before every click or keystroke"), true);
-    change(byLabel("Let other agents use Vayun (MCP)"), true);
-    await apply();
+    button("Apply model").click();
+    release();
+    await flush();
     expect(api.settings).toEqual({ ...DEFAULTS, confirmAll: true, mcpEnabled: true, decisionProvider: "ollama", decisionModel: "small" });
   });
 });

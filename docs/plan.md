@@ -30,8 +30,10 @@ event protocol.
 3. **Python bridge.** Wraps computer-use's `create_agent`. Prints one JSON
    event per line on stdout and reads commands on stdin. Also hosts the MCP
    server.
-4. **Settings window.** Models, Appearance, Shortcuts, Privacy and safety,
-   History.
+4. **Settings window.** The sidebar groups nine pages and supports menu search in English and Thai.
+   - **Agents & models** groups MCP connections, Decision model and Models.
+   - **Preferences** groups Privacy and safety, Appearance and Shortcuts.
+   - **Data & app** groups Notes for one app, History and Updates.
 
 ### Events (bridge to overlay)
 
@@ -134,10 +136,11 @@ The one-line short form, for the command line and MCP, is `provider/model`.
 Providers: OpenRouter, Anthropic, OpenAI, Google, Ollama, LM Studio, and a
 custom OpenAI-compatible URL.
 
-**MCP server.** Off by default, with a switch in Settings. Any MCP client
-(Claude Code, Codex, Cursor) can call: `run_task`, `task_status`, `stop`,
-`set_mode`, `guide_point`, `observe`. Every call goes through the same
-confirmation and mode rules as the overlay.
+**MCP server.** Off by default. **Settings → MCP connections** controls access for Codex,
+Claude Code, Cursor and other compatible stdio clients, and where to answer permission questions.
+The [MCP guide](mcp.md) lists the tools for Drive and handoff. Every call follows the overlay's
+confirmation and mode rules. **Settings → Decision model** configures an optional helper for
+`run_plan`. The calling agent still plans the work.
 
 **Privacy.** The agent sees only the app you are using unless you allow the
 whole screen. Speech is turned into text on the computer. First run says what

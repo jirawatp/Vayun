@@ -1381,7 +1381,7 @@ fn show_welcome(app: &AppHandle) {
 /// Async: building a window from a sync command can deadlock on Windows.
 #[tauri::command]
 async fn open_settings(app: AppHandle, pane: Option<String>) {
-    show_settings(&app, pane.as_deref().unwrap_or("models"));
+    show_settings(&app, pane.as_deref().unwrap_or("start"));
 }
 
 // ---- windows, tray, shortcuts ---------------------------------------------
@@ -1871,7 +1871,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     .on_menu_event(|app, event| match event.id.as_ref() {
         "open" | "about" => shortcut_fired(app, "toggle"),
         "history" => show_settings(app, "history"),
-        "settings" => show_settings(app, "models"),
+        "settings" => show_settings(app, "start"),
         "welcome" => show_welcome(app),
         "update" => {
             if let Err(error) = open_update(app.state::<Core>()) {

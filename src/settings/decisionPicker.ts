@@ -2,10 +2,12 @@ import { PROVIDER_LIST } from "../core/providers";
 import { el } from "../ui/dom";
 import type { Settings, SettingsApi } from "./api";
 import { modelField } from "./modelPicker";
+import { english, type SettingsCopy } from "./settingsCopy";
 
 type Choice = Pick<Settings, "decisionProvider" | "decisionModel" | "decisionAddress" | "decisionVision">;
 
 interface Options {
+  t?: SettingsCopy;
   api: Pick<SettingsApi, "decisionKeyStatus" | "storeDecisionKey" | "testDecisionKey">;
   settings(): Settings;
   toggle(label: string, hint: string): HTMLElement;
@@ -26,25 +28,26 @@ const providers = choices.flatMap((id) => {
 });
 const listed = (id: string) => providers.find((p) => p.id === id);
 const validModel = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_./:+@-]{0,127}$/.test(name) && !name.includes("://");
-const modelError = "Enter a model ID of up to 128 characters without spaces.";
 
 // Never render an exception, provider response or other untrusted text next to the credential.
-function testFailure(code: unknown): string {
+function testFailure(code: unknown, t: SettingsCopy): string {
   switch (code) {
-    case "key_missing": return "Paste an API key or use a destination with a saved key.";
-    case "key_invalid": return "The key was rejected. Check it and try again.";
-    case "key_denied": return "Access denied. Check the key’s permissions for this endpoint.";
-    case "key_limited": return "The provider limited this request. Try again later.";
-    case "key_model": return "This model is unavailable for Decisions. Check the Model ID and your access.";
-    case "key_response": return "The model did not return the expected test answer.";
-    case "key_quota": return "Check your API quota and billing settings.";
-    case "key_request": return "The provider rejected the test request.";
-    case "key_timeout": return "The test timed out. The provider may have received the request.";
-    case "key_address": return "Check the provider and HTTPS base URL.";
-    case "key_keychain": return "Could not read the saved key. Check your system keychain.";
-    case "key_busy": return "Another check is in progress. Try again shortly.";
-    case "key_unavailable": return "Could not complete the test. Check the address and connection.";
-    default: return "Could not verify this key. Try again later.";
+    case "key_missing": return t("Paste an API key to test it.", "วางคีย์ API ที่ต้องการทดสอบ");
+    case "key_invalid": return t("The key was rejected. Check it and try again.", "ผู้ให้บริการไม่รับคีย์นี้ ตรวจสอบคีย์แล้วลองอีกครั้ง");
+    case "key_denied": return t("Check that this key can access the service.", "ตรวจสอบว่าคีย์นี้มีสิทธิ์ใช้บริการที่เลือก");
+    case "key_limited": return t("Too many requests. Try again later.", "ส่งคำขอถี่เกินไป ลองใหม่ภายหลัง");
+    case "key_model": return t("This model is unavailable for Decisions. Check the Model ID and your access.",
+      "ใช้รุ่นนี้กับ Decisions ไม่ได้ ตรวจสอบรหัสโมเดลและสิทธิ์การใช้งาน");
+    case "key_response": return t("The model did not return the expected test answer.", "โมเดลตอบไม่ตรงกับคำตอบทดสอบที่คาดไว้");
+    case "key_quota": return t("Check your API quota and billing settings.", "ตรวจสอบโควตา API และการชำระเงิน");
+    case "key_request": return t("The provider rejected the test request.", "ผู้ให้บริการปฏิเสธคำขอทดสอบ");
+    case "key_timeout": return t("The test timed out. The provider may have received the request.",
+      "หมดเวลารอผลทดสอบ ผู้ให้บริการอาจได้รับคำขอแล้ว");
+    case "key_address": return t("Check the provider and HTTPS base URL.", "ตรวจสอบผู้ให้บริการและที่อยู่ HTTPS");
+    case "key_keychain": return t("Could not read the saved key. Check your system keychain.", "อ่านคีย์ที่บันทึกไว้ไม่ได้ ตรวจสอบที่เก็บคีย์ของระบบ");
+    case "key_busy": return t("Wait for the current test to finish.", "รอให้การทดสอบที่กำลังทำอยู่เสร็จก่อน");
+    case "key_unavailable": return t("Check the server address and connection.", "ตรวจสอบที่อยู่เซิร์ฟเวอร์และการเชื่อมต่อ");
+    default: return t("Could not verify this key. Try again later.", "ตรวจสอบคีย์ไม่ได้ ลองใหม่ภายหลัง");
   }
 }
 
@@ -60,23 +63,28 @@ function validBase(address: string): boolean {
 }
 
 /** Editing the draft never switches the provider or changes the main model. */
-export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLElement {
+export function decisionPicker({ api, settings, toggle, apply, t = english }: Options): HTMLElement {
+  const modelError = t("Enter a model ID of up to 128 characters without spaces.", "ใส่รหัสโมเดลไม่เกิน 128 ตัวอักษร โดยไม่เว้นวรรค");
+  const keyError = t("Enter the API key without spaces or line breaks.", "ใส่คีย์ API โดยไม่เว้นวรรคหรือขึ้นบรรทัดใหม่");
+  const charges = t("API charges may apply.", "อาจมีค่าบริการ API");
+  const custom = t("Custom server", "เซิร์ฟเวอร์ที่กำหนดเอง");
   const active = el("div");
   const selector = el("select", { name: "decisionProvider" }, [
-    el("option", { value: "builtin" }, ["Built-in · Offline"]),
-    ...providers.map((p) => el("option", { value: p.id }, [p.name])),
+    el("option", { value: "builtin" }, [t("Built-in · Offline", "ตัวช่วยในเครื่อง · ออฟไลน์")]),
+    ...providers.map((p) => el("option", { value: p.id }, [p.id === "custom" ? custom : p.name])),
   ]);
   const text = { type: "text", spellcheck: "false", autocomplete: "off" };
   const address = el("input", { ...text, placeholder: "https://server.example/v1" });
-  const addressRow = modelField("Base URL", address, el("span", { class: "hint" }, [
-    "OpenAI-compatible server. Use HTTPS or HTTP on localhost. Leave out credentials and query parameters.",
+  const addressRow = modelField(t("Base URL", "ที่อยู่เซิร์ฟเวอร์"), address, el("span", { class: "hint" }, [
+    t("Use an OpenAI-compatible HTTPS server or localhost. Leave out keys and query parameters.",
+      "ใช้เซิร์ฟเวอร์ HTTPS ที่รองรับ OpenAI หรือ localhost ใส่เฉพาะที่อยู่โดยไม่แนบคีย์หรือพารามิเตอร์"),
   ]));
   const model = el("input", text);
-  const modelRow = modelField("Model ID", model);
+  const modelRow = modelField(t("Model ID", "รหัสโมเดล"), model);
   const key = el("input", { ...text, type: "password" });
   const note = el("span", { class: "hint", role: "status" });
-  const keyRow = modelField("API key", key, note);
-  const test = el("button", { class: "btn", type: "button", "aria-describedby": "key-test-info" }, ["Test API key"]);
+  const keyRow = modelField(t("API key", "คีย์ API"), key, note);
+  const test = el("button", { class: "btn", type: "button", "aria-describedby": "key-test-info" }, [t("Test API key", "ทดสอบคีย์ API")]);
   const testInfo = el("span", { class: "hint", id: "key-test-info" });
   const testStatus = el("span", { role: "status" });
   const keyTest = el("div", { class: "decision-test" }, [test, el("div", {}, [testInfo, testStatus])]);
@@ -86,15 +94,15 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
   const vision = el("input", { type: "checkbox", name: "decisionVision", autocomplete: "off" });
   const visionNote = el("span", { class: "hint" });
   const pictures = el("label", { class: "decision-consent vision-consent" }, [
-    vision, el("span", {}, [el("strong", {}, ["Allow window screenshots for action choices"]), visionNote]),
+    vision, el("span", {}, [el("strong", {}, [t("Allow window screenshots for action choices", "ให้โมเดลดูภาพหน้าต่างเพื่อเลือกขั้นตอนถัดไป")]), visionNote]),
   ]);
-  const revoke = el("button", { class: "btn link", type: "button" }, ["Turn off screenshots now"]);
+  const revoke = el("button", { class: "btn link", type: "button" }, [t("Turn off screenshots now", "หยุดส่งภาพทันที")]);
   const about = el("p", { class: "hint" });
   const error = el("p", { class: "alert", "aria-live": "assertive" });
   const saved = el("p", { class: "ok", role: "status" });
-  const submit = el("button", { class: "btn primary", type: "submit" }, ["Apply model"]);
+  const submit = el("button", { class: "btn primary", type: "submit" }, [t("Apply model", "บันทึกโมเดล")]);
   const fields = el("fieldset", {}, [
-    modelField("Provider", selector), addressRow, modelRow, keyRow, keyTest, about, share, pictures, error, submit, saved,
+    modelField(t("Provider", "ผู้ให้บริการ"), selector), addressRow, modelRow, about, keyRow, keyTest, share, pictures, error, submit, saved,
   ]);
   const form = el("form", { class: "model-picker" }, [fields]);
   const base = () => selector.value === "custom" ? address.value.trim() : "";
@@ -106,13 +114,18 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     const { decisionProvider: id, decisionModel: name, decisionAddress: url, decisionVision, privateMode } = settings();
     const to = listed(id)?.address ?? url;
     const allowed = id !== "builtin" && decisionVision === true;
+    const provider = id === "custom" ? custom : listed(id)?.name ?? custom;
     const hint = id === "builtin" ?
-      "Built-in · Checks English and Thai status messages offline. For screenshot choices, select a vision model below." :
-      `${listed(id)?.name ?? "Custom server"} · ${name} at ${to}. ` +
-      (allowed ? "Status checks and screenshot choices allowed. " : "Status checks only. Screenshots off. ") +
-      (to.startsWith("https://") ? "API charges may apply." : "");
+      t("Built-in · Checks English and Thai status messages offline. No screenshots.",
+        "ตัวช่วยในเครื่อง · ตรวจข้อความสถานะไทยและอังกฤษแบบออฟไลน์ ไม่ใช้ภาพหน้าจอ") :
+      `${provider} · ${name} · ${to} ` +
+      (allowed ? t("Status checks and screenshot choices allowed.", "อนุญาตให้ตรวจสถานะและดูภาพหน้าต่าง") :
+        t("Status checks only. Screenshots off.", "ตรวจเฉพาะข้อความสถานะ ปิดการส่งภาพ")) +
+      (to.startsWith("https://") ? ` ${charges}` : "");
     revoke.hidden = !allowed;
-    active.replaceChildren(toggle("Use the saved model for MCP plans", privateMode ? `Paused in Private mode. ${hint}` : hint), revoke);
+    const pause = t("Paused in Private mode.", "พักการใช้ตัวช่วยในโหมดส่วนตัว");
+    active.replaceChildren(toggle(t("Use the saved model for MCP plans", "ใช้โมเดลนี้กับแผนงานผ่าน MCP"),
+      privateMode ? `${pause} ${hint}` : hint), revoke);
   }
 
   // A new destination or model always requires a new checkmark, even before Apply.
@@ -122,9 +135,9 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     vision.checked = restore && !pictures.hidden && settings().decisionVision === true;
     approved = vision.checked ? scope() : "";
     visionNote.textContent = pictures.hidden ? "" :
-      `For each choice, send one app-window screenshot, the goal and option descriptions to ${to}. ` +
-      "They may contain private data. Private mode blocks sharing. Your approval rules still apply." +
-      (to.startsWith("https://") ? " API charges may apply." : "");
+      t(`Each choice sends one window image, the goal and option descriptions to ${to}. These may contain private data. Your approval rules still apply.`,
+        `แต่ละครั้งจะส่งภาพหน้าต่าง 1 ภาพ เป้าหมาย และคำอธิบายตัวเลือกไปยัง ${to} ซึ่งอาจมีข้อมูลส่วนตัว ยังต้องขออนุญาตตามที่คุณตั้งไว้`) +
+      (to.startsWith("https://") ? ` ${charges}` : "");
   }
 
   let revision = 0;
@@ -159,14 +172,15 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     const pasted = key.value.trim();
     if (key.value && !/^[!-~]{1,1280}$/.test(pasted)) {
       testStatus.className = "alert";
-      testStatus.textContent = "Enter the API key without spaces or line breaks.";
+      testStatus.textContent = keyError;
       key.focus();
       return;
     }
     const checked = ++testRevision;
     test.disabled = true;
     testStatus.className = "hint";
-    testStatus.textContent = id === DECISIONS ? "Testing the selected model…" : "Checking key…";
+    testStatus.textContent = id === DECISIONS ? t("Testing the selected model…", "กำลังทดสอบโมเดลที่เลือก…") :
+      t("Checking key…", "กำลังตรวจสอบคีย์…");
     const current = () => checked === testRevision && id === selector.value && url === base()
       && name === model.value.trim() && pasted === key.value.trim();
     try {
@@ -174,14 +188,15 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
       if (!current()) return;
       testStatus.className = "ok";
       testStatus.textContent = id === DECISIONS ?
-        "Decisions API test passed. The selected model returned the expected answer." :
+        t("Decisions API test passed. The model answered correctly.", "ทดสอบ Decisions API ผ่าน โมเดลตอบถูกต้อง") :
         id === "custom" ?
-        "The server accepted the request. Some servers list models without checking the key." :
-        "Key check passed. Access to run the selected model is still unverified.";
+          t("The server accepted the request. Some servers list models without checking the key.",
+            "เซิร์ฟเวอร์รับคำขอแล้ว บางเซิร์ฟเวอร์แสดงรายชื่อโมเดลได้โดยไม่ตรวจคีย์") :
+          t("Key check passed. Access to run the selected model is still unverified.", "คีย์ผ่านการตรวจสอบแล้ว ยังไม่ได้ทดสอบเรียกโมเดลที่เลือก");
     } catch (code) {
       if (!current()) return;
       testStatus.className = "alert";
-      testStatus.textContent = testFailure(code);
+      testStatus.textContent = testFailure(code, t);
     } finally {
       if (!current()) clearTest();
       test.disabled = false;
@@ -192,9 +207,10 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     if (keyRow.hidden) return;
     const checked = ++revision;
     void api.decisionKeyStatus(selector.value, base()).then((found) => {
-      if (revision === checked && found) note.textContent = "Key saved for this destination. Paste a new one to replace it.";
+      if (revision === checked && found) note.textContent = t("Key saved for this destination. Leave blank to keep it.",
+        "มีคีย์สำหรับปลายทางนี้แล้ว เว้นว่างเพื่อใช้คีย์เดิม");
     }, () => {
-      if (revision === checked) note.textContent = "Could not check the system keychain.";
+      if (revision === checked) note.textContent = t("Could not check the system keychain.", "ตรวจสอบที่เก็บคีย์ของระบบไม่ได้");
     });
   }
 
@@ -209,19 +225,21 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     const remote = to.startsWith("https://") && (selector.value !== "custom" || validBase(to));
     keyRow.hidden = keyTest.hidden = share.hidden = !remote;
     const path = selector.value === "openrouter" ? "key" : "models";
+    const checkURL = `${to.replace(/\/+$/, "")}/${path}`;
     testInfo.textContent = selector.value === DECISIONS ?
-      `Send one short test question to ${to}/decisions using the Model ID above and the entered or saved key. ` +
-      "API charges may apply. No screenshots or task data are sent." :
-      remote ?
-      `Send the entered or saved key to ${to.replace(/\/+$/, "")}/${path}. No screenshots or model runs.` : "";
-    note.textContent = "Click Apply model to save this key in the system keychain.";
-    disclosure.textContent = remote ? `Allow Vayun to send short new status labels to ${to} when enabled. API charges may apply.` : "";
-    about.textContent = selector.value === DECISIONS ?
-      "Decisions defaults to GPT-6 Luna. Both OpenAI options share one decision key, separate from your main planner." :
-      selector.value === "openai" ?
-      "GPT-5.4 mini supports window images. Both OpenAI options share one decision key, separate from your main planner." :
+      t(`Uses the entered or saved key to test this model with one question at ${to}/decisions. No screenshots or task data.`,
+        `ใช้คีย์ที่กรอกหรือคีย์เดิมทดสอบโมเดลด้วยคำถาม 1 ข้อที่ ${to}/decisions ไม่ส่งภาพหรือข้อมูลงาน`) + ` ${charges}` :
+      remote ? t(`Checks the entered or saved key at ${checkURL}. No screenshots or model runs.`,
+        `ตรวจสอบคีย์ที่กรอกหรือคีย์เดิมที่ ${checkURL} ไม่ส่งภาพหรือเรียกโมเดล`) : "";
+    note.textContent = t("Test before saving. Apply model saves this key in the system keychain.",
+      "ทดสอบก่อนได้ คีย์จะถูกเก็บในระบบจัดการรหัสผ่านของเครื่องเมื่อกดบันทึกโมเดล");
+    disclosure.textContent = remote ? t(`Share status messages with ${to} when enabled. ${charges}`,
+      `อนุญาตให้ส่งข้อความสถานะสั้น ๆ ไปยัง ${to} ${charges}`) : "";
+    about.textContent = selector.value === DECISIONS || selector.value === "openai" ?
+      t("Both OpenAI options share a key separate from your main model.", "ทั้งสองตัวเลือกของ OpenAI ใช้คีย์ร่วมกัน แยกจากคีย์โมเดลหลัก") :
       to.startsWith("http://") && validBase(to) ?
-      `Start the model server at ${to} for status checks. No key required.` : "";
+        t(`Start the model server at ${to}. No key required.`, `เปิดเซิร์ฟเวอร์โมเดลที่ ${to} ได้เลย ไม่ต้องใช้คีย์`) : "";
+    about.hidden = !about.textContent;
     resetVision(restore);
   }
 
@@ -235,7 +253,8 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     // Offer an editable, image-capable model for a new OpenAI selection. Preserve existing choices.
     const suggested = id === DECISIONS ? LUNA : id === "openai" ? "gpt-5.4-mini" : "";
     model.value = id === current.decisionProvider ? current.decisionModel : suggested;
-    model.placeholder = suggested || (listed(id)?.exampleModel ?? "");
+    const example = listed(id)?.exampleModel;
+    model.placeholder = suggested || (example === "YOUR_MODEL_ID" ? t("Enter the model ID", "ใส่รหัสโมเดล") : example ?? "");
     error.textContent = saved.textContent = "";
     destination(restore);
     checkKey();
@@ -247,7 +266,7 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     const name = id === "builtin" ? "" : model.value.trim();
     if (displayed !== endpoint()) destination();
     if (id === "custom" && !validBase(url)) {
-      error.textContent = "Enter a valid HTTPS base URL or use HTTP on localhost.";
+      error.textContent = t("Enter a valid HTTPS base URL or use HTTP on localhost.", "ใส่ที่อยู่ HTTPS ที่ถูกต้อง หรือใช้ HTTP บน localhost");
       return address;
     }
     if (id !== "builtin" && !validModel(name)) {
@@ -256,18 +275,18 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     }
     if (vision.checked && (pictures.hidden || approved !== scope())) {
       resetVision();
-      error.textContent = "The model changed. Review screenshot sharing before applying.";
+      error.textContent = t("The model changed. Review screenshot sharing before applying.", "คุณเปลี่ยนโมเดลแล้ว ตรวจสอบสิทธิ์ส่งภาพอีกครั้งก่อนบันทึก");
       return vision;
     }
     const decisionVision = vision.checked;
     if (endpoint().startsWith("https://")) {
       if (!consent.checked) {
-        error.textContent = "Review and allow sharing with this destination before applying.";
+        error.textContent = t("Review and allow sharing status messages before saving.", "ตรวจสอบปลายทางและอนุญาตให้ส่งข้อความสถานะก่อนบันทึก");
         return consent;
       }
       const pasted = key.value.trim();
       if (pasted && !/^[!-~]{1,1280}$/.test(pasted)) {
-        error.textContent = "Enter the API key without spaces or line breaks.";
+        error.textContent = keyError;
         return key;
       }
       clearTest();
@@ -275,18 +294,19 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
       try {
         if (pasted) await api.storeDecisionKey(id, url, pasted);
         else if (!await api.decisionKeyStatus(id, url)) {
-          error.textContent = "Paste a decision API key for this destination.";
+          error.textContent = t("Paste a decision API key for this destination.", "ใส่คีย์ API สำหรับปลายทางนี้");
           return key;
         }
       } catch {
-        error.textContent = "Could not confirm the decision key. Check your system keychain and try again.";
+        error.textContent = t("Could not confirm the key. Check your system keychain and try again.", "ยืนยันคีย์ไม่ได้ ตรวจสอบที่เก็บคีย์ของระบบแล้วลองอีกครั้ง");
         return key;
       }
     }
     if (!await apply({ decisionProvider: id, decisionModel: name, decisionAddress: url, decisionVision })) return;
     showActive();
     choose(true);
-    saved.textContent = settings().localDecisionModel ? "Model saved." : "Model saved. Turn on the switch above to use it.";
+    saved.textContent = settings().localDecisionModel ? t("Model saved.", "บันทึกโมเดลแล้ว") :
+      t("Model saved. Turn on the switch above to use it.", "บันทึกโมเดลแล้ว เปิดสวิตช์ด้านบนเพื่อเริ่มใช้งาน");
   }
 
   selector.addEventListener("change", () => choose());
@@ -308,7 +328,7 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
       if (!await apply({ decisionVision: false })) return;
       resetVision();
       showActive();
-      saved.textContent = "Screenshots turned off. Status settings are unchanged.";
+      saved.textContent = t("Screenshots turned off. Status settings are unchanged.", "หยุดส่งภาพแล้ว การตั้งค่าตรวจสถานะยังเหมือนเดิม");
     } finally {
       fields.disabled = revoke.disabled = false;
     }
@@ -325,9 +345,18 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
   showActive();
   selector.value = listed(settings().decisionProvider)?.id ?? "builtin";
   choose(true);
-  return el("section", { class: "decision-picker" }, [
-    el("h3", {}, ["MCP decision model"]), active,
-    el("p", { class: "hint" }, ["Your main model plans the steps and supplies the options. Status checks skip screenshots and stay off in Private mode."]),
-    form,
+  return el("div", { class: "decision-picker" }, [
+    el("section", { class: "settings-group" }, [
+      el("h2", {}, [t("Saved model", "โมเดลที่บันทึกไว้")]),
+      el("p", { class: "hint" }, [t(
+        "Your main model plans the work. This helper checks status using text only. With permission, a vision model can pick an action from the plan. It pauses in Private mode.",
+        "โมเดลหลักวางแผนงาน ตัวช่วยตรวจสถานะจากข้อความ หากคุณอนุญาต โมเดลที่อ่านภาพได้จะช่วยเลือกขั้นตอนจากแผน ตัวช่วยจะพักในโหมดส่วนตัว",
+      )]),
+      active,
+    ]),
+    el("section", { class: "settings-group" }, [
+      el("h2", {}, [t("Choose a model", "เลือกโมเดล")]),
+      form,
+    ]),
   ]);
 }

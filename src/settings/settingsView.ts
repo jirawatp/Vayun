@@ -2,10 +2,10 @@ import { historyMeta, inSentenceCase } from "../core/format";
 import { DEMO_MODEL, formatModelRef, isDemoModel } from "../core/modelRef";
 import { ACTIONS, findClashes, isGlobal, keysLabel, keysOf, type Action, type Bindings, type Platform } from "../core/shortcuts";
 import { el } from "../ui/dom";
-import { wordmark } from "../ui/brand";
+import { english, rememberLanguage, settingsLanguage, thai, type SettingsCopy } from "./settingsCopy";
+import { isPane, pageName, settingsIcon, settingsNavigation, type Pane } from "./settingsNavigation";
 import { VOICE_UNAVAILABLE } from "../ui/voice";
-import type { View } from "../core/overlayState";
-import type { Appearance, HistoryItem, Language, Settings, SettingsApi, UpdateStatus } from "./api";
+import type { HistoryItem, Language, Settings, SettingsApi, UpdateStatus } from "./api";
 import { decisionPicker } from "./decisionPicker";
 import { createModelPicker, whileLocked } from "./modelPicker";
 import { notesPane } from "./notesPane";
@@ -17,42 +17,24 @@ export interface SettingsView {
   show(pane: string): Promise<void>;
 }
 
-const PANES = [
-  ["models", "Models"],
-  ["appearance", "Appearance"],
-  ["shortcuts", "Shortcuts"],
-  ["privacy", "Privacy and safety"],
-  ["notes", "Notes for one app"],
-  ["history", "History"],
-  ["updates", "Updates"],
-] as const;
+function group(title: string, ...children: HTMLElement[]): HTMLElement {
+  return el("section", { class: "settings-group" }, [el("h2", {}, [title]), ...children]);
+}
 
-type Pane = (typeof PANES)[number][0];
-
-const ACTION_LABELS: Record<Action, string> = {
-  toggle: "Open or close",
-  pause: "Pause or resume",
-  mic: "Microphone",
-  modeAct: "Act mode",
-  modeDry: "Dry run mode",
-  modeGuide: "Guide mode",
-  modeBackground: "Background mode",
-  allow: "Allow a confirmation",
-  skip: "Skip a confirmation",
-  rerun: "Run again",
-  history: "History",
-  settings: "Settings",
-};
-
-const VIEWS: [View, string][] = [
-  ["pill", "Current step"],
-  ["panel", "All steps"],
-];
-
-const barPlaces = (platform: Platform): [Appearance, string][] => [
-  ["pill", "Top of screen"],
-  ["popover", platform === "mac" ? "Under the menu bar icon" : "By the tray icon"],
-];
+const actionNames = (t: SettingsCopy): Record<Action, string> => ({
+  toggle: t("Open or close", "เปิดหรือปิดแถบ"),
+  pause: t("Pause or resume", "หยุดชั่วคราวหรือทำต่อ"),
+  mic: t("Microphone", "ไมโครโฟน"),
+  modeAct: t("Act mode", "โหมดลงมือทำ"),
+  modeDry: t("Dry run mode", "โหมดจำลอง"),
+  modeGuide: t("Guide mode", "โหมดแนะนำ"),
+  modeBackground: t("Background mode", "โหมดเบื้องหลัง"),
+  allow: t("Allow a confirmation", "อนุญาต"),
+  skip: t("Skip a confirmation", "ข้ามขั้นตอน"),
+  rerun: t("Run again", "ทำซ้ำ"),
+  history: t("History", "ประวัติงาน"),
+  settings: t("Settings", "ตั้งค่า"),
+});
 
 /** Each language by its own name, so a person who reads only that one finds it. */
 export const LANGUAGES: [Language, string][] = [
@@ -67,14 +49,12 @@ export const LANGUAGES: [Language, string][] = [
   ["de", "Deutsch"],
 ];
 
-const isPane = (pane: string): pane is Pane => PANES.some(([id]) => id === pane);
-
 const alert = (message: string): HTMLElement => el("p", { role: "alert", class: "alert" }, [message]);
 
 function field(label: string, control: HTMLElement, hint = ""): HTMLElement {
   const parts: (Node | string)[] = [el("span", { class: "label" }, [label]), control];
   if (hint !== "") parts.push(el("span", { class: "hint" }, [hint]));
-  return el("label", { class: "field-row" }, parts);
+  return el("label", { class: control.getAttribute("type") === "checkbox" ? "field-row setting-toggle" : "field-row" }, parts);
 }
 
 /** One choice out of a few, side by side in one row. */
@@ -93,15 +73,15 @@ function segments<T extends string>(name: string, label: string, options: [T, st
 }
 
 /** The running version, and the newer release with its Download button when there is one. */
-function updateLine(status: UpdateStatus, download: () => Promise<void>): HTMLElement {
+function updateLine(t: SettingsCopy, status: UpdateStatus, download: () => Promise<void>): HTMLElement {
   const line = el("div", { "data-part": "update" }, [el("p", {}, [`Vayun ${status.current}`])]);
   if (status.available === null) return line;
-  const button = el("button", { type: "button", class: "btn primary" }, ["Download"]);
+  const button = el("button", { type: "button", class: "btn primary" }, [t("Download", "ดาวน์โหลด")]);
   button.addEventListener("click", () => {
     line.querySelector("[role=alert]")?.remove();
     download().catch((error: unknown) => line.append(alert(error instanceof Error ? error.message : String(error))));
   });
-  line.append(el("p", { class: "ok" }, [`Update available: ${status.available.version}`]), button);
+  line.append(el("p", { class: "ok" }, [t(`Update available: ${status.available.version}`, `มีเวอร์ชันใหม่ ${status.available.version}`)]), button);
   return line;
 }
 
@@ -109,22 +89,24 @@ function updateLine(status: UpdateStatus, download: () => Promise<void>): HTMLEl
 const NOT_SET = "Not set (its key is taken)";
 
 /** Why these keys cannot be bound to the action, or `null` when they can. */
-function refusal(action: Action, keys: string, bindings: Bindings, platform: Platform): string | null {
-  if (isGlobal(action) && !keys.includes("+")) return `The open shortcut needs Ctrl, ⌥, ⇧ or ⌘ with the key.`;
+function refusal(t: SettingsCopy, action: Action, keys: string, bindings: Bindings, platform: Platform): string | null {
+  if (isGlobal(action) && !keys.includes("+")) return t("The open shortcut needs Ctrl, ⌥, ⇧ or ⌘ with the key.", "กด Ctrl, ⌥, ⇧ หรือ ⌘ ค้างไว้พร้อมปุ่มอื่นเพื่อเปิดแถบ");
   const clash = findClashes({ ...bindings, [action]: keys })[0];
   if (clash === undefined) return null;
-  return `${keysLabel(clash.keys, platform)} is used by ${clash.actions.map((a) => ACTION_LABELS[a]).join(" and ")}`;
+  const keysText = keysLabel(clash.keys, platform);
+  const names = clash.actions.map((a) => actionNames(t)[a]).join(t(" and ", " และ "));
+  return t(`${keysText} is used by ${names}`, `${keysText} ใช้ซ้ำกันในคำสั่ง ${names}`);
 }
 
 /** A button that shows an action's keys; click it, then press new keys. Esc cancels. */
-function keyRecorder(action: Action, shown: string, pressed: (keys: string) => void): HTMLButtonElement {
+function keyRecorder(t: SettingsCopy, action: Action, shown: string, pressed: (keys: string) => void): HTMLButtonElement {
   const button = el("button", { type: "button", class: "btn key-recorder", "data-action": action }, [shown]);
   let recording = false;
   const showKeys = (text: string, listening: boolean): void => {
     recording = listening;
     button.textContent = text;
   };
-  button.addEventListener("click", () => showKeys("Press keys…", true));
+  button.addEventListener("click", () => showKeys(t("Press keys…", "กดปุ่มใหม่…"), true));
   button.addEventListener("keydown", (event) => {
     const keys = recording ? keysOf(event) : null;
     if (keys === null) return;
@@ -137,6 +119,7 @@ function keyRecorder(action: Action, shown: string, pressed: (keys: string) => v
 
 /** One action's row: its name, its keys to record, Reset when it was changed, and `note` under the keys when given. */
 function shortcutRow(
+  t: SettingsCopy,
   action: Action,
   shown: string,
   changed: boolean,
@@ -144,9 +127,9 @@ function shortcutRow(
   record: (action: Action, keys: string) => void,
   reset: (action: Action) => void,
 ): HTMLElement {
-  const parts: HTMLElement[] = [el("span", { class: "label" }, [ACTION_LABELS[action]]), keyRecorder(action, shown, (keys) => record(action, keys))];
+  const parts: HTMLElement[] = [el("span", { class: "label" }, [actionNames(t)[action]]), keyRecorder(t, action, shown, (keys) => record(action, keys))];
   if (changed) {
-    const button = el("button", { type: "button", class: "btn link" }, ["Reset"]);
+    const button = el("button", { type: "button", class: "btn link" }, [t("Reset", "คืนค่า")]);
     button.addEventListener("click", () => reset(action));
     parts.push(button);
   }
@@ -166,20 +149,22 @@ interface PrivateModeDeps {
 }
 
 /** The Private mode switch and, while it is on, the app it shares. */
-function privateModeRows(deps: PrivateModeDeps): HTMLElement[] {
+function privateModeRows(t: SettingsCopy, deps: PrivateModeDeps): HTMLElement[] {
   const input = el("input", { type: "checkbox" });
   input.checked = deps.settings.privateMode;
   input.addEventListener("change", async () => {
     if (await deps.change({ privateMode: input.checked })) deps.reshow();
+    else input.checked = deps.settings.privateMode;
   });
-  const row = field("Private mode", input, "The agent sees and acts in only the app you pick. Nothing is written to History.");
+  const row = field(t("Private mode", "โหมดส่วนตัว"), input, t("Vayun sees and controls only the app you pick. Nothing is written to History.", "จำกัดการดูและควบคุมไว้ที่แอปเดียว งดบันทึกประวัติและหยุดใช้โมเดลช่วยตัดสินใจ"));
   if (!deps.settings.privateMode) return [row];
   const choose = (app: string | null): void => void deps.change({ privateApp: app });
-  return [row, sharedAppField(deps.settings.privateApp, deps.running(), choose, deps.failed)];
+  return [row, sharedAppField(t, deps.settings.privateApp, deps.running(), choose, deps.failed)];
 }
 
 /** The running apps to share, with the app picked earlier on top when it is not running now. */
 function sharedAppField(
+  t: SettingsCopy,
   picked: string | null,
   running: Promise<string[]>,
   choose: (app: string | null) => void,
@@ -188,13 +173,13 @@ function sharedAppField(
   const select = el("select");
   const fill = (apps: string[]): void => {
     const names = picked === null || apps.includes(picked) ? apps : [picked, ...apps];
-    select.replaceChildren(el("option", { value: "" }, ["Pick an app…"]), ...names.map((name) => el("option", { value: name }, [name])));
+    select.replaceChildren(el("option", { value: "" }, [t("Pick an app…", "เลือกแอป…")]), ...names.map((name) => el("option", { value: name }, [name])));
     select.value = picked === null ? "" : picked;
   };
   fill([]);
   running.then(fill, (error: unknown) => failed(messageOf(error)));
   select.addEventListener("change", () => choose(select.value === "" ? null : select.value));
-  return field("Shared app", select, "Running apps are listed. Steps that reach another app or the whole screen are refused.");
+  return field(t("Shared app", "แอปที่อนุญาต"), select, t("Choose a running app. Vayun blocks access to other apps and the full screen.", "เลือกแอปที่เปิดอยู่ Vayun จะปฏิเสธขั้นตอนที่ขอเปิดดูทั้งหน้าจอหรือแอปอื่น"));
 }
 
 /**
@@ -204,10 +189,22 @@ function sharedAppField(
  */
 export async function createSettingsView(root: HTMLElement, api: SettingsApi, initial: string, voice: boolean, voiceWhy?: string): Promise<SettingsView> {
   let settings = await api.load();
-  let pane: Pane = isPane(initial) ? initial : "models";
-  const body = el("section", { class: "pane" });
-  const nav = el("nav", { "aria-label": "Settings" });
-  root.replaceChildren(el("div", { class: "settings" }, [nav, body]));
+  let language = settingsLanguage(settings.language);
+  let t = language === "th" ? thai : english;
+  const resolve = (name: string): Pane => isPane(name) ? name : name === "start" && settings.mcpEnabled ? "mcp" : "models";
+  let pane = resolve(initial);
+  const body = el("section", { class: "pane", "aria-labelledby": "settings-title" });
+  const shell = el("div", { class: "settings", lang: language });
+  let nav = settingsNavigation(t, (page) => void show(page));
+  shell.append(nav.sidebar, body);
+  root.replaceChildren(shell);
+  const jump = (page: Pane, hint: string) => {
+    const button = el("button", { type: "button", class: "settings-jump" }, [
+      settingsIcon(page), el("span", {}, [el("strong", {}, [pageName(page, t)]), el("span", { class: "hint" }, [hint])]), settingsIcon("next"),
+    ]);
+    button.addEventListener("click", () => void show(page));
+    return button;
+  };
 
   /** Removes the page's own message: the model form keeps its own. */
   const clearAlert = (page: HTMLElement): void => page.querySelector(":scope > [role=alert]")?.remove();
@@ -272,25 +269,25 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     input.disabled = true;
     return field(label, input, why);
   };
-  const voiceUnavailable = voiceWhy ?? `${VOICE_UNAVAILABLE}.`;
+  const voiceUnavailable = () => voiceWhy ?? t(`${VOICE_UNAVAILABLE}.`, "อุปกรณ์นี้ยังใช้งานเสียงไม่ได้");
 
   /** Filled in when the check answers, a few seconds later; the pane is usable meanwhile. */
   const localModelLine = (): HTMLElement => {
-    const line = el("div", { "data-part": "local-model" }, [el("p", { class: "hint" }, ["Checking…"])]);
+    const line = el("div", { "data-part": "local-model" }, [el("p", { class: "hint" }, [t("Checking…", "กำลังตรวจสอบ…")])]);
     api.localModelStatus().then(
       (found) => {
         const parts = [el("p", { class: found.status === "ok" ? "ok" : "warn" }, [found.text])];
         if (found.fix !== null) parts.push(el("p", { class: "hint" }, [found.fix]));
         line.replaceChildren(...parts);
       },
-      (error: unknown) => line.replaceChildren(el("p", { class: "warn" }, [`Fast local model: not checked (${messageOf(error)})`])),
+      (error: unknown) => line.replaceChildren(el("p", { class: "warn" }, [t(`Fast local model: not checked (${messageOf(error)})`, `ตรวจสอบโมเดลในเครื่องไม่ได้ (${messageOf(error)})`)])),
     );
     return line;
   };
 
   /** The Start at login switch. The system's login item is its only state, so it asks the system each time it is drawn. */
   const startAtLoginRow = async (where: HTMLElement): Promise<HTMLElement> => {
-    const label = "Start at login";
+    const label = t("Start at login", "เปิดเมื่อเข้าสู่ระบบ");
     const row = el("div", { "data-part": "start-at-login" });
     /** Draws what the system says and returns it, or null when the system cannot be read. */
     const fill = async (): Promise<boolean | null> => {
@@ -298,7 +295,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       try {
         on = await api.startAtLogin();
       } catch (error) {
-        row.replaceChildren(unavailableToggle(label, `Not available: ${messageOf(error)}`));
+        row.replaceChildren(unavailableToggle(label, t(`Not available: ${messageOf(error)}`, `ใช้งานไม่ได้ ${messageOf(error)}`)));
         return null;
       }
       const input = el("input", { type: "checkbox" });
@@ -318,10 +315,10 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
         // The system can accept a change and keep the item as it was, for example one it cannot remove.
         const now = await fill();
         if (now !== null && now !== asked) {
-          where.append(alert(`The system did not change Start at login. It is still ${now ? "on" : "off"}.`));
+          where.append(alert(t(`The system did not change Start at login. It is still ${now ? "on" : "off"}.`, `เปลี่ยนค่าไม่ได้ ระบบยัง${now ? "เปิด" : "ปิด"}การเริ่มอัตโนมัติอยู่`)));
         }
       });
-      row.replaceChildren(field(label, input, "Opens Vayun when you sign in. The microphone stays off and no task starts."));
+      row.replaceChildren(field(label, input, t("Opens Vayun when you sign in. The microphone stays off and no task starts.", "เปิดเฉพาะแอป ไมโครโฟนยังปิดอยู่และยังไม่เริ่มงาน")));
       return on;
     };
     await fill();
@@ -330,18 +327,19 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
 
   const panes: Record<Pane, (into: HTMLElement) => Promise<void>> = {
     async models(into) {
-      const demoOn = el("p", { class: "ok" }, ["Demo is on. Save a model to turn it off."]);
-      const demo = el("button", { type: "button", class: "btn" }, ["Use Demo"]);
+      const demoOn = el("p", { class: "ok" }, [t("Demo is on. Save a model to turn it off.", "กำลังใช้โหมดสาธิต บันทึกโมเดลเพื่อเริ่มใช้งานจริง")]);
+      const demo = el("button", { type: "button", class: "btn" }, [t("Use Demo", "ใช้โหมดสาธิต")]);
       const modes = await createTaskModes({
-        api,
+        api, t,
         settings: () => settings,
         pick: (taskModel) => save({ taskModel }, into),
       });
+      if (!body.contains(into)) return;
       refreshModes = () => modes.refresh();
       const heading = el("h3");
       syncModels = () => {
         modes.sync();
-        heading.textContent = configuredName(settings.model);
+        heading.textContent = configuredName(settings.model, t);
         demoOn.hidden = !isDemoModel(settings.model);
         demo.disabled = isDemoModel(settings.model);
       };
@@ -360,11 +358,11 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           },
         },
         {
-          inUse: settings,
-          saveLabel: "Save",
+          inUse: settings, t,
+          saveLabel: t("Save", "บันทึกโมเดล"),
           actions: [demo],
           saved: ({ model }) => {
-            saved.textContent = `Saved ${formatModelRef(model)}. It applies from the next task.`;
+            saved.textContent = t(`Saved ${formatModelRef(model)}. It applies from the next task.`, `บันทึก ${formatModelRef(model)} แล้ว จะเริ่มใช้ในงานถัดไป`);
           },
         },
       );
@@ -373,44 +371,48 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
         if (await whileLocked(demo, () => save({ model: DEMO_MODEL }, into))) await show("models");
       });
       syncModels();
+      modes.node.classList.add("settings-group");
       into.append(
         modes.node,
-        heading,
-        demoOn,
-        picker,
-        saved,
-        el("p", { class: "hint" }, [
-          "Demo plays a scripted task so you can see Vayun work with no key. No model runs, nothing is sent over the network, and nothing is clicked or typed.",
+        el("section", { class: "settings-group" }, [
+          heading, demoOn, picker, saved,
+          el("p", { class: "hint" }, [t("Demo plays a script. No model runs, no data is sent and nothing is clicked or typed.",
+            "โหมดสาธิตเล่นตัวอย่างในเครื่อง ไม่เรียกโมเดล ไม่ส่งข้อมูล ไม่คลิกหรือพิมพ์จริง")]),
         ]),
+        group(t("Fast local model", "โมเดลความเร็วสูงในเครื่อง"), localModelLine()),
       );
-      into.append(el("h3", {}, ["Fast local model"]), localModelLine());
     },
     async appearance(into) {
-      into.append(
-        toggle("Show mascot", "showMascot", "The mascot shows how the task is going. Click it to open the bar, drag it anywhere, or right-click it to hide it until the next start. Turn this off and on to bring it back sooner.", into),
-        segments("appearance", "Bar position", barPlaces(api.platform()), settings.appearance,
-          (appearance) => void save({ appearance }, into), api.platform() === "linux" ? "On Linux the bar opens at the top of the screen either way." : "Where the bar opens."),
-        segments("defaultView", "While a task runs", VIEWS, settings.defaultView,
-          (defaultView) => void save({ defaultView }, into),
-          "Applies to the next task you send. The open shortcut switches a running task to all steps."),
-      );
-      const micLabel = "Microphone on when the bar opens";
-      into.append(voice ? toggle(micLabel, "micOn", "You can always type instead.", into) : unavailableToggle(micLabel, voiceUnavailable));
-      into.append(await startAtLoginRow(into));
+      const micLabel = t("Microphone on when the bar opens", "เปิดไมโครโฟนเมื่อเปิดแถบ");
       const language = el("select", { name: "language" });
-      language.replaceChildren(...LANGUAGES.map(([value, label]) => el("option", { value }, [label])));
+      language.replaceChildren(...LANGUAGES.map(([value, label]) => el("option", { value }, [value === "auto" ? t("Automatic", "อัตโนมัติ") : label])));
       language.value = settings.language ?? "auto";
       language.addEventListener("change", async () => {
         if (!(await save({ language: language.value as Language }, into))) language.value = settings.language ?? "auto";
       });
+      const mac = api.platform() === "mac";
       into.append(
-        el("h3", {}, ["Language"]),
-        field(
-          "My language",
-          language,
-          "The language you speak and type in. Speech recognition listens for it, and the agent writes its steps and answers in it. " +
-            "Automatic guesses from what you say and type. Cloud voice takes a change the next time you turn it on.",
+        group(t("Overlay", "แถบควบคุม"),
+          toggle(t("Show mascot", "แสดงตัวละคร"), "showMascot",
+            t("Click to open the bar, drag to move, or right-click to hide until the next start. Switch off and on to restore it.",
+              "คลิกเพื่อเปิดแถบ ลากเพื่อย้าย คลิกขวาเพื่อซ่อนจนกว่าจะเปิดแอปใหม่ หรือปิดแล้วเปิดสวิตช์นี้เพื่อเรียกกลับ"), into),
+          segments("appearance", t("Bar position", "ตำแหน่งแถบ"), [
+            ["pill", t("Top of screen", "ด้านบนจอ")],
+            ["popover", mac ? t("Under the menu bar icon", "ใต้ไอคอนเมนู") : t("By the tray icon", "ใกล้ไอคอนถาดระบบ")],
+          ], settings.appearance, (appearance) => void save({ appearance }, into),
+            api.platform() === "linux" ? t("On Linux the bar opens at the top of the screen either way.", "บน Linux แถบจะเปิดที่ด้านบนจอเสมอ") : ""),
+          segments("defaultView", t("While a task runs", "ระหว่างทำงาน"),
+            [["pill", t("Current step", "ขั้นตอนปัจจุบัน")], ["panel", t("All steps", "ทุกขั้นตอน")]], settings.defaultView,
+            (defaultView) => void save({ defaultView }, into),
+            t("Applies to the next task you send. Use the open shortcut to see all steps now.", "เริ่มใช้งานถัดไป กดแป้นลัดเปิดแถบเพื่อดูทุกขั้นตอนตอนนี้")),
         ),
+        group(t("Speech and replies", "เสียงและภาษาที่ใช้สั่งงาน"),
+          field(t("My language", "ภาษาของงาน"), language,
+            t("Vayun listens and replies in this language. Automatic uses your speech and text. Restart cloud voice to apply a change.",
+              "ใช้ฟังคำสั่งและตอบกลับ เลือกอัตโนมัติเพื่อเดาจากเสียงและข้อความ หากใช้เสียงบนคลาวด์ ให้ปิดแล้วเปิดเสียงใหม่")),
+          voice ? toggle(micLabel, "micOn", t("You can always type instead.", "ยังพิมพ์คำสั่งได้ตลอด"), into) : unavailableToggle(micLabel, voiceUnavailable()),
+        ),
+        group(t("Startup", "เมื่อเปิดเครื่อง"), await startAtLoginRow(into)),
       );
     },
     async shortcuts(into) {
@@ -421,7 +423,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       };
       const record = (action: Action, pressed: string): void => {
         into.querySelector("[role=alert]")?.remove();
-        const refused = refusal(action, pressed, bindings, platform);
+        const refused = refusal(t, action, pressed, bindings, platform);
         if (refused !== null) return void into.append(alert(refused));
         void store({ ...settings.shortcuts, [action]: pressed });
       };
@@ -431,98 +433,96 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       };
       const row = (action: Action): HTMLElement =>
         shortcutRow(
-          action,
-          bindings[action] === "" ? NOT_SET : keysLabel(bindings[action], platform),
+          t, action,
+          bindings[action] === "" ? t(NOT_SET, "ยังไม่ได้ตั้งค่า") : keysLabel(bindings[action], platform),
           action in settings.shortcuts,
-          action === "mic" && !voice ? voiceUnavailable : null,
+          action === "mic" && !voice ? voiceUnavailable() : null,
           record,
           reset,
         );
       into.append(
-        el("h3", {}, ["Anywhere"]),
-        ...ACTIONS.filter(isGlobal).map(row),
-        el("p", { class: "hint" }, ["Stop: Esc Esc (press Esc twice within a second) while a task runs. This one is fixed."]),
-        el("h3", {}, ["In the panel"]),
-        ...ACTIONS.filter((action) => !isGlobal(action)).map(row),
-        el("p", { class: "hint" }, ["These work while the panel is open and has the keyboard. Click a shortcut, then press the new keys."]),
-        toggle("Show shortcuts on buttons", "showShortcutHints", "Each button in the overlay shows its key.", into),
+        el("section", { class: "settings-group" }, [
+          el("h3", {}, [t("Anywhere", "ใช้ได้ทุกที่")]),
+          ...ACTIONS.filter(isGlobal).map(row),
+          el("p", { class: "hint" }, [t("Stop: Esc Esc (press Esc twice within a second). This shortcut is fixed.", "กด Esc สองครั้งภายในหนึ่งวินาทีเพื่อหยุดงานทันที เปลี่ยนปุ่มนี้ไม่ได้")]),
+        ]),
+        el("section", { class: "settings-group" }, [
+          el("h3", {}, [t("In the panel", "เมื่อใช้งานแผงควบคุม")]),
+          ...ACTIONS.filter((action) => !isGlobal(action)).map(row),
+          toggle(t("Show shortcuts on buttons", "แสดงแป้นลัดบนปุ่ม"), "showShortcutHints", t("Each button in the overlay shows its key.", "แสดงปุ่มที่กดได้บนแถบควบคุม"), into),
+        ]),
       );
     },
     async privacy(into) {
-      into.append(el("p", { class: "hint" }, [
-        "Changes to confirmation and pause settings apply to the current task. An open question still needs your answer. A paused task waits for Resume.",
-      ]));
-      into.append(
-        toggle(
-          "Ask before sending, deleting or paying",
-          "confirmRisky",
-          "The agent asks before steps that look like these. This is best effort: it goes by how the agent names each step.",
-          into,
-        ),
-        toggle("Ask before every click or keystroke", "confirmAll", "The sure way: the agent asks before each step that changes anything.", into),
-        toggle(
-          "Pause when I use the mouse or keyboard",
-          "pauseOnInput",
-          "Act mode only: if you touch the mouse or keyboard just before the agent clicks or types, it pauses. Resume carries on. " +
-            "In Background mode they pause it only during a step that takes over the mouse and keyboard.",
-          into,
-        ),
-        toggle(
-          "Approve confirmations by voice",
-          "voiceApprovals",
-          "With cloud voice on, say “yes” or “确认” to approve a step, or “no” or “不要” to decline. “Okay” and “好的” leave the question open. " +
-            "Voice can mishear you and cannot identify speakers. Turn off to answer only by clicking. Applies the next time you turn cloud voice on.",
-          into,
-        ),
-        toggle(
-          "Start while I am still speaking (experimental)",
-          "earlyStart",
-          "With cloud voice on, a task starts on your first words, before you finish the sentence. It can type or click on half-heard words, " +
-            "such as part of a name. Your model provider then gets your words as you say them, also words meant for somebody else. " +
-            "Applies from the next task. If cloud voice was on, turn it on again in the panel, or open the bar again.",
-          into,
-        ),
+      const controls = group(t("When to ask", "จังหวะที่ต้องขออนุญาต"),
+        toggle(t("Ask before sending, deleting or paying", "ถามก่อนส่ง ลบ หรือชำระเงิน"), "confirmRisky",
+          t("Detection is best effort. Vayun checks the step description and may miss a risk.", "ตรวจจากคำอธิบายขั้นตอน จึงอาจตรวจไม่พบความเสี่ยงบางอย่าง"), into),
+        toggle(t("Ask before every click or keystroke", "ถามก่อนคลิกหรือพิมพ์ทุกขั้นตอน"), "confirmAll",
+          t("Review every step that changes something, including low-risk actions.", "ให้คุณตรวจก่อนลงมือทุกครั้ง รวมถึงขั้นตอนที่ความเสี่ยงต่ำ"), into),
       );
-      if (api.platform() === "windows") {
-        into.append(
-          toggle(
-            "Send input directly to controls (Windows)",
-            "backgroundInput",
-            "Click and type in supported windows without using global input. Apps may still come forward. Your pause setting above still applies in Act mode.",
-            into,
-          ),
-        );
-      }
-      into.append(
-        ...privateModeRows({
-          settings,
-          running: () => api.runningApps(),
-          change: (patch) => save(patch, into),
-          reshow: () => void show("privacy"),
-          failed: (message) => into.append(alert(message)),
-        }),
-        toggle("Keep history", "keepHistory", "What you asked and how it ended. No screenshots.", into),
-        toggle("Let other agents use Vayun (MCP)", "mcpEnabled", "Lets tools like Codex start tasks here.", into),
-        toggle(
-          "Ask in my MCP client first",
-          "mcpApprovals",
-          "Let a client such as Codex ask you and relay your answer. Use only with clients you trust to ask you first. " +
-            "Vayun asks here if forms are unavailable, a picture needs review or Private mode is on. Turn off to always answer in Vayun.",
-          into,
+      const input = group(t("Mouse and keyboard", "เมาส์และคีย์บอร์ด"),
+        toggle(t("Pause when I use the mouse or keyboard", "พักงานเมื่อฉันขยับเมาส์หรือพิมพ์"), "pauseOnInput",
+          t("In Act mode only, your input pauses Vayun before it clicks or types. In Background mode this applies only when a step takes over your controls.",
+            "โหมดลงมือทำจะพักก่อนคลิกหรือพิมพ์ถ้าคุณกำลังใช้เครื่อง โหมดเบื้องหลังจะพักเฉพาะขั้นตอนที่ใช้เมาส์หรือคีย์บอร์ดร่วมกับคุณ"), into),
+      );
+      if (api.platform() === "windows") input.append(
+        toggle(t("Send input directly to controls (Windows)", "คลิกและพิมพ์ตรงไปที่หน้าต่าง (Windows)"), "backgroundInput",
+          t("Works in supported apps. Windows can still come forward. Your pause setting still applies in Act mode.",
+            "ใช้ได้กับบางแอป หน้าต่างอาจเลื่อนมาด้านหน้า การพักงานในโหมดลงมือทำยังมีผล"), into),
+      );
+      into.append(controls, input,
+        group(t("App access and history", "ขอบเขตแอปและประวัติ"),
+          ...privateModeRows(t, {
+            settings,
+            running: () => api.runningApps(),
+            change: (patch) => save(patch, into),
+            reshow: () => { if (body.contains(into)) void show("privacy"); },
+            failed: (message) => into.append(alert(message)),
+          }),
+          toggle(t("Keep history", "เก็บประวัติงาน"), "keepHistory", t("Saves your request and the result, without screenshots. Private mode always skips history.",
+            "บันทึกคำสั่งและผลลัพธ์โดยไม่เก็บภาพหน้าจอ โหมดส่วนตัวจะไม่บันทึกประวัติ"), into),
         ),
-        decisionPicker({
-          api,
-          settings: () => settings,
-          toggle: (label, hint) => toggle(label, "localDecisionModel", hint, into),
-          apply: (patch) => save(patch, into),
-        }),
+        group(t("Cloud voice", "สั่งงานด้วยเสียงบนคลาวด์"),
+          toggle(t("Approve confirmations by voice", "ยืนยันด้วยเสียง"), "voiceApprovals",
+            t("Say “yes” or “确认” to approve, “no” or “不要” to decline. “Okay” and “好的” leave the question open. Voice can mishear you and cannot identify speakers. Restart cloud voice to apply.",
+              "พูด “yes” หรือ “确认” เพื่ออนุญาต และ “no” หรือ “不要” เพื่อปฏิเสธ “Okay” และ “好的” ไม่มีผล ระบบอาจฟังผิดและแยกผู้พูดไม่ได้ มีผลเมื่อเปิดเสียงบนคลาวด์ครั้งต่อไป"), into),
+          toggle(t("Start while I am still speaking (experimental)", "เริ่มทำก่อนฉันพูดจบ (ทดลอง)"), "earlyStart",
+            t("Vayun can act on half-heard words and send nearby speech to your provider. Applies to the next task. If cloud voice was on, turn it on again.",
+              "อาจคลิกหรือพิมพ์จากคำสั่งที่ได้ยินไม่ครบ และส่งเสียงคนรอบข้างให้ผู้ให้บริการ เริ่มใช้งานถัดไป ถ้าเปิดเสียงบนคลาวด์อยู่ ให้ปิดแล้วเปิดใหม่"), into),
+        ),
+        jump("mcp", t("Choose where to answer approval requests.", "เลือกว่าจะตอบคำขออนุญาตที่ไหน")),
       );
     },
-    notes: (into) => notesPane(into, api),
+    async mcp(into) {
+      into.append(
+        group(t("Connection", "การเชื่อมต่อ"),
+          toggle(t("Let other agents use Vayun (MCP)", "รับงานจากแอปอื่นผ่าน MCP"), "mcpEnabled",
+            t("Enable access for trusted clients configured to use Vayun, such as Codex, Claude Code or Cursor. Each client needs its own MCP setup.",
+              "เพิ่ม Vayun ใน Codex, Claude Code, Cursor หรือแอปที่รองรับ MCP ผ่าน stdio เลือกเฉพาะแอปที่คุณไว้ใจ"), into),
+        ),
+        group(t("Where to approve actions", "ที่แสดงคำขออนุญาต"),
+          toggle(t("Ask in my MCP client first", "ถามในแอปที่สั่งงานก่อน"), "mcpApprovals",
+            t("Use only with a trusted client. Codex or another client can ask you first. Vayun asks here if the client cannot show forms, a picture needs review or Private mode is on. Turn off to always answer here.",
+              "ให้แอปที่ไว้ใจถามแทนได้ ถ้าแอปถามไม่ได้ ต้องตรวจภาพ หรือใช้โหมดส่วนตัว Vayun จะถามเอง ปิดสวิตช์นี้เพื่อให้ถามใน Vayun ทุกครั้ง"), into),
+        ),
+        jump("decision", t("Set up a helper, test an API key or choose what to share.", "เลือกตัวช่วย ทดสอบคีย์ API และกำหนดสิทธิ์ส่งภาพ")),
+        jump("privacy", t("Choose which actions need approval or pause when you take over.", "เลือกขั้นตอนที่ต้องยืนยันและตั้งค่าพักงานเมื่อคุณใช้เครื่อง")),
+      );
+    },
+    async decision(into) {
+      into.append(decisionPicker({
+        api, t,
+        settings: () => settings,
+        toggle: (label, hint) => toggle(label, "localDecisionModel", hint, into),
+        apply: (patch) => save(patch, into),
+      }));
+      if (!settings.mcpEnabled) into.append(jump("mcp", t("MCP is off. Enable it to run plans from a client.", "MCP ปิดอยู่ เปิดเพื่อรับแผนงานจากไคลเอนต์")));
+    },
+    notes: (into) => notesPane(into, api, t),
     async history(into) {
       const list = el("ul", { "data-part": "history", class: "history" });
       const fill = (entries: HistoryItem[]) => {
-        if (entries.length === 0) return list.replaceChildren(el("li", { class: "empty" }, ["No tasks yet."]));
+        if (entries.length === 0) return list.replaceChildren(el("li", { class: "empty" }, [t("No tasks yet.", "ยังไม่มีประวัติงาน")]));
         list.replaceChildren(
           ...entries.map((entry) =>
             el("li", { "data-outcome": entry.outcome }, [
@@ -534,7 +534,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           ),
         );
       };
-      const clear = el("button", { type: "button", class: "btn" }, ["Clear history"]);
+      const clear = el("button", { type: "button", class: "btn" }, [t("Clear history", "ล้างประวัติ")]);
       clear.addEventListener("click", async () => {
         await api.clearHistory();
         fill([]);
@@ -544,40 +544,73 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     },
     async updates(into) {
       into.append(
-        updateLine(await api.updateStatus(), () => api.openUpdate()),
-        toggle("Check for updates", "checkUpdates", "Asks GitHub once a day for the latest release. It never installs anything.", into),
+        group(t("Installed version", "เวอร์ชันที่ติดตั้ง"), updateLine(t, await api.updateStatus(), () => api.openUpdate()),
+          toggle(t("Check for updates", "ตรวจหาเวอร์ชันใหม่"), "checkUpdates",
+            t("Checks GitHub once a day. You decide when to install.", "ตรวจจาก GitHub วันละครั้ง คุณเลือกติดตั้งเองได้"), into)),
       );
     },
   };
 
-  const brand = wordmark();
+  const summary = (page: Pane) => ({
+    models: t("For tasks you start in Vayun. Your MCP client still uses its own planner.", "สำหรับงานที่เริ่มใน Vayun งานจาก MCP ยังใช้โมเดลหลักของไคลเอนต์วางแผน"),
+    decision: t("Choose a helper for MCP plans. Test a key before saving.", "เลือกตัวช่วยสำหรับงานผ่าน MCP และทดสอบคีย์ก่อนบันทึกได้"),
+    mcp: t("Connect your AI tools and choose where Vayun asks for approval.", "ให้ AI ที่คุณใช้ควบคุมแอปผ่าน Vayun และเลือกว่าจะยืนยันคำสั่งที่ไหน"),
+    appearance: t("Choose how Vayun opens, looks and listens.", "ปรับหน้าตาแถบควบคุม ภาษา และการเริ่มแอป"),
+    privacy: t("Approval and pause changes apply now. Answer pending questions or resume paused tasks yourself.",
+      "การยืนยันและการพักงานมีผลทันที คำถามที่ค้างอยู่ยังต้องตอบ และงานที่พักไว้ต้องกดทำต่อ"),
+    shortcuts: t("Select a shortcut and press new keys. Press Esc to cancel.", "เลือกคำสั่งแล้วกดปุ่มใหม่ กด Esc เพื่อยกเลิก"),
+    notes: t("Give Vayun instructions for a specific app.", "ระบุวิธีทำงานที่ต้องการสำหรับแต่ละแอป"),
+    history: t("Review requests and results saved on this device.", "ดูคำสั่งและผลลัพธ์ที่บันทึกในเครื่องนี้"),
+    updates: t("Check your current version and manage update checks.", "ดูเวอร์ชันที่ใช้อยู่และตั้งค่าการตรวจอัปเดต"),
+  })[page];
 
-  const render = async (): Promise<void> => {
-    nav.replaceChildren(
-      brand,
-      ...PANES.map(([id, label]) => {
-        const item = el("button", { type: "button", class: "nav-item" }, [label]);
-        if (id === pane) item.setAttribute("aria-current", "page");
-        item.addEventListener("click", () => void show(id));
-        return item;
-      }),
-    );
-    const label = PANES.find(([id]) => id === pane)?.[1] ?? "";
-    const content = el("div", { class: "pane-body" });
-    await panes[pane](content);
-    body.replaceChildren(el("h1", {}, [label]), content);
-  };
-
+  let revision = 0;
   const show = async (next: string): Promise<void> => {
-    pane = isPane(next) ? next : "models";
-    await render();
+    const page = resolve(next);
+    const id = ++revision;
+    const changed = page !== pane;
+    pane = page;
+    syncModels = () => {};
+    refreshModes = async () => {};
+    nav.select(page);
+    const menu = el("select", { name: "settings-language", "aria-label": t("Settings language", "ภาษาหน้าตั้งค่า") }, [
+      el("option", { value: "th" }, ["ไทย"]), el("option", { value: "en" }, ["English"]),
+    ]);
+    menu.value = language;
+    menu.addEventListener("change", async () => {
+      language = menu.value === "th" ? "th" : "en";
+      rememberLanguage(language);
+      t = language === "th" ? thai : english;
+      shell.lang = language;
+      nav = settingsNavigation(t, (page) => void show(page));
+      shell.replaceChildren(nav.sidebar, body);
+      await show(page);
+      body.querySelector<HTMLSelectElement>("[name=settings-language]")?.focus();
+    });
+    const title = el("h1", { id: "settings-title" }, [pageName(page, t)]);
+    const header = el("header", { class: "settings-header" }, [
+      title, el("div", { class: "settings-language" }, [settingsIcon("language"), menu]),
+      el("p", {}, [summary(page)]),
+    ]);
+    const content = el("div", { class: "pane-body", "data-pane": page, "aria-busy": "true" });
+    body.replaceChildren(header, content);
+    if (changed) document.documentElement.scrollTop = 0;
+    try {
+      await panes[page](content);
+    } catch (error) {
+      content.append(alert(messageOf(error)));
+    } finally {
+      if (id === revision) content.removeAttribute("aria-busy");
+    }
   };
 
-  await render();
+  await show(pane);
   const update = (next: Settings): void => {
     settings = next;
-    syncModels();
-    if (pane === "models") void refreshModes();
+    if (pane === "models") {
+      syncModels();
+      void refreshModes();
+    }
   };
 
   return { show, update };

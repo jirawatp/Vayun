@@ -52,9 +52,12 @@ For the Windows native helper, see [Windows setup](docs/install.md#windows).
 ## Check your change
 
 On Windows, run `bridge\.venv\Scripts\python.exe scripts/test_windows.py` to run the non-live
-suites serially. The Windows job limits the runner and all of its child processes together to 25% of
-CPU time and 4 GiB of committed memory at below-normal priority. It reports peak memory on exit and
-aborts if Windows cannot apply the limits. Append `ui`, `rust`, `bridge` or `scripts` to run one suite.
+suites serially. The Windows job limits the runner and all its child processes together to 10% of
+CPU time, 2 GiB of committed memory and 32 processes at below-normal priority. It aborts if
+Windows cannot apply the limits. Append `ui`, `rust`, `bridge` or `scripts` to run one suite.
+The runner checks memory before each command and every five seconds. It stops the job after 15 minutes
+per command, below 2 GiB of available RAM, below 3 GiB of commit headroom or at 85% system commit.
+Inspect the [local diagnostic counters](docs/privacy.md#windows-test-runner) if a suite stops early.
 Use one invocation at a time. The limits apply to that invocation only.
 
 `scripts/test.sh` runs every suite. Run `scripts/start.sh --demo` once before it, so that the environments it

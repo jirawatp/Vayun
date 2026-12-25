@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart TB
-  caller(["Claude Code or Codex"]) -->|"MCP over stdio"| mcp["<b>Vayun --mcp</b>"]
+  caller(["Codex, Claude Code, Cursor or another MCP client"]) -->|"MCP over stdio"| mcp["<b>Vayun --mcp</b>"]
   mcp -->|"socket on 127.0.0.1, with token"| app["<b>Vayun app</b><br/>overlay, Allow or Skip"]
   app -->|"Drive: the caller's act code"| apps[["Your apps"]]
   app -->|"Hand off: Vayun's agent, your key"| apps
@@ -17,9 +17,13 @@ flowchart TB
   class apps outside
 ```
 
-Turn on Settings → Privacy and safety → *Let other agents use Vayun (MCP)*. The MCP server is the app
-itself, started with `--mcp`. It talks to the running app through a socket on 127.0.0.1 that only clients
-with its token can use. The command depends on how you installed Vayun:
+Open **Settings → MCP connections** and turn on **Let other agents use Vayun (MCP)**.
+Use this page to choose [where to answer permission questions](#where-to-answer-a-permission-question).
+The optional [decision model](#choosing-a-decision-model) has its own page under **Settings → Decision model**.
+
+Codex, Claude Code, Cursor and other compatible agent harnesses can start Vayun as an MCP server
+over standard input and output (stdio). The server talks to the running app through a socket on
+127.0.0.1 that requires a token. Choose the command for your installation.
 
 | Installed from | Command |
 | --- | --- |
@@ -135,10 +139,13 @@ The caller can pass the following arguments to `run_plan`.
 
 ### Choosing a decision model
 
-Go to **Settings → Privacy and safety → MCP decision model**. The switch starts off.
+Open **Settings → Decision model**. Under **Saved model**, **Use the saved model for MCP plans** starts off.
 An existing installation with local checks enabled continues to use the built-in classifier.
 This setting affects only `run_plan`. Codex or the calling agent plans every step and supplies
 the expected result. The status adviser cannot approve, select, issue or retry an action.
+
+Under **Choose a model**, select a **Provider**. For a server, enter the **Model ID**.
+For an HTTPS service, paste its **API key** or leave the field blank to use the key saved for that destination.
 
 | Provider | Setup |
 | --- | --- |
@@ -166,7 +173,9 @@ the displayed provider and address. Testing does not save changes or enable a pl
   endpoint only. A restricted key may lack permission to list models. A custom server may list
   them without checking credentials. See [what the test sends](privacy.md#decision-model-for-mcp-plans).
 
-Review the sharing checkboxes. Choose **Apply model**, then enable **Use the saved model for MCP plans**. Applying a different
+For HTTPS, review the destination and allow sharing short status messages. Screenshots require
+[separate permission](#letting-a-vision-model-choose-the-next-action). Click **Apply model**, then
+turn on **Use the saved model for MCP plans** under **Saved model**. Applying a different
 model while the switch is already on changes the adviser immediately. Saving does not make
 a test call. A change during a pending request can interrupt the plan. Observe before continuing.
 Private mode disables both kinds of checks. See [Privacy](privacy.md#decision-model-for-mcp-plans)
@@ -190,11 +199,12 @@ Codex remains the planner. For a branch that depends on what the app looks like,
 the planner is willing to take. The saved model gets to select an option, or abstain.
 Regular `run_plan` steps continue to work without sharing an image with the decision model.
 
-1. In **Settings → Privacy and safety → MCP decision model**, select **OpenAI · Decisions** for
+1. In **Settings → Decision model → Choose a model**, select **OpenAI · Decisions** for
    GPT-6 Luna or a Chat Completions model that accepts inline PNG images. Paste your decision
    API key if required. You can check it with **Test API key** before saving.
-2. Check **Allow window screenshots for action choices** for that destination. Review the
-   [data sent to the model](privacy.md#decision-model-for-mcp-plans), then click **Apply model**.
+2. For HTTPS, allow status messages to go to the displayed destination. Review the
+   [data sent to the model](privacy.md#decision-model-for-mcp-plans), then check
+   **Allow window screenshots for action choices** and click **Apply model**.
    Enable **Use the saved model for MCP plans**. The two permissions are independent.
 3. Start a Drive task in Act mode and observe the target app. Supply its exact display name
    and the actual observed element numbers and labels. Use **Turn off screenshots now** to revoke
@@ -251,7 +261,7 @@ format. Codex still decides whether to save or send the file.
 
 ## Where to answer a permission question
 
-In **Settings → Privacy and safety**, turn on **Ask in my MCP client first** to let a trusted
+In **Settings → MCP connections**, turn on **Ask in my MCP client first** to let a trusted
 client such as Codex show a permission form. Leave it off to answer every question in Vayun.
 This choice applies to the next question in a running task. Turning it off while a form is
 open returns that question to Vayun. Changing the route never grants consent.

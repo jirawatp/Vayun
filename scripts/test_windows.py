@@ -7,10 +7,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CPU_PERCENT = 25
-MEMORY_MIB = 4096
+CPU_PERCENT = 10
+MEMORY_MIB = 2048
+MAX_PROCESSES = 32
+MAX_SECONDS = 900
+JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x8
 JOB_OBJECT_LIMIT_PRIORITY_CLASS = 0x20
 JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
@@ -36,6 +41,31 @@ class Limits(ct.Structure):
 
 class CpuRate(ct.Structure):
     _fields_ = [("flags", win.DWORD), ("rate", win.DWORD)]
+
+
+class Accounting(ct.Structure):
+    """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION. CPU times include exited children."""
+
+    _fields_ = [("user", ct.c_longlong), ("kernel", ct.c_longlong),
+                ("period", ct.c_longlong * 2), ("faults", win.DWORD), ("total", win.DWORD),
+                ("active", win.DWORD), ("terminated", win.DWORD)]
+
+
+class Performance(ct.Structure):
+    """PERFORMANCE_INFORMATION returned by GetPerformanceInfo."""
+
+    _fields_ = [("size", win.DWORD), ("commit", ct.c_size_t), ("limit", ct.c_size_t),
+                ("peak", ct.c_size_t), ("physical", ct.c_size_t), ("available", ct.c_size_t),
+                ("cache", ct.c_size_t), ("kernel", ct.c_size_t * 3), ("page", ct.c_size_t),
+                ("handles", win.DWORD), ("processes", win.DWORD), ("threads", win.DWORD)]
+
+
+def pressure(available_mib, commit_mib, limit_mib):
+    if available_mib < 2048:
+        return "Less than 2 GiB of physical memory available"
+    if limit_mib - commit_mib < 3072 or commit_mib >= 0.85 * limit_mib:
+        return "Insufficient system commit headroom"
+    return None
 
 
 def _checked(value, _function, _arguments):
@@ -65,8 +95,9 @@ def limit_process_tree():
     # Keep the handle in the runner only, until it exits. Child processes inherit job membership.
     job = create(None, None)
     limits = Limits()
-    limits.flags = (JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_PRIORITY_CLASS
+    limits.flags = (JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
                     | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+    limits.active_process_limit = MAX_PROCESSES
     limits.priority_class = subprocess.BELOW_NORMAL_PRIORITY_CLASS
     limits.job_memory = MEMORY_MIB * 1024**2
     cpu = CpuRate(JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
@@ -74,14 +105,73 @@ def limit_process_tree():
     configure(job, EXTENDED_LIMIT_INFORMATION, ct.byref(limits), ct.sizeof(limits))
     configure(job, CPU_RATE_CONTROL_INFORMATION, ct.byref(cpu), ct.sizeof(cpu))
     assign(job, current())
-    print(f"Windows test job: CPU <= {CPU_PERCENT}%, committed memory <= {MEMORY_MIB} MiB",
+    print(f"Windows test job: CPU <= {CPU_PERCENT}%, committed memory <= {MEMORY_MIB} MiB, "
+          f"processes <= {MAX_PROCESSES}",
           flush=True)
 
     def peak_mib():
-        query(job, EXTENDED_LIMIT_INFORMATION, ct.byref(limits), ct.sizeof(limits), None)
-        return limits.peak_job_memory / 1024**2
+        measured = Limits()
+        query(job, EXTENDED_LIMIT_INFORMATION, ct.byref(measured), ct.sizeof(measured), None)
+        return measured.peak_job_memory / 1024**2
 
+    def accounting():
+        stats = Accounting()
+        query(job, 1, ct.byref(stats), ct.sizeof(stats), None)
+        return stats.active, (stats.user + stats.kernel) / 10_000_000
+
+    peak_mib.accounting = accounting
     return peak_mib
+
+
+def run_guarded(command, peak, label="check"):
+    """Enforce a deadline even if creating the child stalls. Only the runner owns the job handle."""
+    read = _bind(ct.WinDLL("psapi", use_last_error=True), "GetPerformanceInfo", win.BOOL,
+                 ct.POINTER(Performance), win.DWORD)
+    path = ROOT / "build" / "windows-test-resources.csv"
+    path.parent.mkdir(exist_ok=True)
+    if path.exists() and path.stat().st_size >= 512 * 1024:
+        path.replace(path.with_suffix(".previous.csv"))
+    done = threading.Event()
+    started = time.monotonic()
+
+    def sample(state):
+        perf = Performance()
+        read(ct.byref(perf), ct.sizeof(perf))
+        free, used, limit = (count * perf.page // 1024**2 for count in (perf.available, perf.commit, perf.limit))
+        elapsed = time.monotonic() - started
+        active, cpu = peak.accounting()
+        reason = "Command timed out" if elapsed >= MAX_SECONDS else pressure(free, used, limit)
+        if reason:
+            state = "stopped"
+        with path.open("a", encoding="ascii") as stream:
+            if stream.tell() == 0:
+                stream.write("local_time,suite,state,elapsed_s,job_processes,job_cpu_s,job_peak_mib,"
+                             "free_mib,commit_mib,limit_mib,system_processes,system_threads,system_handles\n")
+            stream.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')},{label},{state},{elapsed:.1f},{active},"
+                         f"{cpu:.2f},{peak():.1f},{free},{used},{limit},"
+                         f"{perf.processes},{perf.threads},{perf.handles}\n")
+        if reason:
+            raise SystemExit(reason)
+
+    def watch():
+        while not done.wait(5):
+            try:
+                sample("running")
+            except (Exception, SystemExit) as error:
+                # Closing the last job handle ends this runner's descendants, including a hung compiler.
+                print("Stopping the test job:", error, file=sys.stderr, flush=True)
+                os._exit(124)
+
+    sample("start")
+    worker = threading.Thread(target=watch, daemon=True)
+    worker.start()
+    try:
+        result = subprocess.call(command)
+    finally:
+        done.set()
+        worker.join()
+    sample("failed" if result else "passed")
+    return result
 
 
 def suites():
@@ -110,7 +200,7 @@ def main():
             if args.suite in ("all", name):
                 for command in commands:
                     print("Running", subprocess.list2cmdline(command), flush=True)
-                    code = subprocess.call(command)
+                    code = run_guarded(command, peak, name)
                     if code:
                         return code
     finally:

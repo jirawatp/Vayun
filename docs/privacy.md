@@ -5,6 +5,16 @@
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
+## Windows test runner
+
+During development, `scripts/test_windows.py` writes aggregate resource counters to
+`build/windows-test-resources.csv` at each command boundary and every five seconds. It records
+local timestamps, the suite and state, elapsed time, the test job's process count, CPU time and
+peak committed memory, and overall Windows memory, process, thread and handle counts.
+At 512 KiB the next command moves the log to `build/windows-test-resources.previous.csv`,
+replacing the previous copy. The files stay local. They contain no command lines, task content,
+credentials or screenshots. The installed app does not run this monitor.
+
 ## First launch and boundaries
 
 Vayun starts in **Demo** with scripted responses, no model and no desktop actions. Confirm All, risk checks
@@ -150,8 +160,13 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 
 `VAYUN_HOME` redirects the configuration and data files below. The Windows preview launcher
 selects `%LOCALAPPDATA%\Vayun-Demo` for them. Running the executable directly skips this override.
-The webview stores the voice sound preference (`vayun.voiceSound`) in local storage. Neither this
-storage nor the system keychain is redirected by `VAYUN_HOME`.
+The WebView stores the voice sound preference (`vayun.voiceSound`) in `localStorage`. If you change
+the language of the Settings window, it stores only `en` or `th` under `vayun.settings.language`.
+This choice is separate from the language for tasks and speech. `VAYUN_HOME` leaves both WebView
+storage and the system keychain in their usual locations.
+
+**Search settings** filters menu names and built-in keywords on your computer. It never searches
+text you entered, including task history, app notes and form fields. The search stays on your device.
 
 Vayun's own files are in its application data, a folder named `com.jirawatp.vayun`:
 
@@ -177,10 +192,11 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   The summary can name what was on your screen. The file is plain text and has no size limit; Settings shows
   the latest 200 tasks. Private mode writes nothing to it. Turning off **Settings → Privacy and safety → Keep history**
   stops new entries and keeps the old ones. **Settings → History → Clear history** deletes the file.
-- **The connection file for other agents**, `mcp.json`, exists only after you turn on *Let other agents use Vayun
-  (MCP)*. It has the port of the local socket and a token. A program that can read the file can start tasks and drive
-  apps through Vayun. On macOS and Linux only your user account can read it (mode `0600`); on Windows it has the
-  access rights of your user folder. The token is new each time the app starts or you turn the setting on. Turning the
+- **The connection file for other agents**, `mcp.json`, exists only after you turn on **Let other agents use
+  Vayun (MCP)** in **Settings → MCP connections**. It has the port of the local socket and a token.
+  A program that can read the file can start tasks and drive apps through Vayun. On macOS and Linux
+  only your user account can read it (mode `0600`). On Windows it has the access rights of your user folder.
+  The token is new each time the app starts or you turn the setting on. Turning the
   setting off deletes the file. Quitting leaves it, with a token that no longer works.
   `VAYUN_MCP_FILE` names another place for it. The voice spending ledger follows that folder.
 - **Timing logs** are off unless `VAYUN_RUN_LOGS` explicitly names a folder. They can include the model ID,
@@ -238,10 +254,12 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 
 ## Other agents, the update check and start at login
 
-- **Other agents through MCP** (off until you turn on *Let other agents use Vayun (MCP)*) talk to the app
-  through a socket on 127.0.0.1. Whatever they get also goes to their own model provider. Of a task any agent
-  started, every connected agent gets the step titles, the question a step waits on, why the task paused, and the
-  summary or failure. Step titles and reasons are written from what is on your screen, so they can name what is
+- **Other agents through MCP** are off by default. **Settings → MCP connections** lets Codex,
+  Claude Code, Cursor and other compatible stdio clients connect through Vayun's MCP server.
+  The server talks to the app through a socket on 127.0.0.1. Whatever clients get also goes to their
+  own model provider. For any task an agent starts, every connected agent gets the step titles,
+  any pending question, the reason for a pause and the summary or failure. Step titles and reasons
+  are written from what is on your screen, so they can name what is
   there. An agent that drives also gets the screenshots and text its own steps return. Vayun's MCP server
   takes keys and paths out of those titles, questions, reasons, summaries and failures, but only the paths: a
   path in your user folder becomes `~` plus the rest (`~/Documents/Q3 report.pdf` still names the folder and
@@ -256,7 +274,7 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   previous request and summary supplied by the overlay, just as it can after a bridge restart.
   Closing a client releases its socket even when the app has no new events to send. On Windows,
   closing the MCP launcher also ends its Python proxy. Other clients and the desktop app run separately.
-  **Ask in my MCP client first** is off by default. When you enable it, the client handling
+  **Settings → MCP connections → Ask in my MCP client first** is off by default. When you enable it, the client handling
   the request can present a plain-text permission question and return your decision for
   that step. Trust that client to ask you. Its response cannot establish that a person
   answered. The form includes no screen image, code or screen text. Picture reviews and
@@ -292,10 +310,11 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 
 ### Decision model for MCP plans
 
-The adviser starts off. **Built-in · Offline** runs inside the MCP proxy with bundled examples.
-It does not contact a service. Private mode disables every adviser. The main task model and
-its credentials stay separate. Selecting a new service under **Privacy and safety** and
-applying it while enabled changes the destination for subsequent checks.
+In **Settings → Decision model**, **Use the saved model for MCP plans** starts off.
+**Built-in · Offline** runs inside the MCP proxy with bundled examples. It does not contact a
+service. Private mode disables the adviser. The main task model and its credentials stay separate.
+If the switch is on, choosing another service and clicking **Apply model** changes the destination
+for subsequent checks.
 
 For a server model's text checks, the proxy looks for new status, progress, notification and alert labels
 in the app's accessibility tree during `run_plan`. It filters editable fields, history, obvious
@@ -341,7 +360,7 @@ described above. Vayun disables prompt caching by requesting explicit mode witho
 as described in the [Decisions guide](https://developers.openai.com/api/docs/guides/decisions).
 OpenAI Chat Completions uses `store: false` for text and images. Provider retention policies still apply.
 
-**Test API key** is a separate, manual check in Settings. Even in Private mode, pressing the button
+**Test API key** is a separate, manual check in **Settings → Decision model**. Even in Private mode, pressing the button
 sends the entered key, or the saved key if the field is empty, as a bearer credential to the HTTPS
 destination displayed next to the button. The provider sees your IP address. No task text, labels,
 clipboard data or screenshots are included. Vayun discards the response after checking the result.

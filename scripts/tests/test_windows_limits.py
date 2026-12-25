@@ -2,7 +2,10 @@
 
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from scripts import test_windows
 
@@ -13,6 +16,33 @@ class WindowsRunner(unittest.TestCase):
         self.assertIn("--maxWorkers=1", commands["ui"][1])
         self.assertIn("--test-threads=1", commands["rust"][0])
         self.assertIn("not live", commands["bridge"][0])
+
+    def test_low_headroom_stops_the_job_before_the_next_child(self):
+        self.assertIsNone(test_windows.pressure(8192, 10000, 64000))
+        self.assertIn("physical", test_windows.pressure(1024, 10000, 64000))
+        self.assertIn("commit", test_windows.pressure(8192, 62000, 64000))
+
+    def test_limits_are_bounded_even_for_long_hung_commands(self):
+        self.assertLessEqual(test_windows.CPU_PERCENT, 10)
+        self.assertLessEqual(test_windows.MEMORY_MIB, 2048)
+        self.assertLessEqual(test_windows.MAX_PROCESSES, 32)
+        self.assertLessEqual(test_windows.MAX_SECONDS, 900)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows performance counters")
+    def test_low_memory_preflight_never_launches_or_records_the_command(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(test_windows, "ROOT", Path(temp)), \
+                patch.object(test_windows, "pressure", return_value="Low memory"), \
+                patch.object(subprocess, "call") as call:
+            def peak():
+                return 1
+
+            peak.accounting = lambda: (1, 0.0)
+            with self.assertRaisesRegex(SystemExit, "Low memory"):
+                test_windows.run_guarded(["do-not-start"], peak)
+            call.assert_not_called()
+            log = (Path(temp) / "build/windows-test-resources.csv").read_text()
+            self.assertIn(",stopped,", log)
+            self.assertNotIn("do-not-start", log)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows job objects")
     def test_child_inherits_the_combined_cpu_and_memory_limits(self):
@@ -25,8 +55,9 @@ query = ct.windll.kernel32.QueryInformationJobObject
 cpu, memory = CpuRate(), Limits()
 assert query(None, 15, ct.byref(cpu), ct.sizeof(cpu), None)
 assert query(None, 9, ct.byref(memory), ct.sizeof(memory), None)
-assert cpu.flags & 5 == 5 and cpu.rate == 2500
-assert memory.flags & 0x200 and memory.job_memory == 4 * 1024**3
+assert cpu.flags & 5 == 5 and cpu.rate == 1000
+assert memory.flags & 0x200 and memory.job_memory == 2 * 1024**3
+assert memory.flags & 0x8 and memory.active_process_limit == 32
 assert memory.flags & 0x20 and memory.priority_class == 0x4000
 """
         runner = f"""

@@ -4,9 +4,7 @@ import { routeRemote, type RemoteRequest } from "./core/remoteRouter";
 import { routeShortcut } from "./core/shortcutRouter";
 import type { OverlayMode, VoiceProvider } from "./core/protocol";
 import type { Platform } from "./core/shortcuts";
-import { createSettingsView } from "./settings/settingsView";
 import type { HistoryItem, Settings } from "./settings/api";
-import { tauriSettingsApi } from "./settings/tauriSettingsApi";
 import { fakeHistory } from "./transport/fakeHistory";
 import { FakeTransport } from "./transport/fakeTransport";
 import { tauriVoiceKeeper, tauriVoiceSetup } from "./transport/tauriVoiceSetup";
@@ -200,8 +198,12 @@ function startMascot(): void {
 }
 
 async function startSettings(): Promise<void> {
-  const platform = (await tauriShell.invoke("platform")) as Platform;
-  const settings = (await tauriShell.invoke("get_settings")) as Settings;
+  // Keep settings code and styles out of the always-open bar and mascot WebViews.
+  const [{ createSettingsView, tauriSettingsApi }, platform, settings] = await Promise.all([
+    import("./settings/settingsWindow"),
+    tauriShell.invoke("platform") as Promise<Platform>,
+    tauriShell.invoke("get_settings") as Promise<Settings>,
+  ]);
   const speech = await speechSourceFor(platform, tauriShell, () => speechLocale(settings.language, navigator.language));
   const view = await createSettingsView(root, tauriSettingsApi(platform), params.get("pane") ?? "models", speech.available, speech.reason ?? undefined);
   listenJson<string>("show-pane", (pane) => void view.show(pane));
