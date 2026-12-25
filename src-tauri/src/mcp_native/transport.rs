@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
-const LIMIT: u64 = 256 * 1024; // Handoff has no screenshots, code or large binary payloads.
+const LIMIT: u64 = 256 * 1024;
+// The SDK permits 8 MiB of content. Leave room for the surrounding step reply.
+const DRIVE_REPLY: u64 = 8 * 1024 * 1024 + 64 * 1024;
 pub(super) const UNAVAILABLE: &str = "Vayun is not running, or MCP is off in Settings";
 const REFUSED: &str = "Vayun refused the connection. Restart it or re-enable MCP in Settings.";
 
@@ -89,7 +91,7 @@ fn prepare() -> Option<Socket> {
 
 /// One reader for the lifetime of this process. No polling while idle. The
 /// main loop remains available for EOF and cancellation during authentication.
-pub(super) fn connector(tx: Sender) -> io::Result<SyncSender<u64>> {
+pub(super) fn connector(tx: Sender, drive: bool) -> io::Result<SyncSender<u64>> {
     let (open, requests) = std::sync::mpsc::sync_channel(1);
     let mut socket = prepare();
     std::thread::Builder::new().spawn(move || {
@@ -105,7 +107,7 @@ pub(super) fn connector(tx: Sender) -> io::Result<SyncSender<u64>> {
             if tx.send(Input::Opened(Ok(link))).is_err() {
                 return;
             }
-            while let Some(bytes) = line(&mut reader, LIMIT) {
+            while let Some(bytes) = line(&mut reader, if drive { DRIVE_REPLY } else { LIMIT }) {
                 if tx.send(Input::App(generation, bytes)).is_err() {
                     return;
                 }

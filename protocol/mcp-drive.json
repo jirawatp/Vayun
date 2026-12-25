@@ -1,0 +1,320 @@
+{
+  "instructions": "Drive Vayun visibly. You plan the task. Call begin, observe, then act or run_plan and verify the result. Finish separately. Respect private scope, pauses, user approvals and stop. Never answer on the user's behalf or retry an uncertain action blindly. At a CAPTCHA pause for the user. Respect service limits. Only use the tools listed for this session.",
+  "tools": [
+    {
+      "name": "begin",
+      "description": "Start a task in Vayun that you carry out yourself, step by step, with act. goal is what the task is for, in plain words; the user sees it in Vayun's overlay. mode: \"act\" does the steps; \"dry\" shows each step as a plan and clicks nothing; \"guide\" shows the user where to click so they do it themselves. Refused while another task runs, whoever started it. End with finish.",
+      "inputSchema": {
+        "properties": {
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "mode": {
+            "default": "act",
+            "title": "Mode",
+            "type": "string",
+            "enum": [
+              "act",
+              "guide",
+              "dry"
+            ]
+          }
+        },
+        "required": [
+          "goal"
+        ],
+        "title": "beginArguments",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "beginDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "observe",
+      "description": "Observe the visible desktop or one app. Read the outcome in the first text block before using any returned text or screenshots. Check scope, target and focus before acting.",
+      "inputSchema": {
+        "properties": {
+          "app": {
+            "default": "",
+            "title": "App",
+            "type": "string"
+          }
+        },
+        "title": "observeArguments",
+        "type": "object",
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "act",
+      "inputSchema": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string",
+            "maxLength": 180
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+            "description": "Unique opaque label for the task. Use no personal information."
+          },
+          "action": {
+            "$ref": "mcp-action.json"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "actArguments",
+        "type": "object",
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "code"
+            ]
+          },
+          {
+            "required": [
+              "action"
+            ]
+          }
+        ]
+      },
+      "description": "Send one reviewed action after begin and observe. Use action version 1 or one literal computer call from the supported subset. Never send scripts. Name sensitive steps explicitly in the title. Wait for the user's decision. Reuse request_id for retries. Check the first text block for outcome and observe before more input, especially after any interruption."
+    },
+    {
+      "name": "run_plan",
+      "description": "Run 1–12 checked steps in a single open app. Specify a current element number and label for each input and mark sensitive steps risky. Require an exact new tree_text occurrence or screen_change. Stops on uncertainty. Observe the app again before replanning. The native preview refuses visual choices and plans requiring an adviser.",
+      "inputSchema": {
+        "$defs": {
+          "PlanCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "tree_text",
+                  "screen_change"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "text": {
+                "anyOf": [
+                  {
+                    "maxLength": 500,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "tree_text: exact text that will appear.",
+                "title": "Text"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "PlanCheck",
+            "type": "object"
+          },
+          "PlanStep": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "click",
+                  "double_click",
+                  "type",
+                  "key",
+                  "scroll",
+                  "wait"
+                ],
+                "title": "Kind",
+                "type": "string"
+              },
+              "title": {
+                "description": "One short action in the user's language.",
+                "maxLength": 180,
+                "minLength": 1,
+                "title": "Title",
+                "type": "string"
+              },
+              "element": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Element number in the current app tree, except for wait.",
+                "title": "Element"
+              },
+              "label": {
+                "anyOf": [
+                  {
+                    "maxLength": 500,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Label beside the element number.",
+                "title": "Label"
+              },
+              "text": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "One line to type, or a key chord.",
+                "title": "Text"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "up",
+                      "down",
+                      "left",
+                      "right"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Direction"
+              },
+              "pages": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "maximum": 10,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pages"
+              },
+              "seconds": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "maximum": 10,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Seconds"
+              },
+              "risky": {
+                "default": false,
+                "description": "Mark any irreversible or sensitive action.",
+                "title": "Risky",
+                "type": "boolean"
+              },
+              "expect": {
+                "$ref": "#/$defs/PlanCheck"
+              }
+            },
+            "required": [
+              "kind",
+              "title",
+              "expect"
+            ],
+            "title": "PlanStep",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+              "$ref": "#/$defs/PlanStep"
+            }
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+            "description": "Unique opaque label for the task. Use no personal information."
+          }
+        },
+        "required": [
+          "app",
+          "steps",
+          "request_id"
+        ],
+        "title": "run_planArguments",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "run_planDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "finish",
+      "description": "End the task you began in Vayun, with a one-line summary the user sees, and return its outcome.",
+      "inputSchema": {
+        "properties": {
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "title": "finishArguments",
+        "type": "object",
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "finishDictOutput",
+        "type": "object"
+      }
+    }
+  ]
+}

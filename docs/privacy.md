@@ -24,6 +24,15 @@ in `qa/handoff/` contain those same measurements. They contain no identifiers of
 user paths, commands, task text or screenshots. No new network destination or permission
 is required by the experimental Rust handoff server.
 
+The optional `drive` comparison uses the same isolated setup, synthetic steps and a
+temporary settings file. The extra reports are `build/mcp-drive-python.json` and
+`build/mcp-drive-rust.json`. Reference copies in `qa/drive/` contain only measurements
+and executable hashes. The preview reads the existing settings file before advancing a
+plan. It refuses plans with an enabled adviser and makes no model requests. It retains
+opaque request IDs and a window observation in memory for local checks. A regular
+observation or action can still return screen text and images to the initiating client.
+No new app files, permissions or network destinations are required.
+
 ## First launch and boundaries
 
 Vayun starts in **Demo** with scripted responses, no model and no desktop actions. Confirm All, risk checks

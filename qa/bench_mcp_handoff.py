@@ -130,13 +130,14 @@ class Client:
         assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
         return result["structuredContent"]
 
-    async def init(self, capabilities, version="2025-11-25"):
+    async def init(self, capabilities, version="2025-11-25", *,
+                   expected=("run_task", "set_mode", "task_status", "stop")):
         info = await self.request("initialize", protocolVersion=version, capabilities=capabilities,
                                   clientInfo=dict(name="offline", version="1"))
         assert info["protocolVersion"] == version and info["serverInfo"]["name"] == "vayun"
         await self.send(method="notifications/initialized")
         tools = (await self.request("tools/list"))["tools"]
-        assert [tool["name"] for tool in tools] == ["run_task", "set_mode", "task_status", "stop"]
+        assert tuple(tool["name"] for tool in tools) == expected
         return dict(instructions=info["instructions"], tools=tools)
 
     async def close(self, *, legacy_late_reply=False):
@@ -153,9 +154,9 @@ class Client:
             await self.proc.wait()
 
 
-async def launch(exe, env):
+async def launch(exe, env, *, tools="handoff"):
     proc = await asyncio.create_subprocess_exec(
-        str(exe), "--mcp", "--tools", "handoff", stdin=-1, stdout=-1, stderr=-1,
+        str(exe), "--mcp", "--tools", tools, stdin=-1, stdout=-1, stderr=-1,
         cwd=env["VAYUN_HOME"], env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     return Client(proc)
 

@@ -1,4 +1,5 @@
-//! Small stdio protocol surface for the handoff tool set only.
+//! Small stdio protocol surface for the negotiated tool set.
+use super::{drive, Scope};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
@@ -77,36 +78,41 @@ fn wait() -> bool {
 }
 
 pub(super) enum Tool {
+    Drive(drive::Request),
     Run(Task),
     Mode(String),
     Status,
     Stop,
 }
 
-fn mode(value: &str) -> bool {
+pub(super) fn mode(value: &str) -> bool {
     matches!(value, "dry" | "act" | "guide")
 }
 
-pub(super) fn tool(params: &Value) -> Option<Tool> {
+pub(super) fn tool(params: &Value, scope: Scope) -> Option<Tool> {
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let count = args.as_object()?.len();
     match params["name"].as_str()? {
-        "run_task" => {
+        "run_task" if scope.handoff => {
             let task: Task = serde_json::from_value(args).ok()?;
             (mode(&task.mode) && !task.text.trim().is_empty()).then_some(Tool::Run(task))
         }
-        "set_mode" if count == 1 => {
+        "set_mode" if scope.handoff && count == 1 => {
             let name = args["mode"].as_str()?;
             mode(name).then(|| Tool::Mode(name.to_owned()))
         }
         "task_status" if count == 0 => Some(Tool::Status),
         "stop" if count == 0 => Some(Tool::Stop),
+        name if scope.drive => drive::parse(name, args).map(Tool::Drive),
         _ => None,
     }
 }
 
 pub(super) fn result(id: &Value, data: Value) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"result":data})
+    // Move image blocks into the envelope without cloning their base64 payload.
+    let mut envelope = json!({"jsonrpc":"2.0","id":id});
+    envelope["result"] = data;
+    envelope
 }
 
 pub(super) fn error(id: &Value, code: i32, message: &'static str) -> Value {
@@ -125,7 +131,7 @@ pub(super) fn fail(id: &Value, message: &'static str) -> Value {
     result(id, json!({"content":[{"type":"text","text":message}],"isError":true}))
 }
 
-pub(super) fn initialize(id: &Value, params: &Value) -> Option<Value> {
+pub(super) fn initialize(id: &Value, params: &Value, scope: Scope) -> Option<Value> {
     let version = match params["protocolVersion"].as_str()? {
         v @ ("2024-11-05" | "2025-03-26" | "2025-06-18") => v,
         _ => "2025-11-25",
@@ -139,13 +145,41 @@ pub(super) fn initialize(id: &Value, params: &Value) -> Option<Value> {
             "protocolVersion":version,
             "serverInfo":{"name":"vayun","version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"tools":{"listChanged":false}},
-            "instructions":CONTRACT["instructions"]
+            "instructions": if scope.drive { &DRIVE["instructions"] } else { &CONTRACT["instructions"] }
         }),
     ))
 }
 
-pub(super) fn list(id: &Value) -> Value {
-    result(id, json!({"tools": CONTRACT["tools"]}))
+static DRIVE: LazyLock<Value> = LazyLock::new(|| {
+    let mut contract: Value =
+        serde_json::from_str(include_str!("../../../protocol/mcp-drive.json")).expect("Drive contract");
+    let act = contract["tools"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|item| item["name"] == "act")
+        .unwrap();
+    // Inline the schema so the client never needs to resolve an external reference.
+    act["inputSchema"]["properties"]["action"] =
+        serde_json::from_str(include_str!("../../../protocol/mcp-action.json")).expect("action schema");
+    contract
+});
+
+pub(super) fn list(id: &Value, scope: Scope) -> Value {
+    let mut tools = if scope.drive {
+        DRIVE["tools"].as_array().unwrap().clone()
+    } else {
+        Vec::new()
+    };
+    tools.extend(
+        CONTRACT["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| scope.handoff || matches!(t["name"].as_str(), Some("task_status" | "stop")))
+            .cloned(),
+    );
+    result(id, json!({"tools":tools}))
 }
 
 #[cfg(test)]
@@ -154,7 +188,7 @@ mod tests {
 
     #[test]
     fn only_advertised_handoff_tools_and_checked_arguments() {
-        let tools = list(&json!(1));
+        let tools = list(&json!(1), Scope::HANDOFF);
         let items = tools["result"]["tools"].as_array().unwrap();
         assert_eq!(items.len(), 4);
         for entry in items {
@@ -163,7 +197,7 @@ mod tests {
                 "set_mode" => json!({"mode":"dry"}),
                 _ => json!({}),
             };
-            assert!(tool(&json!({"name":entry["name"],"arguments":args})).is_some());
+            assert!(tool(&json!({"name":entry["name"],"arguments":args}), Scope::HANDOFF).is_some());
         }
         for (name, args) in [
             ("run_task", json!({"text":"  "})),
@@ -176,7 +210,7 @@ mod tests {
             ("begin", json!({})),
             ("run_plan", json!({})),
         ] {
-            assert!(tool(&json!({"name":name,"arguments":args})).is_none());
+            assert!(tool(&json!({"name":name,"arguments":args}), Scope::HANDOFF).is_none());
         }
     }
 }

@@ -161,6 +161,23 @@ impl State {
             .is_some_and(|v| v.task == task && v.owned && matches!(v.phase, "working" | "waiting_for_user"))
     }
 
+    // A skipped input can end at step_result without a subsequent thinking event.
+    // Only the matched step can clear its own confirmation. Never resume a pause.
+    pub(super) fn answered(&mut self, task: &str) {
+        if let Some(v) = self
+            .views
+            .get_mut(self.current)
+            .filter(|v| v.task == task && v.owned && v.phase == "waiting_for_user")
+        {
+            v.phase = "working";
+            v.detail = None;
+        }
+    }
+
+    pub(super) fn phase(&self, task: &str) -> &'static str {
+        self.views.iter().find(|v| v.task == task).map_or("lost", |v| v.phase)
+    }
+
     pub(super) fn status(&self) -> Value {
         self.views
             .get(self.current)

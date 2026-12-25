@@ -32,20 +32,49 @@ desktop with one input owner. Record supported platforms, permissions and data d
 
 ## Phase 1 — Remove all Python
 
-The first Windows experiment moves the **handoff-only MCP process** to
-[Rust](../src-tauri/src/mcp_native/mod.rs). Compile with `native-mcp-handoff` and select
-`--mcp --tools handoff` to exercise it. It advertises the same four tools from the
-[frozen contract](../protocol/mcp-handoff.json) and prepares an unconnected socket at startup.
-Only a validated tool call can open the app connection. The app still gates every task.
-Operation failures cannot launch a Python fallback. The default build, Drive, both tool groups
-together, and the agent inside the app still use Python. This slice does not change the driver.
+The default build still uses Python. Two opt-in Windows builds exercise the
+[Rust proxy](../src-tauri/src/mcp_native/mod.rs). `native-mcp-handoff` selects it for
+`--mcp --tools handoff` only. `native-mcp-drive` selects it for Drive, handoff and both,
+including the default `--mcp` command. The release build flags are `-NativeHandoff` and
+`-NativeDrive` for `scripts/build-windows-app.ps1 -WithRuntime`. Neither flag installs anything.
+Both preserve the [handoff contract](../protocol/mcp-handoff.json). The server prepares
+a socket at startup and connects only for a tool call. A failed call cannot switch back
+to Python. The existing app still runs the Python agent, bridge, input checks and driver.
 
-The experiment accepts newline-delimited messages up to 256 KiB, holds at most four queued
-frames, tracks 20 task views, and limits each view to 1,024 step titles plus an omission notice.
-Larger frames end that connection. Oversized titles or details become omission notices. Only
-one handoff can wait per connection. Status, stop and cancellation remain available while it
-waits. Invalid arguments fail before dispatch. No experiments are enabled in the installer.
-See the [Windows measurements](performance.md#rust-handoff-experiment) for the release decision.
+The preview handles one active operation per connection. Status, stop and cancellation
+remain available. It accepts newline-delimited client messages up to 256 KiB and up to
+four queued frames. The app reader allows 256 KiB for handoff or 8 MiB of content plus
+64 KiB for its envelope when Drive is available. Oversized frames close the link. The
+proxy keeps 20 task views, each with up to 1,024 titles and an omission notice.
+
+### Drive preview
+
+The [Drive contract](../protocol/mcp-drive.json) includes `begin`, `observe`, `act`,
+`run_plan` and `finish`. Both groups include `task_status` and `stop`. An accepted
+Drive task belongs to its initiating connection. A reconnect never resumes input. Reserve
+one opaque request ID for each action or plan and reuse that ID on retries. Reservations
+last until the task ends, including after cancellation. They are limited to 4,096 per task.
+
+`act` accepts a title and either a [version 1 action](../protocol/mcp-action.json)
+or one supported literal `computer` call. For example, the following arguments target
+an element observed in Notes.
+
+```json
+{"title":"Select One","request_id":"step-1","action":{"version":1,"kind":"click","app":"Notes","element":1}}
+```
+
+The Rust parser accepts literal reads, clicks, key chords, typing, scrolling, drags,
+guide points and listing apps. It rebuilds the SDK call from the validated data.
+Scripts, expressions, variables, multiple calls and unrecognized fields fail before input.
+The existing app still receives SDK strings on its authenticated step route. Full removal
+of that boundary requires a native driver and a separate review of its safety checks.
+
+The preview checks plans against a single verifiable app window. It needs full numbered
+trees. An unavailable or ambiguous target, a pause, or a failed check stops the plan.
+It may ask more often for shortcuts and non-ASCII labels. It refuses `choose` and plans
+with a saved decision adviser enabled. Recheck the app after any interruption. The
+production Python path remains available in the default build until adviser parity,
+live safety checks and the remaining [performance gates](performance.md) are complete.
 
 Keep the TypeScript UI and WebView. Wrap the existing C# desktop and region capture helpers
 in Rust adapters. Preserve their protocols, process lifetimes and permission boundaries.

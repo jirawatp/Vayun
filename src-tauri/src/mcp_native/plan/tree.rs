@@ -1,0 +1,276 @@
+//! Only trust a full observation of a single unblocked window. Match elements at the
+//! driver's segment boundaries, never by searching for a number in desktop text.
+use super::{ran, Step};
+use regex::Regex;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+
+static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^Window ([0-9]+)(?:: "(?:[^"\\]|\\.)*")?, App: ("(?:[^"\\]|\\.)*")(?:; .*)?\.?$"#).unwrap()
+});
+static LISTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^app=[0-9]+ window=([0-9]+) ").unwrap());
+static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$").unwrap());
+
+pub(super) fn app_name(name: &str) -> bool {
+    !name.chars().all(char::is_numeric) && NAME.is_match(name)
+}
+static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z ]*(?: \[[^\]\n]*\])?: ").unwrap());
+static REFERENCES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\belements? [0-9]+(?:\s*[–-]\s*[0-9]+)?").unwrap());
+static TOGGLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\[[ x✓-]?\]|开关按钮|复选框|单选按钮|切换|\b(?:check ?box|switch|toggle|radio)\b").unwrap()
+});
+static SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)protected: true|secure text|安全文本栏").unwrap());
+
+// The bridge still runs its full multilingual gate on title, code and actual labels.
+// Add conservative plan markers for non-ASCII labels, prices and short commitments
+// (including ASCII words in other languages supported by gate.py).
+static RISK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)[^\x00-\x7f]|\$|USD|EUR|CNY|RMB|JPY|GBP|THB|(?:^|[^a-z])(?:",
+        r"send|delet|remov|eras|empt|pay|purchas|buy|submit|transfer|publish|post|expedit|checkout|subscrib|",
+        r"confirm|valid|conferm|bevestig|akkoord|envi|mand|pag|elimin|borr|compr|transfiere|public|",
+        r"envo|soumet|paie|supprim|effac|achet|publi|virement|absend|(?:ab)?schick|einreich|bezahl|",
+        r"entfern|kauf|submet|exclu|apag|invi|sped|cancell|acquist|pubblic|trasferi|verzend|verstuur|",
+        r"versturen|indien|verwijder|wis|leegmaken|betaal|betal|koop|kopen|aankoop|bestel|overboek|overmaken)"
+    ))
+    .unwrap()
+});
+
+pub(super) struct Observation {
+    pub(super) window: u64,
+    body: String,
+    // A duplicated ID is ambiguous, even if one of its labels matches.
+    labels: HashMap<u64, Option<String>>,
+    toggles: HashSet<u64>,
+}
+
+fn content(reply: &Value) -> Option<String> {
+    let mut result = String::new();
+    for block in reply["content"].as_array()? {
+        if block["type"] != "text" {
+            return None;
+        }
+        if !result.is_empty() {
+            result.push('\n');
+        }
+        result.push_str(block["text"].as_str()?);
+        if result.len() > 4 * 512_000 {
+            return None;
+        }
+    }
+    (result.chars().count() <= 512_000).then_some(result)
+}
+
+fn plain(text: &str) -> String {
+    text.replace('\u{200e}', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn matches_label(want: &str, shown: &str) -> bool {
+    let want = plain(want);
+    let shown = plain(shown);
+    if want.is_empty() || want == shown {
+        return !want.is_empty();
+    }
+    matches!(
+        shown.strip_suffix(format!(" {want}").as_str()),
+        Some(
+            "text field"
+                | "textfield"
+                | "text box"
+                | "text-input"
+                | "text input"
+                | "文本栏"
+                | "文本框"
+                | "安全文本栏"
+                | "search field"
+                | "button"
+                | "按钮"
+                | "push button"
+                | "checkbox"
+                | "check box"
+                | "复选框"
+                | "toggle"
+                | "toggle button"
+                | "开关按钮"
+                | "switch"
+                | "link"
+                | "链接"
+        )
+    )
+}
+
+impl Observation {
+    pub(super) fn read(reply: &Value, app: &str) -> Option<Self> {
+        if !ran(reply) {
+            return None;
+        }
+        let raw = content(reply)?;
+        if raw.contains(['\u{0085}', '\u{2028}', '\u{2029}']) {
+            return None;
+        }
+        let mut lines = raw.lines();
+        let header = HEADER.captures(lines.next()?)?;
+        let window = header[1].parse().ok()?;
+        if serde_json::from_str::<String>(&header[2]).ok()?.to_lowercase() != app.to_lowercase() {
+            return None;
+        }
+        let mut full = false;
+        let mut body = String::new();
+        let mut labels = HashMap::new();
+        let mut toggles = HashSet::new();
+        let mut toggle_group = None;
+        for row in lines {
+            let line = row.trim_start();
+            if row.contains('\r') {
+                return None;
+            }
+            if line.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("tree:")) {
+                if full || row != "Tree: full" {
+                    return None;
+                }
+                full = true;
+                continue;
+            }
+            if line.starts_with("Window ")
+                || line.starts_with("App: ")
+                || line.starts_with("Blocked by:")
+                || line.starts_with("Detailed observation:")
+                || line.contains("onScreen=false")
+            {
+                return None;
+            }
+            if !full || line.starts_with("AX:") {
+                continue;
+            }
+            let depth = row.len() - line.len();
+            if toggle_group.is_some_and(|previous| depth <= previous) {
+                toggle_group = None;
+            }
+            let toggle = TOGGLE.is_match(line);
+            if toggle && line.ends_with(':') && toggle_group.is_none() {
+                toggle_group = Some(depth);
+            }
+            for (n, part) in row.split(" | ").enumerate() {
+                if n > 0 {
+                    body.push_str(" | ");
+                }
+                let part = part.trim_start_matches('\t');
+                let mut words = part;
+                if n == 0 {
+                    if let Some(heading) = HEADING.find(part) {
+                        body.push_str(heading.as_str());
+                        words = &part[heading.end()..];
+                    }
+                }
+                if let Some((id, label)) = words.split_once(' ') {
+                    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                        let id: u64 = id.parse().ok()?;
+                        if toggle || toggle_group.is_some() {
+                            toggles.insert(id);
+                        }
+                        labels
+                            .entry(id)
+                            .and_modify(|entry| *entry = None)
+                            .or_insert_with(|| Some(label.trim().to_owned()));
+                        words = label;
+                    }
+                }
+                body.push_str(words);
+            }
+            body.push('\n');
+        }
+        if !full || labels.is_empty() {
+            return None;
+        }
+        let body = visible(&REFERENCES.replace_all(&body, ""));
+        Some(Self {
+            window,
+            body,
+            labels,
+            toggles,
+        })
+    }
+
+    pub(super) fn visible(&self, reply: &Value) -> bool {
+        // Private mode can deny the catalogue. Never treat an arbitrary driver error as proof.
+        if reply["outcome"] == "not_run" {
+            return reply["is_error"] == false
+                && reply["note"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("Not run: Private mode shares only "));
+        }
+        if reply["outcome"] != "ran" || reply["note"] != "" {
+            return false;
+        }
+        if reply["is_error"] != false {
+            return false;
+        }
+        let Some(text) = content(reply) else { return false };
+        let mut rows = text.lines().map(str::trim).filter(|s| !s.is_empty());
+        let Some(first) = rows.next() else { return false };
+        ran(reply)
+            && rows.next().is_none()
+            && LISTED
+                .captures(first)
+                .is_some_and(|m| m[1].parse::<u64>().ok() == Some(self.window))
+    }
+
+    fn label(&self, id: u64) -> Option<&str> {
+        self.labels.get(&id)?.as_deref()
+    }
+
+    pub(super) fn current(&self, step: &mut Step) -> bool {
+        let Some((id, label)) = &step.target else { return false };
+        self.label(*id) == Some(label.as_str()) && self.bind(step)
+    }
+
+    pub(super) fn bind(&self, step: &mut Step) -> bool {
+        let Some((id, label)) = &mut step.target else {
+            return true;
+        };
+        let Some(shown) = self.label(*id) else { return false };
+        if !matches_label(label, shown) {
+            return false;
+        }
+        if self.toggles.contains(id)
+            && step.expected.is_none()
+            && matches!(step.kind.as_str(), "click" | "double_click")
+        {
+            return false;
+        }
+        step.risky |= RISK.is_match(shown) || (matches!(step.kind.as_str(), "key" | "type") && SECRET.is_match(shown));
+        *label = shown.to_owned();
+        true
+    }
+
+    pub(super) fn changed(&self, after: &Self, expected: Option<&str>) -> bool {
+        let Some(text) = expected else {
+            return self.body != after.body;
+        };
+        let text = visible(text);
+        !text.is_empty() && count(&after.body, &text) > count(&self.body, &text)
+    }
+}
+
+fn visible(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect()
+}
+
+fn count(body: &str, text: &str) -> usize {
+    let boundary = |side: Option<&u8>| side.is_some_and(u8::is_ascii_alphanumeric);
+    let head = boundary(text.as_bytes().first());
+    let tail = boundary(text.as_bytes().last());
+    body.match_indices(text)
+        .filter(|(start, _)| {
+            (!head || !boundary(body.as_bytes()[..*start].last()))
+                && (!tail || !boundary(body.as_bytes().get(*start + text.len())))
+        })
+        .count()
+}

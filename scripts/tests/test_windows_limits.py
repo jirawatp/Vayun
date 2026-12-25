@@ -26,6 +26,21 @@ class WindowsRunner(unittest.TestCase):
                 self.assertIn("src-tauri/target/release/vayun.exe", command)
                 self.assertEqual("--native" in command, i == 3)
 
+    def test_drive_compares_every_filter_with_both_binaries(self):
+        commands = list(test_windows.drive_commands())
+        self.assertEqual(len(commands), 11)
+        self.assertNotIn("-NativeDrive", commands[0])
+        self.assertIn("-NativeDrive", commands[4])
+        self.assertIn("qa/check_mcp_drive.py", commands[6])
+        for i, group in enumerate(("handoff", "drive")):
+            before, after = commands[2+i], commands[7+i]
+            self.assertIn(f"qa/bench_mcp_{group}.py", before)
+            self.assertEqual(after, [*before, "--native"])
+            self.assertIn(f"qa/compare_mcp_{group}.py", commands[-1-i])
+        for command in commands:
+            if "-I" in command:
+                self.assertTrue((test_windows.ROOT / command[3]).is_file())
+
     def test_non_live_suites_limit_parallelism(self):
         commands = test_windows.suites()
         self.assertIn("--maxWorkers=1", commands["ui"][1])

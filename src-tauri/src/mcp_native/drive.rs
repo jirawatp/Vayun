@@ -1,0 +1,516 @@
+//! Per-connection Drive ownership. Never queue input, transfer a task to a new
+//! connection, reuse a client label as a wire ID or retain a previous screenshot.
+use super::{
+    action, fail, forms, json, ok,
+    plan::{Next, Plan},
+    result, rpc, Run, Server, Value, ACCEPT, BUSY, WAIT,
+};
+use std::collections::HashSet;
+use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
+
+const RECHECK: &str = "An action may have run. Check task_status and observe before continuing.";
+const LABEL: &str = "Invalid, duplicate or exhausted request_id. Check task_status and observe before continuing.";
+const UNSUPPORTED: &str =
+    "Plan refused. Use 1–12 checked steps without an adviser or visual choices in the native preview.";
+
+pub(super) enum Request {
+    Begin(String, String),
+    Observe(String),
+    Act {
+        title: String,
+        code: String,
+        label: Option<String>,
+    },
+    Plan(Value),
+    Finish(String),
+}
+
+fn line(value: &Value, max: usize) -> Option<String> {
+    let s = value.as_str()?;
+    (!s.trim().is_empty()
+        && s.chars().count() <= max
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
+    .then(|| s.to_owned())
+}
+
+pub(super) fn parse(name: &str, args: Value) -> Option<Request> {
+    let fields = args.as_object()?;
+    let only = |allowed: &[&str]| fields.keys().all(|k| allowed.contains(&k.as_str()));
+    match name {
+        "begin" if only(&["goal", "mode"]) => {
+            let mode = fields.get("mode").map_or(Some("act"), Value::as_str)?;
+            let goal = args["goal"].as_str()?.trim();
+            (rpc::mode(mode) && !goal.is_empty()).then(|| Request::Begin(goal.into(), mode.into()))
+        }
+        "observe" if only(&["app"]) => {
+            let app = match fields.get("app") {
+                None => String::new(),
+                Some(s) if s == "" => String::new(),
+                Some(s) => line(s, 256)?,
+            };
+            Some(Request::Observe(app))
+        }
+        "act" if only(&["title", "code", "action", "request_id"]) => {
+            let label = match fields.get("request_id") {
+                None => None,
+                Some(s) => Some(s.as_str()?.to_owned()),
+            };
+            Some(Request::Act {
+                title: line(&args["title"], 180)?,
+                code: action::code(&args)?,
+                label,
+            })
+        }
+        "run_plan" if only(&["app", "steps", "request_id"]) && args["request_id"].is_string() => {
+            Some(Request::Plan(args))
+        }
+        "finish" if only(&["summary"]) => Some(Request::Finish(line(&args["summary"], 4096)?)),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Drive {
+    owner: Option<String>,
+    mode: String,
+    seen: HashSet<String>,
+    // A hidden read may change the driver's diff base. Until the task ends use
+    // full app observations so that a diff never refers to a hidden baseline.
+    full: bool,
+    uncertain: bool,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    call: Value,
+    deadline: Instant,
+    step: Option<String>,
+    wake: Option<Instant>,
+    observe: bool,
+    plan: Option<Plan>,
+}
+
+impl Drive {
+    pub(super) fn active(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(super) fn pending(&self, id: &Value) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.call == *id)
+    }
+    pub(super) fn form_task(&self) -> Option<&str> {
+        self.pending.as_ref()?.step.as_ref()?;
+        self.owner.as_deref()
+    }
+    pub(super) fn accept(&mut self, task: &str, mode: &str) {
+        *self = Self {
+            owner: Some(task.into()),
+            mode: mode.into(),
+            ..Self::default()
+        };
+    }
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        let p = self.pending.as_ref()?;
+        Some(p.wake.map_or(p.deadline, |wake| wake.min(p.deadline)))
+    }
+    fn reserve(&mut self, label: &str) -> bool {
+        (1..=64).contains(&label.len())
+            && label.as_bytes()[0].is_ascii_alphanumeric()
+            && label.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            && self.seen.len() < 4096
+            && self.seen.insert(label.to_owned())
+    }
+    fn start(&mut self, id: &Value, observe: bool, plan: Option<Plan>) {
+        let timeout = if plan.is_some() { Duration::from_secs(540) } else { WAIT };
+        self.pending = Some(Pending {
+            call: id.clone(),
+            deadline: Instant::now() + timeout,
+            step: None,
+            wake: None,
+            observe,
+            plan,
+        });
+    }
+}
+
+// Never silently bypass the user's selected adviser. Recheck before each plan
+// transition. A missing settings file means the default (inference disabled).
+fn unassisted() -> bool {
+    let custom = |key: &str| {
+        std::env::var_os(key)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    let Some(path) = custom("VAYUN_HOME")
+        .map(|p| p.join("settings.json"))
+        .or_else(|| custom("VAYUN_MCP_FILE").map(|p| p.with_file_name("settings.json")))
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("com.jirawatp.vayun/settings.json")))
+    else {
+        return false;
+    };
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+    };
+    let mut data = Vec::new();
+    if file.take(262145).read_to_end(&mut data).is_err() || data.len() > 262144 {
+        return false;
+    }
+    let Ok(rpc::Frame(s)) = serde_json::from_slice(&data) else {
+        return false;
+    };
+    s.is_object() && s.get("localDecisionModel").is_none_or(|v| v == false)
+}
+
+fn content(id: &Value, status: Value, blocks: Vec<Value>) -> Value {
+    let mut items = Vec::with_capacity(blocks.len() + 1);
+    items.push(json!({"type":"text","text":status.to_string()}));
+    items.extend(blocks);
+    let mut data = json!({"isError":false});
+    data["content"] = Value::Array(items);
+    result(id, data)
+}
+
+fn refused(id: &Value, plan: bool, note: &str) -> Value {
+    if plan {
+        ok(
+            id,
+            json!({"complete":false,"verified":0,"outcome":"not_run","note":note}),
+        )
+    } else {
+        content(id, json!({"outcome":"not_run","note":note}), vec![])
+    }
+}
+
+impl<W: Write> Server<W> {
+    fn ready_to_act(&self, task: &str) -> bool {
+        self.state.eligible(task) && self.state.phase(task) == "working" && self.stop.is_none()
+    }
+
+    pub(super) fn drive_call(&mut self, id: &Value, req: Request) -> io::Result<()> {
+        let plan = matches!(req, Request::Plan(_));
+        if self.drive.active() || self.run.is_some() || self.stop.is_some() {
+            return self.emit(if plan || matches!(req, Request::Act { .. }) {
+                refused(id, plan, BUSY)
+            } else {
+                fail(id, BUSY)
+            });
+        }
+        if let Request::Begin(goal, mode) = req {
+            let message = json!({"type":"begin","text":goal,"mode":mode});
+            self.run = Some(Run {
+                id: id.clone(),
+                task: None,
+                wait: false,
+                begin_mode: Some(mode),
+                deadline: Instant::now() + ACCEPT,
+            });
+            self.send(&message)?;
+            return Ok(());
+        }
+        let recovery = matches!(req, Request::Observe(_) | Request::Finish(_)) && self.drive.uncertain;
+        let Some(task) = self
+            .drive
+            .owner
+            .clone()
+            .filter(|task| self.ready_to_act(task) || (recovery && self.state.eligible(task)))
+        else {
+            return self.emit(fail(
+                id,
+                "Begin a Drive task first. Check task_status if paused or interrupted.",
+            ));
+        };
+        match req {
+            Request::Begin(..) => unreachable!(),
+            Request::Finish(summary) => {
+                self.drive = Drive::default();
+                self.run = Some(Run {
+                    id: id.clone(),
+                    task: Some(task.clone()),
+                    wait: true,
+                    begin_mode: None,
+                    deadline: Instant::now() + WAIT,
+                });
+                self.send(&json!({"type":"finish","task":task,"summary":summary}))?;
+                Ok(())
+            }
+            Request::Observe(app) => {
+                let (title, code) = if app.is_empty() {
+                    ("Looking at the screen".to_owned(), "computer.read()".to_owned())
+                } else {
+                    let args = if self.drive.full || self.drive.uncertain {
+                        "full=True"
+                    } else {
+                        ""
+                    };
+                    (
+                        format!("Looking at {app}"),
+                        format!("computer.app({}).read({args})", Value::String(app)),
+                    )
+                };
+                self.drive.start(id, true, None);
+                self.send_step(title, code, None)
+            }
+            Request::Act { title, code, label } => {
+                if label.is_some_and(|label| !self.drive.reserve(&label)) {
+                    return self.emit(refused(id, false, LABEL));
+                }
+                if self.drive.uncertain {
+                    return self.emit(refused(id, false, RECHECK));
+                }
+                self.drive.start(id, false, None);
+                self.send_step(title, code, None)
+            }
+            Request::Plan(args) => {
+                if !self.drive.reserve(args["request_id"].as_str().unwrap_or_default()) {
+                    return self.emit(refused(id, true, LABEL));
+                }
+                if self.drive.uncertain {
+                    return self.emit(refused(id, true, RECHECK));
+                }
+                let Some(plan) = Plan::new(&args, &task, &self.drive.mode).filter(|_| unassisted()) else {
+                    return self.emit(refused(id, true, UNSUPPORTED));
+                };
+                self.drive.full = true;
+                self.drive.start(id, false, Some(plan));
+                self.next_step(None)
+            }
+        }
+    }
+
+    fn send_step(&mut self, title: String, code: String, risk: Option<bool>) -> io::Result<()> {
+        let Some(step) = forms::nonce() else {
+            return self.end_drive("failed");
+        };
+        let Some(pending) = self.drive.pending.as_mut() else {
+            return Ok(());
+        };
+        let task = self.drive.owner.as_deref();
+        let mut msg =
+            json!({"type":if risk.is_some(){"plan_step"}else{"step"},"task":task,"id":step,"title":title,"code":code});
+        pending.step = Some(step);
+        if let Some(risk) = risk {
+            msg["risky"] = risk.into();
+        }
+        if self.can_ask {
+            if let Some(call) = self.forms.offer(&pending.call) {
+                msg["form_call"] = call.into();
+                let outputs = self.forms.accepted(task);
+                self.outputs(outputs)?;
+            }
+        }
+        self.send(&msg)?;
+        Ok(())
+    }
+
+    fn next_step(&mut self, reply: Option<&Value>) -> io::Result<()> {
+        if !self.drive.owner.as_deref().is_some_and(|task| self.ready_to_act(task)) || !unassisted() {
+            return self.interrupt_plan();
+        }
+        let Some(p) = self.drive.pending.as_mut() else {
+            return Ok(());
+        };
+        let Some(plan) = p.plan.as_mut() else { return Ok(()) };
+        p.wake = None;
+        if Instant::now() >= p.deadline {
+            return self.interrupt_plan();
+        }
+        match plan.advance(reply) {
+            Next::Step { title, code, risky } => self.send_step(title, code, Some(risky)),
+            Next::Wait(duration) => {
+                p.wake = Some(Instant::now() + duration);
+                Ok(())
+            }
+            Next::Done(report) => {
+                let call = p.call.clone();
+                self.drive.pending = None;
+                self.drive.uncertain = report["complete"] != true;
+                self.emit(ok(&call, report))
+            }
+        }
+    }
+
+    pub(super) fn drive_reply(&mut self, mut msg: Value) -> io::Result<()> {
+        let Some(p) = self.drive.pending.as_mut() else {
+            return Ok(());
+        };
+        if p.step.is_none()
+            || msg["id"].as_str() != p.step.as_deref()
+            || msg
+                .get("task")
+                .is_some_and(|v| v.as_str() != self.drive.owner.as_deref())
+        {
+            return Ok(());
+        }
+        p.step = None;
+        if let Some(task) = self.drive.owner.as_deref() {
+            self.state.answered(task);
+        }
+        let outputs = self.forms.clear();
+        self.outputs(outputs)?;
+        if self.drive.pending.as_ref().is_some_and(|p| p.plan.is_some()) {
+            return self.next_step(Some(&msg));
+        }
+        let Some(p) = self.drive.pending.take() else {
+            return Ok(());
+        };
+        let task = self.drive.owner.as_deref().unwrap_or_default();
+        let outcome = match msg["outcome"].as_str() {
+            Some(v @ ("ran" | "not_run" | "no_task")) => v,
+            Some("stopped") => "stopped_by_user",
+            _ => "failed",
+        };
+        let mut status = json!({"task":task,"phase":self.state.phase(task),"outcome":outcome});
+        let mut success = outcome == "ran" && msg["is_error"] == false && msg["note"] == "";
+        if msg["is_error"] != false {
+            status["is_error"] = true.into();
+        }
+        if let Some(note) = msg["note"].as_str().filter(|s| !s.is_empty()) {
+            status["note"] = self.scrub.text(note).into();
+        }
+        let mut blocks = Vec::new();
+        if let Value::Array(items) = msg["content"].take() {
+            for mut block in items {
+                match block["type"].as_str() {
+                    Some("text") => {
+                        if let Some(text) = block["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                            blocks.push(json!({"type":"text","text":self.scrub.text(text)}));
+                        }
+                    }
+                    Some("image")
+                        if matches!(
+                            block["mimeType"].as_str(),
+                            Some("image/png" | "image/jpeg" | "image/webp")
+                        ) && block["data"]
+                            .as_str()
+                            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 8 * 1024 * 1024) =>
+                    {
+                        let mut image = json!({"type":"image","mimeType":block["mimeType"]});
+                        image["data"] = block["data"].take();
+                        blocks.push(image);
+                    }
+                    _ => {
+                        success = false;
+                        status["is_error"] = true.into();
+                        status["note"] = "Unsupported or oversized step content. Observe again.".into();
+                    }
+                }
+            }
+        }
+        if p.observe && success && !blocks.is_empty() && self.ready_to_act(task) {
+            self.drive.uncertain = false;
+        } else if !success || p.observe || self.stop.is_some() {
+            self.drive.uncertain = true;
+        }
+        self.emit(content(&p.call, status, blocks))
+    }
+
+    pub(super) fn cancel_drive(&mut self) -> io::Result<()> {
+        self.drive.pending = None;
+        self.drive.uncertain = true;
+        let outputs = self.forms.clear();
+        self.outputs(outputs)
+    }
+
+    fn end_drive(&mut self, outcome: &str) -> io::Result<()> {
+        let Some(p) = self.drive.pending.take() else {
+            return Ok(());
+        };
+        let task = self.drive.owner.as_deref().unwrap_or_default();
+        let phase = self.state.phase(task);
+        let answer = if let Some(plan) = p.plan {
+            let mut report = plan.interrupted();
+            report["phase"] = phase.into();
+            if phase == "stopped" {
+                report["outcome"] = "stopped_by_user".into();
+            }
+            ok(&p.call, report)
+        } else {
+            let mut status = json!({"task":task,"phase":phase,"outcome":outcome});
+            if outcome == "no_answer" {
+                status["note"] = RECHECK.into();
+            }
+            content(&p.call, status, vec![])
+        };
+        self.cancel_drive()?;
+        self.emit(answer)
+    }
+
+    pub(super) fn interrupt_plan(&mut self) -> io::Result<()> {
+        if self.drive.pending.as_ref().is_some_and(|p| p.plan.is_some()) {
+            self.end_drive("failed")?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn drive_event(&mut self) -> io::Result<()> {
+        let Some(task) = self.drive.owner.as_deref() else {
+            return Ok(());
+        };
+        let phase = self.state.phase(task);
+        if self.state.finished(task) || (!self.state.eligible(task) && phase != "paused") {
+            let outcome = match phase {
+                "stopped" => "stopped_by_user",
+                "done" => "no_task",
+                _ => "failed",
+            };
+            self.end_drive(outcome)?;
+            self.drive = Drive::default();
+        } else if phase == "paused" {
+            self.interrupt_plan()?;
+            let outputs = self.forms.revoke();
+            self.outputs(outputs)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn expire_drive(&mut self, now: Instant) -> io::Result<()> {
+        let Some(p) = self.drive.pending.as_ref() else {
+            return Ok(());
+        };
+        if now >= p.deadline {
+            return self.end_drive("no_answer");
+        }
+        if p.wake.is_some_and(|wake| now >= wake) {
+            self.next_step(None)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reservations_are_bounded_and_only_reset_on_acceptance() {
+        let mut d = Drive::default();
+        d.accept("a", "dry");
+        for invalid in ["", "bad label", "-start", "é", &"z".repeat(65)] {
+            assert!(!d.reserve(invalid));
+        }
+        for n in 0..4096 {
+            assert!(d.reserve(&format!("test-{n}")));
+        }
+        assert!(!d.reserve("test-0") && !d.reserve("other"));
+        d.accept("b", "dry");
+        assert!(d.reserve("test-0"));
+    }
+    #[test]
+    fn invalid_target_or_override_is_rejected_before_app_contact() {
+        for (name, args) in [
+            ("observe", json!({"app":false})),
+            ("observe", json!({"app":"\n"})),
+            ("act", json!({"code":"computer.read()","title":"look","allow":true})),
+            ("begin", json!({"goal":"test","mode":"other"})),
+            ("finish", json!({"summary":"ok","task":"another"})),
+            (
+                "run_plan",
+                json!({"app":"Notes","steps":[],"request_id":"r","decision":true}),
+            ),
+        ] {
+            assert!(parse(name, args).is_none())
+        }
+    }
+}

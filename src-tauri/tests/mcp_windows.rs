@@ -1,5 +1,5 @@
-//! The stdio server runs in a child on Windows. Exercise the launcher with a
-//! stand-in that waits on stdin, without starting Python, a desktop or a socket.
+//! A closed launcher must never leave an orphan holding the pipes. Exercise both
+//! launcher modes without starting Python, a desktop or a socket.
 #![cfg(windows)]
 
 use std::io::{BufRead, BufReader};
@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[cfg(not(feature = "native-mcp-drive"))]
 #[test]
 fn killing_the_mcp_launcher_also_ends_the_server_even_if_stdin_is_open() {
     let dir = tempfile::tempdir().unwrap();
@@ -44,6 +45,42 @@ fn main() {
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
     assert_eq!(line.trim(), "ready");
+    check_shutdown(child, input, reader);
+}
+
+#[cfg(feature = "native-mcp-drive")]
+#[test]
+fn killing_native_mcp_releases_stdout_while_stdin_is_open() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vayun"))
+        .arg("--mcp")
+        .env("VAYUN_BRIDGE_DIR", dir.path().join("missing"))
+        .env("VAYUN_MCP_FILE", dir.path().join("missing.json"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+        .unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        serde_json::json!({"jsonrpc":"2.0","id":1,"result":{}})
+    );
+    check_shutdown(child, input, reader);
+}
+
+fn check_shutdown(
+    mut child: std::process::Child,
+    input: std::process::ChildStdin,
+    mut reader: BufReader<std::process::ChildStdout>,
+) {
+    let mut line = String::new();
     child.kill().unwrap();
     child.wait().unwrap();
     let (tx, rx) = mpsc::channel();

@@ -1,6 +1,9 @@
-//! Opt-in handoff server. One owner drives both readers, all replies and all deadlines.
+//! Opt-in MCP server. One owner drives both readers, all replies and all deadlines.
 //! No command is retried, queued behind a running task, or handed back to Python.
+mod action;
+mod drive;
 mod forms;
+mod plan;
 mod rpc;
 mod scrub;
 mod state;
@@ -19,28 +22,62 @@ const WAIT: Duration = Duration::from_secs(600);
 const BUSY: &str = "Vayun is busy with another task";
 const TIMEOUT: &str = "Vayun did not answer in time. Check the app before continuing.";
 
-pub(super) fn selected(args: &[String]) -> bool {
-    let names = match args {
-        [flag, value] if flag == "--tools" => value.as_str(),
-        [arg] => match arg.strip_prefix("--tools=") {
-            Some(value) => value,
-            None => return false,
-        },
-        _ => return false,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Scope {
+    drive: bool,
+    handoff: bool,
+}
+
+impl Scope {
+    const HANDOFF: Self = Self {
+        drive: false,
+        handoff: true,
     };
-    let mut tools = names.split(',').map(str::trim).filter(|s| !s.is_empty());
-    tools.next() == Some("handoff") && tools.all(|name| name == "handoff")
+    fn parse(args: &[String]) -> Option<Self> {
+        let names = match args {
+            [] => "drive,handoff",
+            [flag, value] if flag == "--tools" => value.as_str(),
+            [arg] => arg.strip_prefix("--tools=")?,
+            _ => return None,
+        };
+        let mut scope = Self {
+            drive: false,
+            handoff: false,
+        };
+        for name in names.split(',').map(str::trim) {
+            match name {
+                "" => continue,
+                "drive" => scope.drive = true,
+                "handoff" => scope.handoff = true,
+                _ => return None,
+            }
+        }
+        (scope.drive || scope.handoff).then_some(scope)
+    }
 }
 
-pub(super) fn serve() -> i32 {
-    // Dropping either pipe is a disconnect. Never emit diagnostics or request contents on stdout.
-    i32::from(run().is_err())
+/// The smaller handoff experiment still delegates the other filters to the installed server.
+/// A Drive build handles every server filter itself and never retries failures in Python.
+pub(super) fn entry(args: &[String]) -> Option<i32> {
+    let scope = Scope::parse(args);
+    if crate::mcp_mode::print_config_asked(args)
+        || crate::mcp_mode::print_config_with_other_arguments(args)
+        || (!cfg!(feature = "native-mcp-drive") && scope != Some(Scope::HANDOFF))
+    {
+        return None;
+    }
+    Some(scope.map_or(2, |scope| i32::from(run(scope).is_err())))
 }
 
-fn run() -> io::Result<()> {
+fn run(scope: Scope) -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(4);
     transport::stdin(tx.clone())?;
-    let mut server = Server::new(transport::connector(tx)?, io::stdout().lock(), scrub::Scrubber::new());
+    let mut server = Server::new(
+        transport::connector(tx, scope.drive)?,
+        io::stdout().lock(),
+        scrub::Scrubber::new(),
+    );
+    server.scope = scope;
     loop {
         server.expire(Instant::now())?;
         let input = if let Some(at) = server.deadline() {
@@ -76,6 +113,7 @@ struct Run {
     id: Value,
     task: Option<String>,
     wait: bool,
+    begin_mode: Option<String>,
     deadline: Instant,
 }
 
@@ -88,6 +126,8 @@ enum Phase {
 }
 
 struct Server<W> {
+    scope: Scope,
+    drive: drive::Drive,
     connect: mpsc::SyncSender<u64>,
     writer: W,
     phase: Phase,
@@ -106,6 +146,8 @@ struct Server<W> {
 impl<W: Write> Server<W> {
     fn new(connect: mpsc::SyncSender<u64>, writer: W, scrub: scrub::Scrubber) -> Self {
         Self {
+            scope: Scope::HANDOFF,
+            drive: drive::Drive::default(),
             connect,
             writer,
             phase: Phase::New,
@@ -154,7 +196,8 @@ impl<W: Write> Server<W> {
             }
             return Ok(());
         }
-        if self.run.as_ref().is_some_and(|r| r.id == *id)
+        if self.drive.pending(id)
+            || self.run.as_ref().is_some_and(|r| r.id == *id)
             || self.stop.as_ref().is_some_and(|s| s.0 == *id)
             || self.first.as_ref().is_some_and(|(pending, _)| pending == id)
         {
@@ -163,7 +206,7 @@ impl<W: Write> Server<W> {
         match method {
             "ping" => self.emit(result(id, json!({}))),
             "initialize" if self.phase == Phase::New => {
-                let Some(reply) = rpc::initialize(id, params) else {
+                let Some(reply) = rpc::initialize(id, params, self.scope) else {
                     return self.emit(error(id, -32602, "Invalid initialize parameters"));
                 };
                 self.can_ask = forms::supports(&params["capabilities"]);
@@ -171,10 +214,13 @@ impl<W: Write> Server<W> {
                 self.emit(reply)
             }
             _ if self.phase != Phase::Ready => self.emit(error(id, -32600, "Initialize first")),
-            "tools/list" => self.emit(rpc::list(id)),
-            "tools/call" => match rpc::tool(params) {
+            "tools/list" => self.emit(rpc::list(id, self.scope)),
+            "tools/call" => match rpc::tool(params, self.scope) {
                 Some(tool) => self.call(id, tool),
-                None => self.emit(fail(id, "Unknown handoff tool or invalid arguments")),
+                None => self.emit(fail(
+                    id,
+                    "Invalid tool or arguments. For act, use one supported literal call or action version 1.",
+                )),
             },
             _ => self.emit(error(id, -32601, "Method not found")),
         }
@@ -212,6 +258,7 @@ impl<W: Write> Server<W> {
             return Ok(());
         }
         match tool {
+            Tool::Drive(request) => self.drive_call(id, request),
             Tool::Status => self.emit(ok(id, self.state.status())),
             Tool::Mode(mode) => {
                 if self.send(&json!({"type":"set_mode","mode":mode}))? {
@@ -220,7 +267,7 @@ impl<W: Write> Server<W> {
                 self.emit(fail(id, UNAVAILABLE))
             }
             Tool::Run(task) => {
-                if self.run.is_some() || self.stop.is_some() {
+                if self.run.is_some() || self.stop.is_some() || self.drive.active() {
                     return self.emit(fail(id, BUSY));
                 }
                 let mut message = json!({"type":"run_task","mode":task.mode,"text":task.text.trim()});
@@ -233,6 +280,7 @@ impl<W: Write> Server<W> {
                     id: id.clone(),
                     task: None,
                     wait: task.wait,
+                    begin_mode: None,
                     deadline: Instant::now() + ACCEPT,
                 });
                 self.send(&message)?;
@@ -242,6 +290,7 @@ impl<W: Write> Server<W> {
                 if self.stop.is_some() {
                     return self.emit(fail(id, "Stop already pending"));
                 }
+                self.interrupt_plan()?;
                 let outputs = self.forms.clear();
                 self.outputs(outputs)?;
                 if !self.send(&json!({"type":"stop"}))? {
@@ -282,6 +331,7 @@ impl<W: Write> Server<W> {
     fn app(&mut self, message: Value) -> io::Result<()> {
         if message["dir"] == "event" {
             self.state.apply(&message, &self.scrub);
+            self.drive_event()?;
             if let Some(task) = self.run.as_ref().and_then(|r| r.task.as_deref()) {
                 if self.state.finished(task) {
                     self.complete(None)?;
@@ -290,6 +340,8 @@ impl<W: Write> Server<W> {
                     self.outputs(outputs)?;
                 }
             }
+        } else if message["dir"] == "reply" && message["type"] == "step_result" {
+            self.drive_reply(message)?;
         } else if message.get("dir").is_none() {
             match message["type"].as_str() {
                 Some("ask_form" | "cancel_form") => {
@@ -297,6 +349,7 @@ impl<W: Write> Server<W> {
                         .run
                         .as_ref()
                         .and_then(|r| r.task.as_deref())
+                        .or_else(|| self.drive.form_task())
                         .filter(|t| self.state.eligible(t));
                     let outputs = self.forms.app(&message, task, &self.scrub);
                     self.outputs(outputs)?;
@@ -345,6 +398,13 @@ impl<W: Write> Server<W> {
         let Some(task) = run.task else {
             return self.emit(fail(&run.id, UNAVAILABLE));
         };
+        if let Some(mode) = run.begin_mode {
+            let phase = self.state.phase(&task);
+            if !self.state.finished(&task) && self.stop.is_none() {
+                self.drive.accept(&task, &mode);
+            }
+            return self.emit(ok(&run.id, json!({"task":task,"mode":mode,"phase":phase})));
+        }
         let answer = if run.wait {
             self.state.outcome(&task)
         } else {
@@ -356,6 +416,10 @@ impl<W: Write> Server<W> {
     fn cancel(&mut self, id: &Value) -> io::Result<()> {
         if id.is_null() {
             return Ok(());
+        }
+        if self.drive.pending(id) {
+            self.cancel_drive()?;
+            return self.emit(error(id, 0, "Request cancelled"));
         }
         if self.first.as_ref().is_some_and(|(pending, _)| pending == id) {
             self.first = None;
@@ -387,6 +451,7 @@ impl<W: Write> Server<W> {
     fn disconnected(&mut self) -> io::Result<()> {
         self.link = None;
         self.state.lost();
+        self.drive_event()?;
         self.complete(None)?;
         self.report_stop()
     }
@@ -396,6 +461,7 @@ impl<W: Write> Server<W> {
             self.run.as_ref().map(|r| r.deadline),
             self.stop.as_ref().map(|s| s.1),
             self.forms.deadline(),
+            self.drive.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -403,11 +469,13 @@ impl<W: Write> Server<W> {
     }
 
     fn expire(&mut self, now: Instant) -> io::Result<()> {
+        self.expire_drive(now)?;
         if self.run.as_ref().is_some_and(|r| now >= r.deadline) {
             if self.run.as_ref().is_some_and(|r| r.task.is_none()) {
                 // A late acceptance has no wire ID. Retire the entire link, not just the slot.
                 self.link = None;
                 self.state.lost();
+                self.drive_event()?;
                 self.complete(Some(TIMEOUT))?;
                 self.report_stop()?;
             } else {

@@ -17,6 +17,7 @@ fn start(server: &mut Server<Vec<u8>>) {
         id: json!(1),
         task: None,
         wait: true,
+        begin_mode: None,
         deadline: Instant::now() + ACCEPT,
     });
 }
@@ -28,7 +29,10 @@ fn only_the_explicit_handoff_filter_opts_in() {
         vec!["--tools=handoff"],
         vec!["--tools", ", handoff,"],
     ] {
-        assert!(selected(&args.into_iter().map(String::from).collect::<Vec<_>>()));
+        assert_eq!(
+            Scope::parse(&args.into_iter().map(String::from).collect::<Vec<_>>()),
+            Some(Scope::HANDOFF)
+        );
     }
     for args in [
         vec![],
@@ -36,7 +40,10 @@ fn only_the_explicit_handoff_filter_opts_in() {
         vec!["--tools", "drive,handoff"],
         vec!["--tools", "handoff", "--help"],
     ] {
-        assert!(!selected(&args.into_iter().map(String::from).collect::<Vec<_>>()));
+        assert_ne!(
+            Scope::parse(&args.into_iter().map(String::from).collect::<Vec<_>>()),
+            Some(Scope::HANDOFF)
+        );
     }
 }
 

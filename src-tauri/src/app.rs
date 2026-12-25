@@ -2274,8 +2274,8 @@ pub fn run() {
         // The native stdio server needs neither bundled resources nor a desktop context.
         let line: Vec<_> = std::env::args_os().skip(1).collect();
         if let Some(Ok(args)) = crate::mcp_mode::arguments(&line) {
-            if crate::mcp_native::selected(&args) {
-                std::process::exit(crate::mcp_native::serve());
+            if let Some(code) = crate::mcp_native::entry(&args) {
+                std::process::exit(code);
             }
         }
     }

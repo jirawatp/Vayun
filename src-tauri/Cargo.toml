@@ -10,7 +10,8 @@ name = "vayun_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# Experimental handoff-only stdio server. The packaged build stays unchanged.
+# Experimental stdio servers. The packaged build stays unchanged.
+native-mcp-drive = ["native-mcp-handoff"]
 native-mcp-handoff = ["dep:regex", "dep:icu_normalizer", "dep:socket2"]
 
 [build-dependencies]

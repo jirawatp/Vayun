@@ -40,7 +40,7 @@ pub(super) struct Forms {
     pending: Option<Question>,
 }
 
-fn nonce() -> Option<String> {
+pub(super) fn nonce() -> Option<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).ok()?;
     Some(format!("{:032x}", u128::from_be_bytes(bytes)))

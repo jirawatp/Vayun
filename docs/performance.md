@@ -117,9 +117,69 @@ was left untouched. The same comparator again blocked the change on size and fir
 | Median private MiB at 1 / 2 / 4 clients | 49.61 / 99.20 / 198.30 | 3.03 / 6.06 / 12.12 |
 | Median cumulative CPU ms at 4 clients | 2468.75 | 109.38 |
 
-The additional 0.145 ms in median first status is small and sensitive to scheduling. It
-still fails the agreed per-operation check. Repeat it with separate timings for endpoint
-lookup, TCP connect, authentication and delivery before considering rollout.
+This earlier candidate failed the per-operation check by 0.145 ms at the median.
+See the [compact build](#compact-windows-release) and the newer combined build below.
+
+## Rust Drive experiment
+
+Run `bridge\.venv\Scripts\python.exe scripts/test_windows.py drive` on Windows with the
+same staged assets as the handoff test. The runner builds the default release and then
+`-NativeDrive`. It runs each benchmark and each comparison sequentially. Rebuild the
+regular release before packaging. The [Drive contract checks](../qa/check_mcp_drive.py)
+exercise both filters together, invalid arguments, action translation, cancellation,
+stale replies, reservations, forms, pause/resume, skip, disconnection and a synthetic
+7 MiB image. The [benchmarks](../qa/bench_mcp_drive.py) do not operate a real desktop.
+
+### Windows x64 results on 26 December 2026
+
+Each of five rounds opens four fresh stdio servers against a private fake app, records
+1, 2 and 4 client snapshots, and performs 30 warm status checks. The last client runs eight
+cycles with a synthetic Notes window. Each cycle starts a task, observes, calls `act` with
+the same literal click in both engines, verifies a one-step plan against a new text label,
+finishes, then starts and stops a separate dry task. A final task is closed during an
+unanswered observation. The fake app validates all 82 wire commands per round. Its
+step replies carry small synthetic text blocks. It never executes the SDK strings.
+The native proxy runs with an absent bridge directory.
+
+The rebuilt default was measured before implementation. The original executable was
+checked against its archived digest and run again after implementation, before measuring
+the final candidate. Times show median / nearest-rank p95 in milliseconds. Startup,
+first status and close each have 20 samples. Warm status has 150, all other times have 40.
+
+| Operation | [Original](../qa/drive/70aabdfa.json) | [Rebuilt default](../qa/drive/default.json) | [Native Drive](../qa/drive/native.json) |
+| --- | ---: | ---: | ---: |
+| Startup and discovery | 727.723 / 865.170 | 940.446 / 1112.119 | 68.117 / 70.206 |
+| First status including authentication | 3.452 / 3.877 | 4.561 / 5.895 | 1.258 / 1.694 |
+| Warm status | 1.544 / 2.289 | 2.054 / 3.984 | 0.067 / 0.112 |
+| Begin | 2.066 / 2.648 | 2.445 / 4.081 | 0.394 / 0.780 |
+| Observe | 11.363 / 12.462 | 12.641 / 19.155 | 0.248 / 4.285 |
+| Act | 11.511 / 12.275 | 13.044 / 17.068 | 0.251 / 0.433 |
+| Run one checked click | 3.702 / 94.857 | 4.745 / 105.050 | 0.975 / 4.570 |
+| Finish | 2.347 / 3.004 | 2.979 / 4.046 | 0.370 / 0.727 |
+| Stop | 2.032 / 2.508 | 2.297 / 3.610 | 0.307 / 0.408 |
+| Close | 102.990 / 128.733 | 136.319 / 173.112 | 4.282 / 4.991 |
+
+| Process tree, medians unless indicated | Original | Rebuilt default | Native Drive |
+| --- | ---: | ---: | ---: |
+| Private MiB for 1, 2 and 4 connected clients | 49.70 / 99.65 / 199.22 | 49.78 / 99.28 / 198.64 | 2.68 / 5.33 / 10.53 |
+| Private MiB during a task | 201.96 | 200.40 | 12.29 |
+| Private MiB while awaiting a reply | 201.96 | 200.40 | 12.29 |
+| Cumulative CPU ms at four clients | 2640.63 | 3406.25 | 78.13 |
+| Processes, threads and handles at four clients | 12 / 56 / 1748 | 12 / 56 / 1748 | 4 / 28 / 644 |
+| Remaining processes, max | 0 | 0 | 0 |
+| Executable bytes | 15,017,472 | 15,017,472 | 12,786,688 |
+
+One original start took 27.09 seconds. It is included in the raw observations and falls
+above the 20-sample p95. The cause is unknown. Both comparisons also passed against the
+rebuilt default independently. System load varied between trials.
+
+The [same executable with handoff selected](../qa/handoff/drive-build.json) took
+64.029 / 66.458 ms to start and 1.182 / 1.318 ms for first status. Four clients used 9.66 MiB
+of private memory at the median. Both comparators passed their original and rebuilt
+references, including every median, p95 and sampled resource maximum. The size comparison
+covers the executable alone. Python remains in the app bundle. These checks cannot establish
+driver latency, large-screen throughput, full application memory, long-term growth or
+parity for [unsupported plans](rust-migration.md#drive-preview).
 
 ## Colour search
 

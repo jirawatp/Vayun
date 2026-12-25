@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "description": "One desktop SDK operation. Use an observed app name and element number when possible. Coordinates are desktop coordinates without app, or pixels of the latest app image with app. point marks a screenshot location in Guide mode.",
+  "additionalProperties": false,
+  "required": ["version", "kind"],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "kind": {"type": "string", "enum": ["click", "double_click", "right_click", "scroll", "type", "key", "read", "point", "drag", "list_apps"]},
+    "app": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "\\S"},
+    "element": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+    "x": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "y": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "end_x": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "end_y": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647},
+    "text": {"type": "string", "minLength": 1, "maxLength": 200, "description": "One line up to 200 UTF-16 units for type, or a single key or chord such as ctrl+a for key."},
+    "direction": {"enum": ["up", "down", "left", "right"]},
+    "pages": {"type": "number", "exclusiveMinimum": 0, "maximum": 10, "default": 1},
+    "view": {"enum": ["tree", "image", "both"]},
+    "full": {"type": "boolean"}
+  },
+  "allOf": [
+    {
+      "if": {"required": ["element"]},
+      "then": {"required": ["app"], "properties": {"x": false, "y": false, "kind": {"enum": ["click", "double_click", "right_click", "scroll", "type", "key", "read"]}}}
+    },
+    {
+      "if": {"properties": {"kind": {"enum": ["click", "double_click", "right_click", "scroll", "point", "drag"]}}},
+      "then": {"oneOf": [{"required": ["element"]}, {"required": ["x", "y"]}]},
+      "else": {"properties": {"x": false, "y": false}}
+    },
+    {
+      "if": {"anyOf": [{"required": ["app"]}, {"properties": {"kind": {"const": "point"}}}]},
+      "then": {"properties": {"x": {"minimum": 0}, "y": {"minimum": 0}, "end_x": {"minimum": 0}, "end_y": {"minimum": 0}}}
+    },
+    {
+      "if": {"properties": {"kind": {"const": "drag"}}},
+      "then": {"required": ["end_x", "end_y"]},
+      "else": {"properties": {"end_x": false, "end_y": false}}
+    },
+    {
+      "if": {"properties": {"kind": {"enum": ["type", "key"]}}},
+      "then": {"required": ["text"]},
+      "else": {"properties": {"text": false}}
+    },
+    {
+      "if": {"properties": {"kind": {"const": "scroll"}}},
+      "then": {"required": ["direction"]},
+      "else": {"properties": {"direction": false, "pages": false}}
+    },
+    {
+      "if": {"anyOf": [{"required": ["element"]}, {"properties": {"kind": {"not": {"const": "read"}}}}]},
+      "then": {"properties": {"view": false, "full": false}}
+    },
+    {"if": {"properties": {"kind": {"enum": ["list_apps", "point"]}}}, "then": {"properties": {"app": false}}}
+  ]
+}

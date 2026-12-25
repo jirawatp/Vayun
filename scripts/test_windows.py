@@ -198,13 +198,32 @@ def handoff_commands():
     yield [python, "-I", "-B", "qa/compare_mcp_handoff.py"]
 
 
+def drive_commands():
+    """Match both tool filters against the same default and combined native binaries."""
+    python = str(ROOT / "bridge/.venv/Scripts/python.exe")
+    exe = "src-tauri/target/release/vayun.exe"
+    for flag in ([], ["-NativeDrive"]):
+        yield ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-app.ps1",
+               "-WithRuntime", *flag]
+        args = [exe, *(["--native"] if flag else [])]
+        yield [python, "-I", "-B", "qa/check_mcp_handoff.py", *args]
+        if flag:
+            yield [python, "-I", "-B", "qa/check_mcp_drive.py", exe]
+        for group in ("handoff", "drive"):
+            yield [python, "-I", "-B", f"qa/bench_mcp_{group}.py", *args]
+    for group in ("drive", "handoff"):
+        yield [python, "-I", "-B", f"qa/compare_mcp_{group}.py"]
+
+
 def main():
     groups = suites()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", nargs="?", default="all", choices=["all", "handoff", *groups])
+    parser.add_argument("suite", nargs="?", default="all", choices=["all", "handoff", "drive", *groups])
     args = parser.parse_args()
     if args.suite == "handoff":
         groups = {"handoff": handoff_commands()}
+    elif args.suite == "drive":
+        groups = {"drive": drive_commands()}
     peak = limit_process_tree()
     os.chdir(ROOT)
     (ROOT / "dist").mkdir(exist_ok=True)
