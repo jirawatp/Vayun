@@ -66,6 +66,9 @@ On Windows, `command = 'C:\Users\you\AppData\Local\Vayun\vayun.exe'`. TOML does 
 `%LOCALAPPDATA%`, and single quotes keep the backslashes. On Linux, `command` is `/usr/bin/vayun`. In a
 checkout, `command` is the full path of `bridge/.venv/bin/vayun-mcp`, with no `args`.
 
+If your Codex configuration has an `enabled_tools` list, include `run_plan` to make batches and visual
+choices available. Use the same approval mode as `act`. Open a new chat to refresh the tool list.
+
 The agent can use Vayun in two ways:
 
 | Way | Tools | Who decides each click |
