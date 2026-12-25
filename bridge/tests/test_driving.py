@@ -194,6 +194,29 @@ async def test_a_risky_step_the_user_skips_is_not_run_and_says_so():
     assert driven.desk.calls == []
 
 
+async def test_questions_belong_to_the_executing_step_and_only_its_task_can_answer():
+    driven = Driven(confirm_all=True)
+    try:
+        await driven.begin()
+        await driven.step(SEND, 1)
+        await driven.step(CLICK, 2)
+        await driven.until(lambda: driven.of("confirm"))
+        first = driven.of("confirm")[0].fields
+        assert first["step_id"] == "s1"
+        await driven.send("answer", task="other", id=first["id"], allow=True)
+        await driven.send("answer", task="t1", id=first["id"], allow=False)
+        assert (await driven.answered(1)).outcome == "not_run"
+        await driven.until(lambda: len(driven.of("confirm")) == 2)
+        second = driven.of("confirm")[1].fields
+        assert second["step_id"] == "s2"
+        await driven.send("answer", task="t1", id=first["id"], allow=True)
+        await driven.send("answer", task="t1", id=second["id"], allow=False)
+        assert (await driven.answered(2)).outcome == "not_run"
+        assert not driven.desk.calls
+    finally:
+        await driven.session.close()
+
+
 async def test_stopping_answers_the_waiting_step_as_stopped():
     driven = Driven()
     await driven.begin()

@@ -2,12 +2,14 @@
 
 import asyncio
 import os
+from contextvars import Context
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 from uuid import uuid4
 
 from .app_link import AppLink, AppUnavailable, is_event, is_reply, is_step_answer
-from .local_status import without_paths
+from .mcp_forms import Ask, Forms
+from .path_redaction import without_paths
 from .protocol import MODES
 from .redact import Redactor, scrub_tree
 from .remote_state import DONE, FAILED, STOPPED, RemoteState, TaskView
@@ -101,6 +103,7 @@ class RemoteControl:
     ):
         self.state = RemoteState()
         self._scrub = scrub or for_caller(Redactor.from_env(os.environ))
+        self._forms = Forms(self._scrub)
         self._connect = connect
         self._accept_timeout = accept_timeout
         self._wait_timeout = wait_timeout
@@ -117,13 +120,18 @@ class RemoteControl:
     def connected(self) -> bool:
         return self._link is not None and not self._link.closed
 
-    async def run_task(self, text: str, mode: str = "act", wait: bool = True) -> dict[str, Any]:
+    async def run_task(self, text: str, mode: str = "act", wait: bool = True, *, ask: Ask | None = None) -> dict[str, Any]:
         _checked_mode(mode)
         if not text.strip():
             raise BadRequest(NO_TEXT)
-        async with self._starting:
-            view = await self._start("run_task", text.strip(), mode)
-        return await self._outcome(view) if wait else view.as_dict()
+        link = await self._linked()
+        async with self._forms.offer(link, ask if wait else None) as form:
+            async with self._starting:
+                fields = {"form_call": form.id} if form else {}
+                view = await self._start(link, "run_task", text.strip(), mode, **fields)
+            if form:
+                form.accepted.set_result(view)
+            return await self._outcome(view) if wait else view.as_dict()
 
     async def begin(self, text: str, mode: str) -> dict[str, Any]:
         """Claim the overlay for a task this agent drives itself, one act at a time."""
@@ -131,17 +139,22 @@ class RemoteControl:
         if not text.strip():
             raise BadRequest(NO_TEXT)
         async with self._starting:
-            view = await self._start("begin", text.strip(), mode)
+            view = await self._start(await self._linked(), "begin", text.strip(), mode)
         self._driven = view
         return {"task": view.id, "mode": mode, "phase": view.phase}
 
-    async def act(self, title: str, code: str) -> StepResult:
+    async def act(self, title: str, code: str, *, ask: Ask | None = None) -> StepResult:
         """Send one step to the driven task and wait for what became of it."""
         view = self._driven_view()
         if view.finished:
             return StepResult(self._step_status(view, ENDED_AS.get(view.phase, "failed"), "", is_error=False))
         link = await self._linked()
-        answer = await self._step_answer(link, view, {"title": title, "code": code})
+        async with self._forms.offer(link, ask) as form:
+            step = {"title": title, "code": code}
+            if form:
+                form.accepted.set_result(view)
+                step["form_call"] = form.id
+            answer = await self._step_answer(link, view, step)
         if answer is not None:
             return self._answered(view, answer)
         if view.finished:
@@ -218,11 +231,10 @@ class RemoteControl:
     def _status(self) -> dict[str, Any]:
         return self.state.current.as_dict() if self.state.current else dict(IDLE)
 
-    async def _start(self, kind: str, text: str, mode: str) -> TaskView:
+    async def _start(self, link: AppLink, kind: str, text: str, mode: str, **fields: str) -> TaskView:
         """Ask the app to start a task; it answers with the task's id or a rejection."""
-        link = await self._linked()
         self._reply = None
-        await link.send({"type": kind, "text": text, "mode": mode})
+        await link.send({"type": kind, "text": text, "mode": mode, **fields})
         await self._until(lambda: self._reply is not None or link.closed, self._accept_timeout)
         reply, self._reply = self._reply, None
         if reply is None:
@@ -254,12 +266,17 @@ class RemoteControl:
                 if self._following is not None:
                     await self._following
                 self._link = await self._connect()
-                self._following = asyncio.create_task(self._follow(self._link))
+                # The socket outlives a tool. Never inherit the first caller's MCP request context.
+                self._following = asyncio.create_task(self._follow(self._link), context=Context())
             return self._link
 
     async def _follow(self, link: AppLink) -> None:
         async for message in link.messages():
-            await self._note(lambda: self._take(message))
+            if "dir" not in message and message.get("type") in ("ask_form", "cancel_form"):
+                await self._forms.receive(link, message)
+            else:
+                await self._note(lambda: self._take(message))
+            del message  # A step's screenshots need not live until the next message.
         await self._note(self.state.lost)
 
     def _take(self, message: dict[str, Any]) -> None:

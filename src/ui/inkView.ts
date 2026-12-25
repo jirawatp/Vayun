@@ -1,6 +1,7 @@
-import type { GuideMark, OverlayState } from "../core/overlayState";
+import type { GuideMark } from "../core/overlayState";
 import { shownGuide } from "../core/ring";
 import { el } from "./dom";
+import type { ForwardedState } from "./shellSync";
 
 const ARROW_GAP = 6; // between the mark and the arrow's tip
 const ARROW = { w: 36, h: 56 };
@@ -31,7 +32,7 @@ function guideMarks(guide: GuideMark): HTMLElement[] {
 }
 
 /** Draws guide marks on the whole screen, never takes the mouse. The edge ring is drawn by the shell (core/ring). */
-export function createInkView(root: HTMLElement): (state: OverlayState) => void {
+export function createInkView(root: HTMLElement): (state: ForwardedState) => void {
   let drawn = "";
   return (state) => {
     const guide = shownGuide(state);

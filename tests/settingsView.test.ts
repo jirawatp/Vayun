@@ -29,6 +29,7 @@ const DEFAULTS: Settings = {
   privateApp: null,
   keepHistory: true,
   mcpEnabled: false,
+  mcpApprovals: false,
   shortcuts: {},
   showShortcutHints: true,
   checkUpdates: true, setupSeen: true,
@@ -1171,6 +1172,18 @@ describe("privacy and safety", () => {
     change(byLabel("Let other agents use Vayun (MCP)"), true);
     await flush();
     expect(api.saved.at(-1)).toMatchObject({ privateMode: true, mcpEnabled: true });
+  });
+
+  it("lets a trusted client ask first without changing which actions require approval", async () => {
+    await open("privacy");
+    const host = byLabel<HTMLInputElement>("Ask in my MCP client first");
+    expect(host.checked).toBe(false);
+    expect(host.closest("label")?.textContent).toContain("Codex");
+    change(host, true);
+    await flush();
+    expect(api.saved.at(-1)).toEqual({ ...DEFAULTS, mcpApprovals: true });
+    await view.show("privacy");
+    expect(byLabel<HTMLInputElement>("Ask in my MCP client first").checked).toBe(true);
   });
 });
 

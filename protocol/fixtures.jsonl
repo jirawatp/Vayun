@@ -3,6 +3,10 @@
 {"dir":"event","type":"step","task":"t1","n":1,"title":"Clicking Export","dry":false}
 {"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export, top right","shape":"circle","x":1088,"y":295,"w":116,"h":56,"label":"1 · Click here"}
 {"dir":"event","type":"confirm","task":"t1","id":"c1","question":"Send this reply to Mara?","allow":"Send"}
+{"dir":"event","type":"confirm","task":"t6","id":"c3","question":"Click Save?","allow":"Click","step_id":"s1"}
+{"dir":"event","type":"confirm","task":"t6","id":"c3","question":"Click Save?","allow":"Click","client_form":true}
+{"dir":"event","type":"client_answer","task":"t6","id":"c3","decision":"allow"}
+{"dir":"event","type":"client_answer","task":"t6","id":"c3","decision":"local"}
 {"dir":"event","type":"confirm","task":"t1","id":"c2","question":"Click in Board, again and again, a block of about 40x40 px of colour #2f6bff wherever one shows inside the area outlined in the picture; up to 20 clicks within 30 s.","allow":"Allow","preview":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAE0lEQVR4nGPUz/7PAANMcBY6BwA66QGfSfzMgAAAAABJRU5ErkJggg==","screen_text":["Score 12"],"target":"the lit cell"}
 {"dir":"event","type":"paused","task":"t1","reason":"You are using the window the agent needs","resumable":true}
 {"dir":"event","type":"paused","task":"t1","reason":"Holding…","resumable":true}

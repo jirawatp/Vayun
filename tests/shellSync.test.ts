@@ -21,10 +21,44 @@ describe("createShellSync", () => {
     expect(names).toContain("take_focus");
   });
 
-  it("passes every state to the screen ink", () => {
+  it("passes only what the ink and mascot draw, once per visual change", () => {
     const shell = recorder();
-    createShellSync(shell)(initialState());
-    expect(shell.calls[0]).toEqual(["forward_state", { state: initialState() }]);
+    const sync = createShellSync(shell);
+    sync(initialState());
+    const working = after(initialState(), [
+      { type: "ui/open" },
+      { type: "ui/submit", task: "t1", text: "A private request", at: 0, fromAgent: true },
+      { type: "step", task: "t1", n: 1, title: "A past step", dry: false },
+      { type: "step", task: "t1", n: 2, title: "Looking at Notes", dry: false },
+    ]);
+    sync(working);
+    sync(reduce(working, { type: "ui/tick", at: 1000 }));
+    sync(reduce(working, { type: "step", task: "t1", n: 3, title: "Clicking", dry: false }));
+    const calls = shell.calls.filter(([name]) => name === "forward_state").map(([, args]) => args);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toMatchObject({ state: { phase: "idle" } });
+    expect(calls[1]).toMatchObject({ state: { phase: "working", fromAgent: true, step: { title: "Looking at Notes" } } });
+    expect(calls[2]).toMatchObject({ state: { step: { title: "Clicking" } } });
+    expect(JSON.stringify(calls)).not.toMatch(/steps|A private request|A past step/);
+  });
+
+  it("refreshes the guide and hides the question when a pause leaves it pending in the bar", () => {
+    const shell = recorder();
+    const sync = createShellSync(shell);
+    const asking = after(initialState(), [
+      { type: "ui/open" },
+      { type: "ui/submit", task: "t1", text: "Start", at: 0 },
+      { type: "confirm", task: "t1", id: "c1", question: "Send?", allow: "Send" },
+    ]);
+    sync(asking);
+    sync(reduce(asking, { type: "paused", task: "t1", reason: "Paused", resumable: true }));
+    const guide = { n: 1, total: 1, shape: "circle", label: "Here", title: "Click", x: 3, y: 1, w: 40, h: 40 };
+    sync({ ...asking, phase: "guiding", guide });
+    sync({ ...asking, phase: "guiding", guide: { ...guide, x: 4 } });
+    const calls = shell.calls.filter(([name]) => name === "forward_state").map(([, args]) => args);
+    expect(calls).toHaveLength(4);
+    expect(calls[1]).toMatchObject({ state: { phase: "paused", confirm: null } });
+    expect(calls[3]).toMatchObject({ state: { guide: { x: 4 } } });
   });
 
   it("asks for the edge ring when a task starts, and only when the marks change", () => {
@@ -87,6 +121,7 @@ describe("createShellSync", () => {
     expect(args.state.confirm).toMatchObject({ id: "c2", question: "Click in the area?", preview: null, screenText: [] });
     expect(JSON.stringify(args.state)).not.toContain("base64");
     expect(JSON.stringify(args.state)).not.toContain("Account 4711");
+    expect(JSON.stringify(args.state)).not.toContain("the lit cell");
     // The bar's own state keeps them.
     expect(asked.confirm?.screenText).toEqual(["Account 4711"]);
   });

@@ -1,0 +1,5 @@
+{"type":"step","task":"t6","id":"s1","title":"Click Save","code":"app.element(2).click()","form_call":"00112233445566778899aabbccddeeff"}
+{"type":"run_task","text":"Save my draft","mode":"act","form_call":"00112233445566778899aabbccddeeff"}
+{"type":"ask_form","form_call":"00112233445566778899aabbccddeeff","task":"t6","id":"c3","challenge":"example","question":"Click Save?"}
+{"type":"form_result","form_call":"00112233445566778899aabbccddeeff","task":"t6","id":"c3","challenge":"example","decision":"allow"}
+{"type":"cancel_form","challenge":"example"}

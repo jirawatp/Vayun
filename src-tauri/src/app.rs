@@ -27,7 +27,7 @@ use crate::history::{History, HistoryEntry};
 use crate::key_hold::{self, KeyLine};
 use crate::keys::{self, key_variable, KeyVault, SystemVault};
 use crate::layout::{
-    bar_origin, clamp_size, dragged, mascot_origin, mascot_shows, nearest_area, needs_move, popover_origin,
+    bar_origin, clamp_size, dragged, mascot_frame, mascot_origin, mascot_shows, nearest_area, needs_move, popover_origin,
     spot_of, spot_origin, Area, MascotAway, Placement, Spot,
 };
 use crate::login_env;
@@ -93,6 +93,8 @@ struct Core {
     mascot_drag_from: Mutex<Option<Spot>>,
     mascot_spot_file: SpotFile,
     mascot_sheet_file: PathBuf,
+    /// The compact frame for the ink and mascot, in case either finishes loading after the bar.
+    overlay_frame: Mutex<serde_json::Value>,
     /// The newer release the last check found, for the tray and Settings.
     update: Mutex<Option<Update>>,
     /// Wakes the update watcher early, when its switch in Settings changes.
@@ -296,7 +298,13 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     // here is theirs, and remote clients learn only where it stands.
     if let Some(task) = remote::task_taken_up(&command.line) {
         if let Some(hub) = core.remote.lock().unwrap().as_ref() {
-            hub.started(&task, command.remote.is_some());
+            hub.started_by(&task, command.remote.as_ref().map(|(_, reply)| reply));
+        }
+    } else if let Some(hub) = core.remote.lock().unwrap().as_ref() {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&command.line) {
+            if matches!(value["type"].as_str(), Some("stop" | "pause" | "follow_up" | "answer")) {
+                hub.cancel_form();
+            }
         }
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
@@ -698,10 +706,37 @@ fn register_escape(app: &AppHandle) {
         .insert(shortcut.id(), "escape".into());
 }
 
+/// Only the bar supplies frames. An auxiliary window that just started listening asks for a replay.
 #[tauri::command]
-fn forward_state(app: AppHandle, state: serde_json::Value) {
-    let _ = app.emit_to(INK, "overlay-state", &state);
-    let _ = app.emit_to(MASCOT, "overlay-state", &state);
+fn forward_state(app: AppHandle, window: WebviewWindow, state: Option<serde_json::Value>) {
+    let core = app.state::<Core>();
+    if matches!(window.label(), MASCOT | INK) {
+        let frame = core.overlay_frame.lock().unwrap().clone();
+        if !frame.is_null() {
+            let _ = app.emit_to(window.label(), "overlay-state", frame);
+        }
+        return;
+    }
+    let Some(mut next) = state.filter(|value| window.label() == BAR && value.is_object()) else {
+        return;
+    };
+    let resize = {
+        let mut last = core.overlay_frame.lock().unwrap();
+        let resize = last["confirm"].is_null() != next["confirm"].is_null();
+        if !resize && last["questionRight"] == true {
+            next["questionRight"] = true.into();
+        }
+        *last = next;
+        resize
+    };
+    if resize {
+        if let Some(mascot) = app.get_webview_window(MASCOT) {
+            move_mascot(&mascot, &core, true);
+        }
+    }
+    let frame = core.overlay_frame.lock().unwrap().clone();
+    let _ = app.emit_to(INK, "overlay-state", &frame);
+    let _ = app.emit_to(MASCOT, "overlay-state", &frame);
 }
 
 /// The overlay's marks: the edge ring while the agent acts, and the full-screen ink only while a guide shows a mark.
@@ -737,8 +772,8 @@ async fn mascot_sheet(window: WebviewWindow) -> Option<String> {
 }
 
 #[tauri::command]
-fn mascot_clicked(app: AppHandle) {
-    shortcut_fired(&app, "toggle");
+fn mascot_clicked(app: AppHandle, review: Option<bool>) {
+    shortcut_fired(&app, if review == Some(true) { "review" } else { "toggle" });
 }
 
 /// Opens the mascot's own menu at the pointer.
@@ -767,7 +802,7 @@ fn drag_mascot(app: AppHandle, core: tauri::State<'_, Core>, dx: f64, dy: f64) {
     let Some(from) = *core.mascot_drag_from.lock().unwrap() else { return };
     let spot = dragged(from, dx, dy, &work_areas(&mascot), MASCOT_PX, MASCOT_PX);
     *core.mascot_spot.lock().unwrap() = Some(spot);
-    move_mascot(&mascot, &core);
+    move_mascot(&mascot, &core, false);
 }
 
 #[tauri::command]
@@ -801,6 +836,7 @@ fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) ->
             settings.confirm_all = before.confirm_all;
             settings.confirm_risky = before.confirm_risky;
             settings.pause_on_input = before.pause_on_input;
+            settings.mcp_approvals = before.mcp_approvals;
         }
         _ => return Err("Open Settings to change these preferences.".into()),
     }
@@ -837,6 +873,11 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     let settings = settings.with_voice_consent_since(&before);
     crate::brain::check(&before, &settings, cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))?;
     core.store.save(&settings).map_err(|e| e.to_string())?;
+    if !client_forms_enabled(&settings) {
+        if let Some(hub) = core.remote.lock().unwrap().as_ref() {
+            hub.cancel_form();
+        }
+    }
     if before.private_mode != settings.private_mode {
         core.agent.duplex.stop();
         // A running task keeps its bridge until it ends: that bridge is told now, and turns cloud voice off.
@@ -1601,8 +1642,9 @@ use crate::glass::round_corners;
 #[cfg(not(any(windows, target_os = "macos")))]
 fn round_corners(_window: &WebviewWindow) {}
 
-/// As `.mascot` in glass.css: the picture and its shadow, no larger, since the window takes clicks everywhere it covers.
+/// As `.mascot` in glass.css. Reserve space beside the picture only while a question is open.
 const MASCOT_PX: f64 = 136.0;
+const QUESTION_PX: f64 = 276.0;
 
 /// Moves the bar and shows or hides the mascot, each only when its own setting changed.
 fn apply_look(app: &AppHandle, before: &Settings, after: &Settings) {
@@ -1622,9 +1664,30 @@ fn origin_of_mascot(mascot: &WebviewWindow, core: &Core) -> Option<(f64, f64)> {
     Some(mascot_origin(spot, home, &work_areas(mascot), MASCOT_PX))
 }
 
-fn move_mascot(mascot: &WebviewWindow, core: &Core) {
-    if let Some((x, y)) = origin_of_mascot(mascot, core) {
-        let _ = mascot.set_position(LogicalPosition::new(x, y));
+fn move_mascot(mascot: &WebviewWindow, core: &Core, resize: bool) {
+    let Some((home, _)) = work_area(mascot) else { return };
+    let areas = work_areas(mascot);
+    let spot = *core.mascot_spot.lock().unwrap();
+    let origin = mascot_origin(spot, home, &areas, MASCOT_PX);
+    let area = nearest_area((origin.0 + MASCOT_PX / 2.0, origin.1), &areas).unwrap_or(home);
+    let asking = !core.overlay_frame.lock().unwrap()["confirm"].is_null();
+    let extra = if asking { QUESTION_PX } else { 0.0 };
+    let ((x, y, w, h), right) = mascot_frame(origin, area, MASCOT_PX, extra);
+    if resize {
+        let _ = mascot.set_size(LogicalSize::new(w, h));
+    }
+    let _ = mascot.set_position(LogicalPosition::new(x, y));
+    if asking {
+        let mut frame = core.overlay_frame.lock().unwrap();
+        if !frame["confirm"].is_null() && (frame["questionRight"] == true) != right {
+            frame["questionRight"] = right.into();
+            // A drag can flip the question to the opposite side without a new frame from the bar.
+            if !resize {
+                let next = frame.clone();
+                drop(frame);
+                let _ = mascot.app_handle().emit_to(MASCOT, "overlay-state", next);
+            }
+        }
     }
 }
 
@@ -1635,7 +1698,7 @@ fn place_mascot(app: &AppHandle) {
     let can_draw = see_through(&mascot.as_ref().window());
     let away = *core.mascot_away.lock().unwrap();
     if mascot_shows(core.store.load().show_mascot, can_draw, away) {
-        move_mascot(&mascot, &core);
+        move_mascot(&mascot, &core, true);
         let _ = mascot.show();
         // Queued after the show, which Linux needs (tao#1409); asked here, a window just shown may still say hidden.
         let ring = core.marks.lock().unwrap().ring;
@@ -1791,11 +1854,54 @@ fn nudge_update_check(core: &Core, before: &Settings, after: &Settings) {
     }
 }
 
+fn client_forms_enabled(settings: &Settings) -> bool {
+    settings.mcp_enabled && settings.mcp_approvals && !settings.private_mode
+}
+
+/// Only the core marks a question for the client. Keep the overlay on its usual answer path.
+fn show_question(app: &AppHandle, line: &str) -> bool {
+    let Ok(mut event) = serde_json::from_str::<serde_json::Value>(line) else { return false };
+    if event["type"] != "confirm" {
+        return false;
+    }
+    let core = app.state::<Core>();
+    let form = if client_forms_enabled(&core.store.load()) {
+        core.remote.lock().unwrap().as_ref().and_then(|hub| {
+            hub.form(&event, |id| core.pending_steps.lock().unwrap().get(id).cloned())
+        })
+    } else {
+        None
+    };
+    if let Some(form) = form {
+        event["client_form"] = true.into();
+        let _ = app.emit_to(BAR, "agent-event", event.to_string());
+        wait_for_client(app.clone(), form);
+    } else {
+        event.as_object_mut().unwrap().remove("client_form");
+        let _ = app.emit_to(BAR, "agent-event", event.to_string());
+    }
+    true
+}
+
+fn wait_for_client(app: AppHandle, form: remote::Form) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let decision = form.wait();
+        let ui = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let settings = ui.state::<Core>().store.load();
+            let line = form.finish(decision, client_forms_enabled(&settings));
+            let _ = ui.emit_to(BAR, "agent-event", line);
+        });
+    });
+}
+
 /// Opens or closes the door for other agents. The token changes every time it opens.
 fn set_remote(app: &AppHandle, on: bool) {
     let core = app.state::<Core>();
     let mut remote = core.remote.lock().unwrap();
-    *remote = None;
+    if let Some(hub) = remote.take() {
+        hub.cancel_form();
+    }
     // A request from before belongs to a door that is closed now; its client is gone with it.
     core.pending_remote.clear();
     let generation = {
@@ -1821,12 +1927,27 @@ fn set_remote(app: &AppHandle, on: bool) {
         // Switching MCP off must not race a command entering the bridge queue or a start
         // claiming the new server's pending slot. Release before any socket or UI operation.
         let server = core.remote.lock().unwrap();
-        if server.is_none() || core.bar_inbox.lock().unwrap().generation() != generation {
+        let Some(hub) = server.as_ref() else { return };
+        if core.bar_inbox.lock().unwrap().generation() != generation {
             return;
+        }
+        if let RemoteAction::Step { task, .. } | RemoteAction::Finish { task, .. } = &action {
+            if !hub.owns_task(task, &reply) {
+                drop(server);
+                if let RemoteAction::Step { id, .. } = &action {
+                    reply.send(&serde_json::json!({"dir":"reply","type":"step_result","id":id,
+                        "outcome":"no_task","note":"This connection does not own that Drive task."}).to_string());
+                }
+                return;
+            }
         }
         if let Some(line) = line {
             if let RemoteAction::Step { id, .. } = &action {
-                core.pending_steps.lock().unwrap().insert(id.clone(), reply);
+                let mut pending = core.pending_steps.lock().unwrap();
+                if pending.contains_key(id) {
+                    return; // A second connection cannot replace the origin of a pending step.
+                }
+                pending.insert(id.clone(), reply);
             }
             let _ = core.commands.lock().unwrap().send(line);
             return;
@@ -2011,25 +2132,29 @@ pub fn run() {
             let handle = app.handle().clone();
             let sink_handle = handle.clone();
             let sink = Arc::new(move |line: String| {
-                if line.contains("live_voice") {
+                let Some(frame) = remote::BridgeFrame::parse(&line) else { return };
+                if frame.kind == "live_voice" {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
                         if value["type"] == "live_voice" && value["on"] == true {
                             sink_handle.state::<crate::voice::Voice>().stop();
                         }
                     }
                 }
-                if handle_key_line(&sink_handle, &line) {
-                    return;
-                }
                 // A step's answer may carry screenshots: it goes to its sender only, never to the overlay.
-                if let Some(id) = remote::reply_id(&line) {
-                    let sender = sink_handle.state::<Core>().pending_steps.lock().unwrap().remove(&id);
+                if let Some(id) = frame.reply_id() {
+                    let sender = sink_handle.state::<Core>().pending_steps.lock().unwrap().remove(id);
                     if let Some(reply) = sender {
                         reply.send(&line);
                     }
                     return;
                 }
+                if handle_key_line(&sink_handle, &line) {
+                    return;
+                }
                 if let Some(hub) = sink_handle.state::<Core>().remote.lock().unwrap().as_ref() {
+                    if frame.ends_question() {
+                        hub.cancel_form();
+                    }
                     // Cut down to what remote clients may learn; see remote::for_remote.
                     hub.relay(&line);
                 }
@@ -2038,7 +2163,9 @@ pub fn run() {
                     // a direct emit go through the event loop's one queue, so the order of lines is kept.
                     let shown = sink_handle.clone();
                     on_main_with_hands(&sink_handle, move |hands, host| {
-                        if hands.received(&line, now_ms(), host) == Received::Forward {
+                        if hands.received(&line, now_ms(), host) == Received::Forward
+                            && !(frame.kind == "confirm" && show_question(&shown, &line))
+                        {
                             let _ = shown.emit_to(BAR, "agent-event", line);
                         }
                     });
@@ -2084,6 +2211,7 @@ pub fn run() {
                 mascot_drag_from: Mutex::new(None),
                 mascot_spot_file,
                 mascot_sheet_file: config.join("mascot-spritesheet.png"),
+                overlay_frame: Mutex::default(),
                 update: Mutex::new(None),
                 update_nudge: nudge,
                 mcp_file: std::env::var_os("VAYUN_MCP_FILE")
@@ -2204,12 +2332,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_explicit_mcp_consent_outside_private_mode_can_route_a_question() {
+        let mut settings = Settings::default();
+        assert!(!client_forms_enabled(&settings));
+        settings.mcp_enabled = true;
+        assert!(!client_forms_enabled(&settings));
+        settings.mcp_approvals = true;
+        assert!(client_forms_enabled(&settings));
+        settings.private_mode = true;
+        assert!(!client_forms_enabled(&settings));
+        settings.private_mode = false;
+        settings.mcp_enabled = false;
+        assert!(!client_forms_enabled(&settings));
+    }
+
+    #[test]
     fn only_the_settings_window_can_edit_input_switches() {
         let before = Settings::default();
         let changed = Settings {
             confirm_all: false,
             confirm_risky: false,
             pause_on_input: false,
+            mcp_approvals: true,
             ..before.clone()
         };
         assert_eq!(settings_from_page(SETTINGS, changed.clone(), &before).unwrap(), changed);

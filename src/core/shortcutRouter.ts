@@ -19,6 +19,9 @@ export const micIntent = (state: OverlayState): Intent | null =>
 export function routeShortcut(action: string, state: OverlayState): Intent | null {
   const running = isRunning(state.phase);
   switch (action) {
+    case "review":
+      // A click by the mascot only opens the panel. A late click must not start voice or dismiss anything.
+      return state.phase === "confirm" || state.phase === "paused" ? { type: "open", remote: true } : null;
     case "toggle":
       return state.phase !== "idle" && state.focused ? { type: "close" } : { type: "open" };
     case "pause":

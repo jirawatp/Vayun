@@ -98,6 +98,11 @@ class Driver:
     _current: _Step | None = None
     _worker: Worker = field(default_factory=Worker)  # the desktop's worker: reset on a pause or a stop between steps
 
+    @property
+    def current_step_id(self) -> str | None:
+        """Only the step being authorized, never a later step already in the queue."""
+        return self._current.id if self._current is not None else None
+
     def step(self, step_id: str, title: str, code: str, *, holds: int = 0, paused: bool = False) -> None:
         if self._review:
             # Do not retain a request made during a human handoff for execution after Resume.

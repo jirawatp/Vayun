@@ -64,6 +64,7 @@ const soundField = (state: OverlayState): { voice_sound?: false } => (state.voic
 /** Joins the three parts: intents and agent events go into the reducer; the result is drawn. */
 export class Controller {
   private state: OverlayState;
+  private clientQuestion: Extract<AgentEvent, { type: "confirm" }> | null = null;
   private closingVoice = false;
   /** The person turned cloud voice off with its switch: opening the bar does not turn it on until they do. */
   private voiceDeclined = false;
@@ -82,6 +83,7 @@ export class Controller {
   constructor(private readonly deps: ControllerDeps) {
     this.state = initialState(deps.preferences ?? {});
     this.unsubscribe = deps.transport.onEvent((event) => {
+      if (this.routeQuestion(event)) return;
       if (this.closingVoice && event.type.startsWith("voice_")) return;
       // The GPT-Live preview is for conversation only, including when a typed task is running.
       if (this.state.liveVoice.provider === "gpt-live" && (event.type === "voice_request" || event.type === "voice_steer")) return;
@@ -176,6 +178,7 @@ export class Controller {
   }
 
   dispose(): void {
+    this.clientQuestion = null;
     this.closeVoice("closing");
     this.unsubscribe();
     clearInterval(this.ticker);
@@ -194,6 +197,7 @@ export class Controller {
   private apply(input: OverlayInput): void {
     const next = reduce(this.state, input);
     if (next === this.state) return;
+    if (next.task !== this.state.task || !isRunning(next.phase)) this.clientQuestion = null;
     // A stopped task's notice closes the overlay for voice as going idle does: it shows no listening.
     const closing = next.phase === "idle" || next.phase === "stopped";
     const closed = this.state.phase !== "idle" && this.state.phase !== "stopped" && closing;
@@ -425,6 +429,41 @@ export class Controller {
   private stop(): void {
     if (isRunning(this.state.phase)) this.sendForTask((task) => ({ type: "stop", task }));
     this.apply({ type: "ui/stop" });
+  }
+
+  /** Hold the local prompt only while the originating tool call has its own form open. */
+  private routeQuestion(event: AgentEvent): boolean {
+    const state = this.state;
+    if (!("task" in event) || event.task !== state.task || !isRunning(state.phase)) return false;
+    if (event.type === "confirm") {
+      this.clientQuestion = null;
+      if (event.client_form && state.fromAgent && state.sharing.kind === "all" && state.phase !== "paused" &&
+          event.preview === undefined && event.screen_text === undefined && event.target === undefined) {
+        this.clientQuestion = event;
+        return true;
+      }
+    }
+    const question = this.clientQuestion;
+    if (question === null || question.task !== event.task) return false;
+    if (event.type === "paused") {
+      this.clientQuestion = null;
+      this.apply(question); // Resume returns to the local question, never to an expired form.
+    } else if (event.type === "client_answer" && question.id === event.id) {
+      this.clientQuestion = null;
+      if (event.decision === "local" || state.steering?.state === "sending" || state.sharing.kind !== "all") {
+        this.apply(question);
+      } else {
+        // Apply the same approval checks and state transition without rendering a second prompt.
+        this.state = reduce(state, question);
+        this.answer(event.decision === "allow");
+      }
+      return true;
+    } else if (event.type === "stopped" || event.type === "done" || event.type === "failed" ||
+               event.type === "step" || event.type === "thinking" || event.type === "guide" || event.type === "undone" ||
+               (event.type === "steer" && event.state === "taken")) {
+      this.clientQuestion = null;
+    }
+    return false;
   }
 
   private answer(allow: boolean): void {

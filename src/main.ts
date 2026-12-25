@@ -19,7 +19,7 @@ import { createWelcomeView, type Permissions, type StreamingApi } from "./welcom
 import type { KeyStatus } from "./settings/api";
 import { attachBarDrag } from "./ui/barDrag";
 import { createBarSizer } from "./ui/barSizer";
-import { createShellSync } from "./ui/shellSync";
+import { createShellSync, type ForwardedState } from "./ui/shellSync";
 import { PanelKeys, previewShortcuts, shellShortcuts, type ShortcutSource } from "./ui/panelKeys";
 import { createView } from "./ui/view";
 import { speechLocale, speechSourceFor, VoiceLink, WebSpeechSource } from "./ui/voice";
@@ -153,6 +153,8 @@ async function startBar(): Promise<void> {
       .catch(() => console.error("Vayun could not listen for other agents."));
     tauriShell.listen("shortcut", (action) => {
       const intent = routeShortcut(action, active.current);
+      // A click in the mascot window may have taken focus from an already-open panel.
+      if (action === "review" && intent?.type === "open" && active.current.focused) void tauriShell.invoke("take_focus");
       if (intent !== null) active.handle(intent);
     });
     attachBarDrag(root, tauriShell, movable, (run) => requestAnimationFrame(run));
@@ -181,16 +183,20 @@ async function startBar(): Promise<void> {
   }
 }
 
+function followBar(show: (state: ForwardedState) => void): void {
+  // The bar forwards only changed frames, so a late or reloaded window asks for the latest once.
+  if (inTauri()) void listenJson<ForwardedState>("overlay-state", show).then(() => tauriShell.invoke("forward_state"));
+}
+
 function startInk(): void {
-  const show = createInkView(root);
-  listenJson<OverlayState>("overlay-state", show);
+  followBar(createInkView(root));
 }
 
 function startMascot(): void {
   const sheet = inTauri() ? tauriShell.invoke("mascot_sheet") : undefined;
   const show = createMascotView(root, tauriShell, (run) => requestAnimationFrame(run), sheet);
   show(initialState());
-  listenJson<OverlayState>("overlay-state", show);
+  followBar(show);
 }
 
 async function startSettings(): Promise<void> {

@@ -145,9 +145,13 @@ The grid has eight columns and eleven rows of 192 × 208 pixels with no gutters.
 | 9 | 6 | Tilt head to listen |
 | 10, 11 | 8 each | Look around to the right, then left |
 
-The character uses a still pose when the system requests reduced motion. A question mark means the bar needs
-your attention. Read the request and answer it in the bar. The mascot never approves a step. The looking-around
-animation uses the Drive step title as a hint and does not verify what the agent is doing.
+When Vayun asks for permission, a bubble beside the mascot shows up to three lines of the question.
+Click the bubble or the mascot to read the full question and answer in the panel. This opens the panel
+without approving a step. Pictures and text read from the window stay in the panel. The bubble disappears
+when you answer, pause or stop. A question being handled by your MCP client stays in that client.
+
+The character uses a still pose when the system requests reduced motion. The looking-around animation
+uses the Drive step title as a hint and does not verify what the agent is doing.
 Remove or rename the file and restart to return to Glide. An unreadable image also falls back to Glide.
 
 ### My language

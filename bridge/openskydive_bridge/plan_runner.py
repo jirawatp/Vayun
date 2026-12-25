@@ -47,6 +47,7 @@ from .app_selector import Selector, ambiguity_note, ambiguous, candidates, candi
 from .authorizer import NOT_RUN
 from .element_labels import tree_labels
 from .gate import risky_element
+from .path_redaction import without_paths
 from .pixel_check import KIND as REGION_CHANGE
 from .pixel_check import READ_TIMEOUT as REGION_READ_TIMEOUT
 from .pixel_check import TIMEOUT as REGION_TIMEOUT
@@ -711,8 +712,6 @@ def _body(tree: str) -> str:
 def _said(error: BaseException) -> str:
     """An error as the model is told it: its type and words, with no folder of this computer in them (an
     ``OSError`` names its file, and the model may be a remote one)."""
-    from .local_status import without_paths  # not at the top: it imports the watch modules
-
     return f"{type(error).__name__}: {_short(without_paths(str(error)))}"
 
 

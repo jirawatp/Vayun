@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+mod forms;
+pub(crate) use forms::Form;
+
 /// What a client asked for, after checking it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteAction {
@@ -140,13 +143,33 @@ impl BarInbox {
     }
 }
 
+/// Decode routing fields once and skip screenshot data. Only the core may produce a client decision.
+#[derive(serde::Deserialize)]
+pub(crate) struct BridgeFrame {
+    dir: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    id: Option<String>,
+}
+
+impl BridgeFrame {
+    pub fn parse(line: &str) -> Option<Self> {
+        let frame: Self = serde_json::from_str(line).ok()?;
+        (frame.kind != "client_answer").then_some(frame)
+    }
+
+    pub fn reply_id(&self) -> Option<&str> {
+        self.id.as_deref().filter(|_| self.dir == "reply")
+    }
+
+    pub fn ends_question(&self) -> bool {
+        matches!(self.kind.as_str(), "paused" | "done" | "failed" | "stopped" | "thinking" | "step" | "guide" | "undone")
+    }
+}
+
 /// The id of a step's answer from the bridge, which goes to the one client that sent the step.
 pub fn reply_id(line: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(line).ok()?;
-    if value.get("dir")?.as_str()? != "reply" {
-        return None;
-    }
-    value.get("id")?.as_str().map(str::to_string)
+    BridgeFrame::parse(line)?.reply_id().map(str::to_string)
 }
 
 /// Every task event carries these.
@@ -217,6 +240,10 @@ const MODES: [&str; 3] = ["act", "dry", "guide"];
 
 pub fn parse_action(line: &str) -> Option<RemoteAction> {
     let value: Value = serde_json::from_str(line).ok()?;
+    action_from(value)
+}
+
+fn action_from(value: Value) -> Option<RemoteAction> {
     match value.get("type")?.as_str()? {
         "run_task" => task_request(&value).map(|(text, mode)| RemoteAction::RunTask { text, mode }),
         "begin" => task_request(&value).map(|(text, mode)| RemoteAction::Begin { text, mode }),
@@ -437,6 +464,7 @@ type Clients = Arc<Mutex<Vec<Arc<Client>>>>;
 struct Client {
     stream: TcpStream,
     writing: Mutex<()>,
+    form: Mutex<Option<forms::Pending>>,
 }
 
 impl Client {
@@ -454,7 +482,7 @@ impl Client {
 
 /// An outstanding reply must not keep a disconnected client's socket alive.
 #[derive(Clone)]
-pub struct Reply(Weak<Client>);
+pub struct Reply(Weak<Client>, Option<String>);
 
 impl Reply {
     pub fn send(&self, line: &str) {
@@ -480,6 +508,8 @@ pub struct RemoteHub {
     closed: Arc<AtomicBool>,
     /// The latest tasks a remote client started, which their events are followed for in full.
     own: Mutex<VecDeque<String>>,
+    /// Only this socket may return a form for the current task. `own` is for status, never for consent.
+    owner: Mutex<Option<(String, Reply)>>,
 }
 
 /// How many tasks a remote client started are remembered.
@@ -509,7 +539,7 @@ impl RemoteHub {
                 thread::spawn(move || hub.serve(stream));
             }
         });
-        Ok(Self { port, clients, closed, own: Mutex::default() })
+        Ok(Self { port, clients, closed, own: Mutex::default(), owner: Mutex::default() })
     }
 
     pub fn port(&self) -> u16 {
@@ -519,6 +549,8 @@ impl RemoteHub {
     /// Marks a task as started by a remote client, or, when the person started or continued it in the overlay,
     /// as theirs.
     pub fn started(&self, task: &str, by_remote: bool) {
+        self.cancel_form();
+        *self.owner.lock().unwrap() = None;
         let mut own = self.own.lock().unwrap();
         own.retain(|known| known != task);
         if by_remote {
@@ -574,7 +606,7 @@ struct Hub {
 
 impl Hub {
     fn serve(&self, stream: TcpStream) {
-        let client = Arc::new(Client { stream, writing: Mutex::new(()) });
+        let client = Arc::new(Client { stream, writing: Mutex::new(()), form: Mutex::default() });
         let stream = &client.stream;
         let mut reader = BufReader::new(stream);
         if !self.logs_in(stream, &mut reader) {
@@ -589,15 +621,21 @@ impl Hub {
             }
             clients.push(client.clone());
         }
-        let reply = Reply(Arc::downgrade(&client));
         for line in reader.lines().map_while(Result::ok) {
             if self.closed.load(Ordering::SeqCst) {
                 break;
             }
-            if let Some(action) = parse_action(&line) {
-                (self.on_action)(action, reply.clone());
+            let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+            if value["type"] == "form_result" {
+                client.receive_form(&value);
+                continue;
+            }
+            let form = forms::call_of(&value);
+            if let Some(action) = action_from(value) {
+                (self.on_action)(action, Reply(Arc::downgrade(&client), form));
             }
         }
+        client.form.lock().unwrap().take();
         // Idle hubs may never broadcast again. Reclaim the exact connection at EOF.
         self.clients.lock().unwrap().retain(|other| !Arc::ptr_eq(other, &client));
     }
@@ -1217,6 +1255,12 @@ mod tests {
     }
 
     #[test]
+    fn a_bridge_event_cannot_supply_a_client_decision() {
+        assert!(BridgeFrame::parse(r#"{"dir":"event","type":"clien\u0074_answer","decision":"allow"}"#).is_none());
+        assert!(BridgeFrame::parse(r#"{"dir":"event","type":"thinking"}"#).unwrap().ends_question());
+    }
+
+    #[test]
     fn only_a_reply_line_names_a_client_to_answer() {
         assert_eq!(
             reply_id(r#"{"dir":"reply","type":"step_result","id":"s1"}"#),
@@ -1262,6 +1306,118 @@ mod tests {
         writeln!(stream, r#"{{"token":"{token}"}}"#).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         (stream, reader)
+    }
+
+    #[test]
+    fn only_the_step_owner_can_collect_one_answer_on_the_same_socket() {
+        let (tx, rx) = mpsc::channel();
+        let hub = RemoteHub::start("test".into(), move |_, reply| { let _ = tx.send(reply); }).unwrap();
+        let (mut first, mut reader) = connect(hub.port(), "test");
+        let (mut other, mut watcher) = connect(hub.port(), "test");
+        let read = |r: &mut BufReader<TcpStream>| {
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        assert_eq!(read(&mut reader)["type"], "hello");
+        assert_eq!(read(&mut watcher)["type"], "hello");
+        let fixture = include_str!("../../protocol/mcp-forms.jsonl");
+        let step = fixture.lines().next().unwrap();
+        writeln!(first, r#"{{"type":"begin","text":"Save my draft"}}"#).unwrap();
+        let begin = rx.recv_timeout(WAIT).unwrap();
+        hub.started_by("t6", Some(&begin));
+        writeln!(first, "{step}").unwrap();
+        let owner = rx.recv_timeout(WAIT).unwrap();
+        writeln!(other, "{step}").unwrap();
+        let foreign = rx.recv_timeout(WAIT).unwrap();
+        assert!(hub.owns_task("t6", &owner));
+        assert!(!hub.owns_task("other", &owner));
+        assert!(!hub.owns_task("t6", &foreign));
+        let question: Value = serde_json::from_str(include_str!("../../protocol/fixtures.jsonl")
+            .lines().find(|l| l.contains("step_id")).unwrap()).unwrap();
+        assert!(hub.form(&question, |_| None).is_none());
+        assert!(hub.form(&question, |_| Some(foreign)).is_none());
+        for name in ["preview", "screen_text", "target", "unknown"] {
+            let mut picture = question.clone();
+            picture[name] = Value::Null;
+            assert!(hub.form(&picture, |_| Some(owner.clone())).is_none());
+        }
+        let open = || hub.form(&question, |step_id| {
+            assert_eq!(step_id, "s1");
+            Some(owner.clone())
+        }).unwrap();
+        let asking = |form: Form| thread::spawn(move || {
+            let decision = form.wait();
+            (form, decision)
+        });
+        let pending = asking(open());
+        let mut expected: Value = serde_json::from_str(fixture.lines().nth(2).unwrap()).unwrap();
+        let request = read(&mut reader);
+        expected["challenge"] = request["challenge"].clone();
+        assert_eq!(request, expected);
+        let mut answer: Value = serde_json::from_str(fixture.lines().nth(3).unwrap()).unwrap();
+        answer["challenge"] = request["challenge"].clone();
+        assert!(parse_action(&answer.to_string()).is_none());
+        writeln!(other, "{answer}").unwrap();
+        writeln!(other, r#"{{"type":"stop"}}"#).unwrap();
+        rx.recv_timeout(WAIT).unwrap(); // the other socket has processed the attempted answer
+        for field in ["id", "task", "form_call", "challenge"] {
+            let mut stale = answer.clone();
+            stale[field] = "wrong".into();
+            writeln!(first, "{stale}").unwrap();
+        }
+        answer["decision"] = "skip".into();
+        writeln!(first, "{answer}").unwrap();
+        answer["decision"] = "allow".into();
+        writeln!(first, "{answer}").unwrap();
+        let (form, decision) = pending.join().unwrap();
+        assert_eq!(decision, "skip");
+        let event: Value = serde_json::from_str(&form.finish(decision, true)).unwrap();
+        assert_eq!(event, serde_json::json!({"dir":"event","type":"client_answer","task":"t6","id":"c3","decision":"skip"}));
+
+        let pending = asking(open());
+        let second = read(&mut reader);
+        assert_ne!(second["challenge"], answer["challenge"]);
+        writeln!(first, "{answer}").unwrap(); // a delayed answer cannot authorize the next question
+        answer["challenge"] = second["challenge"].clone();
+        writeln!(first, "{answer}").unwrap();
+        let (form, decision) = pending.join().unwrap();
+        assert_eq!(decision, "allow");
+        hub.cancel_form();
+        assert!(form.finish(decision, true).contains("local"));
+
+        let pending = asking(open());
+        assert_eq!(read(&mut reader)["type"], "ask_form");
+        hub.started_by("t6", None);
+        assert!(!hub.owns_task("t6", &owner));
+        let (form, decision) = pending.join().unwrap();
+        assert_eq!(decision, "local");
+        assert!(form.finish(decision, true).contains("local"));
+        assert_eq!(read(&mut reader)["type"], "cancel_form");
+        assert!(hub.form(&question, |_| Some(owner.clone())).is_none());
+        hub.broadcast(r#"{"type":"end"}"#);
+        assert_eq!(read(&mut watcher)["type"], "end"); // no challenge or cancellation leaked
+    }
+
+    #[test]
+    fn a_handoff_form_falls_back_on_disconnect_without_waiting_for_another_event() {
+        let (tx, rx) = mpsc::channel();
+        let hub = RemoteHub::start("test".into(), move |_, reply| { let _ = tx.send(reply); }).unwrap();
+        let (mut stream, mut reader) = connect(hub.port(), "test");
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        writeln!(stream, "{}", include_str!("../../protocol/mcp-forms.jsonl").lines().nth(1).unwrap()).unwrap();
+        let origin = rx.recv_timeout(WAIT).unwrap();
+        hub.started_by("t1", Some(&origin));
+        let question = serde_json::json!({"dir":"event","type":"confirm","id":"c1","task":"t1","question":"Save?","allow":"Save"});
+        let form = hub.form(&question, |_| panic!()).unwrap();
+        let pending = thread::spawn(move || form.wait());
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("ask_form"));
+        drop((stream, reader));
+        let start = Instant::now();
+        assert_eq!(pending.join().unwrap(), "local");
+        assert!(start.elapsed() < WAIT);
     }
 
     #[test]

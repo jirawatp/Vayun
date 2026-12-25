@@ -56,6 +56,78 @@ const REFUSED_LINE =
   '{"dir":"event","task":"r1","type":"stopped"}';
 
 describe("Controller", () => {
+  describe("permissions in the requesting client", () => {
+    const question = { type: "confirm", task: "t1", id: "c1", question: "Send?", allow: "Send", client_form: true } as const;
+    const ask = () => {
+      controller.handle({ type: "open" });
+      controller.handle({ type: "drive", text: "Mail it", remote: "request" });
+      transport.deliver(question);
+    };
+    const result = (decision: "allow" | "skip" | "local", task = "t1", id = "c1") =>
+      transport.deliver({ type: "client_answer", task, id, decision });
+    const answers = () => transport.sent.filter((command) => command.type === "answer");
+
+    it.each(["allow", "skip"] as const)("uses %s once without a second prompt", (decision) => {
+      ask();
+      result("allow", "other");
+      result("allow", "t1", "other");
+      controller.handle({ type: "answer", allow: true });
+      expect(answers()).toHaveLength(0);
+      result(decision);
+      result("allow");
+      expect(answers()).toEqual([{ type: "answer", id: "c1", task: "t1", allow: decision === "allow" }]);
+      expect(shown.some((s) => s.phase === "confirm")).toBe(false);
+    });
+
+    it("falls back to the same local question and drops a late client answer", () => {
+      ask();
+      result("local");
+      result("allow");
+      expect(last().confirm?.question).toBe("Send?");
+      expect(answers()).toHaveLength(0);
+      controller.handle({ type: "answer", allow: false });
+      expect(answers()).toEqual([{ type: "answer", task: "t1", id: "c1", allow: false }]);
+    });
+
+    it("keeps pause and stop in control", () => {
+      ask();
+      transport.deliver({ type: "paused", task: "t1", reason: "Paused", resumable: true });
+      result("allow");
+      expect(last().phase).toBe("paused");
+      transport.deliver({ type: "resumed", task: "t1" });
+      expect(last().phase).toBe("confirm");
+      controller.handle({ type: "stop" });
+      result("allow");
+      expect(answers()).toHaveLength(0);
+    });
+
+    it("discards stale decisions and fallbacks after a withdrawn question", () => {
+      ask();
+      transport.deliver({ type: "thinking", task: "t1" });
+      result("allow");
+      result("local");
+      expect(last().confirm).toBeNull();
+      expect(answers()).toHaveLength(0);
+    });
+
+    it("never delegates a local task or a picture", () => {
+      start();
+      transport.deliver(question);
+      result("allow");
+      expect(last().phase).toBe("confirm");
+      expect(answers()).toHaveLength(0);
+    });
+
+    it("rejects even a marked form if it carries a picture", () => {
+      ask();
+      transport.deliver({ ...question, id: "c2", preview: "" });
+      result("allow");
+      result("allow", "t1", "c2");
+      expect(last().confirm?.picture).toBe("missing");
+      expect(answers()).toHaveLength(0);
+    });
+  });
+
   it("opens a Settings pane without changing the overlay", () => {
     const before = shown.length;
     controller.handle({ type: "openPane", pane: "models" });

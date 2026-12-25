@@ -54,6 +54,7 @@ export interface Settings {
   privateApp: string | null;
   keepHistory: boolean;
   mcpEnabled: boolean;
+  mcpApprovals: boolean;
   shortcuts: Record<string, string>;
   /** Draw each button's shortcut on it in the overlay. */
   showShortcutHints: boolean;

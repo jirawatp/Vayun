@@ -1,6 +1,7 @@
 import asyncio
 import json
 import socket
+import weakref
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -150,6 +151,50 @@ async def test_the_hello_is_not_one_of_the_messages():
         await app.drop_clients()
         await asyncio.wait_for(reading, 2)
         assert seen == []
+
+
+async def test_idle_readers_release_the_previous_frame_and_reply(monkeypatch):
+    from openskydive_bridge import app_link
+    from openskydive_bridge.remote_control import RemoteControl
+
+    # A screenshot can be several MiB. Track both copies independently, without
+    # depending on the allocator or sending a new message to clear the old one.
+    class Frame(bytearray):
+        pass
+
+    class Reply(dict):
+        pass
+
+    decode = app_link._message
+    read = AppLink._read_line
+    held = {}
+
+    async def tracked_line(link):
+        return Frame(await read(link))
+
+    def tracked_message(line):
+        message = decode(line)
+        if message and app_link.is_step_answer(message):
+            message = Reply(message)
+            held.update(frame=weakref.ref(line), reply=weakref.ref(message))
+        return message
+
+    monkeypatch.setattr(AppLink, "_read_line", tracked_line)
+    monkeypatch.setattr(app_link, "_message", tracked_message)
+    async with FakeApp() as app:
+        remote = RemoteControl(lambda: AppLink.open(Endpoint(app.port, TOKEN)))
+        try:
+            await remote.begin("Read the screen", "dry")
+            task = asyncio.create_task(remote.act("Read", "computer.read()"))
+            await until(lambda: app.steps())
+            picture = {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+            await app.answer_step(app.steps()[0][0], content=[picture])
+            result = await asyncio.wait_for(task, 2)
+            assert result.content == (picture,)
+            assert {name: ref() is None for name, ref in held.items()} == {"frame": True, "reply": True}
+            assert remote.connected
+        finally:
+            await remote.close()
 
 
 async def test_lines_that_are_not_json_objects_are_skipped():

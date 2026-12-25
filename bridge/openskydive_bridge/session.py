@@ -244,6 +244,8 @@ class Session:
                 return
             if event.type == "confirm":  # the question on screen now, which voice may be told of (``_open_question``)
                 self._asked = (event.fields.get("task", ""), event.fields.get("id", ""), event.fields.get("question", ""))
+                if self._driver is not None and (step_id := self._driver.current_step_id):
+                    event = Event("confirm", {**event.fields, "step_id": step_id})
             try:
                 emit(event)
             except OSError as error:
@@ -468,6 +470,8 @@ class Session:
             self._authorize.resumed()
 
     async def _answer(self, command: Command) -> None:
+        if not self._running() or self._run.task != command.task or self._confirmations.pending(command.id) is None:
+            return
         if self._hands_off is not None:
             self._hands_off.started()
         self._confirmations.answer(command.id, command.allow)

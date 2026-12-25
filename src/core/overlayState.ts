@@ -733,6 +733,8 @@ function reduceTaskEvent(
 ): OverlayState {
   if (event.task !== state.task || !isRunning(state.phase)) return state;
   switch (event.type) {
+    case "client_answer":
+      return state; // The controller matches a reply to a pending client form.
     // Once a guide is on screen it stays there while the agent goes on looking and thinking.
     // A hold ("Holding…" while the user speaks, or a pause) stays on screen until "resumed": the model call or step
     // under way when it began may still finish, and comes back after it (v7, 2026-12-21: the text was gone at once).

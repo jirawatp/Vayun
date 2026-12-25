@@ -11,6 +11,16 @@ const asked = reduce(working, { type: "confirm", task: "t1", id: "c1", question:
 const failed = reduce(working, { type: "failed", task: "t1", reason: "no", detail: "" });
 
 describe("routeShortcut", () => {
+  it("uses a mascot review click only to open the active question or pause, even if the panel has focus", () => {
+    for (const waiting of [asked, paused]) {
+      expect(routeShortcut("review", waiting)).toEqual({ type: "open", remote: true });
+      const opened = reduce(waiting, { type: "ui/open" });
+      expect(routeShortcut("review", opened)).toEqual({ type: "open", remote: true });
+      expect(routeShortcut("toggle", opened)).toEqual({ type: "close" });
+    }
+    for (const other of [working, failed, initialState()]) expect(routeShortcut("review", other)).toBeNull();
+  });
+
   it("opens the bar from idle", () => {
     expect(routeShortcut("toggle", initialState())).toEqual({ type: "open" });
   });

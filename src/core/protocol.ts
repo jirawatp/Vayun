@@ -55,10 +55,12 @@ export type AgentEvent =
       id: string;
       question: string;
       allow: string;
+      client_form?: true;
       preview?: string;
       screen_text?: string[];
       target?: string;
     }
+  | { type: "client_answer"; task: string; id: string; decision: "allow" | "skip" | "local" }
   | { type: "paused"; task: string; reason: string; resumable: boolean }
   | { type: "resumed"; task: string }
   /** A step is about to press keys (active) or is over. The core handles it; the overlay never sees it. */
@@ -202,6 +204,7 @@ const EVENT_FIELDS: Record<EventType, Record<string, FieldKind>> = {
     label: "string",
   },
   confirm: { task: "string", id: "string", question: "string", allow: "string" },
+  client_answer: { task: "string", id: "string", decision: "string" },
   paused: { task: "string", reason: "string", resumable: "boolean" },
   resumed: { task: "string" },
   keys: { task: "string", active: "boolean" },
@@ -302,7 +305,11 @@ export function parseEvent(line: string): AgentEvent | null {
     if (typeof json["until_ms"] === "number") event["until_ms"] = json["until_ms"];
     if (typeof json["notice"] === "string") event["notice"] = json["notice"];
   }
+  if (event["type"] === "client_answer" && !["allow", "skip", "local"].includes(String(event["decision"]))) return null;
   if (event["type"] === "confirm") {
+    if (json["client_form"] === true && !("preview" in json || "screen_text" in json || "target" in json)) {
+      event["client_form"] = true;
+    }
     // A picture that was sent stays a picture question even when it may not be shown: "" marks it missing.
     if ("preview" in json) event["preview"] = isPreviewDataUrl(json["preview"]) ? json["preview"] : "";
     // Text that was sent but breaks its limits is not "no text": the question says it is shown, so it is a

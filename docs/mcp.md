@@ -81,6 +81,32 @@ connected agent sees only its id and phase in `task_status` (working, waiting fo
 steps, question, summary or failure, and it can stop it. `--tools drive` or `--tools handoff`
 after the command offers only one way.
 
+## Where to answer a permission question
+
+In **Settings → Privacy and safety**, turn on **Ask in my MCP client first** to let a trusted
+client such as Codex show a permission form. Leave it off to answer every question in Vayun.
+This choice applies to the next question in a running task. Turning it off while a form is
+open returns that question to Vayun. Changing the route never grants consent.
+
+The client must support MCP form elicitation and have an active tool request. Only the client
+that started the task can receive its form. Drive associates it with the exact step in progress.
+For a handoff, use `run_task` with `wait=true`. A direct model API, a background handoff,
+Private mode, a question requiring a picture, or a client without form support uses Vayun.
+If the form cannot be shown or times out, review the question in Vayun. Click the question
+next to the mascot to open the panel. A decline, cancellation or unchecked answer skips the
+step without asking again. No tool lets the model supply an approval as an argument.
+
+Some clients can advertise form support and still decline automatically. In a local Codex
+App Server test, `approvalPolicy = "never"` returned the same decline as a manual refusal.
+Vayun honors that refusal. To answer locally in this situation, turn the switch off.
+After 45 seconds without a response, Vayun asks locally. A client may still display the old
+form, but its answer no longer counts. Only the connection that started Drive can send
+steps or finish it. Other clients can still check status or request a stop.
+
+Use this option only with clients you trust to ask a human. The protocol can identify the
+request and its connection but cannot prove who filled out the form. The client's own tool
+permissions are separate from Vayun's checks. Keep the option off for unattended clients.
+
 ## Moving, clicking and typing with Drive
 
 Choose the permitted channel first. For an operation covered by an authorized service API or connector,

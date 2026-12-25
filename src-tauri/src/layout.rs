@@ -59,6 +59,17 @@ pub fn mascot_origin(spot: Option<Spot>, home: Area, areas: &[Area], size: f64) 
     }
 }
 
+/// A question grows towards the roomier side if it cannot fit on the left. The saved spot and drag
+/// offsets always belong to the square avatar. Only its temporary window grows.
+pub fn mascot_frame((x, y): (f64, f64), area: Area, size: f64, extra: f64) -> (Placement, bool) {
+    let room = (area.w - size).max(0.0);
+    let extra = extra.min(room);
+    let right = x - area.x < extra && x - area.x < room / 2.0;
+    let left = if right { x } else { x - extra };
+    let left = left.clamp(area.x, area.x + (room - extra));
+    ((left, y, size + extra, size), right)
+}
+
 pub const CORNER_GAP: f64 = 16.0;
 
 /// Where a square of the given size sits in the bottom-right corner of the work area.
@@ -319,6 +330,28 @@ mod tests {
         let gone = Spot { centre_x: RIGHT_SCREEN.x + 900.0, top: 300.0 };
         let (x, _) = mascot_origin(Some(gone), SCREEN, &[SCREEN], 120.0);
         assert_eq!(x, SCREEN.x + SCREEN.w - 120.0);
+    }
+
+    #[test]
+    fn a_question_grows_into_the_screen_without_changing_the_avatar_anchor() {
+        let corner = corner_origin(SCREEN, 136.0);
+        let ((x, y, w, h), right) = mascot_frame(corner, SCREEN, 136.0, 276.0);
+        assert_eq!((x + w - h, y), corner);
+        assert_eq!((w, h, right), (412.0, 136.0, false));
+        let left = (RIGHT_SCREEN.x + 2.0, 50.0);
+        let ((x, y, w, h), right) = mascot_frame(left, RIGHT_SCREEN, 136.0, 276.0);
+        assert_eq!((x, y), left);
+        assert_eq!((w, h, right), (412.0, 136.0, true));
+        let ((x, y, w, h), _) = mascot_frame(left, RIGHT_SCREEN, 136.0, 0.0);
+        assert_eq!((x, y), left);
+        assert_eq!((w, h), (136.0, 136.0));
+    }
+
+    #[test]
+    fn a_question_fits_on_a_narrow_secondary_monitor_with_negative_coordinates() {
+        let small = Area { x: -360.0, y: -120.0, w: 360.0, h: 600.0 };
+        let (rect, _) = mascot_frame((-275.0, -100.0), small, 136.0, 276.0);
+        assert_eq!(rect, (-360.0, -100.0, 360.0, 136.0));
     }
 
     #[test]

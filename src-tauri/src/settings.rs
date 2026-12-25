@@ -129,6 +129,9 @@ pub struct Settings {
     pub private_app: Option<String>,
     pub keep_history: bool,
     pub mcp_enabled: bool,
+    /// Only a trusted client with interactive forms may collect the user's answer for its own request.
+    #[serde(deserialize_with = "known_or_default")]
+    pub mcp_approvals: bool,
     /// Only the shortcuts a person changed; the rest come from the platform defaults.
     pub shortcuts: BTreeMap<String, String>,
     /// Draw each button's shortcut on it in the overlay.
@@ -206,6 +209,7 @@ impl Default for Settings {
             private_app: None,
             keep_history: false,
             mcp_enabled: false,
+            mcp_approvals: false,
             shortcuts: BTreeMap::new(),
             show_shortcut_hints: true,
             check_updates: false,
@@ -708,6 +712,18 @@ mod tests {
             ..picked
         };
         assert_eq!(private.shared_app(), Some("Mail"));
+    }
+
+    #[test]
+    fn delegating_questions_is_explicit_and_does_not_restart_the_bridge() {
+        let mut chosen = Settings::default();
+        assert!(!chosen.mcp_approvals);
+        chosen.mcp_approvals = true;
+        assert!(!Settings::default().restarts_bridge(&chosen));
+        assert_eq!(serde_json::to_value(&chosen).unwrap()["mcpApprovals"], true);
+        for file in [r#"{"mcpEnabled":true}"#, r#"{"mcpApprovals":"yes"}"#] {
+            assert!(!serde_json::from_str::<Settings>(file).unwrap().mcp_approvals);
+        }
     }
 
     #[test]

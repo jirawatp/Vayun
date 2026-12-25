@@ -256,6 +256,12 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   previous request and summary supplied by the overlay, just as it can after a bridge restart.
   Closing a client releases its socket even when the app has no new events to send. On Windows,
   closing the MCP launcher also ends its Python proxy. Other clients and the desktop app run separately.
+  **Ask in my MCP client first** is off by default. When you enable it, the client handling
+  the request can present a plain-text permission question and return your decision for
+  that step. Trust that client to ask you. Its response cannot establish that a person
+  answered. The form includes no screen image, code or screen text. Picture reviews and
+  Private mode stay in Vayun. The preference uses the existing settings file. The pending
+  form lives in memory on the existing connection and adds no service or log.
   [Drive input checks](mcp.md#moving-clicking-and-typing-with-drive) keep optional request IDs in the
   calling MCP server's memory and salted input fingerprints in the active bridge task. No additional
   file, service or permission is used. The checks inspect text already returned by the driver. A new

@@ -6,16 +6,14 @@ the PyTorch build and the memory are found out at the first call. The answer nam
 it is shown in the app and printed by ``--doctor``, which people paste into issues.
 """
 
-import re
 import sys
-from pathlib import Path
 from typing import Mapping
 
 from . import screen_text
 from .agent_choice import AGENT_VARIABLE, CHOICE, CLASSIC, chosen
 from .driver_options import background_input
 from .locate_model import Unavailable, choose, cpu_named
-from .watch_area import USER_FOLDER, home_names, without_user_folders
+from .path_redaction import without_paths
 from .watch_click import input_watch
 
 NO_TEXT = "the driver has no text recognition here"
@@ -23,32 +21,6 @@ ON_CPU = "on the CPU a picture is about 2 s old before the model answers"
 NO_IDLE = "the desktop's idle time cannot be read here"
 CLASSIC_CHOSEN = (f"the classic agent is chosen ({AGENT_VARIABLE}={CLASSIC}); only the default agent, {CHOICE}, "
                   "uses the local model")
-
-# Characters that end a path in a sentence; a folder in the middle of one may hold spaces.
-_END = r"\s;,()'\""
-_STOP = r";,()'\"\n"
-# A user's own folder, on any machine (the rule _no_paths uses too): written as ~.
-_USERS = USER_FOLDER
-# Other folders, kept to their last part: Windows (either slash), a UNC share, POSIX (not a URL's //, not ~).
-_WINDOWS = re.compile(rf"\b[A-Za-z]:[\\/](?:[^\\/{_STOP}]+[\\/])*([^\\/{_END}]*)")
-_UNC = re.compile(rf"\\\\[^\\{_END}]+\\(?:[^\\{_STOP}]+\\)*([^\\{_END}]*)")
-_POSIX = re.compile(rf"(?<![\w.:/~\\])/(?:[^/{_STOP}]+/)+([^/{_END}]*)")
-
-
-def without_paths(text: str, home: str | None = None) -> str:
-    """``text`` with no user's folder in it: a home folder (this machine's ``home`` or any ``/Users/…``,
-    ``/home/…``, ``C:\\Users\\…``) becomes ``~``, and any other absolute path its last part after ``…/``. A part
-    of a URL that looks like one is changed too: a URL made harder to read, never a name let through."""
-    home = home if home is not None else str(Path.home())
-    # This machine's user name (``home_names``): left out wherever else it shows too.
-    mine = home_names(home, text)
-    if len(home) > 1:
-        for form in {home, home.replace("\\", "/")}:
-            text = re.sub(re.escape(form) + r"(?=[\\/]|\b|$)", "~", text, flags=re.IGNORECASE)
-    text = without_user_folders(text, mine)
-    text = _UNC.sub(lambda found: "…\\" + found.group(1), text)
-    text = _WINDOWS.sub(lambda found: "…\\" + found.group(1), text)
-    return _POSIX.sub(lambda found: "…/" + found.group(1), text)
 
 
 def watch_unavailable(env: Mapping[str, str], system: str, recognizes: bool, idle) -> str | None:

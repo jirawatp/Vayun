@@ -60,9 +60,50 @@ describe("createMascotView", () => {
     expect(root.querySelector("button")?.getAttribute("aria-label")).toBe("Vayun: ready. Click to open.");
   });
 
-  it("shows only its pose, and leaves the words to the bar", () => {
+  it("keeps step titles out of the visible mascot", () => {
     show(state(working));
     expect(root.textContent).toBe("");
+  });
+
+  const asking = state([...working, {
+    type: "confirm", task: "t1", id: "c1", question: "Send <draft> to Mara?", allow: "Send",
+    preview: "data:image/png;base64,iVBORw0KGgo=", screen_text: ["Private window line"], target: "Send link",
+  }]);
+
+  it("shows only the question as text and sends the reader to the panel without answering it", () => {
+    show(asking);
+    const bubble = root.querySelector<HTMLButtonElement>(".mascot-review")!;
+    expect(bubble.hidden).toBe(false);
+    expect(bubble.textContent).toContain("Send <draft> to Mara?");
+    expect(bubble.textContent).toContain("Review and answer");
+    expect(bubble.querySelector("draft")).toBeNull();
+    expect(root.innerHTML).not.toMatch(/Private window line|Send link|base64/);
+    bubble.click();
+    root.querySelector<HTMLButtonElement>(".mascot")!.click();
+    expect(calls).toEqual([["mascot_clicked", { review: true }], ["mascot_clicked", { review: true }]]);
+    expect(asking.confirm?.seen).toEqual([]);
+  });
+
+  it("updates in place and forgets the visible question when paused, stopped or answered", () => {
+    show(asking);
+    const bubble = root.querySelector<HTMLButtonElement>(".mascot-review")!;
+    show(reduce(asking, { type: "confirm", task: "t1", id: "c2", question: "ส่งอีเมลไหม", allow: "ส่ง" }));
+    expect(bubble.textContent).toContain("ส่งอีเมลไหม");
+    expect(root.innerHTML).not.toContain("Mara");
+    const paused = reduce(asking, { type: "paused", task: "t1", reason: "Paused", resumable: true });
+    show(paused);
+    expect(bubble.hidden).toBe(true);
+    expect(root.textContent).toBe("");
+    root.querySelector<HTMLButtonElement>(".mascot")!.click();
+    expect(calls).toEqual([["mascot_clicked", { review: true }]]);
+    show(asking);
+    show(reduce(asking, { type: "ui/answer", allow: false }));
+    expect(root.innerHTML).not.toContain("Mara");
+    show(asking);
+    show(reduce(asking, { type: "ui/stop" }));
+    expect(root.textContent).toBe("");
+    bubble.click();
+    expect(calls).toHaveLength(1);
   });
 
   it("opens the bar when clicked", () => {

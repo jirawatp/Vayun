@@ -1,9 +1,9 @@
-import type { OverlayState, Phase } from "../core/overlayState";
+import type { Phase } from "../core/overlayState";
 import { attachDrag, type DragCommands } from "./barDrag";
 import type { Schedule } from "./barSizer";
-import { el } from "./dom";
+import { el, setAttr, setShown, setText } from "./dom";
 import { localSprite, motionFor, type Motion } from "./mascotSprite";
-import type { Invoker } from "./shellSync";
+import type { ForwardedState, Invoker } from "./shellSync";
 
 export type Pose = "sitting" | "peek" | "left" | "laptop" | "hop" | "happy" | "sleepy";
 
@@ -22,9 +22,9 @@ const POSES: Record<Phase, Pose> = {
   stopped: "sitting",
 };
 
-export const poseFor = (state: OverlayState): Pose => POSES[state.phase];
+export const poseFor = (state: ForwardedState): Pose => POSES[state.phase];
 
-function headline(state: OverlayState): string {
+function headline(state: ForwardedState): string {
   switch (state.phase) {
     case "idle":
       return "";
@@ -48,19 +48,29 @@ const MASCOT_DRAG: DragCommands = { begin: "begin_mascot_drag", move: "drag_masc
 /** Keep the same button, its focus and its pointer capture when the local artwork arrives. */
 export function createMascotView(
   root: HTMLElement, shell: Invoker, schedule: Schedule, sheet?: Promise<unknown>,
-): (state: OverlayState) => void {
+): (state: ForwardedState) => void {
   const picture = el("img", { alt: "", draggable: "false" });
   const button = el("button", { type: "button", class: "mascot" }, [picture]);
+  const question = el("span", { class: "mascot-question", dir: "auto", "aria-live": "polite", "aria-atomic": "true" });
+  const action = el("span", { class: "mascot-action" });
+  const review = el("button", { type: "button", class: "mascot-review", hidden: "" }, [question, action]);
+  let waiting = false;
+  const openPanel = (): void => { void shell.invoke("mascot_clicked", { review: true }); };
+  review.addEventListener("click", () => {
+    if (!review.hidden) openPanel();
+  });
   const wasDragged = attachDrag(button, shell, MASCOT_DRAG, () => true, schedule);
   button.addEventListener("click", (event) => {
     // A click from the keyboard has no detail, and follows no press.
-    if (event.detail === 0 || !wasDragged()) void shell.invoke("mascot_clicked");
+    if (event.detail !== 0 && wasDragged()) return;
+    if (waiting) openPanel();
+    else void shell.invoke("mascot_clicked");
   });
   button.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     void shell.invoke("mascot_menu");
   });
-  root.replaceChildren(button);
+  root.replaceChildren(button, review);
   let shown: Pose | undefined;
   let crashes = 0;
   let latest: Motion = "idle";
@@ -83,7 +93,13 @@ export function createMascotView(
     latest = motionFor(state);
     const pose = poseFor(state);
     const line = headline(state);
-    root.dataset["pose"] = pose;
+    waiting = state.phase === "confirm" || state.phase === "paused";
+    const ask = state.phase === "confirm" && state.confirm !== null;
+    setAttr(root, "data-pose", pose);
+    setAttr(root, "data-question-right", ask && state.questionRight ? "true" : null);
+    setShown(review, ask);
+    setText(question, ask ? line : "");
+    setText(action, ask ? (/[\u0e00-\u0e7f]/u.test(line) ? "เปิดดูและตอบ" : "Review and answer") : "");
     if (sprite) {
       sprite(latest);
     } else if (pose !== shown) {
@@ -92,6 +108,6 @@ export function createMascotView(
       const replay = pose === "sleepy" ? `?crash=${++crashes}` : "";
       picture.setAttribute("src", `/mascot/glide-${pose}.svg${replay}`);
     }
-    button.setAttribute("aria-label", line === "" ? "Vayun: ready. Click to open." : `Vayun: ${line}`);
+    setAttr(button, "aria-label", line === "" ? "Vayun: ready. Click to open." : `Vayun: ${line}`);
   };
 }

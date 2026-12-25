@@ -23,7 +23,7 @@ export function ringFor(state: OverlayState): Ring {
   return state.step?.dry === true ? "dry" : "blue";
 }
 
-export function shownGuide(state: OverlayState): GuideMark | null {
+export function shownGuide(state: Pick<OverlayState, "phase" | "guide">): GuideMark | null {
   return state.phase === "guiding" && state.guide !== null && state.guide.shape !== "none" ? state.guide : null;
 }
 

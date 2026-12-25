@@ -116,8 +116,12 @@ class AppLink:
         try:
             while line := await self._read_line():
                 message = _message(line)
+                # Release the wire bytes before handing off a screenshot and the
+                # parsed reply before waiting (possibly minutes) for another line.
+                del line
                 if message is not None:
                     yield message
+                    del message
         finally:
             await self.close()
 

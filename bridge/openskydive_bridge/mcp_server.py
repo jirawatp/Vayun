@@ -17,6 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
 
 from .app_link import AppLink, mcp_file, read_endpoint
+from .mcp_forms import Ask
 from .remote_control import RemoteControl, StepResult
 
 DRIVE, HANDOFF = "drive", "handoff"
@@ -29,8 +30,9 @@ INSTRUCTIONS = (
     "and shows each step in an overlay. There are two ways to use it. Drive: call begin, then observe and act "
     "one step at a time with your own judgment, then finish. Hand off: run_task gives Vayun's own agent "
     "a task in plain words and returns its result. "
-    "Before a step that looks risky (sending, deleting, paying and the like) it asks the user in the overlay, "
-    "so a step may wait on the user. Spotting such steps is best effort; the user can make it ask before every step. "
+    "Before a step that looks risky (sending, deleting, paying and the like) it asks the user in Vayun "
+    "or their chosen MCP client. Wait for their decision. Never answer a form for them. "
+    "Spotting such steps is best effort. The user can make it ask before every step. "
     "The user can stop any task with Esc Esc and can enable pause on mouse or keyboard input."
 )
 
@@ -102,6 +104,38 @@ def _content(result: StepResult) -> list[TextContent | ImageContent]:
     return [status, *(shown for block in result.content if (shown := _block(block)) is not None)]
 
 
+def _ask_user(server: FastMCP) -> Ask | None:
+    """Capture only this tool's client and request id. Form support says nothing about the app's preference."""
+    try:
+        request = server.get_context().request_context
+        session, request_id = request.session, request.request_id
+        capability = session.client_params.capabilities.elicitation
+        if capability is None:
+            return None
+        # Before URL mode, clients advertised form support with {}. URL-only clients cannot ask here.
+        modes = capability if isinstance(capability, dict) else capability.model_dump(exclude_none=True)
+        if modes and not isinstance(modes.get("form"), dict):
+            return None
+        elicit = getattr(session, "elicit_form", None) or session.elicit
+    except (AttributeError, LookupError, ValueError):
+        return None  # Direct tool call or older SDK without elicitation.
+
+    async def ask(question: str) -> bool:
+        thai = re.search(r"[\u0e00-\u0e7f]", question) is not None
+        heading = "Vayun ขออนุญาตทำขั้นตอนนี้" if thai else "Vayun needs your permission for this step."
+        title = "อนุญาตเฉพาะขั้นตอนนี้" if thai else "Allow this step"
+        response = await elicit(
+            f"{heading}\n\n{question}",
+            {"type": "object", "properties": {"allow": {"type": "boolean", "title": title}}, "required": ["allow"]},
+            related_request_id=request_id,
+        )
+        content = getattr(response, "content", None)
+        return (response.action == "accept" and isinstance(content, dict)
+                and content.keys() == {"allow"} and content["allow"] is True)
+
+    return ask
+
+
 def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
     # The caller's labels belong to this server's drive task only. Never send them to the desktop
     # or cache the original result, which may include a screenshot.
@@ -138,7 +172,7 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
         """
         title = f"Looking at {app}" if app else "Looking at the screen"
         code = f"computer.app({app!r}).read()" if app else "computer.read()"
-        return _content(await remote.act(title, code))
+        return _content(await remote.act(title, code, ask=_ask_user(server)))
 
     @server.tool(description=ACT + _sdk_guide())
     async def act(title: str, code: str, request_id: str = None) -> list[TextContent | ImageContent]:
@@ -152,7 +186,7 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
                 return refused("Task request_id limit reached. Check task_status and observe before finishing.")
             # Reserve before yielding to the first call and retain even on timeout or cancellation.
             seen.add(request_id)
-        return _content(await remote.act(title, code))
+        return _content(await remote.act(title, code, ask=_ask_user(server)))
 
     @server.tool()
     async def finish(summary: str) -> dict[str, Any]:
@@ -175,7 +209,7 @@ def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
         themselves.
 
         Confirmations for steps that look risky (sending, deleting, paying,
-        entering a password) are answered by the user in the overlay, not by you,
+        entering a password) are answered by the user in the overlay or their chosen MCP client,
         so a run may wait on them. Spotting such steps is best effort. Only one task runs at a time.
 
         wait=True returns when the task is done, failed or stopped, with its
@@ -183,7 +217,7 @@ def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
         returns the status so far with outcome "still_running". wait=False returns
         the task id at once; follow it with task_status.
         """
-        return await remote.run_task(text, mode, wait)
+        return await remote.run_task(text, mode, wait, ask=_ask_user(server) if wait else None)
 
     @server.tool()
     async def set_mode(mode: str) -> dict[str, Any]:
@@ -196,7 +230,8 @@ def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
 
 
 def build_server(remote: RemoteControl, tool_set: frozenset[str]) -> FastMCP:
-    server = FastMCP("vayun", instructions=INSTRUCTIONS)
+    # FastMCP's default formats a console log line for every request on the stdio path.
+    server = FastMCP("vayun", instructions=INSTRUCTIONS, log_level="WARNING")
     if DRIVE in tool_set:
         _add_drive_tools(server, remote)
     if HANDOFF in tool_set:
@@ -209,7 +244,7 @@ def build_server(remote: RemoteControl, tool_set: frozenset[str]) -> FastMCP:
         Gives the task id, its phase (working, waiting_for_user, paused, done,
         failed, stopped, lost, or idle when nothing has run), the titles of the
         steps so far, and the summary or failure. "waiting_for_user" means the user
-        has a question to answer in the overlay; "waiting_for" says which. Of a task
+        has a question to answer in Vayun or their MCP client. "waiting_for" says which. Of a task
         the user started in Vayun, only its id and phase are given.
         """
         return await remote.task_status()

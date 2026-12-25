@@ -35,7 +35,7 @@ export const clips = {
 
 export type Motion = keyof typeof clips;
 
-export function motionFor(state: OverlayState): Motion {
+export function motionFor(state: Pick<OverlayState, "phase" | "fromAgent" | "step">): Motion {
   switch (state.phase) {
     case "idle": return "idle";
     case "prompt": return "listen";

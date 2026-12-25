@@ -228,7 +228,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     }
   };
 
-  type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "voiceApprovals" | "earlyStart" | "keepHistory" | "mcpEnabled" | "micOn" | "showShortcutHints" | "checkUpdates";
+  type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "voiceApprovals" | "earlyStart" | "keepHistory" | "mcpEnabled" | "mcpApprovals" | "micOn" | "showShortcutHints" | "checkUpdates";
   // Each save replaces the whole file. Queue switch edits, building the snapshot only when its turn arrives.
   let switchSaves = Promise.resolve();
   const toggle = (label: string, key: Switch, hint: string, where: HTMLElement) => {
@@ -492,7 +492,14 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           failed: (message) => into.append(alert(message)),
         }),
         toggle("Keep history", "keepHistory", "What you asked and how it ended. No screenshots.", into),
-        toggle("Let other agents use Vayun (MCP)", "mcpEnabled", "Lets tools like Claude Code start tasks here.", into),
+        toggle("Let other agents use Vayun (MCP)", "mcpEnabled", "Lets tools like Codex start tasks here.", into),
+        toggle(
+          "Ask in my MCP client first",
+          "mcpApprovals",
+          "Let a client such as Codex ask you and relay your answer. Use only with clients you trust to ask you first. " +
+            "Vayun asks here if forms are unavailable, a picture needs review or Private mode is on. Turn off to always answer in Vayun.",
+          into,
+        ),
       );
     },
     notes: (into) => notesPane(into, api),
