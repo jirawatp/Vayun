@@ -81,6 +81,14 @@ connected agent sees only its id and phase in `task_status` (working, waiting fo
 steps, question, summary or failure, and it can stop it. `--tools drive` or `--tools handoff`
 after the command offers only one way.
 
+## Starting with MCP enabled
+
+When MCP is on at startup, Vayun prepares the Drive client and leaves the built-in agent
+unloaded until you ask it to work. This reduces idle memory. The first task in the panel or
+through `run_task` can take a few extra seconds. With the microphone, cloud voice, early
+speech or a streaming task model enabled, Vayun keeps the usual early setup for voice.
+Changing MCP during a task leaves the running bridge in place.
+
 ## Where to answer a permission question
 
 In **Settings → Privacy and safety**, turn on **Ask in my MCP client first** to let a trusted

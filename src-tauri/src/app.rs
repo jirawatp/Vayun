@@ -161,6 +161,15 @@ fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, wi
         .env
         .extend(background_input_env(windows, background_input(settings, env_fake)));
     invocation.env.push(crate::brain::choice_env(settings));
+    // Drive has its own desktop connection. Load the built-in agent on demand for
+    // MCP starts, except when a voice session needs its short first response.
+    let defer = settings.mcp_enabled
+        && !fake
+        && settings.brain().is_none()
+        && !settings.mic_on
+        && !settings.early_start
+        && settings.voice_on != Some(true);
+    invocation.env.push(("VAYUN_DEFER_AGENT".into(), if defer { "1" } else { "0" }.into()));
     invocation.env.push(("PYTHONUNBUFFERED".into(), "1".into()));
     invocation
 }
@@ -2620,6 +2629,24 @@ mod tests {
         let streaming = Settings { task_model: TaskModel::GeminiLive, ..configured_model() };
         assert_eq!(brain(&streaming), ["gemini-live"]);
         assert_eq!(brain(&Settings { private_mode: true, ..streaming }), [""]);
+    }
+
+    #[test]
+    fn mcp_starts_without_the_builtin_agent_unless_voice_is_active() {
+        let deferred = |settings: &Settings| {
+            invocation_for(settings, std::path::Path::new("/bridge"), false, false)
+                .env
+                .iter()
+                .any(|(name, value)| name == "VAYUN_DEFER_AGENT" && value == "1")
+        };
+        let mcp = Settings { mcp_enabled: true, ..configured_model() };
+        assert!(deferred(&mcp));
+        assert!(!deferred(&configured_model()));
+        assert!(!deferred(&Settings { mcp_enabled: true, ..Settings::default() }));
+        assert!(!deferred(&Settings { mic_on: true, ..mcp.clone() }));
+        assert!(!deferred(&Settings { early_start: true, ..mcp.clone() }));
+        assert!(!deferred(&Settings { voice_on: Some(true), ..mcp.clone() }));
+        assert!(!deferred(&Settings { task_model: crate::settings::TaskModel::GeminiLive, ..mcp }));
     }
 
     #[test]

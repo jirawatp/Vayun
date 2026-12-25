@@ -3,10 +3,13 @@
 import asyncio
 import io
 import json
+import threading
+from unittest.mock import Mock
 
 import pytest
 
 from openskydive_bridge import __main__ as bridge
+from openskydive_bridge import real_desktop
 from openskydive_bridge.fake_agent import DemoDesktop
 from openskydive_bridge.redact import Redactor
 
@@ -98,9 +101,73 @@ async def test_the_local_model_asked_to_load_with_the_agent_waits_for_the_first_
 
 
 @pytest.mark.parametrize("cls", AGENTS)
+async def test_mcp_start_leaves_the_builtin_model_for_the_first_local_request(cls, monkeypatch):
+    monkeypatch.setenv("VAYUN_DEFER_AGENT", "1")
+    app = Bridge(cls(), monkeypatch)
+    try:
+        await asyncio.sleep(BUILD / 4)
+        assert app.agent.builds == 0
+        app.pipe.write(START)
+        await app.until(lambda: any(event["type"] == "done" for event in app.events()))
+        assert app.agent.builds == 1 and app.agent._agent.invoked == 1
+    finally:
+        await app.close()
+
+
+@pytest.mark.parametrize("cls", AGENTS)
 async def test_warming_a_built_agent_builds_nothing(cls):
     agent = cls()
     await _run(agent)
     agent.warm()
     agent.warm()
     assert agent._building is None and agent.builds == 1
+
+
+async def test_mcp_prepares_only_the_driver_imports_and_stop_cancels_the_wait(monkeypatch):
+    desktop = real_desktop.ComputerUseDesktop()
+    config, connection, check = Mock(), Mock(), Mock()
+    loading, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+    owner = threading.get_ident()
+
+    def load():
+        assert threading.get_ident() != owner
+        loop.call_soon_threadsafe(loading.set)
+        assert release.wait(5)
+        return config, connection
+
+    monkeypatch.setattr(real_desktop, "_driver_types", load)
+    monkeypatch.setattr(real_desktop.driver_patches, "require", check)
+    agent = Mock()
+    bridge._warm(agent, {"VAYUN_DEFER_AGENT": "1"}, desktop)
+    try:
+        await asyncio.wait_for(loading.wait(), 2)
+        first = asyncio.create_task(desktop._ready())
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        agent.warm.assert_not_called()
+        connection.assert_not_called()
+        check.assert_not_called()
+    finally:
+        release.set()
+    assert await desktop._ready() is connection.return_value
+    assert await desktop._ready() is connection.return_value
+    check.assert_called_once_with()
+    connection.assert_called_once_with(config.return_value.mcp_config.return_value)
+
+
+async def test_failed_driver_import_does_not_skip_the_patch_check_on_retry(monkeypatch):
+    desktop = real_desktop.ComputerUseDesktop()
+    load = Mock(side_effect=[ImportError, (Mock(), Mock())])
+    monkeypatch.setattr(real_desktop, "_driver_types", load)
+    check = Mock(side_effect=RuntimeError("missing patch"))
+    monkeypatch.setattr(real_desktop.driver_patches, "require", check)
+    with pytest.raises(ImportError):
+        await desktop._ready()
+    with pytest.raises(RuntimeError, match="missing patch"):
+        await desktop._ready()
+    assert desktop._connection is None
+    assert load.call_count == 2
+    check.assert_called_once_with()

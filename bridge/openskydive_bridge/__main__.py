@@ -195,8 +195,14 @@ def _live_voice(args, session):
     return build
 
 
-def _warm(agent: AgentPort, env: Mapping[str, str]) -> None:
-    """Build the agent before the first command, unless that would also load the local model (gigabytes of memory)."""
+def _warm(agent: AgentPort, env: Mapping[str, str], desktop: Desktop | None = None) -> None:
+    """Prepare only Drive's imports for MCP. The first built-in request still calls RealAgent._built."""
+    if env.get("VAYUN_DEFER_AGENT") == "1":
+        prepare = getattr(desktop, "warm", None)
+        if prepare is not None:
+            prepare()
+        return
+    # Building the agent may also load the local model (gigabytes of memory).
     warm = getattr(agent, "warm", None)
     if warm is not None and not preload_asked(env):
         warm()
@@ -267,7 +273,7 @@ async def _run(args, redactor: Redactor) -> None:
     if live_voice is not None:
         # A new bridge starts with cloud voice off: the overlay's switch shows what this one says, not the last one.
         write(Event("live_voice", {"on": False, "connected": False, "spent_usd": 0.0, "reason": ""}))
-    _warm(agent, os.environ)
+    _warm(agent, os.environ, desktop)
     try:
         await serve(stdin_reader(), session, on_input_end=lambda: end_within(CLOSE_SECONDS))
     finally:
