@@ -84,7 +84,7 @@ async def test_only_an_explicit_yes_in_the_client_form_allows_one_step(action, c
         server, remote = serve(app, scrub=lambda value: value.replace("placeholder", "[hidden]"))
         async with create_connected_server_and_client_session(server, elicitation_callback=answer) as client:
             tools = (await client.list_tools()).tools
-            assert len(tools) == 8
+            assert len(tools) == 9 and any(tool.name == "run_plan" for tool in tools)
             assert not any({"allow", "form_call", "decision", "challenge"} & t.inputSchema["properties"].keys()
                            for t in tools)
             await client.call_tool("begin", {"goal": "Save the draft"})

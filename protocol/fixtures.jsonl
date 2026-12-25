@@ -4,6 +4,7 @@
 {"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export, top right","shape":"circle","x":1088,"y":295,"w":116,"h":56,"label":"1 · Click here"}
 {"dir":"event","type":"confirm","task":"t1","id":"c1","question":"Send this reply to Mara?","allow":"Send"}
 {"dir":"event","type":"confirm","task":"t6","id":"c3","question":"Click Save?","allow":"Click","step_id":"s1"}
+{"dir":"command","type":"step","task":"t6","id":"s2","title":"Confirm export","code":"computer.app('Display').element(2).click()","risky":true}
 {"dir":"event","type":"confirm","task":"t6","id":"c3","question":"Click Save?","allow":"Click","client_form":true}
 {"dir":"event","type":"client_answer","task":"t6","id":"c3","decision":"allow"}
 {"dir":"event","type":"client_answer","task":"t6","id":"c3","decision":"local"}

@@ -132,6 +132,9 @@ pub struct Settings {
     /// Only a trusted client with interactive forms may collect the user's answer for its own request.
     #[serde(deserialize_with = "known_or_default")]
     pub mcp_approvals: bool,
+    /// Opt in to offline status checks for MCP plans. The caller still chooses the steps.
+    #[serde(deserialize_with = "known_or_default")]
+    pub local_decision_model: bool,
     /// Only the shortcuts a person changed; the rest come from the platform defaults.
     pub shortcuts: BTreeMap<String, String>,
     /// Draw each button's shortcut on it in the overlay.
@@ -210,6 +213,7 @@ impl Default for Settings {
             keep_history: false,
             mcp_enabled: false,
             mcp_approvals: false,
+            local_decision_model: false,
             shortcuts: BTreeMap::new(),
             show_shortcut_hints: true,
             check_updates: false,
@@ -723,6 +727,23 @@ mod tests {
         assert_eq!(serde_json::to_value(&chosen).unwrap()["mcpApprovals"], true);
         for file in [r#"{"mcpEnabled":true}"#, r#"{"mcpApprovals":"yes"}"#] {
             assert!(!serde_json::from_str::<Settings>(file).unwrap().mcp_approvals);
+        }
+    }
+
+    #[test]
+    fn local_decision_model_is_opt_in_and_never_restarts_the_bridge() {
+        let before = Settings { mcp_enabled: true, ..Settings::default() };
+        assert!(!before.local_decision_model);
+        let chosen = Settings { local_decision_model: true, ..before.clone() };
+        assert!(!before.restarts_bridge(&chosen));
+        assert!(!chosen.restarts_bridge(&before));
+        let value = serde_json::to_value(&chosen).unwrap();
+        assert_eq!(value["localDecisionModel"], true);
+        assert_eq!(serde_json::from_value::<Settings>(value).unwrap(), chosen);
+        for file in [r#"{"privateMode":true}"#, r#"{"privateMode":true,"localDecisionModel":"yes"}"#] {
+            let loaded = serde_json::from_str::<Settings>(file).unwrap();
+            assert!(!loaded.local_decision_model);
+            assert!(loaded.private_mode);
         }
     }
 

@@ -55,6 +55,8 @@ export interface Settings {
   keepHistory: boolean;
   mcpEnabled: boolean;
   mcpApprovals: boolean;
+  /** Check status text offline during an MCP plan. The client still chooses the steps. */
+  localDecisionModel: boolean;
   shortcuts: Record<string, string>;
   /** Draw each button's shortcut on it in the overlay. */
   showShortcutHints: boolean;

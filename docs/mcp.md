@@ -70,7 +70,7 @@ The agent can use Vayun in two ways:
 
 | Way | Tools | Who decides each click |
 | --- | --- | --- |
-| Drive | `begin`, `observe`, `act`, `finish` | The calling agent, with its own model. No Vayun key needed. |
+| Drive | `begin`, `observe`, `act`, `run_plan`, `finish` | The calling agent, with its own model. No Vayun key needed. |
 | Hand off | `run_task`, `set_mode` | Vayun's own agent, with your key. The caller gets the result. |
 
 `task_status` and `stop` work for both. When driving, `act` takes a step title and computer-use Python code,
@@ -88,6 +88,59 @@ unloaded until you ask it to work. This reduces idle memory. The first task in t
 through `run_task` can take a few extra seconds. With the microphone, cloud voice, early
 speech or a streaming task model enabled, Vayun keeps the usual early setup for voice.
 Changing MCP during a task leaves the running bridge in place.
+
+## Sending several checked steps with run_plan
+
+Connect a fresh MCP session after upgrading. With `--tools drive` the client should list
+seven tools including `task_status` and `stop`. Use `begin`, then `observe` the open app.
+The main model chooses all actions, the expected result of each one, and when to finish.
+Use `run_plan` for 1–12 steps in one named app when the controls are already visible.
+Use `act` for an individual action that needs a new decision, a screenshot or coordinates.
+
+For example, suppose an observation shows `1 button One`, `2 button Two` and `3 text 0`.
+The caller can pass the following arguments to `run_plan`.
+
+```json
+{
+  "app": "Display",
+  "request_id": "display-01",
+  "steps": [
+    {"kind":"click", "title":"Choose One", "element":1, "label":"button One",
+     "expect":{"kind":"tree_text","text":"text 1"}},
+    {"kind":"click", "title":"Choose Two", "element":2, "label":"button Two",
+     "expect":{"kind":"tree_text","text":"text 12"}}
+  ]
+}
+```
+
+- Give the current element number and complete label for each input. Use `click`, `double_click`,
+  `type` with one line of up to 200 UTF-16 units, `key` with a key or chord in `text`, or
+  `scroll` with `direction` and optional `pages` up to 10. A `wait` takes `seconds` up to 10 and no target.
+  Include a short `title` and an `expect` for every step. Arbitrary Python is not part of this tool.
+- Prefer `tree_text` for a new occurrence of exact visible text. A toggle needs this check.
+  `{"kind":"screen_change"}` checks only that the tree changed. It cannot prove a save, send or purchase.
+  Use `"risky":true` for a sensitive step. Every step passes the same user controls as `act`.
+  Permission applies only to that step. Refusal, a pause, a changed target, an unexpected
+  window switch or an unmet check ends the sequence. Earlier changes stay in place.
+- Supply a unique opaque `request_id` for the whole plan. It shares the same retry protection as
+  `act`. Wait for the result before issuing other input. The caller can still check status or stop.
+  The result reports `complete`, `verified`, `total`, and per-step results. The budget is 540 seconds,
+  including permission waits. If interrupted, check status and observe before choosing the next step.
+  The next observation of the same app requests a full result. Never resend an uncertain input blindly.
+  Call `finish` separately once you have verified the task.
+
+### Optional local status checks
+
+In **Settings → Privacy and safety**, enable **Use the local decision model for MCP plans**.
+It starts off. Changes apply on the next result check, including in an active plan.
+The small bundled classifier compares new English and Thai status labels with examples
+using character trigrams. It needs no model download, service or API key. It stays off in Private mode.
+
+When a step's result suggests loading, Vayun can read again within the normal check timeout.
+A blocked status stops the plan for the caller to review. A ready or unknown status leaves
+the caller's check in force. The model does not plan, choose a button, approve a step or retry input.
+It handles a limited vocabulary. A missing status or a picture alone gives it no evidence.
+Inspect `steps[].local_status` for the latest hint where one was requested.
 
 ## Where to answer a permission question
 

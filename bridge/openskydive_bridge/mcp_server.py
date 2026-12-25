@@ -1,6 +1,6 @@
 """An MCP server that lets another agent use the user's desktop through the running Vayun app.
 
-The calling agent either drives a task itself (begin, observe, act, finish) or hands one over (run_task).
+The calling agent drives a task itself (begin, observe, act or run_plan, finish) or hands one over (run_task).
 Either way the app shows each step in its overlay, asks the user before risky ones, and stops on Esc Esc.
 This file is wiring; the behaviour is in remote_control, remote_state and app_link.
 """
@@ -10,15 +10,17 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ImageContent, TextContent
+from pydantic import BaseModel, ConfigDict, Field
 
-from .app_link import AppLink, mcp_file, read_endpoint
+from .app_link import APP_ID, AppLink, mcp_file, read_endpoint
 from .mcp_forms import Ask
-from .remote_control import RemoteControl, StepResult
+from .remote_control import BadRequest, RemoteControl, StepResult
 
 DRIVE, HANDOFF = "drive", "handoff"
 EVERY_TOOL_SET = frozenset((DRIVE, HANDOFF))
@@ -28,7 +30,8 @@ REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 INSTRUCTIONS = (
     "Vayun is a desktop app that operates the user's desktop apps visibly, on the user's own screen, "
     "and shows each step in an overlay. There are two ways to use it. Drive: call begin, then observe and act "
-    "one step at a time with your own judgment, then finish. Hand off: run_task gives Vayun's own agent "
+    "with your own judgment. Use run_plan for a short sequence of known, labelled targets in one app "
+    "with a check after each step. You decide what to do next and when to finish. Hand off: run_task gives Vayun's own agent "
     "a task in plain words and returns its result. "
     "Before a step that looks risky (sending, deleting, paying and the like) it asks the user in Vayun "
     "or their chosen MCP client. Wait for their decision. Never answer a form for them. "
@@ -136,11 +139,58 @@ def _ask_user(server: FastMCP) -> Ask | None:
     return ask
 
 
-def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
+class PlanCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["tree_text", "screen_change"]
+    text: str | None = Field(default=None, max_length=500, description="tree_text: exact text that will appear.")
+
+
+class PlanStep(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    kind: Literal["click", "double_click", "type", "key", "scroll", "wait"]
+    title: str = Field(min_length=1, max_length=180, description="One short action in the user's language.")
+    element: int | None = Field(default=None, ge=0, description="Element number in the current app tree, except for wait.")
+    label: str | None = Field(default=None, max_length=500, description="Label beside the element number.")
+    text: str | None = Field(default=None, max_length=200, description="One line to type, or a key chord.")
+    direction: Literal["up", "down", "left", "right"] | None = None
+    pages: float | None = Field(default=None, gt=0, le=10)
+    seconds: float | None = Field(default=None, gt=0, le=10)
+    risky: bool = Field(default=False, description="Mark any irreversible or sensitive action.")
+    expect: PlanCheck
+
+
+def _add_drive_tools(server: FastMCP, remote: RemoteControl, local_checks: Callable[[], bool]) -> None:
     # The caller's labels belong to this server's drive task only. Never send them to the desktop
     # or cache the original result, which may include a screenshot.
     task_id: str | None = None
     seen: set[str] = set()
+    # A plan's internal reads advance the driver's diff base without showing it to the caller.
+    needs_full: set[str] = set()
+    planning = False
+    active = 0
+    busy = "A Drive call is pending. Check task_status or stop. Do not queue input."
+
+    @contextmanager
+    def ordinary_call():
+        nonlocal active
+        if planning:
+            raise BadRequest(busy)
+        active += 1
+        try:
+            yield
+        finally:
+            active -= 1
+
+    def reserve(request_id: str) -> str | None:
+        if not REQUEST_ID.fullmatch(request_id):
+            return "Invalid request_id. Use 1–64 ASCII letters or digits, with . _ - allowed after the first."
+        if request_id in seen:
+            return "Duplicate request_id. The earlier step may have run. Check task_status and observe."
+        if len(seen) >= MAX_REQUEST_IDS:
+            return "Task request_id limit reached. Check task_status and observe before finishing."
+        # Shared by act and run_plan. A timeout or cancellation does not free a reservation.
+        seen.add(request_id)
+        return None
 
     def refused(note: str) -> list[TextContent | ImageContent]:
         status = {"outcome": "not_run", "note": note}
@@ -158,9 +208,11 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
         whoever started it. End with finish.
         """
         nonlocal task_id
-        started = await remote.begin(goal, mode)
+        with ordinary_call():
+            started = await remote.begin(goal, mode)
         task_id = started["task"]
         seen.clear()  # A rejected begin leaves the previous task's reservations intact.
+        needs_full.clear()
         return started
 
     @server.tool()
@@ -171,27 +223,63 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl) -> None:
         Same result as act, and it never clicks or types.
         """
         title = f"Looking at {app}" if app else "Looking at the screen"
-        code = f"computer.app({app!r}).read()" if app else "computer.read()"
-        return _content(await remote.act(title, code, ask=_ask_user(server)))
+        target = app.strip().casefold()
+        full = "full=True" if target in needs_full else ""
+        code = f"computer.app({app!r}).read({full})" if app else "computer.read()"
+        with ordinary_call():
+            result = await remote.act(title, code, ask=_ask_user(server))
+            if result.status["outcome"] == "ran" and not result.status.get("is_error") and result.content:
+                needs_full.discard(target)
+            return _content(result)
 
     @server.tool(description=ACT + _sdk_guide())
     async def act(title: str, code: str, request_id: str = None) -> list[TextContent | ImageContent]:
         # Keep the field a string. FastMCP pre-parses the ID "null" as None for a str | None field.
-        if request_id is not None:
-            if not REQUEST_ID.fullmatch(request_id):
-                return refused("Invalid request_id. Use 1–64 ASCII letters or digits, with . _ - allowed after the first.")
-            if request_id in seen:
-                return refused("Duplicate request_id. The earlier step may have run. Check task_status and observe.")
-            if len(seen) >= MAX_REQUEST_IDS:
-                return refused("Task request_id limit reached. Check task_status and observe before finishing.")
-            # Reserve before yielding to the first call and retain even on timeout or cancellation.
-            seen.add(request_id)
-        return _content(await remote.act(title, code, ask=_ask_user(server)))
+        if planning:
+            return refused(busy)
+        if request_id is not None and (note := reserve(request_id)):
+            return refused(note)
+        with ordinary_call():
+            return _content(await remote.act(title, code, ask=_ask_user(server)))
+
+    @server.tool()
+    async def run_plan(app: str, steps: list[PlanStep], request_id: str) -> dict[str, Any]:
+        """Run 1–12 checked steps in Vayun after begin and observe. You plan and judge the result.
+
+        Use one open app by name. Every input needs its current element number and label.
+        Use type with text, key with a chord, scroll with direction, or wait with seconds only.
+        For every step require expect={"kind":"tree_text","text":"text Saved"} for a new
+        occurrence or {"kind":"screen_change"} for a changed tree. Prefer exact text.
+        Mark sends, submissions, purchases, deletes, passwords and similar steps risky.
+        Each step keeps its own permission check. Never supply a person's answer.
+        Use one unique opaque request_id per plan (1–64 ASCII letters, digits, . _ -).
+        Reuse that ID on a retry. On interruption, refusal or failed check, stop and observe
+        before replanning. Never blindly repeat a step. Finish the task separately.
+        """
+        nonlocal planning
+        refused_plan = {"complete": False, "verified": 0, "outcome": "not_run"}
+        if active or planning:
+            return {**refused_plan, "note": busy}
+        if task_id is None or (view := remote.state.task(task_id)) is None or view.finished:
+            return {**refused_plan, "note": "Call begin first."}
+        if note := reserve(request_id):
+            return {**refused_plan, "note": note}
+        planning = True
+        try:
+            from .mcp_plan import execute
+
+            if app.strip() and len(app) <= 180:
+                needs_full.add(app.strip().casefold())
+            return await execute(remote, view, app, [item.model_dump(exclude_none=True) for item in steps],
+                                 _ask_user(server), local_checks)
+        finally:
+            planning = False
 
     @server.tool()
     async def finish(summary: str) -> dict[str, Any]:
         """End the task you began in Vayun, with a one-line summary the user sees, and return its outcome."""
-        return await remote.finish(summary)
+        with ordinary_call():
+            return await remote.finish(summary)
 
 
 def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
@@ -229,11 +317,12 @@ def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
         return await remote.set_mode(mode)
 
 
-def build_server(remote: RemoteControl, tool_set: frozenset[str]) -> FastMCP:
+def build_server(remote: RemoteControl, tool_set: frozenset[str], *,
+                 local_checks: Callable[[], bool] = lambda: False) -> FastMCP:
     # FastMCP's default formats a console log line for every request on the stdio path.
     server = FastMCP("vayun", instructions=INSTRUCTIONS, log_level="WARNING")
     if DRIVE in tool_set:
-        _add_drive_tools(server, remote)
+        _add_drive_tools(server, remote, local_checks)
     if HANDOFF in tool_set:
         _add_handoff_tools(server, remote)
 
@@ -266,6 +355,25 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _settings_file(location: Path, env: Mapping[str, str], platform: str, home: Path) -> Path:
+    if custom := env.get("VAYUN_HOME"):
+        return Path(custom) / "settings.json"
+    if platform not in ("win32", "darwin") and not env.get("VAYUN_MCP_FILE"):
+        return Path(env.get("XDG_CONFIG_HOME") or home / ".config") / APP_ID / "settings.json"
+    return location.with_name("settings.json")
+
+
+def local_checks_enabled(path: Path) -> bool:
+    """Only a saved user choice can enable inference. The MCP caller supplies no override."""
+    try:
+        with path.open("rb") as stream:
+            preferences = json.loads(stream.read(256 * 1024))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return (isinstance(preferences, dict) and preferences.get("mcpEnabled") is True
+            and preferences.get("localDecisionModel") is True and preferences.get("privateMode") is False)
+
+
 def main() -> None:
     args = _arguments(sys.argv[1:])
     try:
@@ -273,7 +381,9 @@ def main() -> None:
     except ValueError as error:
         sys.exit(f"vayun-mcp: {error}")
     location = mcp_file(os.environ, sys.platform, Path.home())
-    build_server(RemoteControl(lambda: AppLink.open(read_endpoint(location))), tool_set).run()
+    settings = _settings_file(location, os.environ, sys.platform, Path.home())
+    build_server(RemoteControl(lambda: AppLink.open(read_endpoint(location))), tool_set,
+                 local_checks=lambda: local_checks_enabled(settings)).run()
 
 
 if __name__ == "__main__":

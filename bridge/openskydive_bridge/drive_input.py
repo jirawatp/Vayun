@@ -23,13 +23,20 @@ _UNKNOWN = "Not run: the previous result is uncertain. Use observe to check what
 
 
 def observation_target(code: str) -> str | None:
-    """The two read forms emitted by MCP observe. An empty target means the whole desktop."""
+    """Standalone MCP observations and run_plan's complete app tree. Empty means the desktop."""
     try:
         expression = ast.parse(code.strip(), mode="eval").body
     except (SyntaxError, ValueError, RecursionError):
         return None
     match expression:
-        case ast.Call(func=ast.Attribute(value=receiver, attr="read"), args=[], keywords=[]):
+        case ast.Call(func=ast.Attribute(value=ast.Call(
+            func=ast.Attribute(value=ast.Name(id="computer"), attr="app"),
+            args=[ast.Constant(value=str(app))], keywords=[]), attr="read"), args=[],
+            keywords=[ast.keyword(arg="view", value=ast.Constant(value="tree")),
+                      ast.keyword(arg="full", value=ast.Constant(value=True))]) if app.strip():
+            return app.casefold()
+        case ast.Call(func=ast.Attribute(value=receiver, attr="read"), args=[],
+                      keywords=[] | [ast.keyword(arg="full", value=ast.Constant(value=True))]):
             match receiver:
                 case ast.Name(id="computer"):
                     return ""
@@ -48,6 +55,8 @@ def full_observation(code: str) -> str:
     if not is_observation(code):
         raise ValueError("A standalone observation is required.")
     read = ast.parse(code.strip(), mode="eval").body
+    if read.keywords:  # The only admitted keyword form is already a full tree.
+        return code
     return f"{ast.unparse(read.func)}(full=True)"
 
 

@@ -66,6 +66,13 @@ def test_start_carries_its_fields():
     assert (command.task, command.text, command.mode) == ("t1", "Export", "dry")
 
 
+def test_a_plan_step_can_only_add_a_boolean_risk_mark():
+    step = next(item for item in COMMANDS if item["type"] == "step" and "risky" in item)
+    assert protocol.parse_command(json.dumps(step)).risky is True
+    for invalid in (0, 1, "false", None, []):
+        assert protocol.parse_command(json.dumps({**step, "risky": invalid})) is None
+
+
 @pytest.mark.parametrize("kind", ["start", "drive", "set_mode"])
 def test_background_is_a_boolean_on_the_commands_that_carry_a_mode(kind):
     command = dict(dir="command", type=kind, task="t1", text="x", mode="act")

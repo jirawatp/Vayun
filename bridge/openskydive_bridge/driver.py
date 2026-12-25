@@ -53,6 +53,7 @@ class _Step:
     title: str
     code: str
     holds: int
+    risky: bool
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,8 @@ class Driver:
         """Only the step being authorized, never a later step already in the queue."""
         return self._current.id if self._current is not None else None
 
-    def step(self, step_id: str, title: str, code: str, *, holds: int = 0, paused: bool = False) -> None:
+    def step(self, step_id: str, title: str, code: str, *, holds: int = 0, paused: bool = False,
+             risky: bool = False) -> None:
         if self._review:
             # Do not retain a request made during a human handoff for execution after Resume.
             self.driving.answer(StepAnswer(step_id, "not_run", note=self._review))
@@ -111,7 +113,7 @@ class Driver:
         if paused and may_drive_input(code):
             self.driving.answer(StepAnswer(step_id, "not_run", note="Paused. Observe after Resume before acting."))
             return
-        self._queue.put_nowait(_Step(step_id, title, code, holds))
+        self._queue.put_nowait(_Step(step_id, title, code, holds, risky))
 
     def _handoff(self, notice: Notice, target: str | None) -> str:
         self._inputs.uncertain()
@@ -194,7 +196,9 @@ class Driver:
             asks = getattr(authorize, "asks", None)
             if (self._inputs.refusal(step.code, individual=True) is None and asks is not None
                     and asks(step.title, step.code)):
-                note = await authorize(step.title, step.code, always_ask=True)
+                note = await authorize(step.title, step.code, always_ask=True, risky=step.risky)
+        elif step.risky:
+            note = await authorize(step.title, step.code, risky=True)
         else:
             note = await authorize(step.title, step.code)
         if note is not None:

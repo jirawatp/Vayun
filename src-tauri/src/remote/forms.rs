@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(50);
 
 pub(super) fn call_of(value: &Value) -> Option<String> {
-    if !matches!(value["type"].as_str(), Some("run_task" | "step")) {
+    if !matches!(value["type"].as_str(), Some("run_task" | "step" | "plan_step")) {
         return None;
     }
     let call = value["form_call"].as_str()?;

@@ -44,6 +44,8 @@ _REQUIRED: Mapping[str, Mapping[str, tuple]] = {
 VOICE_OFF_WHY = ("switch", "overlay_closed", "private", "closing", "not_connected")
 # Fields the core may add to a request; a line that has one must have it in this shape.
 _OPTIONAL: Mapping[str, Callable[[object], bool]] = {
+    # A plan step may add a risk mark. It can never clear a risk found by the gate.
+    "risky": lambda value: isinstance(value, bool),
     "voice_provider": lambda value: value in ("gemini", "qwen", "openai", "openrouter", "gpt-live"),
     # The panel asks separately for continuous microphone streaming and the two picture permissions.
     "voice_continuous": lambda value: isinstance(value, bool),

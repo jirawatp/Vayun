@@ -143,14 +143,21 @@ class RemoteControl:
         self._driven = view
         return {"task": view.id, "mode": mode, "phase": view.phase}
 
-    async def act(self, title: str, code: str, *, ask: Ask | None = None) -> StepResult:
+    async def act(self, title: str, code: str, *, ask: Ask | None = None,
+                  plan_risk: bool | None = None) -> StepResult:
         """Send one step to the driven task and wait for what became of it."""
         view = self._driven_view()
         if view.finished:
             return StepResult(self._step_status(view, ENDED_AS.get(view.phase, "failed"), "", is_error=False))
-        link = await self._linked()
+        # A batch may not migrate to a newly opened app connection.
+        link = await self._linked() if plan_risk is None else self._link
+        if link is None or link.closed:
+            raise AppUnavailable()
         async with self._forms.offer(link, ask) as form:
-            step = {"title": title, "code": code}
+            step: dict[str, Any] = {"title": title, "code": code}
+            if plan_risk is not None:
+                # An older app must refuse this request, never run it without the risk marker.
+                step["risky"] = plan_risk
             if form:
                 form.accepted.set_result(view)
                 step["form_call"] = form.id
@@ -161,12 +168,13 @@ class RemoteControl:
             return StepResult(self._step_status(view, ENDED_AS.get(view.phase, "failed"), "", is_error=False))
         return StepResult(self._step_status(view, "no_answer", NO_STEP_ANSWER, is_error=False))
 
-    async def _step_answer(self, link: AppLink, view: TaskView, step: dict[str, str]) -> dict[str, Any] | None:
+    async def _step_answer(self, link: AppLink, view: TaskView, step: dict[str, Any]) -> dict[str, Any] | None:
         """The bridge's answer to this step; None if the task ended (a closed link loses it) or time ran out."""
         step_id = uuid4().hex
         self._awaited[step_id] = None
         try:
-            await link.send({"type": "step", "task": view.id, "id": step_id, **step})
+            kind = "plan_step" if "risky" in step else "step"
+            await link.send({"type": kind, "task": view.id, "id": step_id, **step})
             await self._until(
                 lambda: self._awaited[step_id] is not None or link.closed or view.finished, self._wait_timeout
             )
@@ -195,6 +203,8 @@ class RemoteControl:
         return self._status()
 
     async def stop(self) -> dict[str, Any]:
+        if self._driven is not None:
+            self._driven.interruptions += 1
         link = await self._linked()
         was_busy = self.state.busy
         await link.send({"type": "stop"})

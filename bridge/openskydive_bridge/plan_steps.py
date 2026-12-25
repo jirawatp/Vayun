@@ -643,6 +643,17 @@ def _role_group(words: str) -> int | None:
     return next((i for i, group in enumerate(_ROLES) if words in group), None)
 
 
+def batch_label_matches(label: str, shown: str) -> bool:
+    """A batch may omit the control role but never part of its actual name."""
+    want, have = _plain(label), _plain(shown)
+    if not want:
+        return False
+    if want == have:
+        return True
+    role = have.removesuffix(" " + want)
+    return role != have and _role_group(role) is not None
+
+
 def _within(part: str, whole: str) -> bool:
     """``part`` inside ``whole``: as whole words where digits are involved ("1" is not in "button 12")."""
     if not any(c.isdigit() for c in part):

@@ -32,6 +32,8 @@ pub enum RemoteAction {
         id: String,
         title: String,
         code: String,
+        /// Present only for a plan substep. A true mark adds to the bridge's own risk checks.
+        risky: Option<bool>,
     },
     Finish {
         task: String,
@@ -64,9 +66,15 @@ impl RemoteAction {
     /// The command line for the bridge, for the actions that go to it without the overlay.
     pub fn bridge_line(&self) -> Option<String> {
         let command = match self {
-            RemoteAction::Step { task, id, title, code } => serde_json::json!({
-                "dir": "command", "type": "step", "task": task, "id": id, "title": title, "code": code,
-            }),
+            RemoteAction::Step { task, id, title, code, risky } => {
+                let mut command = serde_json::json!({
+                    "dir": "command", "type": "step", "task": task, "id": id, "title": title, "code": code,
+                });
+                if let Some(mark) = risky {
+                    command["risky"] = Value::Bool(*mark);
+                }
+                command
+            }
             RemoteAction::Finish { task, summary } => serde_json::json!({
                 "dir": "command", "type": "finish", "task": task, "summary": summary,
             }),
@@ -247,7 +255,9 @@ fn action_from(value: Value) -> Option<RemoteAction> {
     match value.get("type")?.as_str()? {
         "run_task" => task_request(&value).map(|(text, mode)| RemoteAction::RunTask { text, mode }),
         "begin" => task_request(&value).map(|(text, mode)| RemoteAction::Begin { text, mode }),
-        "step" => step(&value),
+        "step" => step(&value, None),
+        // A distinct request type keeps older apps from running a plan without its risk marks.
+        "plan_step" => step(&value, Some(value.get("risky")?.as_bool()?)),
         "finish" => finish(&value),
         "stop" => Some(RemoteAction::Stop),
         "set_mode" => Some(RemoteAction::SetMode(mode_of(&value, None)?)),
@@ -272,13 +282,14 @@ fn task_request(value: &Value) -> Option<(String, String)> {
     Some((filled(value, "text")?, mode_of(value, Some("act"))?))
 }
 
-fn step(value: &Value) -> Option<RemoteAction> {
+fn step(value: &Value, risky: Option<bool>) -> Option<RemoteAction> {
     Some(RemoteAction::Step {
         task: filled(value, "task")?,
         id: filled(value, "id")?,
         // The title may be blank: the overlay shows a plain word for it.
         title: value.get("title")?.as_str()?.to_string(),
         code: filled(value, "code")?,
+        risky,
     })
 }
 
@@ -1194,7 +1205,8 @@ mod tests {
                 task: "t1".into(),
                 id: "s1".into(),
                 title: "Look".into(),
-                code: "computer.read()".into()
+                code: "computer.read()".into(),
+                risky: None
             })
         );
         assert_eq!(
@@ -1205,6 +1217,32 @@ mod tests {
             parse_action(r#"{"type":"step","task":"t1","title":"Look","code":"x"}"#),
             None
         );
+    }
+
+    #[test]
+    fn a_plan_step_keeps_its_required_risk_flag_and_form_on_the_step_route() {
+        let mut input: Value = serde_json::from_str(include_str!("../../protocol/mcp-plan.jsonl")).unwrap();
+        let mut expected: Value = include_str!("../../protocol/fixtures.jsonl")
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|value| value["type"] == "step" && value.get("risky").is_some())
+            .unwrap();
+        assert_eq!(forms::call_of(&input).as_deref(), input["form_call"].as_str());
+        for mark in [true, false] {
+            input["risky"] = mark.into();
+            expected["risky"] = mark.into();
+            let action = parse_action(&input.to_string()).unwrap();
+            assert!(matches!(action, RemoteAction::Step { .. }));
+            assert!(action.overlay_request().is_none());
+            let command: Value = serde_json::from_str(&action.bridge_line().unwrap()).unwrap();
+            assert_eq!(command, expected);
+        }
+        input.as_object_mut().unwrap().remove("risky");
+        assert!(parse_action(&input.to_string()).is_none());
+        for invalid in [Value::Null, "true".into(), 1.into()] {
+            input["risky"] = invalid;
+            assert!(parse_action(&input.to_string()).is_none());
+        }
     }
 
     #[test]

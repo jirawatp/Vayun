@@ -32,7 +32,7 @@ async def absent():
     raise AppUnavailable()
 
 
-DRIVE = ["act", "begin", "finish", "observe"]
+DRIVE = ["act", "begin", "finish", "observe", "run_plan"]
 HANDOFF = ["run_task", "set_mode"]
 SHARED = ["stop", "task_status"]
 PICTURE = {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}
@@ -345,7 +345,7 @@ async def test_the_program_finds_the_app_through_its_file_and_serves_the_tools(t
         )
         async with stdio_client(program) as (reading, writing), ClientSession(reading, writing) as session:
             await session.initialize()
-            assert len((await session.list_tools()).tools) == 8
+            assert sorted(t.name for t in (await session.list_tools()).tools) == sorted(DRIVE + HANDOFF + SHARED)
             result = await session.call_tool("set_mode", {"mode": "guide"})
             assert not result.isError and json.loads(result.content[0].text) == {"mode": "guide"}
             await until(lambda: app.received)

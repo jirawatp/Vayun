@@ -30,6 +30,7 @@ const DEFAULTS: Settings = {
   keepHistory: true,
   mcpEnabled: false,
   mcpApprovals: false,
+  localDecisionModel: false,
   shortcuts: {},
   showShortcutHints: true,
   checkUpdates: true, setupSeen: true,
@@ -1184,6 +1185,24 @@ describe("privacy and safety", () => {
     expect(api.saved.at(-1)).toEqual({ ...DEFAULTS, mcpApprovals: true });
     await view.show("privacy");
     expect(byLabel<HTMLInputElement>("Ask in my MCP client first").checked).toBe(true);
+  });
+
+  it("turns local status checks on and off independently of the planner and permissions", async () => {
+    await open("privacy");
+    const control = () => byLabel<HTMLInputElement>("Use the local decision model for MCP plans");
+    expect(control().checked).toBe(false);
+    expect(control().closest("label")?.textContent).toContain("English and Thai");
+    change(byLabel("Let other agents use Vayun (MCP)"), true);
+    change(byLabel("Ask in my MCP client first"), true);
+    change(control(), true);
+    await flush();
+    const base = { ...DEFAULTS, mcpEnabled: true, mcpApprovals: true };
+    expect(api.saved.at(-1)).toEqual({ ...base, localDecisionModel: true });
+    await view.show("privacy");
+    expect(control().checked).toBe(true);
+    change(control(), false);
+    await flush();
+    expect(api.saved.at(-1)).toEqual(base);
   });
 });
 

@@ -1,0 +1,1 @@
+{"type":"plan_step","task":"t6","id":"s2","title":"Confirm export","code":"computer.app('Display').element(2).click()","risky":true,"form_call":"00112233445566778899aabbccddeeff"}

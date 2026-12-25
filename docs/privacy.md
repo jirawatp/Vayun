@@ -262,6 +262,15 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   answered. The form includes no screen image, code or screen text. Picture reviews and
   Private mode stay in Vayun. The preference uses the existing settings file. The pending
   form lives in memory on the existing connection and adds no service or log.
+  For `run_plan`, the MCP proxy reads full accessibility trees for the chosen app and
+  checks the targets and expected effects locally. Its result contains step outcomes
+  and optional status labels. It omits the tree, typed values and screenshots.
+  The next `observe` of that app can return the whole observation to the caller.
+  The proxy remembers which app needs a fresh observation and the plan's opaque
+  request ID for the current Drive task. Each step still goes through the normal gate.
+  The optional **local decision model** reads its switch from the existing settings
+  file. Inference runs inside the proxy using bundled examples. It adds no network
+  destination, file, permission, training history or log. Private mode keeps it off.
   [Drive input checks](mcp.md#moving-clicking-and-typing-with-drive) keep optional request IDs in the
   calling MCP server's memory and salted input fingerprints in the active bridge task. No additional
   file, service or permission is used. The checks inspect text already returned by the driver. A new

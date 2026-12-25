@@ -426,7 +426,8 @@ class Session:
             if self._driving is not None:
                 self._driving.answer(StepAnswer(command.id, "no_task", note=NO_TASK))
             return
-        driver.step(command.id, command.title, command.code, holds=self._arbiter.epoch,
+        driver.step(command.id, command.title, command.code, risky=command.fields.get("risky", False),
+                    holds=self._arbiter.epoch,
                     paused=self._arbiter.paused and self._arbiter.holder != VOICE_SOFT)
 
     async def _finish(self, command: Command) -> None:

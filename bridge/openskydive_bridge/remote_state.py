@@ -24,6 +24,7 @@ class TaskView:
     summary: str | None = None
     failure: str | None = None
     waiting_for: str | None = None
+    interruptions: int = 0  # A rapid pause/resume must still invalidate an in-flight plan.
 
     @property
     def finished(self) -> bool:
@@ -118,6 +119,7 @@ class RemoteState:
         view._move(WAITING, waiting_for=_text(event, "question"))
 
     def _paused(self, view: TaskView, event: Mapping[str, Any]) -> None:
+        view.interruptions += 1
         view._move(PAUSED, waiting_for=_text(event, "reason"))
 
     def _done(self, view: TaskView, event: Mapping[str, Any]) -> None:

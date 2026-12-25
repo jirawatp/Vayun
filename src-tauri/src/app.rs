@@ -846,6 +846,7 @@ fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) ->
             settings.confirm_risky = before.confirm_risky;
             settings.pause_on_input = before.pause_on_input;
             settings.mcp_approvals = before.mcp_approvals;
+            settings.local_decision_model = before.local_decision_model;
         }
         _ => return Err("Open Settings to change these preferences.".into()),
     }
@@ -2363,6 +2364,7 @@ mod tests {
             confirm_risky: false,
             pause_on_input: false,
             mcp_approvals: true,
+            local_decision_model: true,
             ..before.clone()
         };
         assert_eq!(settings_from_page(SETTINGS, changed.clone(), &before).unwrap(), changed);

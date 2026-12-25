@@ -57,6 +57,8 @@ from .plan_steps import (
     InvalidStep,
     unreadable_chord,
     app_name,
+    batch_label_matches,
+    element_label,
     goes_to_focus,
     count_shown,
     deletes,
@@ -71,6 +73,7 @@ from .plan_steps import (
     seen_instead,
     read_code,
     read_plan,
+    read_step,
     step_code,
     surprise,
     unusable,
@@ -208,8 +211,13 @@ class PlanRun:
         watch: Watch | None = None,
         budget: float = PLAN_BUDGET,
         frames: FrameSource | None = None,
+        checked_batch: bool = False,
+        advise: Callable[[str, str], str | None] | None = None,
     ):
         self._desktop = desktop
+        self._checked_batch = checked_batch
+        self._targets: dict[int, str] = {}
+        self._advise = advise
         self._deadline = clock() + budget
         self._budget = budget
         self._frames = frames  # pictures of the window, for region_change
@@ -245,6 +253,16 @@ class PlanRun:
         for number, step in enumerate(plan.steps, 1):
             self._rest = plan.steps[number - 1:]
             try:
+                if self._checked_batch and not self._shown:
+                    # The previous check may have revealed a different label or a password field.
+                    try:
+                        step = read_step(arguments["steps"][number - 1], self._tree)
+                        if (step.element is not None and
+                                element_label(self._tree, step.element) != self._targets[step.element]):
+                            raise InvalidStep("target changed")
+                    except InvalidStep:
+                        records.append({"kind": step.kind, "result": "target changed"})
+                        raise _Stop("not run: observe the current controls before replanning") from None
                 lines.append(f"{number}. {step.title} -> " + await self._step(plan.app, step, records))
             except _Stop as stop:
                 lines.append(f"{number}. {step.title} -> {stop}")
@@ -268,6 +286,8 @@ class PlanRun:
 
     async def _plan(self, arguments: object) -> Plan:
         plan = read_plan(arguments, None)
+        if self._checked_batch and plan.cut:
+            raise InvalidStep(plan.cut)
         # One read before any step: the window's state, and the tree element numbers are checked against.
         started = self._clock()
         self._tree = await self._read(plan.app)
@@ -290,7 +310,17 @@ class PlanRun:
                 f"no window of {plan.app} is on screen: it is minimized, hidden or on another desktop space, "
                 "where the app's tree and background input are not to be trusted. Bringing it back changes what "
                 "the user has in front; do that with computer_use if the task needs it")
-        return read_plan(arguments, self._tree)
+        checked = read_plan(arguments, self._tree)
+        if self._checked_batch and checked.cut:
+            raise InvalidStep(checked.cut)
+        if self._checked_batch:
+            for step in checked.steps:
+                if step.element is not None:
+                    shown = element_label(self._tree, step.element)
+                    if not batch_label_matches(step.label, shown):
+                        raise InvalidStep("element label changed; use its complete label")
+                    self._targets[step.element] = shown
+        return checked
 
     async def _on_screen(self, app: Selector) -> str:
         """"no" only when the driver lists, with nothing held back, no window of the app on screen.
@@ -416,7 +446,7 @@ class PlanRun:
             if step.expect.kind == REGION_CHANGE:
                 held, detail = await self._region_check(app, step, picture_before, record)
             else:
-                held, detail = await self._check(app, step, reply)
+                held, detail = await self._check(app, step, reply, record)
         except _Told:
             raise  # region_change's own words for "unchanged" and "cannot tell"
         except _Stop as stop:
@@ -567,7 +597,7 @@ class PlanRun:
             return False, f"{odd}, which this step did not expect"
         return True, detail
 
-    async def _check(self, app: Selector, step: Step, reply: Reply) -> tuple[bool, str]:
+    async def _check(self, app: Selector, step: Step, reply: Reply, record: dict) -> tuple[bool, str]:
         expect = step.expect
         if expect.kind == "none":
             return True, "nothing to check"
@@ -577,10 +607,22 @@ class PlanRun:
             tree = await self._read(app)
             odd = None if before is None else surprise(window_state(before), window_state(tree))
             self._tree, self._fresh = tree, True
-            if odd is not None and expect.kind != "screen_change":
+            if odd is not None and (self._checked_batch or expect.kind != "screen_change"):
                 return False, f"{odd}, which this step did not expect"
             if odd is not None:
                 self._dialog = odd
+            if self._advise and before is not None:
+                hint = self._advise(before, tree)
+                if hint is not None:
+                    record["local_status"] = hint
+                if hint == "blocked":
+                    return False, "the app may be blocked; review it before continuing"
+                if hint == "loading":
+                    if self._clock() >= deadline:
+                        return False, "the app still appears to be loading"
+                    await self._sleep(POLL)
+                    continue
+                # A positive or uncertain hint never substitutes for the requested check.
             if expect.kind == "tree_text" and _shows_new(expect.text, before, tree):
                 return True, f"the app shows {expect.text!r}"
             if expect.kind == "screen_change" and before is not None and _changed(before, tree):
@@ -652,6 +694,8 @@ class PlanRun:
     async def _report(self, app: Selector, lines: list[str], end: str) -> str:
         """What ran, why it ended, and the app's tree now, so the model can go on without a turn of its own."""
         text = "\n".join([*lines, end] if end else lines)
+        if self._checked_batch:
+            return text  # MCP reports records only. Do not issue another read after a failed step.
         if self._named:
             text = f"(app_id {app} is {self._named}, as its tree names it.)\n{text}"
         if self._gone:

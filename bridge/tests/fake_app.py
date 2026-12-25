@@ -66,7 +66,7 @@ class FakeApp:
                 self.received.append(message)
                 if message.get("type") in ("run_task", "begin") and self.answers:
                     await self._answer(writer)
-                if message.get("type") == "step":
+                if message.get("type") in ("step", "plan_step"):
                     self._step_senders[message["id"]] = writer
                 if message.get("type") == "stop" and self.busy:
                     self.busy = False
@@ -118,7 +118,7 @@ class FakeApp:
 
     def steps(self):
         """The steps received so far, as (id, title, code)."""
-        return [(m["id"], m["title"], m["code"]) for m in self.received if m.get("type") == "step"]
+        return [(m["id"], m["title"], m["code"]) for m in self.received if m.get("type") in ("step", "plan_step")]
 
     async def answer_step(self, step_id, outcome="ran", content=(), is_error=False, note=""):
         """What the bridge says about a step, sent to that step's sender only, as the app does."""

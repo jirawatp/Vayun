@@ -228,7 +228,8 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     }
   };
 
-  type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "voiceApprovals" | "earlyStart" | "keepHistory" | "mcpEnabled" | "mcpApprovals" | "micOn" | "showShortcutHints" | "checkUpdates";
+  type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "voiceApprovals" | "earlyStart" |
+    "keepHistory" | "mcpEnabled" | "mcpApprovals" | "localDecisionModel" | "micOn" | "showShortcutHints" | "checkUpdates";
   // Each save replaces the whole file. Queue switch edits, building the snapshot only when its turn arrives.
   let switchSaves = Promise.resolve();
   const toggle = (label: string, key: Switch, hint: string, where: HTMLElement) => {
@@ -498,6 +499,13 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           "mcpApprovals",
           "Let a client such as Codex ask you and relay your answer. Use only with clients you trust to ask you first. " +
             "Vayun asks here if forms are unavailable, a picture needs review or Private mode is on. Turn off to always answer in Vayun.",
+          into,
+        ),
+        toggle(
+          "Use the local decision model for MCP plans",
+          "localDecisionModel",
+          "Check English and Thai status messages offline to spot screens that are still loading or blocked. " +
+            "Your main model plans the steps. You decide what to approve.",
           into,
         ),
       );

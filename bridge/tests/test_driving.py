@@ -194,6 +194,44 @@ async def test_a_risky_step_the_user_skips_is_not_run_and_says_so():
     assert driven.desk.calls == []
 
 
+async def test_a_plan_risk_mark_asks_for_the_exact_step_even_with_a_neutral_title_and_code():
+    driven = Driven(confirm=True, confirm_all=False)
+    try:
+        await driven.begin()
+        await driven.send("step", task="t1", id="s1", title=CLICK[0], code=CLICK[1], risky=True)
+        await driven.until(lambda: driven.of("confirm") or driven.answer(1))
+        assert not driven.desk.calls and driven.answer(1) is None
+        first = driven.of("confirm")[0].fields
+        assert first["step_id"] == "s1"
+        await driven.send("answer", task="t1", id=first["id"], allow=False)
+        assert (await driven.answered(1)).outcome == "not_run"
+        assert not driven.desk.calls
+        await driven.send("step", task="t1", id="s2", title=CLICK[0], code=CLICK[1], risky=False)
+        assert (await driven.answered(2)).outcome == "ran"
+        assert driven.desk.calls == [CLICK]
+    finally:
+        await driven.session.close()
+
+
+async def test_a_plan_cannot_downgrade_a_risky_title_or_bypass_a_pause_or_private_mode():
+    driven = Driven(scope=OneApp("Mail"))
+    try:
+        await driven.begin()
+        await driven.send("step", task="t1", id="s1", title=SEND[0], code=SEND[1], risky=False)
+        await driven.until(lambda: driven.of("confirm"))
+        await driven.send("answer", task="t1", id=driven.of("confirm")[0].fields["id"], allow=False)
+        assert (await driven.answered(1)).outcome == "not_run"
+        await driven.send("step", task="t1", id="s2", title=CLICK[0], code=CLICK[1], risky=True)
+        assert 'Private mode shares only "Mail"' in (await driven.answered(2)).note
+        await driven.send("pause", task="t1")
+        await driven.send("step", task="t1", id="s3", title=SEND[0], code=SEND[1], risky=True)
+        answer = await driven.answered(3)
+        assert answer.outcome == "not_run" and "Paused" in answer.note
+        assert not driven.desk.calls and len(driven.of("confirm")) == 1
+    finally:
+        await driven.session.close()
+
+
 async def test_questions_belong_to_the_executing_step_and_only_its_task_can_answer():
     driven = Driven(confirm_all=True)
     try:
