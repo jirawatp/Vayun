@@ -5,6 +5,15 @@ pub(super) fn local_mock<T: Send + 'static>(
     call: impl FnOnce(String) -> T + Send + 'static,
     response: &str,
 ) -> (Value, T) {
+    local_mock_for("chat/completions", "fixture", call, response)
+}
+
+pub(super) fn local_mock_for<T: Send + 'static>(
+    path: &str,
+    model: &str,
+    call: impl FnOnce(String) -> T + Send + 'static,
+    response: &str,
+) -> (Value, T) {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -29,7 +38,7 @@ pub(super) fn local_mock<T: Send + 'static>(
     let mut reader = BufReader::new(&stream);
     let mut header = String::new();
     reader.read_line(&mut header).unwrap();
-    assert!(header.starts_with("POST /v1/chat/completions "));
+    assert!(header.starts_with(&format!("POST /v1/{path} ")));
     let mut length = 0;
     loop {
         header.clear();
@@ -47,7 +56,7 @@ pub(super) fn local_mock<T: Send + 'static>(
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
     let received: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(received["model"], "fixture");
+    assert_eq!(received["model"], model);
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
@@ -99,6 +108,34 @@ impl KeyVault for Vault {
 
 fn mock() -> String {
     "x".repeat(12)
+}
+
+#[test]
+fn only_the_decisions_preset_uses_the_typed_endpoint_and_keeps_the_openai_key() {
+    let vault = Vault::default();
+    let labels = vec!["Loading".to_string()];
+    assert!(validate(DECISIONS, "", decisions::MODEL).is_ok());
+    assert!(validate(DECISIONS, "https://example.test/v1", decisions::MODEL).is_err());
+    assert!(validate(DECISIONS, "", "gpt-5.4-mini").is_err());
+    assert!(prepare(DECISIONS, "", decisions::MODEL, &labels, &vault, || true).is_none());
+    store_key("openai", "", &mock(), &vault).unwrap();
+    assert!(key_status(DECISIONS, "", &vault).unwrap());
+    assert!(prepare(DECISIONS, "", "gpt-5.4-mini", &labels, &vault, || true).is_none());
+    assert!(prepare(DECISIONS, "", decisions::MODEL, &[], &vault, || true).is_none());
+    assert!(prepare(DECISIONS, "", decisions::MODEL, &labels, &vault, || false).is_none());
+    let request = prepare(DECISIONS, "", decisions::MODEL, &labels, &vault, || true).unwrap();
+    assert_eq!(request.url().as_str(), "https://api.openai.com/v1/decisions");
+    assert_eq!(request.method(), reqwest::Method::POST);
+    assert!(request.headers()[reqwest::header::AUTHORIZATION].is_sensitive());
+    let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(body["questions"][0]["name"], "status");
+    assert_eq!(body["input"][0]["content"][0]["data"]["labels"], json!(labels));
+    for chat_field in ["store", "messages", "max_completion_tokens", "stream"] {
+        assert!(body.get(chat_field).is_none());
+    }
+    // Selecting a model ID alone never moves a saved Chat Completions configuration.
+    let chat = prepare("openai", "", decisions::MODEL, &labels, &vault, || true).unwrap();
+    assert_eq!(chat.url().as_str(), "https://api.openai.com/v1/chat/completions");
 }
 
 #[test]

@@ -155,6 +155,25 @@ async def test_only_an_explicit_visual_setting_can_capture(tmp_path, change):
         assert returned(await plan)["reason"] == "vision_disabled" and not app.steps()
 
 
+async def test_switching_openai_api_invalidates_the_pending_choice_even_with_the_same_model(tmp_path):
+    settings = {"mcpEnabled": True, "localDecisionModel": True, "privateMode": False,
+                "decisionProvider": "openai-decisions", "decisionModel": "gpt-6-luna", "decisionAddress": ""}
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(settings))
+    async with running(stage(), provider=lambda: decision_provider(path)) as (app, _, plan):
+        assert returned(await plan)["reason"] == "vision_disabled" and not app.steps()
+    settings["decisionVision"] = True
+    path.write_text(json.dumps(settings))
+    async with running(stage(), provider=lambda: decision_provider(path)) as (app, _, plan):
+        await initial(app)
+        request, response = await ask(app)
+        assert request == {**REQUEST, "task": app.task, "step": app.steps()[-1][0], "id": request["id"]}
+        path.write_text(json.dumps(settings | {"decisionProvider": "openai"}))
+        await app.raw(json.dumps(response))
+        assert returned(await asyncio.wait_for(plan, 2))["reason"] == "decision_changed"
+        assert len(app.steps()) == 3 and app.steps()[-1][-1] == IMAGE
+
+
 @pytest.mark.parametrize("invalid", [
     [FIRST, stage(FIRST)], [stage()] * 5, [FIRST, stage({**ONE, "kind": "type", "text": "broken\nline"})],
     [FIRST, stage({**ONE, "kind": "type"})], [FIRST, stage({**ONE, "kind": "key"})],

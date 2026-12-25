@@ -144,18 +144,30 @@ the expected result. The status adviser cannot approve, select, issue or retry a
 | --- | --- |
 | Built-in · Offline | Compares character trigrams in English and Thai labels against a small collection of examples. No download, server or key is needed. |
 | Ollama / LM Studio | Start your server locally, load a text model and enter its exact model ID. The default addresses are `http://localhost:11434/v1` and `http://localhost:1234/v1`. |
-| OpenAI, Google, DeepSeek, OpenRouter | Enter a model ID that supports text Chat Completions and a separate API key. Confirm the destination. Calls may incur charges. |
+| OpenAI · Decisions | The first OpenAI option for new setups. Uses [Decisions](https://developers.openai.com/api/docs/guides/decisions) and fixes the model to `gpt-6-luna`. Enter an OpenAI API key. |
+| OpenAI · Chat Completions | Keeps your existing model. For a new Chat Completions setup the editable suggestion is [`gpt-5.4-mini`](https://developers.openai.com/api/docs/models/gpt-5.4-mini). |
+| Google, DeepSeek, OpenRouter | Enter a model ID that supports text Chat Completions and a separate API key. Confirm the destination. Calls may incur charges. |
 | Custom server | Enter an OpenAI-compatible base URL such as `http://127.0.0.1:8080/v1`. Vayun appends `/chat/completions`. Plain HTTP works only on localhost, 127.0.0.1 or [::1]. HTTPS requires a separate key. |
 
-Choose **Apply model**, then enable **Use the saved model for MCP plans**. Applying a different
+When using OpenAI, choose **OpenAI · Decisions** to ask a single `choice` question per check. The
+answer selects one of four statuses or one of the planner's options, including a review option.
+Switching APIs requires changing the provider. Existing Chat Completions settings stay as saved.
+Both OpenAI options share a single decision key, separate from Codex and your task model.
+
+**Test API key** checks the key you just entered. Leave the field empty to check the saved key for
+the displayed provider and address. The button sends a single authenticated GET to the displayed
+URL without saving changes or running a model. A successful response verifies access to the check
+endpoint only. A restricted key may lack permission to list models. A custom server may list them
+without checking credentials. See [what the test sends](privacy.md#decision-model-for-mcp-plans).
+
+Review the sharing checkboxes. Choose **Apply model**, then enable **Use the saved model for MCP plans**. Applying a different
 model while the switch is already on changes the adviser immediately. Saving does not make
 a test call. A change during a pending request can interrupt the plan. Observe before continuing.
 Private mode disables both kinds of checks. See [Privacy](privacy.md#decision-model-for-mcp-plans)
 for destinations and the data sent.
 
 During text checks, external models receive up to four newly visible short status, progress or alert messages per step.
-No matching labels means no call. Pick a fast, already loaded model that can answer with one word
-within 1.5 seconds. Each step permits one model request. A fresh observation follows a positive
+No matching labels means no call. The model must return a status within 1.5 seconds. Each step permits one model request. A fresh observation follows a positive
 or uncertain answer. During a loading wait, Vayun checks subsequent changes locally.
 Missing credentials, timeout or an invalid reply stop the plan with `decision_unavailable`.
 Check the model ID, base URL and key. The input just checked may already have happened.
@@ -172,19 +184,15 @@ Codex remains the planner. For a branch that depends on what the app looks like,
 the planner is willing to take. The saved model gets to select an option, or abstain.
 Regular `run_plan` steps continue to work without sharing an image with the decision model.
 
-1. In **Settings → Privacy and safety → MCP decision model**, select a server and an image-capable
-   model ID. The server must accept an inline PNG through Chat Completions `image_url`.
+1. In **Settings → Privacy and safety → MCP decision model**, select **OpenAI · Decisions** for
+   GPT-6 Luna or a Chat Completions model that accepts inline PNG images. Paste your decision
+   API key if required. You can check it with **Test API key** before saving.
 2. Check **Allow window screenshots for action choices** for that destination. Review the
    [data sent to the model](privacy.md#decision-model-for-mcp-plans), then click **Apply model**.
    Enable **Use the saved model for MCP plans**. The two permissions are independent.
 3. Start a Drive task in Act mode and observe the target app. Supply its exact display name
    and the actual observed element numbers and labels. Use **Turn off screenshots now** to revoke
    image sharing without changing providers or keys.
-
-For **OpenAI**, the picker suggests [`gpt-5.4-mini`](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
-when selecting a new model. You can edit the model ID. Paste your OpenAI API key into the decision
-model's **API key** field. Review the separate checkboxes for sharing status labels and window images
-before applying. No Codex credentials are used. OpenAI calls use Chat Completions with `store: false`.
 
 For example, suppose the preview has an icon indicating whether it contains a chart or table.
 The caller can supply the following plan for a fictional export dialog. The model chooses the

@@ -145,6 +145,8 @@ export interface SettingsApi extends NotesApi {
   /** Only the dedicated decision credential for this destination. The value is never returned. */
   decisionKeyStatus(provider: string, address: string): Promise<boolean>;
   storeDecisionKey(provider: string, address: string, key: string): Promise<void>;
+  /** Probe the provider without saving anything. An empty key uses its saved key. */
+  testDecisionKey(provider: string, address: string, key: string): Promise<void>;
   updateStatus(): Promise<UpdateStatus>;
   /** Opens the newer release's download in the browser. */
   openUpdate(): Promise<void>;

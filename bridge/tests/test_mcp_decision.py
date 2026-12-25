@@ -22,6 +22,7 @@ FIXTURE = Path(__file__).parents[2] / "protocol/mcp-decision.jsonl"
 REQUEST, RESPONSE = map(json.loads, FIXTURE.read_text(encoding="utf-8").splitlines())
 OPT_IN = {"mcpEnabled": True, "privateMode": False, "localDecisionModel": True}
 EXTERNAL = {**OPT_IN, "decisionProvider": "ollama", "decisionModel": "test-helper"}
+DECISIONS = {**OPT_IN, "decisionProvider": "openai-decisions", "decisionModel": "gpt-6-luna"}
 
 
 def chosen():
@@ -56,6 +57,19 @@ def test_selection_needs_an_enabled_and_valid_saved_choice(tmp_path):
         assert decision_provider(path) == DecisionChoice(name, "test-helper", address)
 
 
+def test_openai_decisions_is_distinct_from_chat_and_only_accepts_the_pinned_model(tmp_path):
+    path = tmp_path / "settings.json"
+    for change in ({"decisionModel": "gpt-5.4-mini"}, {"decisionModel": "gpt-6-luna "},
+                   {"decisionAddress": "https://example.invalid/v1"}, {"privateMode": True}):
+        path.write_text(json.dumps(DECISIONS | change))
+        assert decision_provider(path) is None
+    path.write_text(json.dumps(DECISIONS))
+    assert decision_provider(path) == DecisionChoice("openai-decisions", "gpt-6-luna")
+    for model in ("gpt-5.4-mini", "gpt-6-luna"):
+        path.write_text(json.dumps(OPT_IN | {"decisionProvider": "openai", "decisionModel": model}))
+        assert decision_provider(path) == DecisionChoice("openai", model)
+
+
 @pytest.mark.parametrize("field", [
     "text Done", "label Saved", "static text Failed", "input Loading", "button Ready",
     "text field Draft\n  4 status Ready", "log Changes\n  5 alert Done",
@@ -80,8 +94,11 @@ def test_only_bounded_exact_new_labels_can_leave_the_proxy():
         assert not external_labels(tree(), bad, [])
 
 
-async def test_private_wire_is_bound_to_task_observation_and_request_and_loading_does_not_rebill():
-    async with running(FIRST, SECOND, provider=chosen) as (app, _, plan):
+@pytest.mark.parametrize("settings", [EXTERNAL, DECISIONS], ids=["ollama", "openai-decisions"])
+async def test_private_wire_is_bound_to_task_observation_and_request_and_loading_does_not_rebill(tmp_path, settings):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(settings))
+    async with running(FIRST, SECOND, provider=lambda: decision_provider(path)) as (app, _, plan):
         reply = await prompted(app, "status Export in progress\n4 text Other text")
         request, = requests(app)
         assert UUID(request["id"]).hex == request["id"]

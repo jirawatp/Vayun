@@ -323,8 +323,9 @@ provider, address or model in the form resets the image permission for the new c
 **Turn off screenshots now** revokes it independently of status checks. Turning the main switch
 off or entering Private mode suspends sharing and retains the saved permission.
 
-The selected server receives at most one POST per plan step, to `/chat/completions` below
-one of these base addresses. There are no automatic redirects or retries.
+The selected server receives at most one POST per plan step. **OpenAI · Decisions** uses
+`https://api.openai.com/v1/decisions` with `gpt-6-luna`. Other servers use `/chat/completions`
+below the selected base address. There are no automatic redirects, retries or fallback to a different API.
 
 - **Ollama** uses `http://localhost:11434/v1` and **LM Studio** uses `http://localhost:1234/v1`.
   A custom HTTP server must use localhost, 127.0.0.1 or [::1]. HTTP calls have no authorization
@@ -335,8 +336,19 @@ one of these base addresses. There are no automatic redirects or retries.
   and **Custom server** uses the HTTPS base URL you confirm. The service receives its own
   bearer key, can see your IP address and may charge for requests. Consult its data policy.
 
-For the OpenAI preset, Vayun requests `store: false` for both text and images. The provider's
-own data retention policies still apply.
+OpenAI Decisions receives a single choice question and the filtered labels or window evidence
+described above. Vayun disables prompt caching by requesting explicit mode without breakpoints
+as described in the [Decisions guide](https://developers.openai.com/api/docs/guides/decisions).
+OpenAI Chat Completions uses `store: false` for text and images. Provider retention policies still apply.
+
+**Test API key** is a separate, manual check in Settings. Even in Private mode, pressing the button
+sends the entered key, or the saved key if the field is empty, as a bearer credential to the HTTPS
+destination displayed next to the button. The check uses GET `/models` under the selected base URL
+([OpenAI model list](https://developers.openai.com/api/reference/resources/models/methods/list))
+or [GET `/key` on OpenRouter](https://openrouter.ai/docs/api/reference/limits). The provider sees your
+IP address. No model runs, task text, labels or images are included. Vayun discards the response
+after checking the result. The test neither saves the key nor enables sharing. Both OpenAI options
+use the same decision key. Replacing it changes the credential used by both options.
 
 The existing settings file stores the switch, provider, model ID and optional custom base URL.
 Keep credentials out of model IDs and URLs. Decision keys are saved separately by provider

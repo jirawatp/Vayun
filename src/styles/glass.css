@@ -692,6 +692,10 @@ body {
 .model-picker select, .model-picker input { font: inherit; padding: 6px 9px; border: 1px solid #cfd3da; border-radius: 7px; background: #fff; color: #1c1e24; min-width: 0; }
 .model-picker p:empty { display: none; }
 .decision-picker { overflow-wrap: anywhere; }
+.decision-picker input[readonly] { background: #f2f4f7; color: #4b5563; }
+.decision-test:not([hidden]) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; margin-top: 10px; font-size: 12px; line-height: 1.5; }
+.decision-test .btn { margin-top: 0; }
+.decision-test [role="status"]:not(:empty) { display: block; margin-top: 3px; }
 .decision-consent:not([hidden]) { display: flex; align-items: start; gap: 8px; margin-top: 12px; font-size: 13px; line-height: 1.5; }
 .decision-consent input { flex: none; }
 .vision-consent .hint { display: block; margin-top: 3px; }

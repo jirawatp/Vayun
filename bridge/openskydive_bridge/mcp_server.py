@@ -397,11 +397,13 @@ def decision_provider(path: Path) -> DecisionChoice | None:
     provider = preferences.get("decisionProvider", "builtin")
     if provider == "builtin":
         return BUILTIN
-    if provider not in ("ollama", "lmstudio", "openai", "google", "deepseek", "openrouter", "custom"):
+    if provider not in ("ollama", "lmstudio", "openai", "openai-decisions", "google", "deepseek", "openrouter", "custom"):
         return None
     model = preferences.get("decisionModel")
     address = preferences.get("decisionAddress", "")
     if not isinstance(model, str) or not model.strip() or not isinstance(address, str):
+        return None
+    if provider == "openai-decisions" and model != "gpt-6-luna":
         return None
     if (provider == "custom" and not address.strip()) or (provider != "custom" and address):
         return None

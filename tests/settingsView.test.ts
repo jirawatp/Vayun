@@ -79,6 +79,10 @@ class FakeApi implements SettingsApi {
   async storeDecisionKey(provider: string, address: string, _key: string) {
     this.decisionDestinations.push([provider, address]);
   }
+  testedDecisions: [string, string, boolean][] = [];
+  async testDecisionKey(provider: string, address: string, pasted: string) {
+    this.testedDecisions.push([provider, address, !!pasted]);
+  }
   async keyStatus(provider: string) {
     const variable = PROVIDER_LIST.find((listed) => listed.id === provider)?.keyVariable ?? null;
     const source: KeyStatus["source"] = variable !== null && this.keyFound ? "keychain" : null;
@@ -1226,6 +1230,7 @@ describe("MCP decision model", () => {
   const consent = () => byLabel<HTMLInputElement>("Allow Vayun to send short new status labels");
   const vision = () => byLabel<HTMLInputElement>("Allow window screenshots for action choices");
   const revoke = () => button("Turn off screenshots now");
+  const testKey = () => button("Test API key");
   const select = (id: string) => {
     provider().value = id;
     provider().dispatchEvent(new Event("change"));
@@ -1238,7 +1243,7 @@ describe("MCP decision model", () => {
   it("offers only supported models and explains when status checks can run", async () => {
     await open("privacy");
     expect([...provider().options].map((option) => option.value)).toEqual([
-      "builtin", "ollama", "lmstudio", "openai", "google", "deepseek", "openrouter", "custom",
+      "builtin", "ollama", "lmstudio", "openai-decisions", "openai", "google", "deepseek", "openrouter", "custom",
     ]);
     expect(provider().value).toBe("builtin");
     expect(text()).toContain("skip screenshots and stay off in Private mode");
@@ -1248,6 +1253,126 @@ describe("MCP decision model", () => {
     expect(vision().closest("label")?.hidden).toBe(true);
     expect(vision().checked).toBe(false);
     expect(revoke().hidden).toBe(true);
+    expect(api.saved).toEqual([]);
+  });
+
+  it("lists Decisions first for OpenAI and locks its model without changing saved Chat Completions settings", async () => {
+    Object.assign(api.settings, { decisionProvider: "openai", decisionModel: "chosen", decisionVision: true });
+    api.decisionDestinations.push(["openai-decisions", ""]);
+    await open("privacy");
+    expect([...provider().options].map((option) => option.text).filter((name) => name.startsWith("OpenAI")))
+      .toEqual(["OpenAI · Decisions", "OpenAI · Chat Completions"]);
+    expect(provider().value).toBe("openai");
+    expect(model().value).toBe("chosen");
+    expect(model().readOnly).toBe(false);
+    select("openai-decisions");
+    expect(model().value).toBe("gpt-6-luna");
+    expect(model().readOnly).toBe(true);
+    expect(consent().checked).toBe(false);
+    expect(vision().checked).toBe(false);
+    expect(api.saved).toEqual([]);
+    change(consent(), true);
+    await apply();
+    expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: "openai-decisions", decisionModel: "gpt-6-luna" });
+    select("openai");
+    expect(model().readOnly).toBe(false);
+  });
+
+  it("tests a pasted key before saving and a saved key when empty, without changing permissions", async () => {
+    api.settings.privateMode = true;
+    await open("privacy");
+    select("openai-decisions");
+    expect(text()).toContain("https://api.openai.com/v1/models");
+    expect(text()).toContain("No screenshots or model runs");
+    const pasted = crypto.randomUUID();
+    change(key(), pasted);
+    expect(api.testedDecisions).toEqual([]);
+    testKey().click();
+    await flush();
+    expect(text()).toContain("Key check passed");
+    expect(text()).toContain("Access to run the selected model is still unverified");
+    expect(text().includes(pasted)).toBe(false);
+    expect(key().value === pasted).toBe(true);
+    change(key(), "");
+    expect(text()).not.toContain("Key check passed");
+    testKey().click();
+    await flush();
+    expect(api.testedDecisions).toEqual([["openai-decisions", "", true], ["openai-decisions", "", false]]);
+    expect(api.decisionDestinations).toEqual([]);
+    expect(api.saved).toEqual([]);
+    expect(consent().checked).toBe(false);
+    expect(vision().checked).toBe(false);
+    expect(enabled().checked).toBe(false);
+    expect(api.settings.privateMode).toBe(true);
+  });
+
+  it("only tests displayed HTTPS endpoints and gives a qualified result for custom servers", async () => {
+    await open("privacy");
+    for (const id of ["builtin", "ollama", "lmstudio", "custom"]) {
+      select(id);
+      expect(testKey().closest("[hidden]")).not.toBeNull();
+      testKey().click();
+    }
+    for (const url of ["http://localhost:8080/v1", "https://user@host.example/v1", "https://host.example/#path"]) {
+      change(address(), url);
+      testKey().click();
+    }
+    change(address(), "https://first.example/v1");
+    change(key(), crypto.randomUUID());
+    address().value = "https://second.example/v1/"; // Autofill without a change event.
+    testKey().click();
+    expect(api.testedDecisions).toEqual([]);
+    expect(key().value).toBe("");
+    expect(text()).toContain("https://second.example/v1/models");
+    testKey().click();
+    await flush();
+    expect(text()).toContain("Some servers list models without checking the key");
+    select("openrouter");
+    expect(text()).toContain("https://openrouter.ai/api/v1/key");
+    testKey().click();
+    await flush();
+    expect(api.testedDecisions).toEqual([["custom", "https://second.example/v1/", false], ["openrouter", "", false]]);
+  });
+
+  it.each(["key", "provider", "address"])("drops late test results after a change of %s", async (field) => {
+    await open("privacy");
+    select("custom");
+    change(address(), "https://one.example/v1");
+    let resolve!: () => void;
+    let checks = 0;
+    api.testDecisionKey = () => new Promise<void>((done) => { checks++; resolve = done; });
+    testKey().click();
+    expect(testKey().disabled).toBe(true);
+    testKey().click();
+    expect(checks).toBe(1);
+    if (field === "key") change(key(), crypto.randomUUID());
+    if (field === "provider") select("openai");
+    if (field === "address") change(address(), "https://two.example/v1");
+    resolve();
+    await flush();
+    expect(text()).not.toContain("Checking key");
+    expect(text()).not.toContain("The server accepted");
+    expect(testKey().disabled).toBe(false);
+  });
+
+  it("shows fixed messages for key errors and never echoes an unexpected provider error", async () => {
+    await open("privacy");
+    select("openai");
+    api.testDecisionKey = async () => { throw "key_missing"; };
+    testKey().click();
+    await flush();
+    expect(text()).toContain("Paste an API key");
+    const pasted = crypto.randomUUID();
+    change(key(), pasted);
+    api.testDecisionKey = async () => { throw "key_invalid"; };
+    testKey().click();
+    await flush();
+    expect(text()).toContain("The key was rejected");
+    api.testDecisionKey = async (_, __, value) => { throw Error(value); };
+    testKey().click();
+    await flush();
+    expect(text()).toContain("Could not verify this key");
+    expect(text().includes(pasted)).toBe(false);
     expect(api.saved).toEqual([]);
   });
 
@@ -1427,7 +1552,7 @@ describe("MCP decision model", () => {
     expect(api.saved).toEqual([{ ...DEFAULTS, localDecisionModel: true, decisionProvider: "openai", decisionModel: "fast-model" }]);
     expect(key().value).toBe("");
     expect(text()).toContain("Key saved for this destination");
-    expect(enabled().closest("label")?.textContent).toContain("OpenAI · fast-model");
+    expect(enabled().closest("label")?.textContent).toContain("OpenAI · Chat Completions · fast-model");
     expect(enabled().checked).toBe(true);
     change(consent(), true);
     model().value = "other-model";

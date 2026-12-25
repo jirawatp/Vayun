@@ -6,15 +6,40 @@ import { modelField } from "./modelPicker";
 type Choice = Pick<Settings, "decisionProvider" | "decisionModel" | "decisionAddress" | "decisionVision">;
 
 interface Options {
-  api: Pick<SettingsApi, "decisionKeyStatus" | "storeDecisionKey">;
+  api: Pick<SettingsApi, "decisionKeyStatus" | "storeDecisionKey" | "testDecisionKey">;
   settings(): Settings;
   toggle(label: string, hint: string): HTMLElement;
   apply(choice: Choice | { decisionVision: false }): Promise<boolean>;
 }
 
 const choices = ["ollama", "lmstudio", "openai", "google", "deepseek", "openrouter", "custom"];
-const providers = choices.flatMap((id) => PROVIDER_LIST.find((p) => p.id === id) ?? []);
+const DECISIONS = "openai-decisions";
+const LUNA = "gpt-6-luna";
+const providers = choices.flatMap((id) => {
+  const provider = PROVIDER_LIST.find((p) => p.id === id);
+  if (!provider) return [];
+  if (id !== "openai") return [provider];
+  return [
+    { ...provider, id: DECISIONS, name: "OpenAI · Decisions" },
+    { ...provider, name: "OpenAI · Chat Completions" },
+  ];
+});
 const listed = (id: string) => providers.find((p) => p.id === id);
+
+// Never render an exception, provider response or other untrusted text next to the credential.
+function testFailure(code: unknown): string {
+  switch (code) {
+    case "key_missing": return "Paste an API key or use a destination with a saved key.";
+    case "key_invalid": return "The key was rejected. Check it and try again.";
+    case "key_denied": return "Access denied. Check the key’s permissions for this endpoint.";
+    case "key_limited": return "The provider limited this request. Try again later.";
+    case "key_address": return "Check the provider and HTTPS base URL.";
+    case "key_keychain": return "Could not read the saved key. Check your system keychain.";
+    case "key_busy": return "Another check is in progress. Try again shortly.";
+    case "key_unavailable": return "Could not complete the test. Check the address and connection.";
+    default: return "Could not verify this key. Try again later.";
+  }
+}
 
 // Only literal loopback HTTP is keyless. The core validates again before a key lookup or a request.
 function validBase(address: string): boolean {
@@ -44,6 +69,10 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
   const key = el("input", { ...text, type: "password" });
   const note = el("span", { class: "hint", role: "status" });
   const keyRow = modelField("API key", key, note);
+  const test = el("button", { class: "btn", type: "button", "aria-describedby": "key-test-info" }, ["Test API key"]);
+  const testInfo = el("span", { class: "hint", id: "key-test-info" });
+  const testStatus = el("span", { role: "status" });
+  const keyTest = el("div", { class: "decision-test" }, [test, el("div", {}, [testInfo, testStatus])]);
   const consent = el("input", { type: "checkbox" });
   const disclosure = el("span");
   const share = el("label", { class: "decision-consent" }, [consent, disclosure]);
@@ -58,7 +87,7 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
   const saved = el("p", { class: "ok", role: "status" });
   const submit = el("button", { class: "btn primary", type: "submit" }, ["Apply model"]);
   const fields = el("fieldset", {}, [
-    modelField("Provider", selector), addressRow, modelRow, keyRow, about, share, pictures, error, submit, saved,
+    modelField("Provider", selector), addressRow, modelRow, keyRow, keyTest, about, share, pictures, error, submit, saved,
   ]);
   const form = el("form", { class: "model-picker" }, [fields]);
   const base = () => selector.value === "custom" ? address.value.trim() : "";
@@ -93,6 +122,49 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
 
   let revision = 0;
   let displayed = "";
+  let testRevision = 0;
+  function clearTest(): void {
+    testRevision++;
+    testStatus.textContent = "";
+  }
+
+  test.addEventListener("click", async () => {
+    if (test.disabled || fields.disabled || keyTest.hidden) return;
+    if (displayed !== endpoint()) {
+      destination();
+      return;
+    }
+    const id = selector.value;
+    const url = base();
+    const pasted = key.value.trim();
+    if (key.value && !/^[!-~]{1,1280}$/.test(pasted)) {
+      testStatus.className = "alert";
+      testStatus.textContent = "Enter the API key without spaces or line breaks.";
+      key.focus();
+      return;
+    }
+    const checked = ++testRevision;
+    test.disabled = true;
+    testStatus.className = "hint";
+    testStatus.textContent = "Checking key…";
+    const current = () => checked === testRevision && id === selector.value && url === base() && pasted === key.value.trim();
+    try {
+      await api.testDecisionKey(id, url, pasted);
+      if (!current()) return;
+      testStatus.className = "ok";
+      testStatus.textContent = id === "custom" ?
+        "The server accepted the request. Some servers list models without checking the key." :
+        "Key check passed. Access to run the selected model is still unverified.";
+    } catch (code) {
+      if (!current()) return;
+      testStatus.className = "alert";
+      testStatus.textContent = testFailure(code);
+    } finally {
+      if (!current()) clearTest();
+      test.disabled = false;
+    }
+  });
+
   function checkKey(): void {
     if (keyRow.hidden) return;
     const checked = ++revision;
@@ -105,16 +177,22 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
 
   function destination(restore = false): void {
     revision++;
+    clearTest();
     key.value = "";
     consent.checked = false;
     const to = endpoint();
     displayed = to;
     const remote = to.startsWith("https://") && (selector.value !== "custom" || validBase(to));
-    keyRow.hidden = share.hidden = !remote;
-    note.textContent = "Paste a separate key for this destination. Vayun saves it in the system keychain.";
+    keyRow.hidden = keyTest.hidden = share.hidden = !remote;
+    const path = selector.value === "openrouter" ? "key" : "models";
+    testInfo.textContent = remote ?
+      `Send the entered or saved key to ${to.replace(/\/+$/, "")}/${path}. No screenshots or model runs.` : "";
+    note.textContent = "Click Apply model to save this key in the system keychain.";
     disclosure.textContent = remote ? `Allow Vayun to send short new status labels to ${to} when enabled. API charges may apply.` : "";
-    about.textContent = selector.value === "openai" ?
-      "Use an OpenAI API key for this model. GPT-5.4 mini supports window images. Your main planner stays the same." :
+    about.textContent = selector.value === DECISIONS ?
+      "Decisions uses GPT-6 Luna. Both OpenAI options share one decision key, separate from your main planner." :
+      selector.value === "openai" ?
+      "GPT-5.4 mini supports window images. Both OpenAI options share one decision key, separate from your main planner." :
       to.startsWith("http://") && validBase(to) ?
       `Start the model server at ${to} for status checks. No key required.` : "";
     resetVision(restore);
@@ -129,7 +207,8 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     address.value = id === "custom" ? current.decisionAddress : "";
     // Offer an editable, image-capable model for a new OpenAI selection. Preserve existing choices.
     const suggested = id === "openai" ? "gpt-5.4-mini" : "";
-    model.value = id === current.decisionProvider ? current.decisionModel : suggested;
+    model.readOnly = id === DECISIONS;
+    model.value = id === DECISIONS ? LUNA : id === current.decisionProvider ? current.decisionModel : suggested;
     model.placeholder = suggested || (listed(id)?.exampleModel ?? "");
     error.textContent = saved.textContent = "";
     destination(restore);
@@ -139,7 +218,7 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
   async function save(): Promise<HTMLInputElement | void> {
     const id = selector.value;
     const url = base();
-    const name = id === "builtin" ? "" : model.value.trim();
+    const name = id === "builtin" ? "" : id === DECISIONS ? LUNA : model.value.trim();
     if (displayed !== endpoint()) destination();
     if (id === "custom" && !validBase(url)) {
       error.textContent = "Enter a valid HTTPS base URL or use HTTP on localhost.";
@@ -165,6 +244,7 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
         error.textContent = "Enter the API key without spaces or line breaks.";
         return key;
       }
+      clearTest();
       key.value = "";
       try {
         if (pasted) await api.storeDecisionKey(id, url, pasted);
@@ -184,6 +264,8 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
   }
 
   selector.addEventListener("change", () => choose());
+  key.addEventListener("input", clearTest);
+  key.addEventListener("change", clearTest);
   address.addEventListener("input", () => destination());
   address.addEventListener("change", () => {
     if (displayed !== endpoint()) destination();
