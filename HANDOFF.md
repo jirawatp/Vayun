@@ -32,6 +32,35 @@
   รอบนี้เรียกแต่ละคำสั่งย่อยผ่าน Job Object เดียวต่อชุด แบบอนุกรม เพื่อเก็บรายงานก่อนแก้
   และบังคับเพดาน CPU 10% กับหน่วยความจำรวมทุกโปรเซสลูก 2 GiB
 
+### ผลตรวจการย้าย Drive
+
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-fail-fast -- --test-threads=1`
+  ผ่าน 504 ข้าม 4 สำหรับรุ่นปกติ เพิ่ม `--features native-mcp-drive` ผ่าน 541 ข้าม 4
+  รอบแรกของบิลด์ทดลองมีเทสตัวเรียก Windows ที่คาดว่า Python ต้องคืนรหัส 7
+  จึงแยกทดสอบให้ตรงกับวิธีเปิดจริง เก็บการทดสอบเดิมไว้สำหรับรุ่นปกติ และตรวจท่อของ Rust โดยตรงในรุ่นทดลอง
+  `cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings` ผ่านทั้งสองแบบ
+  `rustfmt --edition 2021 --check src-tauri/src/mcp_native/mod.rs src-tauri/tests/mcp_windows.rs` ผ่าน
+- `cargo test --features native-mcp-drive --test input_settings --test portable_demo -- --ignored --test-threads=1`
+  ใน src-tauri ผ่านเพิ่ม 2 จาก 4 ที่ข้าม โดยใช้ bridge ที่จัดเตรียมไว้กับเดโมจำลอง
+  งดอีก 2 เคสที่ต้องเปิดอุปกรณ์เสียงจริงหรือเรียก Qwen ผ่าน relay
+- `npm run typecheck` ผ่าน และ `npm run test -- --maxWorkers=1` ผ่าน 1,341 เคสใน 31 ไฟล์
+  `python -B -m unittest discover -s scripts/tests` รัน 199 ข้าม 39 ไม่มีเคสล้มเหลว
+  `python -B -m pytest -q -m "not live" bridge/tests` ผ่าน 5,856 ข้าม 204 ตัดออก 3
+  ล้มเหลวตามคาด 3 คำเตือน 2,790 รวมคำเตือน deprecation จากไลบรารีภายนอก
+- `qa/check_mcp_drive.py` และ `qa/check_mcp_handoff.py` ผ่านการเชื่อมต่อกับแอปจำลอง
+  เคยพบเพดานอ่านบรรทัด 64 KiB ของไคลเอนต์ทดสอบ จึงแก้ให้รองรับภาพเต็มขนาด
+  ตรวจซ้ำทั้งภาพใหญ่ การข้ามขั้นตอนและการพักก่อนรับงาน
+  `qa/compare_mcp_drive.py` และ `qa/compare_mcp_handoff.py` จบด้วยรหัส 0
+  หนึ่งครั้งที่เปิดไฟล์อ้างอิงเดิมใช้ 27.09 วินาที เก็บค่าดังกล่าวไว้ในผลดิบ
+  เวลาของชุดนี้รวม stdio กับแอปจำลอง ไม่รวมตัวขับหรือเวลาตอบของโมเดล
+- ยังไม่ได้ตรวจบนเดสก์ท็อปจริงหรือผ่าน Codex, Claude Code และ Cursor จริง เพื่อไม่สั่งเมาส์ คีย์บอร์ด
+  หรือส่งข้อมูลผู้ใช้ออกนอกเครื่อง ไม่เรียกโมเดลจริง ไม่ใช้คีย์ผู้ใช้ ไม่รัน live หรือทดสอบข้ามระบบ
+  ยังไม่ผ่านเกณฑ์ปลด Python ทั้งโปรแกรม รวมการทดสอบเครื่องสะอาด การใช้งานยาว และขนาดตัวติดตั้ง
+- บิลด์ทดลองรวม `scripts/build-windows-app.ps1 -WithRuntime -NativeDrive` ผ่าน
+  `scripts/build-windows-app.ps1 -WithRuntime` ผ่านและคืนไฟล์ปกติในโฟลเดอร์ release ขนาด 15,017,472 ไบต์
+  `qa/check_mcp_handoff.py` บนไฟล์ปกติที่สร้างคืนผ่าน ตรวจไม่พบชื่อโฟลเดอร์ผู้ใช้หรือ checkout ในไฟล์
+  หน่วยความจำ committed รวมงานและลูกใน Job Object สูงสุด 1,494.1 MiB ตลอดรอบนี้
+
 ## อัปเดตผลทดสอบ Handoff
 
 - แก้สองจุดที่เคยไม่ผ่านแล้วในบิลด์ทดลอง ปรับตัวเลือกคอมไพล์เฉพาะแพ็กเกจ
@@ -39,6 +68,7 @@
   [วัดซ้ำ 5 รอบ](docs/performance.md#compact-windows-release) ขนาด 12,585,472 ไบต์
   เวลาเรียกสถานะครั้งแรก median / p95 1.386 / 1.852 ms ผ่านตัวเทียบเดิมทั้งสองชุด
   ยังไม่เปลี่ยนรุ่นติดตั้งในเครื่อง ข้อมูลด้านล่างเป็นผลรอบก่อนแก้
+
 ## เริ่มถอด Python ระยะที่ 1
 
 - งาน `862cf946` เริ่มย้ายโปรเซส MCP ที่เปิดด้วย `--mcp --tools handoff` ไป Rust
