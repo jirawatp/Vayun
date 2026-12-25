@@ -37,11 +37,11 @@ def args(*steps, label="p1"):
 
 
 @asynccontextmanager
-async def running(*steps, checks=lambda: False, timeout=3, provider=None):
+async def running(*steps, checks=lambda: False, timeout=3, provider=None, mode="act"):
     async with FakeApp() as app:
         remote = RemoteControl(lambda: AppLink.open(Endpoint(app.port, TOKEN)), wait_timeout=timeout)
         server = build_server(remote, EVERY_TOOL_SET, local_checks=checks, decision_provider=provider)
-        await server.call_tool("begin", {"goal": "Use the display"})
+        await server.call_tool("begin", {"goal": "Use the display", "mode": mode})
         plan = asyncio.create_task(server.call_tool("run_plan", args(*steps)))
         try:
             yield app, server, plan

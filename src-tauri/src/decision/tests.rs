@@ -1,8 +1,10 @@
 use super::*;
 use std::sync::Mutex;
 
-#[test]
-fn a_local_mock_gets_one_status_request_off_the_control_thread() {
+pub(super) fn local_mock<T: Send + 'static>(
+    call: impl FnOnce(String) -> T + Send + 'static,
+    response: &str,
+) -> (Value, T) {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -10,16 +12,7 @@ fn a_local_mock_gets_one_status_request_off_the_control_thread() {
     // A listener on an ephemeral loopback port stands in for the entire model service.
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = format!("http://{}/v1", listener.local_addr().unwrap());
-    let worker = tauri::async_runtime::spawn_blocking(move || {
-        tauri::async_runtime::block_on(check(
-            "custom",
-            &address,
-            "fixture",
-            &["กำลังส่ง".into()],
-            &Vault::default(),
-            || true,
-        ))
-    });
+    let worker = tauri::async_runtime::spawn_blocking(move || call(address));
     listener.set_nonblocking(true).unwrap();
     let until = Instant::now() + Duration::from_secs(4);
     let mut stream = loop {
@@ -55,19 +48,36 @@ fn a_local_mock_gets_one_status_request_off_the_control_thread() {
     reader.read_exact(&mut body).unwrap();
     let received: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(received["model"], "fixture");
-    assert_eq!(received["messages"][1]["content"], r#"["กำลังส่ง"]"#);
-    let response = r#"{"choices":[{"message":{"content":"loading"}}]}"#;
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     )
     .unwrap();
-    assert_eq!(tauri::async_runtime::block_on(worker).unwrap(), "loading");
+    (received, tauri::async_runtime::block_on(worker).unwrap())
+}
+
+#[test]
+fn a_local_mock_gets_one_status_request_off_the_control_thread() {
+    let (received, result) = local_mock(
+        |address| {
+            tauri::async_runtime::block_on(check(
+                "custom",
+                &address,
+                "fixture",
+                &["กำลังส่ง".into()],
+                &Vault::default(),
+                || true,
+            ))
+        },
+        r#"{"choices":[{"message":{"content":"loading"}}]}"#,
+    );
+    assert_eq!(received["messages"][1]["content"], r#"["กำลังส่ง"]"#);
+    assert_eq!(result, "loading");
 }
 
 #[derive(Default)]
-struct Vault(Mutex<Option<String>>);
+pub(super) struct Vault(Mutex<Option<String>>);
 
 // This vault remembers the account name only. There is no real or example API key.
 impl KeyVault for Vault {

@@ -15,6 +15,9 @@ use serde_json::Value;
 mod forms;
 pub(crate) use forms::Form;
 mod status;
+mod vision;
+pub use vision::{VisionCheck, VisionOption};
+pub(crate) use vision::VisualRequest;
 pub use status::DecisionCheck;
 use status::StatusChecks;
 pub(crate) use status::enabled as decision_enabled;
@@ -45,6 +48,8 @@ pub enum RemoteAction {
     },
     /// An advisory classification of a just-returned plan observation, on its own socket only.
     Decision(DecisionCheck),
+    /// Only returns a number in a caller-authored set. The model cannot send a driver command.
+    Vision(VisionCheck),
     Stop,
     SetMode(String),
 }
@@ -64,7 +69,8 @@ impl RemoteAction {
             RemoteAction::Begin { text, mode } => serde_json::json!({ "type": "drive", "text": text, "mode": mode }),
             RemoteAction::Stop => serde_json::json!({ "type": "stop" }),
             RemoteAction::SetMode(mode) => serde_json::json!({ "type": "set_mode", "mode": mode }),
-            RemoteAction::Step { .. } | RemoteAction::Finish { .. } | RemoteAction::Decision(_) => return None,
+            RemoteAction::Step { .. } | RemoteAction::Finish { .. } | RemoteAction::Decision(_)
+            | RemoteAction::Vision(_) => return None,
         };
         Some(request)
     }
@@ -265,6 +271,7 @@ fn action_from(value: Value) -> Option<RemoteAction> {
         // A distinct request type keeps older apps from running a plan without its risk marks.
         "plan_step" => step(&value, Some(value.get("risky")?.as_bool()?)),
         "decision_check" => DecisionCheck::parse(value).map(RemoteAction::Decision),
+        "vision_check" => VisionCheck::parse(value).map(RemoteAction::Vision),
         "finish" => finish(&value),
         "stop" => Some(RemoteAction::Stop),
         "set_mode" => Some(RemoteAction::SetMode(mode_of(&value, None)?)),

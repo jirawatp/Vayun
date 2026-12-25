@@ -862,7 +862,7 @@ def unchecked_then_focus(before: list[Step], step: Step) -> bool:
     return False
 
 
-def read_plan(data: object, tree: str | None) -> Plan:
+def read_plan(data: object, tree: str | None, *, choices: bool = False) -> Plan:
     """The plan in a tool input: every step is checked; the valid ones before the first invalid one run, except that a
     type step longer than MAX_TYPE_CHARS anywhere in the plan stops all of it."""
     if isinstance(data, str):
@@ -892,7 +892,19 @@ def read_plan(data: object, tree: str | None) -> Plan:
     steps, cut = [], ""
     for number, item in enumerate(raw, 1):
         try:
-            step = read_step(item, tree)
+            if choices and isinstance(item, dict) and item.get("kind") == "choose":
+                # MCP only. All branches must be well formed, even absent controls. Bind the
+                # selected alternative to the live tree when the runner reaches this stage.
+                options = item.get("options")
+                if not isinstance(options, list) or not 2 <= len(options) <= 6:
+                    raise InvalidStep("choose needs two to six options")
+                for option in options:
+                    candidate = read_step(option.get("action") if isinstance(option, dict) else None, None)
+                    if candidate.expect.kind != "tree_text" or (candidate.kind != "wait" and candidate.element is None):
+                        raise InvalidStep("choose needs a labelled action and a tree_text check")
+                step = Step("choose", "Choose the next action", Expect("tree_text"))
+            else:
+                step = read_step(item, tree)
             if unchecked_then_focus(steps, step):
                 raise InvalidStep(
                     f"it {step.kind}s into whatever has the focus, and since the last check a click or key may have "

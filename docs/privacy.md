@@ -297,13 +297,31 @@ It does not contact a service. Private mode disables every adviser. The main tas
 its credentials stay separate. Selecting a new service under **Privacy and safety** and
 applying it while enabled changes the destination for subsequent checks.
 
-For a server model, the proxy looks for new status, progress, notification and alert labels
+For a server model's text checks, the proxy looks for new status, progress, notification and alert labels
 in the app's accessibility tree during `run_plan`. It filters editable fields, history, obvious
 identifiers and echoes of the plan's typed text. The desktop app checks that the labels occurred
 in the most recent plan observation on the owning connection. A request includes the model ID,
 fixed classification instructions and up to four labels of 2–80 characters each. No screenshot,
 whole accessibility tree, command, clipboard, task description or conversation is attached.
 Labels can still contain sensitive words or names. Use the built-in option for confidential tasks.
+
+**Window screenshots require separate permission, off by default.** For each explicit
+[`choose` step](mcp.md#letting-a-vision-model-choose-the-next-action), the app can send one
+PNG of the named app window to the selected server, together with the model ID, fixed instructions,
+a short goal, numbered conditions and action kinds. The caller's executable actions, typed-value
+fields, full tree and approval answers are excluded. The image itself is not redacted. It can
+include names, documents, notifications, typed text, passwords or other sensitive information.
+Goals and conditions can also disclose information. Use this only with trusted callers, apps
+and providers. A model request may incur charges before an input permission prompt appears.
+
+Vayun refuses desktop overviews, hidden windows and ambiguous captures. The app binds the image
+to the task, observation and requesting connection. It discards an unclaimed image after three
+seconds. A second local capture checks that the window is still the same. The app adds no
+screenshot archive. The server may keep what it receives according to its own policies.
+The app records permission in `decisionVision` in the existing settings file. Changing
+provider, address or model in the form resets the image permission for the new choice.
+**Turn off screenshots now** revokes it independently of status checks. Turning the main switch
+off or entering Private mode suspends sharing and retains the saved permission.
 
 The selected server receives at most one POST per plan step, to `/chat/completions` below
 one of these base addresses. There are no automatic redirects or retries.
@@ -317,13 +335,16 @@ one of these base addresses. There are no automatic redirects or retries.
   and **Custom server** uses the HTTPS base URL you confirm. The service receives its own
   bearer key, can see your IP address and may charge for requests. Consult its data policy.
 
+For the OpenAI preset, Vayun requests `store: false` for both text and images. The provider's
+own data retention policies still apply.
+
 The existing settings file stores the switch, provider, model ID and optional custom base URL.
 Keep credentials out of model IDs and URLs. Decision keys are saved separately by provider
 and destination in the system keychain under `com.jirawatp.vayun` with the prefix `VAYUN_DM_`.
 Changing providers leaves the saved key in place for that destination. To replace it, paste a
 new one and apply. Remove stored credentials using your operating system's credential manager.
 The MCP proxy and the main task model do not receive the decision key. There is no new activity
-log or history file. The caller receives a fixed status or a failure indication, never raw model
+log or history file. The caller receives a fixed status, an option number or a failure indication, never raw model
 output. Disabling the switch drops late replies. A request already sent cannot be withdrawn.
 
 ## Voice

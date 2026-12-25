@@ -18,6 +18,7 @@ class DecisionChoice:
     provider: str
     model: str = ""
     address: str = ""
+    vision: bool = False
 
 
 BUILTIN = DecisionChoice("builtin")

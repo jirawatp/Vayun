@@ -27,7 +27,7 @@ impl std::fmt::Debug for DecisionCheck {
     }
 }
 
-fn identifier(text: &str) -> bool {
+pub(super) fn identifier(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -249,19 +249,22 @@ impl Observation {
 #[derive(Default)]
 pub(crate) struct StatusChecks {
     enabled: bool,
-    generation: u64,
+    pub(super) generation: u64,
     pending: Option<Observation>,
+    pub(super) vision: super::vision::Windows,
 }
 
 impl StatusChecks {
     pub(crate) fn configure(&mut self, settings: &Settings) {
         self.clear();
         self.enabled = enabled(settings);
+        self.vision.configure(settings);
     }
 
     pub(crate) fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.pending = None;
+        self.vision.clear();
     }
 
     pub(crate) fn step(&mut self, action: &RemoteAction) {
@@ -269,6 +272,7 @@ impl StatusChecks {
         if !self.enabled {
             return;
         }
+        self.vision.step(action);
         if let RemoteAction::Step {
             task,
             id,
@@ -293,6 +297,7 @@ impl StatusChecks {
     }
 
     pub(crate) fn answered(&mut self, id: &str, line: &str) {
+        self.vision.answered(id, line);
         if let Some(read) = &mut self.pending {
             if read.step == id && read.observe(line, Instant::now()).is_none() {
                 self.clear();
@@ -333,8 +338,12 @@ impl RemoteHub {
     }
 
     pub(crate) fn checking(&self, check: &DecisionCheck, reply: &Reply, ticket: u64) -> bool {
+        self.current_check(&check.task, reply, ticket)
+    }
+
+    pub(super) fn current_check(&self, task: &str, reply: &Reply, ticket: u64) -> bool {
         reply.0.upgrade().is_some()
-            && self.owns_task(&check.task, reply)
+            && self.owns_task(task, reply)
             && self.checks.lock().unwrap().generation == ticket
     }
 }

@@ -34,6 +34,7 @@ const DEFAULTS: Settings = {
   decisionProvider: "builtin",
   decisionModel: "",
   decisionAddress: "",
+  decisionVision: false,
   shortcuts: {},
   showShortcutHints: true,
   checkUpdates: true, setupSeen: true,
@@ -1223,6 +1224,8 @@ describe("MCP decision model", () => {
   const key = () => byLabel<HTMLInputElement>("API key");
   const enabled = () => byLabel<HTMLInputElement>("Use the saved model for MCP plans");
   const consent = () => byLabel<HTMLInputElement>("Allow Vayun to send short new status labels");
+  const vision = () => byLabel<HTMLInputElement>("Allow window screenshots for action choices");
+  const revoke = () => button("Turn off screenshots now");
   const select = (id: string) => {
     provider().value = id;
     provider().dispatchEvent(new Event("change"));
@@ -1242,7 +1245,138 @@ describe("MCP decision model", () => {
     expect(key().closest("label")?.hidden).toBe(true);
     expect(model().closest("label")?.hidden).toBe(true);
     expect(button("Apply model").hidden).toBe(true);
+    expect(vision().closest("label")?.hidden).toBe(true);
+    expect(vision().checked).toBe(false);
+    expect(revoke().hidden).toBe(true);
     expect(api.saved).toEqual([]);
+  });
+
+  it("saves a separate opt-in for a local vision model and keeps it paused in Private mode", async () => {
+    await open("privacy");
+    select("ollama");
+    change(model(), "local-vision");
+    expect(vision().checked).toBe(false);
+    const disclosure = vision().closest("label")?.textContent;
+    expect(disclosure).toContain("http://localhost:11434/v1");
+    expect(disclosure).toContain("goal and option descriptions");
+    expect(disclosure).toContain("private data");
+    expect(disclosure).toContain("approval rules");
+    vision().click();
+    expect(api.saved).toEqual([]);
+    await apply();
+    expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: "ollama", decisionModel: "local-vision", decisionVision: true });
+    expect(revoke().hidden).toBe(false);
+    expect(enabled().closest("label")?.textContent).toContain("screenshot choices allowed");
+    change(enabled(), true);
+    change(byLabel("Private mode"), true);
+    await flush();
+    expect(vision().checked).toBe(true);
+    expect(enabled().closest("label")?.textContent).toContain("Paused in Private mode");
+    expect(api.settings).toMatchObject({ privateMode: true, decisionVision: true, localDecisionModel: true });
+    select("builtin");
+    await apply();
+    expect(api.settings.decisionVision).toBe(false);
+  });
+
+  it("suggests an editable OpenAI vision model only for new choices and waits for consent", async () => {
+    await open("privacy");
+    api.decisionDestinations.push(["openai", ""]);
+    select("openai");
+    expect(model().value).toBe("gpt-5.4-mini");
+    expect(consent().checked).toBe(false);
+    expect(vision().checked).toBe(false);
+    expect(enabled().checked).toBe(false);
+    expect(api.saved).toEqual([]);
+    change(model(), "other-vision-model");
+    change(consent(), true);
+    vision().click();
+    await apply();
+    expect(api.settings).toEqual({
+      ...DEFAULTS, decisionProvider: "openai", decisionModel: "other-vision-model", decisionVision: true,
+    });
+    select("ollama");
+    select("openai");
+    expect(model().value).toBe("other-vision-model");
+    expect(vision().checked).toBe(false);
+  });
+
+  it("never infers permission to share screenshots from permission to send status labels", async () => {
+    api.decisionDestinations.push(["openai", ""]);
+    await open("privacy");
+    select("openai");
+    change(model(), "example");
+    expect(vision().closest("label")?.textContent).toContain("https://api.openai.com/v1");
+    expect(vision().closest("label")?.textContent).toContain("API charges may apply");
+    change(consent(), true);
+    await apply();
+    expect(api.settings.decisionVision).toBe(false);
+    expect(enabled().closest("label")?.textContent).toContain("Screenshots off");
+    vision().click();
+    await apply();
+    expect(api.settings.decisionVision).toBe(false);
+    expect(text()).toContain("Review and allow sharing");
+    change(consent(), true);
+    await apply();
+    expect(api.settings.decisionVision).toBe(true);
+    api.decisionKeyStatus = async () => { throw Error("Turning this off must work without the keychain"); };
+    revoke().click();
+    await flush();
+    expect(vision().checked).toBe(false);
+    expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: "openai", decisionModel: "example" });
+  });
+
+  it("drops screenshot consent on edits to the provider, model or endpoint", async () => {
+    await open("privacy");
+    select("ollama");
+    change(model(), "local");
+    change(vision(), true);
+    select("custom");
+    expect(vision().checked).toBe(false);
+    change(address(), "http://localhost:8080/v1");
+    change(model(), "model1");
+    change(vision(), true);
+    change(address(), "http://localhost:8081/v1");
+    expect(vision().checked).toBe(false);
+    change(vision(), true);
+    change(model(), "model2");
+    expect(vision().checked).toBe(false);
+    change(vision(), true);
+    model().value = "model3"; // An autofill can change a value without an input event.
+    await apply();
+    expect(api.saved).toEqual([]);
+    expect(vision().checked).toBe(false);
+    expect(text()).toContain("Review screenshot sharing");
+  });
+
+  it("does not show a revoked permission as off when the save fails", async () => {
+    Object.assign(api.settings, { decisionProvider: "ollama", decisionModel: "local", decisionVision: true });
+    await open("privacy");
+    api.rejectWith = "Could not save";
+    revoke().click();
+    await flush();
+    expect(vision().checked).toBe(true);
+    expect(revoke().hidden).toBe(false);
+    expect(text()).toContain("Could not save");
+  });
+
+  it("keeps screenshot sharing off when a main model save overlaps revocation", async () => {
+    Object.assign(api.settings, { decisionProvider: "ollama", decisionModel: "local", decisionVision: true });
+    await open("privacy");
+    const save = api.save.bind(api);
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    api.save = async (next) => {
+      if (next.model.provider === DEFAULTS.model.provider) await blocked;
+      await save(next);
+    };
+    revoke().click();
+    await view.show("models");
+    button("Use Demo").click();
+    await flush();
+    release();
+    await flush();
+    expect(api.saved.map(({ decisionVision }) => decisionVision)).toEqual([false, false]);
+    expect(api.settings.model.provider).toBe("demo");
   });
 
   it.each(["ollama", "lmstudio"])("saves %s separately and keeps the current on/off choice", async (id) => {

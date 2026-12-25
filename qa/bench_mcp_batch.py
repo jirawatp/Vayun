@@ -7,6 +7,7 @@ The external check is a mock socket reply with no inference or HTTP latency.
 """
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 from statistics import median
@@ -25,16 +26,28 @@ from openskydive_bridge.scope import EveryApp
 from openskydive_bridge.session import Session
 from tests.fake_app import FakeApp
 from tests.test_driving import Desk, NoModel, command
+from tests.test_window_frames import png
 
-METHODS = ("act+observe", "run_plan", "plan+local", "plan+mock")
+METHODS = ("act+observe", "run_plan", "plan+local", "plan+mock", "plan+vision")
 LABELS = ("One", "Two", "Three", "Four")
 CLICKS = [f'computer.app("Display").element({i}).click()' for i in range(1, 5)]
-STEPS = [
+FIXED = [
     {"kind": "click", "element": i, "label": label, "title": f"Choose {label}",
      "expect": {"kind": "tree_text", "text": "text " + "1234"[:i]}}
     for i, label in enumerate(LABELS, 1)
 ]
 WINDOWS = 'print(computer.list_windows(app_name="Display"))'
+IMAGE = 'computer.app("Display").read(view="image")'
+PICTURE = base64.b64encode(png()).decode()
+# Alternate the positions of the intended and decoy actions. The model is a scripted
+# fixture, so this measures transport and verification only, never visual accuracy.
+VISUAL = [
+    {"kind": "choose", "goal": "Select the matching button", "options": [
+        {"when": "The sample is dark", "action": action},
+        {"when": "The sample is light", "action": FIXED[(i + 1) % 4]},
+    ][::(1 if i % 2 == 0 else -1)]}
+    for i, action in enumerate(FIXED)
+]
 TREES = {'computer.app("Display").read(view="tree", full=True)',
          "computer.app('Display').read()", "computer.app('Display').read(full=True)"}
 
@@ -45,6 +58,11 @@ class Display(Desk):
     async def call(self, title, code):
         # Only inspect the request string. Nothing received over the socket is executed.
         self.calls.append(code)
+        if code == IMAGE:
+            caption = ('Image 1.1\nImage: window 300x200 px\nWindow 0: "Example", App: Display\n'
+                       'Window state (independent samples during capture): onScreen=true; ownerForeground=true.')
+            return {"content": [{"type": "text", "text": caption},
+                                {"type": "image", "mimeType": "image/png", "data": PICTURE}], "isError": False}
         if code in TREES:
             buttons = "".join(f"{i} button {label}\n" for i, label in enumerate(LABELS, 1))
             status = "Ready" if len(self.value) % 2 else "พร้อม"
@@ -68,7 +86,7 @@ class Inbox(list):
 
     def append(self, message):
         super().append(message)
-        if message["type"] in ("step", "plan_step", "decision_check"):
+        if message["type"] in ("step", "plan_step", "decision_check", "vision_check"):
             self.queue.put_nowait(message)
 
 
@@ -83,6 +101,11 @@ async def relay(queue, app, session, questions, scenario):
                 questions.append(message.fields["step_id"])
                 allow = not (scenario == "skip" and len(questions) == 2)
                 await session.handle(command("answer", task=app.task, id=message.fields["id"], allow=allow))
+        elif message["type"] == "vision_check":
+            assert message["step"] == app.steps()[-1][0] and app.steps()[-1][-1] == IMAGE
+            assert all(set(option) == {"kind", "when"} for option in message["options"])
+            which = next(i for i, item in enumerate(message["options"], 1) if item["when"] == "The sample is dark")
+            await app.raw(json.dumps({"type": "vision_result", "id": message["id"], "task": app.task, "choice": which}))
         elif message["type"] == "decision_check":
             assert message["labels"] in (["Ready"], ["พร้อม"])
             assert message["step"] == app.steps()[-1][0] and message["task"] == app.task
@@ -95,6 +118,7 @@ async def relay(queue, app, session, questions, scenario):
 
 
 async def run(method, scenario="ok"):
+    steps = VISUAL if method == "plan+vision" else FIXED
     queue, desk, questions = asyncio.Queue(), Display(), []
     desk.scenario = scenario
     async with FakeApp() as app:
@@ -102,6 +126,8 @@ async def run(method, scenario="ok"):
         remote = RemoteControl(lambda: AppLink.open(Endpoint(app.port, app.token)),
                                scrub=for_caller(Redactor.from_env({})))
         provider = (lambda: DecisionChoice("ollama", "fixture")) if method == "plan+mock" else None
+        if method == "plan+vision":
+            provider = lambda: DecisionChoice("ollama", "fixture", vision=True)
         server = build_server(remote, tool_sets("drive"), local_checks=lambda: method == "plan+local",
                               decision_provider=provider)
         session = Session(NoModel(), queue.put_nowait, confirm_all=True, scope=EveryApp(),
@@ -127,7 +153,7 @@ async def run(method, scenario="ok"):
                 desk.calls.clear()
                 t0 = perf_counter()
                 if method == "act+observe":
-                    for i, (step, code) in enumerate(zip(STEPS, CLICKS), 1):
+                    for i, (step, code) in enumerate(zip(steps, CLICKS), 1):
                         status, _ = await call("act", title=step["title"], code=code, request_id=f"click-{i}")
                         if status["outcome"] == "not_run":
                             assert scenario == "skip"
@@ -139,13 +165,18 @@ async def run(method, scenario="ok"):
                             break
                         verified += 1
                 else:
-                    result, _ = await call("run_plan", app="Display", steps=STEPS, request_id="plan-1")
+                    result, _ = await call("run_plan", app="Display", steps=steps, request_id="plan-1")
                     verified = result["verified"]
                     assert result["complete"] is (scenario == "ok")
                     if scenario == "ok":
                         assert result["outcome"] == "verified"
-                        assert all(r.get("local_status") == ("ready" if method == "plan+local" else None)
-                                   for r in result["steps"])
+                        if method == "plan+vision":
+                            assert [r["choice"] for r in result["steps"]] == [
+                                next(n for n, option in enumerate(step["options"], 1)
+                                     if option["when"] == "The sample is dark") for step in steps
+                            ]
+                        local = method in ("plan+local", "plan+vision")
+                        assert all(r.get("local_status") == ("ready" if local else None) for r in result["steps"])
                     else:
                         assert result["steps"][-1]["result"] == ("refused" if scenario == "skip" else "check failed")
                 elapsed = (perf_counter() - t0) * 1000
@@ -160,11 +191,15 @@ async def run(method, scenario="ok"):
                 assert verified == len(desk.value) and not NoModel.called
                 decisions = sum(m["type"] == "decision_check" for m in app.received)
                 assert decisions == (len(desk.value) if method == "plan+mock" else 0)
+                if method == "plan+vision":
+                    decisions = sum(m["type"] == "vision_check" for m in app.received)
+                    assert decisions == len(attempted) and desk.calls.count(IMAGE) == 2 * decisions
                 if scenario == "ok":
                     order = ["read" if code in TREES else code for code in desk.calls if code != WINDOWS]
                     initial = [] if method == "act+observe" else ["read"]
                     checks = ["read", "read"] if method == "plan+mock" else ["read"]
-                    assert order == initial + [item for click in CLICKS for item in (click, *checks)]
+                    pre = [IMAGE, IMAGE, "read"] if method == "plan+vision" else []
+                    assert order == initial + [item for click in CLICKS for item in (*pre, click, *checks)]
                 reads = sum(code in TREES for code in desk.calls)
                 return (calls, len(sent), reads, desk.calls.count(WINDOWS), len(inputs), len(questions), decisions), elapsed
         finally:

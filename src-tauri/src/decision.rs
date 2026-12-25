@@ -1,5 +1,5 @@
-//! The optional MCP status classifier. The app chooses the endpoint and keeps its credentials.
-//! The only information a model may give the plan executor is one of four status words.
+//! Optional MCP status checks and visual choices. The app chooses the endpoint and keeps its
+//! credentials. Only a known status or a bounded option number can reach the plan executor.
 
 use std::fmt::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -10,6 +10,9 @@ use reqwest::{redirect, retry, Client, Request, Url};
 use serde_json::{json, Value};
 
 use crate::{keys::KeyVault, providers};
+
+mod vision;
+pub use vision::{choose, Vision};
 
 const BAD_ADDRESS: &str = "Enter an HTTPS base URL or a local HTTP address without credentials, query or fragment.";
 const BAD_MODEL: &str = "Enter a model ID of up to 128 characters, starting with a letter or digit.";
@@ -166,25 +169,32 @@ fn payload(provider: &str, model: &str, labels: &[String]) -> Option<Value> {
     {
         return None;
     }
+    let text = Value::String(serde_json::to_string(labels).ok()?);
+    Some(completion(provider, model, TASK, text))
+}
+
+fn completion(provider: &str, model: &str, instruction: &str, content: Value) -> Value {
     let mut body = json!({
         "model": model,
         "messages": [
-            {"role":"system", "content": TASK},
-            {"role":"user", "content": serde_json::to_string(labels).ok()?}
+            {"role":"system", "content": instruction},
+            {"role":"user"}
         ],
         "stream": false,
     });
+    // Move rather than clone the possibly large image.
+    body["messages"][1]["content"] = content;
     let limit = if provider == "openai" {
+        body["store"] = json!(false);
         "max_completion_tokens"
     } else {
         "max_tokens"
     };
     body[limit] = json!(16);
-    Some(body)
+    body
 }
 
-fn status(bytes: &[u8]) -> Option<&'static str> {
-    let data: Value = serde_json::from_slice(bytes).ok()?;
+fn assistant_text(data: &Value) -> Option<&str> {
     let [choice] = data["choices"].as_array()?.as_slice() else {
         return None;
     };
@@ -199,7 +209,11 @@ fn status(bytes: &[u8]) -> Option<&'static str> {
     {
         return None;
     }
-    match message["content"].as_str()?.trim() {
+    message["content"].as_str()
+}
+
+fn status(bytes: &[u8]) -> Option<&'static str> {
+    match assistant_text(&serde_json::from_slice(bytes).ok()?)?.trim() {
         "blocked" => Some("blocked"),
         "loading" => Some("loading"),
         "ready" => Some("ready"),
@@ -216,10 +230,27 @@ fn prepare(
     vault: &dyn KeyVault,
     current: impl Fn() -> bool,
 ) -> Option<Request> {
+    prepare_request(
+        provider,
+        address,
+        TIMEOUT,
+        || payload(provider, model, labels),
+        vault,
+        current,
+    )
+}
+
+fn prepare_request(
+    provider: &str,
+    address: &str,
+    timeout: Duration,
+    body: impl FnOnce() -> Option<Value>,
+    vault: &dyn KeyVault,
+    current: impl Fn() -> bool,
+) -> Option<Request> {
     let start = Instant::now();
     let endpoint = endpoint(provider, address).ok()?;
-    let body = payload(provider, model, labels)?;
-    let mut request = client()?.post(endpoint.url).json(&body);
+    let mut request = client()?.post(endpoint.url).json(&body()?);
     if let Some(account) = endpoint.account {
         let key = vault.get(&account).filter(|key| usable(key))?;
         request = request.bearer_auth(key);
@@ -227,14 +258,14 @@ fn prepare(
     if !current() {
         return None;
     }
-    let remaining = TIMEOUT.checked_sub(start.elapsed())?;
+    let remaining = timeout.checked_sub(start.elapsed())?;
     if remaining.is_zero() {
         return None;
     }
     request.timeout(remaining).build().ok()
 }
 
-async fn send(request: Request) -> Option<&'static str> {
+async fn send(request: Request) -> Option<Vec<u8>> {
     let mut response = client()?.execute(request).await.ok()?;
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > MAX_RESPONSE as u64) {
         return None;
@@ -246,7 +277,7 @@ async fn send(request: Request) -> Option<&'static str> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    status(&bytes)
+    Some(bytes)
 }
 
 /// Do not forward a server response, network error, label, credential or address to the MCP caller.
@@ -261,7 +292,7 @@ pub async fn check(
     let Some(request) = prepare(provider, address, model, labels, vault, current) else {
         return "unavailable";
     };
-    send(request).await.unwrap_or("unavailable")
+    send(request).await.as_deref().and_then(status).unwrap_or("unavailable")
 }
 
 #[cfg(test)]

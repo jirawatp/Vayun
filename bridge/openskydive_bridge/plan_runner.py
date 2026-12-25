@@ -219,11 +219,13 @@ class PlanRun:
         frames: FrameSource | None = None,
         checked_batch: bool = False,
         advise: Callable[[int, str, str, float], Awaitable[StatusHint | None]] | None = None,
+        choose: Callable[[dict, str], Awaitable[int]] | None = None,
     ):
         self._desktop = desktop
         self._checked_batch = checked_batch
         self._targets: dict[int, str] = {}
         self._advise = advise
+        self._choose = choose if checked_batch else None
         self._deadline = clock() + budget
         self._budget = budget
         self._frames = frames  # pictures of the window, for region_change
@@ -258,8 +260,22 @@ class PlanRun:
         end, stopped = "", False
         for number, step in enumerate(plan.steps, 1):
             self._rest = plan.steps[number - 1:]
+            choice = None
+            start = len(records)
             try:
-                if self._checked_batch and not self._shown:
+                if step.kind == "choose":
+                    if self._shown or self._choose is None:
+                        raise _Stop("not run: a visual choice needs an active Drive task")
+                    item = arguments["steps"][number - 1]
+                    try:
+                        choice = await self._within_budget(self._choose(item, self._tree))
+                    except Exception:
+                        raise _Stop("not run: visual check failed") from None
+                    if type(choice) is not int or not 1 <= choice <= len(item["options"]):
+                        raise _Stop("not run: no visual option chosen")
+                    step = await self._selected(plan.app, item["options"][choice - 1]["action"])
+                    self._rest = (step, *self._rest[1:])
+                elif self._checked_batch and not self._shown:
                     # The previous check may have revealed a different label or a password field.
                     try:
                         step = read_step(arguments["steps"][number - 1], self._tree)
@@ -278,6 +294,12 @@ class PlanRun:
                            "the rest were not. Read the new instruction and decide from the app as it is now.")
                 stopped = True
                 break
+            finally:
+                if plan.steps[number - 1].kind == "choose":
+                    if len(records) == start:
+                        records.append({"kind": "choose", "result": "not run"})
+                    if choice is not None and choice > 0:
+                        records[start]["choice"] = choice
         if self._shown and not stopped:
             outcome = Outcome("\n".join([*lines, f"{self._shown} Each step above was shown in turn; none ran, "
                                           "so no check was made. Finish with a one-line summary."]), records=records)
@@ -290,8 +312,23 @@ class PlanRun:
         outcome.app = plan.app
         return outcome
 
+    async def _selected(self, app: Selector, action: dict) -> Step:
+        """A model chooses an index only. Check the caller's target on both sides of the picture request."""
+        before = self._tree
+        try:
+            selected = read_step(action, before)
+            if selected.element is not None and not batch_label_matches(selected.label, element_label(before, selected.element)):
+                raise InvalidStep("target changed")
+            fresh = await self._read(app)
+            if _changed(before, fresh) or surprise(window_state(before), window_state(fresh)):
+                raise InvalidStep("app changed")
+            self._tree, self._fresh = fresh, True
+            return read_step(action, fresh)
+        except InvalidStep:
+            raise _Stop("not run: visual target missing or changed") from None
+
     async def _plan(self, arguments: object) -> Plan:
-        plan = read_plan(arguments, None)
+        plan = read_plan(arguments, None, choices=self._choose is not None)
         if self._checked_batch and plan.cut:
             raise InvalidStep(plan.cut)
         # One read before any step: the window's state, and the tree element numbers are checked against.
@@ -316,7 +353,7 @@ class PlanRun:
                 f"no window of {plan.app} is on screen: it is minimized, hidden or on another desktop space, "
                 "where the app's tree and background input are not to be trusted. Bringing it back changes what "
                 "the user has in front; do that with computer_use if the task needs it")
-        checked = read_plan(arguments, self._tree)
+        checked = read_plan(arguments, self._tree, choices=self._choose is not None)
         if self._checked_batch and checked.cut:
             raise InvalidStep(checked.cut)
         if self._checked_batch:

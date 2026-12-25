@@ -55,12 +55,14 @@ export interface Settings {
   keepHistory: boolean;
   mcpEnabled: boolean;
   mcpApprovals: boolean;
-  /** Enable optional status checks during an MCP plan. The client still chooses the steps. */
+  /** Enable the saved decision model for the client's MCP plans. */
   localDecisionModel: boolean;
   /** "builtin" is offline. A decision provider has its own model and credentials. */
   decisionProvider: string;
   decisionModel: string;
   decisionAddress: string;
+  /** Separate, default-off consent for window images in explicit choice steps. */
+  decisionVision: boolean;
   shortcuts: Record<string, string>;
   /** Draw each button's shortcut on it in the overlay. */
   showShortcutHints: boolean;

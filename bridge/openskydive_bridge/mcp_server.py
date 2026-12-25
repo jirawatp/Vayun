@@ -32,7 +32,8 @@ INSTRUCTIONS = (
     "Vayun is a desktop app that operates the user's desktop apps visibly, on the user's own screen, "
     "and shows each step in an overlay. There are two ways to use it. Drive: call begin, then observe and act "
     "with your own judgment. Use run_plan for a short sequence of known, labelled targets in one app "
-    "with a check after each step. You decide what to do next and when to finish. Hand off: run_task gives Vayun's own agent "
+    "with a check after each step. When the user enables visual choices, you can let their model pick among "
+    "options you supply for a choose step. You still plan and decide when to finish. Hand off: run_task gives Vayun's own agent "
     "a task in plain words and returns its result. "
     "Before a step that looks risky (sending, deleting, paying and the like) it asks the user in Vayun "
     "or their chosen MCP client. Wait for their decision. Never answer a form for them. "
@@ -160,6 +161,19 @@ class PlanStep(BaseModel):
     expect: PlanCheck
 
 
+class VisualOption(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    when: str = Field(min_length=1, max_length=180, description="Visible condition. Shared with the vision model.")
+    action: PlanStep = Field(description="Preplanned action with an exact tree_text check. Never sent as code.")
+
+
+class VisualChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    kind: Literal["choose"]
+    goal: str = Field(min_length=1, max_length=240, description="Short visual goal. Shared with the vision model.")
+    options: list[VisualOption] = Field(min_length=2, max_length=6)
+
+
 def _add_drive_tools(server: FastMCP, remote: RemoteControl, choice: Selection) -> None:
     # The caller's labels belong to this server's drive task only. Never send them to the desktop
     # or cache the original result, which may include a screenshot.
@@ -244,7 +258,7 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl, choice: Selection) 
             return _content(await remote.act(title, code, ask=_ask_user(server)))
 
     @server.tool()
-    async def run_plan(app: str, steps: list[PlanStep], request_id: str) -> dict[str, Any]:
+    async def run_plan(app: str, steps: list[PlanStep | VisualChoice], request_id: str) -> dict[str, Any]:
         """Run 1–12 checked steps in Vayun after begin and observe. You plan and judge the result.
 
         Use one open app by name. Every input needs its current element number and label.
@@ -252,6 +266,11 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl, choice: Selection) 
         For every step require expect={"kind":"tree_text","text":"text Saved"} for a new
         occurrence or {"kind":"screen_change"} for a changed tree. Prefer exact text.
         Mark sends, submissions, purchases, deletes, passwords and similar steps risky.
+        In Act mode, with visual choices enabled, up to 4 steps may instead be
+        {"kind":"choose","goal":"...","options":[{"when":"visible condition","action":{...}},...]}.
+        Give 2–6 alternatives, each a normal step with an exact tree_text check. The selected model
+        receives one app-window screenshot, goal, conditions and action kinds. Omit private details.
+        It may pick one option or abstain. A missing target, changed picture or uncertain result stops the plan.
         Each step keeps its own permission check. Never supply a person's answer.
         Use one unique opaque request_id per plan (1–64 ASCII letters, digits, . _ -).
         Reuse that ID on a retry. On interruption, refusal or failed check, stop and observe
@@ -386,7 +405,7 @@ def decision_provider(path: Path) -> DecisionChoice | None:
         return None
     if (provider == "custom" and not address.strip()) or (provider != "custom" and address):
         return None
-    return DecisionChoice(provider, model, address)
+    return DecisionChoice(provider, model, address, vision=preferences.get("decisionVision") is True)
 
 
 def local_checks_enabled(path: Path) -> bool:

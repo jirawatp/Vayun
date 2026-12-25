@@ -142,6 +142,9 @@ pub struct Settings {
     pub decision_model: String,
     #[serde(deserialize_with = "known_or_default")]
     pub decision_address: String,
+    /// Separate explicit consent to share a plan window with the chosen model.
+    #[serde(deserialize_with = "known_or_default")]
+    pub decision_vision: bool,
     /// Only the shortcuts a person changed; the rest come from the platform defaults.
     pub shortcuts: BTreeMap<String, String>,
     /// Draw each button's shortcut on it in the overlay.
@@ -224,6 +227,7 @@ impl Default for Settings {
             decision_provider: "builtin".into(),
             decision_model: String::new(),
             decision_address: String::new(),
+            decision_vision: false,
             shortcuts: BTreeMap::new(),
             show_shortcut_hints: true,
             check_updates: false,

@@ -694,6 +694,7 @@ body {
 .decision-picker { overflow-wrap: anywhere; }
 .decision-consent:not([hidden]) { display: flex; align-items: start; gap: 8px; margin-top: 12px; font-size: 13px; line-height: 1.5; }
 .decision-consent input { flex: none; }
+.vision-consent .hint { display: block; margin-top: 3px; }
 
 /* ---- the providers with the keys found, in setup on Windows and Linux ------- */
 .provider-list { font-size: 13px; }

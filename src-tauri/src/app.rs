@@ -840,9 +840,13 @@ fn save_settings(
 fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) -> Result<Settings, String> {
     match label {
         SETTINGS => {
+            if settings.decision_vision && settings.decision_provider == "builtin" {
+                return Err("Select a vision-capable model before allowing window images.".into());
+            }
             if settings.decision_provider != before.decision_provider
                 || settings.decision_address != before.decision_address
                 || settings.decision_model != before.decision_model
+                || (settings.decision_vision && !before.decision_vision)
                 || (settings.local_decision_model && !before.local_decision_model)
             {
                 crate::decision::validate(
@@ -859,6 +863,7 @@ fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) ->
             settings.pause_on_input = before.pause_on_input;
             settings.mcp_approvals = before.mcp_approvals;
             settings.local_decision_model = before.local_decision_model;
+            settings.decision_vision = before.decision_vision;
             settings.decision_provider.clone_from(&before.decision_provider);
             settings.decision_model.clone_from(&before.decision_model);
             settings.decision_address.clone_from(&before.decision_address);
@@ -1953,16 +1958,43 @@ fn wait_for_client(app: AppHandle, form: remote::Form) {
 
 fn same_adviser(before: &Settings, after: &Settings) -> bool {
     remote::decision_enabled(before) == remote::decision_enabled(after)
+        && before.decision_vision == after.decision_vision
         && before.decision_provider == after.decision_provider
         && before.decision_address == after.decision_address
         && before.decision_model == after.decision_model
 }
 
-/// Claim the observation once. A slow keychain or provider must never block Stop on the MCP reader.
-fn check_status(app: AppHandle, check: remote::DecisionCheck, reply: Reply, ticket: u64) {
-    static SLOT: Mutex<()> = Mutex::new(());
+// A slow keychain or provider must never block Stop on the MCP reader or queue paid requests.
+static DECISION_SLOT: Mutex<()> = Mutex::new(());
+
+fn choose_action(app: AppHandle, check: remote::VisionCheck, reply: Reply, request: remote::VisualRequest) {
     tauri::async_runtime::spawn_blocking(move || {
-        let Ok(_slot) = SLOT.try_lock() else { return reply.send(&check.result("unavailable")) };
+        let Ok(_slot) = DECISION_SLOT.try_lock() else { return reply.send(&check.result(-1)) };
+        let core = app.state::<Core>();
+        let settings = core.store.load();
+        let current = || {
+            let saved = core.store.load();
+            same_adviser(&settings, &saved)
+                && core.remote.lock().unwrap().as_ref().is_some_and(|hub| hub.viewing(&check, &reply, &request, &saved))
+        };
+        if !current() {
+            return reply.send(&check.result(-1));
+        }
+        let index = tauri::async_runtime::block_on(crate::decision::choose(
+            &settings.decision_provider,
+            &settings.decision_address,
+            &settings.decision_model,
+            crate::decision::Vision { image: &request.image, goal: &check.goal, options: &check.options },
+            &SystemVault,
+            current,
+        ));
+        reply.send(&check.result(if current() { index } else { -1 }));
+    });
+}
+
+fn check_status(app: AppHandle, check: remote::DecisionCheck, reply: Reply, ticket: u64) {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(_slot) = DECISION_SLOT.try_lock() else { return reply.send(&check.result("unavailable")) };
         let core = app.state::<Core>();
         let settings = core.store.load();
         let current = || {
@@ -2020,6 +2052,14 @@ fn set_remote(app: &AppHandle, on: bool) {
         let Some(hub) = server.as_ref() else { return };
         if core.bar_inbox.lock().unwrap().generation() != generation {
             return;
+        }
+        if let RemoteAction::Vision(check) = action {
+            let request = hub.take_vision(&check, &reply);
+            drop(server);
+            return match request {
+                Some(request) => choose_action(handle.clone(), check, reply, request),
+                None => reply.send(&check.result(-1)),
+            };
         }
         if let RemoteAction::Decision(check) = action {
             let ticket = hub.take_check(&check, &reply);
@@ -2474,6 +2514,29 @@ mod tests {
         assert_eq!(settings_from_page(WELCOME, changed.clone(), &before).unwrap(), before);
         for label in [BAR, MASCOT, INK] {
             assert!(settings_from_page(label, changed.clone(), &before).is_err());
+        }
+    }
+
+    #[test]
+    fn screenshot_permission_is_separate_from_status_checks_and_scoped_to_the_adviser() {
+        let old: Settings = serde_json::from_str(
+            r#"{"mcpEnabled":true,"localDecisionModel":true,"decisionProvider":"ollama","decisionModel":"fixture"}"#,
+        ).unwrap();
+        assert!(remote::decision_enabled(&old));
+        assert!(!old.decision_vision);
+        let active = Settings { decision_vision: true, ..old.clone() };
+        assert_eq!(settings_from_page(WELCOME, active.clone(), &old).unwrap(), old);
+        assert_eq!(settings_from_page(SETTINGS, active.clone(), &old).unwrap(), active);
+        assert_eq!(settings_from_page(WELCOME, old.clone(), &active).unwrap(), active);
+        assert_eq!(serde_json::to_value(&active).unwrap()["decisionVision"], true);
+        assert!(!old.restarts_bridge(&active));
+        assert!(!same_adviser(&active, &old));
+        assert!(!same_adviser(&active, &Settings { decision_model: "other".into(), ..active.clone() }));
+        let invalid = Settings { decision_vision: true, ..Settings::default() };
+        assert!(settings_from_page(SETTINGS, invalid, &old).is_err());
+        for malformed in ["true", "yes"] {
+            let s: Settings = serde_json::from_value(serde_json::json!({"decisionVision":malformed})).unwrap();
+            assert!(!s.decision_vision);
         }
     }
 

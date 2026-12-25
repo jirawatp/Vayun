@@ -217,11 +217,30 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
   /** Looks again, on the open Models page, which modes can be picked: a key may have been saved elsewhere. */
   let refreshModes = async (): Promise<void> => {};
 
-  const save = async (next: Settings, where: HTMLElement): Promise<boolean> => {
+  // Every save replaces the whole file. Build the snapshot at the front of one queue, even
+  // across panes, so a model edit cannot undo a pending change to screenshot permission.
+  let pending: Promise<void> | undefined;
+  const write = (patch: Partial<Settings>): Promise<void> => {
+    const persist = async () => {
+      try {
+        await api.save({ ...settings, ...patch });
+        settings = { ...settings, ...patch };
+      } catch (error) {
+        // The file may have been saved even if the running bridge could not receive the new switches.
+        settings = await api.load().catch(() => settings);
+        throw error;
+      }
+    };
+    const saved = pending ? pending.then(persist) : persist();
+    const done = () => { if (pending === queued) pending = undefined; };
+    const queued = saved.then(done, done);
+    pending = queued;
+    return saved;
+  };
+  const save = async (patch: Partial<Settings>, where: HTMLElement): Promise<boolean> => {
     clearAlert(where);
     try {
-      await api.save(next);
-      settings = next;
+      await write(patch);
       return true;
     } catch (error) {
       where.append(alert(messageOf(error)));
@@ -231,13 +250,6 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
 
   type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "voiceApprovals" | "earlyStart" |
     "keepHistory" | "mcpEnabled" | "mcpApprovals" | "localDecisionModel" | "micOn" | "showShortcutHints" | "checkUpdates";
-  // Each save replaces the whole file. Queue switch edits, building the snapshot only when its turn arrives.
-  let switchSaves = Promise.resolve();
-  const savePrivacy = (patch: Partial<Settings>, where: HTMLElement): Promise<boolean> => {
-    const saved = switchSaves.then(() => save({ ...settings, ...patch }, where));
-    switchSaves = saved.then(() => {});
-    return saved;
-  };
   const toggle = (label: string, key: Switch, hint: string, where: HTMLElement) => {
     const input = el("input", { type: "checkbox" });
     input.checked = settings[key];
@@ -246,16 +258,9 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       const checked = input.checked;
       const edit = ++latest;
       clearAlert(where);
-      switchSaves = switchSaves.then(async () => {
-        try {
-          await api.save({ ...settings, [key]: checked });
-          settings = { ...settings, [key]: checked };
-        } catch (error) {
-          // The file may have been saved even if the running bridge could not receive the new switches.
-          settings = await api.load().catch(() => settings);
-          if (edit === latest) input.checked = settings[key];
-          where.append(alert(messageOf(error)));
-        }
+      void write({ [key]: checked }).catch((error: unknown) => {
+        if (edit === latest) input.checked = settings[key];
+        where.append(alert(messageOf(error)));
       });
     });
     return field(label, input, hint);
@@ -330,7 +335,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       const modes = await createTaskModes({
         api,
         settings: () => settings,
-        pick: (taskModel) => save({ ...settings, taskModel }, into),
+        pick: (taskModel) => save({ taskModel }, into),
       });
       refreshModes = () => modes.refresh();
       const heading = el("h3");
@@ -349,9 +354,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
             await modes.refresh();
           },
           saveModel: async (change) => {
-            const next = { ...settings, ...change };
-            await api.save(next);
-            settings = next;
+            await write(change);
             syncModels();
             clearAlert(into);
           },
@@ -367,7 +370,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       );
       picker.addEventListener("input", () => (saved.textContent = ""));
       demo.addEventListener("click", async () => {
-        if (await whileLocked(demo, () => save({ ...settings, model: DEMO_MODEL }, into))) await show("models");
+        if (await whileLocked(demo, () => save({ model: DEMO_MODEL }, into))) await show("models");
       });
       syncModels();
       into.append(
@@ -386,9 +389,9 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       into.append(
         toggle("Show mascot", "showMascot", "The mascot shows how the task is going. Click it to open the bar, drag it anywhere, or right-click it to hide it until the next start. Turn this off and on to bring it back sooner.", into),
         segments("appearance", "Bar position", barPlaces(api.platform()), settings.appearance,
-          (appearance) => void save({ ...settings, appearance }, into), api.platform() === "linux" ? "On Linux the bar opens at the top of the screen either way." : "Where the bar opens."),
+          (appearance) => void save({ appearance }, into), api.platform() === "linux" ? "On Linux the bar opens at the top of the screen either way." : "Where the bar opens."),
         segments("defaultView", "While a task runs", VIEWS, settings.defaultView,
-          (defaultView) => void save({ ...settings, defaultView }, into),
+          (defaultView) => void save({ defaultView }, into),
           "Applies to the next task you send. The open shortcut switches a running task to all steps."),
       );
       const micLabel = "Microphone on when the bar opens";
@@ -398,7 +401,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       language.replaceChildren(...LANGUAGES.map(([value, label]) => el("option", { value }, [label])));
       language.value = settings.language ?? "auto";
       language.addEventListener("change", async () => {
-        if (!(await save({ ...settings, language: language.value as Language }, into))) language.value = settings.language ?? "auto";
+        if (!(await save({ language: language.value as Language }, into))) language.value = settings.language ?? "auto";
       });
       into.append(
         el("h3", {}, ["Language"]),
@@ -414,7 +417,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
       const bindings = (await api.bindings()) as Bindings;
       const platform = api.platform();
       const store = async (shortcuts: Record<string, string>): Promise<void> => {
-        if (await save({ ...settings, shortcuts }, into)) await show("shortcuts");
+        if (await save({ shortcuts }, into)) await show("shortcuts");
       };
       const record = (action: Action, pressed: string): void => {
         into.querySelector("[role=alert]")?.remove();
@@ -494,7 +497,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
         ...privateModeRows({
           settings,
           running: () => api.runningApps(),
-          change: (patch) => savePrivacy(patch, into),
+          change: (patch) => save(patch, into),
           reshow: () => void show("privacy"),
           failed: (message) => into.append(alert(message)),
         }),
@@ -511,7 +514,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           api,
           settings: () => settings,
           toggle: (label, hint) => toggle(label, "localDecisionModel", hint, into),
-          apply: (patch) => savePrivacy(patch, into),
+          apply: (patch) => save(patch, into),
         }),
       );
     },

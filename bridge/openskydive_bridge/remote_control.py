@@ -17,6 +17,7 @@ from .remote_state import DONE, FAILED, STOPPED, WORKING, RemoteState, TaskView
 ACCEPT_TIMEOUT = 5.0
 WAIT_TIMEOUT = 600.0
 DECISION_TIMEOUT = 1.8
+VISION_TIMEOUT = 9.0
 DECISIONS = ("loading", "blocked", "ready", "unknown", "unavailable")
 BUSY = "Vayun is busy with another task"
 NO_ANSWER = "Vayun did not answer in time; check the app"
@@ -113,9 +114,10 @@ class RemoteControl:
         self._link: AppLink | None = None
         self._reply: dict[str, Any] | None = None
         self._driven: TaskView | None = None
+        self._driven_mode = ""
         self._awaited: dict[str, dict[str, Any] | None] = {}
-        self._decision: tuple[str, str] | None = None
-        self._hint: str | None = None
+        self._decision: tuple[str, str, str] | None = None
+        self._hint: str | int | None = None
         self._following: asyncio.Task | None = None
         self._changed = asyncio.Condition()
         self._connecting = asyncio.Lock()
@@ -146,6 +148,7 @@ class RemoteControl:
         async with self._starting:
             view = await self._start(await self._linked(), "begin", text.strip(), mode)
         self._driven = view
+        self._driven_mode = mode
         return {"task": view.id, "mode": mode, "phase": view.phase}
 
     async def act(self, title: str, code: str, *, ask: Ask | None = None,
@@ -197,7 +200,29 @@ class RemoteControl:
                           content, answer["id"])
 
     async def decision_check(self, view: TaskView, step: str, labels: list[str], remaining: float) -> str:
-        """Ask the owning app for one advisory state. Never reopen a lost link or retry a paid call."""
+        if not 1 <= len(labels) <= 4 or any(self._scrub(label) != label for label in labels):
+            return "unknown"
+        result = await self._ask_model(view, step, "decision", {"labels": labels}, min(remaining, DECISION_TIMEOUT))
+        return result if isinstance(result, str) else "unavailable"
+
+    def can_choose(self, view: TaskView) -> bool:
+        return self._driven_mode == "act" and self._driven is view
+
+    def safe_description(self, text: str) -> bool:
+        return bool(text.strip()) and text.isprintable() and self._scrub(text) == text
+
+    async def vision_check(self, view: TaskView, step: str, goal: str, options: list[dict]) -> int:
+        """The app already has the window picture. Only send the descriptions and action kinds."""
+        if not self.can_choose(view) or not self.safe_description(goal) or not 2 <= len(options) <= 6:
+            return -1
+        choices = [{"kind": o["action"]["kind"], "when": o["when"]} for o in options]
+        if not all(self.safe_description(o["when"]) for o in choices):
+            return -1
+        result = await self._ask_model(view, step, "vision", {"goal": goal, "options": choices}, VISION_TIMEOUT)
+        return result if type(result) is int and 0 <= result <= len(choices) else -1
+
+    async def _ask_model(self, view: TaskView, step: str, kind: str, fields: dict, timeout: float) -> str | int | None:
+        """Ask on the owning connection only. Never reopen a lost link or retry a paid call."""
         link = self._link
         epoch = view.interruptions
 
@@ -205,21 +230,18 @@ class RemoteControl:
             return (not self.connected or self._link is not link or self._driven is not view
                     or self.state.current is not view or view.phase != WORKING or view.interruptions != epoch)
 
-        if link is None or interrupted() or not step or self._decision is not None or remaining <= 0:
-            return "unavailable"
-        if not 1 <= len(labels) <= 4 or any(self._scrub(label) != label for label in labels):
-            return "unknown"
+        if link is None or interrupted() or not step or self._decision is not None or timeout <= 0:
+            return None
         identity = uuid4().hex
-        self._decision = (view.id, identity)
+        self._decision = (kind + "_result", view.id, identity)
         try:
-            async with asyncio.timeout(min(remaining, DECISION_TIMEOUT)):
-                await link.send({"type": "decision_check", "task": view.id, "id": identity,
-                                 "step": step, "labels": labels})
+            async with asyncio.timeout(timeout):
+                await link.send({"type": kind + "_check", "task": view.id, "id": identity, "step": step, **fields})
                 async with self._changed:
                     await self._changed.wait_for(lambda: self._hint is not None or interrupted())
-                return self._hint if self._hint and not interrupted() else "unavailable"
+                return None if interrupted() else self._hint
         except (AppUnavailable, TimeoutError):
-            return "unavailable"
+            return None
         finally:
             self._decision = self._hint = None
 
@@ -326,9 +348,14 @@ class RemoteControl:
         await self._note(self.state.lost)
 
     def _take(self, message: dict[str, Any]) -> None:
-        if message.get("type") == "decision_result":
-            if (self._decision == (message.get("task"), message.get("id")) and self._hint is None
-                    and message.keys() == {"type", "task", "id", "state"}):
+        if message.get("type") in ("decision_result", "vision_result"):
+            if self._decision != (message["type"], message.get("task"), message.get("id")) or self._hint is not None:
+                return
+            if message["type"] == "vision_result":
+                value = message.get("choice")
+                exact = message.keys() == {"type", "task", "id", "choice"}
+                self._hint = value if exact and type(value) is int else -1
+            elif message["type"] == "decision_result" and message.keys() == {"type", "task", "id", "state"}:
                 state = message["state"]
                 self._hint = state if state in DECISIONS else "unavailable"
         elif is_event(message):

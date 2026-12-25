@@ -93,7 +93,8 @@ Changing MCP during a task leaves the running bridge in place.
 
 Connect a fresh MCP session after upgrading. With `--tools drive` the client should list
 seven tools including `task_status` and `stop`. Use `begin`, then `observe` the open app.
-The main model chooses all actions, the expected result of each one, and when to finish.
+The main model defines the allowed actions, expected results and when to finish. It can let a
+[vision model choose a branch](#letting-a-vision-model-choose-the-next-action) within that plan.
 Use `run_plan` for 1–12 steps in one named app when the controls are already visible.
 Use `act` for an individual action that needs a new decision, a screenshot or coordinates.
 
@@ -149,7 +150,7 @@ a test call. A change during a pending request can interrupt the plan. Observe b
 Private mode disables both kinds of checks. See [Privacy](privacy.md#decision-model-for-mcp-plans)
 for destinations and the data sent.
 
-External models receive up to four newly visible short status, progress or alert messages per step.
+During text checks, external models receive up to four newly visible short status, progress or alert messages per step.
 No matching labels means no call. Pick a fast, already loaded model that can answer with one word
 within 1.5 seconds. Each step permits one model request. A fresh observation follows a positive
 or uncertain answer. During a loading wait, Vayun checks subsequent changes locally.
@@ -160,6 +161,76 @@ Inspect `steps[].local_status` for a built-in hint and `steps[].decision_status`
 `loading` allows rechecking within the original timeout. `blocked` stops the plan for review.
 `ready` and `unknown` still require the caller's original check. Prefer a specific `tree_text`
 for success. A change alone can also mean that an error appeared.
+
+### Letting a vision model choose the next action
+
+Codex remains the planner. For a branch that depends on what the app looks like, give
+`run_plan` a `choose` step. Each option describes a visible condition and exactly one action
+the planner is willing to take. The saved model gets to select an option, or abstain.
+Regular `run_plan` steps continue to work without sharing an image with the decision model.
+
+1. In **Settings → Privacy and safety → MCP decision model**, select a server and an image-capable
+   model ID. The server must accept an inline PNG through Chat Completions `image_url`.
+2. Check **Allow window screenshots for action choices** for that destination. Review the
+   [data sent to the model](privacy.md#decision-model-for-mcp-plans), then click **Apply model**.
+   Enable **Use the saved model for MCP plans**. The two permissions are independent.
+3. Start a Drive task in Act mode and observe the target app. Supply its exact display name
+   and the actual observed element numbers and labels. Use **Turn off screenshots now** to revoke
+   image sharing without changing providers or keys.
+
+For **OpenAI**, the picker suggests [`gpt-5.4-mini`](https://developers.openai.com/api/docs/models/gpt-5.4-mini)
+when selecting a new model. You can edit the model ID. Paste your OpenAI API key into the decision
+model's **API key** field. Review the separate checkboxes for sharing status labels and window images
+before applying. No Codex credentials are used. OpenAI calls use Chat Completions with `store: false`.
+
+For example, suppose the preview has an icon indicating whether it contains a chart or table.
+The caller can supply the following plan for a fictional export dialog. The model chooses the
+format. Codex still decides whether to save or send the file.
+
+```json
+{
+  "app": "Report Viewer",
+  "request_id": "format-01",
+  "steps": [
+    {
+      "kind": "choose",
+      "goal": "Select the export format that matches the preview.",
+      "options": [
+        {
+          "when": "The preview shows a table with rows and columns.",
+          "action": {
+            "kind": "click", "title": "Select CSV", "element": 7, "label": "CSV",
+            "expect": {"kind": "tree_text", "text": "Format selected CSV"}
+          }
+        },
+        {
+          "when": "The preview shows a bar chart.",
+          "action": {
+            "kind": "click", "title": "Select PNG", "element": 9, "label": "PNG",
+            "expect": {"kind": "tree_text", "text": "Format selected PNG"}
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+- Each plan allows up to four `choose` steps within the normal twelve-step limit. Each has 2–6 options,
+  a short `goal` (up to 240 characters) and distinct `when` descriptions (up to 180 characters).
+  Use ordinary actions and an exact `tree_text` check. Nested choices, arbitrary code and coordinates
+  are rejected. Omit passwords and sensitive data from the goal and conditions.
+- The model gets one image of the named window and one request. It may answer with a one-based
+  option number or `0` for review. The calling agent can inspect `steps[].choice`. The decision model
+  cannot create commands, approve them or finish the task. The usual permission checks still apply.
+- Before an input, Vayun takes another picture locally and checks the window and target again. A
+  changing animation or cursor can prevent a match. The selected action still has to satisfy the
+  caller's expected text. Stop and observe if Vayun reports a mismatch, abstention, timeout or
+  interruption. Earlier verified actions remain in effect. A pending choice can be invalidated
+  by changing settings. No automatic API retries or input retries are made.
+- Visual choices require a visible, unambiguous window, a complete app tree and a driver-supplied
+  window PNG. They are unavailable in Private, Dry and Guide modes or with the built-in text
+  classifier. Use a model that can respond within eight seconds. Test with non-sensitive data.
 
 ## Where to answer a permission question
 
