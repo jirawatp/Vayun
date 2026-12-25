@@ -80,6 +80,28 @@ late answer. The final checks require a cancellation response and no approval fr
 late answer. An initial harness run failed when the process count omitted the Python
 console host. That run contributed no timing sample.
 
+### Repeat with the rebuilt default executable
+
+After the background load decreased, the [normal release rebuilt from the same source](../qa/handoff/rebuilt-default.json)
+and [the same Rust candidate](../qa/handoff/rebuilt-native.json) ran back to back, five trials each.
+The newly built default executable matched the pre-migration size. The installed executable
+was left untouched. The same comparator again blocked the change on size and first status.
+
+| Metric | Default | Rust handoff |
+| --- | ---: | ---: |
+| Startup and discovery median / p95, ms | 673.05 / 701.17 | 76.02 / 82.92 |
+| First status median / p95, ms | 3.215 / 3.825 | 3.361 / 3.993 |
+| Warm status median / p95, ms | 1.540 / 2.014 | 0.084 / 0.148 |
+| Dry task start median / p95, ms | 2.215 / 2.912 | 0.469 / 0.866 |
+| Stop median / p95, ms | 2.043 / 2.932 | 0.399 / 0.517 |
+| Shutdown median / p95, ms | 85.875 / 120.104 | 4.690 / 6.247 |
+| Median private MiB at 1 / 2 / 4 clients | 49.61 / 99.20 / 198.30 | 3.03 / 6.06 / 12.12 |
+| Median cumulative CPU ms at 4 clients | 2468.75 | 109.38 |
+
+The additional 0.145 ms in median first status is small and sensitive to scheduling. It
+still fails the agreed per-operation check. Repeat it with separate timings for endpoint
+lookup, TCP connect, authentication and delivery before considering rollout.
+
 ## Colour search
 
 The measured change is in [colour search](../bridge/openskydive_bridge/color_block.py).
