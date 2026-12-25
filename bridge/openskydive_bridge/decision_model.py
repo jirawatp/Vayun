@@ -1,4 +1,4 @@
-"""Offline hints from new accessibility status labels during an MCP plan.
+"""Offline hints and the narrow set of new status labels eligible for a selected provider.
 
 The classifier is a nearest-neighbour model over character trigrams. It understands a
 small vocabulary of English and Thai UI messages. Its output is never proof of a step
@@ -6,7 +6,22 @@ or a substitute for checking a target. Only synthetic examples are cached.
 """
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from functools import cache
+
+
+@dataclass(frozen=True, repr=False)
+class DecisionChoice:
+    """Compare the saved choice across an in-flight check. Never send it to the caller."""
+
+    provider: str
+    model: str = ""
+    address: str = ""
+
+
+BUILTIN = DecisionChoice("builtin")
+Selection = Callable[[], DecisionChoice | None]
 
 
 # Negative examples help separate status messages from similarly worded labels.
@@ -47,16 +62,25 @@ _EXAMPLES = {
 _MAX_TREE = 131_072
 _ROLE = re.compile(r"(?:\d+|\[\d+\])\s+(.+)")
 _STATUS = re.compile(r"(?:status(?: ?bar)?|progress ?(?:bar|indicator)|alert|static ?text|text|label|notification)\s+(.+)")
+_EXPLICIT = re.compile(r"(?:status(?: ?bar)?|progress ?(?:bar|indicator)|alert|notification)\s+(.+)", re.I | re.ASCII)
+_SHAREABLE = re.compile(r"[A-Za-z\u0e01-\u0e3a\u0e40-\u0e4e ]+(?: (?:100|[0-9]{1,2})%)?")
+_SENSITIVE = re.compile(
+    r"[a-z]{20}|\b(?:password|passcode|secret|bearer|token|credential|key|pin|otp|code|login|email|address|"
+    r"account|card|phone|user|username|name|balance|payment|recipient|welcome|history|log)\b"
+    r"|รหัส|คีย์|ความลับ|บัญชี|ชื่อ|ที่อยู่|โทรศัพท์|อีเมล|บัตร|ยอดเงิน|ประวัติ"
+)
+_FULL = re.compile(r"^Tree: full\b", re.M)
 _IGNORE = re.compile(
     r"(?:text ?(?:field|box|area)|edit(?:able)?|password|input|combobox|search ?box|log)\b"
     r"|(?:document|list|group|region|pane) (?:history|log|ประวัติ)"
 )
+_PRIVATE_PARENT = re.compile(r"^(?:edit|log)|history|ประวัติ| log")
 _PERCENT = re.compile(r"\s*\d{1,3}\s*%$")
 _PARTIAL = re.compile(r"^[ \t]*Tree: *(?:diff|unchanged|unavailable)\b", re.I | re.M)
 _NEGATIVE = re.compile(r"\b(?:not|no|never|cannot|error|failed|unable)\b|ไม่|ผิดพลาด|ล้มเหลว")
 
 
-def _labels(tree: str) -> set[str] | None:
+def _labels(tree: str, *, explicit: bool = False) -> set[str] | None:
     # Avoid comparing a visible label with a truncated or partial baseline.
     if tree.count("\n") > 1_024 or _PARTIAL.search(tree):
         return None
@@ -71,20 +95,46 @@ def _labels(tree: str) -> set[str] | None:
         if not stripped:
             continue
         excluded = None
-        match = _ROLE.fullmatch(stripped[:160].lower())
-        if not match:
-            continue
-        field = match[1]
-        if _IGNORE.match(field):
+        match = _ROLE.fullmatch(stripped[:160])
+        field = match[1] if match else stripped[:160]
+        lower = field.lower()
+        if _IGNORE.match(lower) or (explicit and _PRIVATE_PARENT.search(lower[:32])):
             excluded = depth
             continue
-        status = _STATUS.fullmatch(field)
+        if not match:
+            continue
+        status = _EXPLICIT.fullmatch(field) if explicit else _STATUS.fullmatch(lower)
         if not status or len(stripped) > 160 or "|" in field:
+            continue
+        if explicit:
+            # The app must be able to find this exact label in its own copy of the observation.
+            label = status[1].strip()
+            if 2 <= len(label) <= 80 and _SHAREABLE.fullmatch(label) and not _SENSITIVE.search(label.lower()):
+                labels.add(label)
             continue
         label = " ".join(status[1].split()).rstrip(" .…!")
         if 2 <= len(label) <= 80 and all(c.isalnum() or c in " ,%" or "\u0e00" <= c <= "\u0e7f" for c in label):
             labels.add(label)
     return labels
+
+
+def external_labels(before: str, after: str, typed: list[str]) -> list[str]:
+    """Only short new status messages. Never forward a tree, a normal text row, or an echoed input."""
+    if max(len(before), len(after)) > _MAX_TREE or before == after:
+        return []
+    if _PARTIAL.search(after) or len(_FULL.findall(before)) != 1 or len(_FULL.findall(after)) != 1:
+        return []
+    previous = _labels(before)
+    current = _labels(after.split("Tree: full", 1)[1].partition("\n")[2], explicit=True)
+    if previous is None or current is None:
+        return []
+    new = {}
+    for label in sorted(current):
+        normalized = " ".join(label.lower().split())
+        if normalized in previous or any(text in normalized or normalized in text for text in typed):
+            continue
+        new[normalized] = label
+    return list(new.values()) if len(new) <= 4 else []
 
 
 def _trigrams(label: str) -> set[str]:

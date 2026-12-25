@@ -19,6 +19,7 @@ from mcp.types import ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, Field
 
 from .app_link import APP_ID, AppLink, mcp_file, read_endpoint
+from .decision_model import BUILTIN, DecisionChoice, Selection
 from .mcp_forms import Ask
 from .remote_control import BadRequest, RemoteControl, StepResult
 
@@ -159,7 +160,7 @@ class PlanStep(BaseModel):
     expect: PlanCheck
 
 
-def _add_drive_tools(server: FastMCP, remote: RemoteControl, local_checks: Callable[[], bool]) -> None:
+def _add_drive_tools(server: FastMCP, remote: RemoteControl, choice: Selection) -> None:
     # The caller's labels belong to this server's drive task only. Never send them to the desktop
     # or cache the original result, which may include a screenshot.
     task_id: str | None = None
@@ -271,7 +272,7 @@ def _add_drive_tools(server: FastMCP, remote: RemoteControl, local_checks: Calla
             if app.strip() and len(app) <= 180:
                 needs_full.add(app.strip().casefold())
             return await execute(remote, view, app, [item.model_dump(exclude_none=True) for item in steps],
-                                 _ask_user(server), local_checks)
+                                 _ask_user(server), choice)
         finally:
             planning = False
 
@@ -318,11 +319,12 @@ def _add_handoff_tools(server: FastMCP, remote: RemoteControl) -> None:
 
 
 def build_server(remote: RemoteControl, tool_set: frozenset[str], *,
-                 local_checks: Callable[[], bool] = lambda: False) -> FastMCP:
+                 local_checks: Callable[[], bool] = lambda: False,
+                 decision_provider: Selection | None = None) -> FastMCP:
     # FastMCP's default formats a console log line for every request on the stdio path.
     server = FastMCP("vayun", instructions=INSTRUCTIONS, log_level="WARNING")
     if DRIVE in tool_set:
-        _add_drive_tools(server, remote, local_checks)
+        _add_drive_tools(server, remote, decision_provider or (lambda: BUILTIN if local_checks() else None))
     if HANDOFF in tool_set:
         _add_handoff_tools(server, remote)
 
@@ -363,15 +365,32 @@ def _settings_file(location: Path, env: Mapping[str, str], platform: str, home: 
     return location.with_name("settings.json")
 
 
-def local_checks_enabled(path: Path) -> bool:
+def decision_provider(path: Path) -> DecisionChoice | None:
     """Only a saved user choice can enable inference. The MCP caller supplies no override."""
     try:
         with path.open("rb") as stream:
             preferences = json.loads(stream.read(256 * 1024))
     except (OSError, ValueError, RecursionError):
-        return False
-    return (isinstance(preferences, dict) and preferences.get("mcpEnabled") is True
-            and preferences.get("localDecisionModel") is True and preferences.get("privateMode") is False)
+        return None
+    if (not isinstance(preferences, dict) or preferences.get("mcpEnabled") is not True
+            or preferences.get("localDecisionModel") is not True or preferences.get("privateMode") is not False):
+        return None
+    provider = preferences.get("decisionProvider", "builtin")
+    if provider == "builtin":
+        return BUILTIN
+    if provider not in ("ollama", "lmstudio", "openai", "google", "deepseek", "openrouter", "custom"):
+        return None
+    model = preferences.get("decisionModel")
+    address = preferences.get("decisionAddress", "")
+    if not isinstance(model, str) or not model.strip() or not isinstance(address, str):
+        return None
+    if (provider == "custom" and not address.strip()) or (provider != "custom" and address):
+        return None
+    return DecisionChoice(provider, model, address)
+
+
+def local_checks_enabled(path: Path) -> bool:
+    return decision_provider(path) == BUILTIN
 
 
 def main() -> None:
@@ -383,7 +402,7 @@ def main() -> None:
     location = mcp_file(os.environ, sys.platform, Path.home())
     settings = _settings_file(location, os.environ, sys.platform, Path.home())
     build_server(RemoteControl(lambda: AppLink.open(read_endpoint(location))), tool_set,
-                 local_checks=lambda: local_checks_enabled(settings)).run()
+                 decision_provider=lambda: decision_provider(settings)).run()
 
 
 if __name__ == "__main__":

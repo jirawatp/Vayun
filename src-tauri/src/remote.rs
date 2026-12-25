@@ -14,6 +14,10 @@ use serde_json::Value;
 
 mod forms;
 pub(crate) use forms::Form;
+mod status;
+pub use status::DecisionCheck;
+use status::StatusChecks;
+pub(crate) use status::enabled as decision_enabled;
 
 /// What a client asked for, after checking it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +43,8 @@ pub enum RemoteAction {
         task: String,
         summary: String,
     },
+    /// An advisory classification of a just-returned plan observation, on its own socket only.
+    Decision(DecisionCheck),
     Stop,
     SetMode(String),
 }
@@ -58,7 +64,7 @@ impl RemoteAction {
             RemoteAction::Begin { text, mode } => serde_json::json!({ "type": "drive", "text": text, "mode": mode }),
             RemoteAction::Stop => serde_json::json!({ "type": "stop" }),
             RemoteAction::SetMode(mode) => serde_json::json!({ "type": "set_mode", "mode": mode }),
-            RemoteAction::Step { .. } | RemoteAction::Finish { .. } => return None,
+            RemoteAction::Step { .. } | RemoteAction::Finish { .. } | RemoteAction::Decision(_) => return None,
         };
         Some(request)
     }
@@ -258,6 +264,7 @@ fn action_from(value: Value) -> Option<RemoteAction> {
         "step" => step(&value, None),
         // A distinct request type keeps older apps from running a plan without its risk marks.
         "plan_step" => step(&value, Some(value.get("risky")?.as_bool()?)),
+        "decision_check" => DecisionCheck::parse(value).map(RemoteAction::Decision),
         "finish" => finish(&value),
         "stop" => Some(RemoteAction::Stop),
         "set_mode" => Some(RemoteAction::SetMode(mode_of(&value, None)?)),
@@ -521,6 +528,7 @@ pub struct RemoteHub {
     own: Mutex<VecDeque<String>>,
     /// Only this socket may return a form for the current task. `own` is for status, never for consent.
     owner: Mutex<Option<(String, Reply)>>,
+    pub(crate) checks: Mutex<StatusChecks>,
 }
 
 /// How many tasks a remote client started are remembered.
@@ -550,7 +558,7 @@ impl RemoteHub {
                 thread::spawn(move || hub.serve(stream));
             }
         });
-        Ok(Self { port, clients, closed, own: Mutex::default(), owner: Mutex::default() })
+        Ok(Self { port, clients, closed, own: Mutex::default(), owner: Mutex::default(), checks: Mutex::default() })
     }
 
     pub fn port(&self) -> u16 {
@@ -561,6 +569,7 @@ impl RemoteHub {
     /// as theirs.
     pub fn started(&self, task: &str, by_remote: bool) {
         self.cancel_form();
+        self.checks.lock().unwrap().clear();
         *self.owner.lock().unwrap() = None;
         let mut own = self.own.lock().unwrap();
         own.retain(|known| known != task);
@@ -1344,6 +1353,42 @@ mod tests {
         writeln!(stream, r#"{{"token":"{token}"}}"#).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         (stream, reader)
+    }
+
+    #[test]
+    fn a_decision_is_bound_to_the_connection_and_invalidation_discards_its_late_result() {
+        let (tx, rx) = mpsc::channel();
+        let hub = RemoteHub::start("test".into(), move |a, reply| { let _ = tx.send((a, reply)); }).unwrap();
+        let (mut client, _reader) = connect(hub.port(), "test");
+        let (mut other, _watcher) = connect(hub.port(), "test");
+        let fixture = include_str!("../../protocol/mcp-decision.jsonl").lines().next().unwrap();
+        writeln!(client, "{fixture}").unwrap();
+        let (RemoteAction::Decision(check), owner) = rx.recv_timeout(WAIT).unwrap() else { panic!() };
+        writeln!(other, "{fixture}").unwrap();
+        let (_, foreign) = rx.recv_timeout(WAIT).unwrap();
+        hub.started_by("t6", Some(&owner));
+        let id = "ffeeddccbbaa99887766554433221100";
+        {
+            let mut checks = hub.checks.lock().unwrap();
+            checks.configure(&crate::settings::Settings {
+                mcp_enabled: true, local_decision_model: true, decision_provider: "lmstudio".into(),
+                decision_model: "helper".into(), ..Default::default()
+            });
+            checks.step(&RemoteAction::Step {
+                task: "t6".into(), id: id.into(), title: String::new(), risky: Some(false),
+                code: r#"computer.app("Display").read(view="tree", full=True)"#.into(),
+            });
+            let answer = serde_json::json!({"dir":"reply","type":"step_result","id":id,"outcome":"ran",
+                "is_error":false,"note":"","content":[{"type":"text","text":"Tree: full\n2 status Export in progress"}]});
+            checks.answered(id, &answer.to_string());
+        }
+        assert_eq!(hub.take_check(&check, &foreign), None);
+        let ticket = hub.take_check(&check, &owner).unwrap();
+        assert!(hub.checking(&check, &owner, ticket));
+        assert!(!hub.checking(&check, &foreign, ticket));
+        assert_eq!(hub.take_check(&check, &owner), None);
+        hub.checks.lock().unwrap().clear();
+        assert!(!hub.checking(&check, &owner, ticket));
     }
 
     #[test]

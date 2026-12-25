@@ -100,6 +100,12 @@ class Reply:
     text: str
 
 
+@dataclass(frozen=True)
+class StatusHint:
+    state: str
+    external: bool = False
+
+
 class Held:
     """``act``'s answer when the run was paused while the step was being asked about: it did not run."""
 
@@ -212,7 +218,7 @@ class PlanRun:
         budget: float = PLAN_BUDGET,
         frames: FrameSource | None = None,
         checked_batch: bool = False,
-        advise: Callable[[str, str], str | None] | None = None,
+        advise: Callable[[int, str, str, float], Awaitable[StatusHint | None]] | None = None,
     ):
         self._desktop = desktop
         self._checked_batch = checked_batch
@@ -611,16 +617,23 @@ class PlanRun:
                 return False, f"{odd}, which this step did not expect"
             if odd is not None:
                 self._dialog = odd
+            hint = None
             if self._advise and before is not None:
-                hint = self._advise(before, tree)
-                if hint is not None:
-                    record["local_status"] = hint
-                if hint == "blocked":
+                remaining = min(deadline, self._deadline) - self._clock()
+                hint = await self._advise(len(self._ran), before, tree, remaining)
+            if hint is not None:
+                record["decision_status" if hint.external else "local_status"] = hint.state
+                if hint.state == "unavailable":
+                    return False, "the decision model was unavailable"
+                if hint.state == "blocked":
                     return False, "the app may be blocked; review it before continuing"
-                if hint == "loading":
+                if hint.state == "loading" or hint.external:
+                    # During a model call the app may have changed. Read it again before verifying
+                    # the result or targeting another element, even after a positive answer.
                     if self._clock() >= deadline:
-                        return False, "the app still appears to be loading"
-                    await self._sleep(POLL)
+                        return False, "the app could not be verified in time"
+                    if hint.state == "loading":
+                        await self._sleep(POLL)
                     continue
                 # A positive or uncertain hint never substitutes for the requested check.
             if expect.kind == "tree_text" and _shows_new(expect.text, before, tree):

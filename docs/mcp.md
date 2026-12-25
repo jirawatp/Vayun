@@ -70,7 +70,7 @@ The agent can use Vayun in two ways:
 
 | Way | Tools | Who decides each click |
 | --- | --- | --- |
-| Drive | `begin`, `observe`, `act`, `run_plan`, `finish` | The calling agent, with its own model. No Vayun key needed. |
+| Drive | `begin`, `observe`, `act`, `run_plan`, `finish` | The calling agent, with its own model. Drive needs no key. An optional HTTPS [decision model](#choosing-a-decision-model) requires its own key. |
 | Hand off | `run_task`, `set_mode` | Vayun's own agent, with your key. The caller gets the result. |
 
 `task_status` and `stop` work for both. When driving, `act` takes a step title and computer-use Python code,
@@ -129,18 +129,37 @@ The caller can pass the following arguments to `run_plan`.
   The next observation of the same app requests a full result. Never resend an uncertain input blindly.
   Call `finish` separately once you have verified the task.
 
-### Optional local status checks
+### Choosing a decision model
 
-In **Settings → Privacy and safety**, enable **Use the local decision model for MCP plans**.
-It starts off. Changes apply on the next result check, including in an active plan.
-The small bundled classifier compares new English and Thai status labels with examples
-using character trigrams. It needs no model download, service or API key. It stays off in Private mode.
+Go to **Settings → Privacy and safety → MCP decision model**. The switch starts off.
+An existing installation with local checks enabled continues to use the built-in classifier.
+This setting affects only `run_plan`. Codex or the calling agent plans every step and supplies
+the expected result. The status adviser cannot approve, select, issue or retry an action.
 
-When a step's result suggests loading, Vayun can read again within the normal check timeout.
-A blocked status stops the plan for the caller to review. A ready or unknown status leaves
-the caller's check in force. The model does not plan, choose a button, approve a step or retry input.
-It handles a limited vocabulary. A missing status or a picture alone gives it no evidence.
-Inspect `steps[].local_status` for the latest hint where one was requested.
+| Provider | Setup |
+| --- | --- |
+| Built-in · Offline | Compares character trigrams in English and Thai labels against a small collection of examples. No download, server or key is needed. |
+| Ollama / LM Studio | Start your server locally, load a text model and enter its exact model ID. The default addresses are `http://localhost:11434/v1` and `http://localhost:1234/v1`. |
+| OpenAI, Google, DeepSeek, OpenRouter | Enter a model ID that supports text Chat Completions and a separate API key. Confirm the destination. Calls may incur charges. |
+| Custom server | Enter an OpenAI-compatible base URL such as `http://127.0.0.1:8080/v1`. Vayun appends `/chat/completions`. Plain HTTP works only on localhost, 127.0.0.1 or [::1]. HTTPS requires a separate key. |
+
+Choose **Apply model**, then enable **Use the saved model for MCP plans**. Applying a different
+model while the switch is already on changes the adviser immediately. Saving does not make
+a test call. A change during a pending request can interrupt the plan. Observe before continuing.
+Private mode disables both kinds of checks. See [Privacy](privacy.md#decision-model-for-mcp-plans)
+for destinations and the data sent.
+
+External models receive up to four newly visible short status, progress or alert messages per step.
+No matching labels means no call. Pick a fast, already loaded model that can answer with one word
+within 1.5 seconds. Each step permits one model request. A fresh observation follows a positive
+or uncertain answer. During a loading wait, Vayun checks subsequent changes locally.
+Missing credentials, timeout or an invalid reply stop the plan with `decision_unavailable`.
+Check the model ID, base URL and key. The input just checked may already have happened.
+
+Inspect `steps[].local_status` for a built-in hint and `steps[].decision_status` for a server hint.
+`loading` allows rechecking within the original timeout. `blocked` stops the plan for review.
+`ready` and `unknown` still require the caller's original check. Prefer a specific `tree_text`
+for success. A change alone can also mean that an error appeared.
 
 ## Where to answer a permission question
 

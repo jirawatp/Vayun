@@ -26,6 +26,8 @@ export function tauriSettingsApi(platform: Platform): SettingsApi {
     keyStatus: (provider) => invoke<KeyStatus>("key_status", { provider }),
     brainStatus: () => invoke<Record<BrainId, BrainStatus>>("brain_status"),
     storeKey: (variable, key) => invoke<void>("store_key", { variable, key }),
+    decisionKeyStatus: (provider, address) => invoke<boolean>("decision_key_status", { provider, address }),
+    storeDecisionKey: (provider, address, key) => invoke<void>("store_decision_key", { provider, address, key }),
     updateStatus: () => invoke<UpdateStatus>("update_status"),
     openUpdate: async () => {
       try {

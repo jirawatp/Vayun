@@ -12,10 +12,12 @@ from .mcp_forms import Ask, Forms
 from .path_redaction import without_paths
 from .protocol import MODES
 from .redact import Redactor, scrub_tree
-from .remote_state import DONE, FAILED, STOPPED, RemoteState, TaskView
+from .remote_state import DONE, FAILED, STOPPED, WORKING, RemoteState, TaskView
 
 ACCEPT_TIMEOUT = 5.0
 WAIT_TIMEOUT = 600.0
+DECISION_TIMEOUT = 1.8
+DECISIONS = ("loading", "blocked", "ready", "unknown", "unavailable")
 BUSY = "Vayun is busy with another task"
 NO_ANSWER = "Vayun did not answer in time; check the app"
 NO_TEXT = "Say what the task is."
@@ -34,6 +36,7 @@ class StepResult:
 
     status: dict[str, Any]
     content: tuple[Mapping[str, Any], ...] = ()
+    step_id: str = ""  # Internal observation binding. Never included in an MCP tool result.
 
 
 class Busy(RuntimeError):
@@ -111,6 +114,8 @@ class RemoteControl:
         self._reply: dict[str, Any] | None = None
         self._driven: TaskView | None = None
         self._awaited: dict[str, dict[str, Any] | None] = {}
+        self._decision: tuple[str, str] | None = None
+        self._hint: str | None = None
         self._following: asyncio.Task | None = None
         self._changed = asyncio.Condition()
         self._connecting = asyncio.Lock()
@@ -188,7 +193,35 @@ class RemoteControl:
         content = tuple(b for b in blocks if isinstance(b, dict)) if isinstance(blocks, list) else ()
         # The note is the bridge's word on the step; what the step returned is what the caller asked to see.
         note = self._scrub(answer["note"]) if isinstance(answer.get("note"), str) else ""
-        return StepResult(self._step_status(view, outcome, note, is_error=answer.get("is_error") is True), content)
+        return StepResult(self._step_status(view, outcome, note, is_error=answer.get("is_error") is True),
+                          content, answer["id"])
+
+    async def decision_check(self, view: TaskView, step: str, labels: list[str], remaining: float) -> str:
+        """Ask the owning app for one advisory state. Never reopen a lost link or retry a paid call."""
+        link = self._link
+        epoch = view.interruptions
+
+        def interrupted() -> bool:
+            return (not self.connected or self._link is not link or self._driven is not view
+                    or self.state.current is not view or view.phase != WORKING or view.interruptions != epoch)
+
+        if link is None or interrupted() or not step or self._decision is not None or remaining <= 0:
+            return "unavailable"
+        if not 1 <= len(labels) <= 4 or any(self._scrub(label) != label for label in labels):
+            return "unknown"
+        identity = uuid4().hex
+        self._decision = (view.id, identity)
+        try:
+            async with asyncio.timeout(min(remaining, DECISION_TIMEOUT)):
+                await link.send({"type": "decision_check", "task": view.id, "id": identity,
+                                 "step": step, "labels": labels})
+                async with self._changed:
+                    await self._changed.wait_for(lambda: self._hint is not None or interrupted())
+                return self._hint if self._hint and not interrupted() else "unavailable"
+        except (AppUnavailable, TimeoutError):
+            return "unavailable"
+        finally:
+            self._decision = self._hint = None
 
     async def finish(self, summary: str) -> dict[str, Any]:
         """End the driven task with this summary, shown to the user, and return its outcome."""
@@ -205,6 +238,9 @@ class RemoteControl:
     async def stop(self) -> dict[str, Any]:
         if self._driven is not None:
             self._driven.interruptions += 1
+            if self._decision is not None:
+                async with self._changed:
+                    self._changed.notify_all()
         link = await self._linked()
         was_busy = self.state.busy
         await link.send({"type": "stop"})
@@ -290,7 +326,12 @@ class RemoteControl:
         await self._note(self.state.lost)
 
     def _take(self, message: dict[str, Any]) -> None:
-        if is_event(message):
+        if message.get("type") == "decision_result":
+            if (self._decision == (message.get("task"), message.get("id")) and self._hint is None
+                    and message.keys() == {"type", "task", "id", "state"}):
+                state = message["state"]
+                self._hint = state if state in DECISIONS else "unavailable"
+        elif is_event(message):
             # Every text of a task (titles, question, reason, summary, failure) as the caller may get it.
             self.state.apply(_texts_scrubbed(message, self._scrub))
         elif is_step_answer(message):

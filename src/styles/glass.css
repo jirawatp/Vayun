@@ -691,6 +691,9 @@ body {
 .model-picker .field-row[hidden] { display: none; }
 .model-picker select, .model-picker input { font: inherit; padding: 6px 9px; border: 1px solid #cfd3da; border-radius: 7px; background: #fff; color: #1c1e24; min-width: 0; }
 .model-picker p:empty { display: none; }
+.decision-picker { overflow-wrap: anywhere; }
+.decision-consent:not([hidden]) { display: flex; align-items: start; gap: 8px; margin-top: 12px; font-size: 13px; line-height: 1.5; }
+.decision-consent input { flex: none; }
 
 /* ---- the providers with the keys found, in setup on Windows and Linux ------- */
 .provider-list { font-size: 13px; }

@@ -42,7 +42,7 @@ class Refused extends Error {
   }
 }
 
-function row(label: string, control: HTMLElement, note: HTMLElement | null): HTMLLabelElement {
+export function modelField(label: string, control: HTMLElement, note: HTMLElement | null = null): HTMLLabelElement {
   return el("label", { class: "field-row" }, [el("span", { class: "label" }, [label]), control, ...(note === null ? [] : [note])]);
 }
 
@@ -83,11 +83,11 @@ function providerFor(id: string): ProviderInfo {
 class ModelPicker {
   private readonly select = el("select", {}, PROVIDER_LIST.map((listed) => el("option", { value: listed.id }, [listed.name])));
   private readonly address = el("input", { type: "text", spellcheck: "false", autocomplete: "off" });
-  private readonly addressRow = row("Address", this.address, null);
+  private readonly addressRow = modelField("Address", this.address);
   private readonly model = el("input", { type: "text", spellcheck: "false", autocomplete: "off" });
   private readonly key = el("input", { type: "password", spellcheck: "false", autocomplete: "off" });
   private readonly note = el("span", { class: "hint" });
-  private readonly keyRow = row("API key", this.key, this.note);
+  private readonly keyRow = modelField("API key", this.key, this.note);
   private readonly about = el("p", { class: "hint" });
   private readonly error = el("p", { class: "alert", role: "alert" });
   private readonly saveButton: HTMLButtonElement;
@@ -101,9 +101,9 @@ class ModelPicker {
   constructor(private readonly api: ModelPickerApi, private readonly options: ModelPickerOptions) {
     this.saveButton = el("button", { type: "submit", class: "btn primary" }, [options.saveLabel]);
     this.fields = el("fieldset", {}, [
-      options.chooser === undefined ? row("Provider", this.select, null) : options.chooser.node,
+      options.chooser === undefined ? modelField("Provider", this.select) : options.chooser.node,
       this.addressRow,
-      row("Model", this.model, null),
+      modelField("Model", this.model),
       this.keyRow,
       this.about,
       this.error,

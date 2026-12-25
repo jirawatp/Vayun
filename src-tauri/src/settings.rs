@@ -132,9 +132,16 @@ pub struct Settings {
     /// Only a trusted client with interactive forms may collect the user's answer for its own request.
     #[serde(deserialize_with = "known_or_default")]
     pub mcp_approvals: bool,
-    /// Opt in to offline status checks for MCP plans. The caller still chooses the steps.
+    /// The original opt-in switch. Existing profiles always use the offline classifier.
     #[serde(deserialize_with = "known_or_default")]
     pub local_decision_model: bool,
+    /// Only the status adviser uses these settings. Credentials live in a separate vault entry.
+    #[serde(deserialize_with = "known_or_default")]
+    pub decision_provider: String,
+    #[serde(deserialize_with = "known_or_default")]
+    pub decision_model: String,
+    #[serde(deserialize_with = "known_or_default")]
+    pub decision_address: String,
     /// Only the shortcuts a person changed; the rest come from the platform defaults.
     pub shortcuts: BTreeMap<String, String>,
     /// Draw each button's shortcut on it in the overlay.
@@ -214,6 +221,9 @@ impl Default for Settings {
             mcp_enabled: false,
             mcp_approvals: false,
             local_decision_model: false,
+            decision_provider: "builtin".into(),
+            decision_model: String::new(),
+            decision_address: String::new(),
             shortcuts: BTreeMap::new(),
             show_shortcut_hints: true,
             check_updates: false,

@@ -31,6 +31,9 @@ const DEFAULTS: Settings = {
   mcpEnabled: false,
   mcpApprovals: false,
   localDecisionModel: false,
+  decisionProvider: "builtin",
+  decisionModel: "",
+  decisionAddress: "",
   shortcuts: {},
   showShortcutHints: true,
   checkUpdates: true, setupSeen: true,
@@ -67,6 +70,13 @@ class FakeApi implements SettingsApi {
   async storeKey(variable: string, key: string) {
     this.storedKeys.push([variable, key]);
     this.keyFound = true;
+  }
+  decisionDestinations: [string, string][] = [];
+  async decisionKeyStatus(provider: string, address: string) {
+    return this.decisionDestinations.some(([p, a]) => p === provider && a === address);
+  }
+  async storeDecisionKey(provider: string, address: string, _key: string) {
+    this.decisionDestinations.push([provider, address]);
   }
   async keyStatus(provider: string) {
     const variable = PROVIDER_LIST.find((listed) => listed.id === provider)?.keyVariable ?? null;
@@ -1189,7 +1199,7 @@ describe("privacy and safety", () => {
 
   it("turns local status checks on and off independently of the planner and permissions", async () => {
     await open("privacy");
-    const control = () => byLabel<HTMLInputElement>("Use the local decision model for MCP plans");
+    const control = () => byLabel<HTMLInputElement>("Use the saved model for MCP plans");
     expect(control().checked).toBe(false);
     expect(control().closest("label")?.textContent).toContain("English and Thai");
     change(byLabel("Let other agents use Vayun (MCP)"), true);
@@ -1203,6 +1213,180 @@ describe("privacy and safety", () => {
     change(control(), false);
     await flush();
     expect(api.saved.at(-1)).toEqual(base);
+  });
+});
+
+describe("MCP decision model", () => {
+  const provider = () => byLabel<HTMLSelectElement>("Provider");
+  const model = () => byLabel<HTMLInputElement>("Model ID");
+  const address = () => byLabel<HTMLInputElement>("Base URL");
+  const key = () => byLabel<HTMLInputElement>("API key");
+  const enabled = () => byLabel<HTMLInputElement>("Use the saved model for MCP plans");
+  const consent = () => byLabel<HTMLInputElement>("Allow Vayun to send short new status labels");
+  const select = (id: string) => {
+    provider().value = id;
+    provider().dispatchEvent(new Event("change"));
+  };
+  const apply = async () => {
+    button("Apply model").click();
+    await flush();
+  };
+
+  it("offers only supported models and explains when status checks can run", async () => {
+    await open("privacy");
+    expect([...provider().options].map((option) => option.value)).toEqual([
+      "builtin", "ollama", "lmstudio", "openai", "google", "deepseek", "openrouter", "custom",
+    ]);
+    expect(provider().value).toBe("builtin");
+    expect(text()).toContain("skip screenshots and stay off in Private mode");
+    expect(key().closest("label")?.hidden).toBe(true);
+    expect(model().closest("label")?.hidden).toBe(true);
+    expect(button("Apply model").hidden).toBe(true);
+    expect(api.saved).toEqual([]);
+  });
+
+  it.each(["ollama", "lmstudio"])("saves %s separately and keeps the current on/off choice", async (id) => {
+    api.decisionKeyStatus = async () => { throw Error("No key needed"); };
+    await open("privacy");
+    select(id);
+    expect(key().closest("label")?.hidden).toBe(true);
+    expect(text()).toContain("No key required");
+    await apply();
+    expect(text()).toContain("Enter a model ID");
+    expect(document.activeElement).toBe(model());
+    model().value = "model:3b";
+    expect(api.saved).toEqual([]);
+    await apply();
+    expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: id, decisionModel: "model:3b" });
+    expect(text()).toContain("Turn on the switch above");
+    await view.show("privacy");
+    expect(provider().value).toBe(id);
+    expect(model().value).toBe("model:3b");
+    expect(enabled().closest("label")?.textContent).toContain(id === "ollama" ? "Ollama" : "LM Studio");
+    change(enabled(), true);
+    await flush();
+    expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: id, decisionModel: "model:3b", localDecisionModel: true });
+    select("builtin");
+    await apply();
+    expect(api.settings).toEqual({ ...DEFAULTS, localDecisionModel: true });
+  });
+
+  it("requires explicit consent and a separate key, and keeps it out of settings and the main model", async () => {
+    api.settings.localDecisionModel = true;
+    await open("privacy");
+    select("openai");
+    model().value = "fast-model";
+    expect(key().type).toBe("password");
+    expect(key().closest("label")?.hidden).toBe(false);
+    expect(text()).toContain("https://api.openai.com/v1");
+    expect(text()).toContain("API charges may apply");
+    await apply();
+    expect(text()).toContain("Review and allow sharing");
+    change(consent(), true);
+    await apply();
+    expect(text()).toContain("Paste a decision API key");
+    expect(api.saved).toEqual([]);
+    key().value = crypto.randomUUID();
+    await apply();
+    expect(api.decisionDestinations).toEqual([["openai", ""]]);
+    expect(api.storedKeys).toEqual([]);
+    expect(api.saved).toEqual([{ ...DEFAULTS, localDecisionModel: true, decisionProvider: "openai", decisionModel: "fast-model" }]);
+    expect(key().value).toBe("");
+    expect(text()).toContain("Key saved for this destination");
+    expect(enabled().closest("label")?.textContent).toContain("OpenAI · fast-model");
+    expect(enabled().checked).toBe(true);
+    change(consent(), true);
+    model().value = "other-model";
+    await apply();
+    expect(api.settings.decisionModel).toBe("other-model");
+    expect(api.decisionDestinations).toHaveLength(1);
+    key().value = crypto.randomUUID();
+    change(consent(), true);
+    await apply();
+    expect(api.decisionDestinations).toHaveLength(2);
+  });
+
+  it("drops stale key checks, pasted credentials and consent when the destination changes", async () => {
+    let answer!: (found: boolean) => void;
+    const first = new Promise<boolean>((resolve) => { answer = resolve; });
+    api.decisionKeyStatus = async (id) => id === "deepseek" ? first : false;
+    await open("privacy");
+    select("deepseek");
+    change(consent(), true);
+    key().value = crypto.randomUUID();
+    select("custom");
+    change(address(), "https://first.example/v1");
+    expect(consent().checked).toBe(false);
+    expect(key().value).toBe("");
+    key().value = crypto.randomUUID();
+    change(consent(), true);
+    change(address(), "https://second.example/v1");
+    answer(true);
+    await flush();
+    expect(text()).not.toContain("Key saved for this destination");
+    expect(key().value).toBe("");
+    expect(consent().checked).toBe(false);
+    model().value = "fast";
+    change(consent(), true);
+    key().value = crypto.randomUUID();
+    await apply();
+    expect(api.decisionDestinations).toEqual([["custom", "https://second.example/v1"]]);
+    expect(api.settings.decisionAddress).toBe("https://second.example/v1");
+  });
+
+  it("rejects invalid addresses without storing a key or saving the model", async () => {
+    await open("privacy");
+    select("custom");
+    model().value = "example";
+    for (const url of ["http://host.example", "http://localhost.example", "https://user@host.example", "https://host.example/v1?q=1",
+      "https://host.example/#path", "https://host.example/../v1", "https://host.example:0", "https://host.example:"]) {
+      change(address(), url);
+      await apply();
+      expect(text()).toContain("Enter a valid HTTPS base URL");
+    }
+    expect(api.decisionDestinations).toEqual([]);
+    expect(api.saved).toEqual([]);
+  });
+
+  it.each(["localhost", "127.0.0.1", "[::1]"])("permits keyless HTTP on %s but requires a key for HTTPS", async (host) => {
+    await open("privacy");
+    select("custom");
+    model().value = "example";
+    change(address(), `http://${host}:8100/v1`);
+    await apply();
+    expect(api.settings).toEqual({
+      ...DEFAULTS, decisionProvider: "custom", decisionAddress: `http://${host}:8100/v1`, decisionModel: "example",
+    });
+    change(address(), `https://${host}:8100/v1`);
+    change(consent(), true);
+    await apply();
+    expect(text()).toContain("Paste a decision API key");
+    expect(api.saved).toHaveLength(1);
+  });
+
+  it("conceals a rejected credential even if the vault includes it in an error", async () => {
+    api.storeDecisionKey = async (_, __, pasted) => { throw Error(pasted); };
+    await open("privacy");
+    select("openrouter");
+    model().value = "provider/model";
+    change(consent(), true);
+    const input = crypto.randomUUID();
+    key().value = input;
+    await apply();
+    expect(text()).toContain("Check your system keychain");
+    expect(text().includes(input)).toBe(false);
+    expect(key().value).toBe("");
+    expect(api.saved).toEqual([]);
+  });
+
+  it("saves on top of concurrent privacy edits without enabling the model", async () => {
+    await open("privacy");
+    select("ollama");
+    model().value = "small";
+    change(byLabel("Ask before every click or keystroke"), true);
+    change(byLabel("Let other agents use Vayun (MCP)"), true);
+    await apply();
+    expect(api.settings).toEqual({ ...DEFAULTS, confirmAll: true, mcpEnabled: true, decisionProvider: "ollama", decisionModel: "small" });
   });
 });
 

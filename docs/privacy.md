@@ -268,9 +268,8 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   The next `observe` of that app can return the whole observation to the caller.
   The proxy remembers which app needs a fresh observation and the plan's opaque
   request ID for the current Drive task. Each step still goes through the normal gate.
-  The optional **local decision model** reads its switch from the existing settings
-  file. Inference runs inside the proxy using bundled examples. It adds no network
-  destination, file, permission, training history or log. Private mode keeps it off.
+  [Decision model for MCP plans](#decision-model-for-mcp-plans) is optional, with a built-in
+  offline classifier and separately configured local or cloud services. Private mode keeps it off.
   [Drive input checks](mcp.md#moving-clicking-and-typing-with-drive) keep optional request IDs in the
   calling MCP server's memory and salted input fingerprints in the active bridge task. No additional
   file, service or permission is used. The checks inspect text already returned by the driver. A new
@@ -290,6 +289,42 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   macOS it is the file `~/Library/LaunchAgents/Vayun.plist`, on Linux the file
   `~/.config/autostart/Vayun.desktop`. Nothing about it is stored in Vayun's own files or sent
   anywhere.
+
+### Decision model for MCP plans
+
+The adviser starts off. **Built-in · Offline** runs inside the MCP proxy with bundled examples.
+It does not contact a service. Private mode disables every adviser. The main task model and
+its credentials stay separate. Selecting a new service under **Privacy and safety** and
+applying it while enabled changes the destination for subsequent checks.
+
+For a server model, the proxy looks for new status, progress, notification and alert labels
+in the app's accessibility tree during `run_plan`. It filters editable fields, history, obvious
+identifiers and echoes of the plan's typed text. The desktop app checks that the labels occurred
+in the most recent plan observation on the owning connection. A request includes the model ID,
+fixed classification instructions and up to four labels of 2–80 characters each. No screenshot,
+whole accessibility tree, command, clipboard, task description or conversation is attached.
+Labels can still contain sensitive words or names. Use the built-in option for confidential tasks.
+
+The selected server receives at most one POST per plan step, to `/chat/completions` below
+one of these base addresses. There are no automatic redirects or retries.
+
+- **Ollama** uses `http://localhost:11434/v1` and **LM Studio** uses `http://localhost:1234/v1`.
+  A custom HTTP server must use localhost, 127.0.0.1 or [::1]. HTTP calls have no authorization
+  header. A local server may itself forward data depending on how you configured it.
+- **OpenAI** uses `https://api.openai.com/v1`, **Google** uses
+  `https://generativelanguage.googleapis.com/v1beta/openai`, **DeepSeek** uses
+  `https://api.deepseek.com`, **OpenRouter** uses `https://openrouter.ai/api/v1`,
+  and **Custom server** uses the HTTPS base URL you confirm. The service receives its own
+  bearer key, can see your IP address and may charge for requests. Consult its data policy.
+
+The existing settings file stores the switch, provider, model ID and optional custom base URL.
+Keep credentials out of model IDs and URLs. Decision keys are saved separately by provider
+and destination in the system keychain under `com.jirawatp.vayun` with the prefix `VAYUN_DM_`.
+Changing providers leaves the saved key in place for that destination. To replace it, paste a
+new one and apply. Remove stored credentials using your operating system's credential manager.
+The MCP proxy and the main task model do not receive the decision key. There is no new activity
+log or history file. The caller receives a fixed status or a failure indication, never raw model
+output. Disabling the switch drops late replies. A request already sent cannot be withdrawn.
 
 ## Voice
 

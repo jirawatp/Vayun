@@ -10,6 +10,7 @@ macro_rules! diagnostic {
 
 pub mod agent;
 mod app;
+mod decision;
 pub mod backend;
 pub mod bar_spot;
 pub mod brain;

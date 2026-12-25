@@ -1,0 +1,2 @@
+{"type":"decision_check","task":"t6","id":"00112233445566778899aabbccddeeff","step":"ffeeddccbbaa99887766554433221100","labels":["Export in progress"]}
+{"type":"decision_result","task":"t6","id":"00112233445566778899aabbccddeeff","state":"loading"}

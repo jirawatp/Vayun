@@ -839,7 +839,19 @@ fn save_settings(
 
 fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) -> Result<Settings, String> {
     match label {
-        SETTINGS => {}
+        SETTINGS => {
+            if settings.decision_provider != before.decision_provider
+                || settings.decision_address != before.decision_address
+                || settings.decision_model != before.decision_model
+                || (settings.local_decision_model && !before.local_decision_model)
+            {
+                crate::decision::validate(
+                    &settings.decision_provider,
+                    &settings.decision_address,
+                    &settings.decision_model,
+                )?;
+            }
+        }
         WELCOME => {
             // Setup saves the model and voice. Its copy of the input switches may be stale.
             settings.confirm_all = before.confirm_all;
@@ -847,6 +859,9 @@ fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) ->
             settings.pause_on_input = before.pause_on_input;
             settings.mcp_approvals = before.mcp_approvals;
             settings.local_decision_model = before.local_decision_model;
+            settings.decision_provider.clone_from(&before.decision_provider);
+            settings.decision_model.clone_from(&before.decision_model);
+            settings.decision_address.clone_from(&before.decision_address);
         }
         _ => return Err("Open Settings to change these preferences.".into()),
     }
@@ -883,6 +898,11 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     let settings = settings.with_voice_consent_since(&before);
     crate::brain::check(&before, &settings, cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))?;
     core.store.save(&settings).map_err(|e| e.to_string())?;
+    if !same_adviser(&before, &settings) {
+        if let Some(hub) = core.remote.lock().unwrap().as_ref() {
+            hub.checks.lock().unwrap().configure(&settings);
+        }
+    }
     if !client_forms_enabled(&settings) {
         if let Some(hub) = core.remote.lock().unwrap().as_ref() {
             hub.cancel_form();
@@ -1061,6 +1081,32 @@ fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key
     core.agent.restart();
     start_bridge(&app);
     Ok(())
+}
+
+/// The status adviser never receives a task model key, and its keys never restart a running task.
+#[tauri::command]
+async fn decision_key_status(window: WebviewWindow, provider: String, address: String) -> Result<bool, String> {
+    if window.label() != SETTINGS {
+        return Err("Open Settings to check this key.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::decision::key_status(&provider, &address, &SystemVault))
+        .await
+        .map_err(|_| "Could not check the decision model key.".to_string())?
+}
+
+#[tauri::command]
+async fn store_decision_key(
+    window: WebviewWindow,
+    provider: String,
+    address: String,
+    key: String,
+) -> Result<(), String> {
+    if window.label() != SETTINGS {
+        return Err("Open Settings to change this key.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::decision::store_key(&provider, &address, &key, &SystemVault))
+        .await
+        .map_err(|_| "Could not save the decision model key.".to_string())?
 }
 
 /// Whether cloud voice can use this provider's key. Async, so a slow login shell never holds up the main thread.
@@ -1905,6 +1951,40 @@ fn wait_for_client(app: AppHandle, form: remote::Form) {
     });
 }
 
+fn same_adviser(before: &Settings, after: &Settings) -> bool {
+    remote::decision_enabled(before) == remote::decision_enabled(after)
+        && before.decision_provider == after.decision_provider
+        && before.decision_address == after.decision_address
+        && before.decision_model == after.decision_model
+}
+
+/// Claim the observation once. A slow keychain or provider must never block Stop on the MCP reader.
+fn check_status(app: AppHandle, check: remote::DecisionCheck, reply: Reply, ticket: u64) {
+    static SLOT: Mutex<()> = Mutex::new(());
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(_slot) = SLOT.try_lock() else { return reply.send(&check.result("unavailable")) };
+        let core = app.state::<Core>();
+        let settings = core.store.load();
+        let current = || {
+            remote::decision_enabled(&settings)
+                && same_adviser(&settings, &core.store.load())
+                && core.remote.lock().unwrap().as_ref().is_some_and(|hub| hub.checking(&check, &reply, ticket))
+        };
+        if !current() {
+            return reply.send(&check.result("unavailable"));
+        }
+        let state = tauri::async_runtime::block_on(crate::decision::check(
+            &settings.decision_provider,
+            &settings.decision_address,
+            &settings.decision_model,
+            &check.labels,
+            &SystemVault,
+            current,
+        ));
+        reply.send(&check.result(if current() { state } else { "unavailable" }));
+    });
+}
+
 /// Opens or closes the door for other agents. The token changes every time it opens.
 fn set_remote(app: &AppHandle, on: bool) {
     let core = app.state::<Core>();
@@ -1941,6 +2021,14 @@ fn set_remote(app: &AppHandle, on: bool) {
         if core.bar_inbox.lock().unwrap().generation() != generation {
             return;
         }
+        if let RemoteAction::Decision(check) = action {
+            let ticket = hub.take_check(&check, &reply);
+            drop(server);
+            return match ticket {
+                Some(ticket) => check_status(handle.clone(), check, reply, ticket),
+                None => reply.send(&check.result("unavailable")),
+            };
+        }
         if let RemoteAction::Step { task, .. } | RemoteAction::Finish { task, .. } = &action {
             if !hub.owns_task(task, &reply) {
                 drop(server);
@@ -1951,12 +2039,16 @@ fn set_remote(app: &AppHandle, on: bool) {
                 return;
             }
         }
+        if matches!(action, RemoteAction::Stop | RemoteAction::Finish { .. } | RemoteAction::SetMode(_)) {
+            hub.checks.lock().unwrap().clear();
+        }
         if let Some(line) = line {
             if let RemoteAction::Step { id, .. } = &action {
                 let mut pending = core.pending_steps.lock().unwrap();
                 if pending.contains_key(id) {
                     return; // A second connection cannot replace the origin of a pending step.
                 }
+                hub.checks.lock().unwrap().step(&action);
                 pending.insert(id.clone(), reply);
             }
             let _ = core.commands.lock().unwrap().send(line);
@@ -2013,6 +2105,7 @@ fn set_remote(app: &AppHandle, on: bool) {
     });
     match hub {
         Ok(hub) => {
+            hub.checks.lock().unwrap().configure(&core.store.load());
             if remote::write_connection_file(&core.mcp_file, hub.port(), &token).is_ok() {
                 *remote = Some(hub);
             }
@@ -2154,6 +2247,9 @@ pub fn run() {
                 if let Some(id) = frame.reply_id() {
                     let sender = sink_handle.state::<Core>().pending_steps.lock().unwrap().remove(id);
                     if let Some(reply) = sender {
+                        if let Some(hub) = sink_handle.state::<Core>().remote.lock().unwrap().as_ref() {
+                            hub.checks.lock().unwrap().answered(id, &line);
+                        }
                         reply.send(&line);
                     }
                     return;
@@ -2162,6 +2258,9 @@ pub fn run() {
                     return;
                 }
                 if let Some(hub) = sink_handle.state::<Core>().remote.lock().unwrap().as_ref() {
+                    if matches!(frame.kind.as_str(), "paused" | "stopped" | "failed" | "done") {
+                        hub.checks.lock().unwrap().clear();
+                    }
                     if frame.ends_question() {
                         hub.cancel_form();
                     }
@@ -2296,6 +2395,8 @@ pub fn run() {
             recheck_keys,
             brain_status,
             store_key,
+            decision_key_status,
+            store_decision_key,
             voice_key,
             choose_voice,
             voice_in_use,
@@ -2365,6 +2466,8 @@ mod tests {
             pause_on_input: false,
             mcp_approvals: true,
             local_decision_model: true,
+            decision_provider: "ollama".into(),
+            decision_model: "local-helper".into(),
             ..before.clone()
         };
         assert_eq!(settings_from_page(SETTINGS, changed.clone(), &before).unwrap(), changed);
@@ -2372,6 +2475,23 @@ mod tests {
         for label in [BAR, MASCOT, INK] {
             assert!(settings_from_page(label, changed.clone(), &before).is_err());
         }
+    }
+
+    #[test]
+    fn changing_the_status_adviser_is_independent_and_private_mode_cancels_it() {
+        let before = Settings { mcp_enabled: true, local_decision_model: true, ..Settings::default() };
+        let changed = Settings { decision_provider: "custom".into(), decision_model: "assistant".into(),
+            decision_address: "https://example.test/api/v1".into(), ..before.clone() };
+        let saved = settings_from_page(SETTINGS, changed.clone(), &before).unwrap();
+        assert_eq!(saved, changed);
+        assert!(!before.restarts_bridge(&saved));
+        assert_eq!(before.model, saved.model);
+        assert!(!same_adviser(&before, &saved));
+        assert!(!same_adviser(&saved, &Settings { private_mode: true, ..saved.clone() }));
+        assert!(!same_adviser(&saved, &Settings { local_decision_model: false, ..saved.clone() }));
+        assert_eq!(settings_from_page(WELCOME, before.clone(), &saved).unwrap(), saved);
+        let insecure = Settings { decision_address: "http://example.test".into(), ..changed };
+        assert!(settings_from_page(SETTINGS, insecure, &before).is_err());
     }
 
     #[test]

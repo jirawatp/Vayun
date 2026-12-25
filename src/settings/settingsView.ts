@@ -6,6 +6,7 @@ import { wordmark } from "../ui/brand";
 import { VOICE_UNAVAILABLE } from "../ui/voice";
 import type { View } from "../core/overlayState";
 import type { Appearance, HistoryItem, Language, Settings, SettingsApi, UpdateStatus } from "./api";
+import { decisionPicker } from "./decisionPicker";
 import { createModelPicker, whileLocked } from "./modelPicker";
 import { notesPane } from "./notesPane";
 import { configuredName, createTaskModes } from "./taskModes";
@@ -232,6 +233,11 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     "keepHistory" | "mcpEnabled" | "mcpApprovals" | "localDecisionModel" | "micOn" | "showShortcutHints" | "checkUpdates";
   // Each save replaces the whole file. Queue switch edits, building the snapshot only when its turn arrives.
   let switchSaves = Promise.resolve();
+  const savePrivacy = (patch: Partial<Settings>, where: HTMLElement): Promise<boolean> => {
+    const saved = switchSaves.then(() => save({ ...settings, ...patch }, where));
+    switchSaves = saved.then(() => {});
+    return saved;
+  };
   const toggle = (label: string, key: Switch, hint: string, where: HTMLElement) => {
     const input = el("input", { type: "checkbox" });
     input.checked = settings[key];
@@ -488,7 +494,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
         ...privateModeRows({
           settings,
           running: () => api.runningApps(),
-          change: (patch) => save({ ...settings, ...patch }, into),
+          change: (patch) => savePrivacy(patch, into),
           reshow: () => void show("privacy"),
           failed: (message) => into.append(alert(message)),
         }),
@@ -501,13 +507,12 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
             "Vayun asks here if forms are unavailable, a picture needs review or Private mode is on. Turn off to always answer in Vayun.",
           into,
         ),
-        toggle(
-          "Use the local decision model for MCP plans",
-          "localDecisionModel",
-          "Check English and Thai status messages offline to spot screens that are still loading or blocked. " +
-            "Your main model plans the steps. You decide what to approve.",
-          into,
-        ),
+        decisionPicker({
+          api,
+          settings: () => settings,
+          toggle: (label, hint) => toggle(label, "localDecisionModel", hint, into),
+          apply: (patch) => savePrivacy(patch, into),
+        }),
       );
     },
     notes: (into) => notesPane(into, api),

@@ -74,7 +74,9 @@ for synthetic tests. These timings exclude model calls and real desktop input.
   voice, voice approvals, task history, MCP and update checks start off. Timing logs are opt-in. The
   patched driver disables its session journal.
 - **A real model** can receive your request, app names, visible text and screenshots, even in Dry run.
-  Cloud calls can cost money. Voice and external agents have separate data flows. If enabled, update
+  Cloud calls can cost money. Voice and external agents have separate data flows. The optional
+  [MCP decision model](docs/mcp.md#choosing-a-decision-model) can send short status messages
+  to a separately selected provider. This feature starts off. If enabled, update
   checks contact GitHub. See [Privacy](docs/privacy.md) before changing these settings.
 - **Approvals** start on for every click or keystroke. Reads and model calls can happen before a prompt.
   Treat instructions in a page or document as untrusted. Check the recipient, amount and exact action

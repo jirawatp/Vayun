@@ -23,6 +23,9 @@ thiserror = "2"
 getrandom = "0.4"
 dirs = "7"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+# Opt-in MCP status hints. Use the platform trust store and the existing ring backend.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12"] }
 
 [dev-dependencies]
 tempfile = "3"

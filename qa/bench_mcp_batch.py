@@ -2,7 +2,8 @@
 
 Run with the bridge's Python. FastMCP runs in process, FakeApp on loopback and
 Session with a fake driver. No real input, model service, settings or keys.
-Exclude setup, begin and the initial observe common to all three paths.
+Exclude setup, begin and the initial observe common to all paths.
+The external check is a mock socket reply with no inference or HTTP latency.
 """
 
 import asyncio
@@ -14,6 +15,7 @@ from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from openskydive_bridge.app_link import AppLink, Endpoint
+from openskydive_bridge.decision_model import DecisionChoice
 from openskydive_bridge.driver import Driving
 from openskydive_bridge.mcp_server import build_server, tool_sets
 from openskydive_bridge.protocol import Event, StepAnswer
@@ -24,7 +26,7 @@ from openskydive_bridge.session import Session
 from tests.fake_app import FakeApp
 from tests.test_driving import Desk, NoModel, command
 
-METHODS = ("act+observe", "run_plan", "plan+local")
+METHODS = ("act+observe", "run_plan", "plan+local", "plan+mock")
 LABELS = ("One", "Two", "Three", "Four")
 CLICKS = [f'computer.app("Display").element({i}).click()' for i in range(1, 5)]
 STEPS = [
@@ -66,7 +68,7 @@ class Inbox(list):
 
     def append(self, message):
         super().append(message)
-        if message["type"] in ("step", "plan_step"):
+        if message["type"] in ("step", "plan_step", "decision_check"):
             self.queue.put_nowait(message)
 
 
@@ -81,6 +83,11 @@ async def relay(queue, app, session, questions, scenario):
                 questions.append(message.fields["step_id"])
                 allow = not (scenario == "skip" and len(questions) == 2)
                 await session.handle(command("answer", task=app.task, id=message.fields["id"], allow=allow))
+        elif message["type"] == "decision_check":
+            assert message["labels"] in (["Ready"], ["พร้อม"])
+            assert message["step"] == app.steps()[-1][0] and message["task"] == app.task
+            await app.raw(json.dumps({"type": "decision_result", "id": message["id"],
+                                      "task": app.task, "state": "ready"}))
         else:
             assert message["task"] == app.task
             fields = {k: message[k] for k in ("id", "task", "title", "code", "risky") if k in message}
@@ -94,7 +101,9 @@ async def run(method, scenario="ok"):
         app.received = Inbox(queue)
         remote = RemoteControl(lambda: AppLink.open(Endpoint(app.port, app.token)),
                                scrub=for_caller(Redactor.from_env({})))
-        server = build_server(remote, tool_sets("drive"), local_checks=lambda: method == "plan+local")
+        provider = (lambda: DecisionChoice("ollama", "fixture")) if method == "plan+mock" else None
+        server = build_server(remote, tool_sets("drive"), local_checks=lambda: method == "plan+local",
+                              decision_provider=provider)
         session = Session(NoModel(), queue.put_nowait, confirm_all=True, scope=EveryApp(),
                           driving=Driving(desk, queue.put_nowait))
         calls = 0
@@ -149,12 +158,15 @@ async def run(method, scenario="ok"):
                 assert inputs == CLICKS[:{"ok": 4, "skip": 1, "stuck": 2}[scenario]]
                 assert desk.value == ("1234" if scenario == "ok" else "1")
                 assert verified == len(desk.value) and not NoModel.called
+                decisions = sum(m["type"] == "decision_check" for m in app.received)
+                assert decisions == (len(desk.value) if method == "plan+mock" else 0)
                 if scenario == "ok":
                     order = ["read" if code in TREES else code for code in desk.calls if code != WINDOWS]
                     initial = [] if method == "act+observe" else ["read"]
-                    assert order == initial + [item for click in CLICKS for item in (click, "read")]
+                    checks = ["read", "read"] if method == "plan+mock" else ["read"]
+                    assert order == initial + [item for click in CLICKS for item in (click, *checks)]
                 reads = sum(code in TREES for code in desk.calls)
-                return (calls, len(sent), reads, desk.calls.count(WINDOWS), len(inputs), len(questions)), elapsed
+                return (calls, len(sent), reads, desk.calls.count(WINDOWS), len(inputs), len(questions), decisions), elapsed
         finally:
             await session.close()
             await remote.close()
@@ -174,7 +186,7 @@ async def main():
             assert totals == counts[method]
             samples[method].append(elapsed)
     print("FastMCP in process + loopback + fake desktop, 21 warm samples, no model or human delays")
-    headings = ("tool_calls", "socket_steps", "tree_reads", "list_windows", "clicks", "prompts")
+    headings = ("tool_calls", "socket_steps", "tree_reads", "list_windows", "clicks", "prompts", "mock_calls")
     print(f"{'Method':<12}", *headings, "median_ms")
     for method in METHODS:
         row = [str(n).rjust(len(label)) for n, label in zip(counts[method], headings)]

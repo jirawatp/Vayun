@@ -55,8 +55,12 @@ export interface Settings {
   keepHistory: boolean;
   mcpEnabled: boolean;
   mcpApprovals: boolean;
-  /** Check status text offline during an MCP plan. The client still chooses the steps. */
+  /** Enable optional status checks during an MCP plan. The client still chooses the steps. */
   localDecisionModel: boolean;
+  /** "builtin" is offline. A decision provider has its own model and credentials. */
+  decisionProvider: string;
+  decisionModel: string;
+  decisionAddress: string;
   shortcuts: Record<string, string>;
   /** Draw each button's shortcut on it in the overlay. */
   showShortcutHints: boolean;
@@ -136,6 +140,9 @@ export interface SettingsApi extends NotesApi {
   brainStatus(): Promise<Record<BrainId, BrainStatus>>;
   /** Keeps the key in the system keychain. It is never written to a file. */
   storeKey(variable: string, key: string): Promise<void>;
+  /** Only the dedicated decision credential for this destination. The value is never returned. */
+  decisionKeyStatus(provider: string, address: string): Promise<boolean>;
+  storeDecisionKey(provider: string, address: string, key: string): Promise<void>;
   updateStatus(): Promise<UpdateStatus>;
   /** Opens the newer release's download in the browser. */
   openUpdate(): Promise<void>;

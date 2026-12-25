@@ -1,12 +1,12 @@
 """One caller-authored plan. Each read and input uses the owning Drive connection."""
 
-from collections.abc import Callable
 import asyncio
 import re
 
 from .authorizer import NOT_RUN
+from .decision_model import BUILTIN, DecisionChoice, Selection, classify, external_labels
 from .mcp_forms import Ask
-from .plan_runner import PlanRun, Reply
+from .plan_runner import PlanRun, Reply, StatusHint
 from .plan_steps import MAX_STEPS
 from .remote_control import RemoteControl
 from .remote_state import TaskView, WORKING
@@ -47,6 +47,7 @@ class _Drive:
         self.ask = ask
         self.epoch = view.interruptions
         self.reason = ""
+        self.observation = ""
 
     def interrupted(self) -> bool:
         return (not self.remote.connected or self.remote.state.current is not self.view
@@ -95,27 +96,71 @@ class _Drive:
                 or len(text) > 512_000):
             self.reason = "incomplete_observation"
             return _REVIEW
+        self.observation = result.step_id
         return Reply(True, text)
 
 
+class _Checks:
+    """One optional model request per plan step. Never carry a status across steps or tasks."""
+
+    def __init__(self, drive: _Drive, choice: Selection, steps: list[dict]):
+        self.drive = drive
+        self.choice = choice
+        self.typed = [" ".join(s["text"].lower().split()) for s in steps if s["kind"] == "type" and s.get("text")]
+        self.asked = 0
+        self.selected: DecisionChoice | None = None
+        self.labels: list[str] = []
+        self.loading = False
+
+    async def __call__(self, number: int, before: str, after: str, remaining: float) -> StatusHint | None:
+        selected = self.choice()
+        if selected is None:
+            return None
+        if selected == BUILTIN:
+            return StatusHint(classify(before, after))
+        labels = external_labels(before, after, self.typed)
+        if number == self.asked:
+            if selected != self.selected:
+                self.drive.reason = "decision_changed"
+                return StatusHint("unavailable", external=True)
+            if self.labels == labels:
+                return StatusHint("loading", external=True) if self.loading else None
+            # The status changed while waiting. Check new failures locally, without another API call.
+            state = classify(before, after)
+            if state != "blocked" and self.loading:
+                # A changing percentage is still the same operation, even in unfamiliar wording.
+                previous = {re.sub(r" [0-9]+%$", "", s).lower() for s in self.labels}
+                if any(re.sub(r" [0-9]+%$", "", s).lower() in previous for s in labels):
+                    return StatusHint("loading", external=True)
+            return StatusHint(state)
+        if not labels:
+            return None
+        drive = self.drive
+        if drive.interrupted():
+            drive.reason = "interrupted"
+            return StatusHint("unavailable", external=True)
+        self.asked, self.labels, self.selected = number, labels, selected
+        state = await drive.remote.decision_check(drive.view, drive.observation, labels, remaining)
+        if drive.interrupted() or selected != self.choice():
+            drive.reason = "interrupted" if drive.interrupted() else "decision_changed"
+            return StatusHint("unavailable", external=True)
+        if state == "unavailable":
+            drive.reason = "decision_unavailable"
+        self.loading = state == "loading"
+        return StatusHint(state, external=True)
+
+
 async def execute(remote: RemoteControl, view: TaskView, app: str, steps: list[dict],
-                  ask: Ask | None, local_checks: Callable[[], bool]) -> dict:
+                  ask: Ask | None, choice: Selection) -> dict:
     result = {"task": view.id, "complete": False, "verified": 0, "total": len(steps), "outcome": "not_run"}
     if problem := _problem(app, steps):
         return {**result, "note": problem}
 
-    def advise(before: str, after: str) -> str | None:
-        if not local_checks():
-            return None
-        from .decision_model import classify
-
-        return classify(before, after)
-
     drive = _Drive(remote, view, ask)
-    runner = PlanRun(drive, checked_batch=True, advise=advise, budget=540, sleep=drive.sleep)
+    runner = PlanRun(drive, checked_batch=True, advise=_Checks(drive, choice, steps), budget=540, sleep=drive.sleep)
     plan = await runner({"app": app.strip(), "steps": steps})
     # Never copy the desktop tree, typed content, or a raw error into an MCP batch result.
-    records = [{k: v for k, v in record.items() if k in ("kind", "result", "local_status")}
+    records = [{k: v for k, v in record.items() if k in ("kind", "result", "local_status", "decision_status")}
                for record in plan.records]
     verified = sum(record.get("result") == "ok" for record in records)
     complete = plan.complete and verified == len(steps) and not drive.interrupted()
@@ -126,4 +171,5 @@ async def execute(remote: RemoteControl, view: TaskView, app: str, steps: list[d
         return {**result, "outcome": "shown", "note": "Shown only. Nothing ran."}
     reason = drive.reason or plan.refused or plan.cut or "check_not_met"
     outcome = "stopped_by_user" if view.phase == "stopped" else "incomplete" if records else "not_run"
-    return {**result, "outcome": outcome, "reason": reason, "note": _REVIEW}
+    note = "Check decision model settings in Vayun. " if reason.startswith("decision_") else ""
+    return {**result, "outcome": outcome, "reason": reason, "note": note + _REVIEW}
