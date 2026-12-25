@@ -2269,6 +2269,16 @@ fn check_setup_if_asked(context: &tauri::Context) {
 }
 
 pub fn run() {
+    #[cfg(feature = "native-mcp-handoff")]
+    {
+        // The native stdio server needs neither bundled resources nor a desktop context.
+        let line: Vec<_> = std::env::args_os().skip(1).collect();
+        if let Some(Ok(args)) = crate::mcp_mode::arguments(&line) {
+            if crate::mcp_native::selected(&args) {
+                std::process::exit(crate::mcp_native::serve());
+            }
+        }
+    }
     let context = tauri::generate_context!();
     serve_mcp_if_asked(context.package_info());
     check_setup_if_asked(&context);

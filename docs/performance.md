@@ -27,6 +27,25 @@ After 250 ms look for remaining processes, including children of vanished parent
 may be retried. Timings include local stdio and scheduling. This measures fresh processes with
 a potentially warm OS cache. It does not measure desktop input, app startup or model latency.
 
+### Compact Windows release
+
+After reproducing both regressions, the experimental build applies
+[per-package size settings](../src-tauri/native-release.toml), routes native MCP before
+desktop context creation and shares a single authenticated socket between reader and writer.
+It keeps unwinding, the WebView and the existing feature set. These are paired measurements,
+not an attribution of the improvements to any individual change.
+
+| Five rounds each | [Default](../qa/handoff/before-tuning.json) | [Previous Rust](../qa/handoff/before-tuning-native.json) | [Compact Rust](../qa/handoff/compact.json) |
+| --- | ---: | ---: | ---: |
+| Executable bytes | 15,017,472 | 17,014,272 | 12,585,472 |
+| First status median / p95 ms | 3.627 / 5.045 | 3.528 / 4.142 | 1.386 / 1.852 |
+
+Compact Rust started in 73.53 ms at the median against 752.16 ms for the default.
+Four idle clients used 9.70 MiB private memory against 197.61 MiB. No processes remained.
+The unmodified handoff comparator passed against both the frozen release and the fresh
+default sample. The guarded build peaked at 1,428.8 MiB. Full GUI, desktop, safety and
+installer gates remain open. Earlier failed runs are retained below.
+
 ### Windows x64 results on 25 December 2026
 
 The [frozen release](../qa/handoff/70aabdfa.json) and [repeat](../qa/handoff/70aabdfa-repeat.json)

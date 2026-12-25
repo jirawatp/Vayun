@@ -13,6 +13,9 @@ if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json'
 }
+if ($NativeHandoff) {
+    $Options += '--', '--config', (Join-Path $Root 'src-tauri/native-release.toml')
+}
 Push-Location $Root
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags

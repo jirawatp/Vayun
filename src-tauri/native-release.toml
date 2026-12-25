@@ -1,0 +1,17 @@
+# Cargo overrides for the opt-in Windows executable. Keep unwinding and all features.
+# Reduce inlining in the app, WebView glue and dependency code linked into both modes.
+[profile.release.package]
+vayun = { opt-level = "z" }
+tauri = { opt-level = "z" }
+tauri-utils = { opt-level = "z" }
+tauri-runtime-wry = { opt-level = "z" }
+tao = { opt-level = "z" }
+wry = { opt-level = "z" }
+regex = { opt-level = "z" }
+regex-automata = { opt-level = "z" }
+regex-syntax = { opt-level = "z" }
+aho-corasick = { opt-level = "s" }
+reqwest = { opt-level = "z" }
+rustls = { opt-level = "s" }
+hyper = { opt-level = "s" }
+hyper-util = { opt-level = "s" }

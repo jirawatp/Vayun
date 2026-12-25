@@ -7,6 +7,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -69,8 +70,16 @@ fn endpoint() -> Option<Endpoint> {
 }
 
 pub(super) struct Link {
-    socket: TcpStream,
+    socket: Arc<TcpStream>,
     pub(super) generation: u64,
+}
+
+// Keep a single OS socket. Shutdown on the owning Link still wakes a blocked reader.
+struct Reader(Arc<TcpStream>);
+impl Read for Reader {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.0.as_ref().read(bytes)
+    }
 }
 
 /// Prepare Winsock during process startup. No address, file access or connection before a tool call.
@@ -112,7 +121,7 @@ impl Link {
         generation: u64,
         socket: Option<Socket>,
         deadline: Instant,
-    ) -> Result<(Self, BufReader<TcpStream>), &'static str> {
+    ) -> Result<(Self, BufReader<Reader>), &'static str> {
         let ep = endpoint().ok_or(UNAVAILABLE)?;
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
         let socket = socket.or_else(prepare).ok_or(UNAVAILABLE)?;
@@ -120,16 +129,16 @@ impl Link {
             .connect_timeout(&addr.into(), remaining(deadline)?)
             .map_err(|_| UNAVAILABLE)?;
         let link = Self {
-            socket: socket.into(),
+            socket: Arc::new(socket.into()),
             generation,
         };
-        let socket = &link.socket;
+        let socket = link.socket.as_ref();
         socket.set_nodelay(true).map_err(|_| UNAVAILABLE)?;
         socket
             .set_write_timeout(Some(remaining(deadline)?))
             .map_err(|_| UNAVAILABLE)?;
         write(socket, &json!({"token":ep.token})).map_err(|_| UNAVAILABLE)?;
-        let mut reader = BufReader::new(socket.try_clone().map_err(|_| UNAVAILABLE)?);
+        let mut reader = BufReader::new(Reader(link.socket.clone()));
         let mut hello = Vec::new();
         while !hello.ends_with(b"\n") {
             socket
@@ -148,12 +157,11 @@ impl Link {
             return Err(REFUSED);
         }
         socket.set_read_timeout(None).map_err(|_| UNAVAILABLE)?;
-        socket.set_write_timeout(Some(TIMEOUT)).map_err(|_| UNAVAILABLE)?;
         Ok((link, reader))
     }
 
     pub(super) fn send(&self, message: &Value) -> io::Result<()> {
-        write(&self.socket, message)
+        write(self.socket.as_ref(), message)
     }
 }
 
