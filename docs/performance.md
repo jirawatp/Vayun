@@ -2,6 +2,86 @@
 
 # Local execution and performance
 
+## Rust handoff experiment
+
+On Windows x64, `bridge\.venv\Scripts\python.exe scripts/test_windows.py handoff` builds and
+checks the default release, then the opt-in release with `native-mcp-handoff`. Stage the
+[Windows runtime](building.md), licenses and capture helper first. Run with the same frozen
+assets, dependencies, Rust flags and Windows job limits. The command builds into the release
+directory and leaves the experimental executable there. Rebuild without the feature before
+packaging. The installed app and client settings remain unchanged.
+
+The harness runs [protocol checks](../qa/check_mcp_handoff.py) and
+[timing trials](../qa/bench_mcp_handoff.py) sequentially. It uses an isolated temporary home,
+a fake authenticated loopback app, generated dry tasks and a pipe client. The Rust process gets
+a nonexistent bridge directory. Both builds use the same arguments, `--mcp --tools handoff`.
+The tool names, instructions and schemas must match the [original contract](../protocol/mcp-handoff.json).
+The Windows test job caps CPU at 10% and committed memory at 2 GiB across all its descendants.
+
+Each of five trials starts four fresh servers one at a time. Startup ends after initialize
+and tool discovery. The first status call includes authentication. After 250 ms at one, two
+and four connected clients, sample the whole server trees. Run 30 warm status calls and eight
+detached dry task starts with a stop after each. Sample during the last active task and after
+its stop, then while a ninth blocking handoff is pending. Close the pipes in reverse order.
+After 250 ms look for remaining processes, including children of vanished parents. No commands
+may be retried. Timings include local stdio and scheduling. This measures fresh processes with
+a potentially warm OS cache. It does not measure desktop input, app startup or model latency.
+
+### Windows x64 results on 25 December 2026
+
+The [frozen release](../qa/handoff/70aabdfa.json) and [repeat](../qa/handoff/70aabdfa-repeat.json)
+are the same pre-migration binary at `70aabdfa`. It was also the last accepted release.
+The [Rust trial](../qa/handoff/native-handoff.json) ran between those two measurements.
+All three reports contain raw per-trial samples and executable hashes. Timings show
+median / nearest-rank p95 in milliseconds. Each column includes all five rounds.
+
+| Operation | Python reference | Rust trial | Python repeat |
+| --- | ---: | ---: | ---: |
+| Startup and discovery, 20 | 1013.12 / 1155.04 | 94.12 / 110.63 | 850.88 / 980.40 |
+| First status, 20 | 4.922 / 6.405 | 4.096 / 6.167 | 4.092 / 5.460 |
+| Warm status, 150 | 2.650 / 4.164 | 0.115 / 0.245 | 1.848 / 3.131 |
+| Start a dry task, 40 | 3.085 / 4.602 | 0.540 / 1.104 | 2.616 / 3.678 |
+| Stop, 40 | 3.124 / 5.254 | 0.455 / 1.016 | 2.608 / 3.702 |
+| Close, 20 | 172.394 / 224.854 | 6.388 / 16.227 | 145.164 / 181.015 |
+
+| Resource, median | Python reference | Rust trial | Python repeat |
+| --- | ---: | ---: | ---: |
+| Private MiB, 1 client | 49.43 | 3.03 | 49.74 |
+| Private MiB, 2 clients | 99.26 | 6.07 | 99.23 |
+| Private MiB, 4 clients | 197.92 | 12.14 | 198.21 |
+| Private MiB, 4 clients during a dry task | 197.92 | 12.14 | 198.21 |
+| Private MiB, 4 clients after stopping | 197.92 | 12.14 | 198.21 |
+| Private MiB, 4 clients waiting on a handoff | 197.92 | 12.14 | 198.21 |
+| Cumulative CPU ms to 4 connected clients | 3562.50 | 140.63 | 3109.38 |
+| Processes / threads / handles with 4 clients | 12 / 56 / 1748 | 4 / 28 / 680 | 12 / 56 / 1748 |
+| Processes remaining after disconnect | 0 | 0 | 0 |
+| Executable bytes | 15,017,472 | 17,014,272 | 15,017,472 |
+
+The first additional client cost about 49.83 MiB of private memory on the original and
+3.04 MiB in Rust, using differences of medians. Each Python connection had a launcher,
+a Python worker and a console host. The trial had one Rust process per connection.
+The raw counters include working set, sums of individual lifetime memory peaks and process
+I/O including pipes. Summed peaks are upper bounds on simultaneous peaks. These counters
+cannot isolate physical disk traffic. No GPU or end-to-end desktop measurements were taken.
+
+**Keep the default build.** The [comparison](../qa/compare_mcp_handoff.py) exits with an error
+on any increase in executable size, per-operation median or p95, or median or maximum of
+any sampled counter against either reference. A faster startup cannot compensate for a
+slower first call or larger executable. The candidate grew by 1,996,800 bytes. Its first-call
+median and p95 were worse than the repeat. The machine had changing background load.
+The first-call difference is inconclusive and blocks promotion. The next comparison must
+also account for installed size after Python dependencies are actually retired.
+
+An earlier timing pass on the same Python binary, before expanding the
+active and cleanup samples, measured 701.20 ms median startup and 3.35 ms first status.
+An early Rust build measured 76.27 and 4.98 ms respectively. The expanded test also
+caught a missing cancellation response in the trial and a Python SDK diagnostic on a
+late answer. The final checks require a cancellation response and no approval from a
+late answer. An initial harness run failed when the process count omitted the Python
+console host. That run contributed no timing sample.
+
+## Colour search
+
 The measured change is in [colour search](../bridge/openskydive_bridge/color_block.py).
 The bridge now grows each candidate once per search. It checks the colour before looking
 through previous boxes and uses the same median, size, spread and text rules as a point check.

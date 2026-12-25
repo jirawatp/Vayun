@@ -1,0 +1,87 @@
+{
+  "instructions": "Vayun is a desktop app that operates the user's desktop apps visibly, on the user's own screen, and shows each step in an overlay. There are two ways to use it. Drive: call begin, then observe and act with your own judgment. Use run_plan for a short sequence of known, labelled targets in one app with a check after each step. When the user enables visual choices, you can let their model pick among options you supply for a choose step. You still plan and decide when to finish. Hand off: run_task gives Vayun's own agent a task in plain words and returns its result. Before a step that looks risky (sending, deleting, paying and the like) it asks the user in Vayun or their chosen MCP client. Wait for their decision. Never answer a form for them. Spotting such steps is best effort. The user can make it ask before every step. The user can stop any task with Esc Esc and can enable pause on mouse or keyboard input.",
+  "tools": [
+    {
+      "name": "run_task",
+      "description": "Ask Vayun to carry out a task in the user's desktop apps.\n\n        Vayun operates the user's desktop apps visibly: it clicks and types on\n        the user's real screen and shows each step in its overlay. Say what you want\n        done in plain words, as you would to a person, e.g. \"Export the open report\n        as a PDF to the Desktop\".\n\n        mode: \"act\" does the task; \"dry\" plans it without clicking or typing and\n        returns the steps it would take; \"guide\" shows the user each step to do\n        themselves.\n\n        Confirmations for steps that look risky (sending, deleting, paying,\n        entering a password) are answered by the user in the overlay or their chosen MCP client,\n        so a run may wait on them. Spotting such steps is best effort. Only one task runs at a time.\n\n        wait=True returns when the task is done, failed or stopped, with its\n        outcome, summary and the titles of the steps taken; after 10 minutes it\n        returns the status so far with outcome \"still_running\". wait=False returns\n        the task id at once; follow it with task_status.\n        ",
+      "inputSchema": {
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "mode": {
+            "default": "act",
+            "title": "Mode",
+            "type": "string"
+          },
+          "wait": {
+            "default": true,
+            "title": "Wait",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "run_taskArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "run_taskDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "set_mode",
+      "description": "Set the mode Vayun uses for tasks the user starts next: \"act\", \"dry\" or \"guide\".\n\n        \"act\" operates the user's apps, \"dry\" only plans, \"guide\" shows the user\n        what to do. run_task and begin take their own mode and do not need this.\n        ",
+      "inputSchema": {
+        "properties": {
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "set_modeArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "set_modeDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "task_status",
+      "description": "Report the task Vayun is running, or the last one it ran.\n\n        Gives the task id, its phase (working, waiting_for_user, paused, done,\n        failed, stopped, lost, or idle when nothing has run), the titles of the\n        steps so far, and the summary or failure. \"waiting_for_user\" means the user\n        has a question to answer in Vayun or their MCP client. \"waiting_for\" says which. Of a task\n        the user started in Vayun, only its id and phase are given.\n        ",
+      "inputSchema": {
+        "properties": {},
+        "title": "task_statusArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "task_statusDictOutput",
+        "type": "object"
+      }
+    },
+    {
+      "name": "stop",
+      "description": "Stop the task Vayun is running, whoever started it, and report its status.\n\n        Steps already taken in the user's apps are not undone.\n        ",
+      "inputSchema": {
+        "properties": {},
+        "title": "stopArguments",
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": true,
+        "title": "stopDictOutput",
+        "type": "object"
+      }
+    }
+  ]
+}

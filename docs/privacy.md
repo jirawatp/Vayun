@@ -15,6 +15,15 @@ At 512 KiB the next command moves the log to `build/windows-test-resources.previ
 replacing the previous copy. The files stay local. They contain no command lines, task content,
 credentials or screenshots. The installed app does not run this monitor.
 
+The optional `handoff` comparison uses synthetic text, disposable endpoint files under
+`build/` and an authenticated test socket on 127.0.0.1. It enumerates local processes to
+follow only the launched clients and their descendants. It writes binary digests, executable
+sizes, operation timings and numeric process counters to `build/mcp-handoff-python.json`
+and `build/mcp-handoff-rust.json`. A new run replaces these files. The reference reports
+in `qa/handoff/` contain those same measurements. They contain no identifiers of processes,
+user paths, commands, task text or screenshots. No new network destination or permission
+is required by the experimental Rust handoff server.
+
 ## First launch and boundaries
 
 Vayun starts in **Demo** with scripted responses, no model and no desktop actions. Confirm All, risk checks

@@ -1,0 +1,138 @@
+use super::*;
+
+fn server() -> Server<Vec<u8>> {
+    Server::new(mpsc::sync_channel(1).0, Vec::new(), scrub::Scrubber::fixture())
+}
+
+fn replies(server: &Server<Vec<u8>>) -> Vec<Value> {
+    std::str::from_utf8(&server.writer)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn start(server: &mut Server<Vec<u8>>) {
+    server.run = Some(Run {
+        id: json!(1),
+        task: None,
+        wait: true,
+        deadline: Instant::now() + ACCEPT,
+    });
+}
+
+#[test]
+fn only_the_explicit_handoff_filter_opts_in() {
+    for args in [
+        vec!["--tools", "handoff"],
+        vec!["--tools=handoff"],
+        vec!["--tools", ", handoff,"],
+    ] {
+        assert!(selected(&args.into_iter().map(String::from).collect::<Vec<_>>()));
+    }
+    for args in [
+        vec![],
+        vec!["--tools=drive"],
+        vec!["--tools", "drive,handoff"],
+        vec!["--tools", "handoff", "--help"],
+    ] {
+        assert!(!selected(&args.into_iter().map(String::from).collect::<Vec<_>>()));
+    }
+}
+
+#[test]
+fn discovery_never_needs_the_app() {
+    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let mut s = server();
+        for rpc in [
+            json!({"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"stop"}}),
+            json!({"jsonrpc":"2.0","id":"i","method":"initialize","params":{"protocolVersion":version,
+              "capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":"t","method":"tools/list"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"act"}}),
+            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"stop"}}),
+        ] {
+            s.client(&serde_json::to_vec(&rpc).unwrap()).unwrap();
+        }
+        let out = replies(&s);
+        assert_eq!(out.len(), 4);
+        assert!(out[0]["error"].is_object());
+        assert_eq!(out[1]["result"]["protocolVersion"], version);
+        assert_eq!(out[2]["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(out[3]["result"]["isError"], true);
+        assert_eq!(s.generation, 0);
+    }
+}
+
+#[test]
+fn reject_duplicate_keys_before_opening_a_socket() {
+    let mut s = server();
+    s.phase = Phase::Ready;
+    for frame in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"run_task","arguments":{"text":"x","mode":"dry","mode":"act"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_task","arguments":{"mode":"dry"},"arguments":{"text":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":"x","result":{"action":"accept","content":{"allow":false,"allow":true}}}"#,
+    ] {
+        s.client(frame.as_bytes()).unwrap();
+    }
+    assert_eq!(s.generation, 0);
+    assert_eq!(replies(&s).len(), 3);
+    assert!(replies(&s).iter().all(|r| r["error"]["code"] == -32700));
+}
+
+#[test]
+fn cancellation_during_authentication_drops_the_pending_request() {
+    let mut s = server();
+    s.opening = true;
+    s.first = Some((json!(4), Tool::Mode("dry".into())));
+    s.cancel(&json!(4)).unwrap();
+    assert!(s.first.is_none());
+    s.opened(Err(UNAVAILABLE)).unwrap();
+    assert_eq!(replies(&s), vec![error(&json!(4), 0, "Request cancelled")]);
+}
+
+#[test]
+fn cancelled_start_cannot_approve_or_claim_the_next_reply() {
+    let mut s = server();
+    start(&mut s);
+    s.cancel(&json!(2)).unwrap();
+    assert_eq!(s.run.as_ref().unwrap().id, 1);
+    s.cancel(&json!(1)).unwrap();
+    assert!(s.run.is_some());
+    s.app(json!({"type":"accepted","task":"early"})).unwrap();
+    assert!(s.run.is_none());
+    assert_eq!(replies(&s), vec![error(&json!(1), 0, "Request cancelled")]);
+    assert_eq!(s.state.status()["task"], "early");
+}
+
+#[test]
+fn lost_status_and_stop_have_separate_replies() {
+    let mut s = server();
+    start(&mut s);
+    s.app(json!({"type":"accepted","task":"a"})).unwrap();
+    s.stop = Some((json!(2), Instant::now() + ACCEPT));
+    s.disconnected().unwrap();
+    let out = replies(&s);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0]["result"]["structuredContent"]["outcome"], "lost");
+    assert_eq!(out[1]["result"]["structuredContent"]["phase"], "lost");
+    assert!(s.deadline().is_none());
+}
+
+#[test]
+fn the_start_and_completion_deadlines_do_not_replay() {
+    let mut s = server();
+    start(&mut s);
+    s.expire(Instant::now() + ACCEPT).unwrap();
+    assert!(s.run.is_none());
+    s.app(json!({"type":"accepted","task":"late"})).unwrap();
+    assert_eq!(s.state.status()["phase"], "idle");
+    start(&mut s);
+    s.app(json!({"type":"accepted","task":"a"})).unwrap();
+    s.expire(Instant::now() + WAIT).unwrap();
+    let out = replies(&s);
+    assert_eq!(out[0]["result"]["isError"], true);
+    assert_eq!(out[1]["result"]["structuredContent"]["outcome"], "still_running");
+    assert!(s.run.is_none() && s.state.busy());
+}

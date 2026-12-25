@@ -1,11 +1,14 @@
 # Build the Windows executable with anonymous Rust source locations.
 # The installer also stages its runtime. Demo provides its own standard-library runtime.
-param([switch]$WithRuntime)
+param([switch]$WithRuntime, [switch]$NativeHandoff)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\windows-rustflags.ps1"
 $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
 $Options = @()
+if ($NativeHandoff) {
+    $Options += '--features', 'native-mcp-handoff'
+}
 if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json'

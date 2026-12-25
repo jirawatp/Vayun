@@ -9,6 +9,10 @@ license = "Apache-2.0"
 name = "vayun_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Experimental handoff-only stdio server. The packaged build stays unchanged.
+native-mcp-handoff = ["dep:regex", "dep:icu_normalizer", "dep:socket2"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -22,6 +26,9 @@ base64 = "0.21"
 thiserror = "2"
 getrandom = "0.4"
 dirs = "7"
+regex = { version = "1.13.2", optional = true }
+socket2 = { version = "0.6.7", optional = true }
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 # Opt-in MCP status hints. Use the platform trust store and the existing ring backend.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }

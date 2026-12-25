@@ -11,6 +11,21 @@ from scripts import test_windows
 
 
 class WindowsRunner(unittest.TestCase):
+    def test_handoff_compares_both_release_builds_in_order(self):
+        commands = list(test_windows.handoff_commands())
+        self.assertEqual(len(commands), 7)
+        self.assertIn("qa/compare_mcp_handoff.py", commands[-1])
+        for i in (0, 3):
+            build, check, bench = commands[i:i+3]
+            self.assertIn("-WithRuntime", build)
+            self.assertEqual("-NativeHandoff" in build, i == 3)
+            self.assertIn("qa/check_mcp_handoff.py", check)
+            self.assertIn("qa/bench_mcp_handoff.py", bench)
+            for command in (check, bench):
+                self.assertTrue((test_windows.ROOT / command[3]).is_file())
+                self.assertIn("src-tauri/target/release/vayun.exe", command)
+                self.assertEqual("--native" in command, i == 3)
+
     def test_non_live_suites_limit_parallelism(self):
         commands = test_windows.suites()
         self.assertIn("--maxWorkers=1", commands["ui"][1])

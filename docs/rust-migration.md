@@ -2,7 +2,7 @@
 
 # Moving Vayun to Rust
 
-**Status — Proposed.** This is a design for review. The current app and installer stay in place.
+**Status — Phase 1 in progress.** The current app and installer stay in place.
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Do not begin the next removal until the previous stage passes every release gate.
 
@@ -31,6 +31,21 @@ internal events. Isolate Rust core interfaces from Tauri. Compare both implement
 desktop with one input owner. Record supported platforms, permissions and data destinations.
 
 ## Phase 1 — Remove all Python
+
+The first Windows experiment moves the **handoff-only MCP process** to
+[Rust](../src-tauri/src/mcp_native/mod.rs). Compile with `native-mcp-handoff` and select
+`--mcp --tools handoff` to exercise it. It advertises the same four tools from the
+[frozen contract](../protocol/mcp-handoff.json) and prepares an unconnected socket at startup.
+Only a validated tool call can open the app connection. The app still gates every task.
+Operation failures cannot launch a Python fallback. The default build, Drive, both tool groups
+together, and the agent inside the app still use Python. This slice does not change the driver.
+
+The experiment accepts newline-delimited messages up to 256 KiB, holds at most four queued
+frames, tracks 20 task views, and limits each view to 1,024 step titles plus an omission notice.
+Larger frames end that connection. Oversized titles or details become omission notices. Only
+one handoff can wait per connection. Status, stop and cancellation remain available while it
+waits. Invalid arguments fail before dispatch. No experiments are enabled in the installer.
+See the [Windows measurements](performance.md#rust-handoff-experiment) for the release decision.
 
 Keep the TypeScript UI and WebView. Wrap the existing C# desktop and region capture helpers
 in Rust adapters. Preserve their protocols, process lifetimes and permission boundaries.

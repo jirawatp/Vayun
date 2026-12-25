@@ -1,0 +1,331 @@
+//! Only for text leaving the app. Task and challenge identifiers are protocol fields.
+//! Mirrors the caller-side protections in redact.py and path_redaction.py.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
+use icu_normalizer::ComposingNormalizerBorrowed as Normalizer;
+use regex::{Captures, Regex};
+
+const HIDDEN: &str = "[redacted]";
+
+// The first group is the sensitive portion. A long shortcut or a setting name
+// without digits isn't a credential. A proxy password may be any length.
+static CREDENTIALS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+    [
+        Regex::new(r"(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{16,})").unwrap(),
+        Regex::new(r"(?:^|[^\p{L}\p{N}_-])(sk-[A-Za-z0-9_-]{16,})").unwrap(),
+        Regex::new(r#"(?i)(?:^|[^a-z0-9])(?:[a-z0-9]{1,32}[_-]){0,6}(?:api)?(?:key|token|secret)["']?[ \t]*[=:][ \t]*["']?([a-z0-9._~+/=-]{16,})"#).unwrap(),
+    ]
+});
+static PROXY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(://[^/\s:@]+:)[^/\s@]+@").unwrap());
+
+static USER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:\\\\[^\\/\s]+(?:[\\/][^\\/\n;()"]+)*?[\\/]Users|\b[a-z]:[\\/]Users|[\\/]Users|/home)[\\/]"#)
+        .unwrap()
+});
+static TILDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"~\p{L}[\w.-]*([\\/])").unwrap());
+static WINDOWS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:\b[A-Za-z]:|\\{2}[^\\/\s;,()'"]+)[\\/](?:[^\\/;,()'"\n]+[\\/])*([^\\/\s;,()'"]*)"#).unwrap()
+});
+static POSIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(^|[^\w.:/~\\])/(?:[^/;,()'"\n]+/)+([^/\s;,()'"]*)"#).unwrap());
+
+pub(super) struct Scrubber {
+    secrets: Vec<String>,
+    home: Option<Regex>,
+    name: String,
+    usual_home: bool,
+    names: Names,
+}
+
+impl Scrubber {
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        Self::from_parts("", vec![])
+    }
+
+    pub(super) fn new() -> Self {
+        let secrets = crate::providers::PROVIDERS
+            .iter()
+            .filter_map(|provider| provider.key_variable.as_deref())
+            .chain(["DASHSCOPE_API_KEY"])
+            .filter_map(|var| std::env::var(var).ok())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| value.chars().count() >= 8)
+            .collect();
+        Self::from_parts(&dirs::home_dir().unwrap_or_default().to_string_lossy(), secrets)
+    }
+
+    fn from_parts(home: &str, mut secrets: Vec<String>) -> Self {
+        secrets.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
+        let home = Normalizer::new_nfc().normalize(home.trim().trim_end_matches(['/', '\\']));
+        let prefix = USER.find(&home).filter(|m| m.start() == 0);
+        let name = match prefix {
+            Some(m) => home[m.end()..].split(['/', '\\']).next().unwrap_or_default(),
+            None => home.rsplit(['/', '\\']).next().unwrap_or_default(),
+        };
+        let name = if name.ends_with(':') { "" } else { name }.to_owned();
+        let names = Names::new([name.as_str()]);
+        let pattern = home
+            .split(['/', '\\'])
+            .map(regex::escape)
+            .collect::<Vec<_>>()
+            .join(r"[\\/]");
+        // Never take a home out of the middle of a UNC path and leave its host behind.
+        let home = if name.is_empty() || prefix.is_some() {
+            None
+        } else {
+            Regex::new(&format!("(?i){pattern}")).ok()
+        };
+        Self {
+            secrets,
+            home,
+            name,
+            usual_home: prefix.is_some(),
+            names,
+        }
+    }
+
+    pub(super) fn text(&self, text: &str) -> String {
+        let mut clean = Cow::Borrowed(text);
+        for secret in &self.secrets {
+            if clean.contains(secret) {
+                clean = Cow::Owned(clean.replace(secret, HIDDEN));
+            }
+        }
+        if clean.len() >= 16 && clean.bytes().any(|b| b.is_ascii_digit()) {
+            for shape in CREDENTIALS.iter() {
+                if let Cow::Owned(replaced) = shape.replace_all(&clean, |m: &Captures<'_>| {
+                    if m[1].bytes().any(|b| b.is_ascii_digit()) {
+                        format!("{}{HIDDEN}", &m[0][..m[0].len() - m[1].len()])
+                    } else {
+                        m[0].to_owned()
+                    }
+                }) {
+                    clean = Cow::Owned(replaced);
+                }
+            }
+        }
+        if clean.contains("://") {
+            clean = Cow::Owned(PROXY.replace_all(&clean, "$1[redacted]@").into_owned());
+        }
+        let normalized = Normalizer::new_nfc().normalize(&clean);
+        if !normalized.contains(['/', '\\']) {
+            return if self.usual_home {
+                self.names.hide(&normalized)
+            } else {
+                normalized.into_owned()
+            };
+        }
+        self.paths(&normalized)
+    }
+
+    fn paths(&self, text: &str) -> String {
+        let mut mine = self.usual_home;
+        let mut value = Cow::Borrowed(text);
+        if let Some(home) = &self.home {
+            value = home.replace_all(text, |m: &Captures<'_>| {
+                let hit = m.get(0).unwrap();
+                let before = &text[..hit.start()];
+                let after = &text[hit.end()..];
+                let flag = before.as_bytes().iter().rev().nth(1) == Some(&b'-');
+                let word = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.' | '-');
+                if (!before.ends_with(word) || before.ends_with("/private") || flag)
+                    && !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                {
+                    mine = true;
+                    "~".to_owned()
+                } else {
+                    hit.as_str().to_owned()
+                }
+            });
+        }
+        let mut names = HashSet::new();
+        let mut name_bytes = 0;
+        let mut out = String::new();
+        let mut start = 0;
+        while let Some(prefix) = USER.find_at(&value, start) {
+            out.push_str(&value[start..prefix.start()]);
+            let tail = &value[prefix.end()..];
+            let part = tail.split(['/', '\\', '\n']).next().unwrap_or_default();
+            // A terminal home can include spaces, commas and apostrophes.
+            let name = if tail[part.len()..].starts_with(['/', '\\']) {
+                if part == self.name {
+                    mine = true;
+                } else if !part.is_empty() && names.insert(part) {
+                    // Do not compile an unbounded name list from untrusted text.
+                    name_bytes += part.len();
+                    if name_bytes > 8192 {
+                        return HIDDEN.to_owned();
+                    }
+                }
+                part
+            } else {
+                part.split([';', '(', ')', '"'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches(|ch: char| ch.is_whitespace() || "]',.:!?".contains(ch))
+            };
+            out.push('~');
+            start = prefix.end() + name.len();
+        }
+        out.push_str(&value[start..]);
+        let out = TILDE.replace_all(&out, "~$1");
+        let out = WINDOWS.replace_all(&out, "…\\$1");
+        let out = POSIX.replace_all(&out, "$1…/$2");
+        let out = if mine { self.names.hide(&out) } else { out.into_owned() };
+        if names.is_empty() {
+            out
+        } else {
+            Names::new(names).hide(&out)
+        }
+    }
+}
+
+// The same person's name may be repeated in a file title or a localized sentence.
+// Compile the home name once per server. Never put a name into a diagnostic.
+enum Names {
+    Empty,
+    Pattern(Regex),
+    TooLarge,
+}
+
+impl Names {
+    fn new<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut words = Vec::new();
+        for name in names {
+            let runs: Vec<_> = name
+                .split(|ch: char| !ch.is_alphabetic())
+                .filter(|s| !s.is_empty())
+                .collect();
+            words.push(name.trim().to_owned());
+            words.extend(
+                runs.iter()
+                    .filter(|word| word.chars().count() > 1)
+                    .map(|word| word.to_string()),
+            );
+            if runs.len() > 1 {
+                words.push(runs.concat());
+            }
+        }
+        let folded: Vec<_> = words
+            .iter()
+            .map(|s| Normalizer::new_nfkc().normalize(s).into_owned())
+            .collect();
+        words.extend(folded);
+        let wide: Vec<String> = words
+            .iter()
+            .filter(|s| s.is_ascii())
+            .map(|s| {
+                s.chars()
+                    .map(|c| {
+                        if c.is_ascii_graphic() {
+                            char::from_u32(c as u32 + 0xfee0).unwrap()
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        words.extend(wide);
+        words.retain(|word| !word.is_empty());
+        words.sort_unstable();
+        words.dedup();
+        // A shorter differently cased prefix must not hide a longer match from the boundary check.
+        words.sort_unstable_by_key(|word| std::cmp::Reverse(word.len()));
+        if words.is_empty() {
+            return Self::Empty;
+        }
+        let choices = words.iter().map(|s| regex::escape(s)).collect::<Vec<_>>().join("|");
+        let choices = choices.replace(['i', 'I', 'ı', 'İ'], "[iıİ]");
+        Regex::new(&format!("(?i){choices}")).map_or(Self::TooLarge, Self::Pattern)
+    }
+
+    fn hide(&self, text: &str) -> String {
+        let pattern = match self {
+            Self::Pattern(pattern) => pattern,
+            Self::Empty => return text.to_owned(),
+            Self::TooLarge => return HIDDEN.to_owned(),
+        };
+        let letter = |ch: char| ch.is_alphanumeric() && !unspaced(ch);
+        pattern
+            .replace_all(text, |m: &Captures<'_>| {
+                let hit = m.get(0).unwrap();
+                let before = &text[..hit.start()];
+                let after = &text[hit.end()..];
+                if hit.as_str().contains(|c| !letter(c)) || (!before.ends_with(letter) && !after.starts_with(letter)) {
+                    "~".to_owned()
+                } else {
+                    hit.as_str().to_owned()
+                }
+            })
+            .into_owned()
+    }
+}
+
+fn unspaced(ch: char) -> bool {
+    matches!(ch as u32, 0xe00..=0xe7f | 0x1100..=0x11ff | 0x3040..=0x30ff | 0x3130..=0x318f |
+        0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xac00..=0xd7af | 0xf900..=0xfaff | 0xff66..=0xff9f | 0x20000..=0x3ffff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_sensitive_text_is_removed() {
+        let scrub = Scrubber::from_parts("", vec!["first phrase".into(), "first phrase extra".into()]);
+        assert_eq!(
+            scrub.text("first phrase extra or first phrase"),
+            "[redacted] or [redacted]"
+        );
+        assert_eq!(scrub.text("http://local:example@host"), "http://local:[redacted]@host");
+        let count = 10_u64.pow(15);
+        assert_eq!(
+            scrub.text(&format!("Bearer {count}, token={count}")),
+            "Bearer [redacted], token=[redacted]"
+        );
+        for text in [
+            "Press key: Command+Shift+Option+Escape",
+            "ส่งรายงานให้ทีม",
+            "See https://example.test/docs/guide",
+        ] {
+            assert_eq!(scrub.text(text), text);
+        }
+    }
+
+    #[test]
+    fn repeated_names_and_user_folders_do_not_escape() {
+        let scrub = Scrubber::from_parts(r"C:\Users\Ann Smith", vec![]);
+        assert_eq!(scrub.text("ของＡＮＮครับ AnnSmith annual"), "ของ~ครับ ~ annual");
+        assert_eq!(
+            scrub.text(r"Open C:\Users\Ann Smith\OneDrive - Ann\file"),
+            r"Open ~\OneDrive - ~\file"
+        );
+        assert_eq!(scrub.text("file:///home/สมชาย/x ของสมชายครับ"), "file://~/x ของ~ครับ");
+        assert_eq!(scrub.text("/Users/Jose\u{301}/x José"), "~/x ~");
+        assert_eq!(scrub.text(r"\\host\share\Users\Other User\x for Other"), r"~\x for ~");
+        assert_eq!(scrub.text("See /home/Example User."), "See ~.");
+        assert_eq!(scrub.text("Ann Smith2"), "~2");
+        assert_eq!(
+            Scrubber::fixture().text("/home/ann/x; /home/Anna/y by ANNA"),
+            "~/x; ~/y by ~"
+        );
+        assert_eq!(scrub.text(&format!("/home/{}/x", "x".repeat(8193))), HIDDEN);
+    }
+
+    #[test]
+    fn absolute_paths_hide_parent_directories_and_nonstandard_homes() {
+        let scrub = Scrubber::from_parts("/var/lib/staff", vec![]);
+        assert_eq!(scrub.text(r"for staff at \var\lib\staff\x"), r"for ~ at ~\x");
+        assert_eq!(scrub.text(r"one C:\Program Files\app\file"), r"one …\file");
+        assert_eq!(scrub.text(r"two \\server\share\folder\file"), r"two …\file");
+        assert_eq!(scrub.text("in /usr/bin/tool; ~example/x"), "in …/tool; ~/x");
+        assert_eq!(scrub.text("in /home/staff/x for staff"), "in ~/x for ~");
+        assert_eq!(scrub.text("staff at /var/lib/staff."), "~ at ~.");
+        assert_eq!(scrub.text("some staff here"), "some staff here");
+    }
+}

@@ -146,6 +146,11 @@ fn toml_string(executable: &str, windows: bool) -> String {
 
 /// Runs the MCP server that lives in `bridge_dir` and returns the exit code this process should end with.
 pub fn serve(bridge_dir: &Path, arguments: &[String]) -> i32 {
+    #[cfg(feature = "native-mcp-handoff")]
+    if crate::mcp_native::selected(arguments) {
+        // A failed handoff must never dispatch the request a second time in Python.
+        return crate::mcp_native::serve();
+    }
     let invocation = Invocation::mcp_server(bridge_dir, arguments, cfg!(windows));
     match hand_over(&invocation) {
         Ok(status) => exit_code(status),

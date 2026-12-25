@@ -60,6 +60,11 @@ per command, below 2 GiB of available RAM, below 3 GiB of commit headroom or at 
 Inspect the [local diagnostic counters](docs/privacy.md#windows-test-runner) if a suite stops early.
 Use one invocation at a time. The limits apply to that invocation only.
 
+With the Windows runtime and its licenses staged, `bridge\.venv\Scripts\python.exe scripts/test_windows.py handoff`
+compares the Python handoff and experimental Rust handoff releases under the same limits.
+This opt-in suite builds both executables serially, runs the fake-app checks and reports regressions
+against the frozen and current baselines. See [the results and limitations](docs/performance.md#rust-handoff-experiment).
+
 `scripts/test.sh` runs every suite. Run `scripts/start.sh --demo` once before it, so that the environments it
 uses exist. Continuous integration runs the same suites, one job each. `overlay`, `core`, `bridge` and `actionlint` must
 pass or be skipped before a pull request can merge:

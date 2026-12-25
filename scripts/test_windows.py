@@ -186,11 +186,25 @@ def suites():
     }
 
 
+def handoff_commands():
+    """Optional release comparison. Keep it separate from the short developer suites."""
+    python = str(ROOT / "bridge/.venv/Scripts/python.exe")
+    build = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-app.ps1", "-WithRuntime"]
+    for flag in ([], ["-NativeHandoff"]):
+        yield build + flag
+        args = ["src-tauri/target/release/vayun.exe"] + (["--native"] if flag else [])
+        yield [python, "-I", "-B", "qa/check_mcp_handoff.py", *args]
+        yield [python, "-I", "-B", "qa/bench_mcp_handoff.py", *args]
+    yield [python, "-I", "-B", "qa/compare_mcp_handoff.py"]
+
+
 def main():
     groups = suites()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", nargs="?", default="all", choices=["all", *groups])
+    parser.add_argument("suite", nargs="?", default="all", choices=["all", "handoff", *groups])
     args = parser.parse_args()
+    if args.suite == "handoff":
+        groups = {"handoff": handoff_commands()}
     peak = limit_process_tree()
     os.chdir(ROOT)
     (ROOT / "dist").mkdir(exist_ok=True)
