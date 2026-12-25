@@ -28,6 +28,8 @@ New here? Start with the [quick start](../README.md#quick-start).
 
 ## Build and measure
 
+- [Proposed Rust migration](rust-migration.md) covers Windows, MCP compatibility, and verification before switching.
+
 - [Build the installers](building.md)
 - [Vayun performance and execution paths](performance.md)
 - [Benchmarks](benchmarks.md)
