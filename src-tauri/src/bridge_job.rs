@@ -1,4 +1,4 @@
-//! Bound the lifetime of a Windows demo or read-only bridge and its workers to this handle.
+//! Bound a Windows demo, read-only bridge or MCP stdio proxy and its workers to this handle.
 //! This does not restrict filesystem, network or screen access. Never put a task that can
 //! launch the user's apps in this job, as closing it would also end those apps.
 use std::io;
@@ -9,7 +9,15 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
-pub fn attach(child: &Child) -> io::Result<OwnedHandle> {
+/// Do not leave an unsupervised process behind if Windows rejects the job.
+pub fn attach_or_stop(child: &mut Child) -> io::Result<OwnedHandle> {
+    attach(child).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })
+}
+
+fn attach(child: &Child) -> io::Result<OwnedHandle> {
     // SAFETY: null name and attributes create a new unnamed, non-inheritable job.
     let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw.is_null() {

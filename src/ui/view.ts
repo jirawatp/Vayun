@@ -1126,6 +1126,11 @@ class Panel {
     this.seenParts.forget();
   }
 
+  /** The panel is reused across tasks. Release its rows only when the task is dismissed. */
+  dropSteps(): void {
+    if (this.steps.firstChild !== null) this.steps.replaceChildren();
+  }
+
   resetCloudPermissions(): void {
     this.voiceDrawer.reset();
   }
@@ -1495,6 +1500,7 @@ export function createView(
     if (state.phase === "idle") {
       if (root.firstChild !== null) root.replaceChildren();
       panel?.dropPreview();
+      panel?.dropSteps();
       panel?.resetCloudPermissions();
       focused = false;
       return;

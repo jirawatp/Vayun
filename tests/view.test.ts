@@ -249,6 +249,24 @@ describe("the panel", () => {
     expect(root.querySelector("[data-part=steps] li")).toBe(first);
   });
 
+  it("keeps step rows across a collapse but releases them when the task is dismissed", () => {
+    const steps = Array.from({ length: 1000 }, (_, i) => step(i + 1, `Step ${i + 1}`));
+    const running = opened([...started, ...steps]);
+    show(running);
+    const list = root.querySelector("[data-part=steps]")!;
+    const first = list.firstChild;
+    expect(list.childElementCount).toBe(steps.length);
+    const collapsed = reduce(running, { type: "ui/close" });
+    show(collapsed);
+    expect(list.firstChild).toBe(first);
+    const done = reduce(collapsed, { type: "done", task: "t1", summary: "Done", steps: steps.length });
+    show(done);
+    show(reduce(done, { type: "ui/dismiss" }));
+    expect(list.childElementCount).toBe(0);
+    show(opened([...started, step(1, "Next job")]));
+    expect(rows()).toEqual(["Next job"]);
+  });
+
   it("names what was asked, with the time and a way to stop", () => {
     show(opened([...started, step(1, "Reading the window"), { type: "ui/tick", at: 65_000 }]));
     expect(text("[data-part=request]")).toBe("Export this report");

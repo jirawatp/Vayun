@@ -251,6 +251,11 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   started yourself, an agent learns only that the task is working, waiting for you, paused or over. No agent gets
   the picture or window text shown with a question, where a guide mark sits on your screen, what voice heard, or
   the keys you use.
+  The bridge keeps conversation IDs for the 20 most recent Drive tasks in memory. If you continue one
+  in Vayun, it becomes a local conversation. When an older ID has expired, a follow-up can include the
+  previous request and summary supplied by the overlay, just as it can after a bridge restart.
+  Closing a client releases its socket even when the app has no new events to send. On Windows,
+  closing the MCP launcher also ends its Python proxy. Other clients and the desktop app run separately.
   [Drive input checks](mcp.md#moving-clicking-and-typing-with-drive) keep optional request IDs in the
   calling MCP server's memory and salted input fingerprints in the active bridge task. No additional
   file, service or permission is used. The checks inspect text already returned by the driver. A new

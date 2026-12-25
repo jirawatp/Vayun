@@ -6,6 +6,7 @@ import binascii
 import inspect
 import logging
 import sys
+from collections import OrderedDict
 from typing import Callable
 from uuid import uuid4
 
@@ -47,6 +48,7 @@ DEFAULT_MODE = "act"
 RECAP = 'Earlier in this task you were asked: "{request}". It ended with: "{summary}". Carry on from there.'
 PAUSED_BY_USER = "Paused"
 DRIVING_OFF = "This bridge cannot be driven by another agent"
+RECENT_DRIVES = 20  # Match the MCP task history kept in RemoteState.
 NO_LIVE_VOICE = "Cloud voice needs a configured provider outside Demo mode."
 RUNNING_REFUSAL = "Cloud voice is turned on before a task, not while one runs"
 # The voices under the one voice rule (``live_voice``): they start, steer, hold and answer. GPT-Live-1.2 ("gpt-live")
@@ -177,6 +179,7 @@ class Session:
         # absent means Act.
         self._background = False
         self._conversations: dict[str, str] = {}
+        self._recent_drives: OrderedDict[str, None] = OrderedDict()
         self._confirmations = Confirmations()
         self._arbiter = Arbiter(confirming=lambda: self._confirmations.waiting)
         self._run: Run | None = None
@@ -296,6 +299,8 @@ class Session:
 
     async def _ask(self, command: Command, text: str) -> None:
         """Runs a request; ``text``: its words, with what came before them when the agent has no memory of it."""
+        # A local start or follow-up now owns this conversation, even if its id was used for Drive.
+        self._recent_drives.pop(command.task, None)
         self._asked_for = command.text  # as typed or said: once done, a sentence said while it ran may follow it
         expect_more = getattr(self._agent, "expect_more", None)
         early = command.fields.get("early") is True and expect_more is not None
@@ -398,6 +403,13 @@ class Session:
             self._emit(Event("failed", {"task": command.task, "reason": DRIVING_OFF, "detail": "nothing changed"}))
             return
         self._take_mode(command)
+        # Drive never uses model memory. Keep recent ids for follow-ups without growing for
+        # the lifetime of the bridge or expiring conversations used by the local agent.
+        self._recent_drives[command.task] = None
+        self._recent_drives.move_to_end(command.task)
+        if len(self._recent_drives) > RECENT_DRIVES:
+            oldest, _ = self._recent_drives.popitem(last=False)
+            del self._conversations[oldest]
         self._conversations[command.task] = uuid4().hex
         await self._begin(command.task, command.text, Driver(self._driving, pause_for_review=self._pause_for_review))
 

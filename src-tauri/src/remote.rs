@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -430,16 +430,37 @@ pub fn write_connection_file(path: &Path, port: u16, token: &str) -> std::io::Re
     )
 }
 
-type Clients = Arc<Mutex<Vec<TcpStream>>>;
+type Clients = Arc<Mutex<Vec<Arc<Client>>>>;
 
-/// A line back to the one client that sent a request.
+/// The reader and the hub share one socket. A broadcast and a step result must
+/// write whole lines, even when they arrive on different threads.
+struct Client {
+    stream: TcpStream,
+    writing: Mutex<()>,
+}
+
+impl Client {
+    fn send(&self, line: &str) -> bool {
+        let _writing = self.writing.lock().unwrap();
+        let mut stream = &self.stream;
+        if writeln!(stream, "{line}").and_then(|_| stream.flush()).is_err() {
+            // A partial frame is unusable. Wake the reader and stop accepting requests.
+            let _ = stream.shutdown(Shutdown::Both);
+            return false;
+        }
+        true
+    }
+}
+
+/// An outstanding reply must not keep a disconnected client's socket alive.
 #[derive(Clone)]
-pub struct Reply(Arc<Mutex<TcpStream>>);
+pub struct Reply(Weak<Client>);
 
 impl Reply {
     pub fn send(&self, line: &str) {
-        let mut stream = self.0.lock().unwrap();
-        let _ = writeln!(stream, "{line}").and_then(|_| stream.flush());
+        if let Some(client) = self.0.upgrade() {
+            client.send(line);
+        }
     }
 }
 
@@ -524,10 +545,7 @@ impl RemoteHub {
 
     /// Sends a line to every client; clients that went away or stopped reading are forgotten.
     pub fn broadcast(&self, line: &str) {
-        self.clients
-            .lock()
-            .unwrap()
-            .retain_mut(|client| writeln!(client, "{line}").and_then(|_| client.flush()).is_ok());
+        self.clients.lock().unwrap().retain(|client| client.send(line));
     }
 }
 
@@ -538,7 +556,7 @@ impl Drop for RemoteHub {
         let mut clients = self.clients.lock().unwrap();
         self.closed.store(true, Ordering::SeqCst);
         for client in clients.drain(..) {
-            let _ = client.shutdown(Shutdown::Both);
+            let _ = client.stream.shutdown(Shutdown::Both);
         }
         drop(clients);
         // Wakes the listener so it sees it is closed and lets go of the port.
@@ -555,41 +573,37 @@ struct Hub {
 }
 
 impl Hub {
-    /// Adds a client, or disconnects it if the hub has closed; its reads then end at once.
-    fn register(&self, stream: TcpStream) {
-        let mut clients = self.clients.lock().unwrap();
-        if self.closed.load(Ordering::SeqCst) {
-            let _ = stream.shutdown(Shutdown::Both);
-        } else {
-            clients.push(stream);
-        }
-    }
-
     fn serve(&self, stream: TcpStream) {
-        let (Ok(reader), Ok(replies)) = (stream.try_clone(), stream.try_clone()) else {
-            return;
-        };
-        let mut reader = BufReader::new(reader);
-        if !self.logs_in(&stream, &mut reader) {
+        let client = Arc::new(Client { stream, writing: Mutex::new(()) });
+        let stream = &client.stream;
+        let mut reader = BufReader::new(stream);
+        if !self.logs_in(stream, &mut reader) {
             let _ = stream.shutdown(Shutdown::Both);
             return;
         }
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-        self.register(stream);
-        let reply = Reply(Arc::new(Mutex::new(replies)));
-        reply.send(HELLO);
+        {
+            let mut clients = self.clients.lock().unwrap();
+            if self.closed.load(Ordering::SeqCst) || !client.send(HELLO) {
+                return;
+            }
+            clients.push(client.clone());
+        }
+        let reply = Reply(Arc::downgrade(&client));
         for line in reader.lines().map_while(Result::ok) {
             if self.closed.load(Ordering::SeqCst) {
-                return;
+                break;
             }
             if let Some(action) = parse_action(&line) {
                 (self.on_action)(action, reply.clone());
             }
         }
+        // Idle hubs may never broadcast again. Reclaim the exact connection at EOF.
+        self.clients.lock().unwrap().retain(|other| !Arc::ptr_eq(other, &client));
     }
 
     /// Reads one bounded login line, within the time allowed.
-    fn logs_in(&self, stream: &TcpStream, reader: &mut BufReader<TcpStream>) -> bool {
+    fn logs_in(&self, stream: &TcpStream, reader: &mut BufReader<&TcpStream>) -> bool {
         if self.closed.load(Ordering::SeqCst) || stream.set_read_timeout(Some(LOGIN_TIMEOUT)).is_err() {
             return false;
         }
@@ -1307,6 +1321,48 @@ mod tests {
         line.clear();
         reader.read_line(&mut line).unwrap();
         assert_eq!(line.trim(), r#"{"type":"accepted","task":"t1"}"#);
+    }
+
+    #[test]
+    fn disconnected_clients_are_released_even_without_a_broadcast() {
+        let token = new_token();
+        let hub = RemoteHub::start(token.clone(), |_, _| {}).unwrap();
+        let (_live, mut reader) = connect(hub.port(), &token);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), HELLO);
+        for _ in 0..128 {
+            let (_stream, mut short) = connect(hub.port(), &token);
+            line.clear();
+            short.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), HELLO);
+        }
+        let limit = Instant::now() + WAIT;
+        while hub.clients.lock().unwrap().len() > 1 && Instant::now() < limit {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let retained = hub.clients.lock().unwrap().len();
+        assert_eq!(retained, 1);
+        hub.broadcast("still here");
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "still here");
+    }
+
+    #[test]
+    fn an_unanswered_step_cannot_keep_a_disconnected_socket_open() {
+        let token = new_token();
+        let (tx, rx) = mpsc::channel();
+        let hub = RemoteHub::start(token.clone(), move |_, reply| tx.send(reply).unwrap()).unwrap();
+        let (mut stream, mut reader) = connect(hub.port(), &token);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        writeln!(stream, r#"{{"type":"step","task":"t1","id":"s1","title":"test","code":"test"}}"#).unwrap();
+        let pending = rx.recv_timeout(WAIT).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        line.clear();
+        assert!(closed(reader.read_line(&mut line)));
+        pending.send("too late");
     }
 
     #[test]

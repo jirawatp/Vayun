@@ -35,6 +35,7 @@ pub struct Python {
 /// The bundled runtime sits inside a signed app: it must not write bytecode there, nor pick up
 /// packages from the user's site directory or `PYTHON*` variables.
 const RUNTIME_FLAGS: &[&str] = &["-B", "-s", "-E"];
+const MCP_SERVER: &str = "openskydive_bridge.mcp_server";
 
 /// The Python next to the bridge: a checkout's virtual environment, else the runtime the installer bundles.
 pub fn python(bridge_dir: &Path, windows: bool) -> Python {
@@ -57,12 +58,7 @@ impl Invocation {
 
     /// How to start the MCP server that lives in `bridge_dir`, passing it `arguments`.
     pub fn mcp_server(bridge_dir: &Path, arguments: &[String], windows: bool) -> Self {
-        Self::python_module(
-            bridge_dir,
-            "openskydive_bridge.mcp_server",
-            arguments.iter().cloned(),
-            windows,
-        )
+        Self::python_module(bridge_dir, MCP_SERVER, arguments.iter().cloned(), windows)
     }
 
     /// How to run the setup check's probe in `bridge_dir`, pinging the model when `ping`.
@@ -168,8 +164,18 @@ pub fn hand_over(invocation: &Invocation) -> io::Result<ExitStatus> {
 #[cfg(windows)]
 pub fn hand_over(invocation: &Invocation) -> io::Result<ExitStatus> {
     use std::os::windows::process::CommandExt;
-    // ponytail: the child outlives a killed parent until its stdin closes; a kill-on-close job object would end it at once.
-    invocation.command().creation_flags(CREATE_NO_WINDOW).status()
+    let mut command = invocation.command();
+    command.creation_flags(CREATE_NO_WINDOW);
+    let module = invocation.args.iter().skip_while(|arg| *arg != "-m").nth(1);
+    if module.map(String::as_str) != Some(MCP_SERVER) {
+        return command.status();
+    }
+    // Only the stdio proxy belongs to this launcher. It forwards requests to the
+    // independent desktop app, so ending it cannot close any apps opened by a task.
+    // The caller can keep stdin open even after terminating the launcher.
+    let mut child = command.spawn()?;
+    let _job = crate::bridge_job::attach_or_stop(&mut child)?;
+    child.wait()
 }
 
 /// Hands each non-blank line of `reader` to `on_line`, then calls `on_end` once the stream closes.
@@ -199,14 +205,7 @@ impl ProcessBackend {
         let job = if invocation.confined() {
             // Before handing any task or approval to Python. An attachment failure
             // shuts down the child instead of quietly running without the job.
-            match crate::bridge_job::attach(&child) {
-                Ok(job) => Some(job),
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(error);
-                }
-            }
+            Some(crate::bridge_job::attach_or_stop(&mut child)?)
         } else {
             None
         };
