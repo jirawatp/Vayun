@@ -5,6 +5,52 @@
 (`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
 ติดตั้งแอปเพื่อทดลองในเครื่องแล้ว ยังไม่มีการ merge เข้า main, เปิด PR หรือเผยแพร่ไฟล์ติดตั้ง
 
+## OpenAI Decisions และปุ่มทดสอบคีย์
+
+งาน `5ce66d99` ต่อจาก `d8577b6b` ดู [การตั้งค่าและทดสอบ](docs/mcp.md#choosing-a-decision-model)
+และ [ข้อมูลที่ส่ง](docs/privacy.md#decision-model-for-mcp-plans)
+
+- ใน Settings → Privacy and safety → MCP decision model ตัวเลือก OpenAI แรกคือ **OpenAI · Decisions**
+  ใช้ `openai-decisions` ล็อกรุ่น `gpt-6-luna` ตาม [คู่มือ Decisions](https://developers.openai.com/api/docs/guides/decisions)
+  เรียก `POST /v1/decisions` สำหรับการเลือกจากภาพและตรวจสถานะ ถามแบบ `choice` ครั้งละข้อ
+  ใช้ `input_json` ร่วมกับ `input_image` เฉพาะเมื่อได้รับอนุญาตและแผนมีขั้นเลือกจากภาพ
+  ปิด prompt caching ด้วย explicit mode ที่ไม่มี breakpoint ตรวจชื่อ ชนิด และขอบเขตคำตอบก่อนส่งต่อ
+- **OpenAI · Chat Completions** ยังใช้ `openai` และ `POST /v1/chat/completions` ตามเดิม
+  ทั้งสองตัวเลือกใช้คีย์ OpenAI สำหรับ Decision ร่วมกัน แยกจากคีย์โมเดลหลัก คงการตั้งค่าที่บันทึกไว้
+  ไม่เปลี่ยน API ให้อัตโนมัติ การสลับปลายทางต้องยืนยันการแชร์ใหม่ เมื่อปิดสิทธิ์จะทิ้งคำตอบที่ยังค้าง
+- **Test API key** อยู่ใต้ช่องคีย์บนปลายทาง HTTPS กดเพื่อทดสอบคีย์ที่เพิ่งกรอก ถ้าช่องว่างจะใช้คีย์ที่บันทึกไว้
+  วิธีนี้ส่งคีย์ที่เลือกให้ปลายทางโดยตรงแม้อยู่ใน Private mode ทุกครั้งที่กดเอง เรียก GET `/models`
+  ยกเว้น OpenRouter ใช้ `/key` ไม่ส่งภาพ ข้อมูลงาน หรือเรียกโมเดล ไม่บันทึกคีย์และไม่เปิดสิทธิ์ให้เอง
+  ผลผ่านบอกเฉพาะว่าปลายทางยอมรับคำขอทดสอบ ยังไม่ยืนยันโควตาหรือสิทธิ์เรียกโมเดลที่เลือก
+  ถ้าผู้ใช้เปลี่ยนคีย์หรือเปลี่ยนปลายทางระหว่างรอ จะไม่แสดงผลจากคำขอเก่า
+- ไม่เพิ่มเครื่องมือ MCP หรือแก้สัญญา event เดิม Codex ยังคุมแผนและลำดับงานหลัก
+  เลือก Action ได้เฉพาะที่กำหนดล่วงหน้า ใช้การตรวจภาพซ้ำและสิทธิ์เดิม
+
+### ตรวจสอบรุ่น Decisions
+
+ใช้ `bridge\.venv\Scripts\python.exe scripts/test_windows.py` ทีละชุด จำกัด CPU 25% และหน่วยความจำ 4 GiB
+
+- `scripts` รัน unittest 191 ผ่าน 152 ข้าม 39 สูงสุด 57.4 MiB
+- `bridge` รัน pytest แบบไม่ใช้ live ผ่าน 5,850 ข้าม 204 ไม่เลือก 3 และ xfail 3 สูงสุด 1,286 MiB
+- `rust` รัน cargo test ผ่าน 501 ข้าม 4 และ clippy ผ่านเมื่อใช้ `-D warnings` สูงสุด 1,182.4 MiB
+  รวมการทดสอบคำขอและคำตอบ Decisions ด้วย PNG จำลองและ HTTP บน loopback
+  ตรวจผลปุ่มทดสอบเมื่อได้รับ 401, 403, 429, 500, redirect, ข้อมูลผิดรูป หรือหมดเวลา
+- `ui` รัน typecheck และ vitest ผ่าน 1,326 เทส 31 ไฟล์ สูงสุด 466.4 MiB
+  ตรวจตัวอย่างหน้าตั้งค่าที่แยกจากแอปจริงด้วยข้อมูลจำลอง
+- `scripts/build-windows-app.ps1 -WithRuntime` ผ่าน ตรวจไฟล์โปรแกรมไม่พบ path ส่วนบุคคล ใช้สูงสุด 1,454 MiB
+  `cargo test --test input_settings -- --ignored` และ `--test portable_demo -- --ignored` ผ่านอีก 2
+  `qa/check_windows_demo.py` ผ่านทั้งสองกรณี `scripts/check_runtime.py` ผ่านรวมตัวช่วย screen stream
+- ไม่ได้รัน live, อุปกรณ์เสียงจริง, Qwen, งานบนเดสก์ท็อปจริง, คีย์จริง หรือเรียกโมเดลที่มีค่าใช้จ่าย
+  ไม่ได้รัน Xvfb, macOS หรือ CI แพตช์ไดรเวอร์ บนเครื่องนี้ทดสอบ Windows และไม่มีการแก้แพตช์ไดรเวอร์
+- สร้าง NSIS ด้วย `npm run tauri -- bundle --bundles nsis` รวม runtime, licenses, screen stream และ zlib
+  ขนาด 168,486,617 ไบต์ ตรวจ SHA-256 ตัวติดตั้ง `8943fbd53997ffdd837da1805f0d9b7256116fd299ca9d78d7592af49a45c00c`
+  ติดตั้งหลังตรวจว่า MCP idle ผ่าน `/S /UPDATE` สำเร็จ exit 0 โปรแกรมที่ติดตั้งมี SHA-256
+  `946c8dc1c62bed7f4fd03a910aa1e3aca47fe5c80f6ff25aa53935c396346511` ตรวจ Python ตรงซอร์ส 114 ไฟล์
+  เปิดแอปกลับแล้ว ไฟล์การตั้งค่า Vayun และรูป Lumi มีแฮชเท่าเดิม
+- ทดสอบ MCP รุ่นติดตั้งกับแผนจำลองโดยตั้งค่าจำลองเป็น `openai-decisions` ยืนยันการเลือกข้อ 2
+  ตรวจการเชื่อมต่อจริงแบบอ่านเฉพาะสถานะได้ `idle` และ Codex app-server ใหม่เห็น Drive 7 เครื่องมือพร้อม `run_plan.choose`
+  ยังไม่ได้ยืนยันสิทธิ์คีย์หรือคุณภาพของผลจาก OpenAI จริง ถ้าแชตเดิมหลุดหลังอัปเดตให้เปิดแชตใหม่
+
 ## ให้โมเดลเลือก Action จากภาพภายในแผนของ Codex
 
 งาน `f373c1a7` และ `a54ce761` ต่อจาก `35fc529a` บน `vayun/preview` ดู [ตัวอย่างแผน](docs/mcp.md#letting-a-vision-model-choose-the-next-action)
