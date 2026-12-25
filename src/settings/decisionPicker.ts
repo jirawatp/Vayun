@@ -25,6 +25,8 @@ const providers = choices.flatMap((id) => {
   ];
 });
 const listed = (id: string) => providers.find((p) => p.id === id);
+const validModel = (name: string) => /^[A-Za-z0-9][A-Za-z0-9_./:+@-]{0,127}$/.test(name) && !name.includes("://");
+const modelError = "Enter a model ID of up to 128 characters without spaces.";
 
 // Never render an exception, provider response or other untrusted text next to the credential.
 function testFailure(code: unknown): string {
@@ -33,6 +35,11 @@ function testFailure(code: unknown): string {
     case "key_invalid": return "The key was rejected. Check it and try again.";
     case "key_denied": return "Access denied. Check the key’s permissions for this endpoint.";
     case "key_limited": return "The provider limited this request. Try again later.";
+    case "key_model": return "This model is unavailable for Decisions. Check the Model ID and your access.";
+    case "key_response": return "The model did not return the expected test answer.";
+    case "key_quota": return "Check your API quota and billing settings.";
+    case "key_request": return "The provider rejected the test request.";
+    case "key_timeout": return "The test timed out. The provider may have received the request.";
     case "key_address": return "Check the provider and HTTPS base URL.";
     case "key_keychain": return "Could not read the saved key. Check your system keychain.";
     case "key_busy": return "Another check is in progress. Try again shortly.";
@@ -122,6 +129,7 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
 
   let revision = 0;
   let displayed = "";
+  let displayedProvider = "";
   let testRevision = 0;
   function clearTest(): void {
     testRevision++;
@@ -130,12 +138,24 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
 
   test.addEventListener("click", async () => {
     if (test.disabled || fields.disabled || keyTest.hidden) return;
+    // Both OpenAI entries have the same base URL. Never make a paid request under a GET notice.
+    if (displayedProvider !== selector.value) {
+      choose();
+      return;
+    }
     if (displayed !== endpoint()) {
       destination();
       return;
     }
     const id = selector.value;
     const url = base();
+    const name = model.value.trim();
+    if (id === DECISIONS && !validModel(name)) {
+      testStatus.className = "alert";
+      testStatus.textContent = modelError;
+      model.focus();
+      return;
+    }
     const pasted = key.value.trim();
     if (key.value && !/^[!-~]{1,1280}$/.test(pasted)) {
       testStatus.className = "alert";
@@ -146,13 +166,16 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     const checked = ++testRevision;
     test.disabled = true;
     testStatus.className = "hint";
-    testStatus.textContent = "Checking key…";
-    const current = () => checked === testRevision && id === selector.value && url === base() && pasted === key.value.trim();
+    testStatus.textContent = id === DECISIONS ? "Testing the selected model…" : "Checking key…";
+    const current = () => checked === testRevision && id === selector.value && url === base()
+      && name === model.value.trim() && pasted === key.value.trim();
     try {
-      await api.testDecisionKey(id, url, pasted);
+      await api.testDecisionKey(id, url, pasted, id === DECISIONS ? name : "");
       if (!current()) return;
       testStatus.className = "ok";
-      testStatus.textContent = id === "custom" ?
+      testStatus.textContent = id === DECISIONS ?
+        "Decisions API test passed. The selected model returned the expected answer." :
+        id === "custom" ?
         "The server accepted the request. Some servers list models without checking the key." :
         "Key check passed. Access to run the selected model is still unverified.";
     } catch (code) {
@@ -182,15 +205,19 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     consent.checked = false;
     const to = endpoint();
     displayed = to;
+    displayedProvider = selector.value;
     const remote = to.startsWith("https://") && (selector.value !== "custom" || validBase(to));
     keyRow.hidden = keyTest.hidden = share.hidden = !remote;
     const path = selector.value === "openrouter" ? "key" : "models";
-    testInfo.textContent = remote ?
+    testInfo.textContent = selector.value === DECISIONS ?
+      `Send one short test question to ${to}/decisions using the Model ID above and the entered or saved key. ` +
+      "API charges may apply. No screenshots or task data are sent." :
+      remote ?
       `Send the entered or saved key to ${to.replace(/\/+$/, "")}/${path}. No screenshots or model runs.` : "";
     note.textContent = "Click Apply model to save this key in the system keychain.";
     disclosure.textContent = remote ? `Allow Vayun to send short new status labels to ${to} when enabled. API charges may apply.` : "";
     about.textContent = selector.value === DECISIONS ?
-      "Decisions uses GPT-6 Luna. Both OpenAI options share one decision key, separate from your main planner." :
+      "Decisions defaults to GPT-6 Luna. Both OpenAI options share one decision key, separate from your main planner." :
       selector.value === "openai" ?
       "GPT-5.4 mini supports window images. Both OpenAI options share one decision key, separate from your main planner." :
       to.startsWith("http://") && validBase(to) ?
@@ -206,9 +233,8 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     submit.hidden = id === "builtin" && id === current.decisionProvider;
     address.value = id === "custom" ? current.decisionAddress : "";
     // Offer an editable, image-capable model for a new OpenAI selection. Preserve existing choices.
-    const suggested = id === "openai" ? "gpt-5.4-mini" : "";
-    model.readOnly = id === DECISIONS;
-    model.value = id === DECISIONS ? LUNA : id === current.decisionProvider ? current.decisionModel : suggested;
+    const suggested = id === DECISIONS ? LUNA : id === "openai" ? "gpt-5.4-mini" : "";
+    model.value = id === current.decisionProvider ? current.decisionModel : suggested;
     model.placeholder = suggested || (listed(id)?.exampleModel ?? "");
     error.textContent = saved.textContent = "";
     destination(restore);
@@ -218,14 +244,14 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
   async function save(): Promise<HTMLInputElement | void> {
     const id = selector.value;
     const url = base();
-    const name = id === "builtin" ? "" : id === DECISIONS ? LUNA : model.value.trim();
+    const name = id === "builtin" ? "" : model.value.trim();
     if (displayed !== endpoint()) destination();
     if (id === "custom" && !validBase(url)) {
       error.textContent = "Enter a valid HTTPS base URL or use HTTP on localhost.";
       return address;
     }
-    if (id !== "builtin" && (!/^[A-Za-z0-9][A-Za-z0-9_./:+@-]{0,127}$/.test(name) || name.includes("://"))) {
-      error.textContent = "Enter a model ID of up to 128 characters without spaces.";
+    if (id !== "builtin" && !validModel(name)) {
+      error.textContent = modelError;
       return model;
     }
     if (vision.checked && (pictures.hidden || approved !== scope())) {
@@ -271,8 +297,9 @@ export function decisionPicker({ api, settings, toggle, apply }: Options): HTMLE
     if (displayed !== endpoint()) destination();
     checkKey();
   });
-  model.addEventListener("input", () => resetVision());
-  model.addEventListener("change", () => resetVision());
+  const modelChanged = () => { clearTest(); resetVision(); };
+  model.addEventListener("input", modelChanged);
+  model.addEventListener("change", modelChanged);
   vision.addEventListener("change", () => { approved = vision.checked ? scope() : ""; });
   revoke.addEventListener("click", async () => {
     if (fields.disabled) return;

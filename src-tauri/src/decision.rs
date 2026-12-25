@@ -106,10 +106,7 @@ fn endpoint_for(provider: &str, address: &str, route: &str) -> Result<Endpoint, 
     Ok(Endpoint { url, account })
 }
 
-fn valid_model(provider: &str, model: &str) -> bool {
-    if provider == DECISIONS {
-        return model == decisions::MODEL;
-    }
+fn valid_model(model: &str) -> bool {
     model.len() <= 128
         && model.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && !model.contains("://")
@@ -122,10 +119,7 @@ pub fn validate(provider: &str, address: &str, model: &str) -> Result<(), String
     if provider == "builtin" && address.is_empty() && model.is_empty() {
         return Ok(());
     }
-    if !valid_model(provider, model) {
-        if provider == DECISIONS {
-            return Err("OpenAI Decisions requires gpt-6-luna.".into());
-        }
+    if !valid_model(model) {
         return Err(BAD_MODEL.into());
     }
     endpoint(provider, address).map(|_| ())
@@ -184,7 +178,7 @@ fn client() -> Option<&'static Client> {
 }
 
 fn payload(provider: &str, model: &str, labels: &[String]) -> Option<Value> {
-    if !valid_model(provider, model)
+    if !valid_model(model)
         || !(1..=4).contains(&labels.len())
         || labels
             .iter()
@@ -193,7 +187,7 @@ fn payload(provider: &str, model: &str, labels: &[String]) -> Option<Value> {
         return None;
     }
     if provider == DECISIONS {
-        return Some(decisions::status_payload(labels));
+        return Some(decisions::status_payload(model, labels));
     }
     let text = Value::String(serde_json::to_string(labels).ok()?);
     Some(completion(provider, model, TASK, text))
@@ -296,8 +290,15 @@ async fn send(request: Request) -> Option<Vec<u8>> {
     bounded_body(response, MAX_RESPONSE).await
 }
 
-async fn bounded_body(mut response: reqwest::Response, max: usize) -> Option<Vec<u8>> {
-    if !response.status().is_success() || response.content_length().is_some_and(|n| n > max as u64) {
+async fn bounded_body(response: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    if !response.status().is_success() {
+        return None;
+    }
+    read_bounded(response, max).await
+}
+
+async fn read_bounded(mut response: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    if response.content_length().is_some_and(|n| n > max as u64) {
         return None;
     }
     let mut bytes = Vec::new();
@@ -322,12 +323,15 @@ pub async fn check(
     let Some(request) = prepare(provider, address, model, labels, vault, current) else {
         return "unavailable";
     };
-    let parse = if provider == DECISIONS {
-        decisions::status
-    } else {
-        status
+    let Some(bytes) = send(request).await else {
+        return "unavailable";
     };
-    send(request).await.as_deref().and_then(parse).unwrap_or("unavailable")
+    if provider == DECISIONS {
+        decisions::status(model, &bytes)
+    } else {
+        status(&bytes)
+    }
+    .unwrap_or("unavailable")
 }
 
 #[cfg(test)]

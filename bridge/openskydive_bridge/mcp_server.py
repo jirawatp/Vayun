@@ -27,6 +27,7 @@ DRIVE, HANDOFF = "drive", "handoff"
 EVERY_TOOL_SET = frozenset((DRIVE, HANDOFF))
 MAX_REQUEST_IDS = 4096
 REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+DECISION_MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./:+@-]{0,127}")
 
 INSTRUCTIONS = (
     "Vayun is a desktop app that operates the user's desktop apps visibly, on the user's own screen, "
@@ -403,7 +404,8 @@ def decision_provider(path: Path) -> DecisionChoice | None:
     address = preferences.get("decisionAddress", "")
     if not isinstance(model, str) or not model.strip() or not isinstance(address, str):
         return None
-    if provider == "openai-decisions" and model != "gpt-6-luna":
+    # Mirror the app's model ID syntax. The provider decides which named models are available.
+    if provider == "openai-decisions" and ("://" in model or not DECISION_MODEL_ID.fullmatch(model)):
         return None
     if (provider == "custom" and not address.strip()) or (provider != "custom" and address):
         return None

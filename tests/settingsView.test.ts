@@ -79,9 +79,9 @@ class FakeApi implements SettingsApi {
   async storeDecisionKey(provider: string, address: string, _key: string) {
     this.decisionDestinations.push([provider, address]);
   }
-  testedDecisions: [string, string, boolean][] = [];
-  async testDecisionKey(provider: string, address: string, pasted: string) {
-    this.testedDecisions.push([provider, address, !!pasted]);
+  testedDecisions: [string, string, boolean, string][] = [];
+  async testDecisionKey(provider: string, address: string, pasted: string, model: string) {
+    this.testedDecisions.push([provider, address, !!pasted, model]);
   }
   async keyStatus(provider: string) {
     const variable = PROVIDER_LIST.find((listed) => listed.id === provider)?.keyVariable ?? null;
@@ -1256,7 +1256,7 @@ describe("MCP decision model", () => {
     expect(api.saved).toEqual([]);
   });
 
-  it("lists Decisions first for OpenAI and locks its model without changing saved Chat Completions settings", async () => {
+  it("suggests Luna for Decisions and preserves the editable model ID on apply and reselect", async () => {
     Object.assign(api.settings, { decisionProvider: "openai", decisionModel: "chosen", decisionVision: true });
     api.decisionDestinations.push(["openai-decisions", ""]);
     await open("privacy");
@@ -1267,43 +1267,127 @@ describe("MCP decision model", () => {
     expect(model().readOnly).toBe(false);
     select("openai-decisions");
     expect(model().value).toBe("gpt-6-luna");
-    expect(model().readOnly).toBe(true);
+    expect(model().readOnly).toBe(false);
     expect(consent().checked).toBe(false);
     expect(vision().checked).toBe(false);
     expect(api.saved).toEqual([]);
+    change(model(), "another-model");
     change(consent(), true);
     await apply();
-    expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: "openai-decisions", decisionModel: "gpt-6-luna" });
+    expect(api.settings).toEqual({ ...DEFAULTS, decisionProvider: "openai-decisions", decisionModel: "another-model" });
+    expect(api.testedDecisions).toEqual([]);
     select("openai");
     expect(model().readOnly).toBe(false);
+    select("openai-decisions");
+    expect(model().value).toBe("another-model");
   });
 
-  it("tests a pasted key before saving and a saved key when empty, without changing permissions", async () => {
+  it("warns about costs and tests the draft Decisions model once per click without changing permissions", async () => {
     api.settings.privateMode = true;
     await open("privacy");
     select("openai-decisions");
-    expect(text()).toContain("https://api.openai.com/v1/models");
-    expect(text()).toContain("No screenshots or model runs");
+    const notice = () => root.querySelector("#key-test-info")?.textContent;
+    expect(notice()).toContain("https://api.openai.com/v1/decisions");
+    expect(notice()).toContain("API charges may apply");
+    expect(notice()).toContain("No screenshots or task data");
     const pasted = crypto.randomUUID();
     change(key(), pasted);
     expect(api.testedDecisions).toEqual([]);
     testKey().click();
     await flush();
-    expect(text()).toContain("Key check passed");
-    expect(text()).toContain("Access to run the selected model is still unverified");
+    expect(text()).toContain("Decisions API test passed");
+    expect(text()).not.toContain("Access to run the selected model is still unverified");
     expect(text().includes(pasted)).toBe(false);
     expect(key().value === pasted).toBe(true);
-    change(key(), "");
-    expect(text()).not.toContain("Key check passed");
+    change(model(), "  edited-model  ");
+    expect(text()).not.toContain("Decisions API test passed");
     testKey().click();
     await flush();
-    expect(api.testedDecisions).toEqual([["openai-decisions", "", true], ["openai-decisions", "", false]]);
+    expect(text()).toContain("Decisions API test passed");
+    change(key(), "");
+    expect(text()).not.toContain("Decisions API test passed");
+    testKey().click();
+    await flush();
+    expect(api.testedDecisions).toEqual([
+      ["openai-decisions", "", true, "gpt-6-luna"],
+      ["openai-decisions", "", true, "edited-model"],
+      ["openai-decisions", "", false, "edited-model"],
+    ]);
     expect(api.decisionDestinations).toEqual([]);
     expect(api.saved).toEqual([]);
     expect(consent().checked).toBe(false);
     expect(vision().checked).toBe(false);
     expect(enabled().checked).toBe(false);
     expect(api.settings.privateMode).toBe(true);
+  });
+
+  it("rejects malformed Decisions model IDs before a test or a save", async () => {
+    await open("privacy");
+    select("openai-decisions");
+    change(consent(), true);
+    for (const invalid of ["", "invalid name", "https://example.test", "a".repeat(129)]) {
+      change(model(), invalid);
+      testKey().click();
+      expect(document.activeElement).toBe(model());
+      expect(text()).toContain("Enter a model ID");
+      await apply();
+      expect(document.activeElement).toBe(model());
+    }
+    expect(api.testedDecisions).toEqual([]);
+    expect(api.saved).toEqual([]);
+  });
+
+  it("requires a fresh test after the model changes while the Decisions request is pending", async () => {
+    await open("privacy");
+    select("openai-decisions");
+    let resolve!: () => void;
+    let calls = 0;
+    api.testDecisionKey = () => new Promise<void>((done) => { calls++; resolve = done; });
+    testKey().click();
+    testKey().click();
+    expect(calls).toBe(1);
+    expect(testKey().disabled).toBe(true);
+    change(model(), "changed-model");
+    resolve();
+    await flush();
+    expect(text()).not.toContain("Decisions API test passed");
+    expect(text()).not.toContain("Testing the selected model");
+    expect(testKey().disabled).toBe(false);
+  });
+
+  it("only checks credentials for Chat Completions and prevents a paid probe under a stale notice", async () => {
+    await open("privacy");
+    select("openai");
+    expect(text()).toContain("https://api.openai.com/v1/models");
+    expect(text()).toContain("No screenshots or model runs");
+    testKey().click();
+    await flush();
+    expect(text()).toContain("Access to run the selected model is still unverified");
+    provider().value = "openai-decisions"; // Programmatic change, without a change event.
+    testKey().click();
+    await flush();
+    expect(text()).toContain("https://api.openai.com/v1/decisions");
+    expect(api.testedDecisions).toEqual([["openai", "", false, ""]]);
+  });
+
+  it.each([
+    ["key_model", "model is unavailable"],
+    ["key_response", "expected test answer"],
+    ["key_quota", "API quota"],
+    ["key_request", "rejected the test request"],
+    ["key_timeout", "test timed out"],
+  ])("explains %s without saving, retrying or falling back to Luna", async (code, message) => {
+    await open("privacy");
+    select("openai-decisions");
+    change(model(), "edited-model");
+    const calls: string[] = [];
+    api.testDecisionKey = async (_, __, ___, name) => { calls.push(name); throw code; };
+    testKey().click();
+    await flush();
+    expect(text()).toContain(message);
+    expect(calls).toEqual(["edited-model"]);
+    expect(model().value).toBe("edited-model");
+    expect(api.saved).toEqual([]);
   });
 
   it("only tests displayed HTTPS endpoints and gives a qualified result for custom servers", async () => {
@@ -1331,7 +1415,7 @@ describe("MCP decision model", () => {
     expect(text()).toContain("https://openrouter.ai/api/v1/key");
     testKey().click();
     await flush();
-    expect(api.testedDecisions).toEqual([["custom", "https://second.example/v1/", false], ["openrouter", "", false]]);
+    expect(api.testedDecisions).toEqual([["custom", "https://second.example/v1/", false, ""], ["openrouter", "", false, ""]]);
   });
 
   it.each(["key", "provider", "address"])("drops late test results after a change of %s", async (field) => {

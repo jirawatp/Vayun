@@ -144,7 +144,7 @@ the expected result. The status adviser cannot approve, select, issue or retry a
 | --- | --- |
 | Built-in · Offline | Compares character trigrams in English and Thai labels against a small collection of examples. No download, server or key is needed. |
 | Ollama / LM Studio | Start your server locally, load a text model and enter its exact model ID. The default addresses are `http://localhost:11434/v1` and `http://localhost:1234/v1`. |
-| OpenAI · Decisions | The first OpenAI option for new setups. Uses [Decisions](https://developers.openai.com/api/docs/guides/decisions) and fixes the model to `gpt-6-luna`. Enter an OpenAI API key. |
+| OpenAI · Decisions | The first OpenAI option for new setups. The editable model ID defaults to `gpt-6-luna`, currently the only model listed in the [Decisions guide](https://developers.openai.com/api/docs/guides/decisions). Enter an OpenAI API key. |
 | OpenAI · Chat Completions | Keeps your existing model. For a new Chat Completions setup the editable suggestion is [`gpt-5.4-mini`](https://developers.openai.com/api/docs/models/gpt-5.4-mini). |
 | Google, DeepSeek, OpenRouter | Enter a model ID that supports text Chat Completions and a separate API key. Confirm the destination. Calls may incur charges. |
 | Custom server | Enter an OpenAI-compatible base URL such as `http://127.0.0.1:8080/v1`. Vayun appends `/chat/completions`. Plain HTTP works only on localhost, 127.0.0.1 or [::1]. HTTPS requires a separate key. |
@@ -155,10 +155,16 @@ Switching APIs requires changing the provider. Existing Chat Completions setting
 Both OpenAI options share a single decision key, separate from Codex and your task model.
 
 **Test API key** checks the key you just entered. Leave the field empty to check the saved key for
-the displayed provider and address. The button sends a single authenticated GET to the displayed
-URL without saving changes or running a model. A successful response verifies access to the check
-endpoint only. A restricted key may lack permission to list models. A custom server may list them
-without checking credentials. See [what the test sends](privacy.md#decision-model-for-mcp-plans).
+the displayed provider and address. Testing does not save changes or enable a plan.
+
+- **OpenAI · Decisions** runs one short, fixed test question at `POST /v1/decisions` with the
+  model ID currently in the form. **API charges may apply.** Success requires the expected answer
+  for that model. No task data or images are sent. A text test cannot verify screenshot quality.
+  If the service rejects the model, check its name and your access. Vayun never retries with a
+  different model. A timed-out request may still have reached the service.
+- **Other HTTPS options** send a single GET to the displayed URL. Success verifies access to that
+  endpoint only. A restricted key may lack permission to list models. A custom server may list
+  them without checking credentials. See [what the test sends](privacy.md#decision-model-for-mcp-plans).
 
 Review the sharing checkboxes. Choose **Apply model**, then enable **Use the saved model for MCP plans**. Applying a different
 model while the switch is already on changes the adviser immediately. Saving does not make

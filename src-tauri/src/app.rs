@@ -1099,13 +1099,14 @@ async fn decision_key_status(window: WebviewWindow, provider: String, address: S
         .map_err(|_| "Could not check the decision model key.".to_string())?
 }
 
-/// Deliberate Settings action only. Never send model input or persist a draft when testing.
+/// Only Settings can request a probe. Decisions sends a fixed question, never task input.
 #[tauri::command]
 async fn test_decision_key(
     window: WebviewWindow,
     provider: String,
     address: String,
     key: String,
+    model: String,
 ) -> Result<(), String> {
     if window.label() != SETTINGS {
         return Err("key_denied".into());
@@ -1114,7 +1115,7 @@ async fn test_decision_key(
     static KEY_TEST: Mutex<()> = Mutex::new(());
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = KEY_TEST.try_lock().map_err(|_| "key_busy")?;
-        tauri::async_runtime::block_on(crate::decision::test_key(&provider, &address, &key, &SystemVault))
+        tauri::async_runtime::block_on(crate::decision::test_key(&provider, &address, &key, &model, &SystemVault))
     })
     .await
     .map_err(|_| "key_unavailable".to_string())?

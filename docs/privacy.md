@@ -324,7 +324,7 @@ provider, address or model in the form resets the image permission for the new c
 off or entering Private mode suspends sharing and retains the saved permission.
 
 The selected server receives at most one POST per plan step. **OpenAI · Decisions** uses
-`https://api.openai.com/v1/decisions` with `gpt-6-luna`. Other servers use `/chat/completions`
+`https://api.openai.com/v1/decisions` with the selected model ID (default `gpt-6-luna`). Other servers use `/chat/completions`
 below the selected base address. There are no automatic redirects, retries or fallback to a different API.
 
 - **Ollama** uses `http://localhost:11434/v1` and **LM Studio** uses `http://localhost:1234/v1`.
@@ -343,12 +343,19 @@ OpenAI Chat Completions uses `store: false` for text and images. Provider retent
 
 **Test API key** is a separate, manual check in Settings. Even in Private mode, pressing the button
 sends the entered key, or the saved key if the field is empty, as a bearer credential to the HTTPS
-destination displayed next to the button. The check uses GET `/models` under the selected base URL
-([OpenAI model list](https://developers.openai.com/api/reference/resources/models/methods/list))
-or [GET `/key` on OpenRouter](https://openrouter.ai/docs/api/reference/limits). The provider sees your
-IP address. No model runs, task text, labels or images are included. Vayun discards the response
-after checking the result. The test neither saves the key nor enables sharing. Both OpenAI options
-use the same decision key. Replacing it changes the credential used by both options.
+destination displayed next to the button. The provider sees your IP address. No task text, labels,
+clipboard data or screenshots are included. Vayun discards the response after checking the result.
+
+- **OpenAI · Decisions** makes one potentially billable model call. It sends the editable Model ID,
+  a fixed JSON object containing the color blue and one question asking the model to choose
+  blue or red. The request uses [POST /v1/decisions](https://developers.openai.com/api/reference/resources/decisions/methods/create)
+  with prompt caching disabled. It never falls back to a model list or retries.
+- **Other HTTPS options** use GET `/models` under the selected base URL
+  ([OpenAI model list](https://developers.openai.com/api/reference/resources/models/methods/list))
+  or [GET `/key` on OpenRouter](https://openrouter.ai/docs/api/reference/limits). These checks do not run a model.
+
+The test neither saves the key nor enables sharing. Both OpenAI options use the same decision key.
+Replacing it changes the credential used by both options.
 
 The existing settings file stores the switch, provider, model ID and optional custom base URL.
 Keep credentials out of model IDs and URLs. Decision keys are saved separately by provider

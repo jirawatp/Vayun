@@ -57,17 +57,23 @@ def test_selection_needs_an_enabled_and_valid_saved_choice(tmp_path):
         assert decision_provider(path) == DecisionChoice(name, "test-helper", address)
 
 
-def test_openai_decisions_is_distinct_from_chat_and_only_accepts_the_pinned_model(tmp_path):
+def test_openai_decisions_preserves_the_selected_model_and_stays_distinct_from_chat(tmp_path):
     path = tmp_path / "settings.json"
-    for change in ({"decisionModel": "gpt-5.4-mini"}, {"decisionModel": "gpt-6-luna "},
-                   {"decisionAddress": "https://example.invalid/v1"}, {"privateMode": True}):
+    for change in ({"decisionAddress": "https://example.invalid/v1"}, {"privateMode": True}):
         path.write_text(json.dumps(DECISIONS | change))
         assert decision_provider(path) is None
-    path.write_text(json.dumps(DECISIONS))
-    assert decision_provider(path) == DecisionChoice("openai-decisions", "gpt-6-luna")
-    for model in ("gpt-5.4-mini", "gpt-6-luna"):
-        path.write_text(json.dumps(OPT_IN | {"decisionProvider": "openai", "decisionModel": model}))
-        assert decision_provider(path) == DecisionChoice("openai", model)
+    for provider in ("openai-decisions", "openai"):
+        for model in ("gpt-6-luna", "gpt-5.4-mini", "org/model_v2:fast+3@dev.1", "x" * 128):
+            path.write_text(json.dumps(OPT_IN | {"decisionProvider": provider, "decisionModel": model}))
+            assert decision_provider(path) == DecisionChoice(provider, model)
+
+
+def test_openai_decisions_rejects_invalid_model_ids_without_a_fallback(tmp_path):
+    path = tmp_path / "settings.json"
+    for model in (None, [], 123, "", "gpt-6-luna ", "two words", "_model", "módel", "x" * 129,
+                  "https://example.invalid", "model?", "model\n"):
+        path.write_text(json.dumps(DECISIONS | {"decisionModel": model}))
+        assert decision_provider(path) is None
 
 
 @pytest.mark.parametrize("field", [
@@ -197,12 +203,13 @@ async def test_in_flight_interruptions_stop_the_plan_promptly(monkeypatch, event
 
 @pytest.mark.parametrize("change", [{"localDecisionModel": False}, {"privateMode": True},
                                     {"decisionModel": "other"}, {"decisionProvider": "lmstudio"}])
-async def test_live_setting_change_invalidates_a_delayed_reply(tmp_path, change):
+@pytest.mark.parametrize("settings", [EXTERNAL, DECISIONS], ids=["ollama", "openai-decisions"])
+async def test_live_setting_change_invalidates_a_delayed_reply(tmp_path, change, settings):
     path = tmp_path / "settings.json"
-    path.write_text(json.dumps(EXTERNAL))
+    path.write_text(json.dumps(settings))
     async with running(FIRST, SECOND, provider=lambda: decision_provider(path)) as (app, _, plan):
         reply = await prompted(app)
-        path.write_text(json.dumps(EXTERNAL | change))
+        path.write_text(json.dumps(settings | change))
         await app.raw(json.dumps(reply | {"state": "ready"}))
         result = returned(await plan)
         assert result["reason"] == "decision_changed" and len(app.steps()) == 4

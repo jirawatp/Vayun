@@ -116,11 +116,15 @@ fn only_the_decisions_preset_uses_the_typed_endpoint_and_keeps_the_openai_key() 
     let labels = vec!["Loading".to_string()];
     assert!(validate(DECISIONS, "", decisions::MODEL).is_ok());
     assert!(validate(DECISIONS, "https://example.test/v1", decisions::MODEL).is_err());
-    assert!(validate(DECISIONS, "", "gpt-5.4-mini").is_err());
+    assert!(validate(DECISIONS, "", "invalid model").is_err());
+    assert!(validate(DECISIONS, "", "other-model").is_ok());
     assert!(prepare(DECISIONS, "", decisions::MODEL, &labels, &vault, || true).is_none());
     store_key("openai", "", &mock(), &vault).unwrap();
     assert!(key_status(DECISIONS, "", &vault).unwrap());
-    assert!(prepare(DECISIONS, "", "gpt-5.4-mini", &labels, &vault, || true).is_none());
+    let custom = prepare(DECISIONS, "", "other-model", &labels, &vault, || true).unwrap();
+    let custom_body: Value = serde_json::from_slice(custom.body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(custom_body["model"], "other-model");
+    assert_eq!(custom.url().as_str(), "https://api.openai.com/v1/decisions");
     assert!(prepare(DECISIONS, "", decisions::MODEL, &[], &vault, || true).is_none());
     assert!(prepare(DECISIONS, "", decisions::MODEL, &labels, &vault, || false).is_none());
     let request = prepare(DECISIONS, "", decisions::MODEL, &labels, &vault, || true).unwrap();

@@ -65,7 +65,7 @@ fn short_text(value: &str, max: usize) -> bool {
 }
 
 fn payload(provider: &str, model: &str, vision: &Vision<'_>) -> Option<Value> {
-    if !valid_model(provider, model)
+    if !valid_model(model)
         || !short_text(vision.goal, 240)
         || !(2..=6).contains(&vision.options.len())
         || vision.options.iter().any(|option| {
@@ -79,7 +79,12 @@ fn payload(provider: &str, model: &str, vision: &Vision<'_>) -> Option<Value> {
         return None;
     }
     if provider == DECISIONS {
-        return Some(decisions::vision_payload(vision.goal, vision.options, vision.image));
+        return Some(decisions::vision_payload(
+            model,
+            vision.goal,
+            vision.options,
+            vision.image,
+        ));
     }
     let options: Vec<_> = vision
         .options
@@ -124,20 +129,26 @@ pub async fn choose(
     ) else {
         return -1;
     };
-    resolve(provider, request, vision.options.len(), current).await
+    resolve(provider, model, request, vision.options.len(), current).await
 }
 
-async fn resolve(provider: &str, request: reqwest::Request, count: usize, current: impl Fn() -> bool) -> i32 {
+async fn resolve(
+    provider: &str,
+    model: &str,
+    request: reqwest::Request,
+    count: usize,
+    current: impl Fn() -> bool,
+) -> i32 {
     let Some(bytes) = send(request).await else { return -1 };
     if !current() {
         return -1;
     }
-    let parse = if provider == DECISIONS {
-        decisions::selection
+    if provider == DECISIONS {
+        decisions::selection(model, &bytes, count)
     } else {
-        selection
-    };
-    parse(&bytes, count).unwrap_or(-1)
+        selection(&bytes, count)
+    }
+    .unwrap_or(-1)
 }
 
 #[cfg(test)]
@@ -208,10 +219,11 @@ mod tests {
     }
 
     #[test]
-    fn decisions_accepts_only_a_valid_window_and_luna_and_never_sends_chat_fields() {
+    fn decisions_checks_the_window_and_preserves_the_configured_model_without_chat_fields() {
         let items = options();
         let mut v = fixture(&items);
-        assert!(payload(DECISIONS, "gpt-5.4-mini", &v).is_none());
+        assert!(payload(DECISIONS, "invalid model", &v).is_none());
+        assert_eq!(payload(DECISIONS, "another-id", &v).unwrap()["model"], "another-id");
         let body = payload(DECISIONS, decisions::MODEL, &v).unwrap();
         assert_eq!(body["questions"][0]["name"], "action");
         assert_eq!(
@@ -251,7 +263,9 @@ mod tests {
                     assert_eq!(request.url().as_str(), "https://api.openai.com/v1/decisions");
                     request.headers_mut().remove(reqwest::header::AUTHORIZATION);
                     *request.url_mut() = format!("{address}/decisions").parse().unwrap();
-                    tauri::async_runtime::block_on(resolve(DECISIONS, request, items.len(), || current))
+                    tauri::async_runtime::block_on(resolve(DECISIONS, decisions::MODEL, request, items.len(), || {
+                        current
+                    }))
                 },
                 r#"{"model":"gpt-6-luna","answers":[{"name":"action","type":"choice","choice":"2",
                     "confidence":0.91,"probabilities":[{"value":"0","probability":0.03},
