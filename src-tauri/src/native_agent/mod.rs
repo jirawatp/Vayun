@@ -1,5 +1,12 @@
-//! Opt-in in-process task backend. The stdio adapter only runs synthetic tasks.
+//! In-process task backend. The stdio adapter only runs synthetic tasks.
 mod desktop;
+#[cfg(all(windows, test))]
+pub(crate) use desktop::synthetic_observation;
+#[cfg(all(windows, test))]
+pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
+mod input_monitor;
+#[cfg(windows)]
+mod ocr;
 mod planner;
 mod session;
 #[cfg(test)]
@@ -30,6 +37,9 @@ pub(crate) fn invocation(
     };
     if demo || settings.model.is_demo() {
         invocation.args.push("--fake".into());
+    }
+    if !settings.pause_on_input {
+        invocation.args.push("--no-pause-on-input".into());
     }
     if settings.private_mode
         || settings.brain().is_some()
@@ -78,13 +88,14 @@ impl Backend {
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut monitor = input_monitor::Monitor::new(&config);
                 let mut engine = session::Engine::new(config, emit);
                 loop {
-                    let message = if engine.has_driver() {
-                        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                    let message = if let Some(timeout) = monitor.timeout(&engine) {
+                        match rx.recv_timeout(timeout) {
                             Ok(message) => message,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
-                                engine.retire_driver();
+                                monitor.poll(&mut engine);
                                 continue;
                             }
                             Err(_) => break,
@@ -97,7 +108,7 @@ impl Backend {
                     if done.load(Ordering::Acquire) {
                         break;
                     }
-                    engine.accept(message.command, &message.cancelled);
+                    monitor.accept(&mut engine, message);
                 }
             }));
             done.store(true, Ordering::Release);

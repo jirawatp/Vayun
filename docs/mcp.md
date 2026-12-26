@@ -148,7 +148,30 @@ The main model defines the allowed actions, expected results and when to finish.
 Use `run_plan` for 1–12 steps in one named app when the controls are already visible.
 Use `act` for an individual action that needs a new decision, a screenshot or coordinates.
 
-For example, suppose an observation shows `1 button One`, `2 button Two` and `3 text 0`.
+### Windows foreground targets
+
+With the default Windows worker, use `observe` with the app name. A line
+such as `7 visual Open` identifies locally recognized window text. Use
+`"element":7,"label":"Open"` and visible text alone in a `tree_text`
+check. Likewise, `2 status Ready` has the label `Ready`. Check that the
+center of the text is an appropriate target in the image. Each read and
+input has its own approval. Overlapping or repeated labels can block a
+target. A key or typed text aimed at an element also requires a supported
+native child control at that point to already have keyboard focus. The
+worker never clicks to acquire focus. Use a fresh approved image and
+`act` for a precise coordinate when a label is unavailable.
+
+A full plan read uses the installed Windows OCR language on one visible,
+unobstructed foreground window. Unavailable OCR stops the plan. Numeric
+IDs describe the current image and can change. A new label must match at
+the same ID before another step can target it. Changes to the image after
+a visual choice cause the worker to stop. Ordinary image-only reads remain
+available without OCR. For the previous backend, launch the desktop app
+with `VAYUN_NATIVE_DRIVE=0`. See [which sessions qualify](rust-migration.md#windows-foreground-drive).
+
+### Example with a legacy observation
+
+Suppose an observation shows `1 button One`, `2 button Two` and `3 text 0`.
 The caller can pass the following arguments to `run_plan`.
 
 ```json

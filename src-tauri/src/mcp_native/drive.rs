@@ -111,10 +111,28 @@ struct Pending {
     call: Value,
     deadline: Instant,
     step: Option<String>,
+    approval_started: Option<Instant>,
     wake: Option<Instant>,
     observe: bool,
     plan: Option<Plan>,
     saved: Option<[u8; 32]>,
+}
+
+impl Pending {
+    fn approval(&mut self, waiting: bool) {
+        if self.step.is_none() {
+            return;
+        }
+        if let Some(plan) = &mut self.plan {
+            if waiting {
+                self.approval_started.get_or_insert_with(Instant::now);
+            } else if let Some(start) = self.approval_started.take() {
+                // Only charge actual work against the visual verification clock.
+                // No extension of the enclosing plan, provider, or input TTL.
+                plan.credit_approval(start.elapsed());
+            }
+        }
+    }
 }
 
 impl Drive {
@@ -153,6 +171,7 @@ impl Drive {
             call: id.clone(),
             deadline: Instant::now() + timeout,
             step: None,
+            approval_started: None,
             advice: None,
             wake: None,
             observe,
@@ -480,6 +499,7 @@ impl<W: Write> Server<W> {
         {
             return Ok(());
         }
+        p.approval(false);
         p.step = None;
         if let Some(task) = self.drive.owner.as_deref() {
             self.state.answered(task);
@@ -589,6 +609,9 @@ impl<W: Write> Server<W> {
             return Ok(());
         };
         let phase = self.state.phase(task);
+        if let Some(p) = self.drive.pending.as_mut() {
+            p.approval(phase == "waiting_for_user");
+        }
         if self.state.finished(task) || (!self.state.eligible(task) && phase != "paused") {
             let outcome = match phase {
                 "stopped" => "stopped_by_user",

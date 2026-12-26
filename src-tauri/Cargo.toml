@@ -17,6 +17,7 @@ path = "src/mcp_main.rs"
 required-features = ["mcp-launcher"]
 
 [features]
+default = ["native-drive"]
 mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.
 native-drive = []
@@ -74,6 +75,9 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Securi
 # The same version tauri already builds.
 # The bar's glass (src/glass.rs) uses its compositor bindings.
 windows = { version = "0.62", features = ["Foundation", "System", "UI", "UI_Composition", "UI_Composition_Desktop", "UI_ViewManagement", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Media_Audio", "Win32_Media_DxMediaObjects", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Performance", "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_UI_Shell_PropertiesSystem"] }
+# Keep the small Windows OCR bindings separate from the full Tauri/voice Win32 build.
+windows-ocr = { package = "windows", version = "=0.61.3", features = ["Foundation", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT"] }
+windows-future-ocr = { package = "windows-future", version = "=0.2.1", default-features = false }
 # `#[implement]` (the DSP's IMediaBuffer) names windows-core directly.
 windows-core = "0.62"
 # The compositor's Vector2, which `windows` takes from this crate.

@@ -40,12 +40,18 @@ pub(super) struct Driver {
     _job: OwnedHandle,
     requests: SyncSender<Packet>,
     replies: Receiver<Result<Value>>,
+    aborted: Arc<AtomicBool>,
     session: String,
     id: u64,
     pub(super) retired: bool,
 }
 
-fn write_loop(mut input: impl Write, queue: Receiver<Packet>, failures: SyncSender<Result<Value>>) {
+fn write_loop(
+    mut input: impl Write,
+    queue: Receiver<Packet>,
+    failures: SyncSender<Result<Value>>,
+    aborted: &AtomicBool,
+) {
     while let Ok(packet) = queue.recv() {
         let sent = (|| {
             if let Some(guard) = packet.guard {
@@ -56,6 +62,7 @@ fn write_loop(mut input: impl Write, queue: Receiver<Packet>, failures: SyncSend
             }
             if let Some(cancel) = packet.cancel {
                 check_cancel(&cancel)?;
+                check_cancel(aborted)?;
             }
             input
                 .write_all(&packet.line)
@@ -112,7 +119,15 @@ fn driver_command(exe: &Path, dir: &Path) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    for key in ["SystemRoot", "SystemDrive", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE"] {
+    for key in [
+        "SystemRoot",
+        "SystemDrive",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+    ] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
@@ -139,9 +154,11 @@ impl Driver {
         let (requests, queue) = mpsc::sync_channel(1);
         let (tx, replies) = mpsc::sync_channel(1);
         let failures = tx.clone();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let writer_aborted = aborted.clone();
         thread::Builder::new()
             .name("desktop-driver-in".into())
-            .spawn(move || write_loop(input, queue, failures))
+            .spawn(move || write_loop(input, queue, failures, &writer_aborted))
             .map_err(|_| UNAVAILABLE)?;
         thread::Builder::new()
             .name("desktop-driver-out".into())
@@ -153,6 +170,7 @@ impl Driver {
             _job: job,
             requests,
             replies,
+            aborted,
             session: String::new(),
             id: 0,
             retired: false,
@@ -172,6 +190,8 @@ impl Driver {
                     "nativeGlobalWindowClickV1",
                     "nativeGlobalInputIntentsV1",
                     "nativeGlobalInput:click",
+                    "nativeGlobalInput:scroll",
+                    "nativeGlobalInput:drag",
                     "nativeGlobalInput:insert",
                     "nativeGlobalInput:key",
                 ]
@@ -252,6 +272,7 @@ impl Driver {
         }
         line.push(b'\n');
         let deadline = Instant::now() + Duration::from_millis(timeout);
+        let mut motion = guard.as_ref().and_then(|g| g.motion);
         self.requests
             .try_send(Packet {
                 line,
@@ -261,7 +282,14 @@ impl Driver {
             })
             .map_err(|_| UNAVAILABLE)?;
         let mut response = loop {
-            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+            if cancel.load(Ordering::Acquire)
+                || Instant::now() >= deadline
+                || super::super::input_monitor::interrupted()
+                || motion.as_mut().is_some_and(|path| path.check_progress(false).is_err())
+            {
+                // The writer may still be checking the route. Invalidate
+                // queued input too, while leaving the cancel packet usable.
+                self.aborted.store(true, Ordering::Release);
                 if !hello {
                     // Allow the driver's paired button/key release to run
                     // before dropping the job. Do not issue a second input.
@@ -298,6 +326,9 @@ impl Driver {
             self.session = session.to_owned();
         } else if session != self.session {
             return Err(INVALID);
+        }
+        if let Some(mut path) = motion {
+            path.check_progress(true)?;
         }
         Ok(response["result"].take())
     }
@@ -368,8 +399,10 @@ impl Driver {
         Image::decode(pixels, target)
     }
 
-    pub(super) fn dispatch(&mut self, intent: Value, guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
+    pub(super) fn dispatch(&mut self, intent: Value, mut guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
+        guard.bind_intent(&intent)?;
         guard.check()?;
+        let pointer = matches!(intent["kind"].as_str(), Some("click" | "scroll" | "drag"));
         let target = json!({"session":self.session, "global":true});
         let operation = self.begin(&target, Some(intent), cancel)?;
         // The driver only dispatches on execute. Re-check at the pipe write,
@@ -377,6 +410,10 @@ impl Driver {
         let command = json!({"kind":"global_input", "primitiveId":"global",
             "target":target, "foreground":false});
         let params = json!({"operation":operation, "step":1, "command":command});
+        if let Err(reason) = super::super::input_monitor::dispatch_sent(pointer) {
+            self.retired = true;
+            return Err(reason);
+        }
         let reply = self.call("execute", params, Some(guard), cancel).map_err(|reason| {
             if reason == BLOCKED {
                 BLOCKED
@@ -384,8 +421,12 @@ impl Driver {
                 UNKNOWN
             }
         })?;
+        // An RPC can succeed even if the driver declined or only partially
+        // dispatched the input. Never absorb user input during cleanup.
+        let dispatched = confirmed(&reply, &target);
+        super::super::input_monitor::after_dispatch(dispatched);
         self.finish(&operation, cancel).map_err(|_| UNKNOWN)?;
-        if !confirmed(&reply, &target) {
+        if !dispatched {
             self.retired = true;
             return Err(UNKNOWN);
         }
@@ -419,9 +460,33 @@ mod tests {
         drop(tx);
         cancelled.store(true, Ordering::Release);
         let mut output = Vec::new();
-        write_loop(&mut output, rx, failures);
+        write_loop(&mut output, rx, failures, &AtomicBool::new(false));
         assert!(result.try_recv().unwrap().is_err());
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn a_manual_interruption_blocks_queued_input_but_not_cancellation() {
+        for stop in [false, true] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let (failures, result) = mpsc::sync_channel(1);
+            let packet = Packet {
+                line: b"request\n".to_vec(),
+                guard: None,
+                cancel: (!stop).then(|| Arc::new(AtomicBool::new(false))),
+                deadline: Instant::now() + Duration::from_secs(2),
+            };
+            assert!(tx.try_send(packet).is_ok());
+            drop(tx);
+            let mut output = Vec::new();
+            write_loop(&mut output, rx, failures, &AtomicBool::new(true));
+            if stop {
+                assert_eq!(output, b"request\n");
+            } else {
+                assert!(output.is_empty());
+                assert!(result.try_recv().unwrap().is_err());
+            }
+        }
     }
 
     #[test]

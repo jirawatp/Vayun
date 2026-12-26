@@ -84,6 +84,106 @@ fn drive_validates_data_and_requires_a_new_observation_before_input() {
 }
 
 #[test]
+fn visual_plan_reads_and_foreground_listing_have_distinct_consent() {
+    let (mut engine, out) = harness(&[]);
+    let t = token();
+    engine.accept(drive(), &t);
+    take(&out);
+    for (id, code, scope) in [
+        (
+            "ocr",
+            r#"computer.app("Display").read(view="tree", full=True)"#,
+            "text recognized locally",
+        ),
+        ("both", r#"computer.app("Display").read(view="both")"#, "image and text"),
+        ("image", r#"computer.app("Display").read(view="image")"#, "window image"),
+        ("list", "computer.list_apps()", "foreground app name"),
+    ] {
+        let mut request = step(id, code);
+        request["risky"] = json!(false);
+        engine.accept(request, &t);
+        let prompt = take(&out);
+        assert_eq!(prompt[0]["type"], "confirm");
+        assert_eq!(prompt[0]["step_id"], id);
+        assert!(prompt[0]["question"].as_str().unwrap().contains(scope));
+        engine.accept(answer(&prompt[0]["id"], false), &t);
+        assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
+fn only_a_plan_may_check_its_previously_approved_window() {
+    let (mut engine, out) = harness(&[]);
+    let t = token();
+    engine.accept(drive(), &t);
+    take(&out);
+    let check = r#"print(computer.list_windows(app_name="Display"))"#;
+    for (id, code, risk, requires_read) in [
+        ("plain", check, None, false),
+        ("marked", check, Some(true), false),
+        ("valid", check, Some(false), true),
+        (
+            "expression",
+            r#"print(computer.list_windows(app_name="Display"+""))"#,
+            Some(false),
+            false,
+        ),
+        (
+            "quoted",
+            "print(computer.list_windows(app_name='Display'))",
+            Some(false),
+            false,
+        ),
+        (
+            "escape",
+            r#"print(computer.list_windows(app_name="D\u0069splay"))"#,
+            Some(false),
+            false,
+        ),
+        (
+            "extra",
+            r#"print(computer.list_windows(app_name="Display")); computer.read()"#,
+            Some(false),
+            false,
+        ),
+    ] {
+        let mut request = step(id, code);
+        if let Some(risk) = risk {
+            request["risky"] = json!(risk);
+        }
+        engine.accept(request, &t);
+        let denied = take(&out);
+        assert_eq!(denied[0]["outcome"], "not_run");
+        assert_eq!(
+            denied[0]["note"].as_str().unwrap().contains("observation"),
+            requires_read
+        );
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
+fn native_scroll_drag_and_ocr_targets_require_observation_before_consent() {
+    let (mut engine, out) = harness(&[]);
+    let t = token();
+    engine.accept(drive(), &t);
+    take(&out);
+    for (id, code) in [
+        ("scroll", r#"computer.scroll("down", at=(20, 30), pages=0.5)"#),
+        ("drag", "computer.drag((20, 30), (25, 35))"),
+        ("click", r#"computer.app("Display").element(1).click()"#),
+        ("type", r#"computer.app("Display").element(1).type_text("demo")"#),
+    ] {
+        engine.accept(step(id, code), &t);
+        let refused = take(&out);
+        assert_eq!(refused[0]["outcome"], "not_run");
+        assert!(refused[0]["note"].as_str().unwrap().contains("observation"));
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
 fn stop_pause_settings_and_private_mode_revoke_approval() {
     for control in ["stop", "pause", "input_settings", "private_mode", "set_mode"] {
         let (mut engine, out) = harness(&[]);
@@ -141,8 +241,34 @@ fn dry_and_guide_never_send_input_and_no_model_is_contacted_on_refusal() {
         let mut m = drive();
         m["mode"] = json!(mode);
         engine.accept(m, &token());
-        engine.accept(step("input", "computer.press_key('enter')"), &token());
-        assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
+        take(&out);
+        for (id, code) in [
+            ("input", "computer.press_key('enter')"),
+            ("drag", "computer.drag((20, 30), (25, 35))"),
+        ] {
+            engine.accept(step(id, code), &token());
+            let events = take(&out);
+            if mode == "guide" {
+                assert_eq!(events[0]["type"], "guide");
+                assert_eq!(events[0]["shape"], "none");
+                assert_eq!(events[0]["title"], "Check");
+            } else {
+                assert_eq!(events[0]["type"], "step");
+                assert_eq!(events[0]["dry"], true);
+            }
+            let reply = events.last().unwrap();
+            assert_eq!(reply["outcome"], "not_run");
+            assert_eq!(reply["is_error"], false);
+            assert_eq!(
+                reply["note"],
+                if mode == "dry" {
+                    crate::mcp_native::DRY
+                } else {
+                    crate::mcp_native::GUIDE
+                }
+            );
+            assert!(!engine.has_driver());
+        }
     }
     let (mut engine, out) = harness(&[]);
     engine.accept(
@@ -365,4 +491,20 @@ fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     backend.send(&answer(&read["id"], false).to_string()).unwrap();
     assert_eq!(receive()["type"], "stopped");
     assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+}
+
+#[test]
+fn thai_input_uses_the_same_character_limit_as_mcp_and_stays_out_of_preview() {
+    let (mut engine, out) = harness(&[]);
+    let mut start = drive();
+    start["mode"] = json!("dry");
+    engine.accept(start, &token());
+    take(&out);
+    let text = "ก".repeat(180);
+    let code = format!("computer.app(\"Demo\").type_text(\"{text}\")");
+    engine.accept(step("p", &code), &token());
+    let events = take(&out);
+    assert_eq!(events.last().unwrap()["note"], crate::mcp_native::DRY);
+    assert!(!json!(events).to_string().contains(&text));
+    assert!(!engine.has_driver());
 }

@@ -1,5 +1,5 @@
 //! Approved, one-shot actions against an observed foreground window. No app
-//! launch, activation, clipboard, element lookup or whole-desktop capture.
+//! launch, activation, clipboard, accessibility lookup or whole-desktop capture.
 use serde_json::Value;
 use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc};
@@ -30,6 +30,10 @@ pub(super) struct Desktop {
     last_start: Option<Instant>,
     #[cfg(windows)]
     seen: Option<Observation>,
+    #[cfg(windows)]
+    document: Option<Foreground>,
+    #[cfg(windows)]
+    serial: u64,
 }
 
 impl Desktop {
@@ -47,6 +51,10 @@ impl Desktop {
             last_start: None,
             #[cfg(windows)]
             seen: None,
+            #[cfg(windows)]
+            document: None,
+            #[cfg(windows)]
+            serial: 0,
         }
     }
 
@@ -81,6 +89,10 @@ impl Desktop {
     pub(super) fn supports(action: &Value) -> bool {
         #[cfg(any(windows, test))]
         {
+            if action.get("element").is_some() {
+                // Shape only. No dispatch ever uses these placeholder coordinates.
+                return visual::project(action, [0, 0]).is_ok_and(|(v, _)| protocol::Action::parse(&v).is_ok());
+            }
             protocol::Action::parse(action).is_ok()
         }
         #[cfg(not(any(windows, test)))]
@@ -88,6 +100,45 @@ impl Desktop {
             let _ = action;
             false
         }
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.driver.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn retire(&mut self) {
+        // Do not recycle a window id or reset the launch cooldown when the
+        // driver idles out during a long-running verification prompt.
+        self.invalidate();
+        #[cfg(windows)]
+        {
+            self.driver = None;
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        #[cfg(windows)]
+        {
+            self.seen = None;
+            self.document = None;
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn target(&self, _: &Value) -> Result<String> {
+        Err("No visual targets.")
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn foreground(&self, _: &str) -> Result<String> {
+        Err("No Windows foreground target.")
     }
 
     #[cfg(not(windows))]
@@ -98,6 +149,8 @@ impl Desktop {
 
 #[cfg(any(windows, test))]
 mod protocol;
+#[cfg(any(windows, test))]
+mod visual;
 #[cfg(windows)]
 use protocol::{Action, Dispatch, Image, Input, STALE};
 
@@ -107,7 +160,44 @@ struct Observation {
     app: Option<String>,
     binding: Value,
     image: Image,
+    lines: Option<visual::Index>,
     captured: Instant,
+}
+
+#[cfg(windows)]
+impl Observation {
+    fn point(&self, data: &Value) -> Result<[i32; 2]> {
+        Image::fresh(self.captured)?;
+        if self.app.is_none() || self.app.as_deref() != data["app"].as_str() {
+            return Err(STALE);
+        }
+        self.lines
+            .as_ref()
+            .ok_or(STALE)?
+            .point(data["element"].as_u64().ok_or(STALE)?)
+    }
+}
+
+#[cfg(windows)]
+fn image_caption(app: &str, window: u64, [width, height]: [u32; 2]) -> String {
+    format!(
+        "Image: window {width}x{height} px\nWindow {window}, App: {}\n\
+         Window state (independent samples during capture): onScreen=true; ownerForeground=true.",
+        json!(app)
+    )
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn synthetic_observation(png: &[u8], size: [u32; 2]) -> (String, String) {
+    use ring::digest::{digest, SHA256};
+    let index = visual::Index::new(super::ocr::lines(png, size).unwrap(), size).unwrap();
+    let [x, y] = index.point(1).unwrap();
+    assert!(x > 0 && y > 0 && (x as u32) < size[0] && (y as u32) < size[1]);
+    let hash = digest(&SHA256, png);
+    (
+        index.render("Notes", 1, hash.as_ref().try_into().unwrap()),
+        image_caption("Notes", 1, size),
+    )
 }
 
 #[cfg(windows)]
@@ -120,6 +210,21 @@ fn check_cancel(cancelled: &AtomicBool) -> Result<()> {
 
 #[cfg(windows)]
 impl Desktop {
+    pub(super) fn target(&self, data: &Value) -> Result<String> {
+        let [x, y] = self.seen.as_ref().ok_or(STALE)?.point(data)?;
+        Ok(format!("OCR #{} at ({x}, {y})", data["element"]))
+    }
+
+    pub(super) fn foreground(&self, app: &str) -> Result<String> {
+        let seen = self.seen.as_ref().ok_or(STALE)?;
+        Image::fresh(seen.captured)?;
+        if seen.app.as_deref() != Some(app) || seen.lines.is_none() {
+            return Err(STALE);
+        }
+        seen.window.check()?;
+        Ok(format!("app=0 window={} foreground", self.serial))
+    }
+
     fn connect(&mut self, cancelled: &Arc<AtomicBool>) -> Result<&mut Driver> {
         if self.driver.is_none() {
             if self.last_start.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
@@ -137,18 +242,27 @@ impl Desktop {
         // even on validation failure or cancellation.
         let seen = self.seen.take();
         check_cancel(cancelled)?;
+        let resolved;
+        let mut focus = None;
+        let action = if action.get("element").is_some() {
+            let point = seen.as_ref().ok_or(STALE)?.point(action)?;
+            (resolved, focus) = visual::project(action, point)?;
+            &resolved
+        } else {
+            action
+        };
         let parsed = Action::parse(action)?;
         let result = match parsed {
             Action::List => Ok(vec![json!({"type":"text", "text":format!(
                 "Only the foreground application is available: {}", Foreground::get()?.app
             )})]),
-            Action::Read(app) => self.read(Foreground::get()?, app, cancelled),
+            Action::Read(app) => self.read(Foreground::get()?, app, action, seen, cancelled),
             Action::Write(app, input) => {
                 let previous = seen.ok_or("Input requires a fresh approved window read.")?;
                 if previous.app.as_deref() != app {
                     return Err("The input app differs from the last approved read.");
                 }
-                self.write(previous, app, input, cancelled)
+                self.write(previous, app, input, focus, cancelled)
             }
         };
         if self.driver.as_ref().is_some_and(|d| d.retired) {
@@ -162,7 +276,14 @@ impl Desktop {
         result
     }
 
-    fn read(&mut self, window: Foreground, app: Option<&str>, cancel: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+    fn read(
+        &mut self,
+        window: Foreground,
+        app: Option<&str>,
+        data: &Value,
+        previous: Option<Observation>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<Value>> {
         let driver = self.connect(cancel)?;
         let binding = driver.resolve(&window, app, cancel)?;
         window.check()?;
@@ -171,24 +292,74 @@ impl Desktop {
         window.check()?;
         window.check_geometry(&image)?;
         check_cancel(cancel)?;
-        let coordinates = match app {
-            Some(_) => "Use the same app name and image pixel coordinates.".to_owned(),
-            None => {
-                let [left, top, width, height] = image.rect;
-                format!("Desktop rectangle ({left}, {top}), {width} x {height}. Use absolute desktop pixels, or read with an app name first.")
+        if !self.document.as_ref().is_some_and(|last| last.same_document(&window)) {
+            self.serial = self.serial.checked_add(1).ok_or(STALE)?;
+            self.document = Some(window.clone());
+        }
+        let (width, height) = (image.width, image.height);
+        let mut lines = None;
+        let only_text = data["view"] == "tree";
+        let label = if let Some(name) = app {
+            let caption = image_caption(name, self.serial, [width, height]);
+            if data["view"] == "image" {
+                caption
+            } else {
+                // Reuse OCR only after a newly approved capture of identical
+                // pixels, geometry and binding. Never reuse an input permission.
+                let cached = previous
+                    .filter(|p| {
+                        p.app.as_deref() == Some(name)
+                            && p.binding == binding
+                            && p.window == window
+                            && p.image.matches(&image)
+                            && Image::fresh(p.captured).is_ok()
+                    })
+                    .and_then(|p| p.lines);
+                let scan = cached.map_or_else(
+                    || {
+                        use base64::{engine::general_purpose::STANDARD, Engine};
+                        let bytes = STANDARD.decode(&png).map_err(|_| STALE)?;
+                        let size = [width, height];
+                        visual::Index::new(super::ocr::lines(&bytes, size)?, size)
+                    },
+                    Ok,
+                );
+                match scan {
+                    Ok(index) => {
+                        let text = index.render(name, self.serial, image.fingerprint());
+                        lines = Some(index);
+                        if only_text {
+                            text
+                        } else {
+                            format!(
+                                "{text}\nThese are local OCR lines. For run_plan use the number and the exact \
+                                 label after visual or status. For coordinates use this app and image pixels. \
+                                 Read again after input.\n{caption}"
+                            )
+                        }
+                    }
+                    Err(e) if only_text => return Err(e),
+                    Err(e) => format!("{caption}\n{e} Use the same app and image pixels. Read again after input."),
+                }
             }
+        } else {
+            let [left, top, w, h] = image.rect;
+            format!("Foreground app {}. Window image {width} x {height}. Desktop rectangle ({left}, {top}), {w} x {h}. Use absolute desktop pixels, or read with an app name first. Read again after input.",window.app)
         };
-        let label = format!(
-            "Foreground app {}. Window image {} x {}. {coordinates} Read again after input.",
-            window.app, image.width, image.height
-        );
+        check_cancel(cancel)?;
+        window.check()?;
+        Image::fresh(captured)?;
         self.seen = Some(Observation {
+            lines,
             window,
             app: app.map(str::to_owned),
             binding,
             image,
             captured,
         });
+        if only_text {
+            return Ok(vec![json!({"type":"text","text":label})]);
+        }
         // Move the encoded pixels into the result without another full clone.
         let mut block = json!({"type":"image", "mimeType":"image/png"});
         block["data"] = Value::String(png);
@@ -200,6 +371,7 @@ impl Desktop {
         seen: Observation,
         app: Option<&str>,
         input: Input<'_>,
+        focus: Option<[i32; 2]>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
         Image::fresh(seen.captured)?;
@@ -217,12 +389,36 @@ impl Desktop {
         if !image.matches(&seen.image) {
             return Err("Window pixels or geometry changed since the approved read. Read it again.");
         }
-        match image.intent(target, input, app.is_some())? {
-            Dispatch::Move(point) => guard.with_point(Some(point)).move_pointer(cancel)?,
-            Dispatch::Driver(intent, point) => driver.dispatch(intent, guard.with_point(point), cancel)?,
-        }
+        let focus = focus.map(|xy| image.physical(xy, true)).transpose()?;
+        let dispatch = image.intent(target, input, app.is_some())?;
+        super::input_monitor::before_dispatch()?;
+        let result = match dispatch {
+            Dispatch::Move(point) => {
+                super::input_monitor::dispatch_sent(true)?;
+                guard.with_point(Some(point)).move_pointer(cancel)
+            }
+            Dispatch::Driver(intent, point) => {
+                driver.dispatch(intent, guard.with_point(point).with_focus_target(focus), cancel)
+            }
+        };
+        super::input_monitor::after_dispatch(result.is_ok());
+        result?;
         Ok(vec![
             json!({"type":"text","text":"Input dispatched. Read the window again to verify its effect."}),
         ])
     }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn idle_retirement_preserves_window_numbers_and_launch_cooldown() {
+    let mut desktop = Desktop::new(Path::new("bridge"));
+    desktop.serial = 8;
+    let prior = Instant::now();
+    desktop.last_start = Some(prior);
+    desktop.retire();
+    assert_eq!(desktop.serial, 8);
+    assert_eq!(desktop.last_start, Some(prior));
+    assert!(!desktop.connected());
+    assert!(desktop.document.is_none() && desktop.seen.is_none());
 }

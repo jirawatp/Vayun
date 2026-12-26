@@ -7,14 +7,32 @@ This page describes what Vayun sends, to whom, and what it keeps on your compute
 
 ## Optional Rust Agent on Windows
 
-Windows builds with the `native-drive` feature also accept the process-only
-switch `VAYUN_NATIVE_DRIVE=1` when starting the desktop app. It selects
-the foreground worker for eligible Drive sessions only. The planner and
-Handoff keep their existing settings. The worker receives no provider key.
-A pointer move uses one absolute Win32 mouse event, with no button event.
-Clicks and text still use the bundled driver. Both require an approved,
-unchanged window image. The optional `VAYUN_FOREGROUND_PID` constraint
-restricts this worker to one process. It cannot grant permission.
+Foreground MCP Drive uses Rust by default on Windows builds with the
+`native-drive` feature. The desktop process can opt out with
+`VAYUN_NATIVE_DRIVE=0`. Handoff, Private mode, background input and voice
+keep their existing routes. The Drive worker receives no model key.
+The optional `VAYUN_FOREGROUND_PID` constraint further restricts this worker
+to one process. It cannot grant permission.
+
+A named observation may include the approved window image and numbered
+text lines from the installed Windows OCR engine. A plan's full text read
+returns the lines and a digest to the requesting MCP process. An image read
+for Vision returns only the caption and PNG. OCR does not invoke an
+accessibility tree, download language packs or contact a service. The worker
+keeps only the current target metadata and recognized lines in memory for
+validation and same-image reuse. Ending or pausing the task discards them.
+Only exact, allowlisted status words can be considered for optional external
+status advice. A separate Vision opt-in can send the approved window image
+to the chosen provider under the existing rules below. The requesting
+MCP client has its own policy for what it shares with its model.
+
+A pointer move uses one Win32 mouse event. Clicks, drags, scrolling and
+text still use the bundled driver. Input requires an approved, unchanged
+window. With pause-on-input enabled the active worker checks the last input
+timestamp and pointer position without recording keys. Windows reports an
+aggregate timestamp. Simultaneous human and automated keystrokes during
+dispatch cannot always be distinguished. No additional endpoint, permission
+or persistent user file is introduced by this worker.
 
 The manual [Windows check](../qa/foreground/README.md) uses an isolated
 temporary profile under `build/`. Its test window records its own geometry,
@@ -44,8 +62,9 @@ A read starts the bundled Windows driver on demand. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
 a digest and target metadata for revalidation in memory. The worker releases
-the driver after a minute without commands. Private mode, voice and background
-work are unavailable in this preview. The standard backend remains the default.
+the driver after a minute without commands. The general-purpose native
+Agent remains a development option. The default route for direct tasks,
+voice, Private mode and background work still uses the Python bridge.
 
 The optional [developer benchmarks](../qa/native-agent/README.md) write
 `build/native-{python,rust}[-drive].json` and `build/driver-pipe-{python,rust}.json`.

@@ -12,6 +12,9 @@ fn losing_the_launchers_stderr_reader_does_not_crash_the_process() {
     assert!(!normal.stderr.is_empty());
     assert!(normal.stdout.is_empty());
 
+    // Keep Windows executable launches apart, including the failure path.
+    #[cfg(windows)]
+    std::thread::sleep(std::time::Duration::from_secs(30));
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
     let orphaned = command.stderr(writer).output().unwrap();

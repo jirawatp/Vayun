@@ -129,6 +129,11 @@ impl Plan {
     pub(super) fn fingerprint(&self, reply: &Value) -> Option<picture::Fingerprint> {
         let observed = self.before.as_ref()?;
         let frame = picture::fingerprint(reply, &self.app, observed.window)?;
+        // Compare the PNG itself against the approved OCR source both
+        // before asking Vision and again after receiving its choice.
+        if let Some(digest) = observed.visual {
+            return (digest == frame.sha256 && frame.title.is_empty()).then_some(frame);
+        }
         observed.matches_caption(&frame.title).then_some(frame)
     }
 

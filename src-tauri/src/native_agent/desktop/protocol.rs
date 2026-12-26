@@ -12,7 +12,7 @@ const CATALOGUE: &str = "The window catalogue could not confirm the same foregro
 const COORDINATES: &str = "The window image has an invalid physical coordinate mapping.";
 const PNG: &str = "The window capture did not return a valid, bounded PNG.";
 pub(super) const UNSUPPORTED: &str =
-    "Unsupported native action. Use a window image, a pointer move, a click, a key or one line of text.";
+    "Unsupported native action. Use a window image, a pointer move, a click, scroll, drag, a key or one line of text.";
 pub(super) const INVALID: &str = "Invalid desktop driver response. Read again before continuing.";
 pub(super) const MAX_DIMENSION: u32 = 1280;
 
@@ -29,6 +29,15 @@ pub(super) enum Input<'a> {
         y: i32,
         button: &'static str,
         count: u8,
+    },
+    Scroll {
+        at: [i32; 2],
+        direction: &'a str,
+        pages: f64,
+    },
+    Drag {
+        from: [i32; 2],
+        to: [i32; 2],
     },
     Type(&'a str),
     Key(String),
@@ -99,8 +108,10 @@ impl<'a> Action<'a> {
             }
             "read"
                 if fields(&["view", "full"])
-                    && v.get("view").is_none_or(|view| view == "image")
-                    && v.get("full").is_none_or(Value::is_boolean) =>
+                    && v.get("full").is_none_or(Value::is_boolean)
+                    && v.get("view").is_none_or(|view| {
+                        view == "image" || (app.is_some() && (view == "both" || (view == "tree" && v["full"] == true)))
+                    }) =>
             {
                 Ok(Self::Read(app))
             }
@@ -113,6 +124,33 @@ impl<'a> Action<'a> {
                     button: if kind == "right_click" { "right" } else { "left" },
                 },
             )),
+            "scroll" if fields(&["x", "y", "direction", "pages"]) => {
+                let direction = v["direction"]
+                    .as_str()
+                    .filter(|s| matches!(*s, "up" | "down" | "left" | "right"))
+                    .ok_or(UNSUPPORTED)?;
+                let pages = v
+                    .get("pages")
+                    .map_or(Some(1.0), Value::as_f64)
+                    .filter(|n| *n > 0.0 && *n <= 10.0)
+                    .ok_or(UNSUPPORTED)?;
+                Ok(Self::Write(
+                    app,
+                    Input::Scroll {
+                        at: [coordinate("x")?, coordinate("y")?],
+                        direction,
+                        pages,
+                    },
+                ))
+            }
+            "drag" if fields(&["x", "y", "end_x", "end_y"]) => {
+                let from = [coordinate("x")?, coordinate("y")?];
+                let to = [coordinate("end_x")?, coordinate("end_y")?];
+                if from == to {
+                    return Err("A drag needs two distinct points.");
+                }
+                Ok(Self::Write(app, Input::Drag { from, to }))
+            }
             "type" | "key" if fields(&["text"]) => {
                 let text = v["text"].as_str().filter(|s| line(s, 200)).ok_or(UNSUPPORTED)?;
                 let input = if kind == "type" {
@@ -153,15 +191,15 @@ fn chord(text: &str) -> Result<String> {
         // Esc remains reserved for the person to stop Vayun.
         "delete" | "del" => "Delete",
         "tab" => "Tab",
-        "space" => "space",
-        "left" => "Left",
-        "right" => "Right",
-        "up" => "Up",
-        "down" => "Down",
+        "space" | "spacebar" => "space",
+        "left" | "arrowleft" => "Left",
+        "right" | "arrowright" => "Right",
+        "up" | "arrowup" => "Up",
+        "down" | "arrowdown" => "Down",
         "home" => "Home",
         "end" => "End",
-        "pageup" | "page_up" => "Page_Up",
-        "pagedown" | "page_down" => "Page_Down",
+        "pageup" | "page_up" | "page up" | "pgup" => "Page_Up",
+        "pagedown" | "page_down" | "page down" | "pgdown" | "pgdn" => "Page_Down",
         x if x.len() == 1 && x.as_bytes()[0].is_ascii_alphanumeric() => x,
         _ => return Err(UNSUPPORTED),
     };
@@ -348,6 +386,41 @@ impl Image {
             && self.rect == previous.rect
     }
 
+    pub(super) fn fingerprint(&self) -> &[u8; 32] {
+        &self.hash
+    }
+
+    /// Return both the image pixel and its projection onto the physical desktop.
+    /// Never round an absolute request to a different point on a scaled image.
+    fn project(&self, [x, y]: [i32; 2], app_pixels: bool) -> Result<([i32; 2], [i32; 2])> {
+        let [left, top, w, h] = self.rect;
+        let map = |n: i32, origin: i32, extent: i32, size: u32| {
+            let offset = i64::from(n) - i64::from(origin);
+            let size = i64::from(size);
+            let extent = i64::from(extent);
+            let pixel = if app_pixels {
+                i64::from(n)
+            } else {
+                (offset * size + extent - 1) / extent
+            };
+            if !(0..size).contains(&pixel) {
+                return Err("The requested point is outside the observed window image.");
+            }
+            let physical = i64::from(origin) + pixel * extent / size;
+            if !app_pixels && physical != i64::from(n) {
+                return Err("The desktop pixel has no exact image pixel. Read and use the app's image coordinates.");
+            }
+            Ok((pixel as i32, i32::try_from(physical).map_err(|_| STALE)?))
+        };
+        let (px, dx) = map(x, left, w, self.width)?;
+        let (py, dy) = map(y, top, h, self.height)?;
+        Ok(([px, py], [dx, dy]))
+    }
+
+    pub(super) fn physical(&self, xy: [i32; 2], app_pixels: bool) -> Result<[i32; 2]> {
+        Ok(self.project(xy, app_pixels)?.1)
+    }
+
     pub(super) fn intent(&self, mut binding: Value, input: Input<'_>, app_pixels: bool) -> Result<Dispatch> {
         let mut point = None;
         let (kind, parameters) = match input {
@@ -366,30 +439,19 @@ impl Image {
             }
             Input::Type(text) => ("insert", json!({"text": text})),
             Input::Key(key) => ("key", json!({"key": key})),
+            Input::Scroll { at, direction, pages } => {
+                let [x, y] = self.physical(at, app_pixels)?;
+                point = Some([x, y]);
+                ("scroll", json!({"x":x, "y":y, "direction":direction, "pages":pages}))
+            }
+            Input::Drag { from, to } => {
+                let [x, y] = self.physical(from, app_pixels)?;
+                let [tx, ty] = self.physical(to, app_pixels)?;
+                point = Some([x, y]);
+                ("drag", json!({"fromX":x, "fromY":y, "toX":tx, "toY":ty}))
+            }
             Input::Click { x, y, button, count } => {
-                let [left, top, w, h] = self.rect;
-                // Match NativePointerCapture's projection exactly. Reject an
-                // absolute coordinate that cannot be represented in this image.
-                let map = |n: i32, origin: i32, extent: i32, size: u32| {
-                    let offset = i64::from(n) - i64::from(origin);
-                    let size = i64::from(size);
-                    let extent = i64::from(extent);
-                    let pixel = if app_pixels {
-                        i64::from(n)
-                    } else {
-                        (offset * size + extent - 1) / extent
-                    };
-                    if !(0..size).contains(&pixel) {
-                        return Err("The requested click is outside the observed window image.");
-                    }
-                    let physical = i64::from(origin) + pixel * extent / size;
-                    if !app_pixels && physical != i64::from(n) {
-                        return Err("The desktop pixel has no exact image pixel. Read and click using the app name.");
-                    }
-                    Ok((pixel, i32::try_from(physical).map_err(|_| STALE)?))
-                };
-                let (px, dx) = map(x, left, w, self.width)?;
-                let (py, dy) = map(y, top, h, self.height)?;
+                let ([px, py], [dx, dy]) = self.project([x, y], app_pixels)?;
                 point = Some([dx, dy]);
                 binding["capture"] = json!(self.capture);
                 (
@@ -409,6 +471,23 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_visual_text_read_requires_an_explicit_app() {
+        let visual = json!({"version":1, "kind":"read", "app":"Editor", "view":"tree", "full":true});
+        assert!(matches!(Action::parse(&visual), Ok(Action::Read(Some("Editor")))));
+        let both = json!({"version":1,"kind":"read","app":"Editor","view":"both"});
+        assert!(matches!(Action::parse(&both), Ok(Action::Read(Some("Editor")))));
+        for request in [
+            json!({"version":1,"kind":"read","view":"both"}),
+            json!({"version":1,"kind":"read","view":"tree","full":true}),
+            json!({"version":1,"kind":"read","view":"tree","app":"Editor"}),
+            json!({"version":1,"kind":"read","view":"tree","app":"Editor","full":false}),
+            json!({"version":1,"kind":"read","view":"tree","app":"Editor","full":true,"element":1}),
+        ] {
+            assert!(Action::parse(&request).is_err());
+        }
+    }
 
     #[test]
     fn point_is_one_absolute_input_without_an_app_or_button() {
@@ -503,8 +582,10 @@ mod tests {
         let mut replacement = image.clone();
         replacement.capture = "image-2".into();
         assert!(image.matches(&replacement));
+        assert_eq!(image.fingerprint(), replacement.fingerprint());
         replacement.hash[0] ^= 1;
         assert!(!image.matches(&replacement));
+        assert_ne!(image.fingerprint(), replacement.fingerprint());
         assert!(Image::fresh(Instant::now() - Duration::from_secs(16)).is_err());
         assert!(Image::decode(captured(), &json!({"surface":"other"})).is_err());
         for (field, value) in [
@@ -552,6 +633,86 @@ mod tests {
         assert!(matches!(physical(-2), Ok(Dispatch::Driver(_, Some([-2, 24])))));
         assert!(physical(-1).is_err());
         assert!(physical(i32::MIN).is_err());
+    }
+
+    fn gesture(op: &Value) -> Result<Dispatch> {
+        let target = json!({"surface":"s"});
+        let (image, _) = Image::decode(captured(), &target)?;
+        let Action::Write(app, input) = Action::parse(op)? else {
+            return Err(STALE);
+        };
+        image.intent(target, input, app.is_some())
+    }
+
+    #[test]
+    fn wheel_is_anchored_and_does_not_emit_an_extra_click() {
+        for direction in ["left", "right", "up", "down"] {
+            let request = json!({"version":1,"kind":"scroll","app":"Edit","x":3,"y":2,
+                "direction":direction,"pages":0.5});
+            let expected = json!({"kind":"scroll","globalInput":true,
+                "parameters":{"x":-2,"y":24,"direction":direction,"pages":0.5}});
+            assert_eq!(gesture(&request).unwrap(), Dispatch::Driver(expected, Some([-2, 24])));
+        }
+        let valid = json!({"version":1,"kind":"scroll","x":-8,"y":20,"direction":"up"});
+        let Dispatch::Driver(intent, _) = gesture(&valid).unwrap() else {
+            panic!()
+        };
+        assert_eq!(intent["parameters"]["pages"], 1.0);
+        for (field, value) in [
+            ("direction", json!("next")),
+            ("x", json!(-9)),
+            ("y", json!(21)),
+            ("pages", json!(0)),
+            ("pages", json!(10.01)),
+            ("pages", Value::Null),
+            ("element", json!(1)),
+            ("button", json!("right")),
+        ] {
+            let mut bad = valid.clone();
+            bad[field] = value;
+            assert!(gesture(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn drag_is_one_bounded_gesture_with_two_distinct_points() {
+        let valid = json!({"version":1,"kind":"drag","app":"Edit","x":0,"y":0,"end_x":3,"end_y":2});
+        let expected = json!({"kind":"drag","globalInput":true,
+            "parameters":{"fromX":-8,"fromY":20,"toX":-2,"toY":24}});
+        assert_eq!(gesture(&valid).unwrap(), Dispatch::Driver(expected, Some([-8, 20])));
+        for (field, value) in [
+            ("x", json!(-1)),
+            ("end_x", json!(4)),
+            ("end_y", json!(3)),
+            ("end_x", Value::Null),
+            ("button", json!("left")),
+        ] {
+            let mut bad = valid.clone();
+            bad[field] = value;
+            assert!(gesture(&bad).is_err());
+        }
+        let mut same = valid;
+        same["x"] = json!(3);
+        same["y"] = json!(2);
+        assert!(gesture(&same).is_err());
+    }
+
+    #[test]
+    fn allow_navigation_aliases_but_reserve_system_shortcuts() {
+        assert_eq!(chord("Ctrl+ArrowLeft"), Ok("ctrl+Left".into()));
+        assert_eq!(chord("Page Down"), Ok("Page_Down".into()));
+        assert_eq!(chord("spacebar"), Ok("space".into()));
+        for reserved in [
+            "Esc",
+            "Escape",
+            "Alt+Tab",
+            "win+r",
+            "ctrl+shift+Esc",
+            "Cmd+K",
+            "ctrl+alt+Delete",
+        ] {
+            assert!(chord(reserved).is_err());
+        }
     }
 
     #[test]

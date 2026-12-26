@@ -28,7 +28,14 @@ fn quoted(text: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn header(line: &str) -> Option<(&str, Option<&str>, &str)> {
+struct Header<'a> {
+    number: &'a str,
+    title: Option<&'a str>,
+    app: &'a str,
+    suffix: &'a str,
+}
+
+fn header(line: &str) -> Option<Header<'_>> {
     let (number, mut rest) = digits(line.strip_prefix("Window ")?)?;
     let mut title = None;
     if let Some(start) = rest.strip_prefix(": ") {
@@ -37,7 +44,24 @@ fn header(line: &str) -> Option<(&str, Option<&str>, &str)> {
         rest = tail;
     }
     let (app, tail) = quoted(rest.strip_prefix(", App: ")?)?;
-    (matches!(tail, "" | ".") || tail.starts_with("; ")).then_some((number, title, app))
+    (matches!(tail, "" | ".") || tail.starts_with("; ")).then_some(Header {
+        number,
+        title,
+        app,
+        suffix: tail,
+    })
+}
+
+fn visual_digest(suffix: &str) -> Option<[u8; 32]> {
+    let hex = suffix.strip_prefix("; Visual: ")?;
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (i, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(digest)
 }
 
 fn listed_window(line: &str) -> Option<u64> {
@@ -104,6 +128,7 @@ static RISK: LazyLock<Regex> = LazyLock::new(|| {
 pub(super) struct Observation {
     pub(super) raw: String,
     pub(super) window: u64,
+    pub(super) visual: Option<[u8; 32]>,
     body: String,
     // A duplicated ID is ambiguous, even if one of its labels matches.
     labels: HashMap<u64, Option<String>>,
@@ -179,6 +204,62 @@ fn matches_label(want: &str, shown: &str) -> bool {
 }
 
 impl Observation {
+    // OCR labels are untrusted pixels, never legacy tree syntax. In
+    // particular, a printed " | 2 button ..." cannot create another target.
+    fn read_visual(raw: String, window: u64, digest: [u8; 32], keep_raw: bool) -> Option<Self> {
+        let mut rows = raw.lines().skip(1);
+        if rows.next()? != "Tree: full" || raw.contains('\r') {
+            return None;
+        }
+        let mut labels = HashMap::new();
+        let mut toggles = HashSet::new();
+        let mut body = String::new();
+        // Lines containing the segment separator are omitted at the
+        // source. The IDs still index the original OCR lines, leaving gaps.
+        let mut previous = 0;
+        for row in rows {
+            let (number, rest) = row.split_once(' ')?;
+            let (role, label) = rest.split_once(' ')?;
+            let id = number.parse::<u64>().ok()?;
+            let expected_role = if super::visual_status(label) {
+                "status"
+            } else {
+                "visual"
+            };
+            if id <= previous
+                || id > 256
+                || number.starts_with('0')
+                || !number.bytes().all(|b| b.is_ascii_digit())
+                || role != expected_role
+                || label.trim() != label
+                || label.contains('|')
+                || label.chars().count() > 500
+                || label.contains("onScreen=false")
+                || !printable(label)
+            {
+                return None;
+            }
+            if is_toggle(label) {
+                toggles.insert(id);
+            }
+            previous = id;
+            labels.insert(id, Some(label.to_owned()));
+            body.push_str(label);
+            body.push('\n');
+        }
+        if labels.is_empty() {
+            return None;
+        }
+        Some(Self {
+            raw: if keep_raw { raw } else { String::new() },
+            window,
+            visual: Some(digest),
+            body,
+            labels,
+            toggles,
+        })
+    }
+
     pub(super) fn read(reply: &Value, app: &str, keep_raw: bool) -> Option<Self> {
         if !ran(reply) {
             return None;
@@ -188,10 +269,25 @@ impl Observation {
             return None;
         }
         let mut lines = raw.lines();
-        let (number, _, quoted_app) = header(lines.next()?)?;
-        let window = number.parse().ok()?;
-        if serde_json::from_str::<String>(quoted_app).ok()?.to_lowercase() != app.to_lowercase() {
+        let heading = header(lines.next()?)?;
+        let window = heading.number.parse::<u64>().ok()?;
+        if serde_json::from_str::<String>(heading.app).ok()?.to_lowercase() != app.to_lowercase() {
             return None;
+        }
+        // A malformed reserved header must not fall back to legacy parsing.
+        if heading.suffix.split(';').any(|part| {
+            part.trim_start()
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("visual"))
+        }) {
+            let digest = visual_digest(heading.suffix)?;
+            if heading.title.is_some()
+                || heading.number != window.to_string()
+                || reply["content"].as_array()?.len() != 1
+            {
+                return None;
+            }
+            return Self::read_visual(raw, window, digest, keep_raw);
         }
         let mut full = false;
         let mut body = String::new();
@@ -273,6 +369,7 @@ impl Observation {
         Some(Self {
             raw: if keep_raw { raw } else { String::new() },
             window,
+            visual: None,
             body,
             labels,
             toggles,
@@ -313,7 +410,13 @@ impl Observation {
             return true;
         };
         let Some(shown) = self.label(*id) else { return false };
-        if !matches_label(label, shown) {
+        let matches = if self.visual.is_some() {
+            // A word like "button" can itself be part of the text on screen.
+            plain(label) == plain(shown)
+        } else {
+            matches_label(label, shown)
+        };
+        if !matches {
             return false;
         }
         if self.toggles.contains(id)
@@ -338,7 +441,7 @@ impl Observation {
             .lines()
             .next()
             .and_then(header)
-            .is_some_and(|(_, name, _)| name.is_none_or(|s| s == title))
+            .is_some_and(|heading| heading.title.is_none_or(|s| s == title))
     }
 
     // The plan has already validated the app, window and every row of this raw
@@ -356,17 +459,35 @@ impl Observation {
                 .is_some_and(|text| text == self.raw && within_tree_limit(text))
     }
 
-    // screen_change excludes the header and volatile IDs. A pending visual action
-    // needs stronger evidence, including the document and every element binding.
+    pub(super) fn same_window(&self, after: &Self) -> bool {
+        self.window == after.window && self.visual.is_some() == after.visual.is_some()
+    }
+
+    // A pending visual action needs the document and every element binding.
+    // The native observation also contains the exact digest of its source PNG.
     pub(super) fn same_document(&self, fresh: &Self) -> bool {
         fn content_lines(tree: &str) -> impl Iterator<Item = &str> {
             tree.lines()
                 .filter(|line| !line.starts_with("AX:") && !line.starts_with("Tree:"))
         }
-        !self.raw.is_empty() && self.window == fresh.window && content_lines(&self.raw).eq(content_lines(&fresh.raw))
+        !self.raw.is_empty()
+            && self.same_window(fresh)
+            && self.visual == fresh.visual
+            && content_lines(&self.raw).eq(content_lines(&fresh.raw))
     }
 
     pub(super) fn changed(&self, after: &Self, expected: Option<&str>) -> bool {
+        if !self.same_window(after) {
+            return false;
+        }
+        if let Some(before) = self.visual {
+            if after.visual == Some(before) {
+                return false;
+            }
+            if expected.is_none() {
+                return true;
+            }
+        }
         let Some(text) = expected else {
             return self.body != after.body;
         };
@@ -500,7 +621,7 @@ mod grammar {
                                 h.get(3).unwrap().as_str(),
                             )
                         });
-                        assert_eq!(header(&row), expected, "{row}");
+                        assert_eq!(header(&row).map(|h| (h.number, h.title, h.app)), expected, "{row}");
                     }
                 }
             }

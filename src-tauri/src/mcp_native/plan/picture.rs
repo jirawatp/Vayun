@@ -28,7 +28,7 @@ fn dimensions(caption: &str) -> Option<(u32, u32)> {
 #[derive(PartialEq, Eq)]
 pub(super) struct Fingerprint {
     pub(super) title: String,
-    sha256: [u8; 32],
+    pub(super) sha256: [u8; 32],
 }
 
 fn window_title<'a>(caption: &'a str, app: &str, window: u64) -> Option<&'a str> {

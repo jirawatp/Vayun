@@ -181,15 +181,15 @@ fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, wi
     invocation
 }
 
-/// Only explicit, plain foreground Drive tasks can use this adapter. Other
-/// tasks keep the full backend including batch, voice, and Decision support.
+// Unknown values retain the legacy route. An explicit 0 is the opt-out.
+fn native_drive_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|s| s == "1")
+}
+
+/// The Rust MCP planner owns Decision and Vision. Neither needs the Python
+/// agent. Select a worker only when admitting a new task, never during one.
 fn foreground_drive(settings: &Settings, demo: bool, policy: bool) -> bool {
-    defer_bridge(settings, demo)
-        && !settings.private_mode
-        && !settings.background_input
-        && !settings.local_decision_model
-        && !settings.decision_vision
-        && !policy
+    defer_bridge(settings, demo) && !settings.private_mode && !settings.background_input && !policy
 }
 
 fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
@@ -2381,7 +2381,7 @@ pub fn run() {
             let agent = hands::new_agent(invocation, sink, hands_on_main(&handle));
             let agent = if cfg!(all(windows, feature = "native-drive"))
                 && std::env::var_os("VAYUN_NATIVE_AGENT").is_none()
-                && std::env::var("VAYUN_NATIVE_DRIVE").as_deref() == Ok("1")
+                && native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
             {
                 let drive_handle = handle.clone();
                 agent.with_drive(move || drive_invocation(&drive_handle))
@@ -2673,14 +2673,28 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_foreground_drive_can_select_the_in_process_worker() {
+    fn windows_drive_is_on_by_default_with_an_explicit_rollback() {
+        assert!(native_drive_enabled(None));
+        assert!(native_drive_enabled(Some("1".as_ref())));
+        for value in ["0", "", "off", "unknown"] {
+            assert!(!native_drive_enabled(Some(value.as_ref())));
+        }
+    }
+
+    #[test]
+    fn foreground_drive_handles_decisions_and_vision_without_an_interpreter() {
         let base = Settings { mcp_enabled: true, ..configured_model() };
         assert!(foreground_drive(&base, false, false));
         assert!(!foreground_drive(&base, false, true));
         assert!(!foreground_drive(&base, true, false));
+        for (local_decision_model, decision_vision) in [(true, false), (true, true), (false, true)] {
+            let enabled = Settings { local_decision_model, decision_vision, ..base.clone() };
+            assert!(foreground_drive(&enabled, false, false));
+            let launch = crate::native_agent::invocation(std::path::Path::new("bridge"), &enabled, false, false);
+            assert!(crate::native_agent::selected(&launch));
+            assert!(!launch.args.iter().any(|s| s == "--restricted"));
+        }
         for excluded in [
-            Settings { local_decision_model: true, ..base.clone() },
-            Settings { decision_vision: true, ..base.clone() },
             Settings { private_mode: true, ..base.clone() },
             Settings { background_input: true, ..base.clone() },
             Settings { early_start: true, ..base.clone() },

@@ -17,8 +17,49 @@ use tree::Observation;
 
 const REVIEW: &str =
     "Check task_status and observe before replanning. An input may already have run. Never retry blindly.";
-const DRY: &str = "Not run: this is a dry run. The step was added to the plan shown to the user.";
-const GUIDE: &str = "Not run: the user is being guided. The step was shown to the user to do themselves.";
+pub(crate) const DRY: &str = "Not run: this is a dry run. The step was added to the plan shown to the user.";
+pub(crate) const GUIDE: &str = "Not run: the user is being guided. The step was shown to the user to do themselves.";
+
+// OCR has no trusted control roles. Only these exact, standalone messages
+// can enter the status path. Keep this list independent of classifier training.
+pub(crate) fn visual_status(label: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "ready",
+        "saved",
+        "complete",
+        "completed",
+        "done",
+        "success",
+        "loading",
+        "working",
+        "processing",
+        "saving",
+        "submitting",
+        "uploading",
+        "downloading",
+        "updating",
+        "syncing",
+        "connecting",
+        "error",
+        "failed",
+        "พร้อม",
+        "พร้อมใช้งาน",
+        "สำเร็จ",
+        "บันทึกสำเร็จ",
+        "เสร็จสิ้น",
+        "กำลังโหลด",
+        "กำลังประมวลผล",
+        "กำลังบันทึก",
+        "กำลังอัปโหลด",
+        "กำลังดาวน์โหลด",
+        "กำลังเชื่อมต่อ",
+        "ข้อผิดพลาด",
+        "เกิดข้อผิดพลาด",
+        "บันทึกไม่สำเร็จ",
+        "ไม่พร้อม",
+    ];
+    WORDS.iter().any(|word| label.eq_ignore_ascii_case(word))
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Query {
@@ -316,6 +357,21 @@ impl Plan {
         self.read(Stage::Check(Instant::now() + Duration::from_millis(ms)))
     }
 
+    // Only time spent awaiting the person's approval for an in-progress
+    // native verification read is excluded. Never revive an expired check.
+    pub(super) fn credit_approval(&mut self, delay: Duration) {
+        let Stage::Check(deadline) = &mut self.stage else {
+            return;
+        };
+        if self.before.as_ref().is_some_and(|obs| obs.visual.is_some())
+            && Instant::now().checked_sub(delay).is_some_and(|start| start < *deadline)
+        {
+            if let Some(extended) = deadline.checked_add(delay) {
+                *deadline = extended;
+            }
+        }
+    }
+
     pub(super) fn advance(&mut self, reply: Option<&Value>) -> Next {
         // Consume the continuation first. Neither a failed read nor a second call can resend input.
         let stage = std::mem::replace(&mut self.stage, Stage::End);
@@ -402,7 +458,7 @@ impl Plan {
                 let Some(before) = &self.before else {
                     return Next::Done(self.interrupted());
                 };
-                if before.window == after.window && Instant::now() < deadline {
+                if before.same_window(&after) && Instant::now() < deadline {
                     let Item::Action(step) = &self.steps[self.records.len()] else {
                         return Next::Done(self.interrupted());
                     };

@@ -66,9 +66,10 @@ to write its steps and answers in Thai. Voice support depends on the provider. D
 ### Check your setup
 
 For [Codex, Claude Code and other MCP clients](docs/mcp.md), use the full path to the built
-Vayun executable with `--mcp`. This preview serves MCP directly in Rust. The desktop app still
-uses Python for the task agent and driver. If your client points to the old Python launcher,
-update its command and reconnect.
+Vayun executable with `--mcp`. MCP and eligible Windows foreground Drive sessions
+run in Rust, including [checked plans and visual choices](docs/mcp.md#sending-several-checked-steps-with-run_plan).
+Handoff, voice and other desktop modes still use Python. If your client points to
+the old Python launcher, update its command and reconnect.
 
 See [Setup checks](docs/setup-check.md) for troubleshooting and [performance measurements](docs/performance.md)
 for synthetic tests. These timings exclude model calls and real desktop input.

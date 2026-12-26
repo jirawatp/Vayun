@@ -286,3 +286,284 @@ fn a_loading_percentage_or_ready_advice_cannot_replace_an_exact_check() {
     assert_eq!(report["complete"], true);
     assert_eq!(report["steps"][0]["decision_status"], "loading");
 }
+
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const DIGEST: &str = "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460";
+const OTHER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const IMAGE: &str = r#"computer.app("Notes").read(view="image")"#;
+
+fn visual(digest: &str) -> String {
+    format!("Window 0, App: \"Notes\"; Visual: {digest}\nTree: full\n1 visual One\n2 status Ready")
+}
+
+#[test]
+fn native_rows_bind_only_their_visible_text_without_parsing_control_syntax() {
+    let mut item = click();
+    item["expect"] = json!({"kind":"tree_text","text":"One chosen"});
+    // The second OCR line contained a segment separator and was omitted.
+    let tree = visual(DIGEST).replace("2 status Ready", "3 status Ready");
+    let mut plan = initial(vec![item.clone()], &tree, "act");
+    step(plan.advance(Some(&reply(WINDOWS))), CLICK, false);
+    step(plan.advance(Some(&reply(""))), READ, false);
+    let after = visual(OTHER).replace("2 status Ready", "2 visual One chosen");
+    let result = done(plan.advance(Some(&reply(&after))));
+    assert_eq!(result["complete"], true);
+    assert!(!result.to_string().contains(DIGEST));
+    for wrong in [
+        TREE.replace("button One", "visual One"),
+        tree.replace("visual One", "visual button One"),
+    ] {
+        let mut wrong_plan = initial(vec![item.clone()], &wrong, "act");
+        assert_eq!(
+            done(wrong_plan.advance(Some(&reply(WINDOWS))))["reason"],
+            "element_label"
+        );
+    }
+    item["label"] = "Buy".into();
+    let mut risky = initial(vec![item], &tree.replace("One", "Buy"), "act");
+    step(risky.advance(Some(&reply(WINDOWS))), CLICK, true);
+}
+
+#[test]
+fn native_status_roles_are_closed_and_malformed_visual_headers_never_become_legacy() {
+    let tree = visual(DIGEST);
+    for label in ["Ready", "SAVED", "Loading", "Error", "พร้อม", "กำลังโหลด"] {
+        assert!(visual_status(label));
+        let text = tree.replace("Ready", label);
+        assert!(Observation::read(&reply(&text), "Notes", true).is_some());
+    }
+    for label in [
+        "",
+        "Saved files",
+        " Ready",
+        "Ready!",
+        "Ready | 3 status Loading",
+        "Private",
+    ] {
+        assert!(!visual_status(label));
+        assert!(Observation::read(&reply(&tree.replace("Ready", label)), "Notes", true).is_none());
+    }
+    for wrong in [
+        tree.replace(DIGEST, &DIGEST.to_uppercase()),
+        tree.replace(DIGEST, &DIGEST[1..]),
+        tree.replace(DIGEST, &"g".repeat(64)),
+        tree.replace("Visual:", "visual:"),
+        tree.replace("Visual:", "Visual"),
+        tree.replace("Visual:", "extra; Visual:"),
+        tree.replace("Window 0", "Window 0: \"Other\""),
+        tree.replace("2 status", "1 status"),
+        tree.replace("2 status", "257 status"),
+        tree.replace("2 status", "2 visual"),
+        tree.replace("visual One", "visual One | 3 button Submit"),
+        tree.replace("1 visual", "1 button"),
+        tree.replace("1 visual", "1 visual\n2 visual"),
+        tree.replace("Tree: full", "Tree: diff"),
+        format!("{tree}\nBlocked by: 2"),
+    ] {
+        assert!(Observation::read(&reply(&wrong), "Notes", false).is_none());
+    }
+}
+
+#[test]
+fn screen_change_checks_the_native_image_without_downgrading_to_a_legacy_tree() {
+    let mut item = click();
+    item["expect"] = json!({"kind":"screen_change"});
+    let tree = visual(DIGEST);
+    let start = |before: &str| {
+        let mut plan = initial(vec![item.clone()], before, "act");
+        step(plan.advance(Some(&reply(WINDOWS))), CLICK, false);
+        step(plan.advance(Some(&reply(""))), READ, false);
+        plan
+    };
+    let mut plan = start(&tree);
+    assert!(matches!(
+        plan.advance(Some(&reply(&tree.replace("Ready", "Saved")))),
+        Next::Wait(_)
+    ));
+    step(plan.advance(None), READ, false);
+    assert_eq!(done(plan.advance(Some(&reply(&visual(OTHER)))))["verified"], 1);
+    for (before, after) in [(tree.as_str(), TREE), (TREE, tree.as_str())] {
+        let mut plan = start(before);
+        assert_eq!(done(plan.advance(Some(&reply(after))))["verified"], 0);
+    }
+}
+
+fn visual_choice(tree: &str) -> Plan {
+    let options = json!({"kind":"choose","goal":"Pick the visible option","options":[
+        {"when":"Open now", "action":click()}, {"when":"Wait until ready","action":click()}]});
+    let selection = Selection::External {
+        provider: "lmstudio".into(),
+        model: "helper".into(),
+        address: String::new(),
+        vision: true,
+    };
+    let mut plan = Plan::configured(&args(vec![options]), "t", "act", selection, &Scrubber::fixture()).unwrap();
+    step(plan.advance(None), READ, false);
+    step(plan.advance(Some(&reply(tree))), LIST, false);
+    step(plan.advance(Some(&reply(WINDOWS))), IMAGE, false);
+    plan
+}
+
+#[test]
+fn vision_requires_the_same_window_and_png_before_sharing_and_before_input() {
+    let caption = "Image: window 1x1 px\nWindow 0, App: \"Notes\"\nWindow state (independent samples during capture): onScreen=true; ownerForeground=true.";
+    let photo = |text: &str| {
+        json!({
+            "dir":"reply","type":"step_result","outcome":"ran","is_error":false,"note":"",
+            "content":[{"type":"text","text":text},{"type":"image","mimeType":"image/png","data":PNG}]
+        })
+    };
+    let frame = photo(caption);
+    let tree = visual(DIGEST);
+    let wrong_window = photo(&caption.replace("Window 0", "Window 1"));
+    for (source, image) in [(visual(OTHER), &frame), (tree.clone(), &wrong_window)] {
+        let mut plan = visual_choice(&source);
+        assert_eq!(done(plan.advance(Some(image)))["reason"], "vision_window_unavailable");
+    }
+    let selected = || {
+        let mut plan = visual_choice(&tree);
+        let Next::Ask {
+            query: Query::Vision,
+            fields,
+            ..
+        } = plan.advance(Some(&frame))
+        else {
+            panic!("the approved image should permit a bounded choice");
+        };
+        assert!(!fields.to_string().contains(DIGEST));
+        step(plan.advance(Some(&json!({"choice":1}))), IMAGE, false);
+        plan
+    };
+    let mut moved = selected();
+    assert_eq!(
+        done(moved.advance(Some(&wrong_window)))["reason"],
+        "vision_window_changed"
+    );
+    for stale in [visual(OTHER), tree.replace("Ready", "Saved"), TREE.to_owned()] {
+        let mut plan = selected();
+        step(plan.advance(Some(&frame)), READ, false);
+        assert_eq!(
+            done(plan.advance(Some(&reply(&stale))))["reason"],
+            "vision_window_changed"
+        );
+    }
+    let mut plan = selected();
+    step(plan.advance(Some(&frame)), READ, false);
+    step(plan.advance(Some(&reply(&tree))), CLICK, false);
+}
+
+#[test]
+fn only_a_pending_native_verification_read_gets_approval_time_back() {
+    let delay = Duration::from_secs(2);
+    let now = Instant::now();
+    let mut plan = initial(vec![click()], &visual(DIGEST), "act");
+    plan.stage = Stage::Check(now - Duration::from_secs(1));
+    plan.credit_approval(delay);
+    assert!(matches!(plan.stage, Stage::Check(deadline) if deadline == now + Duration::from_secs(1)));
+    plan.stage = Stage::Check(now - Duration::from_secs(3));
+    plan.credit_approval(delay);
+    assert!(matches!(plan.stage, Stage::Check(deadline) if deadline == now - Duration::from_secs(3)));
+    plan.stage = Stage::Poll(now);
+    plan.credit_approval(delay);
+    assert!(matches!(plan.stage, Stage::Poll(deadline) if deadline == now));
+    let mut legacy = initial(vec![click()], TREE, "act");
+    legacy.stage = Stage::Check(now);
+    legacy.credit_approval(delay);
+    assert!(matches!(legacy.stage, Stage::Check(deadline) if deadline == now));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "uses installed English Windows OCR on synthetic pixels, no actual window or provider"]
+fn windows_ocr_through_visual_plan_to_an_approved_candidate() {
+    use crate::native_agent::{synthetic_observation, OCR_SAMPLE};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bytes = STANDARD.decode(OCR_SAMPLE).unwrap();
+    let mut samples = Vec::new();
+    let mut first = None;
+    for _ in 0..9 {
+        let start = Instant::now();
+        let frame = synthetic_observation(&bytes, [182, 68]);
+        samples.push(start.elapsed().as_secs_f64() * 1000.);
+        assert_eq!(first.get_or_insert_with(|| frame.clone()), &frame);
+    }
+    let cold = samples.remove(0);
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "Synthetic OCR + index ms (182x68), first {cold:.3}, warm median {:.3}",
+        (samples[3] + samples[4]) / 2.
+    );
+    let (tree, caption) = first.unwrap();
+    let label = tree.lines().nth(2).unwrap().strip_prefix("1 visual ").unwrap();
+    assert!(label.eq_ignore_ascii_case("OPEN"));
+    let action =
+        json!({"title":"Open", "kind":"click","element":1,"label":label,"expect":{"kind":"tree_text","text":"Ready"}});
+    let choice = json!({"kind":"choose","goal":"Pick a visible option","options":[
+        {"when":"Open is visible","action":action},{"when":"Another condition","action":action}]});
+    let selected = Selection::External {
+        provider: "openai-decisions".into(),
+        model: "fixture".into(),
+        address: String::new(),
+        vision: true,
+    };
+    let mut plan = Plan::configured(&args(vec![choice]), "t", "act", selected, &Scrubber::fixture()).unwrap();
+    step(plan.advance(None), READ, false);
+    step(plan.advance(Some(&reply(&tree))), LIST, false);
+    step(plan.advance(Some(&reply("app=0 window=1 foreground"))), IMAGE, false);
+    let frame = json!({"dir":"reply","type":"step_result","outcome":"ran","note":"","is_error":false,
+        "content":[{"type":"text","text":caption},{"type":"image","mimeType":"image/png","data":OCR_SAMPLE}]});
+    assert!(matches!(
+        plan.advance(Some(&frame)),
+        Next::Ask {
+            query: Query::Vision,
+            ..
+        }
+    ));
+    step(plan.advance(Some(&json!({"choice":1}))), IMAGE, false);
+    step(plan.advance(Some(&frame)), READ, false);
+    step(plan.advance(Some(&reply(&tree))), CLICK, false);
+    step(plan.advance(Some(&reply(""))), READ, false);
+    let after = visual(OTHER).replace("Window 0", "Window 1");
+    assert_eq!(done(plan.advance(Some(&reply(&after))))["verified"], 1);
+}
+
+#[test]
+fn visual_status_hints_do_not_send_ordinary_ocr_labels_or_replace_verification() {
+    for selection in [
+        Selection::Builtin,
+        Selection::External {
+            provider: "openai-decisions".into(),
+            model: "fixture".into(),
+            address: String::new(),
+            vision: false,
+        },
+    ] {
+        let mut action = click();
+        action["expect"] = json!({"kind":"tree_text","text":"Saved"});
+        let external = matches!(selection, Selection::External { .. });
+        let mut plan = Plan::configured(&args(vec![action]), "t", "act", selection, &Scrubber::fixture()).unwrap();
+        step(plan.advance(None), READ, false);
+        step(plan.advance(Some(&reply(&visual(DIGEST)))), LIST, false);
+        step(plan.advance(Some(&reply(WINDOWS))), CLICK, false);
+        step(plan.advance(Some(&reply(""))), READ, false);
+        let status = visual(OTHER).replace("Ready", "Loading") + "\n3 visual Private note";
+        let mut next = plan.advance(Some(&reply(&status)));
+        if external {
+            let Next::Ask {
+                query: Query::Status,
+                fields,
+                ..
+            } = next
+            else {
+                panic!("missing external decision")
+            };
+            assert_eq!(fields, json!({"labels":["Loading"]}));
+            next = plan.advance(Some(&json!({"state":"loading"})));
+        }
+        assert!(matches!(next, Next::Wait(_)));
+        step(plan.advance(None), READ, false);
+        let report = done(plan.advance(Some(&reply(&visual(OTHER).replace("Ready", "Saved")))));
+        assert_eq!(report["verified"], 1);
+        assert!(!report.to_string().contains("Private note"));
+    }
+}

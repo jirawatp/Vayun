@@ -35,21 +35,23 @@ use windows_sys::Win32::{
             MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
         },
         WindowsAndMessaging::{
-            GetAncestor, GetClipCursor, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos, GetSystemMetrics,
-            GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-            WindowFromPhysicalPoint, GA_ROOT, GUITHREADINFO, GW_HWNDPREV, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            GetAncestor, GetClassNameW, GetClipCursor, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos,
+            GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+            IsIconic, IsWindowVisible, WindowFromPhysicalPoint, ES_PASSWORD, ES_READONLY, GA_ROOT, GUITHREADINFO,
+            GWL_STYLE, GW_HWNDPREV, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
         },
     },
 };
 
 const BUSY: &str = "Manual input detected or input state unavailable. Read the foreground window again.";
 const OBSCURED: &str = "Show one unobscured foreground window before reading it.";
-const ACCESS: &str = "Pointer input cannot verify the target's Windows integrity level or the target is elevated.";
+const ACCESS: &str = "Input cannot verify the target's Windows integrity level or the target is elevated.";
+const FOCUS: &str = "Focus the requested native control and read it again before keyboard input.";
 const MOVEMENT_UNKNOWN: &str = "Pointer movement could not be confirmed. Inspect the window before continuing.";
 
 // Apply the same integrity boundary as the driver's NativeInputAccess.
-// A missing identity denies a move. Never request elevation or UIAccess.
+// A missing identity denies input. Never request elevation or UIAccess.
 fn integrity(handle: HANDLE) -> Result<u32> {
     let mut token = std::ptr::null_mut();
     let mut bytes = [0usize; 64];
@@ -276,6 +278,17 @@ impl Foreground {
         })
     }
 
+    // A plan can change focus between observations. An individual input
+    // must still match the entire original snapshot in check() below.
+    pub(super) fn same_document(&self, other: &Self) -> bool {
+        self.hwnd == other.hwnd
+            && self.pid == other.pid
+            && self.app == other.app
+            && self.title == other.title
+            && self.rect == other.rect
+            && self.frame == other.frame
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         if &Self::get()? != self {
             return Err("Foreground window identity, focus or geometry changed during the operation.");
@@ -317,18 +330,172 @@ fn input_tick() -> Result<u32> {
     Ok(input.dwTime)
 }
 
+// OCR provides a position, not a keyboard recipient. Only a distinct native
+// child control already holding focus can establish that correspondence.
+fn supported_control(class: &str, style: i32, typing: bool) -> bool {
+    if style == 0 {
+        return false;
+    }
+    match class {
+        "edit" | "richedit" | "richedit20a" | "richedit20w" | "richedit50w" => style & (ES_PASSWORD | ES_READONLY) == 0,
+        "button" | "combobox" | "listbox" => !typing,
+        _ => false,
+    }
+}
+
+fn check_control(focus: HWND, root: usize, [x, y]: [i32; 2], typing: bool) -> Result<()> {
+    let mut name = [0u16; 64];
+    // SAFETY: read only the focused HWND's class/style. No control messages,
+    // content retrieval, tree traversal, focus changes or implicit clicks.
+    let (len, style) = unsafe {
+        if focus as usize == root || WindowFromPhysicalPoint(POINT { x, y }) != focus {
+            return Err(FOCUS);
+        }
+        (
+            GetClassNameW(focus, name.as_mut_ptr(), name.len() as i32),
+            GetWindowLongW(focus, GWL_STYLE),
+        )
+    };
+    let class = String::from_utf16(name.get(..len as usize).ok_or(FOCUS)?).map_err(|_| FOCUS)?;
+    if !supported_control(&class.to_ascii_lowercase(), style, typing) {
+        return Err(FOCUS);
+    }
+    Ok(())
+}
+
+fn cursor() -> Result<[i32; 2]> {
+    let mut p = POINT::default();
+    // SAFETY: GetPhysicalCursorPos writes one caller-owned point.
+    if unsafe { GetPhysicalCursorPos(&mut p) } == 0 {
+        return Err(BUSY);
+    }
+    Ok([p.x, p.y])
+}
+
+// Global protocol 6 scroll and drag use physical pixels. Keep the exact
+// NativePointer.GesturePlan samples so a move off the requested path can
+// cancel the in-flight gesture via the driver's paired-release path.
+#[derive(Clone, Copy)]
+pub(super) struct Motion {
+    hwnd: usize,
+    pid: u32,
+    rect: [i32; 4],
+    frame: [i32; 4],
+    screen: [i32; 4],
+    initial: [i32; 2],
+    start: [i32; 2],
+    end: [i32; 2],
+    progress: Option<usize>,
+}
+
+impl Motion {
+    fn new(window: &Foreground, start: [i32; 2], end: [i32; 2]) -> Result<Self> {
+        Ok(Self {
+            hwnd: window.hwnd,
+            pid: window.pid,
+            rect: window.rect,
+            frame: window.frame,
+            screen: desktop_bounds()?,
+            initial: cursor()?,
+            start,
+            end,
+            progress: None,
+        })
+    }
+
+    fn samples(&self) -> impl Iterator<Item = [i32; 2]> {
+        let (from, to) = (self.start, self.end);
+        let steps = if from == to { 0 } else { 24 };
+        (0..=steps).map(move |i| {
+            std::array::from_fn(|k| {
+                let distance = f64::from(to[k]) - f64::from(from[k]);
+                (f64::from(from[k]) + (distance * f64::from(i) / 24.0).round_ties_even()) as i32
+            })
+        })
+    }
+
+    fn check_route(&self) -> Result<()> {
+        if self.screen != desktop_bounds()? || cursor()? != self.initial {
+            return Err(BUSY);
+        }
+        for [x, y] in self.samples() {
+            normalized_pointer([x, y], self.screen)?;
+            let mut pid = 0;
+            // SAFETY: borrow only window identifiers at the approved points.
+            // Exclude holes, owned popups, foreign child windows and disabled controls.
+            unsafe {
+                let hit = WindowFromPhysicalPoint(POINT { x, y });
+                if hit.is_null()
+                    || IsWindowEnabled(hit) == 0
+                    || GetAncestor(hit, GA_ROOT) as usize != self.hwnd
+                    || GetWindowThreadProcessId(hit, &mut pid) == 0
+                    || pid != self.pid
+                {
+                    return Err(STALE);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn observe(&mut self, position: [i32; 2]) -> Result<()> {
+        if self.progress.is_none() && position == self.initial {
+            return Ok(());
+        }
+        let index = self
+            .samples()
+            .enumerate()
+            .skip(self.progress.unwrap_or(0))
+            .find_map(|(i, pixel)| (pixel == position).then_some(i))
+            .ok_or(BUSY)?;
+        self.progress = Some(index);
+        Ok(())
+    }
+
+    pub(super) fn check_progress(&mut self, done: bool) -> Result<()> {
+        let hwnd = self.hwnd as HWND;
+        let mut pid = 0;
+        // SAFETY: the original HWND may cease to exist. Fail closed on
+        // identity, geometry or focus loss, even if the pointer stayed put.
+        unsafe {
+            if GetForegroundWindow() != hwnd
+                || GetWindowThreadProcessId(hwnd, &mut pid) == 0
+                || pid != self.pid
+                || bounds(hwnd)? != self.rect
+                || desktop_bounds()? != self.screen
+                || [2, 4, 5, 6, 16, 17, 18, 91, 92]
+                    .iter()
+                    .any(|k| GetAsyncKeyState(*k) < 0)
+                || (self.start == self.end && GetAsyncKeyState(1) < 0)
+            {
+                return Err(BUSY);
+            }
+        }
+        unobscured(hwnd, self.frame)?;
+        let position = cursor()?;
+        if done && position != self.end {
+            return Err(BUSY);
+        }
+        self.observe(position)
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Guard {
     pub(super) window: Foreground,
     captured: Instant,
     tick: u32,
     point: Option<[i32; 2]>,
+    focus_target: Option<[i32; 2]>,
+    typing: bool,
+    pub(super) motion: Option<Motion>,
 }
 
 impl Guard {
     pub(super) fn arm(window: Foreground, captured: Instant, cancel: &AtomicBool) -> Result<Self> {
         let tick = input_tick()?;
         window.check()?;
+        check_integrity(window.pid)?;
         let start = Instant::now();
         // SAFETY: GetTickCount is a value-only query. LASTINPUTINFO uses
         // the same wrapping counter; never assume a future sample is idle.
@@ -344,6 +511,9 @@ impl Guard {
             captured,
             tick,
             point: None,
+            focus_target: None,
+            typing: false,
+            motion: None,
         };
         guard.check_window()?;
         Ok(guard)
@@ -352,6 +522,43 @@ impl Guard {
     pub(super) fn with_point(mut self, point: Option<[i32; 2]>) -> Self {
         self.point = point;
         self
+    }
+
+    pub(super) fn with_focus_target(mut self, point: Option<[i32; 2]>) -> Self {
+        self.focus_target = point;
+        self
+    }
+
+    pub(super) fn bind_intent(&mut self, intent: &serde_json::Value) -> Result<()> {
+        let kind = intent["kind"].as_str().ok_or(STALE)?;
+        self.typing = kind == "insert";
+        if self.focus_target.is_some() && (!matches!(kind, "key" | "insert") || self.point.is_some()) {
+            return Err(FOCUS);
+        }
+        if matches!(kind, "scroll" | "drag") {
+            let p = &intent["parameters"];
+            let number = |key: &str| p[key].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or(STALE);
+            let (start, end) = if kind == "drag" {
+                let from = [number("fromX")?, number("fromY")?];
+                let to = [number("toX")?, number("toY")?];
+                // SAFETY: read the current Win32 drag threshold. A smaller
+                // displacement could become an unintended ordinary click.
+                let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+                if dx <= 0 || dy <= 0 || (from[0].abs_diff(to[0]) <= dx as u32 && from[1].abs_diff(to[1]) <= dy as u32)
+                {
+                    return Err("The requested movement is too small for a safe drag.");
+                }
+                (from, to)
+            } else {
+                let at = [number("x")?, number("y")?];
+                (at, at)
+            };
+            if self.point != Some(start) {
+                return Err(STALE);
+            }
+            self.motion = Some(Motion::new(&self.window, start, end)?);
+        }
+        Ok(())
     }
 
     pub(super) fn check_window(&self) -> Result<()> {
@@ -382,6 +589,12 @@ impl Guard {
             {
                 return Err("The input recipient is unavailable or outside the approved window.");
             }
+            if let Some(target) = self.focus_target {
+                check_control(recipient, self.window.hwnd, target, self.typing)?;
+            }
+        }
+        if let Some(motion) = &self.motion {
+            motion.check_route()?;
         }
         if input_tick()? != self.tick {
             return Err(BUSY);
@@ -392,7 +605,6 @@ impl Guard {
     pub(super) fn move_pointer(self, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
         let [x, y] = self.point.ok_or(STALE)?;
-        check_integrity(self.window.pid)?;
         let bounds = desktop_bounds()?;
         let [dx, dy] = normalized_pointer([x, y], bounds)?;
         let event = INPUT {
@@ -424,5 +636,77 @@ impl Guard {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_can_change_focus_but_must_stay_in_the_same_document() {
+        let before = Foreground {
+            hwnd: 1,
+            pid: 2,
+            focus: 3,
+            rect: [0, 0, 100, 100],
+            frame: [0, 0, 100, 100],
+            app: "Edit".into(),
+            title: "Document".into(),
+        };
+        let mut after = before.clone();
+        after.focus = 4;
+        assert!(before.same_document(&after));
+        assert!(before != after);
+        after.title = "Other".into();
+        assert!(!before.same_document(&after));
+        after.title.clone_from(&before.title);
+        after.frame[0] = 1;
+        assert!(!before.same_document(&after));
+    }
+
+    #[test]
+    fn ocr_cannot_target_a_canvas_or_a_protected_edit_control_for_typing() {
+        let child = 0x4000_0000;
+        assert!(supported_control("edit", child, true));
+        assert!(supported_control("richedit50w", child, true));
+        assert!(supported_control("button", child, false));
+        assert!(!supported_control("button", child, true));
+        assert!(!supported_control("canvas", child, true));
+        for style in [0, child | ES_PASSWORD, child | ES_READONLY] {
+            assert!(!supported_control("edit", style, true));
+            assert!(!supported_control("edit", style, false));
+        }
+    }
+
+    #[test]
+    fn cursor_samples_must_match_the_drivers_rounded_forward_path() {
+        let mut path = Motion {
+            hwnd: 1,
+            pid: 2,
+            rect: [0, 0, 100, 100],
+            frame: [0, 0, 100, 100],
+            screen: [-100, -100, 100, 100],
+            initial: [-1, -1],
+            start: [0, 0],
+            end: [24, 12],
+            progress: None,
+        };
+        let samples: Vec<_> = path.samples().collect();
+        assert_eq!(samples.len(), 25);
+        assert_eq!(samples[1], [1, 0]);
+        assert_eq!(samples[3], [3, 2]);
+        assert_eq!(samples[24], path.end);
+        path.observe(path.initial).unwrap();
+        path.observe(samples[3]).unwrap();
+        assert!(path.observe([4, 3]).is_err());
+        assert!(path.observe(samples[2]).is_err());
+        assert!(path.observe(path.initial).is_err());
+        path.observe(path.end).unwrap();
+        path.progress = None;
+        path.end = path.start;
+        assert_eq!(path.samples().count(), 1);
+        path.observe(path.start).unwrap();
+        assert!(path.observe([1, 0]).is_err());
     }
 }
