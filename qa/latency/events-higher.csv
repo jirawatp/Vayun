@@ -1,0 +1,16 @@
+suite,metric,paired_reference,candidate
+drive,status_ms.median,0.0819,0.08235
+drive,begin_ms.median,0.4867,0.49065000000000003
+drive,finish_ms.p95,0.6889,0.6925
+handoff,first_ms.p95,1.5761,1.5767
+handoff,start_task_ms.p95,0.9224,1.0866
+handoff,1.cpu_ms.max,31.25,46.875
+handoff,2.cpu_ms.max,46.875,78.125
+handoff,4.cpu_ms.max,93.75,109.375
+handoff,active.cpu_ms.median,85.9375,93.75
+handoff,active.cpu_ms.max,109.375,125.0
+handoff,after_stop.cpu_ms.median,85.9375,93.75
+handoff,after_stop.cpu_ms.max,109.375,125.0
+handoff,pending.cpu_ms.median,85.9375,93.75
+handoff,pending.cpu_ms.max,109.375,125.0
+decision,first_ms.p95,1.8045,1.9222

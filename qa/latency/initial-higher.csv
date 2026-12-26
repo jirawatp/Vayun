@@ -1,0 +1,7 @@
+suite,metric,paired_reference,candidate
+drive,first_ms.p95,1.5137,1.8426
+drive,close_ms.p95,16.7598,21.363
+handoff,status_ms.median,0.0793,0.08425
+handoff,status_ms.p95,0.1495,0.1645
+handoff,start_task_ms.median,0.50675,0.5156
+handoff,start_task_ms.p95,0.8999,0.9187

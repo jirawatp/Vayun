@@ -1,0 +1,14 @@
+suite,metric,original_reference,original_launcher,paired_reference,candidate,paired_pass,historical_pass
+drive,status_ms.median,0.08075,0.0826,0.10435,0.08165,True,False
+drive,begin_ms.p95,0.9224,0.9227,0.9745,1.0155,False,False
+handoff,status_ms.median,0.0806,0.0829,0.0824,0.08245,False,False
+handoff,start_task_ms.p95,0.8779,0.8978,0.9085,0.9764,False,False
+handoff,stop_ms.p95,0.6427,0.6727,0.7083,0.6956,True,False
+decision,first_ms.median,1.22615,1.2479,1.29775,1.2563,True,False
+decision,first_ms.p95,1.4189,1.9,1.6321,1.9488,False,False
+decision,begin_ms.median,0.4881,0.5088,0.54145,0.50325,True,False
+decision,stop_ms.median,0.4051,0.41795000000000004,0.46335,0.42910000000000004,True,False
+decision,stop_ms.p95,0.6353,0.6796,0.6871,0.7205,False,False
+decision,close_ms.p95,5.0129,5.2256,23.8069,5.1304,True,False
+decision,external_ms.p95,8.2775,8.4616,9.3915,8.5704,True,False
+decision,vision_ms.p95,10.0158,10.6476,10.8191,11.1663,False,False

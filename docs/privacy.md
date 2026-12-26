@@ -43,6 +43,15 @@ requires `--decision`. [Archived measurements](../qa/launcher/) use synthetic da
 contain timing and resource counters, executable hashes, command fingerprints, synthetic
 choice indices and job summaries. These reports never contain a screenshot or a provider key.
 
+A [session diagnostic](../qa/profile_mcp_session.py) records only timings, process
+counters and an executable hash across synthetic tasks. It writes
+`build/session-{before,combined,after}.json` or the corresponding `session-handoff-*`
+file. New paired reports share a random ID for that run so a partial retry cannot
+mix samples. The [target comparison](../qa/compare_mcp_launch_targets.py) writes
+`build/mcp-<prefix>targets.csv` and `build/mcp-<prefix>higher.csv`.
+[Archived results](../qa/latency/) include the synthetic reports and test job totals.
+These checks add no provider, persistent profile data, permission or network destination.
+
 During normal use the native Drive preview reads existing settings before advancing a plan.
 It holds opaque request IDs, the current plan and a window observation in memory. A visual
 check temporarily decodes the PNG and keeps its digest and window title for comparison.

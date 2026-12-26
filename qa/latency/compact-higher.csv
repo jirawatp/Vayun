@@ -1,0 +1,9 @@
+suite,metric,paired_reference,candidate
+drive,stop_ms.p95,0.522,0.7794
+drive,1.cpu_ms.max,15.625,46.875
+drive,2.cpu_ms.max,46.875,62.5
+drive,active.cpu_ms.max,140.625,156.25
+drive,after_stop.cpu_ms.max,140.625,156.25
+drive,pending.cpu_ms.max,140.625,156.25
+handoff,first_ms.p95,1.7066,1.8196
+handoff,start_task_ms.p95,1.0683,1.1328

@@ -1,0 +1,12 @@
+suite,metric,paired_reference,candidate
+drive,first_ms.p95,1.7875,2.042
+drive,begin_ms.p95,0.9745,1.0155
+drive,close_ms.p95,6.5913,15.3361
+handoff,status_ms.median,0.0824,0.08245
+handoff,start_task_ms.median,0.5127999999999999,0.51395
+handoff,start_task_ms.p95,0.9085,0.9764
+decision,first_ms.p95,1.6321,1.9488
+decision,stop_ms.p95,0.6871,0.7205
+decision,vision_ms.p95,10.8191,11.1663
+decision,1.cpu_ms.max,31.25,62.5
+decision,2.cpu_ms.max,46.875,62.5

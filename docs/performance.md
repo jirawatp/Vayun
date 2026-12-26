@@ -308,8 +308,8 @@ tests and Clippy with `mcp-launcher`, builds the regular app with its runtime, c
 the default Handoff protocol, benchmarks all three workloads, then builds only the
 [standalone executable](../scripts/build-windows-mcp.ps1), checks all three protocols
 and benchmarks the same workloads. Each comparator rejects any increase against
-either Python reference. The build uses optimization level 2 for Vayun and keeps
-the existing native dependency profile. The new Windows job limit is 1,920 MiB
+either Python reference. The first split build used optimization level 2 for Vayun.
+The current launcher uses `s` for Vayun only. Both keep the existing native dependency profile. The new Windows job limit is 1,920 MiB
 of aggregate committed memory with a 10% CPU hard cap.
 
 The following measurements used the individual commands in guarded jobs on Windows
@@ -403,6 +403,121 @@ instead of the maximum CPU counter and was corrected to read the existing report
 Each paired job with any increase exits with code 1. No samples were
 discarded. The tests use a scripted app over loopback. They exclude the desktop app,
 real driver, live keys, provider latency and accuracy, GPU and installer footprint.
+
+## Rechecking the 13 latency increases
+
+**Decision on 26 December 2026 — keep Rust opt-in.** The 24-pair measurement
+met all 13 original timings against the simultaneously measured reference.
+Two other timings rose. Only three of the original 13 were at or below their
+earlier recorded values. An independent comparison to the preceding standalone
+binary found higher resource counters. None of these checks can offset another.
+
+The Windows [archive](../qa/latency/) identifies each executable by SHA-256.
+In this section the reference is the combined Decision preview d476a606.
+The old standalone is 4bd9c151. The selected standalone is fa2dfdc2. Both
+standalones run the same offline workloads, including four clients, pending work,
+shutdown, cancellation and synthetic visual choices. Separate protocol checks
+cover link loss, ownership, invalid input, changes to permissions and late replies.
+All test and build jobs ran serially under a 10% CPU hard cap and a 1,920 MiB
+aggregate commit limit including descendants.
+
+### What changed
+
+The server borrows ordinary JSON-RPC envelope fields and status data and writes
+Drive step commands directly. It still checks duplicate fields and keeps the
+general parser for other valid envelopes. Each plan transition reads settings
+again. A plan-local digest avoids repeated parsing of identical bytes. Changing
+a setting without changing the file length still triggers a fresh parse.
+The current observation is
+still required. The server reuses a validated tree only after an exact match
+and checks the current target. A profile with `VAYUN_HOME` uses its own endpoint
+unless an explicit `VAYUN_MCP_FILE` takes precedence. The standalone executable
+shrank from 3,091,456 to 2,988,032 bytes.
+
+The process sampler checks Windows creation times when a PID could have been
+reassigned. It keeps the known creation times after a parent exits so a real
+surviving descendant still fails cleanup. An invalid sample counted a fifth
+process with four clients. The comparison was rerun after fixing attribution.
+See [the job history](../qa/latency/jobs.csv), including the failed run.
+
+The measured file has SHA-256
+`0ebfcc0302c7a29f56c447e7ed8594a6e9577c8489f99633378abdad12cad3cd`.
+After discarding the last trial, rebuilding the selected source produced
+`2a0172dcef2035dddf16a38a512326203ca372f5db861252428da790951ec8fa`.
+The whole-file identity check failed. All 24 differing bytes were in the
+PE file timestamp, three debug timestamps and the CodeView GUID. A separate
+in-memory comparison located those fields through the PE directory and verified
+every other byte matched. Both binaries were left unchanged. The reports retain
+the original measured hash.
+
+### Matched and historical comparisons
+
+The [target checker](../qa/compare_mcp_launch_targets.py) obtains its 13 rows from
+the earlier `current` reports. It uses the same reference executable across
+workloads and checks each metric separately. All six-pair runs and the longer
+24-pair run include cold starts and the entire timing distribution. The longer
+run alternates which executable starts first twelve times each per workload.
+Each executable provided 96 cold starts and 96 shutdowns per suite, plus 192
+visual plans with four choices each in Decision.
+
+| Trial | Original 13 passed in pair | Passed against historical values | Higher Drive / 165 | Higher Handoff / 157 | Higher Decision / 209 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Initial standalone | 11 | 6 | 2 | 4 | 0 |
+| Before changes, updated sampler | 7 | 0 | 3 | 3 | 5 |
+| First implementation | 10 | 5 | 6 | 2 | 1 |
+| Compact | 12 | 2 | 6 | 2 | 0 |
+| Alternative event decoder, discarded | 10 | 1 | 3 | 11 | 1 |
+| Compact repeat | 11 | 4 | 9 | 3 | 1 |
+| [Compact, 24 pairs](../qa/latency/extended-targets.csv) | 13 | 3 | 1 | 1 | 0 |
+| Deferred profile lookup, discarded | 7 | 4 | 8 | 3 | 4 |
+
+The two [remaining increases](../qa/latency/extended-higher.csv) in the longer
+run were Drive close p95 (5.9138 to 17.0201 ms) and first Handoff call p95
+(1.6253 to 1.6860 ms). Five of 96 candidate Drive exits took at least 17 ms.
+A shorter [repeat](../qa/latency/verify-higher.csv) also recorded six higher
+maximum read counters, each by 444 bytes. No cause was established.
+
+| Decision, 24 pairs | Combined | Compact |
+| --- | ---: | ---: |
+| Startup median, ms | 68.446 | 38.992 |
+| First call p95, ms | 1.802 | 1.771 |
+| External status plan p95, ms | 9.480 | 8.648 |
+| Visual plan median / p95, ms | 9.438 / 11.000 | 8.463 / 9.771 |
+| Private memory median / max, MiB | 11.41 / 11.67 | 9.08 / 9.56 |
+| Working set median, MiB | 50.83 | 40.49 |
+| Accumulated CPU median / max, ms | 218.750 / 312.500 | 171.875 / 203.125 |
+
+Resource figures cover four clients at the visual sample including prior work.
+The separate six-pair [old standalone](../qa/latency/verify-direct-decision-paired-prior.json)
+and [compact](../qa/latency/verify-direct-decision-paired-native.json) comparison had
+74 higher Drive, 54 higher Handoff and 82 higher Decision metrics.
+Visual median private memory rose from 8.975 to 9.107 MiB and CPU from 148.438
+to 171.875 ms. Against the older partial 7f095c30 preview, Drive first call median
+rose from 1.224 to 1.249 ms. All other shared metrics passed in that comparison.
+The [five-trial Decision](../qa/latency/verify-decision.json), [Drive](../qa/latency/verify-drive.json)
+and [Handoff](../qa/latency/verify-handoff.json) reports for the selected launcher
+passed all 531 checks against **each** archived Python reference. The discarded
+deferred lookup trial increased external plan p95 to 12.943 ms against 12.165
+and 12.622 ms on Python.
+
+### Sustained operation
+
+The [session diagnostic](../qa/profile_mcp_session.py) keeps four clients open and
+runs 128 tasks through one. It measures the client up to the first fake-app
+request, the exchange until the final scripted reply, and the return to the client.
+It also measures time to stdout EOF separately from subsequent process exit.
+In the [compact Drive repeat](../qa/latency/session-verify-after.json), the visual
+plan median was 8.599 ms. The exchange spanned 7.762 ms at the median and includes
+multiple client, server and scripted app operations. This does not isolate model
+or network latency. Shutdown medians were 3.433 ms to EOF and 0.874 ms thereafter.
+Four exits cannot establish the cause of the long tail in the paired runs.
+
+Post-stop private memory reached 9.082 MiB at task 48 in that Drive run and
+7.082 MiB at task 24 in [Handoff](../qa/latency/session-verify-handoff-after.json).
+Each remained at that level in subsequent eight-task samples through task 128.
+Both ended with 566 handles and 28 threads before disconnect and zero surviving
+processes afterward. This bounds the observation to those runs. Desktop and GPU
+behavior, live providers, installer size, upgrade and rollback remain unverified.
 
 ## Colour search
 

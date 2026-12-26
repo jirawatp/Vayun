@@ -48,6 +48,13 @@ with `--mcp`. The running desktop app still owns permissions, settings, input an
 requests. The launcher accepts the same tool filters and `--mcp --print-config`. An invalid
 invocation exits without launching the app. See the [measurements](performance.md#standalone-mcp-launcher).
 
+The [24-pair recheck](performance.md#rechecking-the-13-latency-increases)
+met the 13 earlier timing targets against the matched combined preview. Drive shutdown
+and the first Handoff call had higher p95. The preceding standalone launcher also
+used less memory and CPU in a separate visual workload. The new launcher remains
+opt-in. Retain the existing Python entry point and packaging until the independent
+performance, compatibility and rollback checks pass.
+
 The preview handles one active operation per connection. Status, stop and cancellation
 remain available. It accepts newline-delimited client messages up to 256 KiB. Each
 reader processes one frame at a time under a shared lock. Blocking reads and authentication

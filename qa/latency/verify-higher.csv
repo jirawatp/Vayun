@@ -1,0 +1,14 @@
+suite,metric,paired_reference,candidate
+drive,begin_ms.median,0.4878,0.49759999999999993
+drive,finish_ms.median,0.4638,0.4692
+drive,stop_ms.p95,0.542,0.5439
+drive,1.read_bytes.max,395,839
+drive,2.read_bytes.max,790,1234
+drive,4.read_bytes.max,1580,2024
+drive,active.read_bytes.max,11822,12266
+drive,after_stop.read_bytes.max,12136,12580
+drive,pending.read_bytes.max,12352,12796
+handoff,first_ms.p95,1.4402,1.9758
+handoff,status_ms.median,0.08465,0.08785
+handoff,start_task_ms.median,0.5114000000000001,0.5234
+decision,first_ms.p95,1.6636,1.7029
