@@ -3,6 +3,7 @@ import { parseEvent, type AgentCommand, type AgentEvent, type VoiceProvider } fr
 import { takesDictation, type OverlayState, type Preferences, type Sharing } from "../src/core/overlayState";
 import type { Intent } from "../src/core/intent";
 import { routeRemote } from "../src/core/remoteRouter";
+import { windowEffects } from "../src/core/windowEffects";
 import type { AgentTransport, EventListener } from "../src/transport/transport";
 import { Controller, NOTICE_MS, VOICE_ALERT_MS, VOICE_CONNECT_MS } from "../src/ui/controller";
 
@@ -56,6 +57,48 @@ const REFUSED_LINE =
   '{"dir":"event","task":"r1","type":"stopped"}';
 
 describe("Controller", () => {
+  it("renders one visible frame before sending each consecutive remote start", () => {
+    const sentWith: OverlayState[] = [];
+    const send = transport.send.bind(transport);
+    transport.send = (command) => {
+      sentWith.push(last());
+      send(command);
+    };
+    for (const request of ["q1", "q2"]) {
+      const before = shown.length;
+      const previous = last();
+      controller.handleRemote({ type: "run_task", mode: "dry", text: "Preview", request });
+      expect(shown.slice(before).map((state) => state.phase)).toEqual(["thinking"]);
+      expect(sentWith.at(-1)).toBe(last());
+      expect(transport.sent.at(-1)).toMatchObject({ type: "start", mode: "dry", remote: request });
+      expect(windowEffects(previous, last())).toEqual([
+        ...(request === "q1" ? [{ type: "show" }] : []),
+        { type: "escape", on: true },
+      ]);
+      const active = last();
+      transport.deliver({ type: "done", task: active.task!, summary: "Complete", steps: 0 });
+      expect(last().phase).toBe("done");
+      expect(windowEffects(active, last())).toMatchObject([
+        { type: "escape", on: false },
+        { type: "record", entry: { outcome: "done", request: "Preview", mode: "dry" } },
+      ]);
+    }
+  });
+
+  it("keeps a focused draft and closes its live voice before the remote task starts", () => {
+    controller.handle({ type: "open" });
+    controller.handle({ type: "typed", text: "Keep this draft" });
+    transport.deliver({ type: "live_voice", voice_provider: "gemini", on: true, connected: true, spent_usd: 0, reason: "" });
+    const before = shown.length;
+    controller.handleRemote({ type: "run_task", mode: "dry", text: "Preview", request: "q1" });
+    expect(shown.slice(before).map((state) => state.phase)).toContain("prompt");
+    expect(last()).toMatchObject({ phase: "thinking", draft: "Keep this draft", typed: true });
+    expect(transport.sent).toMatchObject([
+      { type: "set_live_voice", on: false, why: "overlay_closed" },
+      { type: "start", mode: "dry", remote: "q1" },
+    ]);
+  });
+
   describe("permissions in the requesting client", () => {
     const question = { type: "confirm", task: "t1", id: "c1", question: "Send?", allow: "Send", client_form: true } as const;
     const ask = () => {
@@ -186,6 +229,32 @@ describe("Controller", () => {
       });
     });
     afterEach(() => remote.dispose());
+
+    it("renders each Drive step and approval, rejects busy starts and still accepts Stop", () => {
+      const before = shown.length;
+      remote.handleRemote({ type: "drive", text: "Check", mode: "act", request: "q1" });
+      transport.deliver({ type: "step", task: "r1", n: 1, title: "Reading", dry: false });
+      transport.deliver({ type: "confirm", task: "r1", id: "c1", question: "Continue?", allow: "Allow" });
+      remote.handleRemote({ type: "run_task", text: "Another", mode: "dry", request: "q2" });
+      expect(declined).toEqual(["q2"]);
+      expect(shown.slice(before).map((s) => s.phase)).toEqual(["thinking", "working", "confirm"]);
+      expect(last().confirm?.question).toBe("Continue?");
+      remote.handleRemote({ type: "stop" });
+      expect(last().phase).toBe("stopped");
+      expect(transport.sent.map((command) => command.type)).toEqual(["drive", "stop"]);
+    });
+
+    it("leaves blocked and empty remote submissions on their normal refusal paths", () => {
+      remote.handleRemote({ type: "run_task", text: "   ", mode: "dry", request: "empty" });
+      expect(last().phase).toBe("prompt");
+      remote.handle({ type: "dismiss" });
+      remote.handle({ type: "setPreferences", chosen: { defaultView: "pill", sharing: { kind: "unpicked" } } });
+      remote.handleRemote({ type: "drive", text: "Check", mode: "act", request: "private" });
+      expect(last().phase).toBe("failed");
+      expect(opened).toEqual(["privacy"]);
+      expect(declined).toEqual(["empty", "private"]);
+      expect(transport.sent).toEqual([]);
+    });
 
     it("is named by the start or drive that takes it up", () => {
       remote.handle({ type: "open" });

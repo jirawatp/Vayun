@@ -1,6 +1,7 @@
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultBindings } from "../src/core/shortcuts";
 
 const MODEL = { provider: "openrouter", model: "anthropic/claude-haiku-5.5" };
 
@@ -45,6 +46,27 @@ async function skipModel(): Promise<void> {
 afterEach(() => {
   vi.unstubAllGlobals();
   clearMocks();
+});
+
+it("loads settings, platform and shortcuts once before accepting MCP tasks and refreshes bindings on changes", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe(): void {} });
+  const asked: string[] = [];
+  const settings = { model: MODEL, showShortcutHints: false, micOn: false, mode: "dry", defaultView: "pill" };
+  app("windows", asked, (command) => {
+    if (command === "get_settings") return settings;
+    if (command === "get_bindings") return defaultBindings("windows");
+    return undefined;
+  });
+  await open("bar");
+  await expect.poll(() => asked).toContain("bar_listening");
+  const count = (command: string) => asked.filter((item) => item === command).length;
+  expect(count("platform")).toBe(1);
+  expect(count("get_bindings")).toBe(1);
+  expect(count("get_settings")).toBe(1);
+  expect(document.documentElement.dataset["platform"]).toBe("windows");
+  await emit("settings-changed", { ...settings, showShortcutHints: true });
+  await expect.poll(() => count("get_bindings")).toBe(2);
+  expect(count("get_settings")).toBe(1);
 });
 
 it("keeps failed IPC details out of the console", async () => {

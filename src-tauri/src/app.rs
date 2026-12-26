@@ -108,7 +108,10 @@ struct Core {
     update: Mutex<Option<Update>>,
     /// Wakes the update watcher early, when its switch in Settings changes.
     update_nudge: mpsc::Sender<()>,
-    /// The edge ring and whether the guide ink is up, as last asked by the overlay. Used on the main thread only.
+    /// Coalesce repeated first-use requests while creating a WebView.
+    ink_pending: AtomicBool,
+    mascot_pending: AtomicBool,
+    /// The edge ring and whether the guide ink is up, as last asked by the overlay.
     marks: Mutex<Marks>,
 }
 
@@ -817,7 +820,7 @@ fn forward_state(app: AppHandle, window: WebviewWindow, state: Option<serde_json
     };
     if resize {
         if let Some(mascot) = app.get_webview_window(MASCOT) {
-            move_mascot(&mascot, &core, true);
+            move_mascot(&mascot, &core, MascotMove::NewFrame);
         }
     }
     let frame = core.overlay_frame.lock().unwrap().clone();
@@ -836,11 +839,8 @@ fn set_marks(app: AppHandle, core: tauri::State<'_, Core>, marks: Marks) {
         show_ring(&app, next);
         let_agent_click_past_mascot(&app, next);
     }
-    if let Some(wanted) = change.ink {
-        if let Some(ink) = app.get_webview_window(INK) {
-            let ink = ink.as_ref().window();
-            let _ = if wanted && see_through(&ink) { show_ink(&ink) } else { ink.hide() };
-        }
+    if change.ink.is_some() {
+        apply_ink(&app);
     }
 }
 
@@ -888,7 +888,7 @@ fn drag_mascot(app: AppHandle, core: tauri::State<'_, Core>, dx: f64, dy: f64) {
     let Some(from) = *core.mascot_drag_from.lock().unwrap() else { return };
     let spot = dragged(from, dx, dy, &work_areas(&mascot), MASCOT_PX, MASCOT_PX);
     *core.mascot_spot.lock().unwrap() = Some(spot);
-    move_mascot(&mascot, &core, false);
+    move_mascot(&mascot, &core, MascotMove::Drag);
 }
 
 #[tauri::command]
@@ -1508,7 +1508,119 @@ fn build_mascot_menu(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
+fn build_ink(app: &AppHandle) -> tauri::Result<()> {
+    let ink = WebviewWindowBuilder::new(app, INK, WebviewUrl::App("index.html?view=ink".into()))
+        .title("Vayun ink")
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(false)
+        .focusable(false)
+        .visible_on_all_workspaces(true)
+        // Kept out of screen captures, so the agent never sees the overlay in its screenshots.
+        .content_protected(hidden_from_capture())
+        .visible(false)
+        .build()?;
+    let ink = ink.as_ref().window();
+    above_the_dock(&ink);
+    keep_click_through(&ink);
+    follow_compositor(&ink);
+    Ok(())
+}
+
+fn build_mascot(app: &AppHandle) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(app, MASCOT, WebviewUrl::App("index.html?view=mascot".into()))
+        .title("Vayun mascot")
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        // As for the bar: GTK keeps a window that is not resizable at least 200 pixels tall.
+        .resizable(cfg!(target_os = "linux"))
+        .shadow(false)
+        .focused(false)
+        .visible_on_all_workspaces(true)
+        // Kept out of screen captures, so the agent never sees the overlay in its screenshots.
+        .content_protected(hidden_from_capture())
+        .accept_first_mouse(true)
+        .inner_size(MASCOT_PX, MASCOT_PX)
+        .visible(false)
+        .build()?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Auxiliary {
+    Ink,
+    Mascot,
+}
+
+impl Auxiliary {
+    fn pending(self, core: &Core) -> &AtomicBool {
+        match self {
+            Self::Ink => &core.ink_pending,
+            Self::Mascot => &core.mascot_pending,
+        }
+    }
+
+    // A synchronous WebView command cannot create another WebView on
+    // Windows. Coalesce toggles and keep the UI and stop shortcut responsive.
+    fn request(self, app: &AppHandle) {
+        if !cfg!(windows) || self.pending(&app.state::<Core>()).swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let owner = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let core = owner.state::<Core>();
+            let result = match self {
+                Self::Ink => build_ink(&owner),
+                Self::Mascot => build_mascot(&owner),
+            };
+            self.pending(&core).store(false, Ordering::Release);
+            if let Err(error) = result {
+                diagnostic!("Vayun: could not create overlay window: {error}");
+                return;
+            }
+            // The mark or the user's preference may have changed during
+            // WebView startup. Replay only the current state, on the UI thread.
+            let ui = owner.clone();
+            let _ = owner.run_on_main_thread(move || match self {
+                Self::Ink => apply_ink(&ui),
+                Self::Mascot => place_mascot(&ui),
+            });
+        });
+    }
+}
+
+fn apply_ink(app: &AppHandle) {
+    let wanted = app.state::<Core>().marks.lock().unwrap().ink;
+    if let Some(ink) = app.get_webview_window(INK) {
+        let ink = ink.as_ref().window();
+        let _ = if wanted && see_through(&ink) { show_ink(&ink) } else { ink.hide() };
+    } else if wanted {
+        Auxiliary::Ink.request(app);
+    }
+}
+
+// During startup the ink has no guide mark. A saved mascot preference
+// determines whether a visible avatar is needed at launch.
+fn initial_auxiliaries(windows: bool, mascot: bool) -> (bool, bool) {
+    (!windows, !windows || mascot)
+}
+
+#[cfg(test)]
+#[test]
+fn cold_start_only_preloads_visible_windows_on_windows() {
+    assert_eq!(initial_auxiliaries(true, false), (false, false));
+    assert_eq!(initial_auxiliaries(true, true), (false, true));
+    assert_eq!(initial_auxiliaries(false, false), (true, true));
+    assert_eq!(initial_auxiliaries(false, true), (true, true));
+}
+
+fn build_overlay_windows(app: &AppHandle, show_mascot: bool) -> tauri::Result<()> {
     let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App("index.html?view=bar".into()))
         .on_page_load(|bar, page| {
             if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
@@ -1537,43 +1649,14 @@ fn build_overlay_windows(app: &AppHandle) -> tauri::Result<()> {
     let bar = bar.resizable(true);
     let bar = bar.build()?;
     round_corners(&bar);
-    let ink = WebviewWindowBuilder::new(app, INK, WebviewUrl::App("index.html?view=ink".into()))
-        .title("Vayun ink")
-        .transparent(true)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .focused(false)
-        .focusable(false)
-        .visible_on_all_workspaces(true)
-        // Kept out of screen captures, so the agent never sees the overlay in its screenshots.
-        .content_protected(hidden_from_capture())
-        .visible(false)
-        .build()?;
-    WebviewWindowBuilder::new(app, MASCOT, WebviewUrl::App("index.html?view=mascot".into()))
-        .title("Vayun mascot")
-        .transparent(true)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        // As for the bar: GTK keeps a window that is not resizable at least 200 pixels tall.
-        .resizable(cfg!(target_os = "linux"))
-        .shadow(false)
-        .focused(false)
-        .visible_on_all_workspaces(true)
-        // Kept out of screen captures, so the agent never sees the overlay in its screenshots.
-        .content_protected(hidden_from_capture())
-        .accept_first_mouse(true)
-        .inner_size(MASCOT_PX, MASCOT_PX)
-        .visible(false)
-        .build()?;
+    let (ink, mascot) = initial_auxiliaries(cfg!(windows), show_mascot);
+    if ink {
+        build_ink(app)?;
+    }
+    if mascot {
+        build_mascot(app)?;
+    }
     build_mascot_menu(app)?;
-    let ink = ink.as_ref().window();
-    above_the_dock(&ink);
-    keep_click_through(&ink);
-    follow_compositor(&ink);
     for side in ring::SIDES {
         let strip = tauri::window::WindowBuilder::new(app, side)
             .title("Vayun ring")
@@ -1815,7 +1898,11 @@ fn apply_look(app: &AppHandle, before: &Settings, after: &Settings) {
     }
     if change.mascot {
         app.state::<Core>().mascot_away.lock().unwrap().switched();
-        place_mascot(app);
+        if after.show_mascot && window(app, MASCOT).is_none() {
+            Auxiliary::Mascot.request(app);
+        } else {
+            place_mascot(app);
+        }
     }
 }
 
@@ -1825,7 +1912,13 @@ fn origin_of_mascot(mascot: &WebviewWindow, core: &Core) -> Option<(f64, f64)> {
     Some(mascot_origin(spot, home, &work_areas(mascot), MASCOT_PX))
 }
 
-fn move_mascot(mascot: &WebviewWindow, core: &Core, resize: bool) {
+enum MascotMove {
+    NewFrame,
+    Show,
+    Drag,
+}
+
+fn move_mascot(mascot: &WebviewWindow, core: &Core, reason: MascotMove) {
     let Some((home, _)) = work_area(mascot) else { return };
     let areas = work_areas(mascot);
     let spot = *core.mascot_spot.lock().unwrap();
@@ -1834,7 +1927,7 @@ fn move_mascot(mascot: &WebviewWindow, core: &Core, resize: bool) {
     let asking = !core.overlay_frame.lock().unwrap()["confirm"].is_null();
     let extra = if asking { QUESTION_PX } else { 0.0 };
     let ((x, y, w, h), right) = mascot_frame(origin, area, MASCOT_PX, extra);
-    if resize {
+    if !matches!(reason, MascotMove::Drag) {
         let _ = mascot.set_size(LogicalSize::new(w, h));
     }
     let _ = mascot.set_position(LogicalPosition::new(x, y));
@@ -1842,8 +1935,9 @@ fn move_mascot(mascot: &WebviewWindow, core: &Core, resize: bool) {
         let mut frame = core.overlay_frame.lock().unwrap();
         if !frame["confirm"].is_null() && (frame["questionRight"] == true) != right {
             frame["questionRight"] = right.into();
-            // A drag can flip the question to the opposite side without a new frame from the bar.
-            if !resize {
+            // A newly enabled mascot may have read the pending question before placement.
+            // Only the bar's frame handler already broadcasts the corrected position.
+            if !matches!(reason, MascotMove::NewFrame) {
                 let next = frame.clone();
                 drop(frame);
                 let _ = mascot.app_handle().emit_to(MASCOT, "overlay-state", next);
@@ -1859,7 +1953,7 @@ fn place_mascot(app: &AppHandle) {
     let can_draw = see_through(&mascot.as_ref().window());
     let away = *core.mascot_away.lock().unwrap();
     if mascot_shows(core.store.load().show_mascot, can_draw, away) {
-        move_mascot(&mascot, &core, true);
+        move_mascot(&mascot, &core, MascotMove::Show);
         let _ = mascot.show();
         // Queued after the show, which Linux needs (tao#1409); asked here, a window just shown may still say hidden.
         let ring = core.marks.lock().unwrap().ring;
@@ -2478,11 +2572,13 @@ pub fn run() {
                 mcp_file: std::env::var_os("VAYUN_MCP_FILE")
                     .map(PathBuf::from)
                     .unwrap_or(data.join("mcp.json")),
+                ink_pending: AtomicBool::new(false),
+                mascot_pending: AtomicBool::new(false),
                 marks: Mutex::new(Marks::default()),
             });
-            build_overlay_windows(&handle)?;
-            build_tray(&handle)?;
             let settings = handle.state::<Core>().store.load();
+            build_overlay_windows(&handle, settings.show_mascot)?;
+            build_tray(&handle)?;
             bind_shortcuts(&handle, &settings);
             set_remote(&handle, settings.mcp_enabled);
             let watcher = handle.clone();

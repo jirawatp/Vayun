@@ -91,6 +91,25 @@ describe("PanelKeys", () => {
 });
 
 describe("shellShortcuts", () => {
+  it("uses the bar's initial hint setting without reading settings twice and refreshes it on reload", async () => {
+    const calls: string[] = [];
+    const source = await shellShortcuts({
+      invoke: async (command: string) => {
+        calls.push(command);
+        if (command === "platform") return "windows";
+        if (command === "get_bindings") return defaultBindings("windows");
+        if (command === "get_settings") return { showShortcutHints: true };
+        throw new Error("Unexpected command");
+      },
+    });
+    const keys = await PanelKeys.load(source, false);
+    expect(calls).toEqual(["platform", "get_bindings"]);
+    expect(keys.labels()).toEqual(NO_KEY_LABELS);
+    await keys.reload();
+    expect(calls).toEqual(["platform", "get_bindings", "get_bindings", "get_settings"]);
+    expect(keys.labels().pause).toBe("Ctrl+P");
+  });
+
   it("reads the platform, the bindings and the hints switch from the shell", async () => {
     const calls: string[] = [];
     const answers: Record<string, unknown> = {

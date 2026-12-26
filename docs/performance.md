@@ -2,6 +2,21 @@
 
 # Local execution and performance
 
+## Windows desktop startup
+
+Windows creates the bar and native edge strips before advertising MCP.
+It also creates the mascot at startup when it is enabled. A disabled
+mascot waits until the user enables it, and the full-screen guide waits
+until its first mark. Both replay the latest bar state after loading.
+This saves idle WebViews at the cost of first-use initialization.
+
+The [paired Windows probes](../qa/cold-cloud/README.md) distinguish
+process creation, connection file publication, first task and repeated
+tasks. Compare a first execution against another first execution.
+The harness records elapsed durations only. Its normal release probe
+does not flush caches, change antivirus settings or restart the installed
+app. The quotas apply to the whole benchmark job.
+
 ## Windows MCP process creation and memory
 
 The [single-client measurements](../qa/compact-drive/README.md) now separate

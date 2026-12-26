@@ -16,6 +16,7 @@ import {
 import { OVERLAY_UI, agentMode, isVoiceEar, type AgentCommand, type AgentEvent, type OverlayMode, type VoiceEar, type VoiceOffWhy, type VoiceProvider } from "../core/protocol";
 import type { AgentTransport } from "../transport/transport";
 import type { Intent, Pane, PanelIntent } from "../core/intent";
+import { routeRemote, type RemoteRequest } from "../core/remoteRouter";
 import { routeShortcut } from "../core/shortcutRouter";
 import { reasonOf } from "./voiceChecklist";
 
@@ -109,9 +110,26 @@ export class Controller {
   }
 
   handle(intent: Intent): void {
+    this.dispatch(intent, true);
+  }
+
+  /** A remote start prepares a fresh prompt and submits it in one turn.
+   * Keep the visible bar in place between tasks. Submit still draws before
+   * sending, and all incoming agent events have their own normal render. */
+  handleRemote(request: RemoteRequest): void {
+    const { phase, focused, typed, draft, liveVoice, voiceNext, hands, sharing } = this.state;
+    const batch = (request.type === "run_task" || request.type === "drive") &&
+      !!request.request && request.text.trim() !== "" &&
+      (phase === "idle" || phase === "done" || phase === "failed" || phase === "stopped") &&
+      !focused && !typed && draft === "" && hands === null && sharing.kind === "all" &&
+      !liveVoice.on && !liveVoice.opening && !this.closingVoice && this.barVoice === null && voiceNext === null;
+    for (const intent of routeRemote(request, this.state)) this.dispatch(intent, !batch);
+  }
+
+  private dispatch(intent: Intent, renderPreparation: boolean): void {
     switch (intent.type) {
       case "open":
-        return this.open(intent.remote === true);
+        return this.open(intent.remote === true, renderPreparation);
       case "close":
         return this.apply({ type: "ui/close" });
       case "submit":
@@ -133,7 +151,7 @@ export class Controller {
       case "cancelVoiceQueue":
         return this.deps.transport.send({ type: "voice_queue_cancel" });
       case "setMode":
-        return this.setMode(intent.mode, intent.remote === true);
+        return this.setMode(intent.mode, intent.remote === true, renderPreparation);
       case "answer":
         return this.answer(intent.allow);
       case "picture":
@@ -145,7 +163,7 @@ export class Controller {
       case "setPreferences":
         return this.setPreferences(intent.chosen);
       case "dismiss":
-        return this.apply({ type: "ui/dismiss" });
+        return this.apply({ type: "ui/dismiss" }, renderPreparation);
       case "retry":
         return this.retry();
       case "openPane":
@@ -194,7 +212,7 @@ export class Controller {
     }, VOICE_ALERT_MS);
   }
 
-  private apply(input: OverlayInput): void {
+  private apply(input: OverlayInput, render = true): void {
     const next = reduce(this.state, input);
     if (next === this.state) return;
     if (next.task !== this.state.task || !isRunning(next.phase)) this.clientQuestion = null;
@@ -203,13 +221,13 @@ export class Controller {
     const closed = this.state.phase !== "idle" && this.state.phase !== "stopped" && closing;
     if (next.fresh && !this.state.fresh) this.endedAt = this.deps.clock();
     this.state = next;
-    this.deps.render(next);
+    if (render) this.deps.render(next);
     // A closed overlay shows nothing: cloud voice does not listen unseen. The bridge says when it is off.
     if (closed) this.closeVoice("overlay_closed");
   }
 
-  private open(remote: boolean): void {
-    this.apply({ type: "ui/open" });
+  private open(remote: boolean, render: boolean): void {
+    this.apply({ type: "ui/open" }, render);
     if (remote) return;
     this.reopened = this.closingVoice && this.state.liveVoice.on;
     void this.startVoice();
@@ -285,9 +303,9 @@ export class Controller {
   }
 
   /** The person's pick is kept for the next start. While a task runs, none is taken. */
-  private setMode(mode: OverlayMode, remote: boolean): void {
+  private setMode(mode: OverlayMode, remote: boolean, render: boolean): void {
     if (isRunning(this.state.phase)) return;
-    this.apply({ type: "ui/setMode", mode });
+    this.apply({ type: "ui/setMode", mode }, render);
     if (!remote) this.saved(this.deps.keepMode?.(mode));
   }
 

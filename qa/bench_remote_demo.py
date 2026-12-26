@@ -16,7 +16,7 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
-from time import perf_counter
+from time import perf_counter, time_ns
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "qa"), str(ROOT / "scripts")]
@@ -109,6 +109,7 @@ async def trial(folder, exe, mcp, native, expect_native):
     endpoint = folder / "mcp.json"
     require(not endpoint.exists(), "Expected a fresh profile")
     headroom()
+    wall = time_ns()
     start = perf_counter()
     desktop = await asyncio.create_subprocess_exec(
         str(exe), env=env, cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW,
@@ -124,6 +125,8 @@ async def trial(folder, exe, mcp, native, expect_native):
                 require(desktop.returncode is None, "Demo exited during startup")
                 await asyncio.sleep(.05)
         cold["desktop_endpoint"] = ms(start)
+        cold["after_creation"] = ms(created)
+        print("Desktop process created and endpoint ready in ms", cold["desktop_create"], cold["desktop_endpoint"], flush=True)
         # Count from completion of process creation, even on a busy host.
         while (remaining := 31 - (perf_counter() - created)) > 0:
             await asyncio.sleep(min(remaining, 4))
@@ -132,6 +135,9 @@ async def trial(folder, exe, mcp, native, expect_native):
         check_profile(folder, env)
         snapshots["desktop"] = await snapshot(roots)
         require(snapshots["desktop"]["native_adapter"] == 1, "Missing isolated desktop")
+        birth = (roots[desktop.pid] - 116444736000000000) * 100 - wall
+        if 0 <= birth <= cold["desktop_endpoint"] * 1_000_000:
+            cold["launch_to_process_birth"] = round(birth / 1_000_000, 4)
         spacing = ms(created)
         start = perf_counter()
         client = await launch(mcp, env, tools="handoff")
@@ -142,6 +148,7 @@ async def trial(folder, exe, mcp, native, expect_native):
         cold["mcp_initialized"] = ms(start)
         require(await client.call("task_status") == {"phase": "idle"}, "Expected an idle Demo desktop")
         cold["mcp_to_idle"] = ms(start)
+        print("MCP time to idle in ms", cold["mcp_to_idle"], flush=True)
         snapshots["idle"] = await snapshot(roots)
         seen = set()
         reported = None
@@ -152,7 +159,19 @@ async def trial(folder, exe, mcp, native, expect_native):
             require(desktop.returncode is None and client.proc.returncode is None and endpoint.is_file(),
                     "Demo or MCP disconnected")
             start = perf_counter()
-            result = await client.call("run_task", text=GOAL, mode="dry", wait=True)
+            response = await client.request("tools/call", name="run_task",
+                                            arguments=dict(text=GOAL, mode="dry", wait=True))
+            if response.get("isError"):
+                # Classify only known fixed diagnostics. Do not copy text from a task.
+                message = response["content"][0]["text"]
+                category = {
+                    "Vayun is busy with another task": "busy",
+                    "Vayun did not answer in time. Check the app before continuing.": "timeout",
+                    "Vayun declined this task": "declined",
+                }.get(message, "other")
+                raise ProbeFailure(f"MCP rejected scripted task {n + 1} after {ms(start)} ms ({category})")
+            result = response["structuredContent"]
+            require(json.loads(response["content"][0]["text"]) == result, "MCP result mismatch")
             duration = ms(start)
             task = result.get("task")
             count = DEMO_COUNTS.get(result.get("summary"))

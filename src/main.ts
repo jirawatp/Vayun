@@ -1,6 +1,6 @@
 // Starts the view this window was opened for. Wiring only: each part is tested on its own.
 import { chosenIn, initialState, preferencesIn, type OverlayState } from "./core/overlayState";
-import { routeRemote, type RemoteRequest } from "./core/remoteRouter";
+import type { RemoteRequest } from "./core/remoteRouter";
 import { routeShortcut } from "./core/shortcutRouter";
 import type { OverlayMode, VoiceProvider } from "./core/protocol";
 import type { Platform } from "./core/shortcuts";
@@ -52,17 +52,20 @@ const modeKeeperOn = (tauri: boolean): typeof keepMode | undefined => (tauri ? k
 
 async function startBar(): Promise<void> {
   const tauri = inTauri();
-  const settings = tauri ? await tauriShell.invoke("get_settings") as Settings : null;
+  const [settings, shortcuts] = await Promise.all([
+    tauri ? tauriShell.invoke("get_settings") as Promise<Settings> : null,
+    shortcutSource(),
+  ]);
   const transport = tauri && params.get("fake") !== "1" ? new TauriTransport(tauriShell) : new FakeTransport();
   let appearance = settings?.appearance ?? "pill";
   // The popover hangs from the tray icon; a bar at the top can be dragged.
   const movable = (): boolean => appearance !== "popover";
   const markMovable = (): void => void (document.documentElement.dataset["movable"] = String(movable()));
   markMovable();
-  const keys = await PanelKeys.load(await shortcutSource());
+  const keys = await PanelKeys.load(shortcuts, settings?.showShortcutHints);
   const sync = tauri ? createShellSync(tauriShell) : () => {};
   let controller: Controller | null = null;
-  const platform = tauri ? ((await tauriShell.invoke("platform")) as string) : "";
+  const platform = tauri ? shortcuts.platform : "";
   document.documentElement.dataset["platform"] = platform;
   // "My language" in Settings, read again when Settings change: listening starts in the language picked then.
   let language = settings?.language;
@@ -134,7 +137,7 @@ async function startBar(): Promise<void> {
       }
       markMovable();
       active.handle({ type: "setPreferences", chosen: chosenIn(next) });
-      void keys.reload().then(() => show(active.current));
+      void keys.reload(next.showShortcutHints).then(() => show(active.current));
     });
   }
   // Panel keys reach this window only while it has the keyboard; the global ones come as "shortcut" events.
@@ -142,9 +145,7 @@ async function startBar(): Promise<void> {
 
   if (tauri) {
     // Other agents' requests wait in the app until this listens (a bar never shown may not have run yet, on Linux).
-    void listenJson<RemoteRequest>("remote", (request) => {
-      for (const intent of routeRemote(request, active.current)) active.handle(intent);
-    })
+    void listenJson<RemoteRequest>("remote", (request) => active.handleRemote(request))
       .then(() => tauriShell.invoke("bar_listening"))
       // Held requests then stay in the app and are never sent (none older than 5 s is): their clients stop waiting
       // on their own, and nothing starts late.

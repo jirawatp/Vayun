@@ -40,13 +40,15 @@ export class PanelKeys {
     private showHints: boolean,
   ) {}
 
-  static async load(source: ShortcutSource): Promise<PanelKeys> {
-    return new PanelKeys(source, await source.bindings(), await source.showHints());
+  // The bar already reads these settings at startup and receives them on changes.
+  // Other callers can still ask the source for the current preference.
+  static async load(source: ShortcutSource, showHints?: boolean): Promise<PanelKeys> {
+    return new PanelKeys(source, await source.bindings(), showHints ?? await source.showHints());
   }
 
-  async reload(): Promise<void> {
+  async reload(showHints?: boolean): Promise<void> {
     this.bindings = await this.source.bindings();
-    this.showHints = await this.source.showHints();
+    this.showHints = showHints ?? await this.source.showHints();
   }
 
   labels(): KeyLabels {
