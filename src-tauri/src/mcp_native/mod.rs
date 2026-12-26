@@ -1,5 +1,16 @@
 //! Opt-in MCP server. One owner drives both readers, all replies and all deadlines.
 //! No command is retried, queued behind a running task, or handed back to Python.
+#[cfg(feature = "mcp-profiler")]
+mod profile;
+
+macro_rules! timed {
+    ($phase:ident, $work:expr $(,)?) => {{
+        #[cfg(feature = "mcp-profiler")]
+        let _span = crate::mcp_native::profile::$phase.span();
+        $work
+    }};
+}
+
 mod action;
 mod drive;
 mod forms;
@@ -70,13 +81,22 @@ pub(super) fn entry(args: &[String]) -> Option<i32> {
 }
 
 fn run(scope: Scope) -> io::Result<()> {
+    #[cfg(feature = "mcp-profiler")]
+    profile::enable();
+    #[cfg(feature = "mcp-profiler")]
+    let init = profile::INIT.span();
     let (open, requests) = mpsc::sync_channel(1);
     let mut server = Server::new(open, io::stdout(), scrub::Scrubber::new());
     server.scope = scope;
     let dispatcher = Arc::new(Dispatcher::new(server));
     transport::connector(transport::Sender::new(&dispatcher), scope.drive, requests)?;
     transport::stdin(transport::Sender::new(&dispatcher))?;
-    dispatcher.wait()
+    #[cfg(feature = "mcp-profiler")]
+    drop(init);
+    let result = dispatcher.wait();
+    #[cfg(feature = "mcp-profiler")]
+    profile::report()?;
+    result
 }
 
 // The two readers do their blocking reads and authentication outside the lock.
@@ -187,12 +207,12 @@ impl<W: Write> Server<W> {
             // Retire a lost connection before a due poll can advance the plan.
             Input::Closed(generation) if self.connected(generation) => self.disconnected(),
             Input::App(generation, bytes) if self.connected(generation) => {
-                if let Some((task, kind)) = rpc::progress(bytes) {
+                if let Some((task, kind)) = timed!(PROGRESS, rpc::progress(bytes)) {
                     self.state.progress(task, kind, &Value::Null, &self.scrub);
                     self.after_event()?;
                     return self.expire_due();
                 }
-                let Ok(rpc::Frame(value)) = serde_json::from_slice(bytes) else {
+                let Ok(rpc::Frame(value)) = timed!(APP_JSON, serde_json::from_slice(bytes)) else {
                     return self.disconnected();
                 };
                 // A pause or stop already in hand takes priority. Model and
@@ -304,6 +324,8 @@ impl<W: Write> Server<W> {
     }
 
     fn answer_status(&mut self, id: &Value) -> io::Result<()> {
+        #[cfg(feature = "mcp-profiler")]
+        let _span = profile::STATUS.span();
         if self.state.idle() {
             return rpc::write_idle(&mut self.writer, id);
         }
@@ -311,7 +333,7 @@ impl<W: Write> Server<W> {
     }
 
     fn client(&mut self, frame: &[u8]) -> io::Result<()> {
-        if let Some((method, id, params)) = rpc::envelope(frame) {
+        if let Some((method, id, params)) = timed!(CLIENT_JSON, rpc::envelope(frame)) {
             return self.request(method, &id, params);
         }
         let Ok(rpc::Frame(mut request)) = serde_json::from_slice(frame) else {
@@ -386,7 +408,7 @@ impl<W: Write> Server<W> {
             Ok(link) => self.link = Some(link),
             Err(message) => return self.emit(fail(&id, message)),
         }
-        self.call(&id, tool)
+        timed!(READY, self.call(&id, tool))
     }
 
     fn call(&mut self, id: &Value, tool: Tool) -> io::Result<()> {
@@ -400,6 +422,8 @@ impl<W: Write> Server<W> {
                 }
             } else {
                 self.generation += 1;
+                #[cfg(feature = "mcp-profiler")]
+                profile::OPEN.mark();
                 if self.connect.try_send(self.generation).is_err() {
                     return self.emit(fail(id, UNAVAILABLE));
                 }
@@ -437,7 +461,9 @@ impl<W: Write> Server<W> {
                     begin_mode: None,
                     deadline: Instant::now() + ACCEPT,
                 });
-                self.send(&message)?;
+                timed!(SEND_TASK, self.send(&message))?;
+                #[cfg(feature = "mcp-profiler")]
+                profile::RUN.mark();
                 Ok(())
             }
             Tool::Stop => {
@@ -522,6 +548,8 @@ impl<W: Write> Server<W> {
                             "Vayun declined this task"
                         }))?;
                     } else if let Some(task) = message["task"].as_str().filter(|s| state::valid_id(s)) {
+                        #[cfg(feature = "mcp-profiler")]
+                        profile::RUN.finish(&profile::WAIT_ACCEPT);
                         self.state.accepted(task);
                         let pending = self.run.as_mut().unwrap();
                         pending.task = Some(task.to_owned());

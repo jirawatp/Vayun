@@ -145,12 +145,12 @@ fn endpoint(data: &mut Vec<u8>) -> Option<Endpoint<'_>> {
             &default
         }
     };
-    let file = std::fs::File::open(path).ok()?;
-    file.take(4097).read_to_end(data).ok()?;
+    let file = timed!(ENDPOINT_OPEN, std::fs::File::open(path)).ok()?;
+    timed!(ENDPOINT_READ, file.take(4097).read_to_end(data)).ok()?;
     if data.len() > 4096 {
         return None;
     }
-    let ep: Endpoint = serde_json::from_slice(data).ok()?;
+    let ep: Endpoint = timed!(ENDPOINT_JSON, serde_json::from_slice(data)).ok()?;
     (ep.port != 0 && !ep.token.is_empty()).then_some(ep)
 }
 
@@ -169,6 +169,8 @@ impl Read for Reader {
 
 /// Prepare Winsock during process startup. No address, file access or connection before a tool call.
 fn prepare() -> Option<Socket> {
+    #[cfg(feature = "mcp-profiler")]
+    let _span = super::profile::SOCKET.span();
     let socket = Socket::new(Domain::IPV4, Type::STREAM, None).ok()?;
     socket.set_tcp_nodelay(true).ok()?;
     Some(socket)
@@ -180,8 +182,10 @@ pub(super) fn connector(tx: Sender, drive: bool, requests: Receiver<u64>) -> io:
     let mut socket = prepare();
     std::thread::Builder::new().spawn(move || {
         while let Ok(generation) = requests.recv() {
+            #[cfg(feature = "mcp-profiler")]
+            super::profile::OPEN.finish(&super::profile::WAKE);
             let deadline = Instant::now() + TIMEOUT;
-            let (link, mut reader) = match Link::open(generation, socket.take(), deadline) {
+            let (link, mut reader) = match timed!(OPEN_TOTAL, Link::open(generation, socket.take(), deadline)) {
                 Ok(pair) => pair,
                 Err(reason) => {
                     if tx.send(Input::Opened(Err(reason))).is_err() {
@@ -215,9 +219,7 @@ impl Link {
         let ep = endpoint(&mut data).ok_or(UNAVAILABLE)?;
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
         let socket = socket.or_else(prepare).ok_or(UNAVAILABLE)?;
-        socket
-            .connect_timeout(&addr.into(), remaining(deadline)?)
-            .map_err(|_| UNAVAILABLE)?;
+        timed!(TCP, socket.connect_timeout(&addr.into(), remaining(deadline)?)).map_err(|_| UNAVAILABLE)?;
         let link = Self {
             socket: Arc::new(socket.into()),
             generation,
@@ -230,15 +232,18 @@ impl Link {
         struct Login<'a> {
             token: &'a str,
         }
-        write(socket, &Login { token: &ep.token }).map_err(|_| UNAVAILABLE)?;
+        timed!(LOGIN, write(socket, &Login { token: &ep.token })).map_err(|_| UNAVAILABLE)?;
         drop(ep);
         drop(data);
         let mut reader = BufReader::new(Reader(link.socket.clone()));
-        let hello = read_hello(&mut reader, || {
-            socket
-                .set_read_timeout(Some(remaining(deadline)?))
-                .map_err(|_| UNAVAILABLE)
-        })?;
+        let hello = timed!(
+            HELLO,
+            read_hello(&mut reader, || {
+                socket
+                    .set_read_timeout(Some(remaining(deadline)?))
+                    .map_err(|_| UNAVAILABLE)
+            })
+        )?;
         if hello.get("dir").is_some() || hello["type"] != "hello" || Instant::now() >= deadline {
             return Err(REFUSED);
         }
@@ -273,7 +278,7 @@ fn read_hello(
                 pending.extend_from_slice(&bytes[..end]);
                 &pending
             };
-            let super::rpc::Frame(hello) = serde_json::from_slice(whole).map_err(|_| REFUSED)?;
+            let super::rpc::Frame(hello) = timed!(HELLO_JSON, serde_json::from_slice(whole)).map_err(|_| REFUSED)?;
             reader.consume(end);
             return Ok(hello);
         }

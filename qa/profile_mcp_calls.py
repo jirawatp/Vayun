@@ -103,7 +103,9 @@ async def handoff(group, batch):
     client = group.clients[batch % len(group.clients)]
     await asyncio.sleep(.25)
     for _ in range(30):
+        started = now()
         status = await client.call("task_status")
+        group.spans["warm_status"].append(round((now() - started) / 1e6, 6))
         assert status["phase"] == ("stopped" if batch else "idle")
     for cycle in range(8):
         start = now()
@@ -130,7 +132,40 @@ def order(sides, index):
     return list(reversed(sides)) if index % 2 else list(sides)
 
 
-async def compare(paths, suite, pacer, reports):
+PHASES = set("""INIT WAKE ENDPOINT_OPEN ENDPOINT_READ ENDPOINT_JSON SOCKET TCP LOGIN HELLO
+                HELLO_JSON OPEN_TOTAL CLIENT_JSON APP_JSON PROGRESS SEND_TASK WAIT_ACCEPT STATUS READY""".split())
+
+
+def decode_profile(data):
+    """Only fixed phase names, counts and bounded integer durations may enter the archive."""
+    try:
+        raw = json.loads(data)
+        if not isinstance(raw, list) or len(raw) != len(PHASES):
+            raise ValueError
+        records = {}
+        for key, (count, samples) in raw:
+            if (key not in PHASES or key in records or type(count) is not int or count < 0
+                    or not isinstance(samples, list) or len(samples) != min(256, count)
+                    or any(type(t) is not int or not 0 <= t < 2**64 for t in samples)):
+                raise ValueError
+            records[key] = dict(count=count, ns=samples)
+        return records
+    except (TypeError, ValueError):
+        raise ValueError("Missing or invalid MCP timing record") from None
+
+
+async def close_profiled(client):
+    # Drain the bounded diagnostic stream while the process exits. Do not
+    # include JSON decoding and aggregation in the shutdown measurement.
+    proc = client.proc
+    proc.stdin.close()
+    diagnostics, code = await asyncio.wait_for(asyncio.gather(proc.stderr.read(), proc.wait()), 10)
+    if code or await proc.stdout.read(1):
+        raise ValueError("Unexpected exit from profiled launcher")
+    return diagnostics
+
+
+async def compare(paths, suite, pacer, reports, instrumented=False):
     count = 1 if suite == "drive" else 4
     async with AsyncExitStack() as stack:
         groups, environments, identities = {}, {}, {}
@@ -139,6 +174,8 @@ async def compare(paths, suite, pacer, reports):
             app = await stack.enter_async_context(Trace())
             groups[side] = Group(app, [], defaultdict(list), {})
             environments[side] = isolated(Path(tmp), app, True)
+            if instrumented:
+                environments[side]["VAYUN_MCP_PROFILE"] = "1"
         for index in range(count):
             for side in order(paths, index):
                 group = groups[side]
@@ -169,37 +206,56 @@ async def compare(paths, suite, pacer, reports):
                     if (batch + 1) % 8 == 0:
                         snapshot(groups[side], str((batch + 1) * 8))
         for side, group in groups.items():
+            profiles = []
             for client in reversed(group.clients):
                 start = now()
-                await client.close()
+                if instrumented:
+                    diagnostics = await close_profiled(client)
+                else:
+                    await client.close()
                 group.spans["close"].append(round((now() - start) / 1e6, 6))
+                if instrumented:
+                    profiles.append(decode_profile(diagnostics))
             await until(lambda: group.app.clients == 0)
             await asyncio.sleep(.25)
             remaining, _ = sample(identities[side])
             assert not any(remaining.values())
             reports[side][suite] = dict(timings_ms=quantiles(group.spans), samples_ms=group.spans,
                                         resources=group.resources, remaining=remaining)
+            if instrumented:
+                for profile in profiles:
+                    for key in ("WAKE", "ENDPOINT_OPEN", "ENDPOINT_READ", "ENDPOINT_JSON", "SOCKET", "TCP",
+                                "LOGIN", "HELLO", "HELLO_JSON", "OPEN_TOTAL", "READY"):
+                        if profile[key]["count"] != 1 + ROUNDS * 4 // count:
+                            raise ValueError(f"Incomplete {key} samples")
+                    for key in ("SEND_TASK", "WAIT_ACCEPT"):
+                        if profile[key]["count"] != (ROUNDS * 8 // count if suite == "handoff" else 0):
+                            raise ValueError(f"Incomplete {key} samples")
+                reports[side][suite]["rust"] = list(reversed(profiles))
 
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prior", type=Path)
     parser.add_argument("candidate", type=Path)
-    paths = {side: path.resolve(strict=True) for side, path in vars(parser.parse_args()).items()}
+    parser.add_argument("--instrumented", action="store_true", help="Require Rust profiler builds on both sides")
+    args = parser.parse_args()
+    paths = {side: getattr(args, side).resolve(strict=True) for side in ("prior", "candidate")}
     reports = {side: dict(sha256=sha256(path.read_bytes()).hexdigest()) for side, path in paths.items()}
     if reports["prior"]["sha256"] == reports["candidate"]["sha256"]:
         parser.error("Provide distinct native builds.")
     BUILD.mkdir(exist_ok=True)
     pacer = Pacer()
     for suite in ("drive", "handoff"):
-        await compare(paths, suite, pacer, reports)
+        await compare(paths, suite, pacer, reports, args.instrumented)
         for side in paths:
             for key, values in reports[side][suite]["timings_ms"].items():
                 print(suite, side, key, values["n"], values["median"], values["p95"], flush=True)
     for side, path in paths.items():
         assert reports[side]["sha256"] == sha256(path.read_bytes()).hexdigest()
     report = dict(minimum_gap_s=START_GAP, rounds=ROUNDS, **reports)
-    (BUILD / "mcp-calls.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+    output = "mcp-instrumented.json" if args.instrumented else "mcp-calls.json"
+    (BUILD / output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
 
 
 if __name__ == "__main__":

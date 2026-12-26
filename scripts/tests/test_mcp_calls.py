@@ -1,6 +1,7 @@
 """Keep the three first-call targets tied to the complete original workload."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,6 +10,28 @@ from unittest.mock import AsyncMock, patch
 from qa import profile_mcp_calls as profile
 
 from qa.compare_mcp_calls import QA, SUITES, TARGETS, check
+
+
+class InternalTimings(unittest.TestCase):
+    def test_counts_are_explicit_and_sample_storage_is_bounded(self):
+        raw = [[name, [0, []]] for name in sorted(profile.PHASES)]
+        raw[0][1] = [300, list(range(256))]
+        parsed = profile.decode_profile(json.dumps(raw))
+        self.assertEqual(parsed[raw[0][0]]["count"], 300)
+        self.assertEqual(len(parsed[raw[0][0]]["ns"]), 256)
+        for invalid in ([257, [1] * 257], [1, []], [True, [1]], [1, [True]], [1, ["text"]], [1, [-1]]):
+            bad = deepcopy(raw)
+            bad[0][1] = invalid
+            with self.assertRaises(ValueError):
+                profile.decode_profile(json.dumps(bad))
+
+    def test_diagnostics_cannot_be_passed_through_as_report_fields(self):
+        raw = [[name, [1, [4]]] for name in sorted(profile.PHASES)]
+        for invalid in [raw[:-1], raw[1:] + [raw[-1]], raw[1:] + [["message", [1, [2]]]]]:
+            with self.assertRaises(ValueError):
+                profile.decode_profile(json.dumps(invalid))
+        with self.assertRaisesRegex(ValueError, "^Missing or invalid MCP timing record$"):
+            profile.decode_profile(b"not a timing record")
 
 
 class Pacing(unittest.IsolatedAsyncioTestCase):

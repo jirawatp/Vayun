@@ -15,6 +15,15 @@ At 512 KiB the next command moves the log to `build/windows-test-resources.previ
 replacing the previous copy. The files stay local. They contain no command lines, task content,
 credentials or screenshots. The installed app does not run this monitor.
 
+The opt-in `mcp-profiler` build emits one diagnostic record on stderr at shutdown
+only when `VAYUN_MCP_PROFILE=1`. It counts each phase and retains its first 256
+durations in memory. The paced offline runner with `--instrumented` saves those
+numbers, executable hashes and process measurements in `build/mcp-instrumented.json`.
+Reviewed timing samples and resource totals can be checked into `qa/profiler/`.
+The timing record contains no paths, messages, tokens, task identifiers or images.
+The optional hub timing test uses a temporary listener on 127.0.0.1 and synthetic
+requests. Neither measurement sends data to an external service.
+
 The optional `calls` profile creates temporary settings and endpoint files under
 `build/`. Its fake app authenticates native clients on 127.0.0.1. It writes
 `build/mcp-calls.json` with executable hashes, counts, timings and process

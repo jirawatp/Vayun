@@ -19,6 +19,8 @@ required-features = ["mcp-launcher"]
 
 [features]
 mcp-launcher = ["native-mcp-drive"]
+# Only for the paced offline timing harness. Never enabled by the shipping build.
+mcp-profiler = ["mcp-launcher"]
 # Experimental stdio servers. The packaged build stays unchanged.
 native-mcp-drive = ["native-mcp-handoff"]
 native-mcp-handoff = ["dep:regex", "dep:regex-syntax", "dep:icu_normalizer", "dep:socket2", "dep:ring"]

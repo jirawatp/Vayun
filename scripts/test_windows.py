@@ -237,10 +237,11 @@ def launcher_commands():
     yield from _drive_commands("drive", "decision", launcher=True)
 
 
-def call_command(prior, candidate):
+def call_command(prior, candidate, instrumented=False):
     """Compare two existing native builds with a gap between client launches."""
     python = str(ROOT / "bridge/.venv/Scripts/python.exe")
-    return [python, "-I", "-B", "qa/profile_mcp_calls.py", str(prior), str(candidate)]
+    return [python, "-I", "-B", "qa/profile_mcp_calls.py", str(prior), str(candidate),
+            *(["--instrumented"] if instrumented else [])]
 
 
 def main():
@@ -251,12 +252,14 @@ def main():
     parser.add_argument("suite", nargs="?", default="all", choices=["all", "calls", *releases, *groups])
     parser.add_argument("--prior", type=Path, help="Previous standalone Rust launcher for the calls suite")
     parser.add_argument("--candidate", type=Path, help="New standalone Rust launcher for the calls suite")
+    parser.add_argument("--instrumented", action="store_true", help="Require two Rust profiler builds for calls")
     args = parser.parse_args()
     if args.suite == "calls":
         if not args.prior or not args.candidate:
             parser.error("calls requires --prior and --candidate")
-        groups = {"calls": [call_command(args.prior.resolve(strict=True), args.candidate.resolve(strict=True))]}
-    elif args.prior or args.candidate:
+        groups = {"calls": [call_command(args.prior.resolve(strict=True), args.candidate.resolve(strict=True),
+                                          args.instrumented)]}
+    elif args.prior or args.candidate or args.instrumented:
         parser.error("--prior and --candidate are only for calls")
     elif args.suite in releases:
         groups = {args.suite: releases[args.suite]()}
