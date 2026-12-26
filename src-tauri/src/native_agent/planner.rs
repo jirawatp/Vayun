@@ -3,9 +3,10 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use super::session::interrupted;
 use crate::{backend::Invocation, mcp_native::parse_json, providers};
 use reqwest::{redirect, retry, Client, Url};
 use serde_json::{json, Value};
@@ -51,7 +52,7 @@ pub(super) struct Planner {
     remaining: usize,
 }
 
-fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'static str> {
+pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'static str> {
     let get = |key: &str| {
         invocation
             .env
@@ -138,6 +139,18 @@ impl Planner {
         })
     }
 
+    pub(super) fn check_budget(&self) -> Result<(), &'static str> {
+        if self.remaining == 0 || Instant::now() >= self.deadline {
+            return Err(LIMIT);
+        }
+        Ok(())
+    }
+
+    pub(super) fn reobserve(&mut self) -> Result<Value, &'static str> {
+        self.check_budget()?;
+        self.conversation.reobserve()
+    }
+
     /// Never retry a failed call or run an action. An error, cancellation
     /// or final answer permanently closes this task's planning session.
     pub(super) fn next(&mut self, feedback: Option<&str>, cancelled: &AtomicBool) -> Result<Turn, &'static str> {
@@ -146,7 +159,7 @@ impl Planner {
         if remaining == 0 || budget.is_zero() {
             return Err(LIMIT);
         }
-        if cancelled.load(Ordering::Acquire) {
+        if interrupted(cancelled) {
             return Err(STOPPED);
         }
         let body = self.conversation.request(&self.model, feedback)?;
@@ -164,20 +177,16 @@ impl Planner {
     }
 }
 
-async fn interruptible(
+pub(super) async fn interruptible(
     cancelled: &AtomicBool,
     request: impl Future<Output = Result<Turn, &'static str>>,
 ) -> Result<Turn, &'static str> {
     // Re-poll the same future, including during connection and body reads.
     // Dropping it cancels local I/O. Do not leave a detached task or retry.
     let mut request = std::pin::pin!(request);
-    while !cancelled.load(Ordering::Acquire) {
+    while !interrupted(cancelled) {
         if let Ok(answer) = timeout(Duration::from_millis(40), request.as_mut()).await {
-            return if cancelled.load(Ordering::Acquire) {
-                Err(STOPPED)
-            } else {
-                answer
-            };
+            return if interrupted(cancelled) { Err(STOPPED) } else { answer };
         }
     }
     Err(STOPPED)
@@ -281,6 +290,19 @@ impl Conversation {
             goal: goal.to_owned(),
             history: VecDeque::new(),
         })
+    }
+
+    /// A proposal is recorded before the approval prompt. The unexecuted
+    /// proposal is replaced, so its input can never appear in the history
+    /// as the action that produced the new observation.
+    fn reobserve(&mut self) -> Result<Value, &'static str> {
+        let pending = self.history.back_mut().ok_or(READ_FIRST)?;
+        if pending.get("feedback").is_some() || !valid_action(&pending["action"]) {
+            return Err(READ_FIRST);
+        }
+        let read = json!({"version":1,"kind":"read","app":pending["action"]["app"],"view":"image"});
+        pending["action"] = read.clone();
+        Ok(read)
     }
 
     fn request(&mut self, model: &str, feedback: Option<&str>) -> Result<Value, &'static str> {

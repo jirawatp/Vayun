@@ -7,7 +7,7 @@ import os
 import tempfile
 import threading
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest.mock import patch
@@ -167,7 +167,10 @@ class Tests(unittest.TestCase):
             for row in Tape(run_cassettes.FOLDER / f"{item}.jsonl").rows:
                 self.assertIn(json.dumps(run_cassettes.RECORDED_MODEL), row["reply"])
         for record, upstreams in ((False, []), (True, [run_cassettes.RECORDED_MODEL])):
-            with patch.dict(os.environ, {run_demo.KEY_VARIABLE: "k"}), patch.object(
+            # This checks model selection without launching the desktop worker.
+            # Keep the real GIO setup on Linux. Windows has no /usr/share.
+            menu = patch.object(run_cassettes, "prepare_linux_menu") if os.name == "nt" else nullcontext()
+            with menu, patch.dict(os.environ, {run_demo.KEY_VARIABLE: "k"}), patch.object(
                     run_cassettes.subprocess, "run", side_effect=InterruptedError) as worker, patch.object(
                     model_proxy, "handler", wraps=model_proxy.handler) as upstream:
                 with self.assertRaises(InterruptedError):

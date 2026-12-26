@@ -196,8 +196,8 @@ async def trial(home, rust, drive_only):
     try:
         async with asyncio.timeout(60):
             report = await exercise(process, launch, runtime, drive_only)
+        report["process_create_ms"] = created
         if rust:
-            report["process_create_ms"] = created
             # The optional child clock is emitted only in offline benchmark mode.
             # Never persist raw diagnostics or a wall-clock timestamp.
             marker = await process.stderr.readline()

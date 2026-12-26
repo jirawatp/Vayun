@@ -36,8 +36,9 @@ profile used for [the measurements](../qa/visual-drive/README.md).
 The app selects a worker once, when admitting an idle task. MCP must be
 enabled with a configured model. Private scope, background input, microphone,
 automatic voice startup, realtime brain, early start, external task policy,
-demo and ordinary Handoff retain their existing backends. A rejected or
-interrupted action is never replayed through a different backend.
+and Demo Drive keep their previous routes. Handoff has an independent
+selection rule. The app never replays a rejected or interrupted action
+through a different backend.
 
 The release worker uses the packaged driver under `bridge/runtime`. A
 debug checkout without that directory can load the same driver directly
@@ -182,6 +183,37 @@ this change from the installed version and the earlier stdio timings.
 The [Rust classifier](../src-tauri/src/mcp_native/plan/status.rs) owns local
 status checks. Its Python counterpart is now a test fixture. The Windows
 installer removes the seven retired module files during an in-place upgrade.
+
+### Windows MCP Handoff
+
+[Selection](../src-tauri/src/app/handoff.rs) applies to a pending MCP
+`run_task` claimed by the desktop. An internal queue records that origin.
+The core checks the original task type, goal and mode before admitting the
+reply. It discards queued starts from a previous MCP session. A JSON flag
+from the overlay or model cannot select this worker. An idle `set_mode`
+before a follow-up no longer starts a process. An active task keeps its
+worker. No interrupted request or input is retried.
+
+On Windows builds with `native-drive`, leave `VAYUN_NATIVE_AGENT` and
+`VAYUN_TASK_POLICY` unset. MCP must be enabled. Private mode, background
+input, the microphone, cloud voice, early start and a realtime brain must
+be off. Set `VAYUN_NATIVE_HANDOFF` on the desktop process as follows.
+
+| Value | Worker selected for a new eligible task |
+| --- | --- |
+| Unset | Rust runs Demo in Dry, Guide and Act without preloading Python. |
+| `1` | Also use the bounded local planner below for Act with a supported loopback provider. |
+| `0` or unknown | Keep the prior Handoff worker. |
+
+Real cloud Handoff, other modes for local models, the panel and voice
+still require the previous backend by default. Supported local tasks
+ask for model consent and separate desktop approvals. Pausing revokes
+a pending proposal. Resume asks for consent again or a fresh read of
+the same app. An interruption with no safe checkpoint ends the task.
+An attempted change of goal during a task is declined. The user can
+review the existing task before resuming or stop and submit a new one.
+The local planner sees captions, so it cannot assess visual completion.
+See [the paired Windows checks](../qa/status-handoff/README.md).
 
 ### Windows foreground Agent preview
 

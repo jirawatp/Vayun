@@ -260,6 +260,79 @@ mod tests {
     }
 
     #[test]
+    fn local_planner_discards_a_reply_if_the_user_intervenes_during_io() {
+        use super::super::planner::{interruptible, Turn};
+        use std::sync::atomic::AtomicBool;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let cancelled = AtomicBool::new(false);
+        for stalled in [true, false] {
+            reset();
+            let result = rt.block_on(async {
+                let request = async {
+                    INPUT.set(Some(1));
+                    if stalled {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(Turn::Done("unverified".into()))
+                };
+                tokio::time::timeout(Duration::from_secs(2), interruptible(&cancelled, request))
+                    .await
+                    .unwrap()
+            });
+            assert!(result.is_err());
+            assert!(interrupted());
+            arm(false);
+        }
+    }
+
+    #[test]
+    fn local_handoff_disarms_while_asking_and_pauses_if_input_cannot_be_checked() {
+        let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+        let mut monitor = Monitor::new(&config);
+        let events = Mutex::new(Vec::new());
+        let mut engine = Engine::new(config, |line| {
+            events
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<Value>(&line).unwrap());
+        });
+        let take = || std::mem::take(&mut *events.lock().unwrap());
+        INPUT.set(Some(1));
+        monitor.accept(
+            &mut engine,
+            message(json!({"type":"start","task":"t","mode":"act","text":"check"})),
+        );
+        let question = take().pop().unwrap();
+        assert_eq!(monitor.timeout(&engine), None);
+        INPUT.set(None);
+        monitor.accept(
+            &mut engine,
+            message(json!({"type":"answer","task":"t","id":question["id"],"allow":true})),
+        );
+        let paused = take();
+        assert_eq!(paused.len(), 1);
+        assert_eq!(paused[0]["type"], "paused");
+        assert_eq!(paused[0]["resumable"], true);
+        assert!(!engine.has_driver());
+        INPUT.set(Some(2));
+        monitor.accept(&mut engine, message(json!({"type":"resume","task":"t"})));
+        let fresh = take().pop().unwrap();
+        assert_ne!(fresh["id"], question["id"]);
+        assert_eq!(monitor.timeout(&engine), None);
+        INPUT.set(Some(3));
+        monitor.accept(
+            &mut engine,
+            message(json!({"type":"answer","task":"t","id":fresh["id"],"allow":false})),
+        );
+        assert_eq!(take()[0]["type"], "stopped");
+        assert_eq!(monitor.timeout(&engine), None);
+    }
+
+    #[test]
     fn idle_drive_pauses_before_queued_steps_and_only_resumes_explicitly() {
         let settings = crate::settings::Settings {
             model: crate::model_ref::ModelRef::parse("ollama/example").unwrap(),

@@ -33,6 +33,36 @@ fn token() -> Arc<AtomicBool> {
 }
 
 #[test]
+fn local_demo_counts_completed_reads_separately_from_the_steps_shown() {
+    // Matches bridge/tests/test_session.py for dry runs and guided input.
+    for (mode, shown, steps) in [("dry", "step", 4), ("guide", "guide", 2)] {
+        let (mut engine, out) = harness(&["--fake"]);
+        engine.accept(
+            json!({"dir":"command","type":"start","task":"t","mode":mode,"text":"check"}),
+            &token(),
+        );
+        let events = take(&out);
+        let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            ["thinking", "step", "thinking", shown, shown, "step", "thinking", "done"]
+        );
+        assert_eq!(events[1]["dry"], false);
+        assert_eq!(events[5]["dry"], false);
+        if mode == "dry" {
+            assert_eq!(events[3]["dry"], true);
+            assert_eq!(events[4]["dry"], true);
+        } else {
+            assert_eq!(events[3]["n"], 1);
+            assert_eq!(events[4]["n"], 2);
+        }
+        assert_eq!(events[7]["summary"], "Finished 2 of 4 steps");
+        assert_eq!(events[7]["steps"], steps);
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
 fn scripted_agent_requires_two_distinct_approvals_and_never_performs_input() {
     let (mut engine, out) = harness(&["--fake", "--confirm-all"]);
     let t = token();
@@ -401,6 +431,162 @@ fn restricted_launch_never_opens_the_driver_or_falls_back_to_a_child() {
 }
 
 #[test]
+fn local_handoff_pause_revokes_consent_and_resume_needs_a_new_answer() {
+    for control in ["pause", "input_settings", "hands_off"] {
+        let (mut engine, out) = harness(&[]);
+        let mut start = drive();
+        start["type"] = json!("start");
+        engine.accept(start, &token());
+        let old = take(&out).pop().unwrap();
+        assert_eq!(old["type"], "confirm");
+        assert!(engine.watching_input(true));
+        if control == "hands_off" {
+            engine.pause_for_input();
+        } else {
+            engine.accept(answer(&old["id"], true), &Arc::new(AtomicBool::new(true)));
+            assert!(take(&out).is_empty());
+            engine.accept(json!({"type":control,"task":"t"}), &token());
+        }
+        assert_eq!(take(&out)[0]["type"], "paused");
+        engine.accept(json!({"type":"pause","task":"t"}), &token());
+        engine.accept(answer(&old["id"], true), &token());
+        assert!(take(&out).is_empty());
+        engine.accept(json!({"type":"resume","task":"t"}), &token());
+        let resumed = take(&out);
+        assert_eq!(resumed[0]["type"], "resumed");
+        let fresh = resumed.last().unwrap();
+        assert_eq!(fresh["type"], "confirm");
+        assert_eq!(fresh["question"], old["question"]);
+        assert_ne!(fresh["id"], old["id"]);
+        engine.accept(answer(&old["id"], true), &token());
+        assert!(take(&out).is_empty());
+        engine.accept(answer(&fresh["id"], false), &token());
+        assert_eq!(take(&out)[0]["type"], "stopped");
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
+fn local_handoff_restricted_changes_end_the_task_and_revoke_all_consent() {
+    for control in [
+        json!({"type":"private_mode","on":true}),
+        json!({"type":"set_mode","mode":"dry"}),
+        json!({"type":"set_mode","mode":"act","background":true}),
+    ] {
+        let (mut engine, out) = harness(&[]);
+        let mut start = drive();
+        start["type"] = json!("start");
+        engine.accept(start, &token());
+        let prompt = take(&out).pop().unwrap();
+        engine.accept(json!({"type":"pause","task":"t"}), &token());
+        assert_eq!(take(&out)[0]["type"], "paused");
+        engine.accept(control, &token());
+        assert_eq!(take(&out)[0]["type"], "failed");
+        engine.accept(json!({"type":"resume","task":"t"}), &token());
+        engine.accept(answer(&prompt["id"], true), &token());
+        assert!(take(&out).is_empty());
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
+fn local_demo_settings_revoke_the_pending_click_until_explicit_review() {
+    let (mut engine, out) = harness(&["--fake"]);
+    let mut start = drive();
+    start["type"] = json!("start");
+    engine.accept(start, &token());
+    let pending = take(&out).pop().unwrap();
+    assert_eq!(pending["type"], "confirm");
+    engine.accept(
+        json!({"dir":"command","type":"input_settings","pause_on_input":true,"confirm_all":true}),
+        &token(),
+    );
+    let paused = take(&out);
+    assert_eq!(paused[0]["type"], "paused");
+    assert_eq!(paused[0]["resumable"], true);
+    // A thinking event *during* the pause clears the overlay's resumeTo
+    // prompt, so the revoked question cannot flash back into view on resume.
+    assert_eq!(paused[1]["type"], "thinking");
+    engine.accept(answer(&pending["id"], true), &token());
+    assert!(take(&out).is_empty());
+    engine.accept(json!({"type":"resume","task":"t"}), &token());
+    let events = take(&out);
+    assert_eq!(events[0]["type"], "resumed");
+    let fresh = events.last().unwrap();
+    assert_eq!(fresh["type"], "confirm");
+    assert_eq!(fresh["question"], pending["question"]);
+    assert_ne!(fresh["id"], pending["id"]);
+    engine.accept(answer(&pending["id"], true), &token());
+    assert!(take(&out).is_empty());
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn local_handoff_declines_steering_and_holds_the_original_goal_for_review() {
+    for flags in [vec![], vec!["--fake"]] {
+        let (mut engine, out) = harness(&flags);
+        let mut start = drive();
+        start["type"] = json!("start");
+        engine.accept(start, &token());
+        let pending = take(&out).pop().unwrap();
+        let steer = json!({"dir":"command","type":"follow_up","task":"t","steer":true,"text":"changed goal"});
+        let declined = json!({"dir":"event","type":"steer","task":"t","state":"not_taken"});
+        let mut other = steer.clone();
+        other["task"] = json!("other");
+        engine.accept(other, &token());
+        assert!(take(&out).is_empty());
+        engine.accept(steer.clone(), &token());
+        let paused = take(&out);
+        assert_eq!(paused[0], declined);
+        assert_eq!(paused[1]["type"], "paused");
+        assert_eq!(paused[1]["resumable"], true);
+        assert_eq!(paused[2]["type"], "thinking");
+        assert!(!json!(paused).to_string().contains("changed goal"));
+        engine.accept(steer, &token());
+        assert_eq!(take(&out), vec![declined]);
+        engine.accept(answer(&pending["id"], true), &token());
+        assert!(take(&out).is_empty());
+        engine.accept(json!({"type":"resume","task":"t"}), &token());
+        let events = take(&out);
+        assert_eq!(events[0]["type"], "resumed");
+        let fresh = events.last().unwrap();
+        assert_eq!(fresh["type"], "confirm");
+        assert_eq!(fresh["question"], pending["question"]);
+        assert_ne!(fresh["id"], pending["id"]);
+        engine.accept(answer(&pending["id"], true), &token());
+        assert!(take(&out).is_empty());
+        engine.accept(json!({"type":"stop","task":"t"}), &token());
+        assert_eq!(take(&out)[0]["type"], "stopped");
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
+fn local_demo_pause_does_not_skip_a_simulated_click_or_reuse_its_consent() {
+    let (mut engine, out) = harness(&["--fake"]);
+    let mut start = drive();
+    start["type"] = json!("start");
+    engine.accept(start, &token());
+    let prompt = take(&out).pop().unwrap();
+    engine.accept(json!({"type":"pause","task":"t"}), &token());
+    assert_eq!(take(&out)[0]["type"], "paused");
+    engine.accept(json!({"type":"resume","task":"t"}), &token());
+    let fresh = take(&out).pop().unwrap();
+    assert_eq!(fresh["type"], "confirm");
+    assert_eq!(fresh["question"], prompt["question"]);
+    assert_ne!(fresh["id"], prompt["id"]);
+    engine.accept(answer(&prompt["id"], true), &token());
+    assert!(take(&out).is_empty());
+    engine.accept(answer(&fresh["id"], true), &token());
+    let second = take(&out).pop().unwrap();
+    assert_ne!(second["question"], prompt["question"]);
+    engine.accept(answer(&second["id"], true), &token());
+    let done = take(&out).pop().unwrap();
+    assert_eq!(done["summary"], "Finished all 4 steps");
+    assert!(!engine.has_driver());
+}
+
+#[test]
 fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     use std::io::BufReader;
     use std::net::TcpListener;
@@ -436,16 +622,19 @@ fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     assert_eq!(ask["type"], "confirm");
     assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
     backend.send(&answer(&ask["id"], true).to_string()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut socket = loop {
-        match listener.accept() {
-            Ok((s, _)) => break s,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+    let accept = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => panic!("No request to the local fixture"),
             }
-            _ => panic!("No request to the local fixture"),
         }
     };
+    let mut socket = accept();
     socket.set_nonblocking(false).unwrap();
     socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut reader = BufReader::new(&mut socket);
@@ -488,7 +677,39 @@ fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     let read = receive();
     assert_eq!(read["type"], "confirm");
     assert_ne!(ask["id"], read["id"]);
+    backend.send(r#"{"dir":"command","type":"pause","task":"t"}"#).unwrap();
+    assert_eq!(receive()["type"], "paused");
+    backend.send(r#"{"dir":"command","type":"resume","task":"t"}"#).unwrap();
+    assert_eq!(receive()["type"], "resumed");
+    let fresh = receive();
+    assert_eq!(fresh["type"], "confirm");
+    assert_eq!(fresh["question"], read["question"]);
+    assert_ne!(fresh["id"], read["id"]);
     backend.send(&answer(&read["id"], false).to_string()).unwrap();
+    backend
+        .send(r#"{"dir":"command","type":"set_live_voice","on":false}"#)
+        .unwrap();
+    assert_eq!(receive()["type"], "live_voice");
+    backend.send(&answer(&fresh["id"], false).to_string()).unwrap();
+    assert_eq!(receive()["type"], "stopped");
+    assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
+
+    // A pause during model I/O has no pending user decision to resume.
+    // It must terminate instead of retrying the possibly transmitted request.
+    backend.send(&start.to_string()).unwrap();
+    assert_eq!(receive()["type"], "thinking");
+    let ask = receive();
+    assert_eq!(ask["type"], "confirm");
+    backend.send(&answer(&ask["id"], true).to_string()).unwrap();
+    let _stalled = accept();
+    backend.send(r#"{"dir":"command","type":"pause","task":"t"}"#).unwrap();
+    assert_eq!(receive()["type"], "failed");
+    backend.send(r#"{"dir":"command","type":"resume","task":"t"}"#).unwrap();
+    backend.send(&start.to_string()).unwrap();
+    assert_eq!(receive()["type"], "thinking");
+    let next = receive();
+    assert_eq!(next["type"], "confirm");
+    backend.send(&answer(&next["id"], false).to_string()).unwrap();
     assert_eq!(receive()["type"], "stopped");
     assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
 }

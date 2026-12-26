@@ -1,0 +1,180 @@
+{
+  "variant": "python",
+  "runtime": "staged",
+  "cold_ms": {
+    "first_response": 309.1633,
+    "agent_done": 340.0717
+  },
+  "warm_ms": {
+    "agent_first_response": {
+      "samples": [
+        3.8467,
+        14.2928,
+        14.6779,
+        17.3615,
+        14.1468,
+        15.137,
+        14.5142,
+        17.3169
+      ],
+      "median": 14.59605,
+      "p95": 17.3615
+    },
+    "agent_done": {
+      "samples": [
+        37.755,
+        50.1646,
+        48.5932,
+        53.5304,
+        46.8906,
+        50.8086,
+        48.1341,
+        51.0473
+      ],
+      "median": 49.3789,
+      "p95": 53.5304
+    },
+    "drive_read": {
+      "samples": [
+        15.9541,
+        15.7444,
+        16.7348,
+        23.655,
+        21.2921,
+        16.0375,
+        15.098,
+        15.4695,
+        14.9936,
+        17.3,
+        15.2557,
+        16.8394,
+        17.7556,
+        16.2918,
+        18.2525,
+        15.3484,
+        15.7065,
+        18.3527,
+        14.9136,
+        19.1065,
+        18.1344,
+        15.687,
+        15.2741,
+        16.0513,
+        15.9936,
+        15.3911,
+        18.3631,
+        15.3506,
+        22.3473,
+        16.6127
+      ],
+      "median": 16.044400000000003,
+      "p95": 22.3473
+    }
+  },
+  "drive_ms": {
+    "start": 2.675,
+    "first_read": 2.2657,
+    "start_to_first_read": 4.9479,
+    "finish": 13.7753
+  },
+  "close_ms": 36.1438,
+  "snapshots": {
+    "cold_agent": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 269,
+      "cpu_ms": 281.25,
+      "private": 25907200,
+      "ws": 42803200,
+      "peak_ws_sum": 42803200,
+      "peak_commit_sum": 25907200,
+      "read_bytes": 5062228,
+      "write_bytes": 889,
+      "python": 1,
+      "console": 1
+    },
+    "warm_agent": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 269,
+      "cpu_ms": 296.875,
+      "private": 25907200,
+      "ws": 42823680,
+      "peak_ws_sum": 42823680,
+      "peak_commit_sum": 25907200,
+      "read_bytes": 5064101,
+      "write_bytes": 8010,
+      "python": 1,
+      "console": 1
+    },
+    "first_drive": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 269,
+      "cpu_ms": 312.5,
+      "private": 25907200,
+      "ws": 42860544,
+      "peak_ws_sum": 42860544,
+      "peak_commit_sum": 25907200,
+      "read_bytes": 5064299,
+      "write_bytes": 8380,
+      "python": 1,
+      "console": 1
+    },
+    "warm_drive": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 269,
+      "cpu_ms": 359.375,
+      "private": 25907200,
+      "ws": 42864640,
+      "peak_ws_sum": 42864640,
+      "peak_commit_sum": 25907200,
+      "read_bytes": 5067621,
+      "write_bytes": 18144,
+      "python": 1,
+      "console": 1
+    },
+    "finished": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 269,
+      "cpu_ms": 359.375,
+      "private": 25907200,
+      "ws": 42864640,
+      "peak_ws_sum": 42864640,
+      "peak_commit_sum": 25907200,
+      "read_bytes": 5067700,
+      "write_bytes": 18230,
+      "python": 1,
+      "console": 1
+    }
+  },
+  "cpu_ms": {
+    "cold_agent": 281.25,
+    "warm_agent": 15.625,
+    "first_drive": 15.625,
+    "warm_drive": 46.875,
+    "finished": 0.0
+  },
+  "counts": {
+    "command": {
+      "start": 9,
+      "answer": 18,
+      "drive": 1,
+      "step": 31,
+      "finish": 1
+    },
+    "event": {
+      "thinking": 77,
+      "step": 67,
+      "confirm": 18,
+      "done": 10
+    },
+    "reply": {
+      "step_result": 31
+    }
+  },
+  "leftover_processes": 0,
+  "process_create_ms": 13.1188
+}

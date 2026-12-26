@@ -51,10 +51,19 @@ const HIDE_MASCOT: &str = "hide-mascot";
 const WELCOME: &str = "welcome";
 const ESCAPE: &str = "Escape";
 
+mod handoff;
+
+// The remote marker comes from a pending request claimed by the core. It is
+// not a field that the webview or a model can supply on an agent command.
+enum Queued {
+    Command(String),
+    RemoteStart { line: String, generation: u64 },
+}
+
 struct Core {
     agent: Arc<Agent>,
     /// Commands for the bridge, handed to one worker thread so the UI never waits and order is kept.
-    commands: Mutex<mpsc::Sender<String>>,
+    commands: Mutex<mpsc::Sender<Queued>>,
     /// Whether a task runs, so Esc should be held as a global shortcut.
     escape_on: AtomicBool,
     /// Whether a step of the agent is pressing keys, so Esc is let go until it is over.
@@ -75,7 +84,7 @@ struct Core {
     remote: Mutex<Option<RemoteHub>>,
     /// The client whose run_task or begin is waiting for the overlay to start it.
     /// Another agent's request to start a task, while the overlay has yet to take it up.
-    pending_remote: remote::Waiting<Reply>,
+    pending_remote: remote::Waiting<handoff::Pending<Reply>>,
     /// Other agents' requests for the bar's page, held until the page listens for them.
     bar_inbox: Mutex<BarInbox>,
     /// Step id to the client that sent the step, until the bridge answers it.
@@ -248,7 +257,7 @@ fn start_bridge(app: &AppHandle) {
 fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
     // Check before Agent::start constructs an invocation and looks up credentials.
     // Agent::send reads current settings and starts the bridge on first use.
-    if !defer_bridge(settings, env_fake) {
+    if !defer_bridge(settings, env_fake) && !handoff::defer_demo(settings, env_fake) {
         agent.start(|invocation| has_what_it_needs(settings, invocation));
     }
 }
@@ -336,7 +345,9 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
         }
     }
     let (line, asked) = remote::without_request(line);
-    let reply = match remote::asker(&line, asked.as_deref(), &core.pending_remote, Instant::now()) {
+    let reply = match handoff::claim(&line, asked.as_deref(), &core.pending_remote, Instant::now(), |reply| {
+        reply.send(&remote::rejected(remote::NOT_TAKEN));
+    }) {
         remote::Asker::Person => None,
         remote::Asker::Agent(reply) => Some(reply),
         remote::Asker::Lapsed(to_overlay) => {
@@ -352,8 +363,17 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     // A task another agent started is followed in full by remote clients; one the person started or continued
     // here is theirs, and remote clients learn only where it stands.
     if let Some(task) = remote::task_taken_up(&command.line) {
-        if let Some(hub) = core.remote.lock().unwrap().as_ref() {
-            hub.started_by(&task, command.remote.as_ref().map(|(_, reply)| reply));
+        let remote = core.remote.lock().unwrap();
+        if let Some((_, pending)) = &command.remote {
+            if remote.is_none() || core.bar_inbox.lock().unwrap().generation() != pending.generation {
+                drop(remote);
+                let stopped = handoff::stopped(&serde_json::json!({"task": task}));
+                let _ = app.emit_to(BAR, "agent-event", stopped);
+                return;
+            }
+        }
+        if let Some(hub) = remote.as_ref() {
+            hub.started_by(&task, command.remote.as_ref().map(|(_, pending)| &pending.reply));
         }
     } else if let Some(hub) = core.remote.lock().unwrap().as_ref() {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&command.line) {
@@ -364,17 +384,27 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
     let line = crate::language::with_language(with_app_notes(&core, command.line), language);
-    let _ = core.commands.lock().unwrap().send(line);
-    if let Some((task, reply)) = command.remote {
-        reply.send(&serde_json::json!({ "type": "accepted", "task": task }).to_string());
+    let queued = if let Some((_, pending)) = &command.remote {
+        Queued::RemoteStart { line, generation: pending.generation }
+    } else {
+        Queued::Command(line)
+    };
+    let queued = core.commands.lock().unwrap().send(queued).is_ok();
+    if let Some((task, pending)) = command.remote {
+        if queued {
+            pending.reply.send(&serde_json::json!({ "type": "accepted", "task": task }).to_string());
+        } else {
+            pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
+            let _ = app.emit_to(BAR, "agent-event", handoff::stopped(&serde_json::json!({"task": task})));
+        }
     }
 }
 
 /// The overlay did not take up another agent's task (it was still showing one): that agent hears so now.
 #[tauri::command]
 fn remote_declined(core: tauri::State<'_, Core>, request: String) {
-    if let Some(reply) = core.pending_remote.take(&request, Instant::now()) {
-        reply.send(&remote::rejected(remote::NOT_TAKEN));
+    if let Some(pending) = core.pending_remote.take(&request, Instant::now()) {
+        pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
     }
 }
 
@@ -534,15 +564,15 @@ fn deliver_to_bar(app: &AppHandle, core: &Core, request: serde_json::Value) {
     if let Some(id) = request.get("request").and_then(|value| value.as_str()) {
         let settings = core.store.load();
         if let Some(line) = remote::rejection(core.agent.is_busy(), settings.shared_app()) {
-            if let Some(reply) = core.pending_remote.take(id, Instant::now()) {
-                reply.send(&line);
+            if let Some(pending) = core.pending_remote.take(id, Instant::now()) {
+                pending.reply.send(&line);
             }
-        } else if let Some(reply) = core.pending_remote.deliver(id, Instant::now(), || {
+        } else if let Some(pending) = core.pending_remote.deliver(id, Instant::now(), || {
             // A late or declined start must not change how a newer task handles clicks.
             with_hands(app, |hands, host| hands.remote_instruction(host));
             send()
         }) {
-            reply.send(&remote::rejected(remote::NOT_TAKEN));
+            pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
         }
     } else {
         send();
@@ -552,8 +582,8 @@ fn deliver_to_bar(app: &AppHandle, core: &Core, request: serde_json::Value) {
 /// Turns down the starts with these ids that still wait: the overlay will not see them.
 fn turn_down(core: &Core, starts: impl IntoIterator<Item = String>) {
     for id in starts {
-        if let Some(reply) = core.pending_remote.take(&id, Instant::now()) {
-            reply.send(&remote::rejected(remote::NOT_TAKEN));
+        if let Some(pending) = core.pending_remote.take(&id, Instant::now()) {
+            pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
         }
     }
 }
@@ -678,7 +708,8 @@ impl hands::Host for HandsHost<'_> {
     }
 
     fn send(&mut self, line: &str) {
-        let _ = self.0.state::<Core>().commands.lock().unwrap().send(line.to_string());
+        let core = self.0.state::<Core>();
+        let _ = core.commands.lock().unwrap().send(Queued::Command(line.to_string()));
     }
 
     fn log(&mut self, message: &str) {
@@ -2160,16 +2191,17 @@ fn set_remote(app: &AppHandle, on: bool) {
                 hub.checks.lock().unwrap().step(&action);
                 pending.insert(id.clone(), reply);
             }
-            let _ = core.commands.lock().unwrap().send(line);
+            let _ = core.commands.lock().unwrap().send(Queued::Command(line));
             return;
         }
         let mut request_id = None;
         if action.starts_task() {
-            match core.pending_remote.hold(reply, Instant::now()) {
+            let start = handoff::Pending { reply, request: action.clone(), generation };
+            match core.pending_remote.hold(start, Instant::now()) {
                 Ok(id) => request_id = Some(id),
-                Err(reply) => {
+                Err(pending) => {
                     drop(server);
-                    return reply.send(&remote::rejected("busy"));
+                    return pending.reply.send(&remote::rejected("busy"));
                 }
             }
         }
@@ -2388,10 +2420,26 @@ pub fn run() {
             } else {
                 agent
             };
-            let agent = Arc::new(agent);
-            let (commands, queue) = mpsc::channel::<String>();
+            let agent = Arc::new(handoff::attach(agent, &handle));
+            let (commands, queue) = mpsc::channel::<Queued>();
             let worker = agent.clone();
-            std::thread::spawn(move || queue.iter().for_each(|line| worker.send(&line)));
+            let owner = handle.clone();
+            std::thread::spawn(move || {
+                for item in queue {
+                    match item {
+                        Queued::RemoteStart { line, generation } => {
+                            let core = owner.state::<Core>();
+                            if handoff::current(&core, generation) {
+                                worker.send_remote(&line);
+                            } else {
+                                let cmd = serde_json::from_str(&line).unwrap_or_default();
+                                let _ = owner.emit_to(BAR, "agent-event", handoff::stopped(&cmd));
+                            }
+                        }
+                        Queued::Command(line) => worker.send(&line),
+                    }
+                }
+            });
             let spot_file = SpotFile::new(config.join("bar-spot.json"));
             let mascot_spot_file = SpotFile::new(config.join("mascot-spot.json"));
             let (nudge, nudges) = mpsc::channel::<()>();

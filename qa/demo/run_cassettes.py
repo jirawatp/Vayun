@@ -24,6 +24,21 @@ FOLDER = Path(__file__).resolve().parent / "cassettes"
 RECORDED_MODEL = "anthropic/claude-haiku-5.5"
 
 
+def prepare_linux_menu(out, env):
+    # Give GIO a dedicated desktop menu on both machines. Running windows
+    # still come from AT-SPI and the driver reports its entire app list.
+    data = Path(out) / "share"
+    data.mkdir()
+    for entry in Path("/usr/share").iterdir():
+        if entry.name != "applications":
+            (data / entry.name).symlink_to(entry)
+    menu = data / "applications"
+    menu.mkdir()
+    calc = Path("/usr/share/applications/org.gnome.Calculator.desktop")
+    (menu / calc.name).symlink_to(calc)
+    env.update(XDG_DATA_DIRS=str(data), XDG_DATA_HOME=str(Path(out) / "user-data"))
+
+
 def run(item, record):
     tape = Tape(FOLDER / f"{item}.jsonl", record=record)
     with tempfile.TemporaryDirectory() as out:
@@ -36,18 +51,7 @@ def run(item, record):
             worker.start()
             try:
                 env = run_demo.agent_env("jiuwen", RECORDED_MODEL, proxy.server_port, run_demo.REPO)
-                # Give GIO a dedicated desktop menu on both machines. Running windows
-                # still come from AT-SPI and the driver reports its entire app list.
-                data = Path(out) / "share"
-                data.mkdir()
-                for entry in Path("/usr/share").iterdir():
-                    if entry.name != "applications":
-                        (data / entry.name).symlink_to(entry)
-                menu = data / "applications"
-                menu.mkdir()
-                calc = Path("/usr/share/applications/org.gnome.Calculator.desktop")
-                (menu / calc.name).symlink_to(calc)
-                env.update(XDG_DATA_DIRS=str(data), XDG_DATA_HOME=str(Path(out) / "user-data"))
+                prepare_linux_menu(out, env)
                 env["DEMO_PRIVATE_XVFB"] = "1"
                 env["VAYUN_RUN_LOGS"] = "off"
                 result = subprocess.run([

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 
 fn configured(provider: &str, base: Option<&str>) -> Invocation {
     let mut env = vec![
@@ -13,6 +14,31 @@ fn configured(provider: &str, base: Option<&str>) -> Invocation {
         cwd: Default::default(),
         args: Vec::new(),
         env,
+    }
+}
+
+#[test]
+fn local_handoff_selection_is_limited_to_native_loopback_configurations() {
+    let supports = super::super::supports_local;
+    for (provider, base, allowed) in [
+        ("ollama", None, true),
+        ("lmstudio", None, true),
+        ("custom", Some("http://127.0.0.1:1234/v1"), true),
+        ("custom", Some("http://example.invalid/v1"), false),
+        ("custom", Some("http://127.1:1234/v1"), false),
+        ("openai", None, false),
+    ] {
+        let mut spec = configured(provider, base);
+        assert!(!supports(&spec));
+        spec.args.push("--native-agent".into());
+        assert_eq!(supports(&spec), allowed);
+        spec.args.push("--no-pause-on-input".into());
+        assert_eq!(supports(&spec), allowed);
+        for flag in ["--fake", "--restricted", "--private-app", "--unknown"] {
+            spec.args.push(flag.into());
+            assert!(!supports(&spec));
+            spec.args.pop();
+        }
     }
 }
 
@@ -132,6 +158,45 @@ fn driver_actions_use_named_apps_only() {
 
 fn read(app: &str) -> Turn {
     Turn::Action(json!({"version":1,"kind":"read","app":app}))
+}
+
+#[test]
+fn resume_replaces_the_unexecuted_input_with_a_fresh_named_read() {
+    let mut chat = Conversation::new("inspect A").unwrap();
+    assert!(chat.reobserve().is_err());
+    chat.check(&read("A"), 10).unwrap();
+    chat.request("local", Some("old caption")).unwrap();
+    assert!(chat.reobserve().is_err());
+    let write = Turn::Action(json!({"version":1,"kind":"type","app":"A","text":"do not replay"}));
+    chat.check(&write, 9).unwrap();
+    let expected = json!({"version":1,"kind":"read","app":"A","view":"image"});
+    assert_eq!(chat.reobserve().unwrap(), expected);
+    assert_eq!(chat.reobserve().unwrap(), expected);
+    let body = chat.request("local", Some("new caption")).unwrap();
+    let sent = body["messages"][1]["content"].as_str().unwrap();
+    assert!(!sent.contains("do not replay"));
+    let history = parse_json(sent.as_bytes()).unwrap();
+    assert_eq!(
+        history["recent_steps"][1],
+        json!({"action":expected,"feedback":"new caption"})
+    );
+    assert!(chat.reobserve().is_err());
+}
+
+#[test]
+fn paused_planner_cannot_extend_its_budget_or_restart_a_cancelled_request() {
+    let mut planner = Planner::new(&configured("ollama", None), "inspect A").unwrap();
+    planner.conversation.check(&read("A"), 8).unwrap();
+    let budget = planner.remaining;
+    let deadline = planner.deadline;
+    planner.reobserve().unwrap();
+    assert_eq!(planner.remaining, budget);
+    assert_eq!(planner.deadline, deadline);
+    planner.deadline = Instant::now();
+    assert_eq!(planner.reobserve(), Err(LIMIT));
+    planner.deadline = deadline;
+    planner.remaining = 0;
+    assert_eq!(planner.reobserve(), Err(LIMIT));
 }
 
 #[test]

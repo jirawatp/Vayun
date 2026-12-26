@@ -27,7 +27,7 @@ Codex, Claude Code, Cursor and other compatible clients start the Rust MCP serve
 `vayun --mcp`. It uses standard input and output (stdio). The client can list tools without
 the app running. To use them, open the desktop app and enable MCP. The first tool call
 connects to the app over 127.0.0.1 using a local token that Vayun manages. You do not need
-an API key for the connection. The desktop app still uses Python for its task agent and driver.
+an API key for the connection. Some task, setup and voice features still need the bundled Python runtime.
 
 In the Windows preview installer you can also point the client at
 `%LOCALAPPDATA%\Vayun\vayun-mcp.exe` with the same arguments, including
@@ -145,6 +145,24 @@ unloaded until you ask it to work. This reduces idle memory. The first task in t
 through `run_task` can take a few extra seconds. With the microphone, cloud voice, early
 speech or a streaming task model enabled, Vayun keeps the usual early setup for voice.
 Changing MCP during a task leaves the running bridge in place.
+
+### Handing off to the Windows app
+
+On Windows, `run_task` with the Demo model can run in Rust in Act, Dry and
+Guide. Demo always uses scripted steps. A dry run lists all four steps and
+counts the two simulated reads as completed. No model or real input is used.
+
+For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
+process before launch. In Act mode the app can ask Ollama, LM Studio or an
+HTTP loopback model to propose a single action at a time. The planner receives
+short text captions. It cannot see the screen image or verify its contents.
+You must approve sending the task, then approve each read and each input.
+After a pause you must review the new question. Set `VAYUN_NATIVE_HANDOFF=0`
+and relaunch to use the previous Handoff worker. Neither switch changes Drive.
+
+Cloud tasks, voice, Private mode, background input and task policies keep
+their existing workers. See the [routing rules](rust-migration.md#windows-mcp-handoff)
+and [privacy details](privacy.md#optional-rust-agent-on-windows).
 
 ## Sending several checked steps with run_plan
 

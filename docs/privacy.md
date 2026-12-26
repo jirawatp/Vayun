@@ -22,8 +22,8 @@ This page describes what Vayun sends, to whom, and what it keeps on your compute
 
 Foreground MCP Drive uses Rust by default on Windows builds with the
 `native-drive` feature. The desktop process can opt out with
-`VAYUN_NATIVE_DRIVE=0`. Handoff, Private mode, background input and voice
-keep their existing routes. The Drive worker receives no model key.
+`VAYUN_NATIVE_DRIVE=0`. Private mode, background input and voice keep
+their existing routes. The Drive worker receives no model key.
 The optional `VAYUN_FOREGROUND_PID` constraint further restricts this worker
 to one process. It cannot grant permission.
 
@@ -54,6 +54,20 @@ characters in memory and never writes typed text or screenshots. The
 client writes timings and image dimensions to `build/real-foreground.json`.
 It connects to a local MCP process only. Closing the test deletes the
 temporary profile on a normal exit. A crash can leave the directory behind.
+
+The Windows MCP Demo Handoff runs scripted tasks in memory without a
+model, real capture or input. The optional desktop flag
+`VAYUN_NATIVE_HANDOFF=1` also allows the local planner described below for
+eligible Act tasks. Model sharing, reads and inputs each require consent.
+The flag introduces no additional network destination or stored preference.
+Cloud tasks still use the selected provider through the existing worker.
+
+The [offline Demo benchmark](../qa/bench_remote_demo.py) creates an
+isolated temporary app profile and WebView data. It writes timing,
+step counts and process counters to the specified local JSON file.
+The temporary directory is removed on normal exit. The separate
+[synthetic bridge check](../qa/bench_native_agent.py) writes only counters,
+timings and runtime labels under `build/`.
 
 The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend.
 It does not change your saved settings. Drive asks before sharing a foreground

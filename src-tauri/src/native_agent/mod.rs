@@ -62,6 +62,14 @@ pub(crate) fn selected(launch: &Invocation) -> bool {
     launch.program.as_os_str().is_empty() && launch.args.first().is_some_and(|arg| arg == "--native-agent")
 }
 
+/// Only select an in-process local task if the planner would accept this
+/// exact destination. No client, credential lookup or network probe here.
+pub(crate) fn supports_local(launch: &Invocation) -> bool {
+    selected(launch)
+        && launch.args.iter().skip(1).all(|arg| arg == "--no-pause-on-input")
+        && planner::endpoint(launch).is_ok()
+}
+
 struct Message {
     command: Value,
     cancelled: Arc<AtomicBool>,
@@ -69,6 +77,7 @@ struct Message {
 
 pub(crate) struct Backend {
     tx: Option<mpsc::SyncSender<Message>>,
+    planning_task: Option<String>,
     token: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 }
@@ -116,6 +125,7 @@ impl Backend {
         })?;
         Ok(Self {
             tx: Some(tx),
+            planning_task: None,
             token: Arc::new(AtomicBool::new(false)),
             closed,
         })
@@ -144,12 +154,23 @@ impl AgentBackend for Backend {
                 "Invalid native task command",
             ));
         };
+        let kind = command["type"].as_str();
+        let task = command["task"].as_str();
+        let steering = kind == Some("follow_up") && command["steer"] == true;
+        if kind == Some("drive") {
+            self.planning_task = None;
+        } else if kind == Some("start") || (kind == Some("follow_up") && !steering) {
+            self.planning_task = task.filter(|t| t.len() <= 256).map(str::to_owned);
+        }
+        let interrupts_plan = steering && task.is_some() && self.planning_task.as_deref() == task;
         // Interrupt blocked model and driver I/O immediately. Never reset a flag
         // held by an earlier operation or let a queued answer cross a pause.
-        if matches!(
-            command["type"].as_str(),
-            Some("stop" | "pause" | "private_mode" | "set_mode" | "input_settings")
-        ) {
+        if interrupts_plan
+            || matches!(
+                kind,
+                Some("stop" | "pause" | "private_mode" | "set_mode" | "input_settings")
+            )
+        {
             self.token.store(true, Ordering::Release);
             self.token = Arc::new(AtomicBool::new(false));
         }
@@ -174,6 +195,34 @@ impl Drop for Backend {
     fn drop(&mut self) {
         // Do not join while Agent holds the lifecycle lock.
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
+    let (tx, rx) = mpsc::sync_channel(4);
+    let mut backend = Backend {
+        tx: Some(tx),
+        planning_task: None,
+        token: Arc::default(),
+        closed: Arc::default(),
+    };
+    for kind in ["start", "drive"] {
+        backend
+            .send(&serde_json::json!({"dir":"command","type":kind,"task":"first"}).to_string())
+            .unwrap();
+        let active = rx.recv().unwrap();
+        for task in ["wrong", "first"] {
+            backend
+                .send(&serde_json::json!({"dir":"command","type":"follow_up","steer":true,"task":task}).to_string())
+                .unwrap();
+            assert_eq!(
+                active.cancelled.load(Ordering::Acquire),
+                kind == "start" && task == "first"
+            );
+            assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
+        }
     }
 }
 

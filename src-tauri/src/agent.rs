@@ -11,10 +11,26 @@ use crate::tracker::TaskTracker;
 pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 const VOICE_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Voice stopped with the agent. Turn Cloud voice on again."}"#;
 pub type ExitHook = Arc<dyn Fn() + Send + Sync>;
+type Handoff = dyn Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync;
+
+/// Never reuse a Drive worker for Handoff. A native worker owns its launch
+/// configuration, including its model and address. Do not retain process keys.
+#[derive(PartialEq, Eq)]
+enum Worker {
+    Process,
+    Drive(Invocation),
+    Handoff(Invocation),
+}
+
+#[derive(Default)]
+struct Admission {
+    task: Option<String>,
+    pending_mode: Option<String>,
+}
 
 struct Running {
     backend: Box<dyn AgentBackend>,
-    native: bool,
+    worker: Worker,
     alive: Arc<AtomicBool>,
     /// Whether cloud voice was turned on in this process, so that it can hear a sentence to its end.
     listens: bool,
@@ -34,9 +50,25 @@ fn turns_voice_on(command: &serde_json::Value) -> bool {
     command["type"] == "set_live_voice" && command["on"] == true
 }
 
+/// The overlay sends this immediately before a follow-up, which has no mode
+/// of its own. Retain only the mode fields until the receiving worker is known.
+fn deferred_mode(command: &serde_json::Value) -> Option<String> {
+    let mode = command["mode"].as_str()?;
+    if !matches!(mode, "dry" | "guide" | "act") {
+        return None;
+    }
+    let mut next = serde_json::json!({"dir":"command", "type":"set_mode", "mode":mode});
+    if let Some(background) = command.get("background") {
+        next["background"] = background.as_bool()?.into();
+    }
+    Some(next.to_string())
+}
+
 pub struct Agent {
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
     drive: Option<Box<dyn Fn() -> Option<Invocation> + Send + Sync>>,
+    handoff: Option<Box<Handoff>>,
+    admission: Mutex<Admission>,
     sink: Sink,
     tracker: Arc<Mutex<TaskTracker>>,
     running: Arc<Mutex<Option<Running>>>,
@@ -54,6 +86,8 @@ impl Agent {
         Self {
             invocation: Box::new(invocation),
             drive: None,
+            handoff: None,
+            admission: Mutex::default(),
             sink,
             tracker: Arc::new(Mutex::new(TaskTracker::default())),
             running: Arc::default(),
@@ -71,21 +105,66 @@ impl Agent {
         self
     }
 
+    pub(crate) fn with_handoff(
+        mut self,
+        route: impl Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync + 'static,
+    ) -> Self {
+        self.handoff = Some(Box::new(route));
+        self
+    }
+
     /// Calls `hook` each time the current bridge process exits or closes its output.
     pub fn on_exit(&self, hook: ExitHook) {
         *self.exit_hook.lock().unwrap() = Some(hook);
     }
 
     pub fn send(&self, line: &str) {
+        self.dispatch(line, false);
+    }
+
+    /// Only Core, after matching a still-pending request, knows the origin.
+    /// A field on a command from the overlay can never opt it into Handoff.
+    pub(crate) fn send_remote(&self, line: &str) {
+        self.dispatch(line, true);
+    }
+
+    fn dispatch(&self, line: &str, remote: bool) {
         let command = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
+        let kind = command["type"].as_str().unwrap_or("");
+        let mut admission = self.admission.lock().unwrap();
+        let idle = !self.is_busy();
+        let starts = matches!(kind, "start" | "drive");
+        let other = command["task"]
+            .as_str()
+            .filter(|t| Some(*t) != admission.task.as_deref());
+        if !idle && (starts || (kind == "follow_up" && other.is_some())) {
+            // Do not replace the live task in the tracker, even if the other
+            // start was queued just before the first one reached us.
+            if let Some(task) = other {
+                drop(admission);
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"failed","task":task,
+                    "reason":"Another task is running","detail":"nothing changed"})
+                    .to_string(),
+                );
+            }
+            return;
+        }
+        if idle && self.handoff.is_some() && kind == "set_mode" {
+            if let Some(mode) = deferred_mode(&command) {
+                admission.pending_mode = Some(mode);
+                return;
+            }
+        }
         // Closing an overlay can send voice-off before anything has run. Reply
         // exactly as an uninitialized voice session would, without starting one.
         // A running bridge must handle its own voice teardown and usage totals.
         if command["type"] == "set_live_voice"
             && command["on"] == false
-            && !self.is_busy()
-            && self.running.lock().unwrap().is_none()
+            && idle
+            && !self.running.lock().unwrap().as_ref().is_some_and(Running::is_up)
         {
+            drop(admission);
             (self.sink)(
                 r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":""}"#
                     .to_owned(),
@@ -93,41 +172,66 @@ impl Agent {
             return;
         }
         let opening = turns_voice_on(&command);
-        if !self.is_busy() && self.stale.swap(false, Ordering::SeqCst) {
+        if idle && self.stale.swap(false, Ordering::SeqCst) {
             self.replace(opening);
         }
-        let idle = !self.is_busy();
-        let route = idle
-            && self.drive.is_some()
-            && (opening || matches!(command["type"].as_str(), Some("drive" | "start" | "follow_up")));
-        let native = if route && command["type"] == "drive" {
-            self.drive.as_ref().and_then(|select| select())
-        } else {
-            None
-        };
+        let route = idle && (opening || starts || kind == "follow_up");
+        let worker = match kind {
+            "drive" if route => self.drive.as_ref().and_then(|select| select()).map(Worker::Drive),
+            "start" if route && remote && command["dir"] == "command" => self
+                .handoff
+                .as_ref()
+                .and_then(|select| select(&command))
+                .map(Worker::Handoff),
+            _ => None,
+        }
+        .unwrap_or(Worker::Process);
         if route
             && self
                 .running
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_some_and(|r| r.native != native.is_some())
+                .is_some_and(|r| r.worker != worker)
         {
             self.replace(opening);
         }
-        self.tracker.lock().unwrap().sent(line);
+        let mode = if idle && (starts || kind == "follow_up") {
+            admission.task = command["task"].as_str().map(str::to_owned);
+            admission.pending_mode.take().filter(|_| kind == "follow_up")
+        } else {
+            None
+        };
         let mut running = self.running.lock().unwrap();
+        if !running.as_ref().is_some_and(Running::is_up) {
+            // A control command belongs to the current task. It must never
+            // boot a different worker after a failure or during idle setup.
+            if !idle {
+                drop(running);
+                drop(admission);
+                return self.fail("The agent stopped unexpectedly");
+            }
+            if !route && self.handoff.is_some() {
+                return;
+            }
+        }
+        self.tracker.lock().unwrap().sent(line);
+        drop(admission);
         // Only the bridge that heard a sentence's first words gets the rest of it.
         if command["early"] == true && !running.as_ref().is_some_and(Running::hears) {
             drop(running);
             return self.withdraw();
         }
-        if let Err(error) = self.ensure_running(&mut running, || native.unwrap_or_else(|| (self.invocation)())) {
-            return self.fail(&format!("Couldn't start the agent: {error}"));
+        if idle && (route || self.handoff.is_none()) {
+            if let Err(error) = self.ensure_running(&mut running, worker, || (self.invocation)()) {
+                drop(running);
+                return self.fail(&format!("Couldn't start the agent: {error}"));
+            }
         }
         if let Some(started) = running.as_mut() {
             started.listens |= opening;
-            if let Err(error) = started.backend.send(line) {
+            let send_mode = mode.as_deref().map_or(Ok(()), |mode| started.backend.send(mode));
+            if let Err(error) = send_mode.and_then(|()| started.backend.send(line)) {
                 drop(running);
                 self.fail(&format!("Couldn't reach the agent: {error}"));
             }
@@ -137,17 +241,21 @@ impl Agent {
     /// Starts the bridge if none runs and `ready` accepts how, so that it is up before the first command. A failure
     /// is only logged: the next command tries again and reports it.
     pub fn start(&self, ready: impl FnOnce(&Invocation) -> bool) {
+        if self.is_busy() {
+            return;
+        }
         // Finding the key may take seconds, so it is done before the lock that saving the settings waits for.
         let generation = self.generation.load(Ordering::SeqCst);
         let invocation = (self.invocation)();
         if !ready(&invocation) {
             return;
         }
+        let _admission = self.admission.lock().unwrap();
         let mut running = self.running.lock().unwrap();
-        if self.generation.load(Ordering::SeqCst) != generation {
+        if self.generation.load(Ordering::SeqCst) != generation || self.is_busy() {
             return; // started or replaced meanwhile: this invocation may have old settings
         }
-        if let Err(error) = self.ensure_running(&mut running, || invocation) {
+        if let Err(error) = self.ensure_running(&mut running, Worker::Process, || invocation) {
             diagnostic!("Vayun: couldn't start the agent early: {error}");
         }
     }
@@ -155,11 +263,12 @@ impl Agent {
     fn ensure_running(
         &self,
         running: &mut Option<Running>,
+        worker: Worker,
         invocation: impl FnOnce() -> Invocation,
     ) -> std::io::Result<()> {
         if !running.as_ref().is_some_and(Running::is_up) {
             *running = None;
-            *running = Some(self.spawn(&invocation())?);
+            *running = Some(self.spawn(worker, invocation)?);
         }
         Ok(())
     }
@@ -186,6 +295,7 @@ impl Agent {
     /// Ends the bridge so that the next task uses new settings, for example a new model.
     /// A task that is running is left to finish on the bridge it started on.
     pub fn restart(&self) {
+        let _admission = self.admission.lock().unwrap();
         if self.is_busy() {
             self.stale.store(true, Ordering::SeqCst);
         } else {
@@ -196,7 +306,11 @@ impl Agent {
     fn replace(&self, opening: bool) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         // Keep a pending click for the new process. Never re-arm a request revoked by close or Private.
-        let lost = if opening { self.duplex.stop_device() } else { self.duplex.stop() };
+        let lost = if opening {
+            self.duplex.stop_device()
+        } else {
+            self.duplex.stop()
+        };
         if lost {
             (self.sink)(VOICE_LOST.to_owned());
         }
@@ -216,7 +330,15 @@ impl Agent {
         }
     }
 
-    fn spawn(&self, invocation: &Invocation) -> std::io::Result<Running> {
+    fn spawn(&self, worker: Worker, process: impl FnOnce() -> Invocation) -> std::io::Result<Running> {
+        let fallback;
+        let invocation = match &worker {
+            Worker::Process => {
+                fallback = process();
+                &fallback
+            }
+            Worker::Drive(config) | Worker::Handoff(config) => config,
+        };
         let alive = Arc::new(AtomicBool::new(true));
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let current = self.generation.clone();
@@ -271,7 +393,7 @@ impl Agent {
         };
         Ok(Running {
             backend,
-            native: crate::native_agent::selected(invocation),
+            worker,
             alive,
             listens: false,
         })
@@ -398,12 +520,149 @@ mod bridge_dir_tests {
 
 #[test]
 fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
-    let agent = Agent::new(|| panic!("unexpected startup"), Arc::new(|_| panic!("unexpected event")));
+    let agent = Agent::new(
+        || panic!("unexpected startup"),
+        Arc::new(|_| panic!("unexpected event")),
+    );
     agent.tell_if_running("{}").unwrap();
-    agent.tracker.lock().unwrap().sent(r#"{"dir":"command","type":"drive","task":"t1"}"#);
+    agent
+        .tracker
+        .lock()
+        .unwrap()
+        .sent(r#"{"dir":"command","type":"drive","task":"t1"}"#);
     let error = agent.tell_if_running("{}").unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
     assert!(agent.is_busy());
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn demo() -> Invocation {
+        crate::native_agent::invocation(
+            std::path::Path::new("absent-test-runtime"),
+            &crate::settings::Settings::default(),
+            true,
+            false,
+        )
+    }
+
+    fn test_agent(fallback: impl Fn() -> Invocation + Send + Sync + 'static) -> (Agent, mpsc::Receiver<Value>) {
+        let (tx, rx) = mpsc::channel();
+        let sink = Arc::new(move |line: String| {
+            let _ = tx.send(serde_json::from_str(&line).unwrap());
+        });
+        (Agent::new(fallback, sink), rx)
+    }
+
+    fn start(task: &str) -> String {
+        json!({"dir":"command","type":"start","task":task,"mode":"dry","text":"Demo"}).to_string()
+    }
+
+    fn expect(rx: &mpsc::Receiver<Value>, task: &str, kind: &str) {
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(event["task"], task);
+            if event["type"] == kind {
+                return;
+            }
+            assert!(matches!(event["type"].as_str(), Some("thinking" | "step")));
+        }
+    }
+
+    #[test]
+    fn only_a_core_remote_start_can_select_handoff() {
+        // Both paths use an in-memory scripted backend. No desktop or child process.
+        let (agent, rx) = test_agent(demo);
+        let agent = agent.with_handoff(|command| {
+            assert_eq!(command["type"], "start");
+            match command["task"].as_str() {
+                Some("trusted") => Some(demo()),
+                Some("other_provider") => None,
+                _ => panic!("untrusted handoff"),
+            }
+        });
+        agent.send_remote(&start("trusted"));
+        expect(&rx, "trusted", "done");
+        let generation = agent.generation.load(Ordering::SeqCst);
+        let mut forged: Value = serde_json::from_str(&start("local")).unwrap();
+        forged["remote"] = json!("request");
+        forged["handoff"] = json!(true);
+        agent.send(&forged.to_string());
+        expect(&rx, "local", "done");
+        let local = agent.generation.load(Ordering::SeqCst);
+        assert_ne!(generation, local);
+        agent.send_remote(&start("other_provider"));
+        expect(&rx, "other_provider", "done");
+        assert_eq!(agent.generation.load(Ordering::SeqCst), local);
+    }
+
+    #[test]
+    fn handoff_reuses_only_the_same_configuration_and_never_takes_over_drive() {
+        let (agent, rx) = test_agent(|| panic!("unexpected process startup"));
+        let agent = agent.with_drive(|| Some(demo())).with_handoff(|command| {
+            assert_ne!(command["task"], "busy");
+            let mut config = demo();
+            if command["task"] == "changed" {
+                config.env.push(("VAYUN_API_BASE".into(), "http://127.0.0.1:1".into()));
+            }
+            Some(config)
+        });
+        agent.send_remote(&start("first"));
+        expect(&rx, "first", "done");
+        let first = agent.generation.load(Ordering::SeqCst);
+        agent.send_remote(&start("second"));
+        expect(&rx, "second", "done");
+        assert_eq!(agent.generation.load(Ordering::SeqCst), first);
+        agent.send_remote(&start("changed"));
+        expect(&rx, "changed", "done");
+        assert_ne!(agent.generation.load(Ordering::SeqCst), first);
+        agent.send_remote(&start("third"));
+        expect(&rx, "third", "done");
+        let handoff = agent.generation.load(Ordering::SeqCst);
+        agent.send_remote(r#"{"dir":"command","type":"drive","task":"drive","mode":"dry","text":"Demo"}"#);
+        expect(&rx, "drive", "thinking");
+        let drive = agent.generation.load(Ordering::SeqCst);
+        assert_ne!(handoff, drive);
+        agent.restart();
+        agent.start(|_| panic!("prewarm during Drive"));
+        agent.send_remote(&start("busy"));
+        expect(&rx, "busy", "failed");
+        assert!(agent.is_busy());
+        assert_eq!(agent.generation.load(Ordering::SeqCst), drive);
+        agent.send(r#"{"dir":"command","type":"stop","task":"drive"}"#);
+        expect(&rx, "drive", "stopped");
+        agent.send_remote(&start("last"));
+        expect(&rx, "last", "done");
+        assert!(!agent.is_busy());
+        assert_ne!(agent.generation.load(Ordering::SeqCst), drive);
+    }
+
+    #[test]
+    fn idle_mode_never_warms_a_process_and_follow_up_keeps_only_mode_fields() {
+        let (agent, rx) = test_agent(demo);
+        let agent = agent.with_handoff(|_| Some(demo()));
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"act","background":true,"text":"discard"}"#);
+        assert!(agent.running.lock().unwrap().is_none());
+        let mode = agent.admission.lock().unwrap().pending_mode.clone().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&mode).unwrap(),
+            json!({"dir":"command","type":"set_mode","mode":"act","background":true})
+        );
+        agent.send_remote(&start("first"));
+        expect(&rx, "first", "done");
+        assert!(agent.admission.lock().unwrap().pending_mode.is_none());
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#);
+        agent.restart();
+        // The default fake worker would ask before the first input in Act.
+        agent.send(r#"{"dir":"command","type":"follow_up","task":"first","text":"Demo"}"#);
+        expect(&rx, "first", "done");
+        assert!(agent.admission.lock().unwrap().pending_mode.is_none());
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -445,7 +704,8 @@ mod tests {
 
     #[test]
     fn replacing_a_stale_bridge_keeps_only_the_new_request_for_the_microphone() {
-        let (agent, rx) = agent(r#"read line; echo '{"dir":"event","type":"voice_ready"}'; read line; echo "$line"; sleep 1"#);
+        let (agent, rx) =
+            agent(r#"read line; echo '{"dir":"event","type":"voice_ready"}'; read line; echo "$line"; sleep 1"#);
         agent.stale.store(true, Ordering::SeqCst);
         agent.duplex.request();
         agent.send(r#"{"dir":"command","type":"set_live_voice","on":true}"#);
@@ -610,7 +870,10 @@ mod tests {
             }
             agent.send(EARLY);
             let ended: serde_json::Value = serde_json::from_str(&echoed(&rx)).unwrap();
-            assert_eq!(ended, serde_json::json!({"dir": "event", "type": "stopped", "task": "t1", "withdrawn": true}));
+            assert_eq!(
+                ended,
+                serde_json::json!({"dir": "event", "type": "stopped", "task": "t1", "withdrawn": true})
+            );
             assert!(!agent.is_busy());
             agent.send(START);
             assert_eq!(echoed(&rx), START, "the whole sentence said again runs");

@@ -36,7 +36,7 @@ struct Operation {
 }
 
 enum Approval {
-    Model(String),
+    Model,
     Operation(Operation),
 }
 
@@ -48,8 +48,9 @@ struct Prompt {
 
 enum Route {
     Drive,
-    Script(usize),
-    Model(Option<Box<Planner>>),
+    Script { next: usize, completed: usize },
+    LocalConsent(String),
+    Model(Box<Planner>),
 }
 
 struct Task {
@@ -67,6 +68,10 @@ struct Task {
 impl Task {
     fn drive(&self) -> bool {
         matches!(self.route, Route::Drive)
+    }
+
+    fn local(&self) -> bool {
+        matches!(self.route, Route::LocalConsent(_) | Route::Model(_))
     }
 }
 
@@ -89,7 +94,7 @@ fn plan_window(source: &str) -> Option<String> {
         .then_some(app)
 }
 
-fn interrupted(cancelled: &AtomicBool) -> bool {
+pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
     cancelled.load(Ordering::Acquire) || input_monitor::interrupted()
 }
 
@@ -135,27 +140,60 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn watching_input(&self, answering: bool) -> bool {
         !self.fake
             && !self.private
-            && self.task.as_ref().is_some_and(|task| {
-                task.drive() && task.mode == "act" && !task.paused && (answering || task.waiting.is_none())
-            })
+            && self
+                .task
+                .as_ref()
+                .is_some_and(|task| task.mode == "act" && !task.paused && (answering || task.waiting.is_none()))
     }
 
     pub(super) fn pause_for_input(&mut self) {
         if self.watching_input(true) {
             if let Some(mut task) = self.task.take() {
-                self.pause(
+                if self.pause(
                     &mut task,
                     "Paused: you used the mouse or keyboard, or input could not be checked.",
-                );
-                self.task = Some(task);
+                ) {
+                    self.task = Some(task);
+                }
             }
         }
     }
 
-    fn pause(&mut self, task: &mut Task, reason: &str) {
+    fn pause(&mut self, task: &mut Task, reason: &str) -> bool {
+        if task.paused && !task.drive() {
+            return true;
+        }
+        // A pending question is the only safe checkpoint for local planning.
+        // Otherwise a request or input may already have been sent.
+        if task.local() && task.waiting.is_none() {
+            self.end(task, INTERRUPTED);
+            return false;
+        }
+        if let Route::Script { next, .. } = &mut task.route {
+            if task.waiting.is_some() {
+                *next = next.saturating_sub(1);
+            }
+        }
         self.clear(task, "not_run", INTERRUPTED);
         task.paused = true;
         self.event(task, "paused", json!({"reason":reason,"resumable":true}));
+        true
+    }
+
+    fn consent(&mut self, task: &mut Task) -> bool {
+        self.confirmation(task, Approval::Model,
+            "Send this task and short text results to the configured local model? Each desktop action will require approval.".into())
+    }
+
+    fn pause_for_review(&mut self, task: &mut Task, reason: &str) -> bool {
+        let revoking = task.waiting.is_some();
+        let keep = self.pause(task, reason);
+        // While paused the overlay uses thinking only to reset resumeTo.
+        // Otherwise it briefly restores the revoked question on resume.
+        if keep && revoking {
+            self.simple(task, "thinking");
+        }
+        keep
     }
 
     fn invalidate(&mut self, task: &mut Task) {
@@ -275,11 +313,27 @@ impl<F: Fn(String)> Engine<F> {
                 self.simple(&task, "stopped");
                 false
             }
-            "pause" => {
-                self.pause(&mut task, "Holding…");
-                true
+            "pause" => self.pause(&mut task, "Holding…"),
+            "follow_up" if !task.drive() && msg["steer"] == true => {
+                self.event(&task, "steer", json!({"state":"not_taken"}));
+                self.pause_for_review(
+                    &mut task,
+                    "Change not applied. Resume the original task or stop to start again.",
+                )
             }
             "resume" if task.paused => {
+                // A fresh read is the only proposal allowed after a pause.
+                // Never retain an approval or repeat the proposed input.
+                let read = match &mut task.route {
+                    Route::Model(planner) => match planner.reobserve() {
+                        Ok(data) => Some(data),
+                        Err(reason) => {
+                            self.end(&mut task, reason);
+                            return;
+                        }
+                    },
+                    _ => None,
+                };
                 task.paused = false;
                 self.simple(&task, "resumed");
                 if task.drive() {
@@ -287,10 +341,19 @@ impl<F: Fn(String)> Engine<F> {
                     true
                 } else if self.fake {
                     self.script(&mut task, cancelled)
+                } else if let Some(data) = read {
+                    self.offer(&mut task, None, None, data, cancelled)
                 } else {
-                    self.end(&mut task, INTERRUPTED);
-                    false
+                    self.consent(&mut task)
                 }
+            }
+            "input_settings" | "private_mode" | "set_mode"
+                if (task.local() || (kind == "input_settings" && !task.drive()))
+                    && !self.private
+                    && msg["background"] != true
+                    && (kind != "set_mode" || self.mode == "act") =>
+            {
+                self.pause_for_review(&mut task, "Settings changed. Resume to review the next step.")
             }
             "set_mode" | "private_mode" | "input_settings" => {
                 self.clear(&mut task, "not_run", INTERRUPTED);
@@ -307,22 +370,31 @@ impl<F: Fn(String)> Engine<F> {
                     true
                 }
             }
+            // The pending control owns this transition; keep the unexecuted
+            // proposal until it can be revoked by pause/stop/settings.
+            "answer" if !task.drive() && cancelled.load(Ordering::Acquire) => true,
             "answer" if !task.paused && task.waiting.as_ref().is_some_and(|p| msg["id"] == p.id) => {
                 let prompt = task.waiting.take().unwrap();
                 let allow = msg["allow"] == true
                     && prompt.issued.elapsed() < Duration::from_secs(600)
                     && !cancelled.load(Ordering::Acquire);
                 match prompt.kind {
-                    Approval::Model(goal) if allow => match Planner::new(&self.invocation, &goal) {
-                        Ok(planner) => {
-                            task.route = Route::Model(Some(Box::new(planner)));
-                            self.plan(&mut task, None, cancelled)
+                    Approval::Model if allow => {
+                        let Route::LocalConsent(goal) = &task.route else {
+                            self.end(&mut task, INTERRUPTED);
+                            return;
+                        };
+                        match Planner::new(&self.invocation, goal) {
+                            Ok(planner) => {
+                                task.route = Route::Model(Box::new(planner));
+                                self.plan(&mut task, None, cancelled)
+                            }
+                            Err(reason) => {
+                                self.end(&mut task, reason);
+                                false
+                            }
                         }
-                        Err(reason) => {
-                            self.end(&mut task, reason);
-                            false
-                        }
-                    },
+                    }
                     Approval::Operation(op) if allow => self.execute(&mut task, op, cancelled),
                     Approval::Operation(op) if task.drive() => {
                         self.invalidate(&mut task);
@@ -368,9 +440,9 @@ impl<F: Fn(String)> Engine<F> {
             route: if drive {
                 Route::Drive
             } else if self.fake {
-                Route::Script(0)
+                Route::Script { next: 0, completed: 0 }
             } else {
-                Route::Model(None)
+                Route::LocalConsent(String::new())
             },
             steps: 0,
             guided: 0,
@@ -404,8 +476,8 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(&mut task, "Remove sensitive data from the task before planning.");
                 false
             } else {
-                self.confirmation(&mut task, Approval::Model(clean),
-                "Send this task and short text results to the configured local model? Each desktop action will require approval.".into())
+                task.route = Route::LocalConsent(clean);
+                self.consent(&mut task)
             }
         } else {
             self.end(&mut task, "Invalid task.");
@@ -420,20 +492,20 @@ impl<F: Fn(String)> Engine<F> {
         if cancelled.load(Ordering::Acquire) {
             return true;
         }
-        let Route::Script(index) = &mut task.route else {
+        let Route::Script { next, completed } = &mut task.route else {
             return false;
         };
-        let n = *index;
+        let n = *next;
         if n == SCRIPT.len() {
-            let count = if task.steps == 4 {
+            let count = if *completed == SCRIPT.len() {
                 "all ".to_owned()
             } else {
-                format!("{} of ", task.steps)
+                format!("{completed} of ")
             };
-            self.done(task, &format!("Finished {count}4 steps"));
+            self.done(task, &format!("Finished {count}{} steps", SCRIPT.len()));
             return false;
         }
-        *index += 1;
+        *next += 1;
         let reads = matches!(n, 0 | 3);
         let op = Operation {
             id: None,
@@ -445,19 +517,22 @@ impl<F: Fn(String)> Engine<F> {
             title: SCRIPT[n].into(),
             code: String::new(),
         };
-        if reads || task.mode != "act" {
+        if reads {
             self.execute(task, op, cancelled)
+        } else if task.mode != "act" {
+            self.preview(task, None, SCRIPT[n]);
+            self.script(task, cancelled)
         } else {
             self.confirmation(task, Approval::Operation(op), format!("Demo: {}?", SCRIPT[n]))
         }
     }
 
     fn plan(&mut self, task: &mut Task, feedback: Option<&str>, cancelled: &Arc<AtomicBool>) -> bool {
-        let Route::Model(Some(planner)) = &mut task.route else {
+        let Route::Model(planner) = &mut task.route else {
             return false;
         };
         let next = planner.next(feedback, cancelled);
-        if cancelled.load(Ordering::Acquire) {
+        if interrupted(cancelled) {
             return true;
         }
         match next {
@@ -575,8 +650,10 @@ impl<F: Fn(String)> Engine<F> {
             task.steps += 1;
             self.event(task, "step", json!({"title":title,"n":task.steps,"dry":true}));
         }
-        self.simple(task, "thinking");
-        self.reply(id, "not_run", if task.mode == "dry" { DRY } else { GUIDE }, vec![]);
+        if task.drive() {
+            self.simple(task, "thinking");
+            self.reply(id, "not_run", if task.mode == "dry" { DRY } else { GUIDE }, vec![]);
+        }
     }
 
     fn offer(
@@ -653,6 +730,11 @@ impl<F: Fn(String)> Engine<F> {
         if interrupted(cancelled) || self.private {
             return self.refuse(task, id, INTERRUPTED);
         }
+        if let Route::Model(planner) = &task.route {
+            if let Err(reason) = planner.check_budget() {
+                return self.refuse(task, id, reason);
+            }
+        }
         if !self.fake && !read && (task.mode != "act" || !Self::fresh(task, target)) {
             return self.refuse(task, id, EXPIRED);
         }
@@ -705,7 +787,8 @@ impl<F: Fn(String)> Engine<F> {
         if task.drive() {
             self.reply(id, "ran", "", content);
             true
-        } else if self.fake {
+        } else if let Route::Script { completed, .. } = &mut task.route {
+            *completed += 1;
             self.script(task, cancelled)
         } else {
             if feedback.is_empty() {
