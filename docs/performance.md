@@ -2,6 +2,17 @@
 
 # Local execution and performance
 
+## Windows MCP process creation and memory
+
+The [single-client measurements](../qa/compact-drive/README.md) now separate
+Windows process creation, MCP discovery, the first tool request and repeated
+work. On this machine the repeated desktop command used 2,888 KiB private
+memory after 128 tasks, down from 3,948 KiB. Its launch was 78.86 ms versus
+73.97 ms. The optional stdio launcher used 2,488 KiB on a later repeat but
+took 437.95 ms to start. Most of that time elapsed before the subprocess
+and pipes were ready. Keep the desktop command for frequent launches.
+The report also covers the first run after building and slow samples.
+
 ## Windows foreground Drive with Decision and Vision
 
 The [offline comparison](../qa/visual-drive/README.md) uses one MCP

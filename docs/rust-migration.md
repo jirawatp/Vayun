@@ -2,6 +2,13 @@
 
 # Moving Vayun to Rust
 
+The Windows installer builds both entry points from the same native MCP
+implementation. `scripts/build-windows-mcp.ps1 -Stage` copies the release
+launcher into `build/launcher/`. The packager maps it to `vayun-mcp.exe`
+alongside the desktop program. A profiler build cannot be staged. This
+changes the stdio client footprint independently of the task worker.
+See the [Windows measurements](../qa/compact-drive/README.md).
+
 **Status — Phase 1 in progress.** The current app and installer stay in place.
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Do not begin the next removal until the previous stage passes every release gate.

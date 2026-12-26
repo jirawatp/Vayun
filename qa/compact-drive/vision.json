@@ -1,0 +1,15 @@
+{
+  "mode": "vision",
+  "before_ms": 5188.583,
+  "plan_ms": 6951.5,
+  "after_ms": 518.505,
+  "window_px": [
+    482,
+    432
+  ],
+  "verified": 1,
+  "decision": 1,
+  "clicks": 1,
+  "focus_losses": 0,
+  "visible_saved": true
+}

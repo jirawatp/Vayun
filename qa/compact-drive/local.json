@@ -1,0 +1,15 @@
+{
+  "mode": "builtin",
+  "before_ms": 5691.07,
+  "plan_ms": 2572.303,
+  "after_ms": 647.865,
+  "window_px": [
+    482,
+    432
+  ],
+  "verified": 1,
+  "decision": "ready",
+  "clicks": 1,
+  "focus_losses": 0,
+  "visible_saved": true
+}
