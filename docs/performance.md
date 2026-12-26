@@ -2,6 +2,15 @@
 
 # Local execution and performance
 
+## Agent and Desktop Driver on Windows
+
+The [Agent and driver measurements](../qa/native-agent/README.md) cover
+three separate paths. A four-step scripted task and a simulated Drive read
+exercise the bridge protocol. A separate read-only probe opens the shipped
+Windows driver and times empty transactions. Each path has one fresh process
+per implementation. Warm samples reuse that process. The measurements include
+neither a model request nor the cost of capturing or interacting with a window.
+
 ## Rust MCP in the desktop app
 
 The source build runs Rust for `vayun --mcp`, including Drive, Handoff and

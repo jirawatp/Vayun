@@ -64,7 +64,7 @@ def _family(roots, processes, created):
     return known.intersection(processes)
 
 
-def sample(roots):
+def sample(roots, *, driver_counts=False):
     """Aggregate just these launchers and descendants. Do not retain process names."""
     api = ct.WinDLL("kernel32", use_last_error=True)
     api.CreateToolhelp32Snapshot.restype = api.OpenProcess.restype = win.HANDLE
@@ -73,6 +73,9 @@ def sample(roots):
     processes = {}
     kinds = {}
     labels = {"python.exe": "python", "conhost.exe": "console"}
+    if driver_counts:
+        labels.update({"computer-use-driver.exe": "driver", "computer-use-capture.exe": "capture_helper",
+                       "computer-use-child-session.exe": "session_helper", "vayun.exe": "native_adapter"})
     try:
         if not api.Process32FirstW(snapshot, ct.byref(entry)):
             raise ct.WinError(ct.get_last_error())
@@ -121,6 +124,9 @@ def sample(roots):
             totals["cpu_ms"] += (times[2] + times[3]) / 10000
             totals["read_bytes"] += io[3]
             totals["write_bytes"] += io[4]
+    if driver_counts:
+        for key in ("driver", "capture_helper", "session_helper", "native_adapter"):
+            totals[key] = sum(kinds[pid] == key for pid in pids)
     totals["python"] = sum(kinds[pid] == "python" for pid in pids)
     totals["console"] = sum(kinds[pid] == "console" for pid in pids)
     return totals, identities

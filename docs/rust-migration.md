@@ -110,7 +110,7 @@ The existing app handles provider I/O, secrets and image permission over the exi
 [status](../protocol/mcp-decision.jsonl) and [vision](../protocol/mcp-vision.jsonl) protocols.
 The proxy sends at most one adviser request per step. It checks visual step results locally.
 The [offline measurements](performance.md#rust-decision-experiment) cover the stdio proxy.
-The app still uses its Python bridge and desktop driver for observations and actions.
+The default app uses its Python bridge and desktop driver for observations and actions.
 
 ### Start the Python bridge on demand
 
@@ -130,6 +130,47 @@ this change from the installed version and the earlier stdio timings.
 The [Rust classifier](../src-tauri/src/mcp_native/plan/status.rs) owns local
 status checks. Its Python counterpart is now a test fixture. The Windows
 installer removes the seven retired module files during an in-place upgrade.
+
+### Windows foreground Agent preview
+
+The [Rust task backend](../src-tauri/src/native_agent/mod.rs) can now run
+inside the desktop app. To exercise a reviewed development build on Windows,
+exit Vayun first and set `VAYUN_NATIVE_AGENT=1` only in the environment of
+that desktop process. The MCP client settings do not change. Relaunch without
+the switch to return to the standard backend. This is not enabled by an update.
+
+- The app chooses the backend before interpreter discovery or provider key
+  lookup. An unsupported request stops without switching engines or retrying
+  input. The normal desktop backend, voice, setup, and the installer still
+  depend on the Python runtime.
+- For Drive, Codex or another harness plans the task. The app parses the
+  existing MCP action subset as data, including literal read calls used by
+  recovery. It never evaluates code. Each read and input needs approval.
+  Only window images, foreground clicks, a subset of chords and single-line
+  typing are supported. Esc remains reserved for stopping. Dry and Guide
+  refuse writes. There is no tree, background input, launch or app activation.
+- For a direct task, the [local planner](../src-tauri/src/native_agent/planner.rs)
+  requests one proposal at a time from Ollama, LM Studio or a custom loopback
+  server. Feedback includes only a short caption. The planner cannot infer
+  visual targets from that caption alone. It requires an app read before and
+  after input and limits each task to 16 calls, 45 seconds per call and a
+  four-minute planning deadline. Private mode, task policies and voice require
+  the standard backend. See [privacy](privacy.md#optional-rust-agent-on-windows).
+- The [driver adapter](../src-tauri/src/native_agent/desktop.rs) communicates
+  directly with the packaged C# driver over protocol 6. One observation can
+  authorize at most one input. A different window, changed pixels, stale
+  observation, obstruction, focus change or manual input during validation
+  stops dispatch. An ambiguous result is never retried. The C# files still
+  reside inside the packaged runtime. The preview needs those files even
+  when the interpreter never starts.
+
+The [Windows measurements](../qa/native-agent/README.md) cover protocol and
+resource costs only. Validate focus restoration after local consent, overlay
+occlusion, blinking cursors, high DPI, physical intervention and cancellation
+during global input on a controlled desktop before widening this preview.
+The last Win32 check and the driver's actual delivery are separate operations.
+Complete cloud, voice, private scope, steering, pause/resume and unsupported
+action parity before removing the standard backend or changing the default.
 
 ### Remaining driver work
 

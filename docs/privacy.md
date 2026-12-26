@@ -5,6 +5,37 @@
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
+## Optional Rust Agent on Windows
+
+The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend.
+It does not change your saved settings. Drive asks before sharing a foreground
+window image and a short caption with the requesting MCP client. Each proposed
+input has a separate question. The exact input in that question is confined
+to the overlay or the requesting client's private form. Other connected
+clients see the waiting state. The requesting client may send images to its
+own model under its own settings.
+
+For a direct local task, Vayun asks before sending the goal, recent proposals
+and short text results (including the process name and window dimensions)
+to the configured HTTP Chat Completions endpoint on localhost, 127.0.0.1 or
+[::1]. The native planner sends no image or API key and disables proxies and
+redirects. A server on your computer can still forward or log what it receives.
+MCP Decision settings remain separate and can send screenshots to the selected
+provider as described below.
+
+A read starts the bundled Windows driver on demand. The adapter checks
+foreground window identity, geometry, focus and recent input through Win32.
+It uses the driver for window capture and approved foreground input. It keeps
+a digest and target metadata for revalidation in memory. The worker releases
+the driver after a minute without commands. Private mode, voice and background
+work are unavailable in this preview. The standard backend remains the default.
+
+The optional [developer benchmarks](../qa/native-agent/README.md) write
+`build/native-{python,rust}[-drive].json` and `build/driver-pipe-{python,rust}.json`.
+They contain synthetic timings, counts and process resource samples. Temporary
+profiles under `build/` keep the runs separate from desktop settings. Neither
+benchmark reads window contents, types or connects to a model.
+
 ## Windows upgrades
 
 The [installer](../src-tauri/windows/installer-hooks.nsh) removes retired
