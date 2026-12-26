@@ -8,6 +8,54 @@ use std::sync::{LazyLock, OnceLock};
 use icu_normalizer::ComposingNormalizerBorrowed as Normalizer;
 use regex::{Captures, Regex};
 
+const PROVIDER_VARIABLES: &[&str] = include!(concat!(env!("OUT_DIR"), "/mcp-variables.rs"));
+
+// Query the process identity directly on Windows. USERPROFILE and HOME may
+// be supplied by the host and must not override the user's path redaction.
+// For a missing or unusual result, use the original known-folder resolver.
+#[cfg(windows)]
+fn profile_directory() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::TOKEN_QUERY,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+        UI::Shell::GetUserProfileDirectoryW,
+    };
+
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: the output is a fresh owned query-only handle on success.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
+        return None;
+    }
+    // SAFETY: take the only ownership of the handle returned above.
+    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    // SAFETY: token remains open, len is the size in UTF-16 code units and
+    // the writable buffer outlives the call. Long paths use the fallback.
+    if unsafe { GetUserProfileDirectoryW(token.as_raw_handle(), buf.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0)?;
+    let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..end]));
+    let bytes = path.to_str()?.as_bytes();
+    (path.is_absolute() && bytes.first()?.is_ascii_alphabetic() && bytes.get(1..9)?.eq_ignore_ascii_case(b":\\Users\\"))
+        .then_some(path)
+}
+
+fn home_directory() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    if super::transport::OVERRIDE.is_some() {
+        // A custom profile already supplies the endpoint location. On the
+        // default path, share the shell resolver needed by the endpoint.
+        if let Some(path) = profile_directory() {
+            return Some(path);
+        }
+    }
+    dirs::home_dir()
+}
+
 const HIDDEN: &str = "[redacted]";
 
 // The first group is the sensitive portion. A long shortcut or a setting name
@@ -83,15 +131,15 @@ impl Scrubber {
     }
 
     pub(super) fn new() -> Self {
-        let secrets = crate::providers::PROVIDERS
+        let secrets = PROVIDER_VARIABLES
             .iter()
-            .filter_map(|provider| provider.key_variable.as_deref())
+            .copied()
             .chain(["DASHSCOPE_API_KEY"])
             .filter_map(|var| std::env::var(var).ok())
             .map(|value| value.trim().to_owned())
             .filter(|value| value.chars().count() >= 8)
             .collect();
-        Self::from_parts(&dirs::home_dir().unwrap_or_default().to_string_lossy(), secrets)
+        Self::from_parts(&home_directory().unwrap_or_default().to_string_lossy(), secrets)
     }
 
     fn from_parts(home: &str, mut secrets: Vec<String>) -> Self {
@@ -309,6 +357,24 @@ fn unspaced(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_configured_provider_variable_is_filtered() {
+        let expected: Vec<_> = crate::providers::PROVIDERS
+            .iter()
+            .filter_map(|provider| provider.key_variable.as_deref())
+            .collect();
+        assert_eq!(PROVIDER_VARIABLES, expected.as_slice());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn profile_matches_the_existing_resolver_without_exposing_its_value() {
+        if let Some(path) = profile_directory() {
+            assert!(Some(path) == dirs::home_dir());
+        }
+        assert!(home_directory() == dirs::home_dir());
+    }
 
     #[test]
     fn credential_prefilters_match_running_all_patterns() {

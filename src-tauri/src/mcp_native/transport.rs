@@ -1,7 +1,7 @@
 //! Bounded stdio and authenticated local socket. Readers dispatch one complete frame at a time.
 //! A new connection can never inherit a queued reply from a previous one.
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use socket2::{Domain, Socket, Type};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
@@ -49,6 +49,38 @@ fn line<'a>(reader: &mut impl BufRead, max: u64, bytes: &'a mut Vec<u8>) -> Opti
     bytes.ends_with(b"\n").then_some(bytes)
 }
 
+// Dispatch directly from the existing reader buffer when a frame fits.
+// Fragmented messages still have the full byte limit, including the newline.
+// No buffer is kept across calls for large replies such as window images.
+fn frames(reader: &mut impl BufRead, max: u64, mut send: impl FnMut(&[u8]) -> Result<(), ()>) -> Result<(), ()> {
+    let mut overflow = Vec::new();
+    loop {
+        let bytes = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(data) => data,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if let Some(i) = bytes.iter().take(max as usize).position(|b| *b == b'\n') {
+            send(&bytes[..=i])?;
+            reader.consume(i + 1);
+            continue;
+        }
+        if bytes.len() as u64 >= max {
+            break;
+        }
+        if let Some(frame) = line(reader, max, &mut overflow) {
+            send(frame)?;
+            if overflow.capacity() > 8192 {
+                overflow = Vec::new();
+            }
+        } else {
+            break;
+        }
+    }
+    Ok(())
+}
+
 // A panic during dispatch poisons the mutex. Wake the timer even if it was
 // waiting indefinitely, so the process fails closed instead of hanging.
 impl Drop for Sender {
@@ -65,13 +97,9 @@ impl Drop for Sender {
 pub(super) fn stdin(tx: Sender) -> io::Result<()> {
     std::thread::Builder::new().spawn(move || {
         let mut source = io::stdin().lock();
-        let mut buffer = Vec::new();
-        while let Some(bytes) = line(&mut source, LIMIT, &mut buffer) {
-            if tx.send(Input::Client(bytes)).is_err() {
-                return;
-            }
+        if frames(&mut source, LIMIT, |bytes| tx.send(Input::Client(bytes))).is_ok() {
+            let _ = tx.send(Input::Eof);
         }
-        let _ = tx.send(Input::Eof);
     })?;
     Ok(())
 }
@@ -91,20 +119,32 @@ struct Endpoint {
     token: String,
 }
 
-fn endpoint_path(file: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+fn explicit_path(file: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
     // Match the desktop app. A missing override must not silently select
     // another running profile. An explicitly empty file path fails closed.
     file.or_else(|| home.filter(|s| !s.as_os_str().is_empty()).map(|p| p.join("mcp.json")))
-        .or_else(|| dirs::data_dir().map(|p| p.join("com.jirawatp.vayun/mcp.json")))
 }
 
-fn endpoint() -> Option<Endpoint> {
-    let path = endpoint_path(
+// Only the override is process-scoped. Windows resolves the default roaming
+// folder on demand, like the desktop app. Never open the file for discovery.
+pub(super) static OVERRIDE: std::sync::LazyLock<Option<PathBuf>> = std::sync::LazyLock::new(|| {
+    explicit_path(
         std::env::var_os("VAYUN_MCP_FILE").map(PathBuf::from),
         std::env::var_os(crate::dev_home::VARIABLE).map(PathBuf::from),
-    )?;
+    )
+});
+
+fn endpoint() -> Option<Endpoint> {
+    let default;
+    let path = match OVERRIDE.as_ref() {
+        Some(path) => path,
+        None => {
+            default = dirs::data_dir()?.join("com.jirawatp.vayun/mcp.json");
+            &default
+        }
+    };
     let file = std::fs::File::open(path).ok()?;
-    let mut data = Vec::with_capacity(4097);
+    let mut data = Vec::with_capacity(512);
     file.take(4097).read_to_end(&mut data).ok()?;
     let ep: Endpoint = serde_json::from_slice(&data).ok()?;
     (data.len() <= 4096 && ep.port != 0 && !ep.token.is_empty()).then_some(ep)
@@ -149,11 +189,9 @@ pub(super) fn connector(tx: Sender, drive: bool, requests: Receiver<u64>) -> io:
             if tx.send(Input::Opened(Ok(link))).is_err() {
                 return;
             }
-            let mut buffer = Vec::new();
-            while let Some(bytes) = line(&mut reader, if drive { DRIVE_REPLY } else { LIMIT }, &mut buffer) {
-                if tx.send(Input::App(generation, bytes)).is_err() {
-                    return;
-                }
+            let max = if drive { DRIVE_REPLY } else { LIMIT };
+            if frames(&mut reader, max, |bytes| tx.send(Input::App(generation, bytes))).is_err() {
+                return;
             }
             if tx.send(Input::Closed(generation)).is_err() {
                 return;
@@ -183,22 +221,17 @@ impl Link {
         socket
             .set_write_timeout(Some(remaining(deadline)?))
             .map_err(|_| UNAVAILABLE)?;
-        write(socket, &json!({"token":ep.token})).map_err(|_| UNAVAILABLE)?;
+        #[derive(serde::Serialize)]
+        struct Login<'a> {
+            token: &'a str,
+        }
+        write(socket, &Login { token: &ep.token }).map_err(|_| UNAVAILABLE)?;
         let mut reader = BufReader::new(Reader(link.socket.clone()));
-        let mut hello = Vec::with_capacity(128);
-        while !hello.ends_with(b"\n") {
+        let hello = read_hello(&mut reader, || {
             socket
                 .set_read_timeout(Some(remaining(deadline)?))
-                .map_err(|_| UNAVAILABLE)?;
-            let bytes = reader.fill_buf().map_err(|_| REFUSED)?;
-            let end = bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1);
-            if end == 0 || hello.len() + end > 4096 {
-                return Err(REFUSED);
-            }
-            hello.extend_from_slice(&bytes[..end]);
-            reader.consume(end);
-        }
-        let hello: Value = serde_json::from_slice(&hello).map_err(|_| REFUSED)?;
+                .map_err(|_| UNAVAILABLE)
+        })?;
         if hello.get("dir").is_some() || hello["type"] != "hello" || Instant::now() >= deadline {
             return Err(REFUSED);
         }
@@ -208,6 +241,37 @@ impl Link {
 
     pub(super) fn send(&self, message: &impl serde::Serialize) -> io::Result<()> {
         write(self.socket.as_ref(), message)
+    }
+}
+
+// Parse the common single-read greeting in place. A fragmented greeting
+// retains its original byte limit and deadline, including the newline.
+fn read_hello(
+    reader: &mut impl BufRead,
+    mut arm: impl FnMut() -> Result<(), &'static str>,
+) -> Result<Value, &'static str> {
+    let mut pending = Vec::new();
+    loop {
+        arm()?;
+        let bytes = reader.fill_buf().map_err(|_| REFUSED)?;
+        let newline = bytes.iter().position(|b| *b == b'\n');
+        let end = newline.map_or(bytes.len(), |i| i + 1);
+        if end == 0 || pending.len() + end > 4096 {
+            return Err(REFUSED);
+        }
+        if newline.is_some() {
+            let whole = if pending.is_empty() {
+                &bytes[..end]
+            } else {
+                pending.extend_from_slice(&bytes[..end]);
+                &pending
+            };
+            let hello = serde_json::from_slice(whole).map_err(|_| REFUSED)?;
+            reader.consume(end);
+            return Ok(hello);
+        }
+        pending.extend_from_slice(bytes);
+        reader.consume(end);
     }
 }
 
@@ -229,15 +293,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn eof_retires_the_connection_even_while_a_reader_holds_the_dispatcher() {
+        use super::super::{scrub::Scrubber, Dispatcher, Server};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let socket = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let (open, _requests) = std::sync::mpsc::sync_channel(1);
+        let mut server = Server::new(open, Vec::new(), Scrubber::fixture());
+        server.link = Some(Link {
+            socket: socket.clone(),
+            generation: 1,
+        });
+        let dispatch = Dispatcher::new(server);
+        assert!(dispatch.send(Input::Eof).is_err());
+        dispatch.wait().unwrap();
+        // The server and its reader still exist. EOF must shut down this socket now.
+        assert!(dispatch.state.lock().unwrap().server.link.is_none());
+        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
+        assert!(dispatch.send(Input::Client(b"{}")).is_err());
+    }
+
+    #[test]
+    fn hello_preserves_buffered_events_and_rearms_on_fragments() {
+        for cap in [1, 7, 4096, 8192] {
+            let line = format!("{}{}\nnext\n", r#"{"type":"hello"}"#, " ".repeat(4096 - 17));
+            let mut reader = BufReader::with_capacity(cap, line.as_bytes());
+            let mut reads = 0;
+            let hello = read_hello(&mut reader, || {
+                reads += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(hello["type"], "hello");
+            assert_eq!(reads, 4096_usize.div_ceil(cap));
+            let mut rest = String::new();
+            reader.read_to_string(&mut rest).unwrap();
+            assert_eq!(rest, "next\n");
+            let oversized = format!(" {line}");
+            assert_eq!(
+                read_hello(&mut BufReader::with_capacity(cap, oversized.as_bytes()), || Ok(())),
+                Err(REFUSED)
+            );
+        }
+        assert_eq!(read_hello(&mut &b"{}"[..], || Ok(())), Err(REFUSED));
+        assert_eq!(read_hello(&mut &b"{}\n"[..], || Err(UNAVAILABLE)), Err(UNAVAILABLE));
+    }
+
+    #[test]
     fn isolated_profile_keeps_its_own_endpoint() {
+        assert!(explicit_path(None, None).is_none());
+        assert!(explicit_path(None, Some(PathBuf::new())).is_none());
         let home = PathBuf::from("test-profile");
         let explicit = PathBuf::from("override.json");
         assert_eq!(
-            endpoint_path(Some(explicit.clone()), Some(home.clone())),
+            explicit_path(Some(explicit.clone()), Some(home.clone())),
             Some(explicit)
         );
-        assert_eq!(endpoint_path(None, Some(home.clone())), Some(home.join("mcp.json")));
-        assert_eq!(endpoint_path(Some(PathBuf::new()), Some(home)), Some(PathBuf::new()));
+        assert_eq!(explicit_path(None, Some(home.clone())), Some(home.join("mcp.json")));
+        assert_eq!(explicit_path(Some(PathBuf::new()), Some(home)), Some(PathBuf::new()));
+    }
+
+    #[test]
+    fn buffered_and_fragmented_frames_obey_the_same_limit_and_backpressure() {
+        for cap in [1, 2, 3, 8, 4096] {
+            let mut reader = BufReader::with_capacity(cap, &b"a\nabc\nfour\nc\n"[..]);
+            let mut out = Vec::new();
+            frames(&mut reader, 4, |v| {
+                out.push(v.to_vec());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(out, [b"a\n".to_vec(), b"abc\n".to_vec()]);
+            let mut reader = BufReader::with_capacity(cap, &b"x\ny\npartial"[..]);
+            let mut n = 0;
+            assert!(frames(&mut reader, 12, |_| {
+                n += 1;
+                Err(())
+            })
+            .is_err());
+            assert_eq!(n, 1);
+            let mut reader = BufReader::with_capacity(cap, &b"x\ny\npartial"[..]);
+            let mut n = 0;
+            frames(&mut reader, 12, |_| {
+                n += 1;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(n, 2);
+        }
     }
 
     #[test]

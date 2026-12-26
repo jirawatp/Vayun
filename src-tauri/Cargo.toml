@@ -21,7 +21,7 @@ required-features = ["mcp-launcher"]
 mcp-launcher = ["native-mcp-drive"]
 # Experimental stdio servers. The packaged build stays unchanged.
 native-mcp-drive = ["native-mcp-handoff"]
-native-mcp-handoff = ["dep:regex", "dep:icu_normalizer", "dep:socket2", "dep:ring"]
+native-mcp-handoff = ["dep:regex", "dep:regex-syntax", "dep:icu_normalizer", "dep:socket2", "dep:ring"]
 
 [build-dependencies]
 serde_json = "1"
@@ -40,6 +40,8 @@ dirs = "7"
 # Fingerprint the exact observed PNG using the already-linked rustls backend.
 ring = { version = "=0.17.14", optional = true }
 regex = { version = "1.13.2", optional = true }
+# Same Unicode word boundaries as the regex parser, without compiling a pattern per process.
+regex-syntax = { version = "0.8", default-features = false, features = ["unicode-perl"], optional = true }
 socket2 = { version = "0.6.7", optional = true }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -67,7 +69,7 @@ libc = "0.2"
 gtk = "0.19"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Cloud voice audio (src/voice/windows.rs): WASAPI and the Voice Capture DSP are COM interfaces, which windows-sys lacks.
 # The same version tauri already builds.
 # The bar's glass (src/glass.rs) uses its compositor bindings.

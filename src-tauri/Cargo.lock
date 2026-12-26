@@ -4342,6 +4342,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-speech",
  "regex",
+ "regex-syntax",
  "reqwest",
  "ring",
  "rustls",

@@ -6,10 +6,47 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^Window ([0-9]+)(?:: "(?P<title>(?:[^"\\]|\\.)*)")?, App: ("(?:[^"\\]|\\.)*")(?:; .*)?\.?$"#).unwrap()
-});
-static LISTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^app=[0-9]+ window=([0-9]+) ").unwrap());
+// The protocol header and the foreground window list have fixed separators.
+// Keep the original quoted spans. A comma or escaped quote in a title must
+// not be mistaken for a second app name or window reference.
+fn digits(text: &str) -> Option<(&str, &str)> {
+    let n = text.bytes().take_while(u8::is_ascii_digit).count();
+    (n > 0).then(|| text.split_at(n))
+}
+
+fn quoted(text: &str) -> Option<(&str, &str)> {
+    let mut chars = text.strip_prefix('"')?.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return Some(text.split_at(at + 2)),
+            '\\' => {
+                chars.next()?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn header(line: &str) -> Option<(&str, Option<&str>, &str)> {
+    let (number, mut rest) = digits(line.strip_prefix("Window ")?)?;
+    let mut title = None;
+    if let Some(start) = rest.strip_prefix(": ") {
+        let (name, tail) = quoted(start)?;
+        title = Some(&name[1..name.len() - 1]);
+        rest = tail;
+    }
+    let (app, tail) = quoted(rest.strip_prefix(", App: ")?)?;
+    (matches!(tail, "" | ".") || tail.starts_with("; ")).then_some((number, title, app))
+}
+
+fn listed_window(line: &str) -> Option<u64> {
+    let (_, rest) = digits(line.strip_prefix("app=")?)?;
+    let (window, suffix) = digits(rest.strip_prefix(" window=")?)?;
+    suffix.strip_prefix(' ')?;
+    window.parse().ok()
+}
+
 static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$").unwrap());
 
 pub(super) fn printable(value: &str) -> bool {
@@ -151,9 +188,9 @@ impl Observation {
             return None;
         }
         let mut lines = raw.lines();
-        let header = HEADER.captures(lines.next()?)?;
-        let window = header[1].parse().ok()?;
-        if serde_json::from_str::<String>(&header[3]).ok()?.to_lowercase() != app.to_lowercase() {
+        let (number, _, quoted_app) = header(lines.next()?)?;
+        let window = number.parse().ok()?;
+        if serde_json::from_str::<String>(quoted_app).ok()?.to_lowercase() != app.to_lowercase() {
             return None;
         }
         let mut full = false;
@@ -259,11 +296,7 @@ impl Observation {
         let Some(text) = content(reply) else { return false };
         let mut rows = text.lines().map(str::trim).filter(|s| !s.is_empty());
         let Some(first) = rows.next() else { return false };
-        ran(reply)
-            && rows.next().is_none()
-            && LISTED
-                .captures(first)
-                .is_some_and(|m| m[1].parse::<u64>().ok() == Some(self.window))
+        ran(reply) && rows.next().is_none() && listed_window(first) == Some(self.window)
     }
 
     fn label(&self, id: u64) -> Option<&str> {
@@ -304,8 +337,8 @@ impl Observation {
         self.raw
             .lines()
             .next()
-            .and_then(|line| HEADER.captures(line))
-            .is_some_and(|h| h.name("title").is_none_or(|name| name.as_str() == title))
+            .and_then(header)
+            .is_some_and(|(_, name, _)| name.is_none_or(|s| s == title))
     }
 
     // The plan has already validated the app, window and every row of this raw
@@ -437,6 +470,44 @@ mod tests {
                 format!("x{word}_y"),
             ] {
                 assert_eq!(is_toggle(&text), TOGGLE.is_match(&text), "{text}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod grammar {
+    use super::*;
+
+    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^Window ([0-9]+)(?:: "(?P<title>(?:[^"\\]|\\.)*)")?, App: ("(?:[^"\\]|\\.)*")(?:; .*)?\.?$"#)
+            .unwrap()
+    });
+    static LISTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^app=[0-9]+ window=([0-9]+) ").unwrap());
+
+    #[test]
+    fn window_identity_matches_the_previous_grammar() {
+        for number in ["0", "", "003", "1a", "๕", "-2", "1 ", "18446744073709551616"] {
+            for title in ["", r#": """#, r#": "one, App: \"two\"""#, r#": "ก☀""#, r#": "broken\""#] {
+                for app in [r#""Notes""#, r#""\u0021""#, "wrong", r#""x\"y""#, r#""a\\""#] {
+                    for end in ["", ".", "; ", "; extra", " ", ";", ", App: \"x\""] {
+                        let row = format!("Window {number}{title}, App: {app}{end}");
+                        let old = HEADER.captures(&row);
+                        let expected = old.as_ref().map(|h| {
+                            (
+                                h.get(1).unwrap().as_str(),
+                                h.name("title").map(|v| v.as_str()),
+                                h.get(3).unwrap().as_str(),
+                            )
+                        });
+                        assert_eq!(header(&row), expected, "{row}");
+                    }
+                }
+            }
+            for end in ["", " name", "0", "\tword"] {
+                let row = format!("app=02 window={number}{end}");
+                let old = LISTED.captures(&row).and_then(|v| v[1].parse().ok());
+                assert_eq!(listed_window(&row), old);
             }
         }
     }

@@ -2,15 +2,28 @@
 //! may change between reads. Neither the caption nor the image goes into a plan result.
 use crate::remote::vision::caption_matches;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use regex::Regex;
 use ring::digest::{digest, SHA256};
 use serde_json::Value;
-use std::sync::LazyLock;
 
 const MAX_ENCODED: usize = 6 * 1024 * 1024;
 const MAX_CAPTION: usize = 128 * 1024;
-static SIZE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^Image: window ([1-9][0-9]{0,3})x([1-9][0-9]{0,3}) px\b").unwrap());
+// caption_matches already requires a unique dimension line. Keep the
+// stricter canonical spelling, including the Unicode word boundary after px.
+fn dimensions(caption: &str) -> Option<(u32, u32)> {
+    let row = caption.lines().find_map(|s| s.strip_prefix("Image: window "))?;
+    let (size, suffix) = row.split_once(" px")?;
+    if suffix.chars().next().is_some_and(regex_syntax::is_word_character) {
+        return None;
+    }
+    let (w, h) = size.split_once('x')?;
+    let number = |s: &str| {
+        if !(1..=4).contains(&s.len()) || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        s.parse().ok()
+    };
+    Some((number(w)?, number(h)?))
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Fingerprint {
@@ -73,11 +86,11 @@ pub(super) fn fingerprint(reply: &Value, app: &str, window: u64) -> Option<Finge
     }
     let encoded = image.filter(|s| !s.is_empty() && s.len() <= MAX_ENCODED)?;
     let title = window_title(&caption, app, window)?;
-    let size = SIZE.captures(&caption)?;
+    let (width, height) = dimensions(&caption)?;
     let png = STANDARD.decode(encoded).ok()?;
     if !crate::decision::valid_png(&png)
-        || size[1].parse::<u32>().ok()? != u32::from_be_bytes(png[16..20].try_into().ok()?)
-        || size[2].parse::<u32>().ok()? != u32::from_be_bytes(png[20..24].try_into().ok()?)
+        || width != u32::from_be_bytes(png[16..20].try_into().ok()?)
+        || height != u32::from_be_bytes(png[20..24].try_into().ok()?)
     {
         return None;
     }
@@ -91,6 +104,20 @@ pub(super) fn fingerprint(reply: &Value, app: &str, window: u64) -> Option<Finge
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dimensions_preserve_the_original_unicode_boundaries() {
+        let pattern = regex::Regex::new(r"(?m)^Image: window ([1-9][0-9]{0,3})x([1-9][0-9]{0,3}) px\b").unwrap();
+        for size in ["1x1", "9999x9999", "0x1", "+1x3", "01x1", "12x3x4", "1x10000", "1x๔"] {
+            for tail in ["", " note", ".", "2", "ข", "_", "\u{301}", "日", "🙂", "\r\n"] {
+                let text = format!("before\nImage: window {size} px{tail}\nrest");
+                let expected = pattern
+                    .captures(&text)
+                    .map(|m| (m[1].parse().unwrap(), m[2].parse().unwrap()));
+                assert_eq!(dimensions(&text), expected);
+            }
+        }
+    }
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
     const HEADER: &str = "Window 0: \"Draft\", App: \"Notes\"; computer.app('instance:1').read(window=0).\n\

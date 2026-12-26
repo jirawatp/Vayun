@@ -117,6 +117,10 @@ impl<W: Write> Dispatcher<W> {
         };
         if done.is_some() {
             state.finished = done;
+            // A reader may still hold an Arc when stdin closes. Shut the link
+            // down before the waiter exits, without waiting for any reader.
+            state.server.link.take();
+            drop(state);
             self.wake.notify_one();
             return Err(());
         }
@@ -127,6 +131,7 @@ impl<W: Write> Dispatcher<W> {
             .deadline()
             .is_some_and(|at| state.alarm.is_none_or(|old| at < old))
         {
+            drop(state);
             self.wake.notify_one();
         }
         Ok(())
@@ -146,6 +151,7 @@ impl<W: Write> Dispatcher<W> {
                     let now = Instant::now();
                     if now >= at {
                         if let Err(err) = state.server.expire(now) {
+                            state.server.link.take();
                             state.finished = Some(Ok(()));
                             return Err(err);
                         }
