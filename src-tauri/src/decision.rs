@@ -23,6 +23,13 @@ const DECISIONS: &str = "openai-decisions";
 const BAD_ADDRESS: &str = "Enter an HTTPS base URL or a local HTTP address without credentials, query or fragment.";
 const BAD_MODEL: &str = "Enter a model ID of up to 128 characters, starting with a letter or digit.";
 const TIMEOUT: Duration = Duration::from_millis(1_500);
+
+// A cold HTTPS setup and a Decisions inference can exceed the local chat
+// budget. Keep the transport and MCP deadlines in sync, with no retries.
+pub(crate) fn decisions_status_timeout(provider: &str) -> Option<Duration> {
+    (provider == DECISIONS).then_some(Duration::from_secs(5))
+}
+
 const MAX_RESPONSE: usize = 16 * 1024;
 const LOOPBACK: [SocketAddr; 2] = [
     SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -254,7 +261,7 @@ fn prepare(
     prepare_request(
         provider,
         address,
-        TIMEOUT,
+        decisions_status_timeout(provider).unwrap_or(TIMEOUT),
         || payload(provider, model, labels),
         vault,
         current,

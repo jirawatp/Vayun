@@ -1,0 +1,10 @@
+{
+  "provider": "openai-decisions",
+  "mode": "timer",
+  "desktop_ms": 2888.801,
+  "mcp_ms": 712.627,
+  "result": "decision_unavailable",
+  "permissions": 3,
+  "clicks": 0,
+  "focus_losses": 0
+}

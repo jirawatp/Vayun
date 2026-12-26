@@ -1,0 +1,25 @@
+{
+  "provider": "openai-decisions",
+  "desktop_ms": 29507.713,
+  "mcp_ms": 1617.472,
+  "begin_ms": 152.22,
+  "finish_ms": 0.614,
+  "permissions": 5,
+  "rounds": [
+    {
+      "mode": "timer",
+      "before_ms": 2555.592,
+      "plan_ms": 4864.433,
+      "after_ms": 497.308,
+      "window_px": [
+        482,
+        432
+      ],
+      "verified": 1,
+      "decision": "ready",
+      "clicks": 0,
+      "focus_losses": 0,
+      "visible_saved": true
+    }
+  ]
+}

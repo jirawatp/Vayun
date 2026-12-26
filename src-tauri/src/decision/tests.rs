@@ -316,6 +316,22 @@ fn prepare_never_sends_and_rechecks_permission_after_credential_lookup() {
 }
 
 #[test]
+fn decisions_status_budget_is_bounded_and_separate_from_chat() {
+    let vault = Vault::default();
+    store_key(DECISIONS, "", &mock(), &vault).unwrap();
+    for provider in [DECISIONS, "openai"] {
+        let labels = ["Saved".to_owned()];
+        let request = prepare(provider, "", "example", &labels, &vault, || true).unwrap();
+        let limit = *request.timeout().unwrap();
+        if provider == DECISIONS {
+            assert!(limit > Duration::from_secs(3) && limit <= Duration::from_secs(5));
+        } else {
+            assert!(limit <= TIMEOUT);
+        }
+    }
+}
+
+#[test]
 fn only_four_exact_status_words_can_cross_back() {
     let answer = |value: &str| json!({"choices": [{"message": {"content": value}}]});
     for expected in ["blocked", "loading", "ready", "unknown"] {

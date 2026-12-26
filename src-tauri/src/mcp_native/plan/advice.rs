@@ -92,20 +92,26 @@ impl Plan {
 
     pub(super) fn advise(&mut self, after: &Observation, deadline: Instant) -> Option<Next> {
         let before = self.before.as_ref()?;
-        match self.selection {
+        match &self.selection {
             Selection::Off => return None,
-            Selection::External { .. } if self.hints.choice.is_none() => {
+            Selection::External { provider, .. } if self.hints.choice.is_none() => {
                 let labels = status::external_labels(&before.raw, &after.raw, &self.typed);
                 if self.hints.external.is_none() {
                     if labels.is_empty() {
                         return None;
                     }
-                    self.stage = Stage::Advice(deadline);
+                    let now = Instant::now();
+                    let budget = crate::decision::decisions_status_timeout(provider);
+                    let until = match budget {
+                        Some(limit) if now < deadline => now + limit + Duration::from_millis(500),
+                        _ => deadline.min(now + Duration::from_millis(1800)),
+                    };
+                    self.stage = Stage::Advice(deadline, budget.map(|_| now));
                     self.hints.labels = labels;
                     return Some(Next::Ask {
                         query: Query::Status,
                         fields: json!({"labels":self.hints.labels}),
-                        until: deadline.min(Instant::now() + Duration::from_millis(1800)),
+                        until,
                     });
                 }
                 let loading = self.hints.external == Some("loading");

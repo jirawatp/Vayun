@@ -90,7 +90,7 @@ enum Stage {
     Selecting(picture::Fingerprint),
     Recapture(picture::Fingerprint),
     Recheck,
-    Advice(Instant),
+    Advice(Instant, Option<Instant>),
     Input,
     Delay,
     Check(Instant),
@@ -296,7 +296,7 @@ impl Plan {
         // An interrupted first input may have run even though no step is verified.
         if matches!(
             self.stage,
-            Stage::Input | Stage::Check(_) | Stage::Poll(_) | Stage::Advice(_)
+            Stage::Input | Stage::Check(_) | Stage::Poll(_) | Stage::Advice(..)
         ) {
             result["outcome"] = json!("incomplete");
         }
@@ -433,7 +433,12 @@ impl Plan {
                 self.before = Some(fresh);
                 self.send()
             }
-            (Stage::Advice(deadline), Some(reply)) => self.advised(reply, deadline),
+            (Stage::Advice(deadline, started), Some(reply)) => {
+                // The request deadline is enforced by the MCP transport. Only
+                // credit time actually spent waiting, never the whole allowance.
+                let deadline = started.map_or(deadline, |at| deadline + at.elapsed());
+                self.advised(reply, deadline)
+            }
             (Stage::Input, Some(reply)) => {
                 if let Some(note) = self.preview {
                     if reply["outcome"] == "not_run" && reply["note"] == note && reply["is_error"] == false {

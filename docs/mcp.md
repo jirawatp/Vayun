@@ -255,8 +255,11 @@ Private mode disables both kinds of checks. See [Privacy](privacy.md#decision-mo
 for destinations and the data sent.
 
 During text checks, external models receive up to four newly visible short status, progress or alert messages per step.
-No matching labels means no call. The model must return a status within 1.5 seconds. Each step permits one model request. A fresh observation follows a positive
-or uncertain answer. During a loading wait, Vayun checks subsequent changes locally.
+No matching labels means no call. OpenAI Decisions has a five-second limit for a status
+request, including cold HTTPS setup. Other status providers retain their 1.5-second
+limit. Each step allows at most one request. Vayun excludes only the time actually
+spent awaiting Decisions from the screen verification window. The overall plan
+deadline still applies. A fresh observation follows a positive or uncertain answer. During a loading wait, Vayun checks subsequent changes locally.
 Missing credentials, timeout or an invalid reply stop the plan with `decision_unavailable`.
 Check the model ID, base URL and key. The input just checked may already have happened.
 

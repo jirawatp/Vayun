@@ -262,6 +262,29 @@ fn saved_selection_controls_the_whole_plan_and_each_option_must_be_safe() {
 }
 
 #[test]
+fn decisions_status_budget_keeps_the_second_read_mandatory() {
+    let mut plan = advised_plan();
+    if let Selection::External { provider, .. } = &mut plan.selection {
+        *provider = "openai-decisions".into();
+    }
+    step(plan.advance(Some(&reply(WINDOWS))), CLICK, false);
+    step(plan.advance(Some(&reply("ok"))), READ, false);
+    let image = reply(&format!("{TREE}\n3 status Saved\n4 text One chosen"));
+    let Next::Ask {
+        query: Query::Status,
+        until,
+        ..
+    } = plan.advance(Some(&image))
+    else {
+        panic!("missing status check")
+    };
+    let remaining = until.saturating_duration_since(Instant::now());
+    assert!(remaining > Duration::from_secs(4) && remaining <= Duration::from_secs(6));
+    step(plan.advance(Some(&json!({"state":"ready"}))), READ, false);
+    assert!(matches!(plan.advance(Some(&reply(TREE))), Next::Wait(_)));
+}
+
+#[test]
 fn a_loading_percentage_or_ready_advice_cannot_replace_an_exact_check() {
     let mut plan = advised_plan();
     step(plan.advance(Some(&reply(WINDOWS))), CLICK, false);
