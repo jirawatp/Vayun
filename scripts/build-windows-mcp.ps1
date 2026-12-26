@@ -6,8 +6,8 @@ $before = $env:CARGO_ENCODED_RUSTFLAGS
 Push-Location $root
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
-    # Keep the native protocol small without changing the desktop release profile.
-    cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features mcp-launcher --bin vayun-mcp --config src-tauri/native-release.toml --config 'profile.release.package.vayun.opt-level="s"'
+    # Optimize the standalone package together in fewer units. Do not change the desktop build.
+    cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features mcp-launcher --bin vayun-mcp --config src-tauri/native-release.toml --config 'profile.release.package.vayun.opt-level="s"' --config 'profile.release.package.vayun.codegen-units=8'
     if ($LASTEXITCODE) { throw "Native MCP launcher build failed." }
     & bridge/.venv/Scripts/python.exe -I -B scripts/check_windows_paths.py src-tauri/target/release/vayun-mcp.exe
     if ($LASTEXITCODE) { throw "Native MCP launcher path check failed." }

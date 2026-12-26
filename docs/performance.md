@@ -309,7 +309,8 @@ the default Handoff protocol, benchmarks all three workloads, then builds only t
 [standalone executable](../scripts/build-windows-mcp.ps1), checks all three protocols
 and benchmarks the same workloads. Each comparator rejects any increase against
 either Python reference. The first split build used optimization level 2 for Vayun.
-The current launcher uses `s` for Vayun only. Both keep the existing native dependency profile. The new Windows job limit is 1,920 MiB
+The current launcher uses `s` and eight code generation units for Vayun only.
+Both keep the existing native dependency profile. The new Windows job limit is 1,920 MiB
 of aggregate committed memory with a 10% CPU hard cap.
 
 The following measurements used the individual commands in guarded jobs on Windows
@@ -518,6 +519,115 @@ Each remained at that level in subsequent eight-task samples through task 128.
 Both ended with 566 handles and 28 threads before disconnect and zero surviving
 processes afterward. This bounds the observation to those runs. Desktop and GPU
 behavior, live providers, installer size, upgrade and rollback remain unverified.
+
+## Connection and shutdown
+
+The [Windows measurements](../qa/response/README.md) cover the standalone launcher
+at `63cec0af` with optimization level `s` and eight code generation units.
+Its size fell by 24 KiB, from 2,988,032 to 2,963,456 bytes. The desktop profile
+and the default Python entry point are unchanged. The comparison uses synthetic
+tasks and an authenticated local stub. Each release build and test runs under
+a 10% CPU hard cap and a 1,920 MiB aggregate commit limit in a separate Windows
+job. Jobs run one at a time.
+
+The new EOF test first failed with a reader still holding the dispatcher.
+The server now retires its link before waking the waiter on EOF or a dispatch
+error. It also closes the link on timeout handling failure. The connector
+reads fresh credentials on every connection. Small frames can be dispatched
+directly from the read buffer. Fragmented and oversized messages follow the
+same size and deadline rules. The window and image size checks have dedicated
+parsers with tests against the previous expressions. The build extracts public
+variable names from the provider catalogue. The standalone MSVC build defers
+loading Windows shell libraries until needed.
+
+### Paired measurements
+
+The [matched samples](../qa/response/metrics.csv) alternate `fa2dfdc2` and
+the selected build 24 times per workload. Each pair uses four clients per
+side. The first status includes a new connection and authentication. The
+timings below use 96 calls per side for the first status and close, and
+192 calls per side for starting a Handoff task. No samples were trimmed.
+
+| Operation | Previous median / p95 ms | Candidate median / p95 ms |
+| --- | ---: | ---: |
+| Drive close | 4.557 / 25.395 | 2.919 / 5.471 |
+| Drive first status | 1.2665 / 1.767 | 1.229 / 2.135 |
+| Handoff first status | 1.250 / 1.768 | 1.234 / 1.930 |
+| Handoff start | 0.538 / 0.999 | 0.503 / 1.016 |
+| Handoff close | 4.251 / 5.666 | 2.936 / 5.274 |
+
+| Four clients, medians | Previous private MiB | Candidate private MiB | Previous CPU ms | Candidate CPU ms |
+| --- | ---: | ---: | ---: | ---: |
+| Active Drive | 8.037 | 5.443 | 78.125 | 62.500 |
+| Active Handoff | 7.057 | 4.645 | 78.125 | 46.875 |
+| Visual choice | 9.102 | 6.525 | 187.500 | 156.250 |
+
+The candidate passed 528 of 531 comparisons against the previous compact
+launcher, including all 200 CPU and memory comparisons. CPU time is cumulative
+across the sampled processes. The resource count includes private bytes,
+working set, sums of process peak working sets and peak commit, and CPU time.
+The [three increases](../qa/response/increases.csv) in the `matched` trial are
+the first status p95 for both modes and Handoff task start p95. The visual
+workflow p95 fell from 19.175 to 14.949 ms with a simulated provider.
+The shorter six-pair `size` trial recorded 25 increases, including five
+CPU measurements. It is preserved separately.
+
+### Earlier integrated preview
+
+A second 24-pair run used the same integrated preview as the [original 13
+targets](../qa/response/targets.csv), `d476a606`. Drive close p95 fell from
+19.183 to 5.240 ms. Handoff first status p95 fell from 2.102 to 1.628 ms.
+These results differ from the previous compact comparison. All 200 CPU and
+memory values were equal or lower. Four of 531 measures increased.
+
+| Operation | Integrated ms | Candidate ms |
+| --- | ---: | ---: |
+| Drive finish p95 | 0.7882 | 0.8183 |
+| Handoff start median | 0.5324 | 0.5401 |
+| Handoff stop p95 | 0.7470 | 0.7487 |
+| Decision close p95 | 15.1337 | 22.5650 |
+
+Of the original 13 timings, 11 passed against the integrated executable in
+that run. Handoff stop and Decision close missed their p95 targets. None of
+the 13 passed against the archived integrated numbers. The same reference
+binary also ran slower than its historical values in all 13 cases. These
+historical numbers are separate from both Python references.
+
+### Other comparisons and limits
+
+* In six pairs against the [earlier standalone launcher](../qa/response/direct-drive-paired-prior.json)
+  at `4bd9c151`, none of the 200 CPU and memory values increased. Eleven timings
+  increased, including Drive close p95 from 14.541 to 20.431 ms. Handoff first
+  status p95 fell from 1.648 to 1.387 ms. The visual task used 8.97 versus 6.53
+  MiB of private memory and 187.5 versus 125.0 ms of CPU time at the median.
+* Five trials against the two archived Python references passed all 531 measures
+  for each reference. Compared with [the more recent Python run](../qa/decision/),
+  Drive close p95 fell from 135.873 to 14.699 ms and Handoff first status p95
+  from 4.420 to 1.890 ms. These references were recorded on different runs.
+* [One-client discovery](../qa/response/discovery.json) compares 24 pairs for
+  each path mode. With explicit paths, median startup fell from 39.576 to
+  34.784 ms and median private memory from 1.72 to 1.12 MiB. Maximum bytes read
+  rose from 267 to 6,295. With default Windows folder resolution, median startup
+  rose from 39.516 to 40.518 ms, p95 fell from 44.269 to 43.397 ms, and peak
+  private memory grew by 4 KiB. The client issued no tool call. The normal
+  workload uses explicit paths for isolation. Its resource savings cannot be
+  assumed for live clients with default profile paths.
+* In the separate 128-task sessions, four clients stayed open. After stop,
+  [Drive](../qa/response/session-drive-after.json) held 6,860,800 private bytes
+  at every sample from task 8 through 128. [Handoff](../qa/response/session-handoff-after.json)
+  held 4,898,816 bytes throughout. At task 128 the previous compact launcher
+  used 9,723,904 and 7,389,184 bytes respectively. Handles fell from 566 to
+  302 for both. Threads fell from 28 to 24 and 25 respectively. Both runs
+  ended with zero surviving processes. Across those four Drive shutdowns the
+  median time to stdout EOF fell from 3.185 to 1.845 ms. The median time from
+  EOF to process completion fell from 0.793 to 0.570 ms. These observations
+  do not rule out leaks in longer sessions or in the desktop app.
+
+The first experiments overlapped heavy host activity. The raw reports include
+outliers and failed comparisons. Windows CPU accounting has coarse steps and
+the pipe timings include scheduling. The measurements cannot isolate the cause
+of every difference. Do not switch the default or remove the Python server.
+Live input, real models, GPU use, packaging, upgrade and rollback remain untested.
 
 ## Colour search
 

@@ -55,6 +55,14 @@ used less memory and CPU in a separate visual workload. The new launcher remains
 opt-in. Retain the existing Python entry point and packaging until the independent
 performance, compatibility and rollback checks pass.
 
+The [connection and shutdown measurements](performance.md#connection-and-shutdown)
+compare the next standalone launcher with `fa2dfdc2`. Drive close p95 improved
+and all 200 CPU and memory comparisons passed across 24 pairs. Three p95 values
+rose, including the first Handoff status. A [separate comparison](../qa/response/discovery.json)
+also found a higher median startup with default Windows folder resolution.
+Keep the Python path. Recheck first-call authentication and task start with
+the same timing boundaries before considering another switch.
+
 The preview handles one active operation per connection. Status, stop and cancellation
 remain available. It accepts newline-delimited client messages up to 256 KiB. Each
 reader processes one frame at a time under a shared lock. Blocking reads and authentication
@@ -183,6 +191,25 @@ frames. Bound dimensions, bytes, capture rate, wait time and concurrent encodes.
 sequence after input. Release buffers on idle, pause, revocation, stop or client loss. Never record
 video or upload a continuous feed for MCP. Keep image consent separate and invalidate pending choices
 on model, permission or target changes. Private mode blocks decision requests.
+
+A useful design reference is [FlashCUA's session loop](https://github.com/Pranjal2041/FlashCUA/blob/main/live/session.py#L500-L514).
+It retains the newest frame for visual processing. Its [inference stack](https://cmu-l3.github.io/blog/2026/flashcua/)
+can begin processing a frame before the next instruction. It also uses
+compressed deltas over QUIC. Its reported latency depends on a dedicated
+inference server and cannot predict the response time of the OpenAI Decisions
+API. The current Vayun [vision route](../src-tauri/src/remote/vision.rs) binds each image to a task and an
+observation and consumes it once. It has no equivalent persistent inference session.
+
+For a future Windows experiment, let the capture worker replace one pending local frame
+while Codex plans or an approved decision is in flight. Bind capture time, sequence,
+window identity and a settings revision to the frame. Require a frame captured after
+the last acknowledged input, discard incompatible results and wait for a verified
+postcondition before continuing. Keep at most one decision in flight. Stop collection
+on pause, loss of consent or task end. Keep Codex in charge of plans and limit the
+adviser to the supplied choices. Measure idle CPU, peak memory, frame age at action,
+bytes shared, and p95 time to a verified result. This proposal enables no new capture,
+provider traffic or persistent storage. The [upstream research setup](https://github.com/Pranjal2041/FlashCUA/blob/main/live/README.md#L128-L134)
+uses different connectivity and recording defaults.
 
 Compare snapshots and local change detection on identical sequences. Include a delayed dialog,
 a static window, a moving spinner, two overlapping windows and a manual interruption during approval.

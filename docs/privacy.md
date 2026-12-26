@@ -52,6 +52,20 @@ mix samples. The [target comparison](../qa/compare_mcp_launch_targets.py) writes
 [Archived results](../qa/latency/) include the synthetic reports and test job totals.
 These checks add no provider, persistent profile data, permission or network destination.
 
+The standalone Windows launcher can query its own profile directory with a
+query-only process token when a client supplies a custom location. It closes
+the handle immediately after the lookup and uses the path in memory for
+redaction. Default and unusual paths use the Windows known-folder resolver.
+The build generates `OUT_DIR/mcp-variables.rs` from public provider variable
+names. It does not put the values into the generated source.
+
+The offline [discovery check](../qa/bench_mcp_discovery.py) creates a temporary
+directory under `build/` and records process counters, timings and executable
+hashes in `build/mcp-discovery.json`. It stops after tool discovery, before
+opening the local endpoint file. [Archived results](../qa/response/) include
+synthetic task timings, process counters and guard totals. These changes add
+no installed files, permissions, provider calls or network destinations.
+
 During normal use the native Drive preview reads existing settings before advancing a plan.
 It holds opaque request IDs, the current plan and a window observation in memory. A visual
 check temporarily decodes the PNG and keeps its digest and window title for comparison.
