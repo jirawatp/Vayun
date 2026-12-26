@@ -5,6 +5,15 @@
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
+## Windows upgrades
+
+The [installer](../src-tauri/windows/installer-hooks.nsh) removes retired
+Vayun source files from `bridge/openskydive_bridge` in the installation
+directory. The list contains `app_link.py`, `remote_control.py`,
+`remote_state.py`, `mcp_forms.py`, `mcp_plan.py`, `mcp_server.py` and
+`decision_model.py`. This cleanup leaves runtime packages, profile data,
+model downloads and user settings in place. It uses no network connection.
+
 ## Windows test runner
 
 During development, `scripts/test_windows.py` writes aggregate resource counters to

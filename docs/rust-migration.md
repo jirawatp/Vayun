@@ -112,6 +112,25 @@ The proxy sends at most one adviser request per step. It checks visual step resu
 The [offline measurements](performance.md#rust-decision-experiment) cover the stdio proxy.
 The app still uses its Python bridge and desktop driver for observations and actions.
 
+### Start the Python bridge on demand
+
+With MCP enabled, [startup and settings reload](../src-tauri/src/app.rs) skip
+bridge preparation when a real model is selected and the microphone, automatic
+voice startup, realtime brain and early start are off. A cold voice-off command
+gets the existing disconnected event in Rust. A bridge that has started handles
+its own teardown, including voice usage. The [first task](../src-tauri/src/agent.rs)
+still starts the Python backend with current settings and the usual permission
+checks. This change does not evict a running bridge after a task.
+
+The desktop app and stdio clients are separate processes. MCP discovery and
+status do not need Python. The first Drive or Handoff task can now pay the cost
+of loading the driver. The [Windows checks](../qa/cutover/idle.md) distinguish
+this change from the installed version and the earlier stdio timings.
+
+The [Rust classifier](../src-tauri/src/mcp_native/plan/status.rs) owns local
+status checks. Its Python counterpart is now a test fixture. The Windows
+installer removes the seven retired module files during an in-place upgrade.
+
 ### Remaining driver work
 
 Keep the TypeScript UI and WebView. Wrap the existing C# desktop and region capture helpers

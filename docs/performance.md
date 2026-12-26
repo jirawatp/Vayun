@@ -7,8 +7,9 @@
 The source build runs Rust for `vayun --mcp`, including Drive, Handoff and
 Decision requests. The [cutover measurements](../qa/cutover/README.md) compare
 the desktop command with the earlier Python-backed executable. Optimizing
-the remaining latency and memory counters is a separate step. The installed
-app has not been updated by this comparison.
+the remaining latency and memory counters is a separate step. The
+[Windows update and idle checks](../qa/cutover/idle.md) cover the subsequent
+installation and the next change to desktop bridge startup.
 
 On Windows, use `bridge\.venv\Scripts\python.exe scripts/test_windows.py release-sample`
 to check an existing release executable with one trial each for Drive and

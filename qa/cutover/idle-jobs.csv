@@ -1,0 +1,15 @@
+suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+deploy-mcp-nsis,passed,10,1920,355.6,245.89,234.1
+deploy-mcp-install,failed,10,1920,154.6,87.59,62.3
+deploy-mcp-clean,failed,10,1920,1.5,1.33,41.6
+deploy-mcp-retire,passed,10,1920,2.6,1.50,46.1
+deploy-mcp-runtime,passed,10,1920,64.4,21.92,664.1
+deploy-mcp-client,passed,10,1920,1.9,1.72,70.3
+deploy-mcp-codex,passed,10,1920,3.5,2.45,89.0
+idle-reproduce,passed,10,1920,27.1,22.58,1211.3
+idle-rust,passed,10,1920,132.6,75.77,1240.3
+idle-wheel,passed,10,1920,3.3,3.27,146.4
+idle-hook,passed,10,1920,2.5,1.67,45.5
+idle-bridge,passed,10,1920,374.4,179.34,1357.9
+idle-scripts,passed,10,1920,75.6,72.25,132.3
+idle-ui,passed,10,1920,38.9,33.48,458.8
