@@ -42,7 +42,7 @@ git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git
 Set-Location Vayun
 npm ci
 uv venv --python 3.12 bridge/.venv
-uv pip install --python bridge/.venv -e 'bridge[dev,mcp,live]'
+uv pip install --python bridge/.venv -e 'bridge[dev,live]'
 $env:VAYUN_FAKE='1'
 $env:VAYUN_HOME="$PWD/build/demo-home"
 npm run tauri -- dev
@@ -64,6 +64,11 @@ For Thai, choose **Settings → Appearance → My language → ไทย**. This
 to write its steps and answers in Thai. Voice support depends on the provider. Demo keeps its fixed script.
 
 ### Check your setup
+
+For [Codex, Claude Code and other MCP clients](docs/mcp.md), use the full path to the built
+Vayun executable with `--mcp`. This preview serves MCP directly in Rust. The desktop app still
+uses Python for the task agent and driver. If your client points to the old Python launcher,
+update its command and reconnect.
 
 See [Setup checks](docs/setup-check.md) for troubleshooting and [performance measurements](docs/performance.md)
 for synthetic tests. These timings exclude model calls and real desktop input.

@@ -19,7 +19,7 @@ Existing Python and TypeScript tests can remain development references outside t
 | Area | What the current checkout uses |
 | --- | --- |
 | Desktop | [Tauri](../src-tauri/tauri.conf.json) hosts the TypeScript [overlay](../src/ui/) and [Settings](../src/settings/). The [Rust core](../src-tauri/src/) already handles credentials, settings, shortcuts, history, remote requests and decision API calls. |
-| MCP | [`mcp_mode.rs`](../src-tauri/src/mcp_mode.rs) launches the [Python stdio server](../bridge/openskydive_bridge/mcp_server.py). It connects to the running app through [authenticated loopback](../src-tauri/src/remote.rs). |
+| MCP | [Rust stdio](../src-tauri/src/mcp_mode.rs) handles Drive and Handoff in the caller's process. It uses [authenticated loopback](../src-tauri/src/remote.rs) to reach the app. |
 | Tasks | [`backend.rs`](../src-tauri/src/backend.rs) starts Python for the bridge and diagnostics. The [bridge](../bridge/openskydive_bridge/) owns the agent loops, approval rules, input checks, plan execution and much of voice. |
 | Windows | [Runtime packaging](../scripts/bundle-runtime.ps1) includes the computer-use driver, its C# helper and a Rust reader loaded by Python. [Setup](../scripts/build-exe.ps1) also builds a separate [C# region capture helper](../bridge/native/screen-stream-win/ScreenStream.cs). |
 
@@ -32,60 +32,39 @@ desktop with one input owner. Record supported platforms, permissions and data d
 
 ## Phase 1 — Remove all Python
 
-The default build still uses Python. Two opt-in desktop builds exercise the
-[Rust proxy](../src-tauri/src/mcp_native/mod.rs). `native-mcp-handoff` selects it for
-`--mcp --tools handoff` only. `native-mcp-drive` selects it for Drive, handoff and both,
-including the default `--mcp` command. The release build flags are `-NativeHandoff` and
-`-NativeDrive` for `scripts/build-windows-app.ps1 -WithRuntime`. Neither flag installs anything.
-Both preserve the [handoff contract](../protocol/mcp-handoff.json). The server prepares
-a socket at startup and connects only for a tool call. A failed call cannot switch back
-to Python. The existing app still runs the Python agent, bridge, input checks and driver.
+### Native MCP is the default
 
-A [separate stdio executable](../src-tauri/src/mcp_main.rs) uses the same Drive engine
-with the `mcp-launcher` feature. On Windows the [build script](../scripts/build-windows-mcp.ps1)
-writes `vayun-mcp.exe` next to `vayun.exe`. Only the MCP client launches this executable
-with `--mcp`. The running desktop app still owns permissions, settings, input and provider
-requests. The launcher accepts the same tool filters and `--mcp --print-config`. An invalid
-invocation exits without launching the app. See the [measurements](performance.md#standalone-mcp-launcher).
+The [Rust server](../src-tauri/src/mcp_native/mod.rs) handles the existing
+`vayun --mcp` entry point before Tauri creates a desktop context. It offers
+both tool sets by default and accepts `--tools drive` or `--tools handoff`.
+Discovery works with no Python installation, bridge directory or running app.
+The first tool that needs the overlay opens an authenticated connection.
+An invalid command or a failed call cannot launch the desktop UI or a Python fallback.
+The [test reference](../bridge/tests/mcp_reference/) is excluded from application
+resources, Python wheels and source distributions.
 
-The [24-pair recheck](performance.md#rechecking-the-13-latency-increases)
-met the 13 earlier timing targets against the matched combined preview. Drive shutdown
-and the first Handoff call had higher p95. The preceding standalone launcher also
-used less memory and CPU in a separate visual workload. The new launcher remains
-opt-in. Retain the existing Python entry point and packaging until the independent
-performance, compatibility and rollback checks pass.
+The optional [small launcher](../src-tauri/src/mcp_main.rs) still uses
+`mcp-launcher` and runs the same Rust code. On Windows the [build script](../scripts/build-windows-mcp.ps1)
+writes `vayun-mcp.exe` next to `vayun.exe`. Both accept `--mcp --print-config`.
+Clients using a checkout's former virtual-environment entry point must use the
+[desktop command](mcp.md). Existing installed applications change only on update.
 
-The [connection and shutdown measurements](performance.md#connection-and-shutdown)
-compare the next standalone launcher with `fa2dfdc2`. Drive close p95 improved
-and all 200 CPU and memory comparisons passed across 24 pairs. Three p95 values
-rose, including the first Handoff status. A [separate comparison](../qa/response/discovery.json)
-also found a higher median startup with default Windows folder resolution.
-Keep the Python path. Recheck first-call authentication and task start with
-the same timing boundaries before considering another switch.
+This source transition precedes final performance tuning. The
+[earlier measurements](performance.md#mcp-timings-inside-rust) remain a record
+of the pre-transition gates. The [Windows comparison](../qa/cutover/README.md)
+separates first use from warm operations. The original latency and resource
+limits still apply to release decisions. The desktop agent, driver, consent
+checks, diagnostics and voice features still require Python. The external
+computer-use driver's internal MCP service is a separate dependency.
 
-The [next check](performance.md#measuring-mcp-connections) did not clear
-all three p95 targets. A paced profiler now reuses connected clients to
-diagnose reconnects and starts without a rapid sequence of launches.
-Keep the opt-in boundary. The Python MCP removal and the Rust streaming
-experiment are still pending.
-
-The [Rust phase measurements](performance.md#mcp-timings-inside-rust)
-separate launch and discovery from authentication, reconnects and warm calls.
-Use the opt-in `profiler-build` and `calls --instrumented` commands in the
-[measurement guide](../qa/profiler/README.md). The normal launcher contains
-no timing hooks. The three historical latency thresholds still apply.
-The small paced cold sample and the remaining increases in warm latency
-and some memory counters leave the migration gate open. Keep Python MCP
-available and keep the installed command unchanged.
-
-The preview handles one active operation per connection. Status, stop and cancellation
+The server handles one active operation per connection. Status, stop and cancellation
 remain available. It accepts newline-delimited client messages up to 256 KiB. Each
 reader processes one frame at a time under a shared lock. Blocking reads and authentication
 happen outside the lock. The app reader allows 256 KiB for handoff or 8 MiB of content plus
 64 KiB for its envelope when Drive is available. Oversized frames close the link. The
 proxy keeps 20 task views, each with up to 1,024 titles and an omission notice.
 
-### Drive preview
+### Drive
 
 The [Drive contract](../protocol/mcp-drive.json) includes `begin`, `observe`, `act`,
 `run_plan` and `finish`. Both groups include `task_status` and `stop`. An accepted
@@ -107,15 +86,14 @@ Scripts, expressions, variables, multiple calls and unrecognized fields fail bef
 The existing app still receives SDK strings on its authenticated step route. Full removal
 of that boundary requires a native driver and a separate review of its safety checks.
 
-The preview checks plans against a single verifiable app window. It needs full numbered
+The server checks plans against a single verifiable app window. It needs full numbered
 trees. An unavailable or ambiguous target, a pause, or a failed check stops the plan.
 It may ask more often for shortcuts and non-ASCII labels. Recheck the app after any
-interruption. The default build keeps the Python path pending live safety checks and the
-remaining [performance gates](performance.md).
+interruption. Live safety checks remain separate from offline tests.
 
 ### Decision model and visual actions
 
-The same `-NativeDrive` build runs the English and Thai [trigram classifier](../src-tauri/src/mcp_native/plan/status.rs)
+The Rust server runs the English and Thai [trigram classifier](../src-tauri/src/mcp_native/plan/status.rs)
 locally. It loads the synthetic examples on first use. The [saved settings](mcp.md#choosing-a-decision-model)
 select the provider, model and permission to share a window. A caller cannot override them.
 Private mode permits ordinary checked steps without model requests.
@@ -183,7 +161,7 @@ fallback blocks Phase 2. Keep both C# helpers and the existing WebView UI workin
 
 ## Phase 2 — Remove all C#
 
-The current `observe` and [plan checks](../bridge/openskydive_bridge/mcp_plan.py) rely on the
+The current `observe` and [plan checks](../src-tauri/src/mcp_native/plan/tree.rs) rely on the
 accessibility tree. Even an image request can use Windows UI Automation to resolve an application.
 The driver can also query a focused control during typing or a control under the pointer during a click.
 Test the entire path with a diagnostic adapter that fails on any accessibility call, from discovery
@@ -200,7 +178,7 @@ Stop on occlusion, stale frames, focus or scale changes, ambiguous targets and p
 Respect app and project access rules. Pause for challenges or rate limits and return control to the user.
 
 Today [screen streaming](../bridge/openskydive_bridge/screen_stream.py) on Windows supplies regional
-frames for local checks. [MCP visual choices](../bridge/openskydive_bridge/mcp_plan.py) request snapshots.
+frames for local checks. [MCP visual choices](../src-tauri/src/mcp_native/plan/choice.rs) request snapshots.
 Start capture on demand. Keep only the latest complete frame in a bounded buffer and drop superseded
 frames. Bound dimensions, bytes, capture rate, wait time and concurrent encodes. Require a fresh
 sequence after input. Release buffers on idle, pause, revocation, stop or client loss. Never record

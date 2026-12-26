@@ -37,30 +37,22 @@ paired reports and writes `build/calls-<prefix>targets.csv` and
 omit paths, messages and credentials. No desktop capture, provider call, new
 permission or change to Windows security settings is involved.
 
-The optional `handoff` comparison uses synthetic text, disposable endpoint files under
-`build/` and an authenticated test socket on 127.0.0.1. It enumerates local processes to
-follow only the launched clients and their descendants. It writes binary digests, executable
-sizes, operation timings and numeric process counters to `build/mcp-handoff-python.json`
-and `build/mcp-handoff-rust.json`. A new run replaces these files. The reference reports
-in `qa/handoff/` contain those same measurements. They contain no identifiers of processes,
-user paths, commands, task text or screenshots. No new network destination or permission
-is required by the experimental Rust handoff server.
+The optional `handoff`, `drive`, `decision` and `launcher` suites use synthetic
+tasks, temporary settings, disposable endpoints under `build/` and a test socket
+on 127.0.0.1. They use Windows process counters to follow the launched clients
+and their descendants. The normal paced trials write `build/mcp-release-sample.json`.
+The [cutover comparison](../qa/cutover/) archives only timing and resource
+measurements, counts, executable sizes and hashes. The separate high-frequency
+`--stress` comparisons write `build/mcp-{handoff,drive,decision}-rust.json`
+and read archived Python measurements. The app in these tests fabricates
+status replies and images. Tests send no model requests or desktop input.
 
-The optional `drive` comparison uses the same isolated setup, synthetic steps and a
-temporary settings file. The extra reports are `build/mcp-drive-python.json` and
-`build/mcp-drive-rust.json`. Reference copies in `qa/drive/` contain only measurements
-and executable hashes. The optional `decision` comparison adds `build/mcp-decision-python.json`,
-`build/mcp-decision-rust.json` and [reference measurements](../qa/decision/) with synthetic
-choice indices, command fingerprints and a summary of job limits, run durations and peaks.
-During a native build Cargo also stores the public tool descriptions and schema fragments
-in its build output directory. These contain no user
-settings. The test app fabricates status and vision answers. Benchmarks use no real windows,
-keys or provider requests.
-
-The optional Windows `launcher` experiment builds `src-tauri/target/release/vayun-mcp.exe`.
-The process uses the same authenticated loopback endpoint, permissions and settings as
-the native Drive preview. It adds no destination or persistent user state. Paired developer
-tests write `build/{drive,handoff,decision}-paired-{prior,native}.json`. The Decision pair
+Cargo stores public tool descriptions, schema fragments and provider variable
+names in its build output directory. No settings or secrets are embedded.
+The optional Windows launcher builds `src-tauri/target/release/vayun-mcp.exe`
+and uses the desktop command's authenticated loopback endpoint, permissions
+and settings. Paired developer tests write
+`build/{drive,handoff,decision}-paired-{prior,native}.json`. The Decision pair
 requires `--decision`. [Archived measurements](../qa/launcher/) use synthetic data and
 contain timing and resource counters, executable hashes, command fingerprints, synthetic
 choice indices and job summaries. These reports never contain a screenshot or a provider key.
@@ -353,8 +345,9 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   The bridge keeps conversation IDs for the 20 most recent Drive tasks in memory. If you continue one
   in Vayun, it becomes a local conversation. When an older ID has expired, a follow-up can include the
   previous request and summary supplied by the overlay, just as it can after a bridge restart.
-  Closing a client releases its socket even when the app has no new events to send. On Windows,
-  closing the MCP launcher also ends its Python proxy. Other clients and the desktop app run separately.
+  Closing a client releases its socket even when the app has no new events to send.
+  The MCP server runs in the Rust executable and starts no Python proxy. The desktop
+  app retains its separate Python agent and driver. Other clients and the desktop app run separately.
   **Settings → MCP connections → Ask in my MCP client first** is off by default. When you enable it, the client handling
   the request can present a plain-text permission question and return your decision for
   that step. Trust that client to ask you. Its response cannot establish that a person

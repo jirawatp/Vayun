@@ -42,7 +42,7 @@ git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git
 Set-Location Vayun
 npm ci
 uv venv --python 3.12 bridge/.venv
-uv pip install --python bridge/.venv -e 'bridge[dev,mcp,live]'
+uv pip install --python bridge/.venv -e 'bridge[dev,live]'
 $env:VAYUN_FAKE='1'
 $env:VAYUN_HOME="$PWD/build/demo-home"
 npm run tauri -- dev
@@ -64,6 +64,10 @@ npm run tauri -- dev
 用泰语编写步骤和回答。语音支持取决于服务商。Demo 仍然使用固定脚本。
 
 ### 检查安装状态
+
+在 [Codex、Claude Code 等 MCP 客户端](docs/mcp.md)中，将命令设为编译后的 Vayun 可执行文件的完整路径，
+并加上参数 `--mcp`。这个预览版直接用 Rust 提供 MCP 服务。桌面应用的任务智能体和驱动仍需要 Python。
+如果客户端原来指向 Python 启动器，请更新命令后重新连接。
 
 遇到问题时请参阅[安装检查](docs/setup-check.md)。[性能测量](docs/performance.md)使用模拟数据，
 耗时不包括模型调用和真实桌面输入。

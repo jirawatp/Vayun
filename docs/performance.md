@@ -2,14 +2,35 @@
 
 # Local execution and performance
 
+## Rust MCP in the desktop app
+
+The source build runs Rust for `vayun --mcp`, including Drive, Handoff and
+Decision requests. The [cutover measurements](../qa/cutover/README.md) compare
+the desktop command with the earlier Python-backed executable. Optimizing
+the remaining latency and memory counters is a separate step. The installed
+app has not been updated by this comparison.
+
+On Windows, use `bridge\.venv\Scripts\python.exe scripts/test_windows.py release-sample`
+to check an existing release executable with one trial each for Drive and
+Handoff. Stage the [Windows runtime](building.md), licenses and capture helper
+before using `handoff`, `drive` or `decision` to rebuild and run through that
+workload. The `launcher` suite builds the smaller standalone program. Each
+paced run waits at least 30 seconds after initialization before launching
+another client. The separate `--stress` mode uses many launches in quick
+succession and compares Rust with two archived Python reports. Do not use it
+on machines affected by overlapping antivirus scans.
+
+### Historical measurements
+
+The following MCP experiments predate the cutover. Their feature flags,
+Python build instructions and promotion decisions describe the older
+revisions. Use the commands above for current builds.
+
 ## Rust handoff experiment
 
-On Windows x64, `bridge\.venv\Scripts\python.exe scripts/test_windows.py handoff` builds and
-checks the default release, then the opt-in release with `native-mcp-handoff`. Stage the
-[Windows runtime](building.md), licenses and capture helper first. Run with the same frozen
-assets, dependencies, Rust flags and Windows job limits. The command builds into the release
-directory and leaves the experimental executable there. Rebuild without the feature before
-packaging. The installed app and client settings remain unchanged.
+The original Windows x64 comparison built a Python-backed desktop app and a
+Rust candidate with the same frozen assets, dependencies, Rust flags and
+Windows job limits.
 
 The harness runs [protocol checks](../qa/check_mcp_handoff.py) and
 [timing trials](../qa/bench_mcp_handoff.py) sequentially. It uses an isolated temporary home,
@@ -123,10 +144,9 @@ See the [compact build](#compact-windows-release) and the newer combined build b
 
 ## Rust Drive experiment
 
-Run `bridge\.venv\Scripts\python.exe scripts/test_windows.py drive` on Windows with the
-same staged assets as the handoff test. The runner builds the default release and then
-`-NativeDrive`. It runs each benchmark and each comparison sequentially. Rebuild the
-regular release before packaging. The [Drive contract checks](../qa/check_mcp_drive.py)
+The original comparison built the Python release and then the `-NativeDrive` preview
+with the same staged assets as the handoff test. The [current Windows runner](#rust-mcp-in-the-desktop-app)
+builds only Rust MCP. The [Drive contract checks](../qa/check_mcp_drive.py)
 exercise both filters together, invalid arguments, action translation, cancellation,
 stale replies, reservations, forms, pause/resume, skip, disconnection and a synthetic
 7 MiB image. The [benchmarks](../qa/bench_mcp_drive.py) do not operate a real desktop.
@@ -188,10 +208,9 @@ The opt-in Windows Drive server now handles local status classification, remote 
 checks and visual choices. See the [scope of the migration](rust-migration.md#decision-model-and-visual-actions)
 and [data shared by a plan](privacy.md#decision-model-for-mcp-plans).
 
-Run `bridge\.venv\Scripts\python.exe scripts/test_windows.py decision` with the staged
-Windows dependencies. This builds the default release and the `-NativeDrive` preview in
-turn, runs the [wire checks](../qa/check_mcp_decision.py) and compares Decision, Drive and
-Handoff separately. Rebuild the regular release before packaging. For this measurement
+The original Windows comparison built the Python release and the `-NativeDrive` preview in
+turn, ran the [wire checks](../qa/check_mcp_decision.py) and compared Decision, Drive and
+Handoff separately. For this measurement
 the same individual commands ran serially under the Windows job limits of 10% CPU and
 up to 2 GiB aggregate committed memory, retaining each build and both pre-change baselines.
 All scripted observations, approvals and model replies stay on the test machine.
@@ -294,7 +313,7 @@ The default release still ships the Python runtime. The remaining
 
 ## Standalone MCP launcher
 
-The default desktop build still runs Python. The opt-in `mcp-launcher` build gives
+At the time of this experiment the desktop command still ran Python. The opt-in `mcp-launcher` build gives
 an MCP client a separate Rust entry point, `vayun-mcp.exe --mcp`. It links the same
 native Drive and Handoff server as the combined preview. It skips desktop startup
 code and needs a running Vayun app for tool calls. The launcher does not install,
@@ -302,12 +321,11 @@ update, restart or reconfigure anything. Adding this executable alongside the ap
 costs extra disk space. The executable size measurement refers to the file started
 by the MCP client, excluding the desktop app and packaged runtime.
 
-On a prepared Windows checkout, run
-`bridge\.venv\Scripts\python.exe scripts/test_windows.py launcher`. This runs Cargo
-tests and Clippy with `mcp-launcher`, builds the regular app with its runtime, checks
-the default Handoff protocol, benchmarks all three workloads, then builds only the
-[standalone executable](../scripts/build-windows-mcp.ps1), checks all three protocols
-and benchmarks the same workloads. Each comparator rejects any increase against
+The original Windows launcher suite ran Cargo tests and Clippy with `mcp-launcher`,
+built the regular app with its runtime, checked the default Handoff protocol,
+benchmarked all three workloads, then built the
+[standalone executable](../scripts/build-windows-mcp.ps1), checked all three protocols
+and benchmarked the same workloads. Each comparator rejects any increase against
 either Python reference. The first split build used optimization level 2 for Vayun.
 The current launcher uses `s` and eight code generation units for Vayun only.
 Both keep the existing native dependency profile. The new Windows job limit is 1,920 MiB

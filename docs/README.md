@@ -28,7 +28,7 @@ New here? Start with the [quick start](../README.md#quick-start).
 
 ## Build and measure
 
-- [Proposed Rust migration](rust-migration.md) covers Windows, MCP compatibility, and verification before switching.
+- [Rust migration](rust-migration.md) covers the Rust MCP server, compatibility checks and remaining Python components.
 
 - [Build the installers](building.md)
 - [Vayun performance and execution paths](performance.md)

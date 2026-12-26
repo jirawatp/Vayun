@@ -4,10 +4,10 @@
 
 ```mermaid
 flowchart TB
-  caller(["Codex, Claude Code, Cursor or another MCP client"]) -->|"MCP over stdio"| mcp["<b>Vayun --mcp</b>"]
+  caller(["Codex, Claude Code, Cursor or another MCP client"]) -->|"MCP over stdio"| mcp["<b>Vayun --mcp</b><br/>Rust server"]
   mcp -->|"socket on 127.0.0.1, with token"| app["<b>Vayun app</b><br/>overlay, Allow or Skip"]
-  app -->|"Drive: the caller's act code"| apps[["Your apps"]]
-  app -->|"Hand off: Vayun's agent, your key"| apps
+  app -->|"Drive with the caller's actions"| apps[["Your apps"]]
+  app -->|"Hand off to Vayun's agent with your key"| apps
 
   classDef person fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
   classDef core fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#3b0764
@@ -21,43 +21,60 @@ Open **Settings → MCP connections** and turn on **Let other agents use Vayun (
 Use this page to choose [where to answer permission questions](#where-to-answer-a-permission-question).
 The optional [decision model](#choosing-a-decision-model) has its own page under **Settings → Decision model**.
 
-Codex, Claude Code, Cursor and other compatible agent harnesses can start Vayun as an MCP server
-over standard input and output (stdio). The server talks to the running app through a socket on
-127.0.0.1 that requires a token. Choose the command for your installation.
+## Connect a client
 
-| Installed from | Command |
+Codex, Claude Code, Cursor and other compatible clients start the Rust MCP server with
+`vayun --mcp`. It uses standard input and output (stdio). The client can list tools without
+the app running. To use them, open the desktop app and enable MCP. The first tool call
+connects to the app over 127.0.0.1 using a local token that Vayun manages. You do not need
+an API key for the connection. The desktop app still uses Python for its task agent and driver.
+
+**This preview removes the Python MCP server.** If your client already uses the app with
+`--mcp`, keep that command. If it points into a Python virtual environment, replace the
+command with the full path to the built app and pass `--mcp` as an argument. Reconnect to
+refresh the tool list.
+
+| Installation or build | Command |
 | --- | --- |
 | macOS disk image | `/Applications/Vayun.app/Contents/MacOS/vayun --mcp` |
 | Windows setup `.exe` | `%LOCALAPPDATA%\Vayun\vayun.exe --mcp` |
 | Linux `.deb` | `/usr/bin/vayun --mcp` |
-| A checkout (`scripts/start.sh`) | `bridge/.venv/bin/vayun-mcp`, on Windows `bridge\.venv\Scripts\vayun-mcp.exe` |
+| Windows checkout, debug build | `src-tauri\target\debug\vayun.exe --mcp` |
+| macOS or Linux checkout, debug build | `src-tauri/target/debug/vayun --mcp` |
 
-Or run the installed app with `--mcp --print-config`: it prints the Claude Code, Codex and Cursor entries
-below with the binary's full path filled in, then exits without starting the server.
+For a release build in a checkout, replace `debug` with `release`. If you started Vayun with
+`VAYUN_HOME` set, give the client's MCP process the same absolute folder so it finds the same app.
+Run the executable with `--mcp --print-config` to print Claude Code, Codex and Cursor entries
+with the binary's full path. The command then exits without starting the server.
 
-On Windows the release build has no console window of its own, so in PowerShell use the `| Out-Host` pipe,
-which makes PowerShell wait for the command and print what it says (not tried on Windows):
+The Windows release build has no console window of its own. In PowerShell, pipe the
+output to `Out-Host` so the shell waits for the command to finish.
 
 ```powershell
 & "$env:LOCALAPPDATA\Vayun\vayun.exe" --mcp --print-config | Out-Host
 ```
 
-For Claude Code on macOS:
+### Claude Code
+
+On macOS, register the installed app with this command.
 
 ```bash
 claude mcp add vayun -- /Applications/Vayun.app/Contents/MacOS/vayun --mcp
 ```
 
-In PowerShell on Windows:
+On Windows, run the following in PowerShell.
 
 ```powershell
 claude mcp add vayun -- "$env:LOCALAPPDATA\Vayun\vayun.exe" --mcp
 ```
 
-On Linux, put the `.deb` command after `--`. In a checkout, run
-`claude mcp add vayun -- "$PWD/bridge/.venv/bin/vayun-mcp"` from its folder.
+On Linux, put the `.deb` command after `--`. In a macOS or Linux checkout, run
+`claude mcp add vayun -- "$PWD/src-tauri/target/debug/vayun" --mcp` from the repository root.
 
-For Codex, in `~/.codex/config.toml` (allow 10 minutes, because a step waits while you decide on Allow or Skip):
+### Codex
+
+In `~/.codex/config.toml`, create or update the Vayun entry. Allow ten minutes for a step
+so you have time to choose Allow or Skip.
 
 ```toml
 [mcp_servers.vayun]
@@ -68,25 +85,51 @@ tool_timeout_sec = 600
 
 On Windows, `command = 'C:\Users\you\AppData\Local\Vayun\vayun.exe'`. TOML does not expand
 `%LOCALAPPDATA%`, and single quotes keep the backslashes. On Linux, `command` is `/usr/bin/vayun`. In a
-checkout, `command` is the full path of `bridge/.venv/bin/vayun-mcp`, with no `args`.
+checkout, set `command` to the executable's absolute path and keep `args = ["--mcp"]`.
 
 If your Codex configuration has an `enabled_tools` list, include `run_plan` to make batches and visual
 choices available. Use the same approval mode as `act`. Open a new chat to refresh the tool list.
 
-The agent can use Vayun in two ways:
+### Choose a tool set
 
 | Way | Tools | Who decides each click |
 | --- | --- | --- |
 | Drive | `begin`, `observe`, `act`, `run_plan`, `finish` | The calling agent, with its own model. Drive needs no key. An optional HTTPS [decision model](#choosing-a-decision-model) requires its own key. |
 | Hand off | `run_task`, `set_mode` | Vayun's own agent, with your key. The caller gets the result. |
 
-`task_status` and `stop` work for both. When driving, `act` takes a step title and computer-use Python code,
-such as `computer.app('Mail').read()`. Each step shows in the overlay like your own, risky ones wait for your
+`task_status` and `stop` work for both. Drive accepts [one checked operation per act](#sending-one-action-with-act).
+Each step appears in the overlay. Risky ones wait for your
 Allow or Skip, using the mouse can pause it when enabled, and Esc Esc stops it. The agent's waiting `act` then returns
 `stopped_by_user`. Only one task runs at a time, whoever started it. Of a task you started in Vayun, a
 connected agent sees only its id and phase in `task_status` (working, waiting for you, paused, over), not its
 steps, question, summary or failure, and it can stop it. `--tools drive` or `--tools handoff`
 after the command offers only one way.
+
+## Sending one action with act
+
+After `begin` and `observe`, give `act` a short `title` and exactly one of `action` or `code`.
+Prefer an [action object](../protocol/mcp-action.json) with `version` set to `1`. For example,
+if the latest observation of Notes shows element 7 as the intended button, send these tool arguments.
+
+```json
+{
+  "title": "Select the Notes button",
+  "request_id": "notes-01",
+  "action": {"version": 1, "kind": "click", "app": "Notes", "element": 7}
+}
+```
+
+The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_click`, `scroll`,
+`type`, `key`, `drag` and `point`. For a click, supply either an observed app and element
+or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without
+`app`, they are desktop coordinates.
+
+Existing clients can still send a single supported SDK call with literal arguments in `code`,
+such as `computer.app("Notes").element(7).click()`. Rust validates both formats before
+passing an operation to the desktop app. Aliases, computed arguments, imports, loops and
+multiple statements are rejected. For several steps, use `run_plan` or call `act` separately
+and check each result. The usual permissions and [retry rules](#moving-clicking-and-typing-with-drive)
+apply to both formats.
 
 ## Starting with MCP enabled
 
@@ -299,7 +342,6 @@ channels to get around a restriction.
 - A repeated recognized input is refused until another successful observation covers that app,
   unless the normal gate requires a fresh individual confirmation and the user agrees. A new title
   does not make a repeat safe. App-specific observations keep the checks on other named apps.
-  These checks recognize common SDK calls and simple aliases. They cannot predict all Python behavior.
 - Pass an opaque `request_id` to `act` for each intended operation, for example `edit-17`.
   Reuse the ID if the response is lost. The same ID gets `not_run` even if the first call is still
   pending, timed out, or was cancelled. Check `task_status` and observe the result before deciding
