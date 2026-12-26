@@ -99,6 +99,26 @@ struct Envelope<'a> {
     params: Frame,
 }
 
+// The app broadcasts these small lifecycle events to every connected client.
+// Only borrow the exact three-field object. The complete Frame parser checks
+// everything else, including escapes, unknown fields and duplicate names.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Progress<'a> {
+    dir: &'a str,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    task: &'a str,
+}
+
+pub(super) fn progress(bytes: &[u8]) -> Option<(&str, &str)> {
+    if bytes.first() != Some(&b'{') || bytes.len() > 384 {
+        return None;
+    }
+    let Progress { dir, kind, task } = serde_json::from_slice(bytes).ok()?;
+    (dir == "event" && matches!(kind, "thinking" | "stopped")).then_some((task, kind))
+}
+
 pub(super) fn valid_id(id: &Value) -> bool {
     id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 256)
 }
@@ -159,12 +179,19 @@ pub(super) fn ok(id: &Value, value: Value) -> Value {
 // A successful response carries the same JSON twice, once as escaped text.
 // Serialize the payload once. Only serde_json can supply the raw value below.
 pub(super) fn write_ok(writer: &mut impl Write, id: &Value, value: &impl serde::Serialize) -> io::Result<()> {
-    let payload = serde_json::to_string(value)?;
+    write_payload(writer, id, &serde_json::to_string(value)?)
+}
+
+pub(super) fn write_idle(writer: &mut impl Write, id: &Value) -> io::Result<()> {
+    write_payload(writer, id, r#"{"phase":"idle"}"#)
+}
+
+fn write_payload(writer: &mut impl Write, id: &Value, payload: &str) -> io::Result<()> {
     let mut bytes = Vec::with_capacity(160 + 2 * payload.len());
     bytes.extend_from_slice(br#"{"jsonrpc":"2.0","id":"#);
     serde_json::to_writer(&mut bytes, id)?;
     bytes.extend_from_slice(br#","result":{"content":[{"type":"text","text":"#);
-    serde_json::to_writer(&mut bytes, &payload)?;
+    serde_json::to_writer(&mut bytes, payload)?;
     bytes.extend_from_slice(br#"}],"isError":false,"structuredContent":"#);
     bytes.extend_from_slice(payload.as_bytes());
     bytes.extend_from_slice(b"}}\n");
@@ -218,6 +245,35 @@ pub(super) fn list(writer: &mut impl Write, id: &Value, scope: Scope) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_progress_only_accepts_unambiguous_short_events() {
+        for kind in ["thinking", "stopped"] {
+            let data = json!({"dir":"event","type":kind,"task":"ทดสอบ"}).to_string();
+            assert_eq!(progress(data.as_bytes()), Some(("ทดสอบ", kind)));
+        }
+        for data in [
+            r#"["event","thinking","t"]"#,
+            r#"{"dir":"reply","type":"thinking","task":"t"}"#,
+            r#"{"dir":"event","type":"step","task":"t"}"#,
+            r#"{"dir":"event","type":"thinking","task":"t","task":"u"}"#,
+            r#"{"dir":"event","type":"thinking","task":"t","title":"a"}"#,
+            r#"{"dir":"event","type":"thinking","task":"t"}{}"#,
+        ] {
+            assert!(progress(data.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn idle_output_matches_status_in_both_representations() {
+        let state = super::super::state::State::default();
+        for id in [json!("a\\\"\nข"), json!(1)] {
+            let (mut actual, mut expected) = (Vec::new(), Vec::new());
+            write_idle(&mut actual, &id).unwrap();
+            write_ok(&mut expected, &id, &state.status()).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[test]
     fn compact_result_keeps_escaped_text_and_structured_content_identical() {

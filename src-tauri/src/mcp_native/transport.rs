@@ -3,6 +3,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use socket2::{Domain, Socket, Type};
+use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::path::PathBuf;
@@ -114,9 +115,10 @@ pub(super) fn write(mut writer: impl Write, message: &impl serde::Serialize) -> 
 }
 
 #[derive(Deserialize)]
-struct Endpoint {
+struct Endpoint<'a> {
     port: u16,
-    token: String,
+    #[serde(borrow)]
+    token: Cow<'a, str>,
 }
 
 fn explicit_path(file: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
@@ -134,7 +136,7 @@ pub(super) static OVERRIDE: std::sync::LazyLock<Option<PathBuf>> = std::sync::La
     )
 });
 
-fn endpoint() -> Option<Endpoint> {
+fn endpoint(data: &mut Vec<u8>) -> Option<Endpoint<'_>> {
     let default;
     let path = match OVERRIDE.as_ref() {
         Some(path) => path,
@@ -144,10 +146,12 @@ fn endpoint() -> Option<Endpoint> {
         }
     };
     let file = std::fs::File::open(path).ok()?;
-    let mut data = Vec::with_capacity(512);
-    file.take(4097).read_to_end(&mut data).ok()?;
-    let ep: Endpoint = serde_json::from_slice(&data).ok()?;
-    (data.len() <= 4096 && ep.port != 0 && !ep.token.is_empty()).then_some(ep)
+    file.take(4097).read_to_end(data).ok()?;
+    if data.len() > 4096 {
+        return None;
+    }
+    let ep: Endpoint = serde_json::from_slice(data).ok()?;
+    (ep.port != 0 && !ep.token.is_empty()).then_some(ep)
 }
 
 pub(super) struct Link {
@@ -207,7 +211,8 @@ impl Link {
         socket: Option<Socket>,
         deadline: Instant,
     ) -> Result<(Self, BufReader<Reader>), &'static str> {
-        let ep = endpoint().ok_or(UNAVAILABLE)?;
+        let mut data = Vec::with_capacity(512);
+        let ep = endpoint(&mut data).ok_or(UNAVAILABLE)?;
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
         let socket = socket.or_else(prepare).ok_or(UNAVAILABLE)?;
         socket
@@ -226,6 +231,8 @@ impl Link {
             token: &'a str,
         }
         write(socket, &Login { token: &ep.token }).map_err(|_| UNAVAILABLE)?;
+        drop(ep);
+        drop(data);
         let mut reader = BufReader::new(Reader(link.socket.clone()));
         let hello = read_hello(&mut reader, || {
             socket
@@ -266,7 +273,7 @@ fn read_hello(
                 pending.extend_from_slice(&bytes[..end]);
                 &pending
             };
-            let hello = serde_json::from_slice(whole).map_err(|_| REFUSED)?;
+            let super::rpc::Frame(hello) = serde_json::from_slice(whole).map_err(|_| REFUSED)?;
             reader.consume(end);
             return Ok(hello);
         }
@@ -338,6 +345,12 @@ mod tests {
         }
         assert_eq!(read_hello(&mut &b"{}"[..], || Ok(())), Err(REFUSED));
         assert_eq!(read_hello(&mut &b"{}\n"[..], || Err(UNAVAILABLE)), Err(UNAVAILABLE));
+    }
+
+    #[test]
+    fn ambiguous_hello_is_refused() {
+        let mut wire = &b"{\"type\":\"refused\",\"type\":\"hello\"}\n"[..];
+        assert_eq!(read_hello(&mut wire, || Ok(())), Err(REFUSED));
     }
 
     #[test]

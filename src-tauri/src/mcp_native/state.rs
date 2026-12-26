@@ -122,7 +122,13 @@ impl State {
         let (Some(task), Some(kind)) = (event["task"].as_str(), event["type"].as_str()) else {
             return;
         };
-        if event["dir"] != "event" || !valid_id(task) {
+        if event["dir"] == "event" {
+            self.progress(task, kind, event, scrub);
+        }
+    }
+
+    pub(super) fn progress(&mut self, task: &str, kind: &str, event: &Value, scrub: &Scrubber) {
+        if !valid_id(task) {
             return;
         }
         let phase = match kind {
@@ -178,6 +184,10 @@ impl State {
                 view.detail = Some(LOST.into());
             }
         }
+    }
+
+    pub(super) fn idle(&self) -> bool {
+        self.views.is_empty()
     }
 
     pub(super) fn busy(&self) -> bool {

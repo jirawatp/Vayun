@@ -183,18 +183,27 @@ impl Scrubber {
         self.names.get_or_init(|| Names::new([self.name.as_str()])).hide(text)
     }
 
-    pub(super) fn text(&self, text: &str) -> String {
-        let mut clean = Cow::Borrowed(text);
+    fn sensitive(&self, clean: &mut Cow<'_, str>) {
         for secret in &self.secrets {
             if clean.contains(secret) {
-                clean = Cow::Owned(clean.replace(secret, HIDDEN));
+                *clean = Cow::Owned(clean.replace(secret, HIDDEN));
             }
         }
-        redact_credentials(&mut clean);
+        redact_credentials(clean);
         if clean.contains("://") {
-            clean = Cow::Owned(PROXY.replace_all(&clean, "$1[redacted]@").into_owned());
+            *clean = Cow::Owned(PROXY.replace_all(clean, "$1[redacted]@").into_owned());
         }
-        let normalized = Normalizer::new_nfc().normalize(&clean);
+    }
+
+    pub(super) fn text(&self, text: &str) -> String {
+        let mut clean = Cow::Borrowed(text);
+        self.sensitive(&mut clean);
+        // Preserve exact matches before NFC and recheck only when composition
+        // creates new text. Normalizing first would lose non-NFC matches.
+        let mut normalized = Normalizer::new_nfc().normalize(&clean);
+        if matches!(normalized, Cow::Owned(_)) {
+            self.sensitive(&mut normalized);
+        }
         if !normalized.contains(['/', '\\']) {
             return if self.usual_home {
                 self.hide_name(&normalized)
@@ -442,6 +451,18 @@ mod tests {
             assert!(scrub.names.get().is_some());
             assert_eq!(scrub.text(&format!(r"{home}\report.txt")), r"~\report.txt");
         }
+    }
+
+    #[test]
+    fn rechecks_text_after_unicode_composition() {
+        let plain = "K".repeat(8);
+        let equivalent = "\u{212a}".repeat(8);
+        let scrub = Scrubber::from_parts("", vec![plain.clone()]);
+        assert!(scrub.text(&equivalent) == HIDDEN);
+        assert!(scrub.text(&plain) == HIDDEN);
+        let original = Scrubber::from_parts("", vec![equivalent.clone()]);
+        assert!(original.text(&equivalent) == HIDDEN);
+        assert_eq!(scrub.text("e\u{301}"), "é");
     }
 
     #[test]

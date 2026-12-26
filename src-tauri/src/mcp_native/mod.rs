@@ -126,11 +126,14 @@ impl<W: Write> Dispatcher<W> {
         }
         // A cancelled request need not disarm an earlier alarm. Reuse it for
         // subsequent requests and only wake the timer for a tighter deadline.
-        if state
+        if let Some(at) = state
             .server
             .deadline()
-            .is_some_and(|at| state.alarm.is_none_or(|old| at < old))
+            .filter(|at| state.alarm.is_none_or(|old| *at < old))
         {
+            // Record the pending wake under the same lock. A burst of replies
+            // must not request the same alarm again before the waiter runs.
+            state.alarm = Some(at);
             drop(state);
             self.wake.notify_one();
         }
@@ -184,6 +187,11 @@ impl<W: Write> Server<W> {
             // Retire a lost connection before a due poll can advance the plan.
             Input::Closed(generation) if self.connected(generation) => self.disconnected(),
             Input::App(generation, bytes) if self.connected(generation) => {
+                if let Some((task, kind)) = rpc::progress(bytes) {
+                    self.state.progress(task, kind, &Value::Null, &self.scrub);
+                    self.after_event()?;
+                    return self.expire_due();
+                }
                 let Ok(rpc::Frame(value)) = serde_json::from_slice(bytes) else {
                     return self.disconnected();
                 };
@@ -296,6 +304,9 @@ impl<W: Write> Server<W> {
     }
 
     fn answer_status(&mut self, id: &Value) -> io::Result<()> {
+        if self.state.idle() {
+            return rpc::write_idle(&mut self.writer, id);
+        }
         rpc::write_ok(&mut self.writer, id, &self.state.status())
     }
 
@@ -471,18 +482,23 @@ impl<W: Write> Server<W> {
         Ok(())
     }
 
+    fn after_event(&mut self) -> io::Result<()> {
+        self.drive_event()?;
+        if let Some(task) = self.run.as_ref().and_then(|r| r.task.as_deref()) {
+            if self.state.finished(task) {
+                self.complete(None)?;
+            } else if !self.state.eligible(task) {
+                let outputs = self.forms.revoke();
+                self.outputs(outputs)?;
+            }
+        }
+        self.check_stop()
+    }
+
     fn app(&mut self, message: Value) -> io::Result<()> {
         if message["dir"] == "event" {
             self.state.apply(&message, &self.scrub);
-            self.drive_event()?;
-            if let Some(task) = self.run.as_ref().and_then(|r| r.task.as_deref()) {
-                if self.state.finished(task) {
-                    self.complete(None)?;
-                } else if !self.state.eligible(task) {
-                    let outputs = self.forms.revoke();
-                    self.outputs(outputs)?;
-                }
-            }
+            return self.after_event();
         } else if message["dir"] == "reply" && message["type"] == "step_result" {
             self.drive_reply(message)?;
         } else if message.get("dir").is_none() {
@@ -523,6 +539,10 @@ impl<W: Write> Server<W> {
                 _ => {}
             }
         }
+        self.check_stop()
+    }
+
+    fn check_stop(&mut self) -> io::Result<()> {
         if !self.state.busy() && self.run.is_none() {
             self.report_stop()?;
         }
