@@ -89,7 +89,7 @@ async def respond(app, queue, entries, *, pending=False):
 
 async def trial(exe, native):
     row = dict(idle={}, choices=[], **{key: [] for key in TIMINGS})
-    clients, all_pids = [], set()
+    clients, all_pids = [], {}
 
     def snapshot():
         data, pids = sample(c.proc.pid for c in clients)

@@ -10,8 +10,17 @@ class ProcessIdentity(unittest.TestCase):
         # PID 9 outlived the old PID 1. Even 9's newer child belongs to that old tree.
         processes = {pid: (0, 1) for pid in (1, 2, 3, 4)}
         processes.update({9: (1, 1), 10: (9, 1)})
-        created = {1: 100, 9: 50, 10: 115}
+        created = {1: 100, 2: 101, 3: 102, 4: 103, 9: 50, 10: 115}
         self.assertEqual(_family(iter([1, 2, 3, 4]), processes, created.__getitem__), {1, 2, 3, 4})
+
+    def test_after_exit_birth_time_excludes_older_tree_but_keeps_new_orphans(self):
+        processes = {9: (1, 1), 10: (9, 1), 11: (1, 1)}
+        created = {9: 50, 10: 115, 11: 110}
+        self.assertEqual(_family({1: 100}, processes, created.__getitem__), {11})
+
+    def test_reusing_a_tracked_pid_during_cleanup_invalidates_measurement(self):
+        with self.assertRaises(ValueError):
+            _family({1: 100}, {1: (0, 1)}, lambda _: 200)
 
     def test_every_generation_is_checked_and_equal_times_are_kept(self):
         processes = {1: (0, 1), 2: (1, 1), 3: (2, 1), 4: (2, 1), 5: (4, 1)}

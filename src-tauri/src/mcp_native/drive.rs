@@ -90,6 +90,22 @@ struct Advice {
     until: Instant,
 }
 
+// The optional risk field is specific to plan_step. Unplanned input must
+// still enter the app's ordinary step gate even when the caller can ask.
+#[derive(serde::Serialize)]
+struct StepCommand<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    task: Option<String>,
+    id: &'a str,
+    title: &'a str,
+    code: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    risky: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    form_call: Option<String>,
+}
+
 struct Pending {
     advice: Option<Advice>,
     call: Value,
@@ -347,21 +363,26 @@ impl<W: Write> Server<W> {
         let Some(pending) = self.drive.pending.as_mut() else {
             return Ok(());
         };
-        let task = self.drive.owner.as_deref();
-        let mut msg =
-            json!({"type":if risk.is_some(){"plan_step"}else{"step"},"task":task,"id":step,"title":title,"code":code});
-        pending.step = Some(step);
-        if let Some(risk) = risk {
-            msg["risky"] = risk.into();
+        let task = self.drive.owner.clone();
+        pending.step = Some(step.clone());
+        let form_call = if self.can_ask {
+            self.forms.offer(&pending.call)
+        } else {
+            None
+        };
+        if form_call.is_some() {
+            let outputs = self.forms.accepted(task.as_deref());
+            self.outputs(outputs)?;
         }
-        if self.can_ask {
-            if let Some(call) = self.forms.offer(&pending.call) {
-                msg["form_call"] = call.into();
-                let outputs = self.forms.accepted(task);
-                self.outputs(outputs)?;
-            }
-        }
-        self.send(&msg)?;
+        self.send(&StepCommand {
+            kind: if risk.is_some() { "plan_step" } else { "step" },
+            task,
+            id: &step,
+            title: &title,
+            code: &code,
+            risky: risk,
+            form_call,
+        })?;
         Ok(())
     }
 

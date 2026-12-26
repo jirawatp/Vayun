@@ -77,7 +77,9 @@ pub(super) fn stdin(tx: Sender) -> io::Result<()> {
 }
 
 pub(super) fn write(mut writer: impl Write, message: &impl serde::Serialize) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec(message)?;
+    // Most step frames slightly exceed serde_json's default initial capacity.
+    let mut bytes = Vec::with_capacity(256);
+    serde_json::to_writer(&mut bytes, message)?;
     bytes.push(b'\n');
     writer.write_all(&bytes)?;
     writer.flush()

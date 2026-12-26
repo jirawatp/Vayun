@@ -74,7 +74,7 @@ async def step(client, name, **arguments):
 
 async def trial(exe, native):
     row = dict(idle={}, **{key: [] for key in TIMINGS})
-    clients, all_pids = [], set()
+    clients, all_pids = [], {}
 
     def snapshot():
         data, pids = sample(c.proc.pid for c in clients)

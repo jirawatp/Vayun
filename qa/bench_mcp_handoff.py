@@ -42,15 +42,22 @@ def _family(roots, processes, created):
     children = {}
     for pid, (parent, _) in processes.items():
         children.setdefault(parent, []).append(pid)
+    prior = roots if isinstance(roots, dict) else {}
     known = set(roots)
     pending = list(known)
     while pending:
         parent = pending.pop()
+        born = prior.get(parent)
+        if parent in processes:
+            live = created(parent)
+            if born is not None and born != live:
+                raise ValueError("Tracked process ID changed owner during the trial")
+            born = live
         for pid in children.get(parent, ()):
             if pid in known:
                 continue
             # Keep orphan checks from dead roots and ties at FILETIME resolution.
-            if parent in processes and created(pid) < created(parent):
+            if born is not None and created(pid) < born:
                 continue
             known.add(pid)
             pending.append(pid)
@@ -92,6 +99,9 @@ def sample(roots):
             return handle, times
 
         pids = _family(roots, processes, lambda pid: opened(pid)[1][0])
+        # Keep birth times only in memory to recognize an older unrelated
+        # child even after a launcher has exited.
+        identities = {pid: opened(pid)[1][0] for pid in pids}
         totals = dict(processes=len(pids), threads=0, handles=0, cpu_ms=0, private=0, ws=0,
                       peak_ws_sum=0, peak_commit_sum=0, read_bytes=0, write_bytes=0)
         for pid in pids:
@@ -113,7 +123,7 @@ def sample(roots):
             totals["write_bytes"] += io[4]
     totals["python"] = sum(kinds[pid] == "python" for pid in pids)
     totals["console"] = sum(kinds[pid] == "console" for pid in pids)
-    return totals, pids
+    return totals, identities
 
 
 def isolated(home, app, native):
@@ -197,7 +207,7 @@ async def timed(values, method, *args, **kwargs):
 
 async def trial(exe, native, freeze=False):
     row = dict(start_ms=[], first_ms=[], status_ms=[], start_task_ms=[], stop_ms=[], close_ms=[], idle={})
-    clients, all_pids = [], set()
+    clients, all_pids = [], {}
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         async with FakeApp() as app, AsyncExitStack() as cleanup:
             env = isolated(Path(tmp), app, native)

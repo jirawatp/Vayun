@@ -43,7 +43,7 @@ def quantiles(data):
 
 
 async def trial(path):
-    samples, clients, pids = {}, [], set()
+    samples, clients, pids = {}, [], {}
     spans = defaultdict(list)
 
     def mark(key, left, right):
