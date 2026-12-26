@@ -68,9 +68,38 @@ pub(super) struct State {
     current: usize,
 }
 
+// Keep serde_json's sorted field order for the JSON embedded in MCP text.
+// Borrow only the fields visible to the caller, including already-scrubbed titles.
+#[derive(serde::Serialize)]
+struct Status<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failure: Option<&'a str>,
+    phase: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    steps: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_for: Option<&'a str>,
+}
+
 impl State {
+    fn index(&self, task: &str) -> Option<usize> {
+        if self.views.get(self.current).is_some_and(|view| view.task == task) {
+            Some(self.current)
+        } else {
+            self.views.iter().rposition(|view| view.task == task)
+        }
+    }
+
+    fn view(&self, task: &str) -> Option<&View> {
+        self.index(task).map(|index| &self.views[index])
+    }
+
     fn select(&mut self, task: &str) -> &mut View {
-        self.current = if let Some(index) = self.views.iter().position(|v| v.task == task) {
+        self.current = if let Some(index) = self.index(task) {
             index
         } else {
             if self.views.len() == HISTORY {
@@ -175,22 +204,35 @@ impl State {
     }
 
     pub(super) fn phase(&self, task: &str) -> &'static str {
-        self.views.iter().find(|v| v.task == task).map_or("lost", |v| v.phase)
+        self.view(task).map_or("lost", |v| v.phase)
     }
 
-    pub(super) fn status(&self) -> Value {
-        self.views
-            .get(self.current)
-            .map_or_else(|| json!({"phase":"idle"}), |v| v.report(false))
+    pub(super) fn status(&self) -> impl serde::Serialize + '_ {
+        let view = self.views.get(self.current);
+        let phase = view.map_or("idle", |v| v.phase);
+        let detail = view.and_then(|v| v.detail.as_deref());
+        let (failure, summary, waiting_for) = match phase {
+            "failed" | "lost" => (detail, None, None),
+            "done" => (None, detail, None),
+            _ => (None, None, detail),
+        };
+        Status {
+            failure,
+            phase,
+            steps: view.map(|v| v.steps.as_slice()),
+            summary,
+            task: view.map(|v| v.task.as_str()),
+            waiting_for,
+        }
     }
 
     pub(super) fn finished(&self, task: &str) -> bool {
         // Eviction also ends a wait. Never substitute a different task's result.
-        self.views.iter().find(|v| v.task == task).is_none_or(View::finished)
+        self.view(task).is_none_or(View::finished)
     }
 
     pub(super) fn outcome(&self, task: &str) -> Value {
-        match self.views.iter().find(|v| v.task == task) {
+        match self.view(task) {
             Some(view) => view.report(true),
             None => json!({"task":task,"outcome":"lost","steps":[],"failure":LOST}),
         }
@@ -217,6 +259,34 @@ mod tests {
         json!({"dir":"event", "type":kind, "task":"a"})
     }
 
+    fn status(state: &State) -> Value {
+        serde_json::to_value(state.status()).unwrap()
+    }
+
+    #[test]
+    fn borrowed_status_preserves_the_exact_report_for_each_phase() {
+        let mut state = State::default();
+        assert_eq!(serde_json::to_string(&state.status()).unwrap(), r#"{"phase":"idle"}"#);
+        for phase in [
+            "working",
+            "waiting_for_user",
+            "paused",
+            "done",
+            "failed",
+            "stopped",
+            "lost",
+        ] {
+            for detail in [None, Some("คำตอบ \"ok\"\n".to_owned())] {
+                let view = state.select("a");
+                view.phase = phase;
+                view.detail = detail;
+                view.steps = vec!["Read \"file\"".to_owned()];
+                let previous = view.report(false);
+                assert_eq!(serde_json::to_string(&state.status()).unwrap(), previous.to_string());
+            }
+        }
+    }
+
     #[test]
     fn local_progress_exposes_only_the_fields_the_hub_shared() {
         let mut state = State::default();
@@ -229,14 +299,14 @@ mod tests {
         ] {
             state.apply(&event, &scrub);
         }
-        assert_eq!(state.status(), json!({"phase":"idle"}));
+        assert_eq!(status(&state), json!({"phase":"idle"}));
         for (kind, phase) in [
             ("confirm", "waiting_for_user"),
             ("paused", "paused"),
             ("failed", "failed"),
         ] {
             state.apply(&progress(kind), &scrub);
-            assert_eq!(state.status(), json!({"task":"a","phase":phase,"steps":[]}));
+            assert_eq!(status(&state), json!({"task":"a","phase":phase,"steps":[]}));
             assert!(!state.eligible("a"));
         }
     }
@@ -264,10 +334,10 @@ mod tests {
         state.apply(&progress("thinking"), &scrub);
         state.apply(&question, &scrub);
         assert!(!state.eligible("a"));
-        assert_eq!(state.status()["phase"], "paused");
+        assert_eq!(status(&state)["phase"], "paused");
         state.apply(&progress("resumed"), &scrub);
         assert!(state.eligible("a"));
-        assert!(state.status().get("waiting_for").is_none());
+        assert!(status(&state).get("waiting_for").is_none());
     }
 
     #[test]
@@ -290,7 +360,7 @@ mod tests {
             json!({"task":"a","steps":["Open"],"outcome":"lost","failure":LOST})
         );
         assert_eq!(
-            state.status(),
+            status(&state),
             json!({"task":"b","steps":[],"phase":"done","summary":"Saved"})
         );
     }
@@ -310,7 +380,7 @@ mod tests {
             json!({"task":"a","outcome":"failed","steps":[],"failure":"Missing (~/input.pdf)"})
         );
         state.apply(&progress("thinking"), &scrub);
-        assert_eq!(state.status(), json!({"task":"a","phase":"working","steps":[]}));
+        assert_eq!(status(&state), json!({"task":"a","phase":"working","steps":[]}));
         assert!(!state.eligible("a"));
         state.apply(&progress("stopped"), &scrub);
         assert_eq!(state.outcome("a"), json!({"task":"a","steps":[],"outcome":"stopped"}));

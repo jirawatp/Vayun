@@ -73,6 +73,12 @@ pub(super) struct Observation {
     toggles: HashSet<u64>,
 }
 
+const MAX_TREE_CHARS: usize = 512_000;
+
+fn within_tree_limit(text: &str) -> bool {
+    text.len() <= MAX_TREE_CHARS || (text.len() <= 4 * MAX_TREE_CHARS && text.chars().count() <= MAX_TREE_CHARS)
+}
+
 fn content(reply: &Value) -> Option<String> {
     let mut result = String::new();
     for block in reply["content"].as_array()? {
@@ -83,11 +89,11 @@ fn content(reply: &Value) -> Option<String> {
             result.push('\n');
         }
         result.push_str(block["text"].as_str()?);
-        if result.len() > 4 * 512_000 {
+        if result.len() > 4 * MAX_TREE_CHARS {
             return None;
         }
     }
-    (result.len() <= 512_000 || result.chars().count() <= 512_000).then_some(result)
+    within_tree_limit(&result).then_some(result)
 }
 
 fn plain(text: &str) -> String {
@@ -302,6 +308,21 @@ impl Observation {
             .is_some_and(|h| h.name("title").is_none_or(|name| name.as_str() == title))
     }
 
+    // The plan has already validated the app, window and every row of this raw
+    // tree. Only reuse the parsed bindings after a successful new read of the
+    // exact same bytes. Multi-block replies go through the full parser.
+    pub(super) fn identical_read(&self, reply: &Value) -> bool {
+        let Some([block]) = reply["content"].as_array().map(Vec::as_slice) else {
+            return false;
+        };
+        !self.raw.is_empty()
+            && ran(reply)
+            && block["type"] == "text"
+            && block["text"]
+                .as_str()
+                .is_some_and(|text| text == self.raw && within_tree_limit(text))
+    }
+
     // screen_change excludes the header and volatile IDs. A pending visual action
     // needs stronger evidence, including the document and every element binding.
     pub(super) fn same_document(&self, fresh: &Self) -> bool {
@@ -342,6 +363,49 @@ fn count(body: &str, text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_fresh_successful_text_read_can_reuse_the_parsed_tree() {
+        let tree = "Window 1, App: \"Notes\"\nTree: full\n7 button เลือก";
+        let good = json!({"outcome":"ran","is_error":false,"note":"","content":[{"type":"text","text":tree}]});
+        let old = Observation::read(&good, "Notes", true).unwrap();
+        assert!(old.identical_read(&good));
+        assert!(!Observation::read(&good, "Notes", false).unwrap().identical_read(&good));
+        for (field, value) in [
+            ("outcome", json!("not_run")),
+            ("is_error", json!(true)),
+            ("note", json!("review")),
+            ("content", json!([])),
+            ("content", json!([{"type":"image","text":tree}])),
+            (
+                "content",
+                json!([{"type":"text","text":tree},{"type":"text","text":"Blocked by: dialog"}]),
+            ),
+        ] {
+            let mut reply = good.clone();
+            reply[field] = value;
+            assert!(!old.identical_read(&reply));
+        }
+        for changed in [
+            tree.replace("Notes", "Other"),
+            tree.replace("7 button", "8 button"),
+            format!("{tree}\n"),
+        ] {
+            let mut reply = good.clone();
+            reply["content"][0]["text"] = changed.into();
+            assert!(!old.identical_read(&reply));
+        }
+    }
+
+    #[test]
+    fn tree_size_limit_counts_unicode_characters() {
+        let mut text = "ก".repeat(MAX_TREE_CHARS);
+        assert!(within_tree_limit(&text));
+        text.push('x');
+        assert!(!within_tree_limit(&text));
+        assert!(!within_tree_limit(&"x".repeat(MAX_TREE_CHARS + 1)));
+    }
 
     #[test]
     fn ascii_paths_match_the_unicode_rules() {

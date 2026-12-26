@@ -63,8 +63,8 @@ pub(super) fn parse(app: &str, raw: &[Value], allow: bool, scrub: &Scrubber) -> 
         if !(2..=6).contains(&options.len()) {
             return None;
         }
-        let mut branches = Vec::new();
-        let mut conditions = std::collections::HashSet::new();
+        let mut branches = Vec::with_capacity(options.len());
+        let mut conditions = std::collections::HashSet::with_capacity(options.len());
         for option in options {
             let when = text(&option["when"], 180)?;
             let action = parse_step(&option["action"])?;
@@ -80,12 +80,14 @@ pub(super) fn parse(app: &str, raw: &[Value], allow: bool, scrub: &Scrubber) -> 
         }));
     }
     for description in descriptions {
-        let normalized = folded(description);
-        if !tree::printable(description)
-            || scrub.text(description) != description
-            || inputs.iter().any(|(input, typed)| echoes(&normalized, input, *typed))
-        {
+        if !tree::printable(description) || scrub.text(description) != description {
             return None;
+        }
+        if !inputs.is_empty() {
+            let normalized = folded(description);
+            if inputs.iter().any(|(input, typed)| echoes(&normalized, input, *typed)) {
+                return None;
+            }
         }
     }
     Some((
@@ -165,5 +167,26 @@ impl Plan {
         *item = Item::Action(step);
         self.hints.choice = Some(index);
         self.capture(Stage::Recapture(frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_only_choices_still_scrub_descriptions_and_reject_equivalent_conditions() {
+        let action = json!({"kind":"click","element":1,"label":"Open","title":"Open",
+            "expect":{"kind":"tree_text","text":"Opened"}});
+        let check = |goal: &str, when: &str| {
+            let choice = json!({"kind":"choose","goal":goal,"options":[
+                {"when":"Straße","action":action}, {"when":when,"action":action}
+            ]});
+            parse("Notes", &[choice], true, &Scrubber::fixture()).is_some()
+        };
+        assert!(check("Pick one", "Other"));
+        assert!(!check("Pick one", "STRASSE"));
+        assert!(!check("Open /home/example/private/report.txt", "Other"));
+        assert!(!check("Pick one", "Open /home/example/private/report.txt"));
     }
 }

@@ -23,6 +23,32 @@ fn start(server: &mut Server<Vec<u8>>) {
 }
 
 #[test]
+fn borrowed_envelopes_keep_the_strict_frame_rules() {
+    let frame = br#"{"id":"ok","jsonrpc":"2.0","method":"tools/call","params":{"name":"task_status"}}"#;
+    let (method, id, params) = rpc::envelope(frame).unwrap();
+    assert_eq!(method, "tools/call");
+    assert_eq!(id, "ok");
+    assert_eq!(params["name"], "task_status");
+    for bad in [
+        r#"["2.0","ping",1,{}]"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":1,"id":2,"params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":1,"params":{"a":[{"x":1,"\u0078":2}]}}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":false,"params":{}}"#,
+        r#"{"jsonrpc":"2.0","method":"ping","id":null,"params":{}}"#,
+    ] {
+        assert!(rpc::envelope(bad.as_bytes()).is_none());
+        let mut s = server();
+        s.client(bad.as_bytes()).unwrap();
+        assert!(replies(&s)[0].get("error").is_some());
+    }
+    // Extensions and escaped method names keep working through the full parser.
+    let mut s = server();
+    s.client(br#"{"jsonrpc":"2.0","method":"p\u0069ng","extra":{},"id":7,"params":{}}"#)
+        .unwrap();
+    assert_eq!(replies(&s)[0]["result"], json!({}));
+}
+
+#[test]
 fn timer_expires_an_unanswered_start_and_eof_wakes_the_waiter() {
     let mut server = server();
     start(&mut server);
@@ -163,7 +189,7 @@ fn cancelled_start_cannot_approve_or_claim_the_next_reply() {
     s.app(json!({"type":"accepted","task":"early"})).unwrap();
     assert!(s.run.is_none());
     assert_eq!(replies(&s), vec![error(&json!(1), 0, "Request cancelled")]);
-    assert_eq!(s.state.status()["task"], "early");
+    assert_eq!(serde_json::to_value(s.state.status()).unwrap()["task"], "early");
 }
 
 #[test]
@@ -187,7 +213,7 @@ fn the_start_and_completion_deadlines_do_not_replay() {
     s.expire(Instant::now() + ACCEPT).unwrap();
     assert!(s.run.is_none());
     s.app(json!({"type":"accepted","task":"late"})).unwrap();
-    assert_eq!(s.state.status()["phase"], "idle");
+    assert_eq!(serde_json::to_value(s.state.status()).unwrap()["phase"], "idle");
     start(&mut s);
     s.app(json!({"type":"accepted","task":"a"})).unwrap();
     s.expire(Instant::now() + WAIT).unwrap();

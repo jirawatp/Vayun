@@ -76,7 +76,7 @@ pub(super) fn stdin(tx: Sender) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn write(mut writer: impl Write, message: &Value) -> io::Result<()> {
+pub(super) fn write(mut writer: impl Write, message: &impl serde::Serialize) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(message)?;
     bytes.push(b'\n');
     writer.write_all(&bytes)?;
@@ -89,13 +89,20 @@ struct Endpoint {
     token: String,
 }
 
+fn endpoint_path(file: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    // Match the desktop app. A missing override must not silently select
+    // another running profile. An explicitly empty file path fails closed.
+    file.or_else(|| home.filter(|s| !s.as_os_str().is_empty()).map(|p| p.join("mcp.json")))
+        .or_else(|| dirs::data_dir().map(|p| p.join("com.jirawatp.vayun/mcp.json")))
+}
+
 fn endpoint() -> Option<Endpoint> {
-    let path = std::env::var_os("VAYUN_MCP_FILE")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::data_dir().map(|p| p.join("com.jirawatp.vayun/mcp.json")))?;
+    let path = endpoint_path(
+        std::env::var_os("VAYUN_MCP_FILE").map(PathBuf::from),
+        std::env::var_os(crate::dev_home::VARIABLE).map(PathBuf::from),
+    )?;
     let file = std::fs::File::open(path).ok()?;
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(4097);
     file.take(4097).read_to_end(&mut data).ok()?;
     let ep: Endpoint = serde_json::from_slice(&data).ok()?;
     (data.len() <= 4096 && ep.port != 0 && !ep.token.is_empty()).then_some(ep)
@@ -116,7 +123,9 @@ impl Read for Reader {
 
 /// Prepare Winsock during process startup. No address, file access or connection before a tool call.
 fn prepare() -> Option<Socket> {
-    Socket::new(Domain::IPV4, Type::STREAM, None).ok()
+    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).ok()?;
+    socket.set_tcp_nodelay(true).ok()?;
+    Some(socket)
 }
 
 /// One reader for the lifetime of this process. No polling while idle. The
@@ -169,13 +178,12 @@ impl Link {
             generation,
         };
         let socket = link.socket.as_ref();
-        socket.set_nodelay(true).map_err(|_| UNAVAILABLE)?;
         socket
             .set_write_timeout(Some(remaining(deadline)?))
             .map_err(|_| UNAVAILABLE)?;
         write(socket, &json!({"token":ep.token})).map_err(|_| UNAVAILABLE)?;
         let mut reader = BufReader::new(Reader(link.socket.clone()));
-        let mut hello = Vec::new();
+        let mut hello = Vec::with_capacity(128);
         while !hello.ends_with(b"\n") {
             socket
                 .set_read_timeout(Some(remaining(deadline)?))
@@ -196,7 +204,7 @@ impl Link {
         Ok((link, reader))
     }
 
-    pub(super) fn send(&self, message: &Value) -> io::Result<()> {
+    pub(super) fn send(&self, message: &impl serde::Serialize) -> io::Result<()> {
         write(self.socket.as_ref(), message)
     }
 }
@@ -217,6 +225,18 @@ impl Drop for Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_profile_keeps_its_own_endpoint() {
+        let home = PathBuf::from("test-profile");
+        let explicit = PathBuf::from("override.json");
+        assert_eq!(
+            endpoint_path(Some(explicit.clone()), Some(home.clone())),
+            Some(explicit)
+        );
+        assert_eq!(endpoint_path(None, Some(home.clone())), Some(home.join("mcp.json")));
+        assert_eq!(endpoint_path(Some(PathBuf::new()), Some(home)), Some(PathBuf::new()));
+    }
 
     #[test]
     fn only_complete_bounded_frames_cross_the_pipe() {

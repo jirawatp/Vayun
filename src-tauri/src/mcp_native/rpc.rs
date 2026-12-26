@@ -88,6 +88,35 @@ pub(super) fn mode(value: &str) -> bool {
     matches!(value, "dry" | "act" | "guide")
 }
 
+// Common requests can borrow the method and version directly. Unknown fields
+// and escaped method names still go through Frame, including duplicate checks.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<'a> {
+    jsonrpc: &'a str,
+    method: &'a str,
+    id: Frame,
+    params: Frame,
+}
+
+pub(super) fn valid_id(id: &Value) -> bool {
+    id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 256)
+}
+
+pub(super) fn envelope(bytes: &[u8]) -> Option<(&str, Value, Value)> {
+    // Serde also accepts positional structs. JSON-RPC requires a map.
+    if bytes.first() != Some(&b'{') {
+        return None;
+    }
+    let Envelope {
+        jsonrpc,
+        method,
+        id: Frame(id),
+        params: Frame(params),
+    } = serde_json::from_slice(bytes).ok()?;
+    (jsonrpc == "2.0" && valid_id(&id)).then_some((method, id, params))
+}
+
 pub(super) fn tool(params: &mut Value, scope: Scope) -> Option<Tool> {
     let args = params
         .get_mut("arguments")
@@ -129,7 +158,7 @@ pub(super) fn ok(id: &Value, value: Value) -> Value {
 
 // A successful response carries the same JSON twice, once as escaped text.
 // Serialize the payload once. Only serde_json can supply the raw value below.
-pub(super) fn write_ok(writer: &mut impl Write, id: &Value, value: &Value) -> io::Result<()> {
+pub(super) fn write_ok(writer: &mut impl Write, id: &Value, value: &impl serde::Serialize) -> io::Result<()> {
     let payload = serde_json::to_string(value)?;
     let mut bytes = Vec::with_capacity(160 + 2 * payload.len());
     bytes.extend_from_slice(br#"{"jsonrpc":"2.0","id":"#);

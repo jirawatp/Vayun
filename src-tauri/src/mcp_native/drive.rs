@@ -98,6 +98,7 @@ struct Pending {
     wake: Option<Instant>,
     observe: bool,
     plan: Option<Plan>,
+    saved: Option<[u8; 32]>,
 }
 
 impl Drive {
@@ -140,6 +141,7 @@ impl Drive {
             wake: None,
             observe,
             plan,
+            saved: None,
         });
     }
 }
@@ -158,19 +160,39 @@ fn settings_path() -> Option<std::path::PathBuf> {
         .or_else(|| dirs::config_dir().map(|dir| dir.join("com.jirawatp.vayun/settings.json")))
 }
 
-fn preferences() -> Option<Selection> {
+fn settings_bytes() -> Option<Vec<u8>> {
     // The environment is fixed at process start. Never cache the file or its contents.
     static PATH: std::sync::LazyLock<Option<std::path::PathBuf>> = std::sync::LazyLock::new(settings_path);
     let file = match std::fs::File::open(PATH.as_ref()?) {
         Ok(file) => file,
-        Err(e) => return (e.kind() == io::ErrorKind::NotFound).then_some(Selection::Off),
+        Err(e) => return (e.kind() == io::ErrorKind::NotFound).then(|| b"{}".to_vec()),
     };
-    let mut data = Vec::new();
+    // The common case fits in one read. Still read through EOF and reject
+    // oversized files rather than trusting a potentially stale length.
+    let mut data = Vec::with_capacity(4096);
     if file.take(262145).read_to_end(&mut data).is_err() || data.len() > 262144 {
         return None;
     }
-    let rpc::Frame(s) = serde_json::from_slice(&data).ok()?;
+    Some(data)
+}
+
+fn selection_from(data: &[u8]) -> Option<Selection> {
+    let rpc::Frame(s) = serde_json::from_slice(data).ok()?;
     Selection::parse(&s)
+}
+
+// Scoped to the current plan. A fresh file read is mandatory even after a
+// same-length edit or an atomic replacement. Keep no copy of the settings.
+fn still_selected(data: &[u8], expected: &Selection, saved: &mut Option<[u8; 32]>) -> bool {
+    let sum = ring::digest::digest(&ring::digest::SHA256, data);
+    if saved.as_ref().is_some_and(|old| old.as_slice() == sum.as_ref()) {
+        return true;
+    }
+    if selection_from(data).as_ref() != Some(expected) {
+        return false;
+    }
+    *saved = sum.as_ref().try_into().ok();
+    true
 }
 
 fn content(id: &Value, status: Value, blocks: Vec<Value>) -> Value {
@@ -208,12 +230,15 @@ impl<W: Write> Server<W> {
             });
         }
         if let Request::Begin(goal, mode) = req {
-            let message = json!({"type":"begin","text":goal,"mode":mode});
+            let message = super::Command::Begin {
+                mode: &mode,
+                text: &goal,
+            };
             self.run = Some(Run {
                 id: id.clone(),
                 task: None,
                 wait: false,
-                begin_mode: Some(mode),
+                begin_mode: Some(mode.clone()),
                 deadline: Instant::now() + ACCEPT,
             });
             self.send(&message)?;
@@ -279,7 +304,7 @@ impl<W: Write> Server<W> {
                 if self.drive.uncertain {
                     return self.emit(refused(id, true, RECHECK));
                 }
-                let selection = preferences();
+                let selection = settings_bytes().as_deref().and_then(selection_from);
                 let can_choose =
                     self.drive.mode == "act" && matches!(selection, Some(Selection::External { vision: true, .. }));
                 let Some(plan) = selection
@@ -352,7 +377,7 @@ impl<W: Write> Server<W> {
         if Instant::now() >= p.deadline {
             return self.interrupt_plan();
         }
-        if preferences().as_ref() != Some(&plan.selection) {
+        if !settings_bytes().is_some_and(|data| still_selected(&data, &plan.selection, &mut p.saved)) {
             return self.end_drive("decision_changed");
         }
         match plan.advance(reply) {
@@ -580,6 +605,30 @@ impl<W: Write> Server<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn saved_settings_match_only_after_a_successful_strict_parse() {
+        let mut saved = None;
+        let data = br#"{"localDecisionModel":false}"#;
+        assert!(still_selected(data, &Selection::Off, &mut saved));
+        assert!(saved.is_some());
+        assert!(still_selected(data, &Selection::Off, &mut saved));
+        assert!(!still_selected(
+            br#"{"localDecisionModel":true }"#,
+            &Selection::Off,
+            &mut saved
+        ));
+        assert!(!still_selected(br#"{"a":1,"a":2}"#, &Selection::Off, &mut saved));
+        assert!(still_selected(br#"{"other":1}"#, &Selection::Off, &mut saved));
+        let a=br#"{"mcpEnabled":true,"localDecisionModel":true,"privateMode":false,"decisionProvider":"ollama","decisionModel":"a"}"#;
+        let mut b = a.to_vec();
+        b[a.len() - 3] = b'b';
+        let selected = selection_from(a).unwrap();
+        let mut plan = None;
+        assert!(still_selected(a, &selected, &mut plan));
+        assert!(!still_selected(&b, &selected, &mut plan));
+        assert!(!still_selected(&b, &selected, &mut plan));
+    }
+
     #[test]
     fn reservations_are_bounded_and_only_reset_on_acceptance() {
         let mut d = Drive::default();

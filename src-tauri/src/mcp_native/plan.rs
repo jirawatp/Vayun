@@ -364,6 +364,10 @@ impl Plan {
                 self.read(Stage::Recheck)
             }
             (Stage::Recheck, Some(reply)) => {
+                if self.before.as_ref().is_some_and(|old| old.identical_read(reply)) {
+                    // send still checks the selected target and risk before issuing input.
+                    return self.send();
+                }
                 let Some(fresh) = Observation::read(reply, &self.app, self.selection != Selection::Off) else {
                     return Next::Done(self.report(Some("vision_window_changed")));
                 };

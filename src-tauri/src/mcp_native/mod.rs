@@ -220,6 +220,24 @@ enum Phase {
     Ready,
 }
 
+// Serialize directly to a single wire frame, without building maps and
+// copying the full goal, mode and approval ID through serde_json::Value.
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Command<'a> {
+    Begin {
+        mode: &'a str,
+        text: &'a str,
+    },
+    RunTask {
+        mode: &'a str,
+        text: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        form_call: Option<String>,
+    },
+    Stop,
+}
+
 struct Server<W> {
     scope: Scope,
     drive: drive::Drive,
@@ -271,35 +289,46 @@ impl<W: Write> Server<W> {
         rpc::write_ok(&mut self.writer, id, &data)
     }
 
+    fn answer_status(&mut self, id: &Value) -> io::Result<()> {
+        rpc::write_ok(&mut self.writer, id, &self.state.status())
+    }
+
     fn client(&mut self, frame: &[u8]) -> io::Result<()> {
+        if let Some((method, id, params)) = rpc::envelope(frame) {
+            return self.request(method, &id, params);
+        }
         let Ok(rpc::Frame(mut request)) = serde_json::from_slice(frame) else {
             return self.emit(error(&Value::Null, -32700, "Parse error"));
         };
         let id = &request["id"];
         let params = &request["params"];
-        // Never advance a due poll ahead of a cancellation or stop in hand.
-        let control = request["method"] == "notifications/cancelled"
-            || (request["method"] == "tools/call" && params["name"] == "stop");
-        if !control {
-            self.expire_due()?;
-        }
-        if request["jsonrpc"] != "2.0"
-            || (request.get("id").is_some()
-                && !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 256)))
-        {
+        if request["jsonrpc"] != "2.0" || (request.get("id").is_some() && !rpc::valid_id(id)) {
             return self.emit(error(&Value::Null, -32600, "Invalid request"));
         }
         let Some(method) = request["method"].as_str() else {
+            self.expire_due()?;
             let outputs = self.forms.reply(&request);
             return self.outputs(outputs);
         };
         if id.is_null() {
+            if method != "notifications/cancelled" {
+                self.expire_due()?;
+            }
             match method {
                 "notifications/initialized" if self.phase == Phase::Initializing => self.phase = Phase::Ready,
                 "notifications/cancelled" => self.cancel(&params["requestId"])?,
                 _ => {}
             }
             return Ok(());
+        }
+        let params = request.get_mut("params").map(Value::take).unwrap_or(Value::Null);
+        self.request(request["method"].as_str().unwrap_or_default(), &request["id"], params)
+    }
+
+    fn request(&mut self, method: &str, id: &Value, mut params: Value) -> io::Result<()> {
+        // A stop in hand has priority over a due poll.
+        if method != "tools/call" || params["name"] != "stop" {
+            self.expire_due()?;
         }
         if self.drive.pending(id)
             || self.run.as_ref().is_some_and(|r| r.id == *id)
@@ -311,7 +340,7 @@ impl<W: Write> Server<W> {
         match method {
             "ping" => self.emit(result(id, json!({}))),
             "initialize" if self.phase == Phase::New => {
-                let Some(reply) = rpc::initialize(id, params, self.scope) else {
+                let Some(reply) = rpc::initialize(id, &params, self.scope) else {
                     return self.emit(error(id, -32602, "Invalid initialize parameters"));
                 };
                 self.can_ask = forms::supports(&params["capabilities"]);
@@ -320,20 +349,13 @@ impl<W: Write> Server<W> {
             }
             _ if self.phase != Phase::Ready => self.emit(error(id, -32600, "Initialize first")),
             "tools/list" => rpc::list(&mut self.writer, id, self.scope),
-            "tools/call" => {
-                // Move the validated arguments instead of cloning every branch of a plan.
-                let call = request
-                    .get_mut("params")
-                    .and_then(|params| rpc::tool(params, self.scope));
-                let id = &request["id"];
-                match call {
-                    Some(tool) => self.call(id, tool),
-                    None => self.emit(fail(
-                        id,
-                        "Invalid tool or arguments. For act, use one supported literal call or action version 1.",
-                    )),
-                }
-            }
+            "tools/call" => match rpc::tool(&mut params, self.scope) {
+                Some(tool) => self.call(id, tool),
+                None => self.emit(fail(
+                    id,
+                    "Invalid tool or arguments. For act, use one supported literal call or action version 1.",
+                )),
+            },
             _ => self.emit(error(id, -32601, "Method not found")),
         }
     }
@@ -371,7 +393,7 @@ impl<W: Write> Server<W> {
         }
         match tool {
             Tool::Drive(request) => self.drive_call(id, request),
-            Tool::Status => self.answer(id, self.state.status()),
+            Tool::Status => self.answer_status(id),
             Tool::Mode(mode) => {
                 if self.send(&json!({"type":"set_mode","mode":mode}))? {
                     return self.answer(id, json!({"mode":mode}));
@@ -382,12 +404,15 @@ impl<W: Write> Server<W> {
                 if self.run.is_some() || self.stop.is_some() || self.drive.active() {
                     return self.emit(fail(id, BUSY));
                 }
-                let mut message = json!({"type":"run_task","mode":task.mode,"text":task.text.trim()});
-                if task.wait && self.can_ask {
-                    if let Some(call) = self.forms.offer(id) {
-                        message["form_call"] = call.into();
-                    }
-                }
+                let message = Command::RunTask {
+                    mode: &task.mode,
+                    text: task.text.trim(),
+                    form_call: if task.wait && self.can_ask {
+                        self.forms.offer(id)
+                    } else {
+                        None
+                    },
+                };
                 self.run = Some(Run {
                     id: id.clone(),
                     task: None,
@@ -405,20 +430,20 @@ impl<W: Write> Server<W> {
                 self.interrupt_plan()?;
                 let outputs = self.forms.clear();
                 self.outputs(outputs)?;
-                if !self.send(&json!({"type":"stop"}))? {
+                if !self.send(&Command::Stop)? {
                     return self.emit(fail(id, UNAVAILABLE));
                 }
                 if self.state.busy() || self.run.is_some() {
                     self.stop = Some((id.clone(), Instant::now() + ACCEPT));
                     Ok(())
                 } else {
-                    self.answer(id, self.state.status())
+                    self.answer_status(id)
                 }
             }
         }
     }
 
-    fn send(&mut self, data: &Value) -> io::Result<bool> {
+    fn send(&mut self, data: &impl serde::Serialize) -> io::Result<bool> {
         if let Some(link) = &self.link {
             if link.send(data).is_ok() {
                 return Ok(true);
@@ -518,12 +543,11 @@ impl<W: Write> Server<W> {
             }
             return self.answer(&run.id, json!({"task":task,"mode":mode,"phase":phase}));
         }
-        let answer = if run.wait {
-            self.state.outcome(&task)
+        if run.wait {
+            self.answer(&run.id, self.state.outcome(&task))
         } else {
-            self.state.status()
-        };
-        self.answer(&run.id, answer)
+            self.answer_status(&run.id)
+        }
     }
 
     fn cancel(&mut self, id: &Value) -> io::Result<()> {
@@ -556,7 +580,7 @@ impl<W: Write> Server<W> {
 
     fn report_stop(&mut self) -> io::Result<()> {
         if let Some((id, _)) = self.stop.take() {
-            self.answer(&id, self.state.status())?;
+            self.answer_status(&id)?;
         }
         Ok(())
     }
