@@ -190,8 +190,10 @@ fn prepare() -> Option<Socket> {
 /// One reader for the lifetime of this process. No polling while idle. The
 /// stdin reader remains available for EOF and cancellation during authentication.
 pub(super) fn connector(tx: Sender, drive: bool, requests: Receiver<u64>) -> io::Result<()> {
-    let mut socket = prepare();
     std::thread::Builder::new().spawn(move || {
+        // Let discovery on stdin proceed while the connector initializes
+        // Winsock. Only this reader ever owns or consumes the socket.
+        let mut socket = prepare();
         while let Ok(generation) = requests.recv() {
             #[cfg(feature = "mcp-profiler")]
             super::profile::OPEN.finish(&super::profile::WAKE);

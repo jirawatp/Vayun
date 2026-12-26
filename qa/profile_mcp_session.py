@@ -11,7 +11,7 @@ from pathlib import Path
 from statistics import median
 import sys
 import tempfile
-from time import perf_counter_ns as now
+from time import perf_counter_ns as now, time_ns
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_mcp_decision import (BEGIN, BUILD, CASES, CHOICES, FIXED, FakeApp, Inbox, SCRIPTS, TOOLS,
@@ -84,8 +84,10 @@ async def trial(path, handoff, *, single=False):
 
             total = 1 if single else 4
             for _ in range(total):
+                wall = time_ns()
                 launched = now()
                 client = await launch(path, env, tools="handoff" if handoff else "drive")
+                created = now()
                 cleanup.push_async_callback(client.cleanup)
                 clients.append(client)
                 if handoff:
@@ -93,10 +95,20 @@ async def trial(path, handoff, *, single=False):
                 else:
                     await client.init({}, expected=TOOLS)
                 if single:
-                    mark("launch", launched, now())
+                    initialized = now()
+                    mark("launch", launched, initialized)
+                    mark("launch.create", launched, created)
+                    mark("launch.initialize", created, initialized)
                 assert await call(client, "first", "task_status") == {"phase": "idle"}
             await until(lambda: app.clients == total)
             snapshot(0)
+            if single:
+                # Split process creation at the Windows FILETIME boundary. Do not
+                # persist a PID or wall clock. Skip inconsistent clocks.
+                birth = (pids[client.proc.pid] - 116444736000000000) * 100 - wall
+                if 0 <= birth <= created - launched:
+                    mark("launch.before_birth", 0, birth)
+                    mark("launch.after_birth", launched + birth, created)
             for cycle in range(1, CYCLES + 1):
                 if handoff:
                     started = await call(client, "start_task", "run_task", text=BEGIN["text"], mode="dry", wait=False)

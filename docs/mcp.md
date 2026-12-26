@@ -29,6 +29,13 @@ the app running. To use them, open the desktop app and enable MCP. The first too
 connects to the app over 127.0.0.1 using a local token that Vayun manages. You do not need
 an API key for the connection. The desktop app still uses Python for its task agent and driver.
 
+In the Windows preview installer you can also point the client at
+`%LOCALAPPDATA%\Vayun\vayun-mcp.exe` with the same arguments, including
+`--mcp --tools drive` or `--mcp --tools handoff`. Expand the environment
+variable to an absolute path in clients such as Codex. This smaller program
+shares the desktop executable's Rust server and connects to the same Vayun
+app. Existing `vayun.exe --mcp` configurations keep working.
+
 **This preview removes the Python MCP server.** If your client already uses the app with
 `--mcp`, keep that command. If it points into a Python virtual environment, replace the
 command with the full path to the built app and pass `--mcp` as an argument. Reconnect to

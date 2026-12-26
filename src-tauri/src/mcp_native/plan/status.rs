@@ -1,7 +1,7 @@
 //! Optional plan hints. Only synthetic training examples persist between checks.
 //! A status never verifies an action or identifies its next target.
 use regex::Regex;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 const MAX_TREE: usize = 131_072;
@@ -9,13 +9,7 @@ static FULL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Tree: full\b")
 static PARTIAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?im)^[ \t]*Tree: *(?:diff|unchanged|unavailable)\b").unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\d+|\[\d+\])[\s\x1c-\x1f]+").unwrap());
-static IGNORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^(?:(?:text ?(?:field|box|area)|edit(?:able)?|password|input|combobox|search ?box|log)(?:$|[^\pL\pN_])",
-        r"|(?:document|list|group|region|pane) (?:history|log|ประวัติ))"
-    ))
-    .unwrap()
-});
+static LETTER_OR_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\pL\pN]").unwrap());
 static PRIVATE_PARENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:edit|log)|history|ประวัติ| log").unwrap());
 static STATUS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -28,21 +22,83 @@ static EXPLICIT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SHAREABLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z\u{e01}-\u{e3a}\u{e40}-\u{e4e} ]+(?: (?:100|[0-9]{1,2})%)?$").unwrap());
-static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"[a-z]{20}|(?:^|[^\pL\pN_])(?:password|passcode|secret|bearer|token|credential|key|pin|otp|code|login|",
-        r"email|address|account|card|phone|user|username|name|balance|payment|recipient|welcome|history|log)(?:$|[^\pL\pN_])",
-        r"|รหัส|คีย์|ความลับ|บัญชี|ชื่อ|ที่อยู่|โทรศัพท์|อีเมล|บัตร|ยอดเงิน|ประวัติ"
-    ))
-    .unwrap()
-});
 static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" *\d{1,3} *%$").unwrap());
-static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:^|[^\pL\pN_])(?:not|no|never|cannot|error|failed|unable)(?:$|[^\pL\pN_])|ไม่|ผิดพลาด|ล้มเหลว").unwrap()
-});
+
+// Use the same Unicode categories as the original three boundary patterns.
+// In particular, an alphabetic mark need not be a Letter. Only a candidate
+// word adjacent to non-ASCII text needs the full Unicode matcher.
+fn word_char(c: char) -> bool {
+    if c.is_ascii() {
+        c.is_ascii_alphanumeric() || c == '_'
+    } else {
+        LETTER_OR_NUMBER.is_match(c.encode_utf8(&mut [0; 4]))
+    }
+}
+
+fn contains_word(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|&word| {
+        text.match_indices(word)
+            .any(|(at, _)| !text[..at].ends_with(word_char) && !text[at + word.len()..].starts_with(word_char))
+    })
+}
+
+#[rustfmt::skip]
+const FIELDS: &[&str] = &[
+    "textfield", "text field", "textbox", "text box", "textarea", "text area", "edit", "editable",
+    "password", "input", "combobox", "search box", "searchbox", "log",
+];
+
+fn ignored(lower: &str) -> bool {
+    FIELDS.iter().any(|&field| {
+        lower
+            .strip_prefix(field)
+            .is_some_and(|tail| !tail.starts_with(word_char))
+    }) || lower.split_once(' ').is_some_and(|(role, tail)| {
+        matches!(role, "document" | "list" | "group" | "region" | "pane")
+            && ["history", "log", "ประวัติ"]
+                .iter()
+                .any(|&prefix| tail.starts_with(prefix))
+    })
+}
+
+#[rustfmt::skip]
+const PRIVATE_WORDS: &[&str] = &[
+    "password", "passcode", "secret", "bearer", "token", "credential", "key", "pin", "otp", "code", "login",
+    "email", "address", "account", "card", "phone", "user", "username", "name", "balance", "payment", "recipient",
+    "welcome", "history", "log",
+];
+#[rustfmt::skip]
+const PRIVATE_FRAGMENTS: &[&str] = &[
+    "รหัส", "คีย์", "ความลับ", "บัญชี", "ชื่อ", "ที่อยู่", "โทรศัพท์", "อีเมล", "บัตร", "ยอดเงิน", "ประวัติ",
+];
+const NEGATIVE_WORDS: &[&str] = &["not", "no", "never", "cannot", "error", "failed", "unable"];
+const NEGATIVE_FRAGMENTS: &[&str] = &["ไม่", "ผิดพลาด", "ล้มเหลว"];
+
+fn sensitive(lower: &str) -> bool {
+    lower.split(|c: char| !c.is_ascii_lowercase()).any(|s| s.len() >= 20)
+        || contains_word(lower, PRIVATE_WORDS)
+        || PRIVATE_FRAGMENTS.iter().any(|&word| lower.contains(word))
+}
+
+fn negative(label: &str) -> bool {
+    contains_word(label, NEGATIVE_WORDS) || NEGATIVE_FRAGMENTS.iter().any(|&word| label.contains(word))
+}
 
 fn whitespace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+}
+
+fn numbered_field(head: &str) -> Option<&str> {
+    let (prefix, tail) = head.split_once(whitespace)?;
+    if !prefix.is_ascii() {
+        // The legacy driver also accepts non-ASCII decimal numbers.
+        return NUMBER.find(head).map(|m| &head[m.end()..]);
+    }
+    let digits = prefix
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(prefix);
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| tail.trim_start_matches(whitespace))
 }
 
 fn collapse(text: &str) -> String {
@@ -72,14 +128,14 @@ fn labels(tree: &str, explicit: bool) -> Option<BTreeSet<String>> {
         excluded = None;
         // Even an overlong or unnumbered row can be a private parent.
         let head = prefix(stripped, 160);
-        let number = NUMBER.find(head);
-        let field = number.map_or(head, |m| &head[m.end()..]);
+        let numbered = numbered_field(head);
+        let field = numbered.unwrap_or(head);
         let lower = field.to_lowercase();
-        if IGNORE.is_match(&lower) || (explicit && PRIVATE_PARENT.is_match(prefix(&lower, 32))) {
+        if ignored(&lower) || (explicit && PRIVATE_PARENT.is_match(prefix(&lower, 32))) {
             excluded = Some(depth);
             continue;
         }
-        if number.is_none() || head.len() != stripped.len() || field.contains('|') {
+        if numbered.is_none() || head.len() != stripped.len() || field.contains('|') {
             continue;
         }
         if explicit {
@@ -87,7 +143,7 @@ fn labels(tree: &str, explicit: bool) -> Option<BTreeSet<String>> {
             let label = field[role.end()..].trim_matches(whitespace);
             if (2..=80).contains(&label.chars().count())
                 && SHAREABLE.is_match(label)
-                && !SENSITIVE.is_match(&label.to_ascii_lowercase())
+                && !sensitive(&label.to_ascii_lowercase())
             {
                 labels.insert(label.to_owned());
             }
@@ -187,25 +243,55 @@ const EXAMPLES: [(&str, &[&str]); 4] = [
     ]),
 ];
 
-type Trigrams = HashSet<[char; 3]>;
+// Keep a compact sorted set per training example. These immutable examples
+// are read on every hint and last for the entire MCP session.
+type Trigrams = Box<[[char; 3]]>;
 static MODEL: LazyLock<[Vec<Trigrams>; 4]> =
     LazyLock::new(|| EXAMPLES.map(|(_, examples)| examples.iter().map(|s| trigrams(s)).collect()));
 
 fn trigrams(text: &str) -> Trigrams {
-    let padded: Vec<_> = std::iter::once('^').chain(text.chars()).chain(['$']).collect();
-    padded.windows(3).map(|t| [t[0], t[1], t[2]]).collect()
+    let mut grams = Vec::with_capacity(text.chars().count());
+    let mut padded = text.chars().chain(['$']);
+    let mut left = '^';
+    let mut middle = padded.next().unwrap();
+    for right in padded {
+        grams.push([left, middle, right]);
+        (left, middle) = (middle, right);
+    }
+    grams.sort_unstable();
+    grams.dedup();
+    grams.into_boxed_slice()
+}
+
+fn common(mut a: &[[char; 3]], mut b: &[[char; 3]]) -> usize {
+    use std::cmp::Ordering;
+    let mut n = 0;
+    while let (Some(x), Some(y)) = (a.first(), b.first()) {
+        match x.cmp(y) {
+            Ordering::Less => a = &a[1..],
+            Ordering::Greater => b = &b[1..],
+            Ordering::Equal => {
+                n += 1;
+                a = &a[1..];
+                b = &b[1..];
+            }
+        }
+    }
+    n
 }
 
 fn predict(label: &str) -> &'static str {
-    let features = trigrams(&PERCENT.replace(label, ""));
+    let features = if label.ends_with('%') {
+        trigrams(&PERCENT.replace(label, ""))
+    } else {
+        trigrams(label)
+    };
     let (mut state, mut best, mut second) = ("unknown", 0.0_f64, 0.0_f64);
     for ((name, _), examples) in EXAMPLES.into_iter().zip(MODEL.iter()) {
         // Sørensen–Dice similarity to the closest example in each class.
         let score = examples
             .iter()
-            .map(|example| {
-                2.0 * features.intersection(example).count() as f64 / (features.len() + example.len()) as f64
-            })
+            .map(|example| 2.0 * common(&features, example) as f64 / (features.len() + example.len()) as f64)
             .fold(0.0, f64::max);
         if score > best {
             (state, best, second) = (name, score, best);
@@ -214,7 +300,7 @@ fn predict(label: &str) -> &'static str {
         }
     }
     let threshold = if state == "ready" { 0.86 } else { 0.74 };
-    if best < threshold || best - second < 0.12 || (matches!(state, "ready" | "loading") && NEGATIVE.is_match(label)) {
+    if best < threshold || best - second < 0.12 || (matches!(state, "ready" | "loading") && negative(label)) {
         return "unknown";
     }
     state
@@ -248,6 +334,112 @@ mod tests {
     use super::*;
 
     const BASE: &str = "Window 0, App: \"Demo\"\nTree: full\n1 button Save\n";
+
+    #[test]
+    fn numbered_rows_retain_the_original_unicode_grammar() {
+        for index in [
+            "", "00", "1", "[5]", "[๕]", "３", "[1๕]", "1.5", "[9", "5]", "[]", "²", "i",
+        ] {
+            for gap in [
+                "",
+                "\t",
+                " ",
+                "  ",
+                "\n",
+                "\u{1c}\u{1f}",
+                "\u{200b}",
+                "\u{202f}",
+                "\u{3000} ",
+            ] {
+                let row = format!("{index}{gap}status Ready");
+                let expected = NUMBER.find(&row).map(|m| &row[m.end()..]);
+                assert_eq!(numbered_field(&row), expected, "{row:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn private_fields_and_negative_matches_retain_the_original_boundaries() {
+        let ignore = Regex::new(concat!(
+            r"^(?:(?:text ?(?:field|box|area)|edit(?:able)?|password|input|combobox|search ?box|log)(?:$|[^\pL\pN_])",
+            r"|(?:document|list|group|region|pane) (?:history|log|ประวัติ))"
+        ))
+        .unwrap();
+        let secret = Regex::new(concat!(
+            r"[a-z]{20}|(?:^|[^\pL\pN_])(?:password|passcode|secret|bearer|token|credential|key|pin|otp|code|login|",
+            r"email|address|account|card|phone|user|username|name|balance|payment|recipient|welcome|history|log)(?:$|[^\pL\pN_])",
+            r"|รหัส|คีย์|ความลับ|บัญชี|ชื่อ|ที่อยู่|โทรศัพท์|อีเมล|บัตร|ยอดเงิน|ประวัติ"
+        )).unwrap();
+        let neg =
+            Regex::new(r"(?:^|[^\pL\pN_])(?:not|no|never|cannot|error|failed|unable)(?:$|[^\pL\pN_])|ไม่|ผิดพลาด|ล้มเหลว")
+                .unwrap();
+        let check = |s: &str| {
+            assert_eq!(ignored(s), ignore.is_match(s), "parent {s:?}");
+            assert_eq!(sensitive(s), secret.is_match(s), "private {s:?}");
+            assert_eq!(negative(s), neg.is_match(s), "negative {s:?}");
+        };
+        for word in [
+            FIELDS,
+            PRIVATE_WORDS,
+            PRIVATE_FRAGMENTS,
+            NEGATIVE_WORDS,
+            NEGATIVE_FRAGMENTS,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for edge in [
+                "", " ", ".", "_", "1", "a", "ก", "๓", "Ⅳ", "中", "☀", "\u{301}", "\u{345}", "\u{200d}",
+            ] {
+                check(&format!("{word}{edge}"));
+                check(&format!("{edge}{word}"));
+                check(&format!("x{word}{edge}{word}"));
+            }
+        }
+        for role in ["document", "list", "group", "region", "pane", "text", "listbox"] {
+            for suffix in [
+                "log",
+                "history item",
+                "ประวัติส่วนตัว",
+                "  history",
+                "logs",
+                "logging",
+                "saved",
+            ] {
+                check(&format!("{role} {suffix}"));
+            }
+        }
+        for n in [19, 20, 21] {
+            check(&format!("พร้อม {} พร้อม", "x".repeat(n)));
+        }
+    }
+
+    #[test]
+    fn compact_model_preserves_every_example_and_intersection_count() {
+        use std::collections::HashSet;
+        let reference = |s: &str| {
+            let padded: Vec<_> = std::iter::once('^').chain(s.chars()).chain(['$']).collect();
+            padded.windows(3).map(|w| [w[0], w[1], w[2]]).collect::<HashSet<_>>()
+        };
+        let mut sets: Vec<_> = EXAMPLES
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .map(|text| reference(text))
+            .collect();
+        let mut compact: Vec<&[[char; 3]]> = MODEL.iter().flatten().map(AsRef::as_ref).collect();
+        let extra = ["", "x", "aaaaaa", "ababab", "กำลังโหลด", "๑๒", "🌕", "เ\u{345}"];
+        let samples = extra.map(trigrams);
+        sets.extend(extra.map(reference));
+        compact.extend(samples.iter().map(AsRef::as_ref));
+        assert_eq!(sets.len(), compact.len());
+        for (i, set) in sets.iter().enumerate() {
+            assert_eq!(set.len(), compact[i].len());
+            assert!(compact[i].iter().all(|g| set.contains(g)));
+            for (j, other) in sets.iter().enumerate() {
+                assert_eq!(common(compact[i], compact[j]), set.intersection(other).count());
+            }
+        }
+    }
 
     #[test]
     fn synthetic_examples_stay_in_sync_with_the_bridge() {

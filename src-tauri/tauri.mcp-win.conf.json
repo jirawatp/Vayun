@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../build/launcher/vayun-mcp.exe": "vayun-mcp.exe"
+    }
+  }
+}

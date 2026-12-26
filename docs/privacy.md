@@ -2,6 +2,19 @@
 
 # Privacy: what leaves your computer
 
+Windows installers also put `vayun-mcp.exe` next to `vayun.exe`. This smaller
+stdio entry point uses the same loopback token and permissions. It has no
+separate key store. Installing the package does not edit client configuration.
+
+The optional developer test in `qa/check_windows_decision.py` creates a
+temporary Vayun profile and WebView data under `build/`. The local case uses
+a fixed sample window. With explicit permission the online cases send the
+sample status or sample window image and option descriptions to OpenAI using
+the existing decision credential. They can incur API charges. The JSON report
+contains counts, timing, decisions and dimensions. It excludes images, keys
+and recognized text. The test closes its own processes and requests removal
+of the temporary profile on exit.
+
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
