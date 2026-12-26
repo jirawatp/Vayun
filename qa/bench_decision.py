@@ -1,4 +1,4 @@
-"""Measure only the offline classifier, never a model service or the real desktop.
+"""Measure the offline Python reference classifier, never a model service or the real desktop.
 
 Small labelled examples below differ from training phrases. The counts describe
 this synthetic set alone. Timings include filtering both accessibility trees.
@@ -11,7 +11,7 @@ from time import perf_counter
 import tracemalloc
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from openskydive_bridge import decision_model
+from tests.mcp_reference import decision_model
 
 
 CASES = {

@@ -2,7 +2,7 @@
 
 import pytest
 
-from openskydive_bridge.decision_model import classify
+from .mcp_reference.decision_model import classify
 
 
 @pytest.mark.parametrize(("row", "state"), [

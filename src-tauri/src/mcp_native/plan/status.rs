@@ -151,7 +151,7 @@ pub(super) fn external_labels(before: &str, after: &str, typed: &[String]) -> Ve
     fresh.into_iter().map(|(_, label)| label).collect()
 }
 
-// Keep the examples in sync with decision_model.py, including its negative examples.
+// Keep the examples in sync with the test-only Python reference, including negative examples.
 #[rustfmt::skip]
 const EXAMPLES: [(&str, &[&str]); 4] = [
     ("loading", &[
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn synthetic_examples_stay_in_sync_with_the_bridge() {
-        let bridge = include_str!("../../../../bridge/openskydive_bridge/decision_model.py");
+        let bridge = include_str!("../../../../bridge/tests/mcp_reference/decision_model.py");
         let (_, examples) = bridge.split_once("_EXAMPLES = {").unwrap();
         let (examples, _) = examples.split_once('}').unwrap();
         let quoted = examples.split('"').skip(1).step_by(2);

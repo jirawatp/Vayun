@@ -19,9 +19,9 @@ from mcp.types import ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, Field
 
 from openskydive_bridge.app_paths import APP_ID
-from openskydive_bridge.decision_model import BUILTIN, DecisionChoice, Selection
 
 from .app_link import AppLink, mcp_file, read_endpoint
+from .decision_model import BUILTIN, DecisionChoice, Selection
 from .mcp_forms import Ask
 from .remote_control import BadRequest, RemoteControl, StepResult
 

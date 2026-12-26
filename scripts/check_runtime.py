@@ -15,7 +15,7 @@ from openskydive_bridge.doctor import runtime_problem
 # The reference implementation lives only in tests. Check the package found on
 # the runtime's own import path, including stale files in a staged application.
 # The driver's computer_use_mcp package is independent and still required.
-for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_state", "app_link"):
+for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_state", "app_link", "decision_model"):
     if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
         sys.exit(f"Retired Python MCP module in the bridge package: {module}")
 

@@ -68,6 +68,20 @@ impl Agent {
 
     pub fn send(&self, line: &str) {
         let command = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
+        // Closing an overlay can send voice-off before anything has run. Reply
+        // exactly as an uninitialized voice session would, without starting one.
+        // A running bridge must handle its own voice teardown and usage totals.
+        if command["type"] == "set_live_voice"
+            && command["on"] == false
+            && !self.is_busy()
+            && self.running.lock().unwrap().is_none()
+        {
+            (self.sink)(
+                r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":""}"#
+                    .to_owned(),
+            );
+            return;
+        }
         let opening = turns_voice_on(&command);
         if !self.is_busy() && self.stale.swap(false, Ordering::SeqCst) {
             self.replace(opening);

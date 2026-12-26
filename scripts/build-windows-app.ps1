@@ -11,7 +11,7 @@ if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json'
 }
 # Tauri copies current resources incrementally. Clear only retired generated
-# files so an older target directory cannot put the Python MCP server back.
+# files so an older target cannot put retired MCP code back into the app.
 $Staged = $Root
 foreach ($Part in 'src-tauri', 'target', 'release', 'bridge', 'openskydive_bridge') {
     $Staged = Join-Path $Staged $Part
@@ -21,7 +21,7 @@ foreach ($Part in 'src-tauri', 'target', 'release', 'bridge', 'openskydive_bridg
     }
 }
 if ((Split-Path -Leaf $Staged) -eq 'openskydive_bridge' -and (Test-Path -LiteralPath $Staged -PathType Container)) {
-    foreach ($Module in 'app_link','remote_control','remote_state','mcp_forms','mcp_plan','mcp_server') {
+    foreach ($Module in 'app_link','remote_control','remote_state','mcp_forms','mcp_plan','mcp_server','decision_model') {
         $Source = Join-Path $Root "bridge/openskydive_bridge/$Module.py"
         $Copy = Join-Path $Staged "$Module.py"
         if (!(Test-Path -LiteralPath $Source) -and (Test-Path -LiteralPath $Copy -PathType Leaf)) {

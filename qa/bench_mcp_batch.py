@@ -16,7 +16,7 @@ from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from tests.mcp_reference.app_link import AppLink, Endpoint
-from openskydive_bridge.decision_model import DecisionChoice
+from tests.mcp_reference.decision_model import DecisionChoice
 from openskydive_bridge.driver import Driving
 from tests.mcp_reference.mcp_server import build_server, tool_sets
 from openskydive_bridge.protocol import Event, StepAnswer

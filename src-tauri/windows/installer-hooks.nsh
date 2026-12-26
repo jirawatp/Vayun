@@ -1,5 +1,18 @@
 ; Hooks into the NSIS installer that Tauri builds (bundle.windows.nsis.installerHooks in tauri.conf.json).
 ;
+; In-place updates copy new files over the old installation. Remove only
+; former Vayun sources that are no longer distributed. Preserve runtime
+; packages, models and user data.
+!macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\bridge\openskydive_bridge\app_link.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\remote_control.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\remote_state.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\mcp_forms.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\mcp_plan.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\mcp_server.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\decision_model.py"
+!macroend
+
 ; Uninstalling removes the webview's own data (EBWebView, about 30 MB in %LOCALAPPDATA%\<bundle id>), which only
 ; this app uses. Tauri's uninstaller removes it only when "Delete the application data" is ticked, together with
 ; the run logs. The in-app update runs no uninstaller, and the uninstaller gets /UPDATE only from an update, so the

@@ -10,10 +10,10 @@ import pytest
 pytest.importorskip("mcp")
 
 from openskydive_bridge import plan_runner
-from openskydive_bridge.decision_model import BUILTIN, DecisionChoice, external_labels
 
 from .fake_app import until
 from .mcp_reference import remote_control
+from .mcp_reference.decision_model import BUILTIN, DecisionChoice, external_labels
 from .mcp_reference.mcp_server import decision_provider
 from .test_mcp_plan import CLICK, FIRST, NEXT, READ, SECOND, answer, initial, running, tree
 from .test_mcp_server import returned

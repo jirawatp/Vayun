@@ -46,7 +46,7 @@ class WindowsRuntime(unittest.TestCase):
             path = SCRIPTS / "check_runtime.py"
             with self.assertRaisesRegex(SystemExit, "reached the agent checks"):
                 runpy.run_path(str(path))
-            for name in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_state", "app_link"):
+            for name in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_state", "app_link", "decision_model"):
                 with self.subTest(name):
                     stale = Path(folder, name + ".py")
                     stale.write_text("raise AssertionError('retired module imported')", encoding="utf-8")
@@ -54,6 +54,20 @@ class WindowsRuntime(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "Retired Python MCP module.*" + name):
                         runpy.run_path(str(path))
                     stale.unlink()
+
+    def test_in_place_updates_remove_only_the_retired_bridge_modules(self) -> None:
+        root = SCRIPTS.parent
+        hooks = (root / "src-tauri/windows/installer-hooks.nsh").read_text(encoding="utf-8")
+        self.assertIn("!macro NSIS_HOOK_POSTINSTALL", hooks)
+        post = hooks.split("!macro NSIS_HOOK_POSTINSTALL", 1)[1].split("!macroend", 1)[0]
+        retired = {"app_link", "remote_control", "remote_state", "mcp_forms", "mcp_plan", "mcp_server", "decision_model"}
+        expected = {rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}.py"' for name in retired}
+        self.assertEqual({line.strip() for line in post.splitlines() if line.strip().startswith("Delete")}, expected)
+        self.assertNotIn("RMDir", post)
+        stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
+        for name in retired:
+            self.assertFalse((root / "bridge/openskydive_bridge" / (name + ".py")).exists())
+            self.assertIn(f"'{name}'", stage)
 
     def test_websockets_is_not_uninstalled_on_windows(self) -> None:
         # left-out-unless-mlx.txt lists websockets for the Linux and Intel Mac runtimes, which bundle no Cloud voice.

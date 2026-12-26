@@ -10,7 +10,7 @@ BRIDGE = Path(__file__).resolve().parents[1]
 
 
 def test_reference_server_is_outside_the_runtime_package():
-    for module in ("mcp_server", "mcp_forms", "mcp_plan", "remote_control", "remote_state", "app_link"):
+    for module in ("mcp_server", "mcp_forms", "mcp_plan", "remote_control", "remote_state", "app_link", "decision_model"):
         assert find_spec(f"openskydive_bridge.{module}") is None
     build = tomllib.loads((BRIDGE / "pyproject.toml").read_text(encoding="utf-8"))
     project = build["project"]

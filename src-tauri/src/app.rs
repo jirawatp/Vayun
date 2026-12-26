@@ -137,6 +137,18 @@ pub(crate) fn background_input_env(windows: bool, enabled: bool) -> Option<(Stri
     windows.then(|| ("VAYUN_BACKGROUND_INPUT".into(), value.into()))
 }
 
+/// In MCP mode the Rust server can answer discovery and status on its own.
+/// Speech and explicit preloading still need the bridge before the first task.
+fn defer_bridge(settings: &Settings, env_fake: bool) -> bool {
+    settings.mcp_enabled
+        && !env_fake
+        && !settings.model.is_demo()
+        && settings.brain().is_none()
+        && !settings.mic_on
+        && !settings.early_start
+        && settings.voice_on != Some(true)
+}
+
 /// How to start the bridge for `settings`, before any key is added. Choosing the Demo model
 /// starts the scripted agent (`--fake`), as `scripts/start.sh --demo` does: no model, no
 /// network and no clicks, so no key is looked up for it.
@@ -163,12 +175,7 @@ fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, wi
     invocation.env.push(crate::brain::choice_env(settings));
     // Drive has its own desktop connection. Load the built-in agent on demand for
     // MCP starts, except when a voice session needs its short first response.
-    let defer = settings.mcp_enabled
-        && !fake
-        && settings.brain().is_none()
-        && !settings.mic_on
-        && !settings.early_start
-        && settings.voice_on != Some(true);
+    let defer = defer_bridge(settings, env_fake);
     invocation.env.push(("VAYUN_DEFER_AGENT".into(), if defer { "1" } else { "0" }.into()));
     invocation.env.push(("PYTHONUNBUFFERED".into(), "1".into()));
     invocation
@@ -196,15 +203,23 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
     invocation
 }
 
-/// Starts the bridge ahead of the first command, off the main thread: finding the key may ask the login shell.
-// ponytail: after a settings change during a task, the new bridge starts with the next command, not at the task's end
+/// Prepare a bridge off the main thread when the current mode needs a warm start.
+/// If a task is active, Agent::restart postpones bridge replacement until the next task.
 fn start_bridge(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let core = app.state::<Core>();
         let settings = core.store.load();
-        core.agent.start(|invocation| has_what_it_needs(&settings, invocation));
+        prepare_bridge(&core.agent, &settings, demo_from_env());
     });
+}
+
+fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
+    // Check before Agent::start constructs an invocation and looks up credentials.
+    // Agent::send reads current settings and starts the bridge on first use.
+    if !defer_bridge(settings, env_fake) {
+        agent.start(|invocation| has_what_it_needs(settings, invocation));
+    }
 }
 
 /// Whether the bridge gets the key, or the server's address, its agent needs. One started without it would keep
@@ -2823,6 +2838,42 @@ mod tests {
     }
 
     #[test]
+    fn idle_mcp_skips_bridge_setup_until_the_first_real_command() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let home = tempfile::tempdir().unwrap();
+        let agent = Agent::new(
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                Invocation::bridge(home.path(), false, cfg!(windows))
+            },
+            Arc::new(|_| {}),
+        );
+        let mcp = Settings { mcp_enabled: true, ..configured_model() };
+        prepare_bridge(&agent, &mcp, false);
+        agent.restart();
+        prepare_bridge(&agent, &mcp, false);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "idle startup or settings reload asked for an invocation");
+        // A first task must still try to start the bridge. This directory has no interpreter.
+        agent.send(r#"{"dir":"command","type":"drive","task":"first","text":"Dry run","mode":"act"}"#);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!agent.is_busy());
+    }
+
+    #[test]
+    fn idle_mcp_closing_the_overlay_acknowledges_voice_off_without_launching_python() {
+        let (tx, rx) = mpsc::channel();
+        let agent = Agent::new(|| panic!("voice off started Python"), Arc::new(move |line| tx.send(line).unwrap()));
+        agent.send(r#"{"dir":"command","type":"set_live_voice","on":false,"why":"overlay_closed"}"#);
+        let event: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(event, serde_json::json!({
+            "dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":""
+        }));
+        assert!(!agent.is_busy());
+    }
+
+    #[test]
     fn mcp_starts_without_the_builtin_agent_unless_voice_is_active() {
         let deferred = |settings: &Settings| {
             invocation_for(settings, std::path::Path::new("/bridge"), false, false)
@@ -2832,6 +2883,7 @@ mod tests {
         };
         let mcp = Settings { mcp_enabled: true, ..configured_model() };
         assert!(deferred(&mcp));
+        assert!(!defer_bridge(&mcp, true));
         assert!(!deferred(&configured_model()));
         assert!(!deferred(&Settings { mcp_enabled: true, ..Settings::default() }));
         assert!(!deferred(&Settings { mic_on: true, ..mcp.clone() }));
