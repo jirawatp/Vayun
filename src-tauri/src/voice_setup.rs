@@ -1,5 +1,8 @@
 //! What cloud voice needs before it can be turned on: a key for the picked provider and two local speech models.
-//! The bridge's Python knows where the models go and fetches them (`openskydive_bridge.voice_models`).
+//! The bridge still owns downloads. Standard Windows bundles check local status in Rust.
+
+#[cfg(windows)]
+mod packaged;
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -115,8 +118,13 @@ pub struct Models {
     pub problem: Option<String>,
 }
 
-/// Which models are missing, as the bridge's Python sees it.
+/// Use local metadata when the packaged layout is known. Keep the original
+/// probe for custom interpreters, relative overrides and other platforms.
 pub fn models(bridge_dir: &Path) -> Result<Models, String> {
+    #[cfg(windows)]
+    if let Some(models) = packaged::inspect(bridge_dir, |key| std::env::var_os(key)) {
+        return Ok(models);
+    }
     let output = login_env::output_within(command(bridge_dir, false), MODELS_TIMEOUT).ok_or(NO_ANSWER)?;
     output
         .lines()

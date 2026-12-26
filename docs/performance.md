@@ -2,6 +2,17 @@
 
 # Local execution and performance
 
+## Windows voice status
+
+The packaged voice status check ran against a temporary profile with
+neither speech model present. One interpreter probe returned 135,013,862
+missing bytes in 149.231 ms. The in-process Rust check returned the same
+result in 0.475 ms on the first call. The median of 30 further calls was
+0.172 ms and p95 was 0.311 ms. The original process was launched only
+once. No microphone, model, credential or network operation was required.
+These figures cover only the setup check.
+See the [test commands](../qa/foreground/README.md).
+
 ## Foreground Drive on Windows
 
 The [foreground measurements](../qa/foreground/README.md) separate first

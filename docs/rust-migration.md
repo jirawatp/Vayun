@@ -6,6 +6,17 @@
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Do not begin the next removal until the previous stage passes every release gate.
 
+### Windows voice model status
+
+The [packaged voice check](../src-tauri/src/voice_setup/packaged.rs) reads
+file metadata in the normal Windows runtime and local model directories.
+Opening the bar or voice settings no longer requires starting Python just to
+calculate the missing download size in that layout. Source checkouts,
+nonstandard packages, missing dependencies and relative overrides retain
+the interpreter probe. The bridge owns downloads and inference. The
+existing microphone, credential and settings checks still run, including
+the second check before resuming a previously enabled voice.
+
 ### Windows foreground Drive
 
 For a local Windows build run `scripts/build-windows-app.ps1 -WithRuntime -NativeDrive`

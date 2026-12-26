@@ -37,3 +37,14 @@ local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_pea
 2026-12-26T21:27:07,real-repeat-agent,passed,10,1920,1.0,1.09,60.4
 2026-12-26T21:27:41,real-repeat-drive,passed,10,1920,0.8,1.06,60.0
 2026-12-26T21:28:15,real-repeat-pipe,passed,10,1920,1.2,1.53,114.0
+2026-12-26T21:33:19,real-pack,passed,10,1920,282.7,262.91,234.3
+2026-12-26T21:33:25,real-preflight,passed,10,1920,1.1,0.95,70.4
+2026-12-26T21:34:51,real-install,passed,10,1920,82.5,69.03,59.2
+2026-12-26T21:35:51,real-runtime,passed,10,1920,21.8,10.97,660.4
+2026-12-26T21:35:53,real-installed-mcp,passed,10,1920,0.7,0.86,67.2
+2026-12-26T21:36:43,real-voice-compare,passed,10,1920,37.8,27.16,1216.0
+2026-12-26T21:37:02,real-codex,passed,10,1920,1.6,1.69,88.6
+2026-12-26T21:38:06,real-rust-voice,passed,10,1920,56.1,42.95,1220.2
+2026-12-26T21:38:53,real-check-UI,passed,10,1920,46.2,38.28,466.8
+2026-12-26T21:40:26,real-check-Scripts,passed,10,1920,92.8,85.25,132.6
+2026-12-26T21:46:00,real-check-Bridge,passed,10,1920,330.4,136.45,1321.0
