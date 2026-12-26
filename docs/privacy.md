@@ -72,6 +72,12 @@ They contain synthetic timings, counts and process resource samples. Temporary
 profiles under `build/` keep the runs separate from desktop settings. Neither
 benchmark reads window contents, types or connects to a model.
 
+The [single-client performance check](../qa/visual-drive/README.md)
+writes `build/session-single-{before,after,combined}.json` with the
+executable digest, timings, task counts and aggregate process counters.
+The published samples include filtered job statistics without computer
+names, paths, application contents, typed input or credentials.
+
 ## Windows upgrades
 
 The [installer](../src-tauri/windows/installer-hooks.nsh) removes retired

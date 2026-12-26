@@ -42,7 +42,7 @@ def quantiles(data):
             for key, times in data.items()}
 
 
-async def trial(path, handoff):
+async def trial(path, handoff, *, single=False):
     samples, clients, pids = {}, [], {}
     spans = defaultdict(list)
 
@@ -82,7 +82,9 @@ async def trial(path, handoff):
                     mark(label + ".return", app.sent, end)
                 return result
 
-            for _ in range(4):
+            total = 1 if single else 4
+            for _ in range(total):
+                launched = now()
                 client = await launch(path, env, tools="handoff" if handoff else "drive")
                 cleanup.push_async_callback(client.cleanup)
                 clients.append(client)
@@ -90,8 +92,10 @@ async def trial(path, handoff):
                     await client.init({})
                 else:
                     await client.init({}, expected=TOOLS)
+                if single:
+                    mark("launch", launched, now())
                 assert await call(client, "first", "task_status") == {"phase": "idle"}
-            await until(lambda: app.clients == 4)
+            await until(lambda: app.clients == total)
             snapshot(0)
             for cycle in range(1, CYCLES + 1):
                 if handoff:
@@ -146,10 +150,13 @@ async def main():
     parser.add_argument("exe", type=Path)
     parser.add_argument("label", choices=("combined", "before", "after"))
     parser.add_argument("--handoff", action="store_true", help="profile detached dry tasks instead of Drive plans")
+    parser.add_argument("--single-client", action="store_true", help="reuse a single executable for all tasks")
     args = parser.parse_args()
     BUILD.mkdir(exist_ok=True)
-    report = await asyncio.wait_for(trial(args.exe.resolve(strict=True), args.handoff), 180)
+    report = await asyncio.wait_for(trial(args.exe.resolve(strict=True), args.handoff, single=args.single_client), 180)
     suite = "handoff-" if args.handoff else ""
+    if args.single_client:
+        suite = "single-" + suite
     (BUILD / f"session-{suite}{args.label}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     print(args.label, report["tasks"], "tasks, remaining", report["remaining"]["processes"])
     for key, values in report["timings_ms"].items():

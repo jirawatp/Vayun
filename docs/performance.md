@@ -2,6 +2,18 @@
 
 # Local execution and performance
 
+## Windows foreground Drive with Decision and Vision
+
+The [offline comparison](../qa/visual-drive/README.md) uses one MCP
+client for 128 tasks per build. The median times for the scripted
+built-in, external and visual plans changed from 3.34, 5.25 and 7.63 ms
+to 2.76, 4.45 and 6.51 ms. The fixtures omit network latency, physical
+input and real window capture. The initial launch cost increased from
+606 to 2,676 ms. A separate repeat launch took 62 ms. The scripted
+warm Drive read grew by 0.011 ms. Private memory after 128 tasks
+increased by 132 KiB, remaining flat across snapshots from task 8.
+The measurements do not establish a general performance improvement.
+
 ## Windows voice status
 
 The packaged voice status check ran against a temporary profile with

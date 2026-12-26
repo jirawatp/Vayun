@@ -40,11 +40,20 @@ impl Desktop {
     pub(super) fn new(bridge: &Path) -> Self {
         #[cfg(not(windows))]
         let _ = bridge;
+        #[cfg(windows)]
+        let relative =
+            "runtime/Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe";
+        // Only a debug checkout can use the venv's driver directly. Never
+        // fall back to a different executable after a failed launch.
+        #[cfg(all(windows, debug_assertions))]
+        let relative = if matches!(bridge.join("runtime").try_exists(), Ok(false)) && bridge.join(".venv").is_dir() {
+            relative.replacen("runtime/", ".venv/", 1)
+        } else {
+            relative.to_owned()
+        };
         Self {
             #[cfg(windows)]
-            path: bridge.join(
-                "runtime/Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe",
-            ),
+            path: bridge.join(relative),
             #[cfg(windows)]
             driver: None,
             #[cfg(windows)]
@@ -421,4 +430,20 @@ fn idle_retirement_preserves_window_numbers_and_launch_cooldown() {
     assert_eq!(desktop.last_start, Some(prior));
     assert!(!desktop.connected());
     assert!(desktop.document.is_none() && desktop.seen.is_none());
+}
+
+#[cfg(all(windows, test, debug_assertions))]
+#[test]
+fn checkout_uses_the_driver_in_the_venv_without_starting_an_interpreter() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path();
+    let relative = "Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe";
+    let dev = root.join(".venv").join(relative);
+    let bundled = root.join("runtime").join(relative);
+    assert_eq!(Desktop::new(root).path, bundled);
+    std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
+    assert_eq!(Desktop::new(root).path, dev);
+    // Even an incomplete installed runtime must never fall back to the checkout.
+    std::fs::create_dir(root.join("runtime")).unwrap();
+    assert_eq!(Desktop::new(root).path, bundled);
 }

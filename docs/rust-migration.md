@@ -19,26 +19,37 @@ the second check before resuming a previously enabled voice.
 
 ### Windows foreground Drive
 
-For a local Windows build run `scripts/build-windows-app.ps1 -WithRuntime -NativeDrive`
-after staging the runtime. This uses `src-tauri/native-release.toml` and
-the `native-drive` Cargo feature. To select the preview, set
-`VAYUN_NATIVE_DRIVE=1` **only for the desktop process** and leave
-`VAYUN_NATIVE_AGENT` unset. Restart normally to return to the full backend.
-No stored profile changes are required.
+The default Windows Cargo features include `native-drive`. A normal desktop
+launch selects Rust for foreground Drive, including sessions with Decision and
+Vision enabled. `VAYUN_NATIVE_DRIVE=0` on the desktop process returns to the
+legacy bridge. `1` selects the default. Leave `VAYUN_NATIVE_AGENT` unset.
+The optional build switch `-NativeDrive` also selects the compact release
+profile used for [the measurements](../qa/visual-drive/README.md).
 
-At admission, foreground Drive can use the Rust worker when MCP is on,
-the model is configured, and Private, background input, voice, early
-start, Decision and external task policy are off. Demo and Handoff retain
-their original paths. There is no switch or replay after an action fails.
-The worker supports foreground window images, pointer moves, clicks, keys
-and single-line typing. It needs a fresh read before each input. Even a
-click-through window above the target may prevent a read.
+The app selects a worker once, when admitting an idle task. MCP must be
+enabled with a configured model. Private scope, background input, microphone,
+automatic voice startup, realtime brain, early start, external task policy,
+demo and ordinary Handoff retain their existing backends. A rejected or
+interrupted action is never replayed through a different backend.
 
-Keep this opt-in. The preview cannot run element-based batches, scroll,
-drag, or monitor human activity continuously between commands. It checks
-focus, physical coordinates, input activity and image consistency before
-dispatch. The full backend remains available for normal work.
-See the [acceptance report](../qa/foreground/README.md).
+The release worker uses the packaged driver under `bridge/runtime`. A
+debug checkout without that directory can load the same driver directly
+from `bridge/.venv`. It never runs the interpreter to find or start it.
+A missing driver in an existing runtime is an error.
+
+The [Windows worker](../src-tauri/src/native_agent/desktop.rs) connects
+directly to the bundled driver. It uses Win32 checks and local Windows OCR
+on approved window pixels. Neither Python nor an accessibility tree is needed
+for the foreground task. The caller plans the steps. The existing Rust
+[plan checker](../src-tauri/src/mcp_native/plan.rs) verifies the same window
+and binds visible lines to approved actions. A visual choice is valid only
+for the exact PNG and window that supplied its numbered targets. Verification
+uses new text or a changed image digest. The short verification budget
+excludes time spent awaiting explicit read consent. Plan, provider and
+observation deadlines still apply. See [usage and limits](mcp.md#sending-several-checked-steps-with-run_plan).
+
+The earlier [foreground check](../qa/foreground/README.md) exercised real
+input on an earlier build. These new measurements use synthetic observations.
 
 ## What counts as 100% Rust
 
@@ -144,7 +155,7 @@ The existing app handles provider I/O, secrets and image permission over the exi
 [status](../protocol/mcp-decision.jsonl) and [vision](../protocol/mcp-vision.jsonl) protocols.
 The proxy sends at most one adviser request per step. It checks visual step results locally.
 The [offline measurements](performance.md#rust-decision-experiment) cover the stdio proxy.
-The default app uses its Python bridge and desktop driver for observations and actions.
+Eligible Windows Drive sessions now run both observation and action handling in Rust.
 
 ### Start the Python bridge on demand
 
@@ -152,9 +163,9 @@ With MCP enabled, [startup and settings reload](../src-tauri/src/app.rs) skip
 bridge preparation when a real model is selected and the microphone, automatic
 voice startup, realtime brain and early start are off. A cold voice-off command
 gets the existing disconnected event in Rust. A bridge that has started handles
-its own teardown, including voice usage. The [first task](../src-tauri/src/agent.rs)
-still starts the Python backend with current settings and the usual permission
-checks. This change does not evict a running bridge after a task.
+its own teardown, including voice usage. The [task router](../src-tauri/src/agent.rs)
+starts the Python bridge on demand for work that still requires it. It changes
+workers only between tasks.
 
 The desktop app and stdio clients are separate processes. MCP discovery and
 status do not need Python. The first Drive or Handoff task can now pay the cost
@@ -180,9 +191,9 @@ the switch to return to the standard backend. This is not enabled by an update.
 - For Drive, Codex or another harness plans the task. The app parses the
   existing MCP action subset as data, including literal read calls used by
   recovery. It never evaluates code. Each read and input needs approval.
-  Only window images, foreground clicks, a subset of chords and single-line
-  typing are supported. Esc remains reserved for stopping. Dry and Guide
-  refuse writes. There is no tree, background input, launch or app activation.
+  The Windows worker handles local OCR, clicks, scroll, drag, pointer moves,
+  a subset of chords and single-line typing. Esc remains reserved for stopping.
+  Dry and Guide preview input. Launch and app activation remain unavailable.
 - For a direct task, the [local planner](../src-tauri/src/native_agent/planner.rs)
   requests one proposal at a time from Ollama, LM Studio or a custom loopback
   server. Feedback includes only a short caption. The planner cannot infer
@@ -204,7 +215,7 @@ occlusion, blinking cursors, high DPI, physical intervention and cancellation
 during global input on a controlled desktop before widening this preview.
 The last Win32 check and the driver's actual delivery are separate operations.
 Complete cloud, voice, private scope, steering, pause/resume and unsupported
-action parity before removing the standard backend or changing the default.
+action parity before removing the remaining Python backend.
 
 ### Remaining driver work
 

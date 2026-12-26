@@ -1,0 +1,120 @@
+{
+  "variant": "rust",
+  "runtime": "native",
+  "cold_ms": {
+    "first_response": 59.478,
+    "first_read": 61.4461
+  },
+  "warm_ms": {
+    "drive_read": {
+      "samples": [
+        0.3018,
+        0.1989,
+        0.2067,
+        0.1625,
+        0.1703,
+        0.1468,
+        0.1499,
+        0.1469,
+        0.1576,
+        0.2049,
+        0.2062,
+        0.1455,
+        0.1479,
+        0.1457,
+        0.1452,
+        0.1433,
+        0.1509,
+        0.1439,
+        0.1435,
+        0.1407,
+        0.1831,
+        0.2624,
+        0.194,
+        0.1696,
+        0.243,
+        0.2152,
+        0.195,
+        0.236,
+        0.1938,
+        0.1287
+      ],
+      "median": 0.16605,
+      "p95": 0.2624
+    }
+  },
+  "drive_ms": {
+    "start": 59.478,
+    "first_read": 1.9621,
+    "start_to_first_read": 61.4461,
+    "finish": 0.2421
+  },
+  "close_ms": 3.9988,
+  "snapshots": {
+    "first_drive": {
+      "processes": 1,
+      "threads": 5,
+      "handles": 132,
+      "cpu_ms": 15.625,
+      "private": 2277376,
+      "ws": 11362304,
+      "peak_ws_sum": 11362304,
+      "peak_commit_sum": 2277376,
+      "read_bytes": 198,
+      "write_bytes": 406,
+      "python": 0,
+      "console": 0
+    },
+    "warm_drive": {
+      "processes": 1,
+      "threads": 5,
+      "handles": 132,
+      "cpu_ms": 15.625,
+      "private": 2277376,
+      "ws": 11370496,
+      "peak_ws_sum": 11370496,
+      "peak_commit_sum": 2277376,
+      "read_bytes": 3520,
+      "write_bytes": 10170,
+      "python": 0,
+      "console": 0
+    },
+    "finished": {
+      "processes": 1,
+      "threads": 5,
+      "handles": 132,
+      "cpu_ms": 15.625,
+      "private": 2277376,
+      "ws": 11382784,
+      "peak_ws_sum": 11382784,
+      "peak_commit_sum": 2277376,
+      "read_bytes": 3599,
+      "write_bytes": 10256,
+      "python": 0,
+      "console": 0
+    }
+  },
+  "cpu_ms": {
+    "first_drive": 15.625,
+    "warm_drive": 0,
+    "finished": 0
+  },
+  "counts": {
+    "command": {
+      "drive": 1,
+      "step": 31,
+      "finish": 1
+    },
+    "event": {
+      "thinking": 32,
+      "step": 31,
+      "done": 1
+    },
+    "reply": {
+      "step_result": 31
+    }
+  },
+  "leftover_processes": 0,
+  "process_create_ms": 48.4439,
+  "entry_ms": 59.3354
+}
