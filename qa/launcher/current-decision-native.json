@@ -1,0 +1,1506 @@
+{
+  "sha256": "c29dcdcdf8cbd23440d0e333842216de94bc9654a518c8eaf57e99a753ceb733",
+  "size": 3091456,
+  "rows": [
+    {
+      "idle": {
+        "1": {
+          "processes": 1,
+          "threads": 7,
+          "handles": 141,
+          "cpu_ms": 31.25,
+          "private": 1847296,
+          "ws": 9854976,
+          "peak_ws_sum": 9854976,
+          "peak_commit_sum": 1855488,
+          "read_bytes": 395,
+          "write_bytes": 9025,
+          "python": 0,
+          "console": 0
+        },
+        "2": {
+          "processes": 2,
+          "threads": 14,
+          "handles": 282,
+          "cpu_ms": 46.875,
+          "private": 3702784,
+          "ws": 19718144,
+          "peak_ws_sum": 19718144,
+          "peak_commit_sum": 3719168,
+          "read_bytes": 790,
+          "write_bytes": 18050,
+          "python": 0,
+          "console": 0
+        },
+        "4": {
+          "processes": 4,
+          "threads": 28,
+          "handles": 564,
+          "cpu_ms": 78.125,
+          "private": 7397376,
+          "ws": 39428096,
+          "peak_ws_sum": 39428096,
+          "peak_commit_sum": 7430144,
+          "read_bytes": 1580,
+          "write_bytes": 36100,
+          "python": 0,
+          "console": 0
+        }
+      },
+      "choices": [
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ]
+      ],
+      "start_ms": [
+        38.149,
+        37.9538,
+        40.8721,
+        43.4547
+      ],
+      "first_ms": [
+        1.2543,
+        1.5366,
+        1.1491,
+        1.2099
+      ],
+      "begin_ms": [
+        1.02,
+        0.4563,
+        0.4666,
+        0.4498,
+        0.5775,
+        0.4558,
+        0.3922,
+        0.5947
+      ],
+      "stop_ms": [
+        0.409,
+        0.4129,
+        0.4053,
+        0.6277,
+        0.4156,
+        0.368,
+        0.4051,
+        0.7759
+      ],
+      "close_ms": [
+        4.5503,
+        5.2256,
+        4.0631,
+        3.8232
+      ],
+      "builtin_ms": [
+        11.1704,
+        3.103,
+        3.1666,
+        3.518,
+        3.1511,
+        3.0722,
+        3.2267,
+        3.388
+      ],
+      "external_ms": [
+        8.3206,
+        6.2439,
+        7.0039,
+        6.0381,
+        5.6834,
+        5.6301,
+        6.4288,
+        6.1227
+      ],
+      "vision_ms": [
+        9.6012,
+        9.0126,
+        8.0524,
+        8.6977,
+        8.8449,
+        9.4945,
+        8.5701,
+        10.4908
+      ],
+      "builtin": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 218.75,
+        "private": 9486336,
+        "ws": 42369024,
+        "peak_ws_sum": 42557440,
+        "peak_commit_sum": 9768960,
+        "read_bytes": 89606,
+        "write_bytes": 58202,
+        "python": 0,
+        "console": 0
+      },
+      "external": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 218.75,
+        "private": 9486336,
+        "ws": 42369024,
+        "peak_ws_sum": 42557440,
+        "peak_commit_sum": 9768960,
+        "read_bytes": 93261,
+        "write_bytes": 59046,
+        "python": 0,
+        "console": 0
+      },
+      "vision": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 234.375,
+        "private": 9486336,
+        "ws": 42369024,
+        "peak_ws_sum": 42557440,
+        "peak_commit_sum": 9768960,
+        "read_bytes": 99142,
+        "write_bytes": 59962,
+        "python": 0,
+        "console": 0
+      },
+      "after_stop": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 234.375,
+        "private": 9486336,
+        "ws": 42369024,
+        "peak_ws_sum": 42557440,
+        "peak_commit_sum": 9768960,
+        "read_bytes": 99230,
+        "write_bytes": 60174,
+        "python": 0,
+        "console": 0
+      },
+      "pending": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 234.375,
+        "private": 9486336,
+        "ws": 42369024,
+        "peak_ws_sum": 42557440,
+        "peak_commit_sum": 9768960,
+        "read_bytes": 101762,
+        "write_bytes": 60392,
+        "python": 0,
+        "console": 0
+      },
+      "leftover": {
+        "processes": 0,
+        "threads": 0,
+        "handles": 0,
+        "cpu_ms": 0,
+        "private": 0,
+        "ws": 0,
+        "peak_ws_sum": 0,
+        "peak_commit_sum": 0,
+        "read_bytes": 0,
+        "write_bytes": 0,
+        "python": 0,
+        "console": 0
+      },
+      "commands": 453,
+      "fingerprint": "6edb2a0c9155a24d7e35b1630c25e9d8008a038ca57189146692a81e76e23df2"
+    },
+    {
+      "idle": {
+        "1": {
+          "processes": 1,
+          "threads": 7,
+          "handles": 141,
+          "cpu_ms": 15.625,
+          "private": 1839104,
+          "ws": 9850880,
+          "peak_ws_sum": 9850880,
+          "peak_commit_sum": 1847296,
+          "read_bytes": 395,
+          "write_bytes": 9025,
+          "python": 0,
+          "console": 0
+        },
+        "2": {
+          "processes": 2,
+          "threads": 14,
+          "handles": 282,
+          "cpu_ms": 31.25,
+          "private": 3682304,
+          "ws": 19705856,
+          "peak_ws_sum": 19705856,
+          "peak_commit_sum": 3698688,
+          "read_bytes": 790,
+          "write_bytes": 18050,
+          "python": 0,
+          "console": 0
+        },
+        "4": {
+          "processes": 4,
+          "threads": 28,
+          "handles": 564,
+          "cpu_ms": 62.5,
+          "private": 7385088,
+          "ws": 39415808,
+          "peak_ws_sum": 39415808,
+          "peak_commit_sum": 7417856,
+          "read_bytes": 1580,
+          "write_bytes": 36100,
+          "python": 0,
+          "console": 0
+        }
+      },
+      "choices": [
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ]
+      ],
+      "start_ms": [
+        37.8884,
+        37.0126,
+        35.4975,
+        37.4843
+      ],
+      "first_ms": [
+        1.3111,
+        1.2423,
+        1.2372,
+        1.451
+      ],
+      "begin_ms": [
+        1.2063,
+        0.4829,
+        0.6278,
+        0.5332,
+        0.4696,
+        0.4572,
+        0.4713,
+        0.4656
+      ],
+      "stop_ms": [
+        0.4116,
+        0.3963,
+        0.3999,
+        0.4178,
+        0.4181,
+        0.4068,
+        0.4053,
+        0.5606
+      ],
+      "close_ms": [
+        4.2836,
+        3.4752,
+        3.1867,
+        3.3466
+      ],
+      "builtin_ms": [
+        10.8417,
+        3.1785,
+        3.3463,
+        3.4335,
+        3.289,
+        3.0781,
+        3.0247,
+        3.0398
+      ],
+      "external_ms": [
+        8.4616,
+        6.9149,
+        5.7212,
+        5.8377,
+        5.6715,
+        5.5978,
+        5.701,
+        5.9952
+      ],
+      "vision_ms": [
+        8.4962,
+        8.9453,
+        8.1715,
+        8.1325,
+        8.4985,
+        8.4152,
+        8.3615,
+        8.3223
+      ],
+      "builtin": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 171.875,
+        "private": 9334784,
+        "ws": 42311680,
+        "peak_ws_sum": 42434560,
+        "peak_commit_sum": 9555968,
+        "read_bytes": 89606,
+        "write_bytes": 58202,
+        "python": 0,
+        "console": 0
+      },
+      "external": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 171.875,
+        "private": 9334784,
+        "ws": 42311680,
+        "peak_ws_sum": 42434560,
+        "peak_commit_sum": 9555968,
+        "read_bytes": 93261,
+        "write_bytes": 59046,
+        "python": 0,
+        "console": 0
+      },
+      "vision": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 171.875,
+        "private": 9334784,
+        "ws": 42311680,
+        "peak_ws_sum": 42434560,
+        "peak_commit_sum": 9555968,
+        "read_bytes": 99142,
+        "write_bytes": 59962,
+        "python": 0,
+        "console": 0
+      },
+      "after_stop": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 171.875,
+        "private": 9334784,
+        "ws": 42311680,
+        "peak_ws_sum": 42434560,
+        "peak_commit_sum": 9555968,
+        "read_bytes": 99230,
+        "write_bytes": 60174,
+        "python": 0,
+        "console": 0
+      },
+      "pending": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 171.875,
+        "private": 9334784,
+        "ws": 42315776,
+        "peak_ws_sum": 42434560,
+        "peak_commit_sum": 9555968,
+        "read_bytes": 101762,
+        "write_bytes": 60392,
+        "python": 0,
+        "console": 0
+      },
+      "leftover": {
+        "processes": 0,
+        "threads": 0,
+        "handles": 0,
+        "cpu_ms": 0,
+        "private": 0,
+        "ws": 0,
+        "peak_ws_sum": 0,
+        "peak_commit_sum": 0,
+        "read_bytes": 0,
+        "write_bytes": 0,
+        "python": 0,
+        "console": 0
+      },
+      "commands": 453,
+      "fingerprint": "6edb2a0c9155a24d7e35b1630c25e9d8008a038ca57189146692a81e76e23df2"
+    },
+    {
+      "idle": {
+        "1": {
+          "processes": 1,
+          "threads": 7,
+          "handles": 141,
+          "cpu_ms": 15.625,
+          "private": 1871872,
+          "ws": 9871360,
+          "peak_ws_sum": 9871360,
+          "peak_commit_sum": 1871872,
+          "read_bytes": 395,
+          "write_bytes": 9025,
+          "python": 0,
+          "console": 0
+        },
+        "2": {
+          "processes": 2,
+          "threads": 14,
+          "handles": 282,
+          "cpu_ms": 15.625,
+          "private": 3719168,
+          "ws": 19726336,
+          "peak_ws_sum": 19726336,
+          "peak_commit_sum": 3727360,
+          "read_bytes": 790,
+          "write_bytes": 18050,
+          "python": 0,
+          "console": 0
+        },
+        "4": {
+          "processes": 4,
+          "threads": 28,
+          "handles": 564,
+          "cpu_ms": 46.875,
+          "private": 7409664,
+          "ws": 39432192,
+          "peak_ws_sum": 39432192,
+          "peak_commit_sum": 7434240,
+          "read_bytes": 1580,
+          "write_bytes": 36100,
+          "python": 0,
+          "console": 0
+        }
+      },
+      "choices": [
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ]
+      ],
+      "start_ms": [
+        37.5148,
+        35.06,
+        42.3039,
+        38.3958
+      ],
+      "first_ms": [
+        1.2535,
+        1.1223,
+        1.9,
+        1.1867
+      ],
+      "begin_ms": [
+        1.1349,
+        0.3764,
+        0.5803,
+        0.6145,
+        0.617,
+        0.4779,
+        0.4779,
+        0.6181
+      ],
+      "stop_ms": [
+        0.3859,
+        0.4783,
+        0.5123,
+        0.4388,
+        0.4476,
+        0.4118,
+        0.4849,
+        0.5414
+      ],
+      "close_ms": [
+        4.9823,
+        3.9893,
+        3.3956,
+        4.2519
+      ],
+      "builtin_ms": [
+        10.6834,
+        3.1338,
+        3.7502,
+        3.8369,
+        4.2904,
+        3.0733,
+        3.0831,
+        3.0921
+      ],
+      "external_ms": [
+        8.9182,
+        6.7587,
+        6.714,
+        7.0149,
+        7.0191,
+        5.6743,
+        5.9444,
+        6.0215
+      ],
+      "vision_ms": [
+        10.0852,
+        9.4623,
+        11.6103,
+        10.4047,
+        8.9992,
+        8.7664,
+        9.1673,
+        8.8079
+      ],
+      "builtin": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9121792,
+        "ws": 42254336,
+        "peak_ws_sum": 42414080,
+        "peak_commit_sum": 9453568,
+        "read_bytes": 89606,
+        "write_bytes": 58202,
+        "python": 0,
+        "console": 0
+      },
+      "external": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9125888,
+        "ws": 42258432,
+        "peak_ws_sum": 42414080,
+        "peak_commit_sum": 9453568,
+        "read_bytes": 93261,
+        "write_bytes": 59046,
+        "python": 0,
+        "console": 0
+      },
+      "vision": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9125888,
+        "ws": 42258432,
+        "peak_ws_sum": 42414080,
+        "peak_commit_sum": 9453568,
+        "read_bytes": 99142,
+        "write_bytes": 59962,
+        "python": 0,
+        "console": 0
+      },
+      "after_stop": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9125888,
+        "ws": 42258432,
+        "peak_ws_sum": 42414080,
+        "peak_commit_sum": 9453568,
+        "read_bytes": 99230,
+        "write_bytes": 60174,
+        "python": 0,
+        "console": 0
+      },
+      "pending": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9125888,
+        "ws": 42258432,
+        "peak_ws_sum": 42414080,
+        "peak_commit_sum": 9453568,
+        "read_bytes": 101762,
+        "write_bytes": 60392,
+        "python": 0,
+        "console": 0
+      },
+      "leftover": {
+        "processes": 0,
+        "threads": 0,
+        "handles": 0,
+        "cpu_ms": 0,
+        "private": 0,
+        "ws": 0,
+        "peak_ws_sum": 0,
+        "peak_commit_sum": 0,
+        "read_bytes": 0,
+        "write_bytes": 0,
+        "python": 0,
+        "console": 0
+      },
+      "commands": 453,
+      "fingerprint": "6edb2a0c9155a24d7e35b1630c25e9d8008a038ca57189146692a81e76e23df2"
+    },
+    {
+      "idle": {
+        "1": {
+          "processes": 1,
+          "threads": 7,
+          "handles": 141,
+          "cpu_ms": 15.625,
+          "private": 1855488,
+          "ws": 9863168,
+          "peak_ws_sum": 9863168,
+          "peak_commit_sum": 1863680,
+          "read_bytes": 395,
+          "write_bytes": 9025,
+          "python": 0,
+          "console": 0
+        },
+        "2": {
+          "processes": 2,
+          "threads": 14,
+          "handles": 282,
+          "cpu_ms": 31.25,
+          "private": 3706880,
+          "ws": 19718144,
+          "peak_ws_sum": 19718144,
+          "peak_commit_sum": 3723264,
+          "read_bytes": 790,
+          "write_bytes": 18050,
+          "python": 0,
+          "console": 0
+        },
+        "4": {
+          "processes": 4,
+          "threads": 28,
+          "handles": 564,
+          "cpu_ms": 62.5,
+          "private": 7401472,
+          "ws": 39432192,
+          "peak_ws_sum": 39432192,
+          "peak_commit_sum": 7434240,
+          "read_bytes": 1580,
+          "write_bytes": 36100,
+          "python": 0,
+          "console": 0
+        }
+      },
+      "choices": [
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ]
+      ],
+      "start_ms": [
+        38.451,
+        35.7435,
+        35.793,
+        33.7508
+      ],
+      "first_ms": [
+        1.1132,
+        1.1364,
+        1.0799,
+        1.0924
+      ],
+      "begin_ms": [
+        1.0324,
+        0.4581,
+        0.5853,
+        0.4502,
+        0.6039,
+        0.4618,
+        0.5495,
+        0.4566
+      ],
+      "stop_ms": [
+        0.4141,
+        0.394,
+        0.4037,
+        0.3914,
+        0.5029,
+        0.4537,
+        0.4156,
+        0.6796
+      ],
+      "close_ms": [
+        4.4111,
+        3.7148,
+        4.1787,
+        4.8969
+      ],
+      "builtin_ms": [
+        10.6405,
+        3.0312,
+        3.0774,
+        3.0056,
+        3.6659,
+        3.2374,
+        3.2716,
+        3.063
+      ],
+      "external_ms": [
+        8.0547,
+        5.8247,
+        6.3158,
+        5.7864,
+        5.8012,
+        5.6762,
+        5.6136,
+        7.042
+      ],
+      "vision_ms": [
+        8.7173,
+        8.1741,
+        7.9733,
+        7.9492,
+        7.8861,
+        8.2331,
+        8.2426,
+        8.9098
+      ],
+      "builtin": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 109.375,
+        "private": 9519104,
+        "ws": 42409984,
+        "peak_ws_sum": 42573824,
+        "peak_commit_sum": 9805824,
+        "read_bytes": 89606,
+        "write_bytes": 58202,
+        "python": 0,
+        "console": 0
+      },
+      "external": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 109.375,
+        "private": 9519104,
+        "ws": 42409984,
+        "peak_ws_sum": 42573824,
+        "peak_commit_sum": 9805824,
+        "read_bytes": 93261,
+        "write_bytes": 59046,
+        "python": 0,
+        "console": 0
+      },
+      "vision": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9519104,
+        "ws": 42409984,
+        "peak_ws_sum": 42573824,
+        "peak_commit_sum": 9805824,
+        "read_bytes": 99142,
+        "write_bytes": 59962,
+        "python": 0,
+        "console": 0
+      },
+      "after_stop": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9519104,
+        "ws": 42409984,
+        "peak_ws_sum": 42573824,
+        "peak_commit_sum": 9805824,
+        "read_bytes": 99230,
+        "write_bytes": 60174,
+        "python": 0,
+        "console": 0
+      },
+      "pending": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 125.0,
+        "private": 9519104,
+        "ws": 42409984,
+        "peak_ws_sum": 42573824,
+        "peak_commit_sum": 9805824,
+        "read_bytes": 101762,
+        "write_bytes": 60392,
+        "python": 0,
+        "console": 0
+      },
+      "leftover": {
+        "processes": 0,
+        "threads": 0,
+        "handles": 0,
+        "cpu_ms": 0,
+        "private": 0,
+        "ws": 0,
+        "peak_ws_sum": 0,
+        "peak_commit_sum": 0,
+        "read_bytes": 0,
+        "write_bytes": 0,
+        "python": 0,
+        "console": 0
+      },
+      "commands": 453,
+      "fingerprint": "6edb2a0c9155a24d7e35b1630c25e9d8008a038ca57189146692a81e76e23df2"
+    },
+    {
+      "idle": {
+        "1": {
+          "processes": 1,
+          "threads": 7,
+          "handles": 141,
+          "cpu_ms": 15.625,
+          "private": 1843200,
+          "ws": 9854976,
+          "peak_ws_sum": 9854976,
+          "peak_commit_sum": 1851392,
+          "read_bytes": 395,
+          "write_bytes": 9025,
+          "python": 0,
+          "console": 0
+        },
+        "2": {
+          "processes": 2,
+          "threads": 14,
+          "handles": 282,
+          "cpu_ms": 31.25,
+          "private": 3686400,
+          "ws": 19709952,
+          "peak_ws_sum": 19709952,
+          "peak_commit_sum": 3702784,
+          "read_bytes": 790,
+          "write_bytes": 18050,
+          "python": 0,
+          "console": 0
+        },
+        "4": {
+          "processes": 4,
+          "threads": 28,
+          "handles": 564,
+          "cpu_ms": 62.5,
+          "private": 7376896,
+          "ws": 39419904,
+          "peak_ws_sum": 39419904,
+          "peak_commit_sum": 7409664,
+          "read_bytes": 1580,
+          "write_bytes": 36100,
+          "python": 0,
+          "console": 0
+        }
+      },
+      "choices": [
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ]
+      ],
+      "start_ms": [
+        44.7214,
+        39.9625,
+        41.6993,
+        38.345
+      ],
+      "first_ms": [
+        2.0103,
+        1.4695,
+        1.4488,
+        1.1634
+      ],
+      "begin_ms": [
+        1.5435,
+        0.5291,
+        0.482,
+        0.4702,
+        0.6067,
+        0.4734,
+        0.5538,
+        0.5292
+      ],
+      "stop_ms": [
+        0.5112,
+        0.4734,
+        0.4804,
+        0.5303,
+        0.4655,
+        0.4356,
+        0.4792,
+        0.6947
+      ],
+      "close_ms": [
+        5.7638,
+        4.9486,
+        4.67,
+        4.0735
+      ],
+      "builtin_ms": [
+        12.1864,
+        4.5844,
+        3.7547,
+        4.0692,
+        3.8181,
+        3.5137,
+        4.2975,
+        3.2827
+      ],
+      "external_ms": [
+        10.2491,
+        6.7255,
+        7.0681,
+        7.3539,
+        6.5002,
+        7.5624,
+        6.7711,
+        7.0973
+      ],
+      "vision_ms": [
+        9.6431,
+        9.7614,
+        10.0681,
+        9.6172,
+        10.6476,
+        10.5369,
+        10.3679,
+        14.7417
+      ],
+      "builtin": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 140.625,
+        "private": 9490432,
+        "ws": 42385408,
+        "peak_ws_sum": 42549248,
+        "peak_commit_sum": 9773056,
+        "read_bytes": 89606,
+        "write_bytes": 58202,
+        "python": 0,
+        "console": 0
+      },
+      "external": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 140.625,
+        "private": 9490432,
+        "ws": 42385408,
+        "peak_ws_sum": 42549248,
+        "peak_commit_sum": 9773056,
+        "read_bytes": 93261,
+        "write_bytes": 59046,
+        "python": 0,
+        "console": 0
+      },
+      "vision": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 156.25,
+        "private": 9490432,
+        "ws": 42385408,
+        "peak_ws_sum": 42549248,
+        "peak_commit_sum": 9773056,
+        "read_bytes": 99142,
+        "write_bytes": 59962,
+        "python": 0,
+        "console": 0
+      },
+      "after_stop": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 156.25,
+        "private": 9490432,
+        "ws": 42385408,
+        "peak_ws_sum": 42549248,
+        "peak_commit_sum": 9773056,
+        "read_bytes": 99230,
+        "write_bytes": 60174,
+        "python": 0,
+        "console": 0
+      },
+      "pending": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 156.25,
+        "private": 9490432,
+        "ws": 42385408,
+        "peak_ws_sum": 42549248,
+        "peak_commit_sum": 9773056,
+        "read_bytes": 101762,
+        "write_bytes": 60392,
+        "python": 0,
+        "console": 0
+      },
+      "leftover": {
+        "processes": 0,
+        "threads": 0,
+        "handles": 0,
+        "cpu_ms": 0,
+        "private": 0,
+        "ws": 0,
+        "peak_ws_sum": 0,
+        "peak_commit_sum": 0,
+        "read_bytes": 0,
+        "write_bytes": 0,
+        "python": 0,
+        "console": 0
+      },
+      "commands": 453,
+      "fingerprint": "6edb2a0c9155a24d7e35b1630c25e9d8008a038ca57189146692a81e76e23df2"
+    },
+    {
+      "idle": {
+        "1": {
+          "processes": 1,
+          "threads": 7,
+          "handles": 141,
+          "cpu_ms": 15.625,
+          "private": 1851392,
+          "ws": 9854976,
+          "peak_ws_sum": 9854976,
+          "peak_commit_sum": 1859584,
+          "read_bytes": 395,
+          "write_bytes": 9025,
+          "python": 0,
+          "console": 0
+        },
+        "2": {
+          "processes": 2,
+          "threads": 14,
+          "handles": 282,
+          "cpu_ms": 46.875,
+          "private": 3694592,
+          "ws": 19709952,
+          "peak_ws_sum": 19709952,
+          "peak_commit_sum": 3710976,
+          "read_bytes": 790,
+          "write_bytes": 18050,
+          "python": 0,
+          "console": 0
+        },
+        "4": {
+          "processes": 4,
+          "threads": 28,
+          "handles": 564,
+          "cpu_ms": 109.375,
+          "private": 7389184,
+          "ws": 39419904,
+          "peak_ws_sum": 39419904,
+          "peak_commit_sum": 7421952,
+          "read_bytes": 1580,
+          "write_bytes": 36100,
+          "python": 0,
+          "console": 0
+        }
+      },
+      "choices": [
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          2,
+          1,
+          2
+        ]
+      ],
+      "start_ms": [
+        38.92,
+        48.1401,
+        40.6155,
+        37.0323
+      ],
+      "first_ms": [
+        1.1674,
+        1.4158,
+        1.296,
+        1.2888
+      ],
+      "begin_ms": [
+        1.0006,
+        0.4682,
+        0.4765,
+        0.5955,
+        0.6122,
+        0.6121,
+        0.4885,
+        0.4639
+      ],
+      "stop_ms": [
+        0.4008,
+        0.4153,
+        0.3881,
+        0.4075,
+        0.3875,
+        0.4523,
+        0.4219,
+        0.5791
+      ],
+      "close_ms": [
+        4.0182,
+        4.0661,
+        4.1298,
+        3.8027
+      ],
+      "builtin_ms": [
+        10.0463,
+        3.0108,
+        3.0617,
+        3.125,
+        3.2026,
+        3.3798,
+        3.1108,
+        3.1001
+      ],
+      "external_ms": [
+        8.0911,
+        5.9183,
+        6.1188,
+        6.3087,
+        5.8614,
+        5.701,
+        5.8774,
+        6.3647
+      ],
+      "vision_ms": [
+        8.4159,
+        8.6013,
+        7.7909,
+        7.963,
+        7.9058,
+        8.218,
+        8.4225,
+        8.3181
+      ],
+      "builtin": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 218.75,
+        "private": 9502720,
+        "ws": 42381312,
+        "peak_ws_sum": 42553344,
+        "peak_commit_sum": 9789440,
+        "read_bytes": 89606,
+        "write_bytes": 58202,
+        "python": 0,
+        "console": 0
+      },
+      "external": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 218.75,
+        "private": 9502720,
+        "ws": 42381312,
+        "peak_ws_sum": 42553344,
+        "peak_commit_sum": 9789440,
+        "read_bytes": 93261,
+        "write_bytes": 59046,
+        "python": 0,
+        "console": 0
+      },
+      "vision": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 234.375,
+        "private": 9502720,
+        "ws": 42381312,
+        "peak_ws_sum": 42553344,
+        "peak_commit_sum": 9789440,
+        "read_bytes": 99142,
+        "write_bytes": 59962,
+        "python": 0,
+        "console": 0
+      },
+      "after_stop": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 234.375,
+        "private": 9502720,
+        "ws": 42381312,
+        "peak_ws_sum": 42553344,
+        "peak_commit_sum": 9789440,
+        "read_bytes": 99230,
+        "write_bytes": 60174,
+        "python": 0,
+        "console": 0
+      },
+      "pending": {
+        "processes": 4,
+        "threads": 28,
+        "handles": 566,
+        "cpu_ms": 234.375,
+        "private": 9502720,
+        "ws": 42381312,
+        "peak_ws_sum": 42553344,
+        "peak_commit_sum": 9789440,
+        "read_bytes": 101762,
+        "write_bytes": 60392,
+        "python": 0,
+        "console": 0
+      },
+      "leftover": {
+        "processes": 0,
+        "threads": 0,
+        "handles": 0,
+        "cpu_ms": 0,
+        "private": 0,
+        "ws": 0,
+        "peak_ws_sum": 0,
+        "peak_commit_sum": 0,
+        "read_bytes": 0,
+        "write_bytes": 0,
+        "python": 0,
+        "console": 0
+      },
+      "commands": 453,
+      "fingerprint": "6edb2a0c9155a24d7e35b1630c25e9d8008a038ca57189146692a81e76e23df2"
+    }
+  ]
+}

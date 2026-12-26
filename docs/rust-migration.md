@@ -32,7 +32,7 @@ desktop with one input owner. Record supported platforms, permissions and data d
 
 ## Phase 1 — Remove all Python
 
-The default build still uses Python. Two opt-in Windows builds exercise the
+The default build still uses Python. Two opt-in desktop builds exercise the
 [Rust proxy](../src-tauri/src/mcp_native/mod.rs). `native-mcp-handoff` selects it for
 `--mcp --tools handoff` only. `native-mcp-drive` selects it for Drive, handoff and both,
 including the default `--mcp` command. The release build flags are `-NativeHandoff` and
@@ -41,9 +41,17 @@ Both preserve the [handoff contract](../protocol/mcp-handoff.json). The server p
 a socket at startup and connects only for a tool call. A failed call cannot switch back
 to Python. The existing app still runs the Python agent, bridge, input checks and driver.
 
+A [separate stdio executable](../src-tauri/src/mcp_main.rs) uses the same Drive engine
+with the `mcp-launcher` feature. On Windows the [build script](../scripts/build-windows-mcp.ps1)
+writes `vayun-mcp.exe` next to `vayun.exe`. Only the MCP client launches this executable
+with `--mcp`. The running desktop app still owns permissions, settings, input and provider
+requests. The launcher accepts the same tool filters and `--mcp --print-config`. An invalid
+invocation exits without launching the app. See the [measurements](performance.md#standalone-mcp-launcher).
+
 The preview handles one active operation per connection. Status, stop and cancellation
-remain available. It accepts newline-delimited client messages up to 256 KiB and up to
-four queued frames. The app reader allows 256 KiB for handoff or 8 MiB of content plus
+remain available. It accepts newline-delimited client messages up to 256 KiB. Each
+reader processes one frame at a time under a shared lock. Blocking reads and authentication
+happen outside the lock. The app reader allows 256 KiB for handoff or 8 MiB of content plus
 64 KiB for its envelope when Drive is available. Oversized frames close the link. The
 proxy keeps 20 task views, each with up to 1,024 titles and an omission notice.
 

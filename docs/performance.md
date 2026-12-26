@@ -16,7 +16,8 @@ The harness runs [protocol checks](../qa/check_mcp_handoff.py) and
 a fake authenticated loopback app, generated dry tasks and a pipe client. The Rust process gets
 a nonexistent bridge directory. Both builds use the same arguments, `--mcp --tools handoff`.
 The tool names, instructions and schemas must match the [original contract](../protocol/mcp-handoff.json).
-The Windows test job caps CPU at 10% and committed memory at 2 GiB across all its descendants.
+The Windows test job caps CPU at 10% and committed memory at 1,920 MiB across all its descendants.
+Older measurements used up to 2 GiB as noted below.
 
 Each of five trials starts four fresh servers one at a time. Startup ends after initialize
 and tool discovery. The first status call includes authentication. After 250 ms at one, two
@@ -290,6 +291,118 @@ These timings exclude the real driver, approval delays, network and model infere
 They establish no model accuracy, GPU, long-session, full installer or live desktop result.
 The default release still ships the Python runtime. The remaining
 [release checks](rust-migration.md#mandatory-gates-for-every-change-and-every-phase) apply.
+
+## Standalone MCP launcher
+
+The default desktop build still runs Python. The opt-in `mcp-launcher` build gives
+an MCP client a separate Rust entry point, `vayun-mcp.exe --mcp`. It links the same
+native Drive and Handoff server as the combined preview. It skips desktop startup
+code and needs a running Vayun app for tool calls. The launcher does not install,
+update, restart or reconfigure anything. Adding this executable alongside the app
+costs extra disk space. The executable size measurement refers to the file started
+by the MCP client, excluding the desktop app and packaged runtime.
+
+On a prepared Windows checkout, run
+`bridge\.venv\Scripts\python.exe scripts/test_windows.py launcher`. This runs Cargo
+tests and Clippy with `mcp-launcher`, builds the regular app with its runtime, checks
+the default Handoff protocol, benchmarks all three workloads, then builds only the
+[standalone executable](../scripts/build-windows-mcp.ps1), checks all three protocols
+and benchmarks the same workloads. Each comparator rejects any increase against
+either Python reference. The build uses optimization level 2 for Vayun and keeps
+the existing native dependency profile. The new Windows job limit is 1,920 MiB
+of aggregate committed memory with a 10% CPU hard cap.
+
+The following measurements used the individual commands in guarded jobs on Windows
+x64, one at a time. They reuse the archived [Decision](../qa/decision/default.json),
+[Drive](../qa/decision/drive-default.json) and [Handoff](../qa/decision/handoff-default.json)
+Python samples and the frozen 70aabdfa references. They also compare the same
+operations between Rust builds. Run [the paired benchmark](../qa/bench_mcp_preview_pair.py)
+with both executable paths in order, passing `--decision` only if both support visual
+choices. It alternates the order across six pairs per suite. The same checks apply to
+all samples, including cold initialization, process teardown and maximum counters.
+
+### Changes measured on 26 December 2026
+
+| Report prefix in [qa/launcher](../qa/launcher/) | Reference and candidate | Drive higher / 165 | Handoff higher / 157 |
+| --- | --- | ---: | ---: |
+| `before` | 7f095c30 vs d476a606, both combined desktop binaries | 34 | 22 |
+| `first` | 7f095c30 vs split launcher, less JSON copying and deferred regex work | 8 | 2 |
+| `second` | 7f095c30 vs direct dispatch from each reader | 5 | 4 |
+| `third` | 7f095c30 vs reusable small buffers, fewer timer wakes and optimization level 2 | 0 | 2 |
+| `after` | 7f095c30 vs final launcher, including shutdown and deadline fixes | 4 | 2 |
+| `current` | d476a606 vs final launcher, both supporting decisions | 2 | 3 |
+
+For the original partial Rust preview (7f095c30), active Drive private memory
+fell from 12.21 to 7.80 MiB across four clients and median process CPU from
+125.00 to 62.50 ms. Startup fell from 65.31 to 37.68 ms. Four latency measurements
+increased in Drive, including p95 close from 14.34 to 23.82 ms. Handoff status p95
+and median task start also increased. This preview could not run visual choices.
+
+The [combined Decision preview](../qa/launcher/current-decision-prior.json) and
+[standalone launcher](../qa/launcher/current-decision-native.json) both completed the
+same six trials including 192 visual choices per binary. Times in ms are median / p95.
+Resource counters are medians across four server processes during the visual phase.
+CPU time includes prior work in the trial.
+
+| Metric | d476a606 | 4bd9c151 |
+| --- | ---: | ---: |
+| Startup and discovery | 64.43 / 66.80 | 38.25 / 44.72 |
+| First authenticated call | 1.226 / 1.419 | 1.248 / 1.900 |
+| Local status plan | 3.36 / 12.22 | 3.25 / 10.84 |
+| External status plan | 6.48 / 8.28 | 6.28 / 8.46 |
+| Four visual choices | 9.02 / 10.02 | 8.71 / 10.65 |
+| Stop | 0.405 / 0.635 | 0.418 / 0.680 |
+| Private memory MiB | 11.38 | 9.05 |
+| Working set MiB | 50.89 | 40.41 |
+| CPU time ms | 218.75 | 164.06 |
+| Stdio executable bytes | 13,103,616 | 3,091,456 |
+
+In the comparison with d476a606, eight of 209 Decision timings or counters rose.
+They cover first call median and p95, begin median, stop median and p95, close p95,
+external p95 and visual p95. Drive status median and begin p95 increased. Handoff
+status median, start-task p95 and stop p95 increased. No measured process resource
+counter rose in either final comparison with an earlier native preview.
+
+Against both Python references the launcher passed all 209 [Decision](../qa/launcher/decision-native.json),
+165 [Drive](../qa/launcher/drive-native.json) and 157 [Handoff](../qa/launcher/handoff-native.json)
+comparisons. The five-round visual plan median fell from 21.18 ms on the pre-migration
+Python build to 8.36 ms, and p95 from 22.51 to 9.95 ms. Private memory at the visual
+phase fell from 202.44 to 9.02 MiB. No measured child remained after shutdown.
+
+The alternating order matters for interpretation. In pairs 1, 3 and 5 the launcher
+ran second. Its visual p95 was 11.61 ms versus 10.09 ms for the combined build.
+In pairs 2, 4 and 6 the launcher ran first and its visual p95 was 8.91 ms versus
+9.99 ms. Each subset has only 24 plans per binary. These splits are descriptive.
+The gate always uses all 48 plans per binary, including the slowest observations.
+
+### Same-executable control and decision
+
+The `control` reports pass exactly the same 4bd9c151 executable as both arguments
+with `--decision`. With identical SHA-256 hashes, 34 Drive, 20 Handoff and 59 Decision
+counters were higher on the side labeled native. For example, the two visual p95
+estimates were 9.02 and 10.96 ms. A single observation of a difference cannot
+separate process scheduling and machine load from a code change. The control
+cannot rule out a regression. All native comparisons remain subject to the unchanged
+per-counter requirement. **Keep the launcher opt-in.** Before promotion, isolate
+client time, loopback round trips and shutdown time and remeasure on an idle host.
+
+The final revision releases the connection when the server exits, gives pending
+disconnects, pauses and stops priority over a due poll, and still rejects expired
+model and approval replies. The readers block outside the lock. Each processes one
+bounded frame at a time, with one shared server to serialize transitions and replies.
+Buffers over 8 KiB are dropped before the next read. A condition variable lets the
+deadline thread sleep until an earlier deadline or shutdown. Only the settings path
+is cached. Every transition still reads the saved settings.
+
+The [counter list](../qa/launcher/increases.csv) retains every higher value by metric
+and comparison. The [job summary](../qa/launcher/jobs.csv) includes failed attempts.
+The first smoke test caught a regex mode incompatible with Unicode, corrected before
+benchmarking. The Windows limit test initially expected exactly 2 GiB and now verifies
+the lower cap in the child process. A local summary script first asked for p95
+instead of the maximum CPU counter and was corrected to read the existing reports.
+Each paired job with any increase exits with code 1. No samples were
+discarded. The tests use a scripted app over loopback. They exclude the desktop app,
+real driver, live keys, provider latency and accuracy, GPU and installer footprint.
 
 ## Colour search
 

@@ -90,7 +90,7 @@ class WindowsRunner(unittest.TestCase):
 
     def test_limits_are_bounded_even_for_long_hung_commands(self):
         self.assertLessEqual(test_windows.CPU_PERCENT, 10)
-        self.assertLessEqual(test_windows.MEMORY_MIB, 2048)
+        self.assertLessEqual(test_windows.MEMORY_MIB, 1920)
         self.assertLessEqual(test_windows.MAX_PROCESSES, 32)
         self.assertLessEqual(test_windows.MAX_SECONDS, 900)
 
@@ -122,7 +122,7 @@ cpu, memory = CpuRate(), Limits()
 assert query(None, 15, ct.byref(cpu), ct.sizeof(cpu), None)
 assert query(None, 9, ct.byref(memory), ct.sizeof(memory), None)
 assert cpu.flags & 5 == 5 and cpu.rate == 1000
-assert memory.flags & 0x200 and memory.job_memory == 2 * 1024**3
+assert memory.flags & 0x200 and memory.job_memory == 1920 * 1024**2
 assert memory.flags & 0x8 and memory.active_process_limit == 32
 assert memory.flags & 0x20 and memory.priority_class == 0x4000
 """

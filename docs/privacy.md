@@ -35,6 +35,14 @@ in its build output directory. These contain no user
 settings. The test app fabricates status and vision answers. Benchmarks use no real windows,
 keys or provider requests.
 
+The optional Windows `launcher` experiment builds `src-tauri/target/release/vayun-mcp.exe`.
+The process uses the same authenticated loopback endpoint, permissions and settings as
+the native Drive preview. It adds no destination or persistent user state. Paired developer
+tests write `build/{drive,handoff,decision}-paired-{prior,native}.json`. The Decision pair
+requires `--decision`. [Archived measurements](../qa/launcher/) use synthetic data and
+contain timing and resource counters, executable hashes, command fingerprints, synthetic
+choice indices and job summaries. These reports never contain a screenshot or a provider key.
+
 During normal use the native Drive preview reads existing settings before advancing a plan.
 It holds opaque request IDs, the current plan and a window observation in memory. A visual
 check temporarily decodes the PNG and keeps its digest and window title for comparison.

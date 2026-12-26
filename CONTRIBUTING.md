@@ -53,7 +53,7 @@ For the Windows native helper, see [Windows setup](docs/install.md#windows).
 
 On Windows, run `bridge\.venv\Scripts\python.exe scripts/test_windows.py` to run the non-live
 suites serially. The Windows job limits the runner and all its child processes together to 10% of
-CPU time, 2 GiB of committed memory and 32 processes at below-normal priority. It aborts if
+CPU time, 1,920 MiB of committed memory and 32 processes at below-normal priority. It aborts if
 Windows cannot apply the limits. Append `ui`, `rust`, `bridge` or `scripts` to run one suite.
 The runner checks memory before each command and every five seconds. It stops the job after 15 minutes
 per command, below 2 GiB of available RAM, below 3 GiB of commit headroom or at 85% system commit.
@@ -64,6 +64,10 @@ With the Windows runtime and its licenses staged, `bridge\.venv\Scripts\python.e
 compares the Python handoff and experimental Rust handoff releases under the same limits.
 This opt-in suite builds both executables serially, runs the fake-app checks and reports regressions
 against the frozen and current baselines. See [the results and limitations](docs/performance.md#rust-handoff-experiment).
+
+Use `bridge\.venv\Scripts\python.exe scripts/test_windows.py launcher` for the opt-in
+[standalone MCP checks](docs/performance.md#standalone-mcp-launcher). This includes Rust tests and
+Clippy with `mcp-launcher`, both builds, wire checks and the three Python reference comparisons.
 
 `scripts/test.sh` runs every suite. Run `scripts/start.sh --demo` once before it, so that the environments it
 uses exist. Continuous integration runs the same suites, one job each. `overlay`, `core`, `bridge` and `actionlint` must
