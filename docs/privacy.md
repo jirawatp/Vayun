@@ -29,8 +29,9 @@ temporary settings file. The extra reports are `build/mcp-drive-python.json` and
 `build/mcp-drive-rust.json`. Reference copies in `qa/drive/` contain only measurements
 and executable hashes. The optional `decision` comparison adds `build/mcp-decision-python.json`,
 `build/mcp-decision-rust.json` and [reference measurements](../qa/decision/) with synthetic
-choice indices and command fingerprints. During a native build Cargo also stores the public
-tool descriptions and schema fragments in its build output directory. These contain no user
+choice indices, command fingerprints and a summary of job limits, run durations and peaks.
+During a native build Cargo also stores the public tool descriptions and schema fragments
+in its build output directory. These contain no user
 settings. The test app fabricates status and vision answers. Benchmarks use no real windows,
 keys or provider requests.
 

@@ -179,7 +179,117 @@ of private memory at the median. Both comparators passed their original and rebu
 references, including every median, p95 and sampled resource maximum. The size comparison
 covers the executable alone. Python remains in the app bundle. These checks cannot establish
 driver latency, large-screen throughput, full application memory, long-term growth or
-parity for [unsupported plans](rust-migration.md#drive-preview).
+parity for features added in the [next experiment](#rust-decision-experiment).
+
+## Rust Decision experiment
+
+The opt-in Windows Drive server now handles local status classification, remote status
+checks and visual choices. See the [scope of the migration](rust-migration.md#decision-model-and-visual-actions)
+and [data shared by a plan](privacy.md#decision-model-for-mcp-plans).
+
+Run `bridge\.venv\Scripts\python.exe scripts/test_windows.py decision` with the staged
+Windows dependencies. This builds the default release and the `-NativeDrive` preview in
+turn, runs the [wire checks](../qa/check_mcp_decision.py) and compares Decision, Drive and
+Handoff separately. Rebuild the regular release before packaging. For this measurement
+the same individual commands ran serially under the Windows job limits of 10% CPU and
+up to 2 GiB aggregate committed memory, retaining each build and both pre-change baselines.
+All scripted observations, approvals and model replies stay on the test machine.
+
+### Windows x64 measurements on 26 December 2026
+
+The [benchmark](../qa/bench_mcp_decision.py) starts four independent stdio servers per
+round, one at a time. The fourth client runs eight tasks per round, each with three
+four-click plans against the same fake app. Status text alternates between English
+and Thai. The external status path checks the tree again after every reply. Each
+visual action requires two matching 300 × 200 PNG captures and a fresh tree.
+The fake app checks the entire sequence of 453 commands per round, including choices
+1, 2, 1, 2 and an interrupted final request. The harness checks every result and
+verifies that no measured child remains at teardown. Five rounds yield 40 plans per
+case and 160 visual decisions per build. Values below are median / nearest-rank p95
+in milliseconds. The first plan includes lazy initialization.
+
+| Operation | [Frozen Python](../qa/decision/70aabdfa.json) | [Pre-change default](../qa/decision/default.json) | [Native](../qa/decision/decision-native.json) |
+| --- | ---: | ---: | ---: |
+| Startup and discovery | 675.65 / 698.79 | 678.22 / 733.68 | 65.81 / 68.76 |
+| Four steps with local status | 6.61 / 93.04 | 6.79 / 92.81 | 3.11 / 11.54 |
+| Four steps with external status | 10.92 / 12.16 | 10.85 / 12.62 | 5.82 / 8.12 |
+| Four visual choices | 20.96 / 22.79 | 21.18 / 22.51 | 7.91 / 9.03 |
+
+Four-server process trees at the final visual check, median across five rounds.
+CPU time accumulates from launch through all three workloads. Working sets include
+shared pages once per process.
+
+| Counter | Frozen Python | Pre-change default | Native |
+| --- | ---: | ---: | ---: |
+| Private MiB | 201.80 | 202.44 | 11.44 |
+| Working set MiB | 313.28 | 313.80 | 50.90 |
+| CPU time in ms | 2843.75 | 2921.88 | 203.13 |
+| Handles | 1752 | 1752 | 644 |
+| Executable bytes | 15,017,472 | 15,017,472 | 13,103,616 |
+
+The [first native pass](../qa/decision/decision-first.json) took 3.61 / 6.64 / 9.12 ms at the
+median for local, external and visual plans respectively. The second pass prepares the
+public schemas at build time, omits redundant generated titles from the Drive descriptions,
+defers general path matching on standard Windows homes, and validates the provider once
+per plan while checking exact saved settings on each transition. The active private median
+fell from 12.00 to 11.44 MiB. Some counters moved in the other direction, including
+p95 process close time (4.88 to 23.08 ms) and executable size (13,100,544 to 13,103,616 bytes).
+The first [Drive](../qa/decision/drive-first.json) and [Handoff](../qa/decision/handoff-first.json)
+passes are retained as well.
+
+The final candidate passed all 209 [Decision](../qa/compare_mcp_decision.py),
+165 [Drive](../qa/decision/drive-native.json) and 157 [Handoff](../qa/decision/handoff-native.json)
+comparisons against each Python reference. Every counter is checked separately. The baseline
+jobs used a 2,048 MiB limit. An intermediate single-codegen-unit build hit that limit and
+failed with a stack overflow (Windows reported 2,048.1 MiB peak). The change was reverted.
+The final build and checks used a 1,920 MiB guard to allow headroom. The successful final
+native build peaked at 1,504.7 MiB. The benchmark jobs used at most 305.4 MiB on Python
+and 109.4 MiB on the final native build. The [job report](../qa/decision/jobs.csv) also
+records the initial compile error (a mutable step was required), a failing test for a
+document switch before input, the failed build attempt and the paired check below.
+The corrected code passed the compiler and the document-switch regression test.
+
+After the comparison, a fresh default build restored the release folder and passed
+the Handoff wire checks. Its executable measured 15,017,984 bytes, 512 bytes larger
+than the pre-change default. It peaked at 1,492.9 MiB during the job. The archived
+pre-change executable remains the baseline for these tables. The rebuilt default
+has not been promoted or installed.
+
+Only the Python builds supported these decisions before this change. The prior opt-in
+Rust binary rejected them. [Drive](../qa/decision/drive-prior.json) and
+[Handoff](../qa/decision/handoff-prior.json) also have measurements for the common
+operations on that partial preview. In the first five-round comparison against that preview,
+27 of 165 Drive and 29 of 157 Handoff counters increased. Drive startup p95 went from
+65.79 to 95.58 ms and Handoff startup p95 from 68.58 to 99.91 ms.
+
+### Alternating native preview comparison
+
+To test the sensitivity to run order, the [paired runner](../qa/bench_mcp_preview_pair.py)
+takes the previous and new native executables in that order. It runs the same workloads
+six times per binary, swapping which one starts first on each round. Both sides used
+the 10% CPU and 1,920 MiB memory limits. The tables and raw reports retain the earlier
+runs as a separate comparison. No timings have been trimmed.
+
+| Operation or resource | [Drive before](../qa/decision/drive-paired-prior.json) | [Drive after](../qa/decision/drive-paired-native.json) | [Handoff before](../qa/decision/handoff-paired-prior.json) | [Handoff after](../qa/decision/handoff-paired-native.json) |
+| --- | ---: | ---: | ---: | ---: |
+| Startup ms, median / p95 | 67.305 / 84.737 | 66.731 / 69.905 | 64.803 / 67.886 | 64.317 / 67.881 |
+| Status ms, median / p95 | 0.067 / 0.118 | 0.081 / 0.229 | 0.080 / 0.202 | 0.068 / 0.137 |
+| One-step plan ms, median / p95 | 0.941 / 4.951 | 0.896 / 5.471 | N/A | N/A |
+| Stop ms, median / p95 | 0.306 / 0.590 | 0.310 / 0.591 | 0.327 / 0.595 | 0.335 / 0.642 |
+| Active private MiB, median | 11.95 | 11.27 | 9.65 | 9.64 |
+| Active CPU ms, median / maximum | 85.94 / 171.88 | 93.75 / 125.00 | 93.75 / 125.00 | 78.13 / 140.63 |
+| Executable bytes | 12,786,688 | 13,103,616 | 12,786,688 | 13,103,616 |
+
+The paired check returned exit code 1. Across all phases, 17 Drive counters increased
+(size, seven timing statistics including stop, six read-byte maxima and three CPU medians).
+Ten Handoff counters increased (size, six timing statistics and three CPU maxima).
+The startup difference changed direction with run order. Several small timing differences
+could be sampling noise. The strict gate still counts every increase and blocks promotion.
+
+These timings exclude the real driver, approval delays, network and model inference.
+They establish no model accuracy, GPU, long-session, full installer or live desktop result.
+The default release still ships the Python runtime. The remaining
+[release checks](rust-migration.md#mandatory-gates-for-every-change-and-every-phase) apply.
 
 ## Colour search
 

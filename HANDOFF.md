@@ -5,7 +5,60 @@
 (`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
 ติดตั้งแอปเพื่อทดลองในเครื่องแล้ว ยังไม่มีการ merge เข้า main, เปิด PR หรือเผยแพร่ไฟล์ติดตั้ง
 
-## 26 ธันวาคม 2026 · MCP Drive บน Rust
+## 26 ธันวาคม 2026 · Decision Model และการเลือก Action จากภาพบน Rust
+
+- ในรุ่นทดลอง `-NativeDrive` ย้ายการจำแนกสถานะภาษาไทยและอังกฤษ การตรวจสถานะผ่านผู้ให้บริการ
+  และการจัดการตัวเลือกจากภาพของ MCP ไป Rust แล้ว Codex หรือไคลเอนต์หลักยังเป็นผู้วางแผน
+  แอปใช้ผู้ให้บริการ รุ่น คีย์ และการอนุญาตส่งภาพตามค่าที่บันทึกไว้ รองรับ OpenAI Decisions
+  และ Chat Completions เหมือนเดิม ไม่มีปลายทางใหม่ ไม่มีการใช้คีย์จริงในชุดทดสอบ
+- ตรวจครบทุกทางเลือกก่อนเริ่ม อนุญาตเฉพาะดัชนีของคำสั่งที่เตรียมไว้
+  ต้องตรวจภาพ หน้าต่าง เอกสาร และเป้าหมายซ้ำก่อนผ่านระบบยืนยันเดิม
+  ในหนึ่งขั้นขอความเห็นได้ครั้งเดียว สถานะพร้อมหรือคำตอบจากโมเดลใช้ยืนยันผลแทนการอ่านหน้าต่างไม่ได้
+  เมื่อการตั้งค่าเปลี่ยนระหว่างรอ ให้หยุดแผนเก่าและดูหน้าจอใหม่ ไม่มีการลองคำสั่งซ้ำอัตโนมัติ
+- เก็บค่าก่อนแก้ใน `cc8393e2` และ [ผลเปรียบเทียบ](docs/performance.md#rust-decision-experiment)
+  พร้อม [ข้อมูลดิบห้ารอบ](qa/decision/) ต่อรุ่น เทียบกับ Python ทั้งรุ่นเดิมและรุ่นปกติก่อนเริ่มงาน
+  รุ่น `d476a606` ผ่านตัวชี้วัดเทียบกับ Python ทั้งคู่ใน Decision 209, Drive 165 และ Handoff 157 รายการ
+  ค่ากลางของแผน 4 ขั้นลดจาก 6.79 → 3.11 ms สำหรับตัวจำแนกในเครื่อง
+  จาก 10.85 → 5.82 ms เมื่อจำลองการถามโมเดล และจาก 21.18 → 7.91 ms เมื่อเลือกจากภาพ
+  private memory รวม 4 ไคลเอนต์ช่วงเลือกจากภาพลดจาก 202.44 → 11.44 MiB ตรวจ 453 คำสั่งต่อรอบ
+  เลือกตรงทุกครั้งในชุดจำลอง 160 ครั้งต่อรุ่น ไม่มีโปรเซสลูกค้าง
+- **ยังไม่ผ่านทุกเงื่อนไขสำหรับเปลี่ยนค่าเริ่มต้น** รุ่น Rust ก่อนหน้า `7f095c30` ยังไม่มี Decision
+  ชุดเปรียบเทียบเฉพาะงานที่ทำได้ทั้งสองรุ่นพบค่าสูงขึ้น 27 รายการใน Drive และ 29 รายการใน Handoff
+  เมื่อสลับลำดับวัด 6 คู่ต่อกลุ่มด้วย `qa/bench_mcp_preview_pair.py <prior.exe> <native.exe>`
+  มีค่าสูงขึ้น 17 และ 10 รายการตามลำดับ จบด้วยรหัส 1 ไฟล์ใหญ่ขึ้น 309.5 KiB
+  ค่ากลางแผน Drive หนึ่งขั้นลดจาก 0.941 → 0.896 ms แต่ p95 เพิ่มจาก 4.951 → 5.471 ms
+  ดู [ตัวเลขเปรียบเทียบ](docs/performance.md#alternating-native-preview-comparison) แล้วแก้ส่วนที่เหลือก่อนเลื่อนรุ่น
+- ทดสอบด้วยแอปจำลองในเครื่อง ไม่มีการควบคุมเดสก์ท็อปจริง ไม่ได้วัดเวลาเครือข่ายหรือความแม่นยำของโมเดล
+  แอปหลักยังพึ่ง Python สำหรับ bridge และ driver ยังไม่ถอด C# หรือ TypeScript
+  คงรุ่นปกติไว้ ยังไม่ได้เปลี่ยนแอปที่ติดตั้ง การตั้งค่า Codex หรือคีย์ใด ๆ
+
+### ผลตรวจรอบ Decision
+
+- ตัวทำซ้ำคือ `bridge\.venv\Scripts\python.exe scripts/test_windows.py decision` บน Windows ที่เตรียม runtime ไว้แล้ว
+  รอบนี้รันคำสั่งย่อยทีละชุดใน Job Object จำกัด CPU 10% และหน่วยความจำ committed รวมโปรเซสลูก 2 GiB
+  รอบทดลองใช้ codegen unit เดียวล้มเหลวด้วย stack overflow เมื่อชนเพดาน ตัววัด Windows รายงาน 2,048.1 MiB
+  จึงคืนการแบ่งหน่วยคอมไพล์เดิมและลดเพดานทดสอบและบิลด์ที่เหลือเป็น 1,920 MiB เฉพาะการรันรอบนี้
+  บิลด์ Rust รุ่นทดลองสุดท้ายใช้สูงสุด 1,504.7 MiB ชุด benchmark หลังย้ายสูงสุด 109.4 MiB
+  บิลด์ด้วย `scripts/build-windows-app.ps1 -WithRuntime` และเพิ่ม `-NativeDrive` สำหรับรุ่นทดลอง
+  คืน `src-tauri/target/release/vayun.exe` ด้วยการบิลด์รุ่นปกติและตรวจ Handoff ผ่านแล้ว
+  ไฟล์รุ่นปกติหลังบิลด์ 15,017,984 ไบต์ ใหญ่ขึ้น 512 ไบต์เมื่อเทียบกับก่อนแก้
+  เก็บรุ่นทดลองเฉพาะเครื่องที่ `build/decision-native.exe` และเก็บ [ผลการจำกัดทรัพยากร](qa/decision/jobs.csv)
+  ตรวจ `qa/check_mcp_decision.py`, `qa/check_mcp_drive.py` และ `qa/check_mcp_handoff.py` ผ่าน
+  รัน `qa/bench_mcp_*.py` และ `qa/compare_mcp_*.py` สำหรับ Decision, Drive และ Handoff
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --no-fail-fast -- --test-threads=1`
+  ผ่าน 504 ข้าม 4 สำหรับรุ่นปกติ เพิ่ม `--features native-mcp-drive` ผ่าน 556 ข้าม 4
+  `cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings` ผ่านทั้งสองแบบ
+  `rustfmt --check --edition 2021 src-tauri/src/mcp_native/mod.rs src-tauri/tests/mcp_windows.rs src-tauri/build.rs` ผ่าน
+  ทดสอบการเปลี่ยนชื่อเอกสารระหว่างรอแล้วพบข้อผิดพลาดก่อนแก้ จากนั้นตรวจซ้ำผ่าน
+  `cargo test --features native-mcp-drive --test input_settings --test portable_demo -- --ignored --test-threads=1`
+  ผ่านเพิ่ม 2 เคส งด 2 เคสเสียงที่เปิดอุปกรณ์จริงหรือเรียก Qwen
+- `npm run typecheck` ผ่าน และ `npm run test -- --maxWorkers=1` ผ่าน 1,341 เคสใน 31 ไฟล์
+  `python -B -m unittest discover -s scripts/tests` รัน 200 เคส ข้าม 39 ไม่มีข้อผิดพลาด
+  `python -B -m pytest -q -m "not live" bridge/tests` ผ่าน 5,856 ข้าม 204 ตัด live 3
+  พบผลล้มเหลวที่คาดไว้ 3 และคำเตือน 2,793 รายการ รวมคำเตือน dependency และ coroutine ของ bridge
+  ใช้ชุดเทียบเท่า `scripts/test.sh` บน Windows ไม่ได้รันระบบอื่น ทดสอบค้างยาว หรือสร้างตัวติดตั้ง
+
+## 26 ธันวาคม 2026 · MCP Drive บน Rust (รุ่นก่อนหน้า)
 
 - แก้ 2 จุดที่เคยไม่ผ่านก่อนย้าย Drive แล้ววัดซ้ำทั้งสองกลุ่มหลังย้าย
   [บันทึกผล](docs/performance.md#rust-drive-experiment) พร้อมตัวเลขดิบใน [qa/drive](qa/drive/)
