@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from qa import profile_mcp_calls as profile
+from qa.summarize_mcp_profile import table, targets
 
 from qa.compare_mcp_calls import QA, SUITES, TARGETS, check
 
@@ -34,16 +35,50 @@ class InternalTimings(unittest.TestCase):
             profile.decode_profile(b"not a timing record")
 
 
+class ArchivedProfile(unittest.TestCase):
+    def test_release_observations_stay_separate_from_the_historical_population(self):
+        root = QA / "profiler"
+        raw = json.loads((root / "paired.json").read_text(encoding="utf8"))
+        results = list(targets(root, raw))
+        self.assertEqual({(s, f"{name}.p95") for s, name, *_ in results}, TARGETS)
+        for _, _, historical, _, _, _, _, samples, _, over in results:
+            self.assertEqual(historical, 24 * samples)
+            self.assertLessEqual(over, samples)
+
+    def test_separate_cold_and_warm_counts_and_reject_incomplete_phases(self):
+        data = json.loads((QA / "profiler" / "paired.json").read_text(encoding="utf8"))
+        n = {(suite, metric): count for suite, metric, count, *_ in table(data)}
+        self.assertEqual(n["drive", "first"], 1)
+        self.assertEqual(n["handoff", "first"], 4)
+        self.assertEqual(n["handoff", "startup.SOCKET"], 4)
+        self.assertEqual(n["handoff", "reconnect.SOCKET"], 96)
+        self.assertEqual(n["handoff", "start"], 192)
+        self.assertEqual(n["handoff", "warm_status"], 720)
+        data["prior"]["handoff"]["rust"][0]["TCP"]["count"] -= 1
+        with self.assertRaisesRegex(ValueError, "Incomplete phase"):
+            list(table(data))
+
+
 class Pacing(unittest.IsolatedAsyncioTestCase):
+    async def test_an_early_timer_wakeup_cannot_shorten_the_gap(self):
+        pacer = profile.Pacer()
+        with patch.object(profile, "now", side_effect=[0, 29_000_000_000, 29_999_000_000, 30_001_000_000]), \
+                patch.object(profile.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            pacer.started()
+            await pacer.wait()
+            self.assertEqual(sleep.await_count, 2)
+            self.assertEqual(pacer.gaps_ns, [30_001_000_000])
+
     async def test_slow_start_cannot_consume_the_next_launch_gap(self):
         pacer = profile.Pacer()
-        with patch.object(profile, "now", side_effect=[10, 40_000_000_000, 41_000_000_000]), \
+        with patch.object(profile, "now", side_effect=[10, 40_000_000_000, 41_000_000_000, 70_000_000_000]), \
                 patch.object(profile.asyncio, "sleep", new_callable=AsyncMock) as sleep:
             await pacer.wait()
             sleep.assert_not_awaited()
             pacer.started()
             await pacer.wait()
             sleep.assert_awaited_once_with(29)
+            self.assertEqual(pacer.gaps_ns, [30_000_000_000])
 
     def test_resident_trials_alternate_order(self):
         paths = {"prior": 1, "candidate": 2}

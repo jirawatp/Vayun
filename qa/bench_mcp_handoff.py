@@ -205,19 +205,23 @@ async def timed(values, method, *args, **kwargs):
     return result
 
 
-async def trial(exe, native, freeze=False):
+async def trial(exe, native, freeze=False, *, pacer=None):
     row = dict(start_ms=[], first_ms=[], status_ms=[], start_task_ms=[], stop_ms=[], close_ms=[], idle={})
     clients, all_pids = [], {}
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         async with FakeApp() as app, AsyncExitStack() as cleanup:
             env = isolated(Path(tmp), app, native)
             for n in range(1, 5):
+                if pacer is not None:
+                    await pacer.wait()
                 start = perf_counter()
                 client = await launch(exe, env)
                 cleanup.push_async_callback(client.cleanup)
                 clients.append(client)
                 contract = await client.init({})
                 row["start_ms"].append(round((perf_counter() - start) * 1000, 4))
+                if pacer is not None:
+                    pacer.started()
                 if freeze and n == 1:
                     with CONTRACT.open("x", encoding="utf8") as f:
                         json.dump(contract, f, indent=2, ensure_ascii=False)

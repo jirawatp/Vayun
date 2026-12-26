@@ -14,8 +14,23 @@ class WindowsRunner(unittest.TestCase):
     def test_call_profile_uses_existing_binaries_and_stays_out_of_all(self):
         command = test_windows.call_command("prior build.exe", "candidate.exe")
         self.assertEqual(command[1:], ["-I", "-B", "qa/profile_mcp_calls.py", "prior build.exe", "candidate.exe"])
+        profiled = test_windows.call_command("prior build.exe", "candidate.exe", instrumented=True)
+        self.assertEqual(profiled, [*command, "--instrumented"])
         self.assertTrue((test_windows.ROOT / command[3]).is_file())
         self.assertNotIn("calls", test_windows.suites())
+
+    def test_building_the_profiler_never_starts_an_mcp_client(self):
+        self.assertNotIn("profiler-build", test_windows.suites())
+        commands = list(test_windows.profiler_build_commands())
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][-2:], ["scripts/build-windows-mcp.ps1", "-Profiler"])
+
+    def test_release_sample_requires_an_explicit_request_and_uses_one_pacer(self):
+        self.assertNotIn("release-sample", test_windows.suites())
+        commands = list(test_windows.release_sample_commands())
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][-2:], ["qa/profile_mcp_release.py", "src-tauri/target/release/vayun-mcp.exe"])
+        self.assertTrue((test_windows.ROOT / commands[0][-2]).is_file())
 
     def test_handoff_compares_both_release_builds_in_order(self):
         commands = list(test_windows.handoff_commands())

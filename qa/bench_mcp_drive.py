@@ -72,7 +72,7 @@ async def step(client, name, **arguments):
     return json.loads(status["text"])
 
 
-async def trial(exe, native):
+async def trial(exe, native, *, pacer=None):
     row = dict(idle={}, **{key: [] for key in TIMINGS})
     clients, all_pids = [], {}
 
@@ -88,12 +88,16 @@ async def trial(exe, native):
             env = isolated(Path(tmp), app, native)
             app.received = Inbox()
             for n in range(1, 5):
+                if pacer is not None:
+                    await pacer.wait()
                 started = perf_counter()
                 client = await launch(exe, env, tools="drive")
                 cleanup.push_async_callback(client.cleanup)
                 clients.append(client)
                 await client.init({}, expected=TOOLS)
                 row["start_ms"].append(round((perf_counter() - started) * 1000, 4))
+                if pacer is not None:
+                    pacer.started()
                 assert app.clients == n - 1
                 assert await timed(row["first_ms"], client.call, "task_status") == {"phase": "idle"}
                 await until(lambda: app.clients == n)

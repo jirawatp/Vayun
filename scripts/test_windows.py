@@ -237,6 +237,17 @@ def launcher_commands():
     yield from _drive_commands("drive", "decision", launcher=True)
 
 
+def profiler_build_commands():
+    """Only build the instrumented launcher. Do not start any MCP process."""
+    yield ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-mcp.ps1", "-Profiler"]
+
+
+def release_sample_commands():
+    """One original workload per mode, retaining the gap between modes."""
+    python = str(ROOT / "bridge/.venv/Scripts/python.exe")
+    yield [python, "-I", "-B", "qa/profile_mcp_release.py", "src-tauri/target/release/vayun-mcp.exe"]
+
+
 def call_command(prior, candidate, instrumented=False):
     """Compare two existing native builds with a gap between client launches."""
     python = str(ROOT / "bridge/.venv/Scripts/python.exe")
@@ -247,7 +258,8 @@ def call_command(prior, candidate, instrumented=False):
 def main():
     groups = suites()
     releases = {"handoff": handoff_commands, "drive": drive_commands, "decision": decision_commands,
-                "launcher": launcher_commands}
+                "launcher": launcher_commands, "profiler-build": profiler_build_commands,
+                "release-sample": release_sample_commands}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", nargs="?", default="all", choices=["all", "calls", *releases, *groups])
     parser.add_argument("--prior", type=Path, help="Previous standalone Rust launcher for the calls suite")
@@ -260,7 +272,7 @@ def main():
         groups = {"calls": [call_command(args.prior.resolve(strict=True), args.candidate.resolve(strict=True),
                                           args.instrumented)]}
     elif args.prior or args.candidate or args.instrumented:
-        parser.error("--prior and --candidate are only for calls")
+        parser.error("--prior, --candidate and --instrumented are only for calls")
     elif args.suite in releases:
         groups = {args.suite: releases[args.suite]()}
     peak = limit_process_tree()

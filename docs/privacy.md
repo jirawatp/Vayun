@@ -24,6 +24,10 @@ The timing record contains no paths, messages, tokens, task identifiers or image
 The optional hub timing test uses a temporary listener on 127.0.0.1 and synthetic
 requests. Neither measurement sends data to an external service.
 
+The opt-in `release-sample` check uses the same temporary setup for one
+Drive and one Handoff scenario. It stores timings, process counters, a file
+size and an executable hash in `build/mcp-release-sample.json`.
+
 The optional `calls` profile creates temporary settings and endpoint files under
 `build/`. Its fake app authenticates native clients on 127.0.0.1. It writes
 `build/mcp-calls.json` with executable hashes, counts, timings and process

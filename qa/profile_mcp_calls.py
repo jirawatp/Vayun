@@ -48,11 +48,15 @@ class Trace(FakeApp):
 class Pacer:
     def __init__(self):
         self.ready = 0
+        self.gaps_ns = []
 
     async def wait(self):
-        delay = self.ready - now()
-        if delay > 0:
-            await asyncio.sleep(delay / 1e9)
+        current = now()
+        while current < self.ready:
+            await asyncio.sleep((self.ready - current) / 1e9)
+            current = now()
+        if self.ready:
+            self.gaps_ns.append(current - self.ready + START_GAP * 1_000_000_000)
 
     def started(self):
         # Start the gap after initialization, so a slow launch cannot consume it.
@@ -98,15 +102,20 @@ async def reconnect(group):
         await connect(group, client, "reconnect")
 
 
-async def handoff(group, batch):
-    app = group.app
+async def warm_status(group, batch, phase):
     client = group.clients[batch % len(group.clients)]
     await asyncio.sleep(.25)
     for _ in range(30):
         started = now()
         status = await client.call("task_status")
         group.spans["warm_status"].append(round((now() - started) / 1e6, 6))
-        assert status["phase"] == ("stopped" if batch else "idle")
+        assert status["phase"] == phase
+
+
+async def handoff(group, batch):
+    app = group.app
+    client = group.clients[batch % len(group.clients)]
+    await warm_status(group, batch, "stopped" if batch else "idle")
     for cycle in range(8):
         start = now()
         result = await client.call("run_task", text="ทดสอบ", mode="dry", wait=False)
@@ -190,6 +199,8 @@ async def compare(paths, suite, pacer, reports, instrumented=False):
                 pacer.started()
                 assert group.app.clients == index and len(group.app.first_lines) == index
                 await connect(group, client, "first")
+                group.spans["startup_and_first"].append(round(
+                    group.spans["startup"][-1] + group.spans["first"][-1], 6))
                 print(suite, side, "initialized", index + 1, "of", count, flush=True)
         for side, group in groups.items():
             identities[side] = snapshot(group, "initial")
@@ -199,12 +210,14 @@ async def compare(paths, suite, pacer, reports, instrumented=False):
         for group in groups.values():
             assert len(group.app.first_lines) == count + ROUNDS * 4
             snapshot(group, "connected")
-        if suite == "handoff":
-            for batch in range(ROUNDS):
-                for side in order(paths, batch):
+        for batch in range(ROUNDS):
+            for side in order(paths, batch):
+                if suite == "handoff":
                     await handoff(groups[side], batch)
-                    if (batch + 1) % 8 == 0:
-                        snapshot(groups[side], str((batch + 1) * 8))
+                else:
+                    await warm_status(groups[side], batch, "idle")
+                if (batch + 1) % 8 == 0:
+                    snapshot(groups[side], f"batch_{batch + 1}")
         for side, group in groups.items():
             profiles = []
             for client in reversed(group.clients):
@@ -253,7 +266,8 @@ async def main():
                 print(suite, side, key, values["n"], values["median"], values["p95"], flush=True)
     for side, path in paths.items():
         assert reports[side]["sha256"] == sha256(path.read_bytes()).hexdigest()
-    report = dict(minimum_gap_s=START_GAP, rounds=ROUNDS, **reports)
+    assert len(pacer.gaps_ns) == 9 and min(pacer.gaps_ns) >= START_GAP * 1_000_000_000
+    report = dict(minimum_gap_s=START_GAP, gaps_ns=pacer.gaps_ns, rounds=ROUNDS, **reports)
     output = "mcp-instrumented.json" if args.instrumented else "mcp-calls.json"
     (BUILD / output).write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
 

@@ -713,6 +713,66 @@ and 78.125 versus 187.500 ms of CPU time. The [archive](../qa/calls/README.md)
 retains both measured workloads, including unfavorable results. No additional
 24-pair launch run was performed after the overlapping scans were reported.
 
+## MCP timings inside Rust
+
+The [paired profile](../qa/profiler/README.md) compares the same release
+settings and timing hooks on both sides. It uses the process creation
+limits described above. The shortest of nine measured gaps was 30.003 s
+after initialization. Process creation and discovery, the first authenticated
+call, reconnecting from an existing process and ordinary calls on the same
+socket are separate samples. A reconnect is never counted as a launch.
+
+| Cold start, ms | n per build | Before | After |
+| --- | ---: | ---: | ---: |
+| Drive launch and discovery | 1 | 400.5221 | 393.0808 |
+| Drive first status | 1 | 1.2644 | 1.2796 |
+| Handoff launch and discovery, median | 4 | 393.5611 | 384.4679 |
+| Handoff first status, median | 4 | 1.3289 | 1.3120 |
+| Handoff first status, maximum | 4 | 1.8565 | 1.4461 |
+
+| Existing process, ms | n per build | Before median / p95 | After median / p95 |
+| --- | ---: | ---: | ---: |
+| Drive reconnect | 96 | 1.4881 / 2.1230 | 1.4733 / 1.9297 |
+| Handoff reconnect | 96 | 0.9751 / 1.6935 | 1.0089 / 1.7583 |
+| Drive warm status | 720 | 0.0835 / 0.1464 | 0.0866 / 0.1674 |
+| Handoff warm status | 720 | 0.0862 / 0.1610 | 0.0869 / 0.1634 |
+| First Handoff start in each batch | 24 | 0.6378 / 0.9336 | 0.6248 / 0.8062 |
+| All Handoff starts | 192 | 0.4773 / 0.7381 | 0.4801 / 0.7004 |
+
+All observed candidate first calls and the task start p95 in this profile
+were below the historical thresholds of 1.7667, 1.7679 and 0.9991 ms.
+The Drive first call increased by 0.0152 ms against the paired baseline.
+The limits remain unchanged. One and four launches cannot establish
+fresh-process p95 or justify switching the installed MCP server.
+
+After 24 batches, cumulative Drive CPU fell from 265.625 to 234.375 ms.
+Drive private memory increased from 1,176 to 1,224 KiB and its working set
+increased from 6,200 to 6,256 KiB. Across four Handoff clients CPU fell
+from 93.750 to 78.125 ms and private memory fell from 4,724 to 4,664 KiB.
+Their summed peak commit increased from 4,900 to 4,904 KiB. Private memory
+held steady at the initial value at every measured checkpoint on each side.
+No client remained after cleanup. These results do not establish an
+across-the-board resource improvement.
+
+Rust now reads the credential file into a bounded buffer on each connection,
+recognizes the exact greeting directly, and handles short acceptances without
+building an intermediate JSON object. Atypical frames retain duplicate-field
+checks. In the paired profile, greeting validation p95 fell from 5.5 to
+0.3 µs on Drive reconnects. TCP connect alone took 818 µs at p95. The larger
+delays are outside greeting parsing. The hub sends complete lines with
+vectored writes and enables TCP_NODELAY after authentication. A separate
+Rust loopback test measured p95 of 744 to 711 µs over 96 logins and
+201 to 151 µs over 192 dry task exchanges. The paired profile uses a
+synthetic Python app, so it cannot measure this hub change.
+
+The [unprofiled sample](../qa/profiler/release.json) ran one complete
+trial of each original scenario. Drive first status ranged from 1.0667
+to 1.5136 ms. Handoff first status ranged from 1.3457 to 1.8724 ms.
+One of four Handoff first calls and one of eight task starts (1.0150 ms)
+exceeded the historical p95 limits. The [target comparison](../qa/profiler/targets.csv)
+keeps the single-trial maxima separate from the 24-round reference. Keep
+the installed command unchanged until the release comparison passes.
+
 ## Colour search
 
 The measured change is in [colour search](../bridge/openskydive_bridge/color_block.py).

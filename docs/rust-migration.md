@@ -69,6 +69,15 @@ diagnose reconnects and starts without a rapid sequence of launches.
 Keep the opt-in boundary. The Python MCP removal and the Rust streaming
 experiment are still pending.
 
+The [Rust phase measurements](performance.md#mcp-timings-inside-rust)
+separate launch and discovery from authentication, reconnects and warm calls.
+Use the opt-in `profiler-build` and `calls --instrumented` commands in the
+[measurement guide](../qa/profiler/README.md). The normal launcher contains
+no timing hooks. The three historical latency thresholds still apply.
+The small paced cold sample and the remaining increases in warm latency
+and some memory counters leave the migration gate open. Keep Python MCP
+available and keep the installed command unchanged.
+
 The preview handles one active operation per connection. Status, stop and cancellation
 remain available. It accepts newline-delimited client messages up to 256 KiB. Each
 reader processes one frame at a time under a shared lock. Blocking reads and authentication
