@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping
 from uuid import uuid4
 
+from openskydive_bridge.path_redaction import without_paths
+from openskydive_bridge.protocol import MODES
+from openskydive_bridge.redact import Redactor, scrub_tree
+
 from .app_link import AppLink, AppUnavailable, is_event, is_reply, is_step_answer
 from .mcp_forms import Ask, Forms
-from .path_redaction import without_paths
-from .protocol import MODES
-from .redact import Redactor, scrub_tree
 from .remote_state import DONE, FAILED, STOPPED, WORKING, RemoteState, TaskView
 
 ACCEPT_TIMEOUT = 5.0

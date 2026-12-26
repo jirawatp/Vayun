@@ -1,4 +1,4 @@
-from openskydive_bridge.remote_state import RemoteState
+from .mcp_reference.remote_state import RemoteState
 
 
 def event(kind, task="t1", **fields):

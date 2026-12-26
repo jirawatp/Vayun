@@ -25,78 +25,44 @@ class WindowsRunner(unittest.TestCase):
         self.assertEqual(len(commands), 1)
         self.assertEqual(commands[0][-2:], ["scripts/build-windows-mcp.ps1", "-Profiler"])
 
-    def test_release_sample_requires_an_explicit_request_and_uses_one_pacer(self):
+    def test_release_sample_uses_the_desktop_executable_and_one_pacer(self):
         self.assertNotIn("release-sample", test_windows.suites())
         commands = list(test_windows.release_sample_commands())
         self.assertEqual(len(commands), 1)
-        self.assertEqual(commands[0][-2:], ["qa/profile_mcp_release.py", "src-tauri/target/release/vayun-mcp.exe"])
-        self.assertTrue((test_windows.ROOT / commands[0][-2]).is_file())
+        self.assertEqual(commands[0][-4:], ["qa/profile_mcp_release.py", "src-tauri/target/release/vayun.exe",
+                                             "--through", "drive"])
+        self.assertTrue((test_windows.ROOT / commands[0][3]).is_file())
 
-    def test_handoff_compares_both_release_builds_in_order(self):
-        commands = list(test_windows.handoff_commands())
-        self.assertEqual(len(commands), 7)
-        self.assertIn("qa/compare_mcp_handoff.py", commands[-1])
-        for i in (0, 3):
-            build, check, bench = commands[i:i+3]
-            self.assertIn("-WithRuntime", build)
-            self.assertEqual("-NativeHandoff" in build, i == 3)
-            self.assertIn("qa/check_mcp_handoff.py", check)
-            self.assertIn("qa/bench_mcp_handoff.py", bench)
-            for command in (check, bench):
-                self.assertTrue((test_windows.ROOT / command[3]).is_file())
-                self.assertIn("src-tauri/target/release/vayun.exe", command)
-                self.assertEqual("--native" in command, i == 3)
-
-    def test_drive_compares_every_filter_with_both_binaries(self):
-        commands = list(test_windows.drive_commands())
-        self.assertEqual(len(commands), 11)
-        self.assertNotIn("-NativeDrive", commands[0])
-        self.assertIn("-NativeDrive", commands[4])
-        self.assertIn("qa/check_mcp_drive.py", commands[6])
-        for i, group in enumerate(("handoff", "drive")):
-            before, after = commands[2+i], commands[7+i]
-            self.assertIn(f"qa/bench_mcp_{group}.py", before)
-            self.assertEqual(after, [*before, "--native"])
-            self.assertIn(f"qa/compare_mcp_{group}.py", commands[-1-i])
-        for command in commands:
-            if "-I" in command:
-                self.assertTrue((test_windows.ROOT / command[3]).is_file())
-
-    def test_decision_checks_the_combined_release_against_all_three_baselines(self):
-        self.assertNotIn("decision", test_windows.suites())
-        commands = list(test_windows.decision_commands())
-        self.assertEqual(len(commands), 15)
-        self.assertIn("-WithRuntime", commands[0])
-        self.assertNotIn("-NativeDrive", commands[0])
-        self.assertEqual(commands[5], [*commands[0], "-NativeDrive"])
-        python = [str(test_windows.ROOT / "bridge/.venv/Scripts/python.exe"), "-I", "-B"]
-        exe = "src-tauri/target/release/vayun.exe"
-        self.assertEqual(commands[1], [*python, "qa/check_mcp_handoff.py", exe])
-        for i, group in enumerate(("handoff", "drive", "decision")):
-            flags = ["--native"] if group == "handoff" else []
-            self.assertEqual(commands[6+i], [*python, f"qa/check_mcp_{group}.py", exe, *flags])
-            self.assertEqual(commands[2+i], [*python, f"qa/bench_mcp_{group}.py", exe])
-            self.assertEqual(commands[9+i], [*commands[2+i], "--native"])
-            self.assertEqual(commands[-1-i], [*python, f"qa/compare_mcp_{group}.py"])
-        for command in commands:
-            if "-I" in command:
-                self.assertTrue((test_windows.ROOT / command[3]).is_file())
-
-    def test_launcher_uses_the_full_checks_and_preserves_the_default_executable(self):
-        test, lint, *commands = test_windows.launcher_commands()
+    def test_default_mcp_builds_run_only_the_paced_scenarios(self):
+        for mode in ("handoff", "drive", "decision"):
+            self.assertNotIn(mode, test_windows.suites())
+            build, sample = test_windows.native_commands(mode)
+            self.assertEqual(build[-2:], ["scripts/build-windows-app.ps1", "-WithRuntime"])
+            self.assertEqual(sample, next(test_windows.release_sample_commands(mode)))
+        test, lint, build, sample = test_windows.native_commands("decision", launcher=True)
         self.assertEqual(test[:2], ["cargo", "test"])
         self.assertIn("--test-threads=1", test)
         self.assertEqual(lint[:2], ["cargo", "clippy"])
         for command in (test, lint):
             self.assertEqual(command[command.index("--features") + 1], "mcp-launcher")
-        combined = list(test_windows.decision_commands())
-        self.assertEqual(len(commands), len(combined))
-        self.assertEqual(commands[:5], combined[:5])
-        self.assertEqual(commands[5][-1], "scripts/build-windows-mcp.ps1")
-        self.assertTrue((test_windows.ROOT / commands[5][-1]).is_file())
-        for command, source in zip(commands[6:12], combined[6:12], strict=True):
-            self.assertEqual(command, [word.replace("/vayun.exe", "/vayun-mcp.exe") for word in source])
-        self.assertEqual(commands[12:], combined[12:])
+        self.assertEqual(build[-1], "scripts/build-windows-mcp.ps1")
+        self.assertEqual(sample, next(test_windows.release_sample_commands("decision", launcher=True)))
+
+    def test_stress_runs_keep_all_native_wire_and_comparison_checks(self):
+        modes = ("handoff", "drive", "decision")
+        for size, mode in enumerate(modes, 1):
+            for launcher in (True, False):
+                commands = list(test_windows.native_commands(mode, launcher=launcher, stress=True))
+                tasks = commands[3 if launcher else 1:]
+                self.assertEqual(len(tasks), 3 * size)
+                exe = "src-tauri/target/release/" + ("vayun-mcp.exe" if launcher else "vayun.exe")
+                for i, group in enumerate(modes[:size]):
+                    flags = ["--native"] if group == "handoff" else []
+                    self.assertEqual(tasks[i][3:], [f"qa/check_mcp_{group}.py", exe, *flags])
+                    self.assertEqual(tasks[size+i][3:], [f"qa/bench_mcp_{group}.py", exe, "--native"])
+                    self.assertEqual(tasks[-1-i][3:], [f"qa/compare_mcp_{group}.py"])
+                for command in tasks:
+                    self.assertTrue((test_windows.ROOT / command[3]).is_file())
 
     def test_non_live_suites_limit_parallelism(self):
         commands = test_windows.suites()

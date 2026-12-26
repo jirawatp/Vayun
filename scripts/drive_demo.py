@@ -8,8 +8,10 @@ import asyncio
 import sys
 from pathlib import Path
 
-from openskydive_bridge.app_link import AppLink, read_endpoint
-from openskydive_bridge.remote_control import RemoteControl
+# This recording helper exercises the app's local socket from a source checkout.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
+from tests.mcp_reference.app_link import AppLink, read_endpoint
+from tests.mcp_reference.remote_control import RemoteControl
 
 
 async def main(location: Path, task: str, follow_up: str | None) -> None:

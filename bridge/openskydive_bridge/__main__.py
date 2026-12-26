@@ -166,7 +166,7 @@ def _live_voice(args, session):
         return None
     from pathlib import Path
 
-    from .app_link import mcp_file
+    from .app_paths import app_directory
     from .live_voice import Ledger, LiveVoice
     from .local_words import default_spotter
     from . import speech_detect
@@ -180,7 +180,7 @@ def _live_voice(args, session):
                 log.append(RunLog.start(folder(os.environ)))
             log[0].mark(event, **fields)
 
-        ledger = Ledger(mcp_file(os.environ, sys.platform, Path.home()).parent / "live-voice-spend.jsonl")
+        ledger = Ledger(app_directory(os.environ, sys.platform, Path.home()) / "live-voice-spend.jsonl")
         live = LiveVoice(lambda: providers["gemini"](), hands, emit, mark, ledger=ledger,
                          spotter=default_spotter, detector_factory=lambda: speech_detect.default_detector(),
                          require_local=True, early_start=early_start(os.environ))

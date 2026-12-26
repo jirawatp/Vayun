@@ -102,7 +102,7 @@ fn dispatcher_retires_expired_slots_before_handling_frames_and_stops_at_eof() {
 }
 
 #[test]
-fn only_the_explicit_handoff_filter_opts_in() {
+fn only_the_explicit_handoff_filter_limits_discovery_to_handoff() {
     for args in [
         vec!["--tools", "handoff"],
         vec!["--tools=handoff"],

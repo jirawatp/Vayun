@@ -93,7 +93,7 @@ fi
 cd "$ROOT/bridge"
 [ -d .venv ] || uv venv --python 3.12
 patches apply "$CU_DIR"
-uv pip install --python .venv -e ".[dev,mcp,live]" -e "$CU_DIR[agent]" opentelemetry-exporter-otlp-proto-common
+uv pip install --python .venv -e ".[dev,live]" -e "$CU_DIR[agent]" opentelemetry-exporter-otlp-proto-common
 
 # Builds the native helper (Swift on macOS, C# on Windows, AT-SPI on Linux) that sees and uses apps.
 (cd "$CU_DIR" && "$ROOT/bridge/.venv/bin/computer-use-build")

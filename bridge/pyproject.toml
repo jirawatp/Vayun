@@ -7,7 +7,6 @@ requires-python = ">=3.11,<3.14"
 dependencies = []
 
 [project.optional-dependencies]
-mcp = ["mcp>=1.2,<2"]  # mcp 2 renames FastMCP, which mcp_server.py imports.
 # Cloud live voice (live_gemini.py); off unless the user turns it on. OpenCC compares traditional and simplified
 # Chinese characters as one when a spoken answer, resume or exit is checked (voice_decide.py).
 live = ["websockets>=13,<17", "certifi>=2024.7.4", "opencc>=1.4.2,<1.5"]
@@ -16,7 +15,8 @@ gpt-live = ["aiortc>=1.14,<2", "httpx>=0.27,<1", "pillow>=13,<14", "sherpa-onnx>
 # Short spoken commands told on this machine (local_words.py); voice_models.py fetches the model files when asked.
 local-words = ["sherpa-onnx>=1.12", "numpy"]
 # Pillow reads the window pictures for local checks; the bundled runtime has it through computer-use.
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "pillow>=13,<14", "certifi>=2024.7.4", "opencc>=1.4.2,<1.5"]
+# The reference server and fake driver in tests use the MCP 1.x SDK.
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "pillow>=13,<14", "certifi>=2024.7.4", "opencc>=1.4.2,<1.5", "mcp>=1.2,<2"]
 # The local model's backends (docs/local-model.md); none is installed by default.
 local-mlx = ["mlx-vlm>=0.3", "numpy", "pillow>=13,<14"]  # Apple silicon
 local-torch = ["torch>=2.4", "torchvision", "transformers>=5.27.1,<6", "safetensors", "numpy", "pillow>=13,<14"]  # CUDA, MPS or CPU
@@ -25,7 +25,6 @@ local-ocr = ["rapidocr_onnxruntime>=1.3,<2", "pillow>=13,<14"]
 
 [project.scripts]
 vayun-bridge = "openskydive_bridge.__main__:main"
-vayun-mcp = "openskydive_bridge.mcp_server:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -33,6 +32,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["openskydive_bridge"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/tests"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

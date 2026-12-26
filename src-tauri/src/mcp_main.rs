@@ -3,5 +3,5 @@
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    std::process::exit(vayun_lib::mcp_mode::launch(&args));
+    std::process::exit(vayun_lib::mcp_mode::launch(&args).unwrap_or(2));
 }

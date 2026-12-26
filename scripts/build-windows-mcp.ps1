@@ -1,4 +1,4 @@
-# Build only the opt-in stdio executable. Leave the desktop app and installer untouched.
+# Build only the standalone stdio executable. Leave the desktop app and installer untouched.
 param([switch]$Profiler)
 $ErrorActionPreference = 'Stop'
 $Feature = if ($Profiler) { 'mcp-profiler' } else { 'mcp-launcher' }

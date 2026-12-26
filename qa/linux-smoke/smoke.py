@@ -33,11 +33,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "bridge"))
 sys.path.insert(0, str(ROOT / "qa" / "live"))
 import linux_ring_check as ring  # noqa: E402
 
-from openskydive_bridge.app_link import AppLink, read_endpoint  # noqa: E402
-from openskydive_bridge.remote_control import RemoteControl  # noqa: E402
+from tests.mcp_reference.app_link import AppLink, read_endpoint  # noqa: E402
+from tests.mcp_reference.remote_control import RemoteControl  # noqa: E402
 
 RING_PX = 6  # src-tauri/src/ring.rs, at a scale of 1 (Xvfb)
 KNOWN = "bar"  # checks recorded but not judged, by the start of their line
@@ -137,7 +138,7 @@ def checks(windows: list[dict]) -> list[tuple[bool, str]]:
 async def begin(mcp_file: Path, x: "ring.X", results: list) -> RemoteControl | None:
     """Begin a task through the MCP link on the idle app; no answer fails. Then, to diagnose, once more after calling
     the bar up with its shortcut (Ctrl+Shift+Space), to tell whether the app could not take a task at all."""
-    from openskydive_bridge.remote_control import Busy, NoAnswer
+    from tests.mcp_reference.remote_control import Busy, NoAnswer
 
     remote = RemoteControl(lambda: AppLink.open(read_endpoint(mcp_file)), accept_timeout=20)
     try:

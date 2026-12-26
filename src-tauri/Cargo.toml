@@ -10,20 +10,16 @@ license = "Apache-2.0"
 name = "vayun_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-# Explicit opt-in only. An MCP host starts this binary directly, without starting
-# the desktop UI or another launcher process.
+# Optional smaller executable. Both binaries use the same native server.
 [[bin]]
 name = "vayun-mcp"
 path = "src/mcp_main.rs"
 required-features = ["mcp-launcher"]
 
 [features]
-mcp-launcher = ["native-mcp-drive"]
+mcp-launcher = []
 # Only for the paced offline timing harness. Never enabled by the shipping build.
 mcp-profiler = ["mcp-launcher"]
-# Experimental stdio servers. The packaged build stays unchanged.
-native-mcp-drive = ["native-mcp-handoff"]
-native-mcp-handoff = ["dep:regex", "dep:regex-syntax", "dep:icu_normalizer", "dep:socket2", "dep:ring"]
 
 [build-dependencies]
 serde_json = "1"
@@ -40,12 +36,12 @@ thiserror = "2"
 getrandom = "0.4"
 dirs = "7"
 # Fingerprint the exact observed PNG using the already-linked rustls backend.
-ring = { version = "=0.17.14", optional = true }
-regex = { version = "1.13.2", optional = true }
+ring = { version = "=0.17.14" }
+regex = { version = "1.13.2" }
 # Same Unicode word boundaries as the regex parser, without compiling a pattern per process.
-regex-syntax = { version = "0.8", default-features = false, features = ["unicode-perl"], optional = true }
-socket2 = { version = "0.6.7", optional = true }
-icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }
+regex-syntax = { version = "0.8", default-features = false, features = ["unicode-perl"] }
+socket2 = { version = "0.6.7" }
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 # Opt-in MCP status hints. Use the platform trust store and the existing ring backend.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }

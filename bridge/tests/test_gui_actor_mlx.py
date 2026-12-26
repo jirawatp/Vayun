@@ -10,7 +10,7 @@ import math
 
 import pytest
 
-np = pytest.importorskip("numpy", reason="numpy comes with a model backend; CI installs only .[dev,mcp]")
+np = pytest.importorskip("numpy", reason="numpy comes with a model backend; CI installs only .[dev,live]")
 
 needs_mlx = pytest.mark.skipif(importlib.util.find_spec("mlx") is None,
                                reason="mlx is not installed: the MLX backend's arrays cannot be built")

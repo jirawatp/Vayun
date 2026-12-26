@@ -1,4 +1,4 @@
-"""Plans run over the real MCP dispatcher with an app socket and synthetic observations."""
+"""Plans run over the reference MCP dispatcher with an app socket and synthetic observations."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -8,13 +8,13 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from openskydive_bridge.app_link import AppLink, Endpoint
-from openskydive_bridge.mcp_server import EVERY_TOOL_SET, build_server, local_checks_enabled, _settings_file
-from openskydive_bridge.remote_control import RemoteControl
 from openskydive_bridge.authorizer import NOT_RUN
 from openskydive_bridge import plan_runner
 
 from .fake_app import FakeApp, TOKEN, until
+from .mcp_reference.app_link import AppLink, Endpoint
+from .mcp_reference.mcp_server import EVERY_TOOL_SET, build_server, local_checks_enabled, _settings_file
+from .mcp_reference.remote_control import RemoteControl
 from .test_mcp_server import returned
 
 

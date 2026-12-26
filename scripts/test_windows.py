@@ -187,65 +187,44 @@ def suites():
     }
 
 
-def handoff_commands():
-    """Optional release comparison. Keep it separate from the short developer suites."""
+def release_sample_commands(through="drive", launcher=False):
+    """Pace all launches, including the interval between scenarios."""
     python = str(ROOT / "bridge/.venv/Scripts/python.exe")
-    build = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-app.ps1", "-WithRuntime"]
-    for flag in ([], ["-NativeHandoff"]):
-        yield build + flag
-        args = ["src-tauri/target/release/vayun.exe"] + (["--native"] if flag else [])
-        yield [python, "-I", "-B", "qa/check_mcp_handoff.py", *args]
-        yield [python, "-I", "-B", "qa/bench_mcp_handoff.py", *args]
-    yield [python, "-I", "-B", "qa/compare_mcp_handoff.py"]
+    binary = "vayun-mcp.exe" if launcher else "vayun.exe"
+    yield [python, "-I", "-B", "qa/profile_mcp_release.py", f"src-tauri/target/release/{binary}", "--through", through]
 
 
-def _drive_commands(*native_checks, launcher=False):
-    """Check every selected workload with the same default and native executables."""
+def native_commands(through, *, launcher=False, stress=False):
+    """Build one Rust binary. Only explicit stress runs use the high-launch-count tools."""
+    shell = ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
+    if launcher:
+        manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml", "--features", "mcp-launcher"]
+        yield ["cargo", "test", *manifest, "--lib", "--no-fail-fast", "--", "--test-threads=1"]
+        yield ["cargo", "clippy", *manifest, "--", "-D", "warnings"]
+        yield [*shell, "scripts/build-windows-mcp.ps1"]
+    else:
+        yield [*shell, "scripts/build-windows-app.ps1", "-WithRuntime"]
+    if not stress:
+        yield from release_sample_commands(through, launcher)
+        return
+
     python = str(ROOT / "bridge/.venv/Scripts/python.exe")
-    exe = "src-tauri/target/release/vayun.exe"
-    groups = ("handoff", *native_checks)
-    for flag in ([], ["-NativeDrive"]):
-        shell = ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
-        if launcher and flag:
-            exe = "src-tauri/target/release/vayun-mcp.exe"
-            yield [*shell, "scripts/build-windows-mcp.ps1"]
-        else:
-            yield [*shell, "scripts/build-windows-app.ps1", "-WithRuntime", *flag]
-        args = [exe, *(["--native"] if flag else [])]
-        yield [python, "-I", "-B", "qa/check_mcp_handoff.py", *args]
-        if flag:
-            for group in native_checks:
-                yield [python, "-I", "-B", f"qa/check_mcp_{group}.py", exe]
-        for group in groups:
-            yield [python, "-I", "-B", f"qa/bench_mcp_{group}.py", *args]
+    binary = "vayun-mcp.exe" if launcher else "vayun.exe"
+    exe = f"src-tauri/target/release/{binary}"
+    modes = ("handoff", "drive", "decision")
+    groups = modes[:modes.index(through) + 1]
+    for group in groups:
+        flags = ["--native"] if group == "handoff" else []
+        yield [python, "-I", "-B", f"qa/check_mcp_{group}.py", exe, *flags]
+    for group in groups:
+        yield [python, "-I", "-B", f"qa/bench_mcp_{group}.py", exe, "--native"]
     for group in reversed(groups):
         yield [python, "-I", "-B", f"qa/compare_mcp_{group}.py"]
-
-
-def drive_commands():
-    yield from _drive_commands("drive")
-
-
-def decision_commands():
-    yield from _drive_commands("drive", "decision")
-
-
-def launcher_commands():
-    manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml", "--features", "mcp-launcher"]
-    yield ["cargo", "test", *manifest, "--no-fail-fast", "--", "--test-threads=1"]
-    yield ["cargo", "clippy", *manifest, "--", "-D", "warnings"]
-    yield from _drive_commands("drive", "decision", launcher=True)
 
 
 def profiler_build_commands():
     """Only build the instrumented launcher. Do not start any MCP process."""
     yield ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-mcp.ps1", "-Profiler"]
-
-
-def release_sample_commands():
-    """One original workload per mode, retaining the gap between modes."""
-    python = str(ROOT / "bridge/.venv/Scripts/python.exe")
-    yield [python, "-I", "-B", "qa/profile_mcp_release.py", "src-tauri/target/release/vayun-mcp.exe"]
 
 
 def call_command(prior, candidate, instrumented=False):
@@ -257,15 +236,18 @@ def call_command(prior, candidate, instrumented=False):
 
 def main():
     groups = suites()
-    releases = {"handoff": handoff_commands, "drive": drive_commands, "decision": decision_commands,
-                "launcher": launcher_commands, "profiler-build": profiler_build_commands,
-                "release-sample": release_sample_commands}
+    builds = ("handoff", "drive", "decision", "launcher")
+    releases = {"profiler-build": profiler_build_commands, "release-sample": release_sample_commands}
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", nargs="?", default="all", choices=["all", "calls", *releases, *groups])
+    parser.add_argument("suite", nargs="?", default="all", choices=["all", "calls", *builds, *releases, *groups])
     parser.add_argument("--prior", type=Path, help="Previous standalone Rust launcher for the calls suite")
     parser.add_argument("--candidate", type=Path, help="New standalone Rust launcher for the calls suite")
     parser.add_argument("--instrumented", action="store_true", help="Require two Rust profiler builds for calls")
+    parser.add_argument("--stress", action="store_true",
+                        help="Run full unpaced MCP wire and benchmark suites against archived Python results")
     args = parser.parse_args()
+    if args.stress and args.suite not in builds:
+        parser.error("--stress requires handoff, drive, decision or launcher")
     if args.suite == "calls":
         if not args.prior or not args.candidate:
             parser.error("calls requires --prior and --candidate")
@@ -273,6 +255,10 @@ def main():
                                           args.instrumented)]}
     elif args.prior or args.candidate or args.instrumented:
         parser.error("--prior, --candidate and --instrumented are only for calls")
+    elif args.suite in builds:
+        launcher = args.suite == "launcher"
+        groups = {args.suite: native_commands("decision" if launcher else args.suite,
+                                             launcher=launcher, stress=args.stress)}
     elif args.suite in releases:
         groups = {args.suite: releases[args.suite]()}
     peak = limit_process_tree()

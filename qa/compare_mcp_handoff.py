@@ -1,4 +1,4 @@
-"""Check each handoff metric against the frozen and locally rebuilt Python releases."""
+"""Check each handoff metric against the two archived Python releases."""
 import json
 from math import ceil
 from pathlib import Path
@@ -42,7 +42,7 @@ if __name__ == "__main__":
     after = read(BUILD / "mcp-handoff-rust.json")
     blocked = False
     for label, path in (("original", ROOT / "qa/handoff/70aabdfa.json"),
-                        ("current", BUILD / "mcp-handoff-python.json")):
+                        ("archived", Path(__file__).resolve().parent / "handoff/rebuilt-default.json")):
         before = read(path)
         for metric in compare(after, before):
             print(f"Regression vs {label} {metric}: {before[metric]} -> {after[metric]}")

@@ -42,7 +42,7 @@ def metrics(report, native):
 
 
 if __name__ == "__main__":
-    python = json.loads((BUILD / "mcp-drive-python.json").read_text(encoding="utf8"))
+    python = json.loads((Path(__file__).resolve().parent / "drive/default.json").read_text(encoding="utf8"))
     rust = json.loads((BUILD / "mcp-drive-rust.json").read_text(encoding="utf8"))
     if len(python["rows"]) != len(rust["rows"]):
         raise SystemExit("Different numbers of Drive trials")
@@ -53,7 +53,7 @@ if __name__ == "__main__":
             print(f"{metric} {before[metric]:.4f} -> {after[metric]:.4f}")
     frozen = json.loads((Path(__file__).resolve().parent / "drive/70aabdfa.json").read_text(encoding="utf8"))
     blocked = False
-    for label, baseline in (("current", before), ("original", dict(metrics(frozen, False)))):
+    for label, baseline in (("archived", before), ("original", dict(metrics(frozen, False)))):
         for metric in compare(after, baseline):
             print(f"Drive regression vs {label} {metric}: {baseline[metric]} -> {after[metric]}")
             blocked = True

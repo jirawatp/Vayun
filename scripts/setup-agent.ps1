@@ -78,7 +78,7 @@ if ((git -C $CuDir rev-parse HEAD) -eq $CuRef) { git -C $CuDir update-ref $Setup
 Push-Location "$Root\bridge"
 if (-not (Test-Path .venv)) { uv venv --python 3.12 }
 Patches apply $CuDir; if ($LASTEXITCODE) { throw "Patching computer-use failed; see above." }
-uv pip install --python .venv -e ".[dev,mcp,live]" -e "$CuDir[agent]" opentelemetry-exporter-otlp-proto-common
+uv pip install --python .venv -e ".[dev,live]" -e "$CuDir[agent]" opentelemetry-exporter-otlp-proto-common
 Push-Location $CuDir; & "$Root\bridge\.venv\Scripts\computer-use-build.exe"; Pop-Location
 Pop-Location
 Write-Host "Done."

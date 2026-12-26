@@ -1,11 +1,6 @@
-//! `Vayun --mcp [args]` runs the bridge's MCP server on this process's stdio instead of the app,
-//! so other agents get one stable command in every installed app and in a checkout.
-
+//! Both executable entry points serve MCP directly on the caller's pipes.
 use std::ffi::OsString;
-use std::path::Path;
-use std::process::ExitStatus;
-
-use crate::backend::{hand_over, Invocation};
+use std::io::{self, Write};
 
 const FLAG: &str = "--mcp";
 const PRINT_CONFIG_FLAG: &str = "--print-config";
@@ -36,16 +31,18 @@ pub fn print_config_with_other_arguments(arguments: &[String]) -> bool {
     arguments.len() > 1 && arguments.iter().any(|argument| argument == PRINT_CONFIG_FLAG)
 }
 
-/// The dedicated launcher shares the protocol engine and client configuration
-/// with the desktop binary. It must never start a GUI or fall back to Python.
-#[cfg(feature = "mcp-launcher")]
-pub fn launch(command_line: &[OsString]) -> i32 {
-    match arguments(command_line) {
-        Some(Ok(args)) if print_config_asked(&args) => print_config(),
-        Some(Ok(args)) if print_config_with_other_arguments(&args) => print_config_usage_error(),
-        Some(Ok(args)) => crate::mcp_native::entry(&args).unwrap_or(2),
-        _ => 2,
-    }
+/// Only the absence of the MCP flag permits the desktop app to start.
+/// Invalid arguments never select a different server or open the GUI.
+pub fn launch(command_line: &[OsString]) -> Option<i32> {
+    Some(match arguments(command_line)? {
+        Ok(args) if print_config_asked(&args) => print_config(),
+        Ok(args) if print_config_with_other_arguments(&args) => print_config_usage_error(),
+        Ok(args) => crate::mcp_native::entry(&args),
+        Err(_) => {
+            diagnostic!("Vayun --mcp: expected Unicode arguments");
+            2
+        }
+    })
 }
 
 /// Reports `--print-config` combined with other arguments and returns the usage-error exit code.
@@ -62,10 +59,12 @@ pub fn print_config_usage_error() -> i32 {
 pub fn print_config() -> i32 {
     match std::env::current_exe() {
         Ok(executable) => match executable.to_str() {
-            Some(path) => {
-                print!("{}", config_text(path, cfg!(windows)));
-                0
-            }
+            Some(path) => i32::from(
+                io::stdout()
+                    .lock()
+                    .write_all(config_text(path, cfg!(windows)).as_bytes())
+                    .is_err(),
+            ),
             None => {
                 diagnostic!(
                     "Vayun {FLAG} {PRINT_CONFIG_FLAG}: this program's path is not valid Unicode: {executable:?}"
@@ -162,26 +161,6 @@ fn toml_string(executable: &str, windows: bool) -> String {
     quoted
 }
 
-/// Runs the MCP server that lives in `bridge_dir` and returns the exit code this process should end with.
-pub fn serve(bridge_dir: &Path, arguments: &[String]) -> i32 {
-    let invocation = Invocation::mcp_server(bridge_dir, arguments, cfg!(windows));
-    match hand_over(&invocation) {
-        Ok(status) => exit_code(status),
-        Err(error) => {
-            diagnostic!(
-                "Vayun {FLAG}: could not start {}: {error}",
-                invocation.program.display()
-            );
-            1
-        }
-    }
-}
-
-/// The server's own exit code, or a failure when a signal ended it.
-fn exit_code(status: ExitStatus) -> i32 {
-    status.code().unwrap_or(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,14 +204,6 @@ mod tests {
     fn without_the_flag_first_the_app_starts() {
         assert_eq!(arguments(&[]), None);
         assert_eq!(arguments(&line(&["--tools", "--mcp"])), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_servers_exit_code_is_kept_and_a_signal_counts_as_a_failure() {
-        use std::os::unix::process::ExitStatusExt;
-        assert_eq!(exit_code(ExitStatus::from_raw(7 << 8)), 7);
-        assert_eq!(exit_code(ExitStatus::from_raw(libc::SIGKILL)), 1);
     }
 
     #[test]
@@ -317,8 +288,16 @@ Cursor (mcp.json):
     }
 
     #[test]
-    fn a_missing_python_ends_with_a_failure_code() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(serve(dir.path(), &[]), 1);
+    fn only_a_non_mcp_command_can_continue_to_the_desktop() {
+        assert_eq!(launch(&[]), None);
+        assert_eq!(launch(&line(&["--doctor"])), None);
+        for args in [
+            vec!["--mcp", "--tools", "unsupported"],
+            vec!["--mcp", "--tools="],
+            vec!["--mcp", "--tools", "handoff", "--unknown"],
+            vec!["--mcp", "--doctor"],
+        ] {
+            assert_eq!(launch(&line(&args)), Some(2));
+        }
     }
 }

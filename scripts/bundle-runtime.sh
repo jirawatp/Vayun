@@ -47,13 +47,13 @@ cp -Rp "$python_home" "$RUNTIME"
 # On Apple silicon Macs the local model's MLX backend comes too, so the installed app needs only the weights, which
 # the user downloads (docs/local-model.md).
 mlx=0
-extras=(--extra mcp)
+bridge_deps=(-r "$ROOT/bridge/pyproject.toml")
 if [ "$(uname)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
   mlx=1
-  extras+=(--extra local-mlx --extra live --extra local-words)
+  bridge_deps+=(--extra local-mlx --extra live --extra local-words)
 fi
 uv pip install -q --python "$RUNTIME/bin/python3" --break-system-packages \
-  -r "$ROOT/bridge/pyproject.toml" "${extras[@]}" "$wheel[agent]" opentelemetry-exporter-otlp-proto-common
+  "${bridge_deps[@]}" "$wheel[agent]" opentelemetry-exporter-otlp-proto-common
 if [ "$mlx" = 1 ]; then
   # mlx-vlm requires these for its datasets, audio and video models; GUI-Actor (Qwen2-VL, images) never imports
   # them, and nothing else in the runtime needs them (uv pip tree --invert). About 330 MB unpacked. check_runtime.py

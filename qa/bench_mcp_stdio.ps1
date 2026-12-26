@@ -1,20 +1,24 @@
-# Compare two local bridge directories using one packaged Windows Python.
+# Compare two reviewed native Windows MCP executables under the job guard.
 # Only initialize and list tools. Never connect to a user's app or send desktop input.
 param(
     [Parameter(Mandatory)][string]$Before,
     [Parameter(Mandatory)][string]$After,
-    [string]$Python = "$PSScriptRoot/../build/runtime/python.exe",
     [ValidateRange(1, 50)][int]$Pairs = 5
 )
 $ErrorActionPreference = 'Stop'
-$Python = (Resolve-Path -LiteralPath $Python).Path
+$script:lastExit = $null
 $script:schema = $null
 
-function Measure-VayunProxy([string]$Directory) {
+function Measure-VayunProxy([string]$Executable) {
+    if ($script:lastExit) {
+        while (($remaining = 30000 - $script:lastExit.ElapsedMilliseconds) -gt 0) {
+            Start-Sleep -Milliseconds ($remaining + 1)
+        }
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $Python
-    $start.WorkingDirectory = (Resolve-Path -LiteralPath $Directory).Path
-    $start.Arguments = '-B -s -E -m openskydive_bridge.mcp_server --tools drive'
+    $start.FileName = (Resolve-Path -LiteralPath $Executable).Path
+    $start.WorkingDirectory = Split-Path -Parent $start.FileName
+    $start.Arguments = '--mcp --tools drive'
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
@@ -46,7 +50,7 @@ function Measure-VayunProxy([string]$Directory) {
                 $private = $proxy.PrivateMemorySize64 / 1MB
                 $tools = ($line.Result | ConvertFrom-Json).result.tools
                 $names = ($tools.name | Sort-Object) -join ','
-                if ($names -ne 'act,begin,finish,observe,stop,task_status') { throw 'Drive tools differ' }
+                if ($names -ne 'act,begin,finish,observe,run_plan,stop,task_status') { throw 'Drive tools differ' }
                 $shape = $tools | Sort-Object name | Select-Object name,inputSchema | ConvertTo-Json -Depth 40 -Compress
                 if ($null -eq $script:schema) { $script:schema = $shape }
                 if ($shape -ne $script:schema) { throw 'Drive input schema changed' }
@@ -60,6 +64,7 @@ function Measure-VayunProxy([string]$Directory) {
     } finally {
         if (!$proxy.HasExited) { $proxy.Kill(); $proxy.WaitForExit() }
         $proxy.Dispose()
+        $script:lastExit = [Diagnostics.Stopwatch]::StartNew()
     }
 }
 
@@ -71,11 +76,11 @@ function Get-VayunMedian($Values) {
 }
 
 $results = @{Before=@(); After=@()}
-$dirs = @{Before=$Before; After=$After}
+$executables = @{Before=$Before; After=$After}
 foreach ($index in 0..$Pairs) {
     $order = if ($index % 2) { 'Before','After' } else { 'After','Before' }
     foreach ($label in $order) {
-        $row = Measure-VayunProxy $dirs[$label]
+        $row = Measure-VayunProxy $executables[$label]
         if ($index) { $results[$label] += $row } # discard the warm-up pair
     }
 }

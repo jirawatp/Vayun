@@ -6,9 +6,8 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from openskydive_bridge.app_link import AppLink, AppRefused, AppUnavailable, Endpoint, is_event, is_reply, mcp_file, read_endpoint
-
 from .fake_app import TOKEN, FakeApp, until
+from .mcp_reference.app_link import AppLink, AppRefused, AppUnavailable, Endpoint, is_event, is_reply, mcp_file, read_endpoint
 
 HOME = Path("/Users/mara")
 
@@ -154,8 +153,8 @@ async def test_the_hello_is_not_one_of_the_messages():
 
 
 async def test_idle_readers_release_the_previous_frame_and_reply(monkeypatch):
-    from openskydive_bridge import app_link
-    from openskydive_bridge.remote_control import RemoteControl
+    from .mcp_reference import app_link
+    from .mcp_reference.remote_control import RemoteControl
 
     # A screenshot can be several MiB. Track both copies independently, without
     # depending on the allocator or sending a new message to clear the old one.

@@ -1,6 +1,5 @@
 // Resolve the public schemas once per build. Each stdio process can serve them
 // directly without constructing or retaining two large JSON trees at startup.
-#[cfg(feature = "native-mcp-handoff")]
 fn prepare_mcp() {
     use serde_json::Value;
     use std::{env, fs, path::PathBuf};
@@ -55,7 +54,6 @@ fn prepare_mcp() {
 }
 
 fn main() {
-    #[cfg(feature = "native-mcp-handoff")]
     prepare_mcp();
     // A client with explicit profile paths can run without the shell.
     // Only the standalone binary uses the MSVC delay import helper.

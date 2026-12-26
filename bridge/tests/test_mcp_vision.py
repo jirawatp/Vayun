@@ -9,11 +9,12 @@ import pytest
 
 pytest.importorskip("mcp")
 
-from openskydive_bridge import plan_runner, remote_control
+from openskydive_bridge import plan_runner
 from openskydive_bridge.decision_model import BUILTIN, DecisionChoice
-from openskydive_bridge.mcp_server import decision_provider
 
 from .fake_app import until
+from .mcp_reference import remote_control
+from .mcp_reference.mcp_server import decision_provider
 from .test_mcp_plan import CLICK, FIRST, NEXT, READ, SECOND, answer, args, initial, running, tree
 from .test_mcp_server import returned
 from .test_window_frames import png
@@ -266,7 +267,7 @@ async def test_a_positive_choice_never_replaces_the_app_check(monkeypatch):
 
 
 def test_key_names_must_match_a_whole_word_but_typed_text_is_still_protected():
-    from openskydive_bridge.mcp_plan import _safe_choices
+    from .mcp_reference.mcp_plan import _safe_choices
 
     control = remote_control.RemoteControl(lambda: None)
     # "Tab" is a possible action in a dialog containing a table.
@@ -276,7 +277,7 @@ def test_key_names_must_match_a_whole_word_but_typed_text_is_still_protected():
 
 def test_reject_images_over_the_same_pixel_limit_as_the_app():
     from types import SimpleNamespace
-    from openskydive_bridge.mcp_plan import _picture
+    from .mcp_reference.mcp_plan import _picture
 
     # Override header dimensions to test the early guard without allocating a huge bitmap.
     data = base64.b64decode(PNG["data"])

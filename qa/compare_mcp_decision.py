@@ -57,19 +57,19 @@ def metrics(report, native):
 
 def main():
     reports = {label: json.loads(path.read_text(encoding="utf8")) for label, path in (
-        ("original", ORIGINAL), ("current", BUILD / "mcp-decision-python.json"),
+        ("original", ORIGINAL), ("archived", Path(__file__).resolve().parent / "decision/default.json"),
         ("rust", BUILD / "mcp-decision-rust.json"))}
     if len({len(report["rows"]) for report in reports.values()}) != 1:
         raise SystemExit("Different numbers of Decision trials")
     scores = {name: dict(metrics(report, name == "rust")) for name, report in reports.items()}
-    print("metric original current rust")
+    print("metric original archived rust")
     for op in TIMINGS:
         for suffix in ("median", "p95"):
             metric = f"{op}.{suffix}"
             print(metric, *(f"{score[metric]:.4f}" for score in scores.values()))
     blocked = False
     after = scores["rust"]
-    for label in ("original", "current"):
+    for label in ("original", "archived"):
         baseline = scores[label]
         for metric in compare(after, baseline):
             print(f"Decision regression vs {label} {metric}: {baseline[metric]} -> {after[metric]}")

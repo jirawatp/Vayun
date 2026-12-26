@@ -18,11 +18,11 @@ create_connected_server_and_client_session = memory.create_connected_server_and_
 if "elicitation_callback" not in inspect.signature(create_connected_server_and_client_session).parameters:
     pytest.skip("This SDK has no elicitation callback", allow_module_level=True)
 
-from openskydive_bridge.app_link import AppLink, Endpoint
-from openskydive_bridge.mcp_server import EVERY_TOOL_SET, _ask_user, build_server
-from openskydive_bridge.remote_control import RemoteControl
-
 from .fake_app import FakeApp, TOKEN, until
+from .mcp_reference import mcp_forms
+from .mcp_reference.app_link import AppLink, Endpoint
+from .mcp_reference.mcp_server import EVERY_TOOL_SET, _ask_user, build_server
+from .mcp_reference.remote_control import RemoteControl
 
 FIXTURES = Path(__file__).parents[2] / "protocol/mcp-forms.jsonl"
 WIRE = {item["type"]: item for item in map(json.loads, FIXTURES.read_text(encoding="utf-8").splitlines())}
@@ -136,7 +136,7 @@ async def test_client_errors_and_timeouts_fall_back_to_the_app(monkeypatch, fail
             return types.ElicitResult(action="accept", content={"allow": True})
         return types.ErrorData(code=-32601, message="Unavailable")
 
-    monkeypatch.setattr("openskydive_bridge.mcp_forms.FORM_TIMEOUT", 0.03)
+    monkeypatch.setattr(mcp_forms, "FORM_TIMEOUT", 0.03)
     async with FakeApp() as app:
         server, remote = serve(app)
         async with create_connected_server_and_client_session(server, elicitation_callback=unavailable) as client:

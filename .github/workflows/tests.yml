@@ -156,7 +156,7 @@ jobs:
         with:
           python-version: "3.12"
       # live: websockets, which Cloud voice's connections (Qwen, Gemini, GPT Realtime) and their tests use.
-      - run: python -m pip install --quiet -e ".[dev,mcp,live]"
+      - run: python -m pip install --quiet -e ".[dev,live]"
       # Live tests skip themselves unless VAYUN_LIVE=1. Xvfb gives the X11 tests a display. -rs lists each skip.
       - run: xvfb-run -a python -m pytest -q -rs
 

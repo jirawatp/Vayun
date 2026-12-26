@@ -7,8 +7,8 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,mcp]")
-pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,mcp]")
+pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,live]")
+pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,live]")
 
 from openskydive_bridge import jiuwen_local_tools, locate_model  # noqa: E402
 from openskydive_bridge.jiuwen_agent import JiuwenAgent  # noqa: E402

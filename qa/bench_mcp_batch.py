@@ -1,4 +1,4 @@
-"""Compare FastMCP Drive calls for four checked clicks on a scripted display.
+"""Compare historical, test-only FastMCP Drive calls for four checked clicks on a scripted display.
 
 Run with the bridge's Python. FastMCP runs in process, FakeApp on loopback and
 Session with a fake driver. No real input, model service, settings or keys.
@@ -15,13 +15,13 @@ import sys
 from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
-from openskydive_bridge.app_link import AppLink, Endpoint
+from tests.mcp_reference.app_link import AppLink, Endpoint
 from openskydive_bridge.decision_model import DecisionChoice
 from openskydive_bridge.driver import Driving
-from openskydive_bridge.mcp_server import build_server, tool_sets
+from tests.mcp_reference.mcp_server import build_server, tool_sets
 from openskydive_bridge.protocol import Event, StepAnswer
 from openskydive_bridge.redact import Redactor
-from openskydive_bridge.remote_control import RemoteControl, for_caller
+from tests.mcp_reference.remote_control import RemoteControl, for_caller
 from openskydive_bridge.scope import EveryApp
 from openskydive_bridge.session import Session
 from tests.fake_app import FakeApp

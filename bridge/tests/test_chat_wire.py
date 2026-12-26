@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-pytest.importorskip("httpx", reason="httpx comes with the agent and the mcp and gpt-live extras")
+pytest.importorskip("httpx", reason="httpx comes with the agent and the dev and gpt-live extras")
 
 from openskydive_bridge import live_brain
 from openskydive_bridge.chat_wire import ChatWire, ConnectionClosedByModel, ModelNotRunning, ModelRefused

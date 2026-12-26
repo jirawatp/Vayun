@@ -1950,8 +1950,8 @@ def picture_reply(name, arguments):
 
 def built_frames(monkeypatch):
     """The jiuwen agent as _build assembles it, and the window pictures it hands run_plan for region_change."""
-    pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,mcp]")
-    pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,mcp]")
+    pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,live]")
+    pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,live]")
     from openskydive_bridge import jiuwen_tools
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
@@ -2281,8 +2281,8 @@ async def test_a_follow_up_after_the_task_ended_still_starts_a_run():
 async def test_a_brain_that_gave_up_ends_the_task_as_failed_not_done(monkeypatch):
     """Through the real jiuwen agent: the brain giving up (its actions refused again and again) is a failure the
     overlay shows with Retry, not an answer that ends the task as done."""
-    pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,mcp]")
-    pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,mcp]")
+    pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,live]")
+    pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,live]")
     from openjiuwen.core.foundation.llm import Model, ModelClientConfig, ModelRequestConfig
 
     from openskydive_bridge import live_brain

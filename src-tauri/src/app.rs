@@ -2219,28 +2219,6 @@ fn shortcut_fired(app: &AppHandle, action: &str) {
     }
 }
 
-/// Runs the MCP server instead of the app when the command line starts with `--mcp`.
-fn serve_mcp_if_asked(package: &tauri::PackageInfo) {
-    let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    match crate::mcp_mode::arguments(&command_line) {
-        Some(Ok(arguments)) if crate::mcp_mode::print_config_asked(&arguments) => {
-            std::process::exit(crate::mcp_mode::print_config());
-        }
-        Some(Ok(arguments)) if crate::mcp_mode::print_config_with_other_arguments(&arguments) => {
-            std::process::exit(crate::mcp_mode::print_config_usage_error());
-        }
-        Some(Ok(arguments)) => {
-            let resources = tauri::utils::platform::resource_dir(package, &tauri::Env::default());
-            std::process::exit(crate::mcp_mode::serve(&bridge_dir(resources.ok()), &arguments));
-        }
-        Some(Err(argument)) => {
-            diagnostic!("Vayun --mcp: this argument is not valid Unicode: {argument:?}");
-            std::process::exit(2);
-        }
-        None => {}
-    }
-}
-
 /// Checks the setup and exits instead of starting the app when the command line starts with `--doctor`.
 fn check_setup_if_asked(context: &tauri::Context) {
     let command_line: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -2269,18 +2247,12 @@ fn check_setup_if_asked(context: &tauri::Context) {
 }
 
 pub fn run() {
-    #[cfg(feature = "native-mcp-handoff")]
-    {
-        // The native stdio server needs neither bundled resources nor a desktop context.
-        let line: Vec<_> = std::env::args_os().skip(1).collect();
-        if let Some(Ok(args)) = crate::mcp_mode::arguments(&line) {
-            if let Some(code) = crate::mcp_native::entry(&args) {
-                std::process::exit(code);
-            }
-        }
+    // A stdio client never needs a WebView, the desktop resources or the Python bridge.
+    let line: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(code) = crate::mcp_mode::launch(&line) {
+        std::process::exit(code);
     }
     let context = tauri::generate_context!();
-    serve_mcp_if_asked(context.package_info());
     check_setup_if_asked(&context);
     let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new()
         .with_handler(|app, shortcut, event| {

@@ -1,4 +1,4 @@
-//! Opt-in MCP server. One owner drives both readers, all replies and all deadlines.
+//! Native MCP server. One owner drives both readers, all replies and all deadlines.
 //! No command is retried, queued behind a running task, or handed back to Python.
 #[cfg(feature = "mcp-profiler")]
 mod profile;
@@ -67,17 +67,21 @@ impl Scope {
     }
 }
 
-/// The smaller handoff experiment still delegates the other filters to the installed server.
-/// A Drive build handles every server filter itself and never retries failures in Python.
-pub(super) fn entry(args: &[String]) -> Option<i32> {
-    let scope = Scope::parse(args);
-    if crate::mcp_mode::print_config_asked(args)
-        || crate::mcp_mode::print_config_with_other_arguments(args)
-        || (!cfg!(feature = "native-mcp-drive") && scope != Some(Scope::HANDOFF))
-    {
-        return None;
+pub(super) fn entry(args: &[String]) -> i32 {
+    if matches!(args, [flag] if flag == "--help" || flag == "-h") {
+        return i32::from(
+            writeln!(
+                io::stdout().lock(),
+                "Usage: vayun --mcp [--tools drive,handoff | --print-config]"
+            )
+            .is_err(),
+        );
     }
-    Some(scope.map_or(2, |scope| i32::from(run(scope).is_err())))
+    let Some(scope) = Scope::parse(args) else {
+        diagnostic!("Vayun --mcp: expected --tools drive, handoff or drive,handoff");
+        return 2;
+    };
+    i32::from(run(scope).is_err())
 }
 
 fn run(scope: Scope) -> io::Result<()> {

@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping
 
-APP_ID = "com.jirawatp.vayun"
+from openskydive_bridge.app_paths import app_directory
+
 FILE_NAME = "mcp.json"
 FILE_VARIABLE = "VAYUN_MCP_FILE"
 HOST = "127.0.0.1"
@@ -57,13 +58,7 @@ def mcp_file(env: Mapping[str, str], platform: str, home: Path) -> Path:
     """Where the app writes its port and token on this platform."""
     if env.get(FILE_VARIABLE):
         return Path(env[FILE_VARIABLE])
-    if platform == "darwin":
-        data = home / "Library" / "Application Support"
-    elif platform == "win32":
-        data = Path(env["APPDATA"]) if env.get("APPDATA") else home / "AppData" / "Roaming"
-    else:
-        data = Path(env["XDG_DATA_HOME"]) if env.get("XDG_DATA_HOME") else home / ".local" / "share"
-    return data / APP_ID / FILE_NAME
+    return app_directory(env, platform, home) / FILE_NAME
 
 
 def read_endpoint(path: Path) -> Endpoint:

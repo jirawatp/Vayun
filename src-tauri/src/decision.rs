@@ -15,7 +15,6 @@ mod decisions;
 mod key_test;
 mod vision;
 pub use key_test::test_key;
-#[cfg(feature = "native-mcp-handoff")]
 pub(crate) use vision::valid_png;
 pub use vision::{choose, Vision};
 

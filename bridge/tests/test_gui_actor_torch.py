@@ -10,7 +10,7 @@ import math
 
 import pytest
 
-np = pytest.importorskip("numpy", reason="numpy comes with a model backend; CI installs only .[dev,mcp]")
+np = pytest.importorskip("numpy", reason="numpy comes with a model backend; CI installs only .[dev,live]")
 
 needs_torch = pytest.mark.skipif(importlib.util.find_spec("torch") is None,
                                  reason="torch is not installed: the PyTorch backend's tensors cannot be built")

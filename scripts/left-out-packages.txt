@@ -14,8 +14,8 @@ fonttools
 kiwisolver
 pyparsing
 
-# FastMCP, openJiuwen's MCP framework, with its server, auth, CLI and key-value stores. The bridge's MCP server
-# uses the mcp package. keyring's secret backends are jeepney and secretstorage on Linux, pywin32-ctypes on Windows.
+# FastMCP, openJiuwen's MCP framework, with its server, auth, CLI and key-value stores. The computer-use
+# driver still needs the separate mcp SDK. Vayun serves its public MCP tools in Rust.
 fastmcp
 fastmcp_slim
 authlib
@@ -45,7 +45,7 @@ watchfiles
 email_validator
 dnspython
 
-# mcp's HTTP auth. The app runs MCP over stdin and stdout.
+# mcp's HTTP auth. The driver uses stdin and stdout.
 pyjwt
 
 # OpenTelemetry's automatic instrumentation of web clients and servers. Tracing itself stays installed.

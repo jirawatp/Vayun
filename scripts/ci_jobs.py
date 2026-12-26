@@ -27,7 +27,7 @@ BRIDGE = ("bridge/", "protocol/")
 SCREEN_STREAM = (*BRIDGE, "scripts/build-screen-stream.sh", "scripts/build-exe.ps1", "scripts/build-linux.sh",
                  "scripts/check_runtime.py", "scripts/linux-packages.txt", "src-tauri/tauri.screen-stream-win.conf.json",
                  "src-tauri/tauri.screen-stream-linux.conf.json")
-APP = (*PAGE, "src-tauri/", *BRIDGE_CODE, "scripts/linux-packages.txt", "qa/live/")
+APP = (*PAGE, "src-tauri/", *BRIDGE_CODE, "bridge/tests/mcp_reference/", "scripts/linux-packages.txt", "qa/live/")
 DRIVER = ("scripts/computer-use.ref", "scripts/computer-use-patches/", "scripts/computer_use_patches.py")
 
 READS = {

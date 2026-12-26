@@ -47,7 +47,7 @@ class FakeRemote:
         pass
 
     async def begin(self, goal, mode):
-        from openskydive_bridge.remote_control import NoAnswer
+        from tests.mcp_reference.remote_control import NoAnswer
         FakeRemote.started += 1
         if FakeRemote.started <= FakeRemote.silent:
             raise NoAnswer()

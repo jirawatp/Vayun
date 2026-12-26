@@ -1,6 +1,6 @@
 import pytest
 
-np = pytest.importorskip("numpy", reason="numpy comes with a model backend; CI installs only .[dev,mcp]")
+np = pytest.importorskip("numpy", reason="numpy comes with a model backend; CI installs only .[dev,live]")
 
 from PIL import Image  # noqa: E402
 

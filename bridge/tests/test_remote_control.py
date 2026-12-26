@@ -3,11 +3,11 @@ import asyncio
 import pytest
 
 from openskydive_bridge.local_status import without_paths
-from openskydive_bridge.app_link import AppLink, AppRefused, AppUnavailable, Endpoint
 from openskydive_bridge.redact import Redactor
-from openskydive_bridge.remote_control import NO_STEP_ANSWER, BadRequest, Busy, NoAnswer, Rejected, RemoteControl, for_caller
 
 from .fake_app import TOKEN, FakeApp, until
+from .mcp_reference.app_link import AppLink, AppRefused, AppUnavailable, Endpoint
+from .mcp_reference.remote_control import NO_STEP_ANSWER, BadRequest, Busy, NoAnswer, Rejected, RemoteControl, for_caller
 
 QUICK = 0.05
 

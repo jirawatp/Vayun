@@ -23,7 +23,7 @@ updates:
       interval: monthly
     open-pull-requests-limit: 1
     ignore:
-      # mcp 2 renames FastMCP, which openskydive_bridge/mcp_server.py imports.
+      # The test-only reference uses the v1 FastMCP API. The computer-use driver also requires mcp <2.
       - dependency-name: mcp
         versions: [">=2"]
     groups:

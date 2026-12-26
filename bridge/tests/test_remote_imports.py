@@ -1,4 +1,4 @@
-"""The MCP proxy handles text and forwards images without loading the desktop driver."""
+"""Keep the MCP test reference independent of the desktop driver."""
 
 import subprocess
 import sys
@@ -15,7 +15,7 @@ import os
 import sys
 sys.path.insert(0, sys.argv[1])
 from openskydive_bridge.redact import Redactor
-from openskydive_bridge.remote_control import for_caller
+from tests.mcp_reference.remote_control import for_caller
 
 os.environ['HOME'] = os.environ['USERPROFILE'] = '/home/SampleUser'
 scrub = for_caller(Redactor(()))
@@ -30,8 +30,8 @@ assert 'PIL' not in sys.modules
 
 def test_the_stdio_proxy_keeps_warnings_without_formatting_each_request():
     pytest.importorskip("mcp")
-    from openskydive_bridge.mcp_server import EVERY_TOOL_SET, build_server
-    from openskydive_bridge.remote_control import RemoteControl
+    from .mcp_reference.mcp_server import EVERY_TOOL_SET, build_server
+    from .mcp_reference.remote_control import RemoteControl
 
     async def disconnected():
         raise AssertionError("Building a proxy must not open the desktop app")

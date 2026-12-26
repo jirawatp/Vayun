@@ -4,14 +4,15 @@ import asyncio
 import hashlib
 import re
 
-from .authorizer import NOT_RUN
-from .decision_model import BUILTIN, DecisionChoice, Selection, classify, external_labels
+from openskydive_bridge.authorizer import NOT_RUN
+from openskydive_bridge.decision_model import BUILTIN, DecisionChoice, Selection, classify, external_labels
+from openskydive_bridge.plan_runner import PlanRun, Reply, StatusHint
+from openskydive_bridge.plan_steps import MAX_STEPS, app_name, window_state
+from openskydive_bridge.window_frames import app_of, frame_from_result, image_code, unusable, window_of
+
 from .mcp_forms import Ask
-from .plan_runner import PlanRun, Reply, StatusHint
-from .plan_steps import MAX_STEPS, app_name, window_state
 from .remote_control import RemoteControl, StepResult
 from .remote_state import TaskView, WORKING
-from .window_frames import app_of, frame_from_result, image_code, unusable, window_of
 
 _FIELDS = {
     "click": set(), "double_click": set(), "key": {"text"}, "type": {"text"},

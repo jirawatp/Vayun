@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -11,11 +12,11 @@ from mcp import ClientSession, StdioServerParameters  # noqa: E402
 from mcp.client.stdio import stdio_client  # noqa: E402
 from mcp.server.fastmcp.exceptions import ToolError  # noqa: E402
 
-from openskydive_bridge.app_link import AppLink, AppUnavailable, Endpoint  # noqa: E402
-from openskydive_bridge.mcp_server import EVERY_TOOL_SET, build_server, tool_sets  # noqa: E402
-from openskydive_bridge.remote_control import RemoteControl  # noqa: E402
-
 from .fake_app import TOKEN, FakeApp, until  # noqa: E402
+from .mcp_reference import mcp_server  # noqa: E402
+from .mcp_reference.app_link import AppLink, AppUnavailable, Endpoint  # noqa: E402
+from .mcp_reference.mcp_server import EVERY_TOOL_SET, build_server, tool_sets  # noqa: E402
+from .mcp_reference.remote_control import RemoteControl  # noqa: E402
 
 
 def serving(app, **options):
@@ -218,7 +219,7 @@ async def test_bad_request_ids_never_reach_the_app_or_appear_in_the_reply(invali
 
 
 async def test_a_full_request_list_refuses_new_ids_and_never_forgets_an_earlier_one(monkeypatch):
-    monkeypatch.setattr("openskydive_bridge.mcp_server.MAX_REQUEST_IDS", 1)
+    monkeypatch.setattr(mcp_server, "MAX_REQUEST_IDS", 1)
     async with FakeApp() as app:
         server, remote = await driving(app)
         action = {"title": "Move pointer", "code": "mouse.move()", "request_id": "a" * 64}
@@ -340,7 +341,8 @@ async def test_the_program_finds_the_app_through_its_file_and_serves_the_tools(t
         location.write_text(json.dumps({"port": app.port, "token": TOKEN}))
         program = StdioServerParameters(
             command=sys.executable,
-            args=["-m", "openskydive_bridge.mcp_server"],
+            args=["-m", "tests.mcp_reference.mcp_server"],
+            cwd=Path(__file__).resolve().parents[1],
             env={"VAYUN_MCP_FILE": str(location), "PATH": os.environ.get("PATH", "")},
         )
         async with stdio_client(program) as (reading, writing), ClientSession(reading, writing) as session:

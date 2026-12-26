@@ -1,4 +1,4 @@
-//! Bound a Windows demo, read-only bridge or MCP stdio proxy and its workers to this handle.
+//! Bound a Windows demo or read-only bridge and its workers to this handle.
 //! This does not restrict filesystem, network or screen access. Never put a task that can
 //! launch the user's apps in this job, as closing it would also end those apps.
 use std::io;

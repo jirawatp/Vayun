@@ -147,8 +147,8 @@ async def test_the_reset_notice_says_the_old_element_numbers_name_other_elements
 
 
 async def test_the_jiuwen_agent_gives_the_brain_its_run_log_and_checks_its_element_numbers(monkeypatch):
-    pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,mcp]")
-    pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,mcp]")
+    pytest.importorskip("computer_use_agent", reason="the jiuwen agent needs computer-use; CI installs only .[dev,live]")
+    pytest.importorskip("openjiuwen", reason="the jiuwen agent needs openJiuwen; CI installs only .[dev,live]")
     from openskydive_bridge.jiuwen_agent import JiuwenAgent
 
     env = {live_brain.BRAIN_VARIABLE: live_brain.QWEN_OMNI, "VAYUN_RUN_LOGS": "off", "VAYUN_LOCATE": "off",

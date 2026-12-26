@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::thread;
 
 /// Anything the core can hand a command line to. The core does not know what is behind it.
@@ -35,7 +35,6 @@ pub struct Python {
 /// The bundled runtime sits inside a signed app: it must not write bytecode there, nor pick up
 /// packages from the user's site directory or `PYTHON*` variables.
 const RUNTIME_FLAGS: &[&str] = &["-B", "-s", "-E"];
-const MCP_SERVER: &str = "openskydive_bridge.mcp_server";
 
 /// The Python next to the bridge: a checkout's virtual environment, else the runtime the installer bundles.
 pub fn python(bridge_dir: &Path, windows: bool) -> Python {
@@ -54,11 +53,6 @@ impl Invocation {
     /// How to start the Python bridge that lives in `bridge_dir`.
     pub fn bridge(bridge_dir: &Path, fake: bool, windows: bool) -> Self {
         Self::python_module(bridge_dir, "openskydive_bridge", fake.then(|| "--fake".into()), windows)
-    }
-
-    /// How to start the MCP server that lives in `bridge_dir`, passing it `arguments`.
-    pub fn mcp_server(bridge_dir: &Path, arguments: &[String], windows: bool) -> Self {
-        Self::python_module(bridge_dir, MCP_SERVER, arguments.iter().cloned(), windows)
     }
 
     /// How to run the setup check's probe in `bridge_dir`, pinging the model when `ping`.
@@ -151,31 +145,6 @@ impl Invocation {
         }
         command
     }
-}
-
-/// Runs `invocation` on this process's stdin, stdout and stderr, and returns how it ended.
-/// On Unix it replaces this process, so it returns only when it could not start.
-#[cfg(unix)]
-pub fn hand_over(invocation: &Invocation) -> io::Result<ExitStatus> {
-    use std::os::unix::process::CommandExt;
-    Err(invocation.command().exec())
-}
-
-#[cfg(windows)]
-pub fn hand_over(invocation: &Invocation) -> io::Result<ExitStatus> {
-    use std::os::windows::process::CommandExt;
-    let mut command = invocation.command();
-    command.creation_flags(CREATE_NO_WINDOW);
-    let module = invocation.args.iter().skip_while(|arg| *arg != "-m").nth(1);
-    if module.map(String::as_str) != Some(MCP_SERVER) {
-        return command.status();
-    }
-    // Only the stdio proxy belongs to this launcher. It forwards requests to the
-    // independent desktop app, so ending it cannot close any apps opened by a task.
-    // The caller can keep stdin open even after terminating the launcher.
-    let mut child = command.spawn()?;
-    let _job = crate::bridge_job::attach_or_stop(&mut child)?;
-    child.wait()
 }
 
 /// Hands each non-blank line of `reader` to `on_line`, then calls `on_end` once the stream closes.
@@ -348,30 +317,6 @@ mod tests {
         let dir = checkout();
         let invocation = Invocation::bridge(dir.path(), true, false);
         assert_eq!(invocation.args, ["-m", "openskydive_bridge", "--fake"]);
-    }
-
-    #[test]
-    fn the_mcp_server_runs_in_the_bridge_folder_with_the_bridges_python_and_the_callers_arguments() {
-        let dir = tempfile::tempdir().unwrap();
-        let invocation = Invocation::mcp_server(dir.path(), &["--tools".into(), "drive".into()], false);
-        assert_eq!(invocation.program, dir.path().join("runtime/bin/python3"));
-        assert_eq!(
-            invocation.args,
-            [
-                "-B",
-                "-s",
-                "-E",
-                "-m",
-                "openskydive_bridge.mcp_server",
-                "--tools",
-                "drive"
-            ]
-        );
-        assert_eq!(invocation.cwd, dir.path());
-        assert_eq!(
-            Invocation::mcp_server(checkout().path(), &[], true).args,
-            ["-m", "openskydive_bridge.mcp_server"]
-        );
     }
 
     #[test]

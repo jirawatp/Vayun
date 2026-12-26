@@ -1,22 +1,33 @@
 # Build the Windows executable with anonymous Rust source locations.
 # The installer also stages its runtime. Demo provides its own standard-library runtime.
-param([switch]$WithRuntime, [switch]$NativeHandoff, [switch]$NativeDrive)
+param([switch]$WithRuntime)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\windows-rustflags.ps1"
 $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
 $Options = @()
-if ($NativeDrive) {
-    $Options += '--features', 'native-mcp-drive'
-} elseif ($NativeHandoff) {
-    $Options += '--features', 'native-mcp-handoff'
-}
 if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json'
 }
-if ($NativeHandoff -or $NativeDrive) {
-    $Options += '--', '--config', (Join-Path $Root 'src-tauri/native-release.toml')
+# Tauri copies current resources incrementally. Clear only retired generated
+# files so an older target directory cannot put the Python MCP server back.
+$Staged = $Root
+foreach ($Part in 'src-tauri', 'target', 'release', 'bridge', 'openskydive_bridge') {
+    $Staged = Join-Path $Staged $Part
+    if (!(Test-Path -LiteralPath $Staged)) { break }
+    if ((Get-Item -LiteralPath $Staged -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing to clean a redirected build resource directory: $Staged"
+    }
+}
+if ((Split-Path -Leaf $Staged) -eq 'openskydive_bridge' -and (Test-Path -LiteralPath $Staged -PathType Container)) {
+    foreach ($Module in 'app_link','remote_control','remote_state','mcp_forms','mcp_plan','mcp_server') {
+        $Source = Join-Path $Root "bridge/openskydive_bridge/$Module.py"
+        $Copy = Join-Path $Staged "$Module.py"
+        if (!(Test-Path -LiteralPath $Source) -and (Test-Path -LiteralPath $Copy -PathType Leaf)) {
+            Remove-Item -LiteralPath $Copy
+        }
+    }
 }
 Push-Location $Root
 try {

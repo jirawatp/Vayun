@@ -3,7 +3,7 @@
 # for the same reason, and a name is on one of the two lists, never both. On Apple silicon nothing that mlx-vlm
 # requires, directly or through its requirements, is removed: each name here is in that closure, as uv resolves
 # mlx-vlm alone with the macOS runtime's versions (MACOSX_DEPLOYMENT_TARGET=14.0):
-#   uv pip compile bridge/pyproject.toml <computer-use and its [agent] extra> --extra mcp --extra local-mlx
+#   uv pip compile bridge/pyproject.toml <computer-use and its [agent] extra> --extra local-mlx
 #     --python-platform aarch64-apple-darwin --python-version 3.12 -o runtime.txt
 #   echo mlx-vlm | uv pip compile - -c runtime.txt --python-platform aarch64-apple-darwin --python-version 3.12
 
@@ -13,13 +13,12 @@ kernels
 safetensors
 tomlkit
 
-# mlx-vlm's server; mcp's HTTP transport uses them too. The app runs MCP over stdin and stdout.
+# mlx-vlm's server and mcp's HTTP transport. The driver uses stdin and stdout.
 uvicorn
 python_multipart
 websockets
 
-# Command-line frameworks transformers requires. pygments stays: rich's logging handler, which mcp's FastMCP
-# installs, imports it when it logs an exception.
+# Command-line frameworks transformers requires. Rich's logging handler imports pygments on exceptions.
 typer
 shellingham
 annotated_doc

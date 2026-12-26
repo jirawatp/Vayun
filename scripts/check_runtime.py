@@ -1,16 +1,23 @@
-"""Exits non-zero unless this Python can run the agent, its native helper and the bridge's MCP server, and
-every module of the packages the app runs its own code from imports (openskydive_bridge.doctor.runtime_problem).
+"""Check Python agent dependencies, the native helper and the contents of the deployed bridge.
 
 Run it with PYTHONPATH set to the bridge folder being checked.
 """
 
 import importlib
+import importlib.util
 import os
 import platform
 import subprocess
 import sys
 
 from openskydive_bridge.doctor import runtime_problem
+
+# The reference implementation lives only in tests. Check the package found on
+# the runtime's own import path, including stale files in a staged application.
+# The driver's computer_use_mcp package is independent and still required.
+for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_state", "app_link"):
+    if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
+        sys.exit(f"Retired Python MCP module in the bridge package: {module}")
 
 problem = runtime_problem(importlib.import_module)
 if problem:

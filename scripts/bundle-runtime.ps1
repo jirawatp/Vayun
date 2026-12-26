@@ -59,7 +59,7 @@ Copy-Item -Recurse (Split-Path -Parent $python) $Runtime
 # Cloud voice (live: websockets) and its local speech models (local-words: sherpa-onnx, numpy) come too, as on Apple
 # silicon: the Qwen brain and every Cloud voice provider connect with websockets.
 uv pip install -q --python "$Runtime\python.exe" --break-system-packages `
-  -r "$Root\bridge\pyproject.toml" --extra mcp --extra live --extra local-words "$wheel[agent]" `
+  -r "$Root\bridge\pyproject.toml" --extra live --extra local-words "$wheel[agent]" `
   opentelemetry-exporter-otlp-proto-common
 Run "Installing computer-use into the runtime"
 $Reader = "$Runtime\Lib\site-packages\computer_use\interaction\read\accessibility\_ax_read.pyd"

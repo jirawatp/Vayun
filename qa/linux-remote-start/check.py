@@ -21,8 +21,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from openskydive_bridge.app_link import AppLink, read_endpoint
-from openskydive_bridge.remote_control import ACCEPT_TIMEOUT, NoAnswer, RemoteControl
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
+from tests.mcp_reference.app_link import AppLink, read_endpoint
+from tests.mcp_reference.remote_control import ACCEPT_TIMEOUT, NoAnswer, RemoteControl
 
 ANSWER_S = ACCEPT_TIMEOUT
 

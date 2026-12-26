@@ -32,7 +32,6 @@ pub mod login_env;
 mod login_item;
 mod mascot_sheet;
 pub mod mcp_mode;
-#[cfg(feature = "native-mcp-handoff")]
 mod mcp_native;
 pub mod notes;
 pub mod model_ref;
