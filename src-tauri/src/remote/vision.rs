@@ -223,7 +223,7 @@ impl RemoteHub {
     }
 }
 
-fn caption_matches(caption: &str, app: &str) -> bool {
+pub(crate) fn caption_matches(caption: &str, app: &str) -> bool {
     if caption.contains("Coordinate mapping: stale")
         || caption.contains("Coordinate mapping: unavailable")
         || caption.contains("coordinate mapping=unavailable")

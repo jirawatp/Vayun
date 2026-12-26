@@ -2,7 +2,7 @@
 use super::{drive, Scope};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::LazyLock;
+use std::io::{self, Write};
 
 // Value normally keeps the last of two identical names. Never turn a "dry"
 // into an "act", or a refusal into a grant, by discarding an earlier field.
@@ -56,9 +56,8 @@ impl<'de> Deserialize<'de> for Frame {
     }
 }
 
-static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../protocol/mcp-handoff.json")).expect("valid frozen handoff tool schemas")
-});
+const DRIVE_INSTRUCTIONS: &str = include_str!(concat!(env!("OUT_DIR"), "/mcp-drive.txt"));
+const HANDOFF_INSTRUCTIONS: &str = include_str!(concat!(env!("OUT_DIR"), "/mcp-handoff.txt"));
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,41 +144,29 @@ pub(super) fn initialize(id: &Value, params: &Value, scope: Scope) -> Option<Val
             "protocolVersion":version,
             "serverInfo":{"name":"vayun","version":env!("CARGO_PKG_VERSION")},
             "capabilities":{"tools":{"listChanged":false}},
-            "instructions": if scope.drive { &DRIVE["instructions"] } else { &CONTRACT["instructions"] }
+            "instructions": if scope.drive { DRIVE_INSTRUCTIONS } else { HANDOFF_INSTRUCTIONS }
         }),
     ))
 }
 
-static DRIVE: LazyLock<Value> = LazyLock::new(|| {
-    let mut contract: Value =
-        serde_json::from_str(include_str!("../../../protocol/mcp-drive.json")).expect("Drive contract");
-    let act = contract["tools"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|item| item["name"] == "act")
-        .unwrap();
-    // Inline the schema so the client never needs to resolve an external reference.
-    act["inputSchema"]["properties"]["action"] =
-        serde_json::from_str(include_str!("../../../protocol/mcp-action.json")).expect("action schema");
-    contract
-});
-
-pub(super) fn list(id: &Value, scope: Scope) -> Value {
-    let mut tools = if scope.drive {
-        DRIVE["tools"].as_array().unwrap().clone()
-    } else {
-        Vec::new()
-    };
-    tools.extend(
-        CONTRACT["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| scope.handoff || matches!(t["name"].as_str(), Some("task_status" | "stop")))
-            .cloned(),
-    );
-    result(id, json!({"tools":tools}))
+// These nonempty lists contain only compact, validated JSON from the build.
+pub(super) fn list(writer: &mut impl Write, id: &Value, scope: Scope) -> io::Result<()> {
+    const DRIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mcp-drive.items"));
+    const HANDOFF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mcp-handoff.items"));
+    const SHARED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/mcp-shared.items"));
+    let tail = if scope.handoff { HANDOFF } else { SHARED };
+    let mut bytes = Vec::with_capacity(1200 + tail.len() + if scope.drive { DRIVE.len() } else { 0 });
+    bytes.extend_from_slice(br#"{"jsonrpc":"2.0","id":"#);
+    serde_json::to_writer(&mut bytes, id)?;
+    bytes.extend_from_slice(br#","result":{"tools":["#);
+    if scope.drive {
+        bytes.extend_from_slice(DRIVE);
+        bytes.push(b',');
+    }
+    bytes.extend_from_slice(tail);
+    bytes.extend_from_slice(b"]}}\n");
+    writer.write_all(&bytes)?;
+    writer.flush()
 }
 
 #[cfg(test)]
@@ -187,8 +174,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn compact_discovery_preserves_every_field_and_escapes_client_ids() {
+        let mut drive: Value = serde_json::from_str(include_str!("../../../protocol/mcp-drive.json")).unwrap();
+        let handoff: Value = serde_json::from_str(include_str!("../../../protocol/mcp-handoff.json")).unwrap();
+        let tools = drive["tools"].as_array_mut().unwrap();
+        let act = tools.iter_mut().find(|t| t["name"] == "act").unwrap();
+        act["inputSchema"]["properties"]["action"] =
+            serde_json::from_str(include_str!("../../../protocol/mcp-action.json")).unwrap();
+        let id = json!("test\"}\nตัวอย่าง");
+        for scope in [
+            Scope::HANDOFF,
+            Scope {
+                drive: true,
+                handoff: false,
+            },
+            Scope {
+                drive: true,
+                handoff: true,
+            },
+        ] {
+            let mut expected = if scope.drive { tools.clone() } else { vec![] };
+            expected.extend(
+                handoff["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| scope.handoff || t["name"] == "task_status" || t["name"] == "stop")
+                    .cloned(),
+            );
+            let mut bytes = Vec::new();
+            list(&mut bytes, &id, scope).unwrap();
+            assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
+            let Frame(actual) = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(actual, result(&id, json!({"tools":expected})));
+        }
+    }
+
+    #[test]
     fn only_advertised_handoff_tools_and_checked_arguments() {
-        let tools = list(&json!(1), Scope::HANDOFF);
+        let mut output = Vec::new();
+        list(&mut output, &json!(1), Scope::HANDOFF).unwrap();
+        let tools: Value = serde_json::from_slice(&output).unwrap();
         let items = tools["result"]["tools"].as_array().unwrap();
         assert_eq!(items.len(), 4);
         for entry in items {

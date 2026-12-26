@@ -1,10 +1,16 @@
 //! One checked batch on the owning Drive connection. Never evaluate caller code, retry an
 //! input, or return an observation, label, typed value or driver diagnostic in the report.
+mod advice;
+mod choice;
+mod picture;
+mod status;
 #[cfg(test)]
 mod tests;
 mod tree;
 
-use super::action;
+use super::{action, scrub::Scrubber};
+pub(super) use advice::Selection;
+use choice::Item;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tree::Observation;
@@ -14,8 +20,23 @@ const REVIEW: &str =
 const DRY: &str = "Not run: this is a dry run. The step was added to the plan shown to the user.";
 const GUIDE: &str = "Not run: the user is being guided. The step was shown to the user to do themselves.";
 
+#[derive(Clone, Copy)]
+pub(super) enum Query {
+    Vision,
+    Status,
+}
+
 pub(super) enum Next {
-    Step { title: String, code: String, risky: bool },
+    Ask {
+        query: Query,
+        fields: Value,
+        until: Instant,
+    },
+    Step {
+        title: String,
+        code: String,
+        risky: bool,
+    },
     Wait(Duration),
     Done(Value),
 }
@@ -24,6 +45,11 @@ enum Stage {
     Start,
     Initial,
     Listing,
+    Image,
+    Selecting(picture::Fingerprint),
+    Recapture(picture::Fingerprint),
+    Recheck,
+    Advice(Instant),
     Input,
     Delay,
     Check(Instant),
@@ -35,7 +61,10 @@ pub(super) struct Plan {
     app: String,
     task: String,
     preview: Option<&'static str>,
-    steps: Vec<Step>,
+    steps: Vec<Item>,
+    pub(super) selection: Selection,
+    typed: Vec<String>,
+    hints: advice::Hints,
     records: Vec<Value>,
     before: Option<Observation>,
     stage: Stage,
@@ -142,7 +171,18 @@ impl Step {
 }
 
 impl Plan {
-    pub(super) fn new(args: &Value, task: &str, mode: &str) -> Option<Self> {
+    #[cfg(test)]
+    fn new(args: &Value, task: &str, mode: &str) -> Option<Self> {
+        Self::configured(args, task, mode, Selection::Off, &Scrubber::fixture())
+    }
+
+    pub(super) fn configured(
+        args: &Value,
+        task: &str,
+        mode: &str,
+        selection: Selection,
+        scrub: &Scrubber,
+    ) -> Option<Self> {
         let app = text(&args["app"], 180)?;
         let raw = args["steps"].as_array()?;
         if !only(args, &["app", "steps", "request_id"]) || !tree::app_name(app) || !(1..=12).contains(&raw.len()) {
@@ -154,13 +194,32 @@ impl Plan {
             "dry" => Some(DRY),
             _ => return None,
         };
-        // Even an invalid final step (including an unsupported choice) rejects the whole batch.
-        let steps = raw.iter().map(|v| Step::parse(app, v)).collect::<Option<Vec<_>>>()?;
+        let (steps, typed) = if let Selection::External {
+            provider,
+            model,
+            address,
+            vision,
+        } = &selection
+        {
+            // Validate once, then require exact saved settings at every transition.
+            crate::decision::validate(provider, address, model).ok()?;
+            choice::parse(app, raw, preview.is_none() && *vision, scrub)?
+        } else {
+            // No external sharing. Avoid retaining extra copies of typed input.
+            let steps = raw
+                .iter()
+                .map(|v| Step::parse(app, v).map(Item::Action))
+                .collect::<Option<Vec<_>>>()?;
+            (steps, Vec::new())
+        };
         Some(Self {
             app: app.into(),
             task: task.into(),
             preview,
             steps,
+            typed,
+            selection,
+            hints: advice::Hints::default(),
             records: Vec::new(),
             before: None,
             stage: Stage::Start,
@@ -194,7 +253,10 @@ impl Plan {
     pub(super) fn interrupted(&self) -> Value {
         let mut result = self.report(Some("interrupted"));
         // An interrupted first input may have run even though no step is verified.
-        if matches!(self.stage, Stage::Input | Stage::Check(_) | Stage::Poll(_)) {
+        if matches!(
+            self.stage,
+            Stage::Input | Stage::Check(_) | Stage::Poll(_) | Stage::Advice(_)
+        ) {
             result["outcome"] = json!("incomplete");
         }
         result
@@ -210,12 +272,20 @@ impl Plan {
     }
 
     fn record(&mut self, result: &str) {
-        self.records
-            .push(json!({"kind": self.steps[self.records.len()].kind, "result": result}));
+        let kind = match &self.steps[self.records.len()] {
+            Item::Action(step) => step.kind.as_str(),
+            Item::Visual(_) => "choose",
+        };
+        let mut record = json!({"kind":kind,"result":result});
+        self.hints.finish(&mut record);
+        self.records.push(record);
     }
 
     fn send(&mut self) -> Next {
-        while let Some(step) = self.steps.get_mut(self.records.len()) {
+        while let Some(item) = self.steps.get_mut(self.records.len()) {
+            let Item::Action(step) = item else {
+                return self.capture(Stage::Image);
+            };
             if let Some(delay) = step.delay {
                 if self.preview.is_some() {
                     self.record("shown");
@@ -239,11 +309,10 @@ impl Plan {
     }
 
     fn check(&mut self) -> Next {
-        let ms = if self.steps[self.records.len()].expected.is_some() {
-            2500
-        } else {
-            2000
+        let Item::Action(step) = &self.steps[self.records.len()] else {
+            return Next::Done(self.interrupted());
         };
+        let ms = if step.expected.is_some() { 2500 } else { 2000 };
         self.read(Stage::Check(Instant::now() + Duration::from_millis(ms)))
     }
 
@@ -259,7 +328,7 @@ impl Plan {
                 Next::Done(self.report(Some("check_not_met")))
             }
             (Stage::Initial, Some(reply)) => {
-                let Some(obs) = Observation::read(reply, &self.app) else {
+                let Some(obs) = Observation::read(reply, &self.app, self.selection != Selection::Off) else {
                     return Next::Done(self.report(Some("incomplete_observation")));
                 };
                 self.before = Some(obs);
@@ -278,12 +347,33 @@ impl Plan {
                     return Next::Done(self.report(Some("not_on_screen")));
                 }
                 for step in &mut self.steps {
-                    if !obs.bind(step) {
-                        return Next::Done(self.report(Some("element_label")));
+                    if let Item::Action(step) = step {
+                        if !obs.bind(step) {
+                            return Next::Done(self.report(Some("element_label")));
+                        }
                     }
                 }
                 self.send()
             }
+            (Stage::Image, Some(reply)) => self.choose(reply),
+            (Stage::Selecting(frame), Some(reply)) => self.selected(reply, frame),
+            (Stage::Recapture(frame), Some(reply)) => {
+                if self.fingerprint(reply).as_ref() != Some(&frame) {
+                    return Next::Done(self.report(Some("vision_window_changed")));
+                }
+                self.read(Stage::Recheck)
+            }
+            (Stage::Recheck, Some(reply)) => {
+                let Some(fresh) = Observation::read(reply, &self.app, self.selection != Selection::Off) else {
+                    return Next::Done(self.report(Some("vision_window_changed")));
+                };
+                if !self.before.as_ref().is_some_and(|old| old.same_document(&fresh)) {
+                    return Next::Done(self.report(Some("vision_window_changed")));
+                }
+                self.before = Some(fresh);
+                self.send()
+            }
+            (Stage::Advice(deadline), Some(reply)) => self.advised(reply, deadline),
             (Stage::Input, Some(reply)) => {
                 if let Some(note) = self.preview {
                     if reply["outcome"] == "not_run" && reply["note"] == note && reply["is_error"] == false {
@@ -301,24 +391,27 @@ impl Plan {
                 Next::Done(self.report(Some("review")))
             }
             (Stage::Check(deadline), Some(reply)) => {
-                let Some(after) = Observation::read(reply, &self.app) else {
+                let Some(after) = Observation::read(reply, &self.app, self.selection != Selection::Off) else {
                     self.record("ran, check unread");
                     return Next::Done(self.report(Some("incomplete_observation")));
                 };
                 let Some(before) = &self.before else {
                     return Next::Done(self.interrupted());
                 };
-                let expected = self.steps[self.records.len()].expected.as_deref();
                 if before.window == after.window && Instant::now() < deadline {
-                    if before.changed(&after, expected) {
+                    let Item::Action(step) = &self.steps[self.records.len()] else {
+                        return Next::Done(self.interrupted());
+                    };
+                    let changed = before.changed(&after, step.expected.as_deref());
+                    if let Some(next) = self.advise(&after, deadline) {
+                        return next;
+                    }
+                    if changed {
                         self.before = Some(after);
                         self.record("ok");
                         return self.send();
                     }
-                    self.stage = Stage::Poll(deadline);
-                    return Next::Wait(
-                        Duration::from_millis(150).min(deadline.saturating_duration_since(Instant::now())),
-                    );
+                    return self.poll(deadline);
                 }
                 self.record("check failed");
                 Next::Done(self.report(Some("check_not_met")))

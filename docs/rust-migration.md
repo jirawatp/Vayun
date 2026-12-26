@@ -71,10 +71,32 @@ of that boundary requires a native driver and a separate review of its safety ch
 
 The preview checks plans against a single verifiable app window. It needs full numbered
 trees. An unavailable or ambiguous target, a pause, or a failed check stops the plan.
-It may ask more often for shortcuts and non-ASCII labels. It refuses `choose` and plans
-with a saved decision adviser enabled. Recheck the app after any interruption. The
-production Python path remains available in the default build until adviser parity,
-live safety checks and the remaining [performance gates](performance.md) are complete.
+It may ask more often for shortcuts and non-ASCII labels. Recheck the app after any
+interruption. The default build keeps the Python path pending live safety checks and the
+remaining [performance gates](performance.md).
+
+### Decision model and visual actions
+
+The same `-NativeDrive` build runs the English and Thai [trigram classifier](../src-tauri/src/mcp_native/plan/status.rs)
+locally. It loads the synthetic examples on first use. The [saved settings](mcp.md#choosing-a-decision-model)
+select the provider, model and permission to share a window. A caller cannot override them.
+Private mode permits ordinary checked steps without model requests.
+
+The calling client still writes the plan. In Act mode, a [visual choice](../src-tauri/src/mcp_native/plan/choice.rs)
+can select one of 2–6 supplied actions. Every alternative needs an exact text check. At most four of
+the twelve steps can be visual. The proxy checks the entire plan before its first observation.
+It binds each reply to the current task, connection, observation and fresh request ID. After a
+choice it rechecks the window, PNG digest, document and element bindings before sending the
+chosen action through the ordinary approval path. A changed selection, stale view, invalid reply,
+abstention or timeout stops the plan. A status hint alone cannot verify a step.
+
+The existing app handles provider I/O, secrets and image permission over the existing
+[status](../protocol/mcp-decision.jsonl) and [vision](../protocol/mcp-vision.jsonl) protocols.
+The proxy sends at most one adviser request per step. It checks visual step results locally.
+The [offline measurements](performance.md#rust-decision-experiment) cover the stdio proxy.
+The app still uses its Python bridge and desktop driver for observations and actions.
+
+### Remaining driver work
 
 Keep the TypeScript UI and WebView. Wrap the existing C# desktop and region capture helpers
 in Rust adapters. Preserve their protocols, process lifetimes and permission boundaries.

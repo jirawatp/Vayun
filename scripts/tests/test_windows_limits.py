@@ -41,6 +41,26 @@ class WindowsRunner(unittest.TestCase):
             if "-I" in command:
                 self.assertTrue((test_windows.ROOT / command[3]).is_file())
 
+    def test_decision_checks_the_combined_release_against_all_three_baselines(self):
+        self.assertNotIn("decision", test_windows.suites())
+        commands = list(test_windows.decision_commands())
+        self.assertEqual(len(commands), 15)
+        self.assertIn("-WithRuntime", commands[0])
+        self.assertNotIn("-NativeDrive", commands[0])
+        self.assertEqual(commands[5], [*commands[0], "-NativeDrive"])
+        python = [str(test_windows.ROOT / "bridge/.venv/Scripts/python.exe"), "-I", "-B"]
+        exe = "src-tauri/target/release/vayun.exe"
+        self.assertEqual(commands[1], [*python, "qa/check_mcp_handoff.py", exe])
+        for i, group in enumerate(("handoff", "drive", "decision")):
+            flags = ["--native"] if group == "handoff" else []
+            self.assertEqual(commands[6+i], [*python, f"qa/check_mcp_{group}.py", exe, *flags])
+            self.assertEqual(commands[2+i], [*python, f"qa/bench_mcp_{group}.py", exe])
+            self.assertEqual(commands[9+i], [*commands[2+i], "--native"])
+            self.assertEqual(commands[-1-i], [*python, f"qa/compare_mcp_{group}.py"])
+        for command in commands:
+            if "-I" in command:
+                self.assertTrue((test_windows.ROOT / command[3]).is_file())
+
     def test_non_live_suites_limit_parallelism(self):
         commands = test_windows.suites()
         self.assertIn("--maxWorkers=1", commands["ui"][1])

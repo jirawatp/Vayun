@@ -12,9 +12,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # Experimental stdio servers. The packaged build stays unchanged.
 native-mcp-drive = ["native-mcp-handoff"]
-native-mcp-handoff = ["dep:regex", "dep:icu_normalizer", "dep:socket2"]
+native-mcp-handoff = ["dep:regex", "dep:icu_normalizer", "dep:socket2", "dep:ring"]
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -27,6 +28,8 @@ base64 = "0.21"
 thiserror = "2"
 getrandom = "0.4"
 dirs = "7"
+# Fingerprint the exact observed PNG using the already-linked rustls backend.
+ring = { version = "=0.17.14", optional = true }
 regex = { version = "1.13.2", optional = true }
 socket2 = { version = "0.6.7", optional = true }
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"], optional = true }

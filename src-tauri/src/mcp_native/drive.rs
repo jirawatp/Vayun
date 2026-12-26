@@ -2,7 +2,7 @@
 //! connection, reuse a client label as a wire ID or retain a previous screenshot.
 use super::{
     action, fail, forms, json, ok,
-    plan::{Next, Plan},
+    plan::{Next, Plan, Query, Selection},
     result, rpc, Run, Server, Value, ACCEPT, BUSY, WAIT,
 };
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const RECHECK: &str = "An action may have run. Check task_status and observe before continuing.";
 const LABEL: &str = "Invalid, duplicate or exhausted request_id. Check task_status and observe before continuing.";
 const UNSUPPORTED: &str =
-    "Plan refused. Use 1–12 checked steps without an adviser or visual choices in the native preview.";
+    "Plan refused. Check the steps and saved decision settings. Visual choices require Act mode and window sharing.";
 
 pub(super) enum Request {
     Begin(String, String),
@@ -84,7 +84,14 @@ pub(super) struct Drive {
     pending: Option<Pending>,
 }
 
+struct Advice {
+    id: String,
+    query: Query,
+    until: Instant,
+}
+
 struct Pending {
+    advice: Option<Advice>,
     call: Value,
     deadline: Instant,
     step: Option<String>,
@@ -113,7 +120,8 @@ impl Drive {
     }
     pub(super) fn deadline(&self) -> Option<Instant> {
         let p = self.pending.as_ref()?;
-        Some(p.wake.map_or(p.deadline, |wake| wake.min(p.deadline)))
+        let wake = p.wake.or_else(|| p.advice.as_ref().map(|a| a.until));
+        Some(wake.map_or(p.deadline, |wake| wake.min(p.deadline)))
     }
     fn reserve(&mut self, label: &str) -> bool {
         (1..=64).contains(&label.len())
@@ -128,6 +136,7 @@ impl Drive {
             call: id.clone(),
             deadline: Instant::now() + timeout,
             step: None,
+            advice: None,
             wake: None,
             observe,
             plan,
@@ -137,31 +146,26 @@ impl Drive {
 
 // Never silently bypass the user's selected adviser. Recheck before each plan
 // transition. A missing settings file means the default (inference disabled).
-fn unassisted() -> bool {
+fn preferences() -> Option<Selection> {
     let custom = |key: &str| {
         std::env::var_os(key)
             .filter(|s| !s.is_empty())
             .map(std::path::PathBuf::from)
     };
-    let Some(path) = custom("VAYUN_HOME")
+    let path = custom("VAYUN_HOME")
         .map(|p| p.join("settings.json"))
         .or_else(|| custom("VAYUN_MCP_FILE").map(|p| p.with_file_name("settings.json")))
-        .or_else(|| dirs::config_dir().map(|dir| dir.join("com.jirawatp.vayun/settings.json")))
-    else {
-        return false;
-    };
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("com.jirawatp.vayun/settings.json")))?;
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+        Err(e) => return (e.kind() == io::ErrorKind::NotFound).then_some(Selection::Off),
     };
     let mut data = Vec::new();
     if file.take(262145).read_to_end(&mut data).is_err() || data.len() > 262144 {
-        return false;
+        return None;
     }
-    let Ok(rpc::Frame(s)) = serde_json::from_slice(&data) else {
-        return false;
-    };
-    s.is_object() && s.get("localDecisionModel").is_none_or(|v| v == false)
+    let rpc::Frame(s) = serde_json::from_slice(&data).ok()?;
+    Selection::parse(&s)
 }
 
 fn content(id: &Value, status: Value, blocks: Vec<Value>) -> Value {
@@ -270,7 +274,33 @@ impl<W: Write> Server<W> {
                 if self.drive.uncertain {
                     return self.emit(refused(id, true, RECHECK));
                 }
-                let Some(plan) = Plan::new(&args, &task, &self.drive.mode).filter(|_| unassisted()) else {
+                let selection = preferences();
+                let choices = args["steps"]
+                    .as_array()
+                    .filter(|items| items.iter().any(|item| item["kind"] == "choose"));
+                let can_choose =
+                    self.drive.mode == "act" && matches!(selection, Some(Selection::External { vision: true, .. }));
+                let Some(plan) = selection
+                    .and_then(|selection| Plan::configured(&args, &task, &self.drive.mode, selection, &self.scrub))
+                else {
+                    if let Some(steps) = choices {
+                        let (reason, note) = if can_choose {
+                            (
+                                "vision_description",
+                                "Check all options and conditions. Leave out typed input and sensitive details.",
+                            )
+                        } else {
+                            (
+                                "vision_disabled",
+                                "Visual choices require Act mode and an enabled vision model outside Private mode.",
+                            )
+                        };
+                        return self.emit(ok(
+                            id,
+                            json!({"task":task, "outcome":"not_run", "complete":false,
+                            "verified":0, "total":steps.len(),"reason":reason,"note":note}),
+                        ));
+                    }
                     return self.emit(refused(id, true, UNSUPPORTED));
                 };
                 self.drive.full = true;
@@ -306,7 +336,7 @@ impl<W: Write> Server<W> {
     }
 
     fn next_step(&mut self, reply: Option<&Value>) -> io::Result<()> {
-        if !self.drive.owner.as_deref().is_some_and(|task| self.ready_to_act(task)) || !unassisted() {
+        if !self.drive.owner.as_deref().is_some_and(|task| self.ready_to_act(task)) {
             return self.interrupt_plan();
         }
         let Some(p) = self.drive.pending.as_mut() else {
@@ -317,8 +347,43 @@ impl<W: Write> Server<W> {
         if Instant::now() >= p.deadline {
             return self.interrupt_plan();
         }
+        if preferences().as_ref() != Some(&plan.selection) {
+            return self.end_drive("decision_changed");
+        }
         match plan.advance(reply) {
             Next::Step { title, code, risky } => self.send_step(title, code, Some(risky)),
+            Next::Ask {
+                query,
+                mut fields,
+                until,
+            } => {
+                let Some(step) = reply.and_then(|msg| msg["id"].as_str()) else {
+                    return self.interrupt_plan();
+                };
+                if until <= Instant::now()
+                    || fields["labels"].as_array().is_some_and(|labels| {
+                        labels
+                            .iter()
+                            .any(|label| !label.as_str().is_some_and(|s| self.scrub.text(s) == s))
+                    })
+                {
+                    return self.interrupt_plan();
+                }
+                let Some(id) = forms::nonce() else {
+                    return self.interrupt_plan();
+                };
+                fields["type"] = match query {
+                    Query::Vision => "vision_check",
+                    Query::Status => "decision_check",
+                }
+                .into();
+                fields["step"] = step.into();
+                fields["id"] = json!(id);
+                fields["task"] = json!(self.drive.owner);
+                p.advice = Some(Advice { id, query, until });
+                self.send(&fields)?;
+                Ok(())
+            }
             Next::Wait(duration) => {
                 p.wake = Some(Instant::now() + duration);
                 Ok(())
@@ -330,6 +395,26 @@ impl<W: Write> Server<W> {
                 self.emit(ok(&call, report))
             }
         }
+    }
+
+    // Only a reply for this task, connection, check kind and fresh nonce can consume
+    // the pending request. A malformed matching reply fails closed. Never retry.
+    pub(super) fn model_reply(&mut self, msg: &Value) -> io::Result<()> {
+        let Some(p) = self.drive.pending.as_mut() else {
+            return Ok(());
+        };
+        let Some(advice) = &p.advice else { return Ok(()) };
+        let (kind, field) = match advice.query {
+            Query::Vision => ("vision_result", "choice"),
+            Query::Status => ("decision_result", "state"),
+        };
+        if msg["type"] != kind || msg["id"] != advice.id || msg["task"].as_str() != self.drive.owner.as_deref() {
+            return Ok(());
+        }
+        let valid =
+            Instant::now() < advice.until && msg.as_object().is_some_and(|o| o.len() == 4 && o.contains_key(field));
+        p.advice = None;
+        self.next_step(Some(if valid { msg } else { &Value::Null }))
     }
 
     pub(super) fn drive_reply(&mut self, mut msg: Value) -> io::Result<()> {
@@ -423,6 +508,9 @@ impl<W: Write> Server<W> {
         let answer = if let Some(plan) = p.plan {
             let mut report = plan.interrupted();
             report["phase"] = phase.into();
+            if outcome == "decision_changed" {
+                report["reason"] = outcome.into();
+            }
             if phase == "stopped" {
                 report["outcome"] = "stopped_by_user".into();
             }
@@ -472,6 +560,10 @@ impl<W: Write> Server<W> {
         };
         if now >= p.deadline {
             return self.end_drive("no_answer");
+        }
+        if p.advice.as_ref().is_some_and(|a| now >= a.until) {
+            self.drive.pending.as_mut().unwrap().advice = None;
+            return self.next_step(Some(&Value::Null));
         }
         if p.wake.is_some_and(|wake| now >= wake) {
             self.next_step(None)?;

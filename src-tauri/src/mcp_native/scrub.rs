@@ -61,9 +61,17 @@ impl Scrubber {
     fn from_parts(home: &str, mut secrets: Vec<String>) -> Self {
         secrets.sort_unstable_by_key(|s| std::cmp::Reverse(s.len()));
         let home = Normalizer::new_nfc().normalize(home.trim().trim_end_matches(['/', '\\']));
-        let prefix = USER.find(&home).filter(|m| m.start() == 0);
+        // Avoid compiling the general UNC/Unix expression for a normal Windows
+        // home. Every other path still goes through the full matcher.
+        let prefix = if home.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && home.get(1..9).is_some_and(|s| s.eq_ignore_ascii_case(":\\Users\\"))
+        {
+            Some(9)
+        } else {
+            USER.find(&home).filter(|m| m.start() == 0).map(|m| m.end())
+        };
         let name = match prefix {
-            Some(m) => home[m.end()..].split(['/', '\\']).next().unwrap_or_default(),
+            Some(end) => home[end..].split(['/', '\\']).next().unwrap_or_default(),
             None => home.rsplit(['/', '\\']).next().unwrap_or_default(),
         };
         let name = if name.ends_with(':') { "" } else { name }.to_owned();
@@ -274,6 +282,22 @@ fn unspaced(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinary_windows_homes_keep_the_same_redaction_as_other_formats() {
+        for home in [
+            r"C:\Users\ExampleName",
+            r"d:\usERS\ExampleName",
+            "C:/Users/ExampleName",
+            "/home/ExampleName",
+        ] {
+            let scrub = Scrubber::from_parts(home, vec![]);
+            assert!(scrub.usual_home);
+            assert_eq!(scrub.name, "ExampleName");
+            assert_eq!(scrub.text("ExampleName saved"), "~ saved");
+            assert_eq!(scrub.text(&format!(r"{home}\report.txt")), r"~\report.txt");
+        }
+    }
 
     #[test]
     fn only_sensitive_text_is_removed() {

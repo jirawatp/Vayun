@@ -15,7 +15,7 @@ use serde_json::Value;
 mod forms;
 pub(crate) use forms::Form;
 mod status;
-mod vision;
+pub(crate) mod vision;
 pub use vision::{VisionCheck, VisionOption};
 pub(crate) use vision::VisualRequest;
 pub use status::DecisionCheck;

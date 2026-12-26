@@ -214,7 +214,7 @@ impl<W: Write> Server<W> {
                 self.emit(reply)
             }
             _ if self.phase != Phase::Ready => self.emit(error(id, -32600, "Initialize first")),
-            "tools/list" => self.emit(rpc::list(id, self.scope)),
+            "tools/list" => rpc::list(&mut self.writer, id, self.scope),
             "tools/call" => match rpc::tool(params, self.scope) {
                 Some(tool) => self.call(id, tool),
                 None => self.emit(fail(
@@ -344,6 +344,7 @@ impl<W: Write> Server<W> {
             self.drive_reply(message)?;
         } else if message.get("dir").is_none() {
             match message["type"].as_str() {
+                Some("vision_result" | "decision_result") => self.model_reply(&message)?,
                 Some("ask_form" | "cancel_form") => {
                     let task = self
                         .run

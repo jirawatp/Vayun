@@ -27,11 +27,20 @@ is required by the experimental Rust handoff server.
 The optional `drive` comparison uses the same isolated setup, synthetic steps and a
 temporary settings file. The extra reports are `build/mcp-drive-python.json` and
 `build/mcp-drive-rust.json`. Reference copies in `qa/drive/` contain only measurements
-and executable hashes. The preview reads the existing settings file before advancing a
-plan. It refuses plans with an enabled adviser and makes no model requests. It retains
-opaque request IDs and a window observation in memory for local checks. A regular
-observation or action can still return screen text and images to the initiating client.
-No new app files, permissions or network destinations are required.
+and executable hashes. The optional `decision` comparison adds `build/mcp-decision-python.json`,
+`build/mcp-decision-rust.json` and [reference measurements](../qa/decision/) with synthetic
+choice indices and command fingerprints. During a native build Cargo also stores the public
+tool descriptions and schema fragments in its build output directory. These contain no user
+settings. The test app fabricates status and vision answers. Benchmarks use no real windows,
+keys or provider requests.
+
+During normal use the native Drive preview reads existing settings before advancing a plan.
+It holds opaque request IDs, the current plan and a window observation in memory. A visual
+check temporarily decodes the PNG and keeps its digest and window title for comparison.
+The proxy uses the existing [decision model permissions and destinations](#decision-model-for-mcp-plans).
+The app sends the permitted evidence to the selected provider. The native proxy never reads
+decision credentials. A regular observation or action can still return screen text and images
+to the initiating client. This change adds no app files, permissions or network destinations.
 
 ## First launch and boundaries
 

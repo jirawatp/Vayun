@@ -204,7 +204,8 @@ async def preferences(exe):
         await begin(c, app)
         prefs = Path(env["VAYUN_HOME"]) / "settings.json"
         settings = {"localDecisionModel": True, "mcpEnabled": True, "privateMode": False}
-        prefs.write_text(json.dumps(settings), encoding="utf8")
+        invalid = dict(settings, decisionProvider="custom", decisionModel="helper", decisionAddress="")
+        prefs.write_text(json.dumps(invalid), encoding="utf8")
         report = await c.call("run_plan", app="Notes", steps=[PLAN], request_id="unavailable")
         assert report["outcome"] == "not_run" and not app.steps()
         prefs.write_text(json.dumps(dict(settings, localDecisionModel=False)), encoding="utf8")

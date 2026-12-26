@@ -203,3 +203,86 @@ fn a_toggle_needs_exact_text_and_an_interrupted_input_may_have_run() {
     assert_eq!(result["verified"], 0);
     assert!(!result.to_string().contains("feedback"));
 }
+
+fn advised_plan() -> Plan {
+    let selection = Selection::External {
+        provider: "lmstudio".into(),
+        model: "helper".into(),
+        address: String::new(),
+        vision: true,
+    };
+    let mut plan = Plan::configured(&args(vec![click()]), "t1", "act", selection, &Scrubber::fixture()).unwrap();
+    step(plan.advance(None), READ, false);
+    step(plan.advance(Some(&reply(TREE))), LIST, false);
+    plan
+}
+
+#[test]
+fn identical_buttons_in_a_different_document_cannot_receive_a_visual_action() {
+    for other in [
+        TREE.replace("Window 0", r#"Window 0: "New draft""#),
+        TREE.replace("2 text", "9 text"),
+    ] {
+        let mut plan = advised_plan();
+        step(plan.advance(Some(&reply(WINDOWS))), CLICK, false);
+        plan.stage = Stage::Recheck;
+        let result = done(plan.advance(Some(&reply(&other))));
+        assert_eq!(result["reason"], "vision_window_changed");
+        assert_eq!(result["verified"], 0);
+    }
+}
+
+#[test]
+fn saved_selection_controls_the_whole_plan_and_each_option_must_be_safe() {
+    let mut prefs = json!({"mcpEnabled":true, "privateMode":false,"localDecisionModel":true,
+      "decisionVision":true,"decisionProvider":"openai-decisions","decisionModel":"editable-model"});
+    let visual = json!({"kind":"choose","goal":"Choose the visible option","options":[
+        {"when":"Open now", "action":click()}, {"when":"Close now","action":click()}]});
+    let works = |prefs: &Value, mode: &str, items: Vec<Value>| {
+        Selection::parse(prefs)
+            .and_then(|s| Plan::configured(&args(items), "t", mode, s, &Scrubber::fixture()))
+            .is_some()
+    };
+    assert!(works(&prefs, "act", vec![visual.clone(); 4]));
+    assert!(!works(&prefs, "act", vec![visual.clone(); 5]));
+    for mode in ["dry", "guide"] {
+        assert!(!works(&prefs, mode, vec![visual.clone()]));
+    }
+    let mut invalid = visual.clone();
+    invalid["options"][1]["action"]["expect"] = json!({"kind":"screen_change"});
+    assert!(!works(&prefs, "act", vec![click(), invalid]));
+    let mut typed = click();
+    typed["kind"] = "type".into();
+    typed["text"] = "Straße".into();
+    let mut echo = visual.clone();
+    echo["options"][0]["when"] = "Look for STRASSE".into();
+    assert!(!works(&prefs, "act", vec![echo, typed]));
+    prefs["privateMode"] = true.into();
+    assert!(!works(&prefs, "act", vec![visual]));
+}
+
+#[test]
+fn a_loading_percentage_or_ready_advice_cannot_replace_an_exact_check() {
+    let mut plan = advised_plan();
+    step(plan.advance(Some(&reply(WINDOWS))), CLICK, false);
+    step(plan.advance(Some(&reply("ok"))), READ, false);
+    let change = |status: &str| reply(&format!("{TREE}\n3 status {status}"));
+    let Next::Ask {
+        query: Query::Status,
+        fields,
+        ..
+    } = plan.advance(Some(&change("Uploading 10%")))
+    else {
+        panic!("missing status check")
+    };
+    assert_eq!(fields, json!({"labels":["Uploading 10%"]}));
+    assert!(matches!(plan.advance(Some(&json!({"state":"loading"}))), Next::Wait(_)));
+    step(plan.advance(None), READ, false);
+    assert!(matches!(plan.advance(Some(&change("Uploading 20%"))), Next::Wait(_)));
+    step(plan.advance(None), READ, false);
+    assert!(matches!(plan.advance(Some(&change("Saved"))), Next::Wait(_)));
+    step(plan.advance(None), READ, false);
+    let report = done(plan.advance(Some(&reply(&format!("{TREE}\n3 status Saved\n4 text One chosen")))));
+    assert_eq!(report["complete"], true);
+    assert_eq!(report["steps"][0]["decision_status"], "loading");
+}

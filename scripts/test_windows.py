@@ -198,32 +198,41 @@ def handoff_commands():
     yield [python, "-I", "-B", "qa/compare_mcp_handoff.py"]
 
 
-def drive_commands():
-    """Match both tool filters against the same default and combined native binaries."""
+def _drive_commands(*native_checks):
+    """Match every selected benchmark against the same default and combined native binaries."""
     python = str(ROOT / "bridge/.venv/Scripts/python.exe")
     exe = "src-tauri/target/release/vayun.exe"
+    groups = ("handoff", *native_checks)
     for flag in ([], ["-NativeDrive"]):
         yield ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-app.ps1",
                "-WithRuntime", *flag]
         args = [exe, *(["--native"] if flag else [])]
         yield [python, "-I", "-B", "qa/check_mcp_handoff.py", *args]
         if flag:
-            yield [python, "-I", "-B", "qa/check_mcp_drive.py", exe]
-        for group in ("handoff", "drive"):
+            for group in native_checks:
+                yield [python, "-I", "-B", f"qa/check_mcp_{group}.py", exe]
+        for group in groups:
             yield [python, "-I", "-B", f"qa/bench_mcp_{group}.py", *args]
-    for group in ("drive", "handoff"):
+    for group in reversed(groups):
         yield [python, "-I", "-B", f"qa/compare_mcp_{group}.py"]
+
+
+def drive_commands():
+    yield from _drive_commands("drive")
+
+
+def decision_commands():
+    yield from _drive_commands("drive", "decision")
 
 
 def main():
     groups = suites()
+    releases = {"handoff": handoff_commands, "drive": drive_commands, "decision": decision_commands}
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", nargs="?", default="all", choices=["all", "handoff", "drive", *groups])
+    parser.add_argument("suite", nargs="?", default="all", choices=["all", *releases, *groups])
     args = parser.parse_args()
-    if args.suite == "handoff":
-        groups = {"handoff": handoff_commands()}
-    elif args.suite == "drive":
-        groups = {"drive": drive_commands()}
+    if args.suite in releases:
+        groups = {args.suite: releases[args.suite]()}
     peak = limit_process_tree()
     os.chdir(ROOT)
     (ROOT / "dist").mkdir(exist_ok=True)

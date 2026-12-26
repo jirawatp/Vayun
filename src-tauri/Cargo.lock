@@ -4343,6 +4343,7 @@ dependencies = [
  "objc2-speech",
  "regex",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

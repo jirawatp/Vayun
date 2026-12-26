@@ -15,3 +15,10 @@ reqwest = { opt-level = "z" }
 rustls = { opt-level = "s" }
 hyper = { opt-level = "s" }
 hyper-util = { opt-level = "s" }
+# Keep room for the native plan checker without changing the driver or TLS settings.
+muda = { opt-level = "z" }
+tray-icon = { opt-level = "z" }
+tauri-runtime = { opt-level = "z" }
+tauri-plugin-global-shortcut = { opt-level = "z" }
+webview2-com = { opt-level = "z" }
+tokio = { opt-level = "s" }

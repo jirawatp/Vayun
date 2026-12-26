@@ -3,16 +3,14 @@
   "tools": [
     {
       "name": "begin",
-      "description": "Start a task in Vayun that you carry out yourself, step by step, with act. goal is what the task is for, in plain words; the user sees it in Vayun's overlay. mode: \"act\" does the steps; \"dry\" shows each step as a plan and clicks nothing; \"guide\" shows the user where to click so they do it themselves. Refused while another task runs, whoever started it. End with finish.",
+      "description": "Begin your own visible task with a plain goal. Act runs steps, dry previews, guide shows the user where to click. Requires an idle app. End with finish.",
       "inputSchema": {
         "properties": {
           "goal": {
-            "title": "Goal",
             "type": "string"
           },
           "mode": {
             "default": "act",
-            "title": "Mode",
             "type": "string",
             "enum": [
               "act",
@@ -24,28 +22,24 @@
         "required": [
           "goal"
         ],
-        "title": "beginArguments",
         "type": "object",
         "additionalProperties": false
       },
       "outputSchema": {
         "additionalProperties": true,
-        "title": "beginDictOutput",
         "type": "object"
       }
     },
     {
       "name": "observe",
-      "description": "Observe the visible desktop or one app. Read the outcome in the first text block before using any returned text or screenshots. Check scope, target and focus before acting.",
+      "description": "Read the outcome before using screen or app observations. Verify scope, focus and target.",
       "inputSchema": {
         "properties": {
           "app": {
             "default": "",
-            "title": "App",
             "type": "string"
           }
         },
-        "title": "observeArguments",
         "type": "object",
         "additionalProperties": false
       }
@@ -55,12 +49,10 @@
       "inputSchema": {
         "properties": {
           "title": {
-            "title": "Title",
             "type": "string",
             "maxLength": 180
           },
           "code": {
-            "title": "Code",
             "type": "string"
           },
           "request_id": {
@@ -75,7 +67,6 @@
         "required": [
           "title"
         ],
-        "title": "actArguments",
         "type": "object",
         "additionalProperties": false,
         "oneOf": [
@@ -91,11 +82,11 @@
           }
         ]
       },
-      "description": "Send one reviewed action after begin and observe. Use action version 1 or one literal computer call from the supported subset. Never send scripts. Name sensitive steps explicitly in the title. Wait for the user's decision. Reuse request_id for retries. Check the first text block for outcome and observe before more input, especially after any interruption."
+      "description": "One reviewed action after begin and observe. Use v1 action or one supported literal call. No scripts. Name sensitive actions in the title. Wait for user approval. Check the first text block for outcome, then observe. Reuse request_id on retry."
     },
     {
       "name": "run_plan",
-      "description": "Run 1–12 checked steps in a single open app. Specify a current element number and label for each input and mark sensitive steps risky. Require an exact new tree_text occurrence or screen_change. Stops on uncertainty. Observe the app again before replanning. The native preview refuses visual choices and plans requiring an adviser.",
+      "description": "Run 1–12 checked steps in one visible app. Use current element IDs and full labels. Mark sensitive actions risky. In Act mode with image consent and Private mode off, up to 4 choose steps offer 2–6 actions with exact tree_text checks. The vision provider sees goal, conditions, action kinds and window image. Omit private data. Choice never grants approval. On uncertainty stop and observe. Reuse request_id on retry.",
       "inputSchema": {
         "$defs": {
           "PlanCheck": {
@@ -106,7 +97,6 @@
                   "tree_text",
                   "screen_change"
                 ],
-                "title": "Kind",
                 "type": "string"
               },
               "text": {
@@ -120,14 +110,12 @@
                   }
                 ],
                 "default": null,
-                "description": "tree_text: exact text that will appear.",
-                "title": "Text"
+                "description": "tree_text: exact text that will appear."
               }
             },
             "required": [
               "kind"
             ],
-            "title": "PlanCheck",
             "type": "object"
           },
           "PlanStep": {
@@ -142,14 +130,12 @@
                   "scroll",
                   "wait"
                 ],
-                "title": "Kind",
                 "type": "string"
               },
               "title": {
                 "description": "One short action in the user's language.",
                 "maxLength": 180,
                 "minLength": 1,
-                "title": "Title",
                 "type": "string"
               },
               "element": {
@@ -163,8 +149,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Element number in the current app tree, except for wait.",
-                "title": "Element"
+                "description": "Element number in the current app tree, except for wait."
               },
               "label": {
                 "anyOf": [
@@ -177,8 +162,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Label beside the element number.",
-                "title": "Label"
+                "description": "Label beside the element number."
               },
               "text": {
                 "anyOf": [
@@ -191,8 +175,7 @@
                   }
                 ],
                 "default": null,
-                "description": "One line to type, or a key chord.",
-                "title": "Text"
+                "description": "One line to type, or a key chord."
               },
               "direction": {
                 "anyOf": [
@@ -209,8 +192,7 @@
                     "type": "null"
                   }
                 ],
-                "default": null,
-                "title": "Direction"
+                "default": null
               },
               "pages": {
                 "anyOf": [
@@ -223,8 +205,7 @@
                     "type": "null"
                   }
                 ],
-                "default": null,
-                "title": "Pages"
+                "default": null
               },
               "seconds": {
                 "anyOf": [
@@ -237,13 +218,11 @@
                     "type": "null"
                   }
                 ],
-                "default": null,
-                "title": "Seconds"
+                "default": null
               },
               "risky": {
                 "default": false,
                 "description": "Mark any irreversible or sensitive action.",
-                "title": "Risky",
                 "type": "boolean"
               },
               "expect": {
@@ -255,13 +234,60 @@
               "title",
               "expect"
             ],
-            "title": "PlanStep",
+            "type": "object"
+          },
+          "VisualChoice": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "choose",
+                "type": "string"
+              },
+              "goal": {
+                "description": "Short visual goal. Shared with the vision model.",
+                "maxLength": 240,
+                "minLength": 1,
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/$defs/VisualOption"
+                },
+                "maxItems": 6,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "kind",
+              "goal",
+              "options"
+            ],
+            "type": "object"
+          },
+          "VisualOption": {
+            "additionalProperties": false,
+            "properties": {
+              "when": {
+                "description": "Visible condition. Shared with the vision model.",
+                "maxLength": 180,
+                "minLength": 1,
+                "type": "string"
+              },
+              "action": {
+                "$ref": "#/$defs/PlanStep",
+                "description": "Preplanned action with an exact tree_text check. Never sent as code."
+              }
+            },
+            "required": [
+              "when",
+              "action"
+            ],
             "type": "object"
           }
         },
         "properties": {
           "app": {
-            "title": "App",
             "type": "string"
           },
           "steps": {
@@ -269,7 +295,14 @@
             "minItems": 1,
             "maxItems": 12,
             "items": {
-              "$ref": "#/$defs/PlanStep"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanStep"
+                },
+                {
+                  "$ref": "#/$defs/VisualChoice"
+                }
+              ]
             }
           },
           "request_id": {
@@ -283,36 +316,31 @@
           "steps",
           "request_id"
         ],
-        "title": "run_planArguments",
         "type": "object",
         "additionalProperties": false
       },
       "outputSchema": {
         "additionalProperties": true,
-        "title": "run_planDictOutput",
         "type": "object"
       }
     },
     {
       "name": "finish",
-      "description": "End the task you began in Vayun, with a one-line summary the user sees, and return its outcome.",
+      "description": "Finish your task with a one-line summary for the user.",
       "inputSchema": {
         "properties": {
           "summary": {
-            "title": "Summary",
             "type": "string"
           }
         },
         "required": [
           "summary"
         ],
-        "title": "finishArguments",
         "type": "object",
         "additionalProperties": false
       },
       "outputSchema": {
         "additionalProperties": true,
-        "title": "finishDictOutput",
         "type": "object"
       }
     }

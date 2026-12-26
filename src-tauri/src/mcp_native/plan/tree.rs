@@ -7,10 +7,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^Window ([0-9]+)(?:: "(?:[^"\\]|\\.)*")?, App: ("(?:[^"\\]|\\.)*")(?:; .*)?\.?$"#).unwrap()
+    Regex::new(r#"^Window ([0-9]+)(?:: "(?P<title>(?:[^"\\]|\\.)*)")?, App: ("(?:[^"\\]|\\.)*")(?:; .*)?\.?$"#).unwrap()
 });
 static LISTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^app=[0-9]+ window=([0-9]+) ").unwrap());
 static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$").unwrap());
+
+pub(super) fn printable(value: &str) -> bool {
+    NAME.is_match(value)
+}
 
 pub(super) fn app_name(name: &str) -> bool {
     !name.chars().all(char::is_numeric) && NAME.is_match(name)
@@ -38,6 +42,7 @@ static RISK: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) struct Observation {
+    pub(super) raw: String,
     pub(super) window: u64,
     body: String,
     // A duplicated ID is ambiguous, even if one of its labels matches.
@@ -105,7 +110,7 @@ fn matches_label(want: &str, shown: &str) -> bool {
 }
 
 impl Observation {
-    pub(super) fn read(reply: &Value, app: &str) -> Option<Self> {
+    pub(super) fn read(reply: &Value, app: &str, keep_raw: bool) -> Option<Self> {
         if !ran(reply) {
             return None;
         }
@@ -116,7 +121,7 @@ impl Observation {
         let mut lines = raw.lines();
         let header = HEADER.captures(lines.next()?)?;
         let window = header[1].parse().ok()?;
-        if serde_json::from_str::<String>(&header[2]).ok()?.to_lowercase() != app.to_lowercase() {
+        if serde_json::from_str::<String>(&header[3]).ok()?.to_lowercase() != app.to_lowercase() {
             return None;
         }
         let mut full = false;
@@ -189,6 +194,7 @@ impl Observation {
         }
         let body = visible(&REFERENCES.replace_all(&body, ""));
         Some(Self {
+            raw: if keep_raw { raw } else { String::new() },
             window,
             body,
             labels,
@@ -246,6 +252,26 @@ impl Observation {
         step.risky |= RISK.is_match(shown) || (matches!(step.kind.as_str(), "key" | "type") && SECRET.is_match(shown));
         *label = shown.to_owned();
         true
+    }
+
+    pub(super) fn matches_caption(&self, title: &str) -> bool {
+        // A tree may omit the document title. When it is present, bind the first
+        // capture to that same document before requesting external advice.
+        self.raw
+            .lines()
+            .next()
+            .and_then(|line| HEADER.captures(line))
+            .is_some_and(|h| h.name("title").is_none_or(|name| name.as_str() == title))
+    }
+
+    // screen_change excludes the header and volatile IDs. A pending visual action
+    // needs stronger evidence, including the document and every element binding.
+    pub(super) fn same_document(&self, fresh: &Self) -> bool {
+        fn content_lines(tree: &str) -> impl Iterator<Item = &str> {
+            tree.lines()
+                .filter(|line| !line.starts_with("AX:") && !line.starts_with("Tree:"))
+        }
+        !self.raw.is_empty() && self.window == fresh.window && content_lines(&self.raw).eq(content_lines(&fresh.raw))
     }
 
     pub(super) fn changed(&self, after: &Self, expected: Option<&str>) -> bool {

@@ -28,6 +28,10 @@ fn window_png(image: &str) -> bool {
         return false;
     }
     let Ok(data) = STANDARD.decode(image) else { return false };
+    valid_png(&data)
+}
+
+pub(crate) fn valid_png(data: &[u8]) -> bool {
     if data.len() < 33 + 13 + 12 || !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
         return false;
     }
