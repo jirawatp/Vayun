@@ -1,7 +1,6 @@
 //! Bounded stdio and authenticated local socket. Readers dispatch one complete frame at a time.
 //! A new connection can never inherit a queued reply from a previous one.
 use serde::Deserialize;
-use serde_json::Value;
 use socket2::{Domain, Socket, Type};
 use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -136,7 +135,22 @@ pub(super) static OVERRIDE: std::sync::LazyLock<Option<PathBuf>> = std::sync::La
     )
 });
 
-fn endpoint(data: &mut Vec<u8>) -> Option<Endpoint<'_>> {
+// One bounded buffer, including a byte to distinguish exact EOF from
+// truncation. A short file read alone is not evidence of EOF.
+fn read_endpoint(mut file: impl Read, data: &mut [u8; 4097]) -> io::Result<&[u8]> {
+    let mut used = 0;
+    while used < data.len() {
+        match file.read(&mut data[used..]) {
+            Ok(0) => return Ok(&data[..used]),
+            Ok(n) => used += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::InvalidData.into())
+}
+
+fn endpoint(data: &mut [u8; 4097]) -> Option<Endpoint<'_>> {
     let default;
     let path = match OVERRIDE.as_ref() {
         Some(path) => path,
@@ -146,10 +160,7 @@ fn endpoint(data: &mut Vec<u8>) -> Option<Endpoint<'_>> {
         }
     };
     let file = timed!(ENDPOINT_OPEN, std::fs::File::open(path)).ok()?;
-    timed!(ENDPOINT_READ, file.take(4097).read_to_end(data)).ok()?;
-    if data.len() > 4096 {
-        return None;
-    }
+    let data = timed!(ENDPOINT_READ, read_endpoint(&file, data)).ok()?;
     let ep: Endpoint = timed!(ENDPOINT_JSON, serde_json::from_slice(data)).ok()?;
     (ep.port != 0 && !ep.token.is_empty()).then_some(ep)
 }
@@ -215,7 +226,7 @@ impl Link {
         socket: Option<Socket>,
         deadline: Instant,
     ) -> Result<(Self, BufReader<Reader>), &'static str> {
-        let mut data = Vec::with_capacity(512);
+        let mut data = [0; 4097];
         let ep = endpoint(&mut data).ok_or(UNAVAILABLE)?;
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
         let socket = socket.or_else(prepare).ok_or(UNAVAILABLE)?;
@@ -234,9 +245,8 @@ impl Link {
         }
         timed!(LOGIN, write(socket, &Login { token: &ep.token })).map_err(|_| UNAVAILABLE)?;
         drop(ep);
-        drop(data);
         let mut reader = BufReader::new(Reader(link.socket.clone()));
-        let hello = timed!(
+        timed!(
             HELLO,
             read_hello(&mut reader, || {
                 socket
@@ -244,7 +254,7 @@ impl Link {
                     .map_err(|_| UNAVAILABLE)
             })
         )?;
-        if hello.get("dir").is_some() || hello["type"] != "hello" || Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             return Err(REFUSED);
         }
         socket.set_read_timeout(None).map_err(|_| UNAVAILABLE)?;
@@ -256,12 +266,22 @@ impl Link {
     }
 }
 
+fn check_hello(line: &[u8]) -> Result<(), &'static str> {
+    if line.strip_suffix(b"\n") == Some(crate::remote::HELLO.as_bytes()) {
+        return Ok(());
+    }
+    let super::rpc::Frame(hello) = serde_json::from_slice(line).map_err(|_| REFUSED)?;
+    (hello.get("dir").is_none() && hello["type"] == "hello")
+        .then_some(())
+        .ok_or(REFUSED)
+}
+
 // Parse the common single-read greeting in place. A fragmented greeting
 // retains its original byte limit and deadline, including the newline.
 fn read_hello(
     reader: &mut impl BufRead,
     mut arm: impl FnMut() -> Result<(), &'static str>,
-) -> Result<Value, &'static str> {
+) -> Result<(), &'static str> {
     let mut pending = Vec::new();
     loop {
         arm()?;
@@ -278,9 +298,9 @@ fn read_hello(
                 pending.extend_from_slice(&bytes[..end]);
                 &pending
             };
-            let super::rpc::Frame(hello) = timed!(HELLO_JSON, serde_json::from_slice(whole)).map_err(|_| REFUSED)?;
+            timed!(HELLO_JSON, check_hello(whole))?;
             reader.consume(end);
-            return Ok(hello);
+            return Ok(());
         }
         pending.extend_from_slice(bytes);
         reader.consume(end);
@@ -332,12 +352,11 @@ mod tests {
             let line = format!("{}{}\nnext\n", r#"{"type":"hello"}"#, " ".repeat(4096 - 17));
             let mut reader = BufReader::with_capacity(cap, line.as_bytes());
             let mut reads = 0;
-            let hello = read_hello(&mut reader, || {
+            read_hello(&mut reader, || {
                 reads += 1;
                 Ok(())
             })
             .unwrap();
-            assert_eq!(hello["type"], "hello");
             assert_eq!(reads, 4096_usize.div_ceil(cap));
             let mut rest = String::new();
             reader.read_to_string(&mut rest).unwrap();
@@ -356,6 +375,25 @@ mod tests {
     fn ambiguous_hello_is_refused() {
         let mut wire = &b"{\"type\":\"refused\",\"type\":\"hello\"}\n"[..];
         assert_eq!(read_hello(&mut wire, || Ok(())), Err(REFUSED));
+        for invalid in [
+            r#"{"type":"hello","dir":null}"#,
+            r#"{"type":"hello"}{}"#,
+            r#"{"type":"other"}"#,
+        ] {
+            assert_eq!(check_hello(format!("{invalid}\n").as_bytes()), Err(REFUSED));
+        }
+        assert_eq!(check_hello(format!("{}\n", crate::remote::HELLO).as_bytes()), Ok(()));
+    }
+
+    #[test]
+    fn endpoint_checks_one_byte_past_the_limit_even_on_short_reads() {
+        let data = [1; 4097];
+        let mut buf = [0; 4097];
+        for size in [0, 1, 4096] {
+            let parts = (&data[..size / 2]).chain(&data[size / 2..size]);
+            assert_eq!(read_endpoint(parts, &mut buf).unwrap(), &data[..size]);
+        }
+        assert!(read_endpoint(&data[..], &mut buf).is_err());
     }
 
     #[test]

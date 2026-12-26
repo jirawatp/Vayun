@@ -496,13 +496,30 @@ impl Client {
     fn send(&self, line: &str) -> bool {
         let _writing = self.writing.lock().unwrap();
         let mut stream = &self.stream;
-        if writeln!(stream, "{line}").and_then(|_| stream.flush()).is_err() {
+        if write_frame(&mut stream, line).is_err() {
             // A partial frame is unusable. Wake the reader and stop accepting requests.
             let _ = stream.shutdown(Shutdown::Both);
             return false;
         }
         true
     }
+}
+
+// The receiver cannot act until the newline arrives. Send both slices in one
+// operation even for large replies, without allocating a second frame.
+fn write_frame(writer: &mut impl Write, line: &str) -> std::io::Result<()> {
+    use std::io::{ErrorKind, IoSlice};
+    let mut frame = [IoSlice::new(line.as_bytes()), IoSlice::new(b"\n")];
+    let mut remaining = frame.as_mut_slice();
+    while !remaining.is_empty() {
+        match writer.write_vectored(remaining) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => IoSlice::advance_slices(&mut remaining, n),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    writer.flush()
 }
 
 /// An outstanding reply must not keep a disconnected client's socket alive.
@@ -641,6 +658,8 @@ impl Hub {
             return;
         }
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+        // A short progress event often immediately precedes the reply.
+        let _ = stream.set_nodelay(true);
         {
             let mut clients = self.clients.lock().unwrap();
             if self.closed.load(Ordering::SeqCst) || !client.send(HELLO) {
@@ -1552,6 +1571,83 @@ mod tests {
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
         assert_eq!(line.trim(), r#"{"type":"hello"}"#);
+    }
+
+    #[test]
+    fn whole_lines_survive_interrupted_and_partial_writes() {
+        struct Piece(Vec<u8>, bool);
+        impl Write for Piece {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.1) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                self.0.write(&bytes[..bytes.len().min(2)])
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = Piece(Vec::new(), true);
+        write_frame(&mut writer, "ทดสอบ").unwrap();
+        write_frame(&mut writer, "").unwrap();
+        assert_eq!(writer.0, "ทดสอบ\n\n".as_bytes());
+        assert_eq!(write_frame(&mut &mut [0u8; 1][..], "ab").unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+    }
+
+    #[test]
+    fn local_hub_sends_follow_up_replies_without_nagle_delay() {
+        let token = new_token();
+        let hub = RemoteHub::start(token.clone(), |_, _| {}).unwrap();
+        let (_stream, mut reader) = connect(hub.port(), &token);
+        let mut hello = String::new();
+        reader.read_line(&mut hello).unwrap();
+        assert_eq!(hello.trim(), HELLO);
+        assert!(hub.clients.lock().unwrap()[0].stream.nodelay().unwrap());
+    }
+
+    /// Measure the desktop half in isolation. No overlay, bridge, model or real input.
+    #[test]
+    #[ignore = "manual loopback latency measurement"]
+    fn local_hub_timings() {
+        let token = new_token();
+        let hub = RemoteHub::start(token.clone(), |action, reply| {
+            assert!(matches!(action, RemoteAction::RunTask { mode, .. } if mode == "dry"));
+            reply.send(r#"{"dir":"event","type":"thinking","task":"t"}"#);
+            reply.send(r#"{"type":"accepted","task":"t"}"#);
+        })
+        .unwrap();
+        let addr = ([127, 0, 0, 1], hub.port()).into();
+        let login = format!("{}\n", serde_json::json!({"token":token}));
+        let mut open_us = Vec::new();
+        let mut task_us = Vec::new();
+        let mut line = String::new();
+        for i in 0..96 {
+            let start = Instant::now();
+            let mut stream = TcpStream::connect_timeout(&addr, WAIT).unwrap();
+            stream.set_nodelay(true).unwrap();
+            stream.set_read_timeout(Some(WAIT)).unwrap();
+            stream.write_all(login.as_bytes()).unwrap();
+            let mut reader = BufReader::new(stream);
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            open_us.push(start.elapsed().as_micros() as u64);
+            assert_eq!(line.trim(), HELLO);
+            if i % 4 == 0 {
+                for _ in 0..8 {
+                    let start = Instant::now();
+                    reader.get_mut().write_all(b"{\"type\":\"run_task\",\"text\":\"probe\",\"mode\":\"dry\"}\n").unwrap();
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim(), r#"{"dir":"event","type":"thinking","task":"t"}"#);
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    task_us.push(start.elapsed().as_micros() as u64);
+                    assert_eq!(line.trim(), r#"{"type":"accepted","task":"t"}"#);
+                }
+            }
+        }
+        println!("HUB_TIMINGS {}", serde_json::json!({"open_us": open_us, "task_us": task_us}));
     }
 
     #[test]

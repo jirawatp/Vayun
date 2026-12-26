@@ -193,6 +193,54 @@ fn cancelled_start_cannot_approve_or_claim_the_next_reply() {
 }
 
 #[test]
+fn detached_handoff_only_answers_status_after_a_valid_acceptance() {
+    let detached = || {
+        let mut s = server();
+        start(&mut s);
+        s.run.as_mut().unwrap().wait = false;
+        s
+    };
+    let mut s = detached();
+    s.app(json!({"dir":"event","type":"accepted","task":"foreign"}))
+        .unwrap();
+    assert!(replies(&s).is_empty());
+    s.accept_task(Some("owned")).unwrap();
+    assert!(s.run.is_none());
+    assert_eq!(replies(&s)[0]["result"]["structuredContent"]["task"], "owned");
+    s.accept_task(Some("extra")).unwrap();
+    assert_eq!(replies(&s).len(), 1);
+    assert_eq!(serde_json::to_value(s.state.status()).unwrap()["task"], "owned");
+
+    for task in [None, Some("")] {
+        let mut s = detached();
+        s.accept_task(task).unwrap();
+        assert!(s.run.is_none());
+        assert_eq!(replies(&s), vec![fail(&json!(1), UNAVAILABLE)]);
+    }
+    let mut s = detached();
+    s.cancel(&json!(1)).unwrap();
+    s.accept_task(Some("late")).unwrap();
+    assert!(s.run.is_none());
+    assert_eq!(replies(&s), vec![error(&json!(1), 0, "Request cancelled")]);
+}
+
+#[test]
+fn immediate_drive_begin_still_returns_its_own_task() {
+    let mut s = server();
+    start(&mut s);
+    let pending = s.run.as_mut().unwrap();
+    pending.wait = false;
+    pending.begin_mode = Some("dry".to_owned());
+    s.accept_task(Some("drive")).unwrap();
+    let result = &replies(&s)[0]["result"]["structuredContent"];
+    assert_eq!(result["task"], "drive");
+    assert_eq!(result["mode"], "dry");
+    assert_eq!(result["phase"], "working");
+    assert!(s.state.eligible("drive"));
+    assert!(s.run.is_none());
+}
+
+#[test]
 fn lost_status_and_stop_have_separate_replies() {
     let mut s = server();
     start(&mut s);

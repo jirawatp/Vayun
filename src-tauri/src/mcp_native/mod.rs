@@ -208,6 +208,14 @@ impl<W: Write> Server<W> {
             Input::Closed(generation) if self.connected(generation) => self.disconnected(),
             Input::App(generation, bytes) if self.connected(generation) => {
                 if let Some((task, kind)) = timed!(PROGRESS, rpc::progress(bytes)) {
+                    if kind == "accepted" {
+                        self.expire_due()?;
+                        if self.connected(generation) {
+                            self.accept_task(Some(task))?;
+                            self.check_stop()?;
+                        }
+                        return Ok(());
+                    }
                     self.state.progress(task, kind, &Value::Null, &self.scrub);
                     self.after_event()?;
                     return self.expire_due();
@@ -461,9 +469,10 @@ impl<W: Write> Server<W> {
                     begin_mode: None,
                     deadline: Instant::now() + ACCEPT,
                 });
-                timed!(SEND_TASK, self.send(&message))?;
-                #[cfg(feature = "mcp-profiler")]
-                profile::RUN.mark();
+                if timed!(SEND_TASK, self.send(&message))? {
+                    #[cfg(feature = "mcp-profiler")]
+                    profile::RUN.mark();
+                }
                 Ok(())
             }
             Tool::Stop => {
@@ -540,34 +549,49 @@ impl<W: Write> Server<W> {
                     let outputs = self.forms.app(&message, task, &self.scrub);
                     self.outputs(outputs)?;
                 }
-                Some("accepted" | "rejected") if self.run.as_ref().is_some_and(|r| r.task.is_none()) => {
-                    if message["type"] == "rejected" {
-                        self.complete(Some(if message["reason"] == "busy" {
-                            BUSY
-                        } else {
-                            "Vayun declined this task"
-                        }))?;
-                    } else if let Some(task) = message["task"].as_str().filter(|s| state::valid_id(s)) {
-                        #[cfg(feature = "mcp-profiler")]
-                        profile::RUN.finish(&profile::WAIT_ACCEPT);
-                        self.state.accepted(task);
-                        let pending = self.run.as_mut().unwrap();
-                        pending.task = Some(task.to_owned());
-                        pending.deadline = Instant::now() + WAIT;
-                        if pending.id.is_null() || !pending.wait || self.state.finished(task) {
-                            self.complete(None)?;
-                        } else {
-                            let outputs = self.forms.accepted(self.state.eligible(task).then_some(task));
-                            self.outputs(outputs)?;
-                        }
+                Some("accepted") => self.accept_task(message["task"].as_str())?,
+                Some("rejected") if self.run.as_ref().is_some_and(|r| r.task.is_none()) => {
+                    self.complete(Some(if message["reason"] == "busy" {
+                        BUSY
                     } else {
-                        self.disconnected()?;
-                    }
+                        "Vayun declined this task"
+                    }))?;
                 }
                 _ => {}
             }
         }
         self.check_stop()
+    }
+
+    fn accept_task(&mut self, task: Option<&str>) -> io::Result<()> {
+        let Some(pending) = self.run.as_mut().filter(|r| r.task.is_none()) else {
+            return Ok(());
+        };
+        let Some(task) = task.filter(|s| state::valid_id(s)) else {
+            return self.disconnected();
+        };
+        #[cfg(feature = "mcp-profiler")]
+        if pending.begin_mode.is_none() {
+            profile::RUN.finish(&profile::WAIT_ACCEPT);
+        }
+        self.state.accepted(task);
+        // Detached Handoff needs just the current status. Drive still needs
+        // the task ID, even though it also returns immediately.
+        if !pending.wait && pending.begin_mode.is_none() {
+            let run = self.take_run()?.unwrap();
+            return if run.id.is_null() {
+                Ok(())
+            } else {
+                self.answer_status(&run.id)
+            };
+        }
+        pending.task = Some(task.to_owned());
+        if pending.id.is_null() || !pending.wait || self.state.finished(task) {
+            return self.complete(None);
+        }
+        pending.deadline = Instant::now() + WAIT;
+        let outputs = self.forms.accepted(self.state.eligible(task).then_some(task));
+        self.outputs(outputs)
     }
 
     fn check_stop(&mut self) -> io::Result<()> {
@@ -577,10 +601,17 @@ impl<W: Write> Server<W> {
         Ok(())
     }
 
+    fn take_run(&mut self) -> io::Result<Option<Run>> {
+        let run = self.run.take();
+        if run.is_some() {
+            let outputs = self.forms.clear();
+            self.outputs(outputs)?;
+        }
+        Ok(run)
+    }
+
     fn complete(&mut self, problem: Option<&'static str>) -> io::Result<()> {
-        let Some(run) = self.run.take() else { return Ok(()) };
-        let outputs = self.forms.clear();
-        self.outputs(outputs)?;
+        let Some(run) = self.take_run()? else { return Ok(()) };
         if run.id.is_null() {
             return Ok(());
         }
@@ -597,11 +628,7 @@ impl<W: Write> Server<W> {
             }
             return self.answer(&run.id, json!({"task":task,"mode":mode,"phase":phase}));
         }
-        if run.wait {
-            self.answer(&run.id, self.state.outcome(&task))
-        } else {
-            self.answer_status(&run.id)
-        }
+        self.answer(&run.id, self.state.outcome(&task))
     }
 
     fn cancel(&mut self, id: &Value) -> io::Result<()> {

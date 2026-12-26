@@ -99,13 +99,19 @@ struct Envelope<'a> {
     params: Frame,
 }
 
-// The app broadcasts these small lifecycle events to every connected client.
-// Only borrow the exact three-field object. The complete Frame parser checks
-// everything else, including escapes, unknown fields and duplicate names.
+// Absence is meaningful: an acceptance has no direction, and a broadcast
+// cannot confer task ownership. JSON null is not an absent field.
+fn direction<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'de str>, D::Error> {
+    <&str>::deserialize(d).map(Some)
+}
+
+// Borrow only the common lifecycle messages. Everything else goes through
+// Frame, including escaped task names, extra fields and duplicate names.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Progress<'a> {
-    dir: &'a str,
+    #[serde(default, borrow, deserialize_with = "direction")]
+    dir: Option<&'a str>,
     #[serde(rename = "type")]
     kind: &'a str,
     task: &'a str,
@@ -116,7 +122,10 @@ pub(super) fn progress(bytes: &[u8]) -> Option<(&str, &str)> {
         return None;
     }
     let Progress { dir, kind, task } = serde_json::from_slice(bytes).ok()?;
-    (dir == "event" && matches!(kind, "thinking" | "stopped")).then_some((task, kind))
+    match (dir, kind) {
+        (Some("event"), "thinking" | "stopped") | (None, "accepted") => Some((task, kind)),
+        _ => None,
+    }
 }
 
 pub(super) fn valid_id(id: &Value) -> bool {
@@ -248,12 +257,20 @@ mod tests {
 
     #[test]
     fn borrowed_progress_only_accepts_unambiguous_short_events() {
+        assert_eq!(progress(br#"{"type":"accepted","task":"t"}"#), Some(("t", "accepted")));
         for kind in ["thinking", "stopped"] {
             let data = json!({"dir":"event","type":kind,"task":"ทดสอบ"}).to_string();
             assert_eq!(progress(data.as_bytes()), Some(("ทดสอบ", kind)));
         }
         for data in [
             r#"["event","thinking","t"]"#,
+            r#"{"dir":null,"type":"accepted","task":"t"}"#,
+            r#"{"dir":"event","type":"accepted","task":"t"}"#,
+            r#"{"dir":"reply","type":"accepted","task":"t"}"#,
+            r#"{"type":"accepted","task":"t","task":"u"}"#,
+            r#"{"type":"accepted","task":"t","extra":true}"#,
+            r#"{"type":"accepted","task":"\u0074"}"#,
+            r#"{"type":"thinking","task":"t"}"#,
             r#"{"dir":"reply","type":"thinking","task":"t"}"#,
             r#"{"dir":"event","type":"step","task":"t"}"#,
             r#"{"dir":"event","type":"thinking","task":"t","task":"u"}"#,
