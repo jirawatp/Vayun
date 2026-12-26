@@ -42,7 +42,7 @@ def quantiles(data):
             for key, times in data.items()}
 
 
-async def trial(path):
+async def trial(path, handoff):
     samples, clients, pids = {}, [], {}
     spans = defaultdict(list)
 
@@ -83,18 +83,26 @@ async def trial(path):
                 return result
 
             for _ in range(4):
-                client = await launch(path, env, tools="drive")
+                client = await launch(path, env, tools="handoff" if handoff else "drive")
                 cleanup.push_async_callback(client.cleanup)
                 clients.append(client)
-                await client.init({}, expected=TOOLS)
+                if handoff:
+                    await client.init({})
+                else:
+                    await client.init({}, expected=TOOLS)
                 assert await call(client, "first", "task_status") == {"phase": "idle"}
             await until(lambda: app.clients == 4)
             snapshot(0)
             for cycle in range(1, CYCLES + 1):
-                started = await call(client, "begin", "begin", goal=BEGIN["text"], mode="act")
-                assert started == dict(task=app.task, mode="act", phase="working")
-                assert app.received == [BEGIN]
-                for case in CASES:
+                if handoff:
+                    started = await call(client, "start_task", "run_task", text=BEGIN["text"], mode="dry", wait=False)
+                    assert started == dict(task=app.task, phase="working", steps=[])
+                    assert app.received == [dict(type="run_task", text=BEGIN["text"], mode="dry")]
+                else:
+                    started = await call(client, "begin", "begin", goal=BEGIN["text"], mode="act")
+                    assert started == dict(task=app.task, mode="act", phase="working")
+                    assert app.received == [BEGIN]
+                for case in (() if handoff else CASES):
                     prefs = dict(mcpEnabled=True, localDecisionModel=True, privateMode=False,
                                  decisionProvider="builtin" if case == "builtin" else "ollama",
                                  decisionModel="fixture", decisionVision=case == "vision")
@@ -137,10 +145,12 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("label", choices=("combined", "before", "after"))
+    parser.add_argument("--handoff", action="store_true", help="profile detached dry tasks instead of Drive plans")
     args = parser.parse_args()
     BUILD.mkdir(exist_ok=True)
-    report = await asyncio.wait_for(trial(args.exe.resolve(strict=True)), 180)
-    (BUILD / f"session-{args.label}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+    report = await asyncio.wait_for(trial(args.exe.resolve(strict=True), args.handoff), 180)
+    suite = "handoff-" if args.handoff else ""
+    (BUILD / f"session-{suite}{args.label}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
     print(args.label, report["tasks"], "tasks, remaining", report["remaining"]["processes"])
     for key, values in report["timings_ms"].items():
         print(key, values["median"], values["p95"])

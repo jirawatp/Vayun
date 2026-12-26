@@ -6,20 +6,22 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_mcp_drive as drive
 import bench_mcp_handoff as handoff
 from compare_mcp_drive import metrics as drive_metrics
-from compare_mcp_handoff import compare, metrics as handoff_metrics
+from compare_mcp_handoff import compare
+from compare_mcp_launch_targets import handoff_metrics
 
 
-async def pair(name, trial, metrics, paths):
+async def pair(name, trial, metrics, paths, rounds, run):
     reports = {
-        label: dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest(), size=path.stat().st_size, rows=[])
+        label: dict(run=run, sha256=hashlib.sha256(path.read_bytes()).hexdigest(), size=path.stat().st_size, rows=[])
         for label, path in paths.items()
     }
-    for index in range(6):
+    for index in range(rounds):
         order = list(paths) if index % 2 == 0 else list(reversed(paths))
         for label in order:
             row = await asyncio.wait_for(trial(paths[label], True), 100)
@@ -45,15 +47,18 @@ async def main():
     parser.add_argument("native", type=Path)
     parser.add_argument("--decision", action="store_true",
                         help="also run all three decision cases when both previews support choose")
+    parser.add_argument("--rounds", type=int, choices=(6, 24), default=6,
+                        help="balanced pairs per workload, including every cold start")
     args = parser.parse_args()
+    run = uuid4().hex
     paths = {k: getattr(args, k).resolve(strict=True) for k in ("prior", "native")}
     handoff.BUILD.mkdir(exist_ok=True)
-    higher = await pair("drive", drive.trial, lambda data: drive_metrics(data, True), paths)
-    higher += await pair("handoff", handoff.trial, handoff_metrics, paths)
+    higher = await pair("drive", drive.trial, lambda data: drive_metrics(data, True), paths, args.rounds, run)
+    higher += await pair("handoff", handoff.trial, handoff_metrics, paths, args.rounds, run)
     if args.decision:
         import bench_mcp_decision as decision
         from compare_mcp_decision import metrics as decision_metrics
-        higher += await pair("decision", decision.trial, lambda data: decision_metrics(data, True), paths)
+        higher += await pair("decision", decision.trial, lambda data: decision_metrics(data, True), paths, args.rounds, run)
     if higher:
         raise SystemExit("Some common-operation counters increased. Keep the comparison separate from release gates.")
 
