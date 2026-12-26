@@ -63,6 +63,12 @@ also found a higher median startup with default Windows folder resolution.
 Keep the Python path. Recheck first-call authentication and task start with
 the same timing boundaries before considering another switch.
 
+The [next check](performance.md#measuring-mcp-connections) did not clear
+all three p95 targets. A paced profiler now reuses connected clients to
+diagnose reconnects and starts without a rapid sequence of launches.
+Keep the opt-in boundary. The Python MCP removal and the Rust streaming
+experiment are still pending.
+
 The preview handles one active operation per connection. Status, stop and cancellation
 remain available. It accepts newline-delimited client messages up to 256 KiB. Each
 reader processes one frame at a time under a shared lock. Blocking reads and authentication

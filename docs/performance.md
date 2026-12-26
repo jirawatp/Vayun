@@ -629,6 +629,90 @@ the pipe timings include scheduling. The measurements cannot isolate the cause
 of every difference. Do not switch the default or remove the Python server.
 Live input, real models, GPU use, packaging, upgrade and rollback remain untested.
 
+## Measuring MCP connections
+
+The [new profiler](../qa/profile_mcp_calls.py) runs two standalone Windows
+builds with an isolated fake app for each. With the Python environment ready,
+run this in PowerShell with two reviewed local executables.
+
+```powershell
+bridge\.venv\Scripts\python.exe scripts/test_windows.py calls --prior build\previous.exe --candidate src-tauri\target\release\vayun-mcp.exe
+```
+
+Use this for routine diagnostics. It does not compile anything and it is
+separate from `all`. The guard applies the same CPU and memory limits as
+other suites. There are ten launches total, one Drive and four Handoff
+clients per build. Wait at least 30 seconds after completing initialization
+before launching the next process, including across suites. This limits how
+often new executables can trigger scanner work outside the Windows job.
+
+Each client completes real MCP initialization over pipes. The first status
+must authenticate with a synthetic app. Each subsequent reconnect closes the
+old socket, waits for the disconnect to reach the reader, then times a new
+status request. A successful sample requires one new login, one new client
+and a valid response. The client never retries. The two binaries alternate
+order for 96 reconnects in each mode. Four Handoff clients stay connected
+for 24 batches of eight detached dry tasks. Every batch includes 250 ms
+idle and 30 status calls before the first start. Each task requires an
+acceptance from the app and a verified stop. The benchmark records the
+first and later starts separately as well as the full set of 192 starts.
+It checks for remaining processes after closing all pipes.
+
+Startup includes process creation and discovery. First status and reconnect
+each include the request, connection, authentication and reply. The interval
+to the app accepting a socket includes local scheduling and client work.
+The interval from a task arriving until the final reply is sent includes
+broadcasting progress to the four clients. Network transport here is local.
+The first status comes from only one or four fresh processes per mode.
+Report those observations separately. Never substitute pooled reconnects for
+fresh launches in the [original 24-pair check](#connection-and-shutdown).
+
+### Windows trial on 26 December 2026
+
+The candidate at `eba11b36` borrows the token during login and the fields
+of short thinking and stopped notifications. The complete frame parser still
+handles other messages. It rejects duplicate names in the greeting. A pending
+timer wake is recorded under the lock. The server rechecks redaction if NFC
+composition changed the text. Both the duplicate greeting and redaction tests
+failed on the preceding source before the fixes.
+
+**Retain the existing Python MCP command.** In the two initial six-pair
+comparisons with the same reference (`fa2dfdc2`), the previous launcher
+missed all three paired targets and the candidate missed two. The candidate
+missed all three historical values and had 61 increases out of 531 paired
+measures. Both the host load and process startup times varied sharply.
+The user reported multiple simultaneous antivirus scans during repeated
+launches. The process creation measurement includes operating system work
+and cannot assign time to a particular scanner. The Windows job limits cover
+the test process tree. Separate system services are outside the job.
+
+| Fresh processes, p95 in ms | Original target | Pre-change / its reference | Candidate / its reference |
+| --- | ---: | ---: | ---: |
+| First Drive status | 1.7667 | 1.8775 / 1.8295 | 6.7267 / 3.9770 |
+| First Handoff status | 1.7679 | 1.7207 / 1.4669 | 4.1706 / 2.8683 |
+| Start a Handoff task | 0.9991 | 1.0079 / 0.9324 | 1.2695 / 2.1448 |
+
+The following [paced run](../qa/calls/resident.json) compares the previous
+launcher directly with the candidate. It used 74.9 MiB of peak job commit
+and left no processes running. Median creation time alone for the four
+Handoff clients rose from 29.168 to 388.396 ms. The single Drive spawn
+took 283.526 ms before and 6,848.973 ms after. Subsequent discovery took
+10.058 and 11.085 ms. These small samples do not establish startup p95.
+
+| Existing processes, ms | Samples per version | Previous median / p95 | Candidate median / p95 |
+| --- | ---: | ---: | ---: |
+| Drive reconnect | 96 | 1.4832 / 2.1215 | 1.5188 / 3.0528 |
+| Handoff reconnect | 96 | 1.0918 / 1.7161 | 1.0594 / 1.8242 |
+| First start in each batch | 24 | 0.6573 / 0.9818 | 0.6561 / 0.9312 |
+| All Handoff starts | 192 | 0.4956 / 0.7369 | 0.4869 / 0.7667 |
+
+After 192 tasks the four Handoff clients used 4,689,920 versus 4,644,864
+private bytes and 93.750 versus 78.125 ms of cumulative CPU time. One Drive
+client after 96 reconnects used 1,155,072 versus 1,224,704 private bytes
+and 78.125 versus 187.500 ms of CPU time. The [archive](../qa/calls/README.md)
+retains both measured workloads, including unfavorable results. No additional
+24-pair launch run was performed after the overlapping scans were reported.
+
 ## Colour search
 
 The measured change is in [colour search](../bridge/openskydive_bridge/color_block.py).

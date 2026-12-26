@@ -60,6 +60,13 @@ per command, below 2 GiB of available RAM, below 3 GiB of commit headroom or at 
 Inspect the [local diagnostic counters](docs/privacy.md#windows-test-runner) if a suite stops early.
 Use one invocation at a time. The limits apply to that invocation only.
 
+For routine Windows MCP connection measurements, use
+`bridge\.venv\Scripts\python.exe scripts/test_windows.py calls --prior <old.exe> --candidate <new.exe>`
+with two reviewed standalone native builds. [This test](docs/performance.md#measuring-mcp-connections)
+spaces launches by at least 30 seconds and reuses the clients. The release
+comparisons below start many new processes. Avoid them while the computer is busy
+or antivirus scans are overlapping. Keep protection enabled.
+
 With the Windows runtime and its licenses staged, `bridge\.venv\Scripts\python.exe scripts/test_windows.py handoff`
 compares the Python handoff and experimental Rust handoff releases under the same limits.
 This opt-in suite builds both executables serially, runs the fake-app checks and reports regressions

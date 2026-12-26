@@ -11,6 +11,12 @@ from scripts import test_windows
 
 
 class WindowsRunner(unittest.TestCase):
+    def test_call_profile_uses_existing_binaries_and_stays_out_of_all(self):
+        command = test_windows.call_command("prior build.exe", "candidate.exe")
+        self.assertEqual(command[1:], ["-I", "-B", "qa/profile_mcp_calls.py", "prior build.exe", "candidate.exe"])
+        self.assertTrue((test_windows.ROOT / command[3]).is_file())
+        self.assertNotIn("calls", test_windows.suites())
+
     def test_handoff_compares_both_release_builds_in_order(self):
         commands = list(test_windows.handoff_commands())
         self.assertEqual(len(commands), 7)

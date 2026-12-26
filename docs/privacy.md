@@ -15,6 +15,15 @@ At 512 KiB the next command moves the log to `build/windows-test-resources.previ
 replacing the previous copy. The files stay local. They contain no command lines, task content,
 credentials or screenshots. The installed app does not run this monitor.
 
+The optional `calls` profile creates temporary settings and endpoint files under
+`build/`. Its fake app authenticates native clients on 127.0.0.1. It writes
+`build/mcp-calls.json` with executable hashes, counts, timings and process
+measurements. The [comparison script](../qa/compare_mcp_calls.py) reads saved
+paired reports and writes `build/calls-<prefix>targets.csv` and
+`build/calls-<prefix>metrics.csv`. Archived [measurements](../qa/calls/)
+omit paths, messages and credentials. No desktop capture, provider call, new
+permission or change to Windows security settings is involved.
+
 The optional `handoff` comparison uses synthetic text, disposable endpoint files under
 `build/` and an authenticated test socket on 127.0.0.1. It enumerates local processes to
 follow only the launched clients and their descendants. It writes binary digests, executable
