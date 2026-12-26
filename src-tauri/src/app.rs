@@ -184,6 +184,14 @@ fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, wi
 fn bridge_invocation(app: &AppHandle) -> Invocation {
     let settings = app.state::<Core>().store.load();
     let dir = bridge_dir(app.path().resource_dir().ok());
+    if std::env::var("VAYUN_NATIVE_AGENT").as_deref() == Ok("1") {
+        return crate::native_agent::invocation(
+            &dir,
+            &settings,
+            demo_from_env(),
+            std::env::var_os("VAYUN_TASK_POLICY").is_some(),
+        );
+    }
     let mut invocation = invocation_for(&settings, &dir, demo_from_env(), cfg!(windows));
     invocation.env.push(("VAYUN_BAR".into(), "1".into()));
     if invocation.args.iter().any(|arg| arg == "--fake") || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
@@ -2264,6 +2272,9 @@ fn check_setup_if_asked(context: &tauri::Context) {
 pub fn run() {
     // A stdio client never needs a WebView, the desktop resources or the Python bridge.
     let line: Vec<_> = std::env::args_os().skip(1).collect();
+    if line.first().is_some_and(|arg| arg == "--native-bridge") {
+        std::process::exit(crate::native_agent::offline_stdio(&line[1..]));
+    }
     if let Some(code) = crate::mcp_mode::launch(&line) {
         std::process::exit(code);
     }

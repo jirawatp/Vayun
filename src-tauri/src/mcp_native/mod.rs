@@ -11,12 +11,12 @@ macro_rules! timed {
     }};
 }
 
-mod action;
+pub(crate) mod action;
 mod drive;
 mod forms;
 mod plan;
 mod rpc;
-mod scrub;
+pub(crate) mod scrub;
 mod state;
 mod transport;
 
@@ -27,6 +27,11 @@ use std::io::{self, Write};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use transport::{Input, Link, UNAVAILABLE};
+
+/// Parse untrusted JSON with the same duplicate-key checks used by MCP.
+pub(crate) fn parse_json(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<rpc::Frame>(bytes).ok().map(|frame| frame.0)
+}
 
 const ACCEPT: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(600);

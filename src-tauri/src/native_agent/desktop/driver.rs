@@ -1,0 +1,391 @@
+//! Protocol 6, one outstanding request per persistent driver. No launcher,
+//! raw MCP payloads, retry on timeout, or desktop-wide screenshot method.
+use super::{
+    check_cancel,
+    protocol::{binding, confirmed, token, Image, INVALID, MAX_DIMENSION},
+    win32::{Foreground, Guard},
+    Result,
+};
+use serde_json::{json, Value};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    os::windows::{io::OwnedHandle, process::CommandExt},
+    path::Path,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+        Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
+const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
+const MAX_LINE: usize = 12 * 1024 * 1024;
+const TIMEOUT_MS: u64 = 6_000;
+
+struct Packet {
+    line: Vec<u8>,
+    guard: Option<Guard>,
+    cancel: Option<Arc<AtomicBool>>,
+    deadline: Instant,
+}
+
+pub(super) struct Driver {
+    // Closing this job kills our driver and its private helpers, including on
+    // a stuck pipe or worker crash. No route here launches user applications.
+    _job: OwnedHandle,
+    requests: SyncSender<Packet>,
+    replies: Receiver<Result<Value>>,
+    session: String,
+    id: u64,
+    pub(super) retired: bool,
+}
+
+fn write_loop(mut input: impl Write, queue: Receiver<Packet>, failures: SyncSender<Result<Value>>) {
+    while let Ok(packet) = queue.recv() {
+        let sent = (|| {
+            if let Some(guard) = packet.guard {
+                guard.check()?;
+            }
+            if Instant::now() >= packet.deadline {
+                return Err(UNAVAILABLE);
+            }
+            if let Some(cancel) = packet.cancel {
+                check_cancel(&cancel)?;
+            }
+            input
+                .write_all(&packet.line)
+                .and_then(|_| input.flush())
+                .map_err(|_| UNAVAILABLE)
+        })();
+        if let Err(reason) = sent {
+            let _ = failures.try_send(Err(reason));
+            break;
+        }
+    }
+}
+
+fn read_loop(output: impl Read, replies: SyncSender<Result<Value>>) {
+    let mut stream = BufReader::new(output);
+    loop {
+        let mut line = Vec::new();
+        let reply = stream
+            .by_ref()
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .ok()
+            .filter(|n| *n <= MAX_LINE && line.last() == Some(&b'\n'))
+            .and_then(|_| crate::mcp_native::parse_json(&line));
+        let Some(reply) = reply else {
+            let _ = replies.try_send(Err(INVALID));
+            return;
+        };
+        // The driver can publish a pointer notice between two replies.
+        if reply
+            .as_object()
+            .is_some_and(|obj| obj.len() == 1 && obj.contains_key("visualPointer"))
+        {
+            continue;
+        }
+        if replies.send(Ok(reply)).is_err() {
+            return;
+        }
+    }
+}
+
+impl Driver {
+    pub(super) fn start(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
+        Self::connect(exe, cancelled, true)
+    }
+
+    pub(super) fn connect(exe: &Path, cancelled: &Arc<AtomicBool>, allow_input: bool) -> Result<Self> {
+        let dir = exe.parent().ok_or(UNAVAILABLE)?;
+        if !exe.is_absolute() || !exe.is_file() || !dir.join("computer-use-capture.exe").is_file() {
+            return Err(UNAVAILABLE);
+        }
+        let mut command = Command::new(exe);
+        // No inherited provider secrets or Python search paths. The driver
+        // resolves its helpers relative to its own assembly.
+        command
+            .current_dir(dir)
+            .env_clear()
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        check_cancel(cancelled)?;
+        let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
+        let job = crate::bridge_job::attach_or_stop(&mut child).map_err(|_| UNAVAILABLE)?;
+        let input = child.stdin.take().ok_or(UNAVAILABLE)?;
+        let output = child.stdout.take().ok_or(UNAVAILABLE)?;
+        let (requests, queue) = mpsc::sync_channel(1);
+        let (tx, replies) = mpsc::sync_channel(1);
+        let failures = tx.clone();
+        thread::Builder::new()
+            .name("desktop-driver-in".into())
+            .spawn(move || write_loop(input, queue, failures))
+            .map_err(|_| UNAVAILABLE)?;
+        thread::Builder::new()
+            .name("desktop-driver-out".into())
+            .spawn(move || read_loop(output, tx))
+            .map_err(|_| UNAVAILABLE)?;
+        // The job, not the handle in Child, now owns driver lifetime.
+        drop(child);
+        let mut driver = Self {
+            _job: job,
+            requests,
+            replies,
+            session: String::new(),
+            id: 0,
+            retired: false,
+        };
+        let hello = driver.call("hello", json!({"globalInputAllowed":allow_input}), None, cancelled)?;
+        let capabilities = hello["capabilities"].as_array().ok_or(INVALID)?;
+        if hello["platform"] != "windows"
+            || hello["globalInputAllowed"] != allow_input
+            || !["cancel", "requestDedup", "nativeOperations"]
+                .iter()
+                .all(|name| capabilities.iter().any(|v| v.as_str() == Some(*name)))
+            || (allow_input
+                && ![
+                    "nativeWindowCatalogue",
+                    "nativeWindowTitleSelection",
+                    "nativeCapture",
+                    "nativeGlobalWindowClickV1",
+                    "nativeGlobalInputIntentsV1",
+                    "nativeGlobalInput:click",
+                    "nativeGlobalInput:insert",
+                    "nativeGlobalInput:key",
+                ]
+                .iter()
+                .all(|name| capabilities.iter().any(|v| v.as_str() == Some(*name))))
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(driver)
+    }
+
+    pub(super) fn empty_read(&mut self, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let target = json!({"session": self.session, "instance":null, "rootWindow":null,
+            "surface":null, "node":null, "capture":null});
+        let operation = self.begin(&target, None, cancel)?;
+        self.finish(&operation, cancel)
+    }
+
+    fn call(&mut self, method: &str, params: Value, guard: Option<Guard>, cancel: &Arc<AtomicBool>) -> Result<Value> {
+        let reply = self.exchange(method, params, guard, cancel);
+        if reply.is_err() {
+            self.retired = true;
+        }
+        reply
+    }
+
+    fn exchange(
+        &mut self,
+        method: &str,
+        params: Value,
+        guard: Option<Guard>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value> {
+        check_cancel(cancel)?;
+        let hello = method == "hello";
+        if self.retired || hello != self.session.is_empty() || (method == "execute") != guard.is_some() {
+            return Err(INVALID);
+        }
+        if !hello {
+            self.id = self.id.checked_add(1).ok_or(INVALID)?;
+        }
+        let id = self.id;
+        let timeout = match method {
+            "hello" => 10_000,
+            "finish" => 1_000,
+            "execute" => 2_500,
+            _ => TIMEOUT_MS,
+        };
+        let mut request = json!({"version":6, "id":id, "method":method, "params":params});
+        if !hello {
+            request["session"] = json!(self.session);
+            request["timeoutMs"] = json!(timeout);
+        }
+        let mut line = serde_json::to_vec(&request).map_err(|_| INVALID)?;
+        if line.len() > 32 * 1024 {
+            return Err(INVALID);
+        }
+        line.push(b'\n');
+        let deadline = Instant::now() + Duration::from_millis(timeout);
+        self.requests
+            .try_send(Packet {
+                line,
+                guard,
+                cancel: Some(cancel.clone()),
+                deadline,
+            })
+            .map_err(|_| UNAVAILABLE)?;
+        let mut response = loop {
+            if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+                if !hello {
+                    // Allow the driver's paired button/key release to run
+                    // before dropping the job. Do not issue a second input.
+                    let mut line = json!({"version":6, "session":self.session, "cancel":id})
+                        .to_string()
+                        .into_bytes();
+                    line.push(b'\n');
+                    let grace = Duration::from_millis(900);
+                    let _ = self.requests.try_send(Packet {
+                        line,
+                        guard: None,
+                        cancel: None,
+                        deadline: Instant::now() + grace,
+                    });
+                    let _ = self.replies.recv_timeout(grace);
+                }
+                return Err("Desktop driver timed out or was cancelled. Read again before continuing.");
+            }
+            match self.replies.recv_timeout(Duration::from_millis(15)) {
+                Ok(reply) => break reply?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(UNAVAILABLE),
+            }
+        };
+        if response["version"] != 6
+            || response["id"].as_u64() != Some(id)
+            || response.get("error").is_some()
+            || !response["result"].is_object()
+        {
+            return Err(INVALID);
+        }
+        let session = token(&response["session"])?;
+        if hello {
+            self.session = session.to_owned();
+        } else if session != self.session {
+            return Err(INVALID);
+        }
+        Ok(response["result"].take())
+    }
+
+    fn begin(&mut self, target: &Value, intent: Option<Value>, cancel: &Arc<AtomicBool>) -> Result<String> {
+        let mode = if intent.is_some() { "write" } else { "read" };
+        let intent = intent.unwrap_or_else(|| json!({"kind":"read", "parameters":{}}));
+        let reply = self.call(
+            "begin",
+            json!({"mode":mode, "target":target, "intent":intent}),
+            None,
+            cancel,
+        )?;
+        if reply["target"] != *target || token(&reply["operation"]).is_err() {
+            self.retired = true;
+            return Err(INVALID);
+        }
+        Ok(token(&reply["operation"])?.to_owned())
+    }
+
+    fn finish(&mut self, operation: &str, cancel: &Arc<AtomicBool>) -> Result<()> {
+        let reply = self.call("finish", json!({"operation":operation}), None, cancel)?;
+        if reply["cleanup"] != "complete" || reply.get("foregroundPending").is_some() {
+            self.retired = true;
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        window: &Foreground,
+        app: Option<&str>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value> {
+        let target = json!({"session": self.session, "instance":null, "rootWindow":null,
+            "surface":null, "node":null, "capture":null});
+        let operation = self.begin(&target, None, cancel)?;
+        let params = |query| json!({"operation": operation, "target": target, "query": query});
+        // These two narrow queries avoid the driver's UIA supplement to a
+        // general applications query. The title never leaves this machine.
+        let exact = self.call(
+            "inspect",
+            params(json!({"kind":"applications", "windowTitle":window.title})),
+            None,
+            cancel,
+        )?;
+        let catalogue = self.call(
+            "inspect",
+            params(json!({"kind":"windowCatalogue", "appName":window.app})),
+            None,
+            cancel,
+        )?;
+        self.finish(&operation, cancel)?;
+        binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)
+    }
+
+    pub(super) fn capture(&mut self, target: &Value, cancel: &Arc<AtomicBool>) -> Result<(Image, String)> {
+        let operation = self.begin(target, None, cancel)?;
+        let pixels = self.call(
+            "capture",
+            json!({"operation":operation, "target":target,
+            "kind":"window", "maxDimension":MAX_DIMENSION}),
+            None,
+            cancel,
+        )?;
+        self.finish(&operation, cancel)?;
+        Image::decode(pixels, target)
+    }
+
+    pub(super) fn dispatch(&mut self, intent: Value, guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
+        guard.check()?;
+        let target = json!({"session":self.session, "global":true});
+        let operation = self.begin(&target, Some(intent), cancel)?;
+        // The driver only dispatches on execute. Re-check at the pipe write,
+        // after any time spent preparing the operation.
+        let command = json!({"kind":"global_input", "primitiveId":"global",
+            "target":target, "foreground":false});
+        let params = json!({"operation":operation, "step":1, "command":command});
+        let reply = self.call("execute", params, Some(guard), cancel).map_err(|_| UNKNOWN)?;
+        self.finish(&operation, cancel).map_err(|_| UNKNOWN)?;
+        if !confirmed(&reply, &target) {
+            self.retired = true;
+            return Err(UNKNOWN);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_after_queueing_prevents_a_pipe_write() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (failures, result) = mpsc::sync_channel(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let packet = Packet {
+            line: b"unused\n".to_vec(),
+            guard: None,
+            cancel: Some(cancelled.clone()),
+            deadline: Instant::now() + Duration::from_secs(2),
+        };
+        assert!(tx.try_send(packet).is_ok());
+        drop(tx);
+        cancelled.store(true, Ordering::Release);
+        let mut output = Vec::new();
+        write_loop(&mut output, rx, failures);
+        assert!(result.try_recv().unwrap().is_err());
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn a_pointer_notice_is_not_a_reply_and_a_truncated_line_is_invalid() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let input = b"{\"visualPointer\":{}}\n{\"id\":8}\r\n{\"id\":9}";
+        read_loop(input.as_slice(), tx);
+        assert_eq!(rx.try_recv().unwrap().unwrap(), json!({"id":8}));
+        assert!(rx.try_recv().unwrap().is_err());
+    }
+}

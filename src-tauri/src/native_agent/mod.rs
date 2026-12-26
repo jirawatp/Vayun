@@ -1,0 +1,207 @@
+//! Opt-in in-process task backend. The stdio adapter only runs synthetic tasks.
+mod desktop;
+mod planner;
+mod session;
+#[cfg(test)]
+mod tests;
+
+use crate::backend::{AgentBackend, Invocation};
+use crate::mcp_native::parse_json;
+use serde_json::Value;
+use std::io::{self, BufRead, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+
+const MAX_COMMAND: usize = 256 * 1024;
+
+/// Build this configuration before any interpreter discovery, provider key
+/// lookup or voice setup. An in-process invocation has no child program.
+pub(crate) fn invocation(
+    dir: &std::path::Path,
+    settings: &crate::settings::Settings,
+    demo: bool,
+    policy: bool,
+) -> Invocation {
+    let mut invocation = Invocation {
+        program: Default::default(),
+        args: vec!["--native-agent".into()],
+        cwd: dir.to_owned(),
+        env: settings.model.env().into_iter().collect(),
+    };
+    if demo || settings.model.is_demo() {
+        invocation.args.push("--fake".into());
+    }
+    if settings.private_mode
+        || settings.brain().is_some()
+        || settings.voice_on == Some(true)
+        || settings.mic_on
+        || policy
+    {
+        invocation.args.push("--restricted".into());
+    } else if settings.model.provider == "custom" {
+        if let Some(address) = &settings.custom_address {
+            invocation
+                .env
+                .push((crate::providers::ADDRESS_VARIABLE.into(), address.clone()));
+        }
+    }
+    invocation
+}
+
+pub(crate) fn selected(launch: &Invocation) -> bool {
+    launch.program.as_os_str().is_empty() && launch.args.first().is_some_and(|arg| arg == "--native-agent")
+}
+
+struct Message {
+    command: Value,
+    cancelled: Arc<AtomicBool>,
+}
+
+pub(crate) struct Backend {
+    tx: Option<mpsc::SyncSender<Message>>,
+    token: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+}
+
+impl Backend {
+    pub(crate) fn start(
+        launch: &Invocation,
+        emit: impl Fn(String) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel::<Message>(16);
+        let closed = Arc::new(AtomicBool::new(false));
+        let done = closed.clone();
+        let mut config = launch.clone();
+        config
+            .env
+            .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
+        std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut engine = session::Engine::new(config, emit);
+                loop {
+                    let message = if engine.has_driver() {
+                        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+                            Ok(message) => message,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                engine.retire_driver();
+                                continue;
+                            }
+                            Err(_) => break,
+                        }
+                    } else if let Ok(message) = rx.recv() {
+                        message
+                    } else {
+                        break;
+                    };
+                    if done.load(Ordering::Acquire) {
+                        break;
+                    }
+                    engine.accept(message.command, &message.cancelled);
+                }
+            }));
+            done.store(true, Ordering::Release);
+            on_exit();
+        })?;
+        Ok(Self {
+            tx: Some(tx),
+            token: Arc::new(AtomicBool::new(false)),
+            closed,
+        })
+    }
+
+    fn shutdown(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.token.store(true, Ordering::Release);
+        self.tx.take();
+    }
+}
+
+impl AgentBackend for Backend {
+    fn send(&mut self, line: &str) -> io::Result<()> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        let Some(command) = (line.len() <= MAX_COMMAND)
+            .then(|| parse_json(line.as_bytes()))
+            .flatten()
+            .filter(|c| c["dir"] == "command" && c["type"].is_string())
+        else {
+            self.shutdown();
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid native task command",
+            ));
+        };
+        // Interrupt blocked model and driver I/O immediately. Never reset a flag
+        // held by an earlier operation or let a queued answer cross a pause.
+        if matches!(
+            command["type"].as_str(),
+            Some("stop" | "pause" | "private_mode" | "set_mode" | "input_settings")
+        ) {
+            self.token.store(true, Ordering::Release);
+            self.token = Arc::new(AtomicBool::new(false));
+        }
+        if self
+            .tx
+            .as_ref()
+            .ok_or(io::ErrorKind::BrokenPipe)?
+            .try_send(Message {
+                command,
+                cancelled: self.token.clone(),
+            })
+            .is_err()
+        {
+            self.shutdown();
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Native task queue closed"));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // Do not join while Agent holds the lifecycle lock.
+        self.shutdown();
+    }
+}
+
+/// Only synthetic tasks and an input-disabled, empty driver transaction.
+pub(crate) fn offline_stdio(args: &[std::ffi::OsString]) -> i32 {
+    #[cfg(windows)]
+    if args == ["--probe-driver"] {
+        return i32::from(desktop::Desktop::probe().is_err());
+    }
+    if args != ["--fake", "--step-delay", "0", "--confirm-all"] {
+        return 2;
+    }
+    let mut invocation = invocation(
+        std::path::Path::new("."),
+        &crate::settings::Settings::default(),
+        true,
+        false,
+    );
+    invocation.args.push("--confirm-all".into());
+    let Ok(mut server) = Backend::start(
+        &invocation,
+        |line| {
+            let mut out = io::stdout().lock();
+            if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+                std::process::exit(1);
+            }
+        },
+        || {},
+    ) else {
+        return 1;
+    };
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match input.by_ref().take(MAX_COMMAND as u64 + 1).read_line(&mut line) {
+            Ok(0) => return 0,
+            Ok(_) if line.len() <= MAX_COMMAND && server.send(&line).is_ok() => {}
+            _ => return 1,
+        }
+    }
+}

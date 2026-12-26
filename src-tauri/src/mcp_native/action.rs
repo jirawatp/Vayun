@@ -94,7 +94,15 @@ fn integer(n: &Value) -> Option<i32> {
     i32::try_from(n.as_i64()?).ok()
 }
 
-fn render(a: &Value) -> Option<String> {
+/// Convert a previously validated literal back to data for the in-process driver.
+/// Revalidate here because not every bridge command originates in MCP.
+pub(crate) fn decode(source: &str) -> Option<Value> {
+    let action = Legacy(source).parse()?;
+    render(&action)?;
+    Some(action)
+}
+
+pub(crate) fn render(a: &Value) -> Option<String> {
     let map = a.as_object()?;
     let kind = a.get("kind")?.as_str()?;
     let extras: &[&str] = match kind {

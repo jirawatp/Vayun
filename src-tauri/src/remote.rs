@@ -226,7 +226,11 @@ pub fn for_remote(line: &str, own: impl Fn(&str) -> bool) -> Option<String> {
     }
     let kind = event.get("type").and_then(Value::as_str)?;
     let task = event.get("task").and_then(Value::as_str)?;
-    let kept = remote_fields(kind, own(task))?;
+    // Native approval text describes the exact proposed input. Only the local
+    // UI and the originating socket's private form may receive it.
+    let sensitive = kind == "confirm"
+        && event.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("native-"));
+    let kept = remote_fields(kind, !sensitive && own(task))?;
     let sent: serde_json::Map<String, Value> =
         event.into_iter().filter(|(name, _)| kept.contains(&name.as_str())).collect();
     Some(Value::Object(sent).to_string())
@@ -711,6 +715,13 @@ mod tests {
 
     fn remote_view(line: &str) -> Option<Value> {
         for_remote(line, mine).map(|sent| serde_json::from_str(&sent).unwrap())
+    }
+
+    #[test]
+    fn native_confirmation_never_broadcasts_input_or_a_prompt_id() {
+        let event = r#"{"dir":"event","type":"confirm","task":"t","id":"native-123","question":"type a private line"}"#;
+        let sent: Value = serde_json::from_str(&for_remote(event, |_| true).unwrap()).unwrap();
+        assert_eq!(sent, serde_json::json!({"dir":"event","type":"confirm","task":"t"}));
     }
 
     #[test]

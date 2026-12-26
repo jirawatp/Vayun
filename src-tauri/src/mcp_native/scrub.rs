@@ -79,7 +79,7 @@ static WINDOWS: LazyLock<Regex> = LazyLock::new(|| {
 static POSIX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(^|[^\w.:/~\\])/(?:[^/;,()'"\n]+/)+([^/\s;,()'"]*)"#).unwrap());
 
-pub(super) struct Scrubber {
+pub(crate) struct Scrubber {
     secrets: Vec<String>,
     home: Option<Regex>,
     name: String,
@@ -130,7 +130,7 @@ impl Scrubber {
         Self::from_parts("", vec![])
     }
 
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let secrets = PROVIDER_VARIABLES
             .iter()
             .copied()
@@ -195,7 +195,7 @@ impl Scrubber {
         }
     }
 
-    pub(super) fn text(&self, text: &str) -> String {
+    pub(crate) fn text(&self, text: &str) -> String {
         let mut clean = Cow::Borrowed(text);
         self.sensitive(&mut clean);
         // Preserve exact matches before NFC and recheck only when composition

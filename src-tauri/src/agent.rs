@@ -13,7 +13,7 @@ const VOICE_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"conne
 pub type ExitHook = Arc<dyn Fn() + Send + Sync>;
 
 struct Running {
-    backend: ProcessBackend,
+    backend: Box<dyn AgentBackend>,
     alive: Arc<AtomicBool>,
     /// Whether cloud voice was turned on in this process, so that it can hear a sentence to its end.
     listens: bool,
@@ -235,7 +235,11 @@ impl Agent {
                 hook();
             }
         };
-        let backend = ProcessBackend::spawn(invocation, on_line, on_exit)?;
+        let backend: Box<dyn AgentBackend> = if crate::native_agent::selected(invocation) {
+            Box::new(crate::native_agent::Backend::start(invocation, on_line, on_exit)?)
+        } else {
+            Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
+        };
         Ok(Running { backend, alive, listens: false })
     }
 }
