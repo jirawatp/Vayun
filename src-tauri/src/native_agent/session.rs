@@ -79,7 +79,7 @@ pub(super) struct Engine<F> {
     private: bool,
     task: Option<Task>,
     desktop: Option<Desktop>,
-    scrubber: Scrubber,
+    scrubber: std::sync::LazyLock<Scrubber>,
     emit: F,
     mode: String,
 }
@@ -94,7 +94,7 @@ impl<F: Fn(String)> Engine<F> {
             private,
             desktop: None,
             task: None,
-            scrubber: Scrubber::new(),
+            scrubber: std::sync::LazyLock::new(Scrubber::new),
             emit,
             mode: "act".into(),
         }
@@ -480,7 +480,10 @@ impl<F: Fn(String)> Engine<F> {
         let kind = data["kind"].as_str().unwrap_or("");
         if !Desktop::supports(&data)
             || data.get("element").is_some()
-            || !matches!(kind, "read" | "click" | "right_click" | "double_click" | "key" | "type")
+            || !matches!(
+                kind,
+                "read" | "point" | "click" | "right_click" | "double_click" | "key" | "type"
+            )
             || data.get("view").is_some_and(|v| v != "image")
             || code.len() > 512
             || code

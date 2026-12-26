@@ -7,8 +7,12 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub(super) const STALE: &str = "The observed foreground window is no longer valid. Read it again.";
+const TITLE: &str = "Window title lookup did not identify one unique, visible native window.";
+const CATALOGUE: &str = "The window catalogue could not confirm the same foreground window.";
+const COORDINATES: &str = "The window image has an invalid physical coordinate mapping.";
+const PNG: &str = "The window capture did not return a valid, bounded PNG.";
 pub(super) const UNSUPPORTED: &str =
-    "Unsupported native action. Use a window image, a click, a key or one line of text.";
+    "Unsupported native action. Use a window image, a pointer move, a click, a key or one line of text.";
 pub(super) const INVALID: &str = "Invalid desktop driver response. Read again before continuing.";
 pub(super) const MAX_DIMENSION: u32 = 1280;
 
@@ -19,6 +23,7 @@ pub(super) enum Action<'a> {
 }
 
 pub(super) enum Input<'a> {
+    Point([i32; 2]),
     Click {
         x: i32,
         y: i32,
@@ -27,6 +32,32 @@ pub(super) enum Input<'a> {
     },
     Type(&'a str),
     Key(String),
+}
+
+// Protocol 6 has no independent pointer move. Keep it distinct from a
+// driver's click, held-drag, and key primitives all the way to dispatch.
+#[derive(Debug, PartialEq)]
+pub(super) enum Dispatch {
+    Move([i32; 2]),
+    Driver(Value, Option<[i32; 2]>),
+}
+
+/// Match the driver's absolute mouse coordinate convention. Select the
+/// midpoint of this physical pixel's interval and verify the inverse map.
+pub(super) fn normalized_pointer([x, y]: [i32; 2], [l, t, r, b]: [i32; 4]) -> Result<[i32; 2]> {
+    let map = |value, origin, end| {
+        let extent = i64::from(end) - i64::from(origin);
+        let offset = i64::from(value) - i64::from(origin);
+        if !(1..=65536).contains(&extent) || !(0..extent).contains(&offset) {
+            return Err("Pointer target is outside the physical desktop.");
+        }
+        let absolute = ((2 * offset + 1) * 32768) / extent;
+        if absolute * extent / 65536 != offset {
+            return Err("Pointer target cannot be mapped to an exact physical pixel.");
+        }
+        Ok(absolute as i32)
+    };
+    Ok([map(x, l, r)?, map(y, t, b)?])
 }
 
 fn line(s: &str, limit: usize) -> bool {
@@ -58,11 +89,14 @@ impl<'a> Action<'a> {
             v[name]
                 .as_i64()
                 .and_then(|n| i32::try_from(n).ok())
-                .filter(|n| app.is_none() || *n >= 0)
+                .filter(|n| (app.is_none() && kind != "point") || *n >= 0)
                 .ok_or(UNSUPPORTED)
         };
         match kind {
             "list_apps" if fields(&[]) && app.is_none() => Ok(Self::List),
+            "point" if fields(&["x", "y"]) && app.is_none() => {
+                Ok(Self::Write(None, Input::Point([coordinate("x")?, coordinate("y")?])))
+            }
             "read"
                 if fields(&["view", "full"])
                     && v.get("view").is_none_or(|view| view == "image")
@@ -168,30 +202,34 @@ pub(super) fn binding(
     }
     if directory["kind"] != "applications"
         || directory["windowTitle"]["title"] != title
-        || directory["windowTitle"]["complete"] != true
         || catalogue["kind"] != "windowCatalogue"
         || catalogue["appName"] != process
     {
-        return Err(STALE);
+        return Err("Driver directory reply did not match the window search.");
+    }
+    if directory["windowTitle"]["complete"] != true {
+        return Err("Window title lookup was ambiguous or incomplete.");
     }
     let [app] = directory["applications"].as_array().ok_or(INVALID)?.as_slice() else {
-        return Err(STALE);
+        return Err(TITLE);
     };
     let [one] = app["windows"].as_array().ok_or(INVALID)?.as_slice() else {
-        return Err(STALE);
+        return Err(TITLE);
     };
     let name = |s: &str| {
         s.eq_ignore_ascii_case(process) || app["displayName"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(s))
     };
     if requested.is_some_and(|s| !name(s)) {
-        return Err(STALE);
+        return Err("The requested app name did not match the foreground process or its display name.");
     }
     let mut matching = catalogue["windows"]
         .as_array()
         .ok_or(INVALID)?
         .iter()
         .filter(|row| row["window"]["title"] == title);
-    let row = matching.next().ok_or(STALE)?;
+    let row = matching
+        .next()
+        .ok_or("The app catalogue contained no matching window caption.")?;
     let w = &row["window"];
     if matching.next().is_some()
         || row["appIsForeground"] != true
@@ -202,7 +240,7 @@ pub(super) fn binding(
         || token(&w["instance"])? != token(&one["selector"])?
         || token(&w["window"])? != token(&one["window"])?
     {
-        return Err(STALE);
+        return Err(CATALOGUE);
     }
     Ok(
         json!({"session": session, "instance": w["instance"], "rootWindow": w["window"],
@@ -227,12 +265,17 @@ impl Image {
             || response["binding"] != *target
             || image["kind"] != "window"
             || image["scope"] != target["surface"]
-            || image.get("stopReasons").is_some()
-            || coords["space"] != "window-pixels"
+        {
+            return Err("Window capture returned a different binding or surface.");
+        }
+        if image.get("stopReasons").is_some() {
+            return Err("The driver could not confirm a complete compositor window capture.");
+        }
+        if coords["space"] != "window-pixels"
             || coords["nativeSpace"] != "screen-pixels"
             || coords["origin"] != "top-left"
         {
-            return Err(INVALID);
+            return Err(COORDINATES);
         }
         let capture = token(&image["id"])?.to_owned();
         let dim = |k: &str| {
@@ -240,20 +283,20 @@ impl Image {
                 .as_u64()
                 .filter(|n| (1..=u64::from(MAX_DIMENSION)).contains(n))
                 .map(|n| n as u32)
-                .ok_or(INVALID)
+                .ok_or(PNG)
         };
         let (width, height) = (dim("width")?, dim("height")?);
         let [sx, xy, yx, sy, x, y]: [f64; 6] =
-            serde_json::from_value(coords["toNative"].clone()).map_err(|_| INVALID)?;
+            serde_json::from_value(coords["toNative"].clone()).map_err(|_| COORDINATES)?;
         let scalar = |n: f64| {
             if n.is_finite() && (n.round() - n).abs() < 1e-5 && n.abs() <= 100_000.0 {
                 Ok(n.round() as i32)
             } else {
-                Err(INVALID)
+                Err(COORDINATES)
             }
         };
         if xy != 0.0 || yx != 0.0 || sx < 1.0 || sy < 1.0 {
-            return Err(INVALID);
+            return Err(COORDINATES);
         }
         let rect = [
             scalar(x)?,
@@ -262,19 +305,19 @@ impl Image {
             scalar(sy * f64::from(height))?,
         ];
         let Value::String(png) = response["image"]["png"].take() else {
-            return Err(INVALID);
+            return Err(PNG);
         };
         if png.len() > 10 * 1024 * 1024 {
-            return Err(INVALID);
+            return Err(PNG);
         }
-        let decoded = STANDARD.decode(png.as_bytes()).map_err(|_| INVALID)?;
+        let decoded = STANDARD.decode(png.as_bytes()).map_err(|_| PNG)?;
         if decoded.len() < 45
             || !decoded.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
             || decoded[16..20] != width.to_be_bytes()
             || decoded[20..24] != height.to_be_bytes()
             || !decoded.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82")
         {
-            return Err(INVALID);
+            return Err(PNG);
         }
         let mut hash = [0u8; 32];
         hash.copy_from_slice(digest(&SHA256, &decoded).as_ref());
@@ -292,7 +335,7 @@ impl Image {
 
     pub(super) fn fresh(captured: Instant) -> Result<()> {
         if captured.elapsed() > Duration::from_secs(15) {
-            Err(STALE)
+            Err("The approved window image has expired. Read it again.")
         } else {
             Ok(())
         }
@@ -305,14 +348,22 @@ impl Image {
             && self.rect == previous.rect
     }
 
-    pub(super) fn intent(
-        &self,
-        mut binding: Value,
-        input: Input<'_>,
-        app_pixels: bool,
-    ) -> Result<(Value, Option<[i32; 2]>)> {
+    pub(super) fn intent(&self, mut binding: Value, input: Input<'_>, app_pixels: bool) -> Result<Dispatch> {
         let mut point = None;
         let (kind, parameters) = match input {
+            Input::Point([x, y]) => {
+                // MCP point is an absolute physical pixel, even when WGC
+                // downscaled the approved window. Never clamp to the window.
+                let [left, top, width, height] = self.rect;
+                let inside = |n: i32, origin: i32, extent: i32| {
+                    n.checked_sub(origin)
+                        .is_some_and(|offset| (0..extent).contains(&offset))
+                };
+                if app_pixels || x < 0 || y < 0 || !inside(x, left, width) || !inside(y, top, height) {
+                    return Err("Pointer move is outside the observed desktop window.");
+                }
+                return Ok(Dispatch::Move([x, y]));
+            }
             Input::Type(text) => ("insert", json!({"text": text})),
             Input::Key(key) => ("key", json!({"key": key})),
             Input::Click { x, y, button, count } => {
@@ -329,11 +380,11 @@ impl Image {
                         (offset * size + extent - 1) / extent
                     };
                     if !(0..size).contains(&pixel) {
-                        return Err(STALE);
+                        return Err("The requested click is outside the observed window image.");
                     }
                     let physical = i64::from(origin) + pixel * extent / size;
                     if !app_pixels && physical != i64::from(n) {
-                        return Err(STALE);
+                        return Err("The desktop pixel has no exact image pixel. Read and click using the app name.");
                     }
                     Ok((pixel, i32::try_from(physical).map_err(|_| STALE)?))
                 };
@@ -348,7 +399,7 @@ impl Image {
                 )
             }
         };
-        Ok((
+        Ok(Dispatch::Driver(
             json!({"kind": kind, "globalInput": true, "parameters": parameters}),
             point,
         ))
@@ -358,6 +409,56 @@ impl Image {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn point_is_one_absolute_input_without_an_app_or_button() {
+        let valid = json!({"version":1,"kind":"point","x":310,"y":420});
+        assert!(matches!(Action::parse(&valid), Ok(Action::Write(None, _))));
+        for invalid in [
+            json!({"version":1,"kind":"point","x":310}),
+            json!({"version":1,"kind":"point","x":310,"y":-1}),
+            json!({"version":1,"kind":"point","x":310,"y":420,"app":"edit"}),
+            json!({"version":1,"kind":"point","x":310,"y":420,"button":"left"}),
+            json!({"version":1,"kind":"point","x":310,"y":420,"element":1}),
+        ] {
+            assert!(Action::parse(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn a_move_uses_physical_pixels_and_can_never_become_a_click_or_drag() {
+        let mut capture = captured();
+        capture["coordinates"]["toNative"] = json!([2, 0, 0, 2, 100, 200]);
+        let target = json!({"surface":"s"});
+        let (image, _) = Image::decode(capture, &target).unwrap();
+        let movement = |x, y, app| {
+            let op = json!({"version":1,"kind":"point","x":x,"y":y});
+            let Action::Write(None, input) = Action::parse(&op)? else {
+                return Err(STALE);
+            };
+            image.intent(target.clone(), input, app)
+        };
+        for [x, y] in [[100, 200], [107, 205]] {
+            assert_eq!(movement(x, y, false).unwrap(), Dispatch::Move([x, y]));
+        }
+        for [x, y] in [[99, 200], [108, 200], [100, 199], [100, 206], [i32::MAX, 201]] {
+            assert!(movement(x, y, false).is_err());
+        }
+        assert!(movement(101, 201, true).is_err());
+    }
+
+    #[test]
+    fn absolute_mouse_coordinates_round_trip_on_a_virtual_desktop() {
+        let screen = [-1920, -200, 2560, 1440];
+        for [x, y] in [[0, 0], [2559, 1439], [320, 180]] {
+            let [dx, dy] = normalized_pointer([x, y], screen).unwrap();
+            assert_eq!(dx * 4480 / 65536 - 1920, x);
+            assert_eq!(dy * 1640 / 65536 - 200, y);
+        }
+        assert!(normalized_pointer([2560, 100], screen).is_err());
+        assert!(normalized_pointer([0, 0], [0, 0, 0, 0]).is_err());
+        assert!(normalized_pointer([0, 0], [i32::MIN, 0, i32::MAX, 30]).is_err());
+    }
 
     fn captured() -> Value {
         // Same 4x3 PNG as protocol/fixtures.jsonl.
@@ -429,7 +530,9 @@ mod tests {
             };
             image.intent(target.clone(), input, local)
         };
-        let (intent, point) = click(3, 2, true).unwrap();
+        let Dispatch::Driver(intent, point) = click(3, 2, true).unwrap() else {
+            panic!()
+        };
         assert_eq!(point, Some([-2, 24]));
         assert_eq!(intent["parameters"]["windowPoint"]["target"]["capture"], "image-1");
         assert_eq!(intent["parameters"]["button"], "right");
@@ -446,7 +549,7 @@ mod tests {
                 false,
             )
         };
-        assert_eq!(physical(-2).unwrap().1, Some([-2, 24]));
+        assert!(matches!(physical(-2), Ok(Dispatch::Driver(_, Some([-2, 24])))));
         assert!(physical(-1).is_err());
         assert!(physical(i32::MIN).is_err());
     }
@@ -476,7 +579,10 @@ mod tests {
             let Action::Write(None, input) = Action::parse(&request).unwrap() else {
                 panic!()
             };
-            assert_eq!(image.intent(json!({}), input, true).unwrap(), (expected, None));
+            assert_eq!(
+                image.intent(json!({}), input, true).unwrap(),
+                Dispatch::Driver(expected, None)
+            );
         }
         for request in [
             json!({"kind":"read","view":"tree"}),

@@ -1,7 +1,8 @@
-//! Read-only Win32 interlocks. All actual capture and input is the driver's.
+//! Win32 interlocks and a single move-only input for MCP point. The driver
+//! owns all window capture, button and keyboard operations.
 use super::{
     check_cancel,
-    protocol::{Image, STALE},
+    protocol::{normalized_pointer, Image, STALE},
     Result,
 };
 use std::{
@@ -16,22 +17,107 @@ use windows::Win32::{
     Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, POINT, RECT},
+    Foundation::{HANDLE, HWND, POINT, RECT},
+    Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid, TokenIntegrityLevel,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    },
     System::{
         SystemInformation::GetTickCount,
-        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
     },
     UI::{
-        Input::KeyboardAndMouse::{GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO},
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, GetLastInputInfo, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_MOUSE, LASTINPUTINFO,
+            MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+        },
         WindowsAndMessaging::{
-            GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible, WindowFromPoint, GA_ROOT, GUITHREADINFO, GW_HWNDPREV,
+            GetAncestor, GetClipCursor, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos, GetSystemMetrics,
+            GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+            WindowFromPhysicalPoint, GA_ROOT, GUITHREADINFO, GW_HWNDPREV, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
         },
     },
 };
 
 const BUSY: &str = "Manual input detected or input state unavailable. Read the foreground window again.";
 const OBSCURED: &str = "Show one unobscured foreground window before reading it.";
+const ACCESS: &str = "Pointer input cannot verify the target's Windows integrity level or the target is elevated.";
+const MOVEMENT_UNKNOWN: &str = "Pointer movement could not be confirmed. Inspect the window before continuing.";
+
+// Apply the same integrity boundary as the driver's NativeInputAccess.
+// A missing identity denies a move. Never request elevation or UIAccess.
+fn integrity(handle: HANDLE) -> Result<u32> {
+    let mut token = std::ptr::null_mut();
+    let mut bytes = [0usize; 64];
+    let mut count = 0;
+    // SAFETY: the handle is live and query-only. The token is owned here.
+    // Windows returns a TOKEN_MANDATORY_LABEL followed by its SID in the
+    // caller's pointer-aligned buffer. Read only after a successful query.
+    unsafe {
+        if OpenProcessToken(handle, TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return Err(ACCESS);
+        }
+        let _token = OwnedHandle::from_raw_handle(token);
+        if GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            bytes.as_mut_ptr().cast(),
+            std::mem::size_of_val(&bytes) as u32,
+            &mut count,
+        ) == 0
+            || count < size_of::<TOKEN_MANDATORY_LABEL>() as u32
+        {
+            return Err(ACCESS);
+        }
+        let sid = (*bytes.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        if sid.is_null() || IsValidSid(sid) == 0 {
+            return Err(ACCESS);
+        }
+        let n = *GetSidSubAuthorityCount(sid).as_ref().ok_or(ACCESS)?;
+        let index = u32::from(n.checked_sub(1).ok_or(ACCESS)?);
+        GetSidSubAuthority(sid, index).as_ref().copied().ok_or(ACCESS)
+    }
+}
+
+fn check_integrity(pid: u32) -> Result<()> {
+    // SAFETY: OpenProcess grants only query access. Own and close the
+    // returned handle. GetCurrentProcess returns a borrowed pseudo-handle.
+    unsafe {
+        let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if raw.is_null() {
+            return Err(ACCESS);
+        }
+        let _process = OwnedHandle::from_raw_handle(raw);
+        if integrity(raw)? > integrity(GetCurrentProcess())? {
+            return Err(ACCESS);
+        }
+    }
+    Ok(())
+}
+
+fn desktop_bounds() -> Result<[i32; 4]> {
+    const CLIPPED: &str = "Pointer movement is blocked while the cursor is confined.";
+    let mut clip = RECT::default();
+    // SAFETY: the metric queries take value arguments. GetClipCursor writes
+    // one caller-owned RECT. Never change or disable a cursor restriction.
+    unsafe {
+        if GetClipCursor(&mut clip) == 0 {
+            return Err(CLIPPED);
+        }
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let right = left.checked_add(GetSystemMetrics(SM_CXVIRTUALSCREEN)).ok_or(CLIPPED)?;
+        let bottom = top.checked_add(GetSystemMetrics(SM_CYVIRTUALSCREEN)).ok_or(CLIPPED)?;
+        if [clip.left, clip.top, clip.right, clip.bottom] != [left, top, right, bottom] {
+            return Err(CLIPPED);
+        }
+        Ok([left, top, right, bottom])
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Foreground {
@@ -52,11 +138,11 @@ fn process_name(pid: u32) -> Result<String> {
     unsafe {
         let raw = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if raw.is_null() {
-            return Err(STALE);
+            return Err("The foreground process identity is unavailable.");
         }
         let _process = OwnedHandle::from_raw_handle(raw);
         if QueryFullProcessImageNameW(raw, 0, buf.as_mut_ptr(), &mut len) == 0 {
-            return Err(STALE);
+            return Err("The foreground executable name is unavailable.");
         }
     }
     let path = String::from_utf16(buf.get(..len as usize).ok_or(STALE)?).map_err(|_| STALE)?;
@@ -86,7 +172,7 @@ fn frame(hwnd: HWND) -> Result<[i32; 4]> {
             std::ptr::from_mut(&mut rect).cast(),
             size_of::<RECT>() as u32,
         )
-        .map_err(|_| OBSCURED)?;
+        .map_err(|_| "The desktop compositor could not verify the window's physical bounds.")?;
     }
     Ok([rect.left, rect.top, rect.right, rect.bottom])
 }
@@ -101,7 +187,7 @@ fn uncloaked(hwnd: HWND) -> Result<bool> {
             std::ptr::from_mut(&mut flags).cast(),
             size_of::<u32>() as u32,
         )
-        .map_err(|_| OBSCURED)?;
+        .map_err(|_| "The desktop compositor could not verify window visibility.")?;
     }
     Ok(flags == 0)
 }
@@ -126,7 +212,7 @@ fn unobscured(hwnd: HWND, [l, t, r, b]: [i32; 4]) -> Result<()> {
         }
         let [x, y, right, bottom] = bounds(above)?;
         if x < r && y < b && right > l && bottom > t && uncloaked(above)? {
-            return Err(OBSCURED);
+            return Err("A higher window overlaps the foreground window. Uncover it before reading.");
         }
     }
     Err(OBSCURED)
@@ -148,24 +234,29 @@ impl Foreground {
                 return Err(OBSCURED);
             }
             let thread = GetWindowThreadProcessId(hwnd, &mut pid);
-            if thread == 0
-                || pid == 0
-                || pid == std::process::id()
-                || GetGUIThreadInfo(thread, &mut gui) == 0
-                || gui.hwndActive != hwnd
-                || !gui.hwndCapture.is_null()
-                || !gui.hwndMoveSize.is_null()
-                || !gui.hwndMenuOwner.is_null()
-            {
+            if pid == std::process::id() {
+                return Err("Vayun has focus. Return to the target window before requesting a read.");
+            }
+            if thread == 0 || pid == 0 || GetGUIThreadInfo(thread, &mut gui) == 0 || gui.hwndActive != hwnd {
+                return Err("The active Windows input queue does not confirm the foreground window.");
+            }
+            if !gui.hwndCapture.is_null() || !gui.hwndMoveSize.is_null() || !gui.hwndMenuOwner.is_null() {
                 return Err(BUSY);
             }
             let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
             if !(1..4095).contains(&len) {
-                return Err(STALE);
+                return Err("The foreground window has no usable native title.");
             }
             (hwnd, len as usize)
         };
         let title = String::from_utf16(&buf[..length]).map_err(|_| STALE)?;
+        // Optional extra constraint for isolated Windows runs. A focus switch
+        // must never permit even a read of a different foreground application.
+        if let Some(only) = std::env::var_os("VAYUN_FOREGROUND_PID") {
+            if only.to_str().and_then(|id| id.parse::<u32>().ok()) != Some(pid) {
+                return Err("The foreground process changed. No access to this window.");
+            }
+        }
         let app = process_name(pid)?;
         let rect = bounds(hwnd)?;
         let frame = frame(hwnd)?;
@@ -187,7 +278,7 @@ impl Foreground {
 
     pub(super) fn check(&self) -> Result<()> {
         if &Self::get()? != self {
-            return Err(STALE);
+            return Err("Foreground window identity, focus or geometry changed during the operation.");
         }
         Ok(())
     }
@@ -201,7 +292,7 @@ impl Foreground {
             y.checked_add(height).ok_or(STALE)?,
         ];
         if self.rect != rect && self.frame != rect {
-            return Err(STALE);
+            return Err("Capture coordinates do not match the foreground window or compositor frame.");
         }
         Ok(())
     }
@@ -275,24 +366,62 @@ impl Guard {
     pub(super) fn check(&self) -> Result<()> {
         self.check_window()?;
         let mut pid = 0;
-        // SAFETY: WindowFromPoint and GetAncestor take value arguments;
+        // SAFETY: WindowFromPhysicalPoint and GetAncestor take value arguments;
         // the PID output is a writable u32. Never re-focus another window.
         unsafe {
             let recipient = if let Some([x, y]) = self.point {
-                WindowFromPoint(POINT { x, y })
+                WindowFromPhysicalPoint(POINT { x, y })
             } else {
                 self.window.focus as HWND
             };
             if recipient.is_null()
+                || IsWindowEnabled(recipient) == 0
                 || GetAncestor(recipient, GA_ROOT) as usize != self.window.hwnd
                 || GetWindowThreadProcessId(recipient, &mut pid) == 0
                 || pid != self.window.pid
             {
-                return Err(STALE);
+                return Err("The input recipient is unavailable or outside the approved window.");
             }
         }
         if input_tick()? != self.tick {
             return Err(BUSY);
+        }
+        Ok(())
+    }
+
+    pub(super) fn move_pointer(self, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        let [x, y] = self.point.ok_or(STALE)?;
+        check_integrity(self.window.pid)?;
+        let bounds = desktop_bounds()?;
+        let [dx, dy] = normalized_pointer([x, y], bounds)?;
+        let event = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    ..Default::default()
+                },
+            },
+        };
+        self.check()?;
+        if desktop_bounds()? != bounds || input_tick()? != self.tick {
+            return Err(BUSY);
+        }
+        check_cancel(cancel)?;
+        let mut actual = POINT::default();
+        // SAFETY: send precisely one move-only INPUT with normal UIPI
+        // enforcement. No button/key flags, drag or automatic retry.
+        unsafe {
+            if SendInput(1, &event, size_of::<INPUT>() as i32) != 1
+                || GetPhysicalCursorPos(&mut actual) == 0
+                || [actual.x, actual.y] != [x, y]
+                || GetForegroundWindow() as usize != self.window.hwnd
+            {
+                return Err(MOVEMENT_UNKNOWN);
+            }
         }
         Ok(())
     }

@@ -23,6 +23,7 @@ use std::{
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
 const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
+const BLOCKED: &str = "Window, focus or input state changed before dispatch. No input was sent.";
 const MAX_LINE: usize = 12 * 1024 * 1024;
 const TIMEOUT_MS: u64 = 6_000;
 
@@ -48,7 +49,7 @@ fn write_loop(mut input: impl Write, queue: Receiver<Packet>, failures: SyncSend
     while let Ok(packet) = queue.recv() {
         let sent = (|| {
             if let Some(guard) = packet.guard {
-                guard.check()?;
+                guard.check().map_err(|_| BLOCKED)?;
             }
             if Instant::now() >= packet.deadline {
                 return Err(UNAVAILABLE);
@@ -96,6 +97,29 @@ fn read_loop(output: impl Read, replies: SyncSender<Result<Value>>) {
     }
 }
 
+fn driver_command(exe: &Path, dir: &Path) -> Command {
+    let mut command = Command::new(exe);
+    // No inherited provider secrets or Python search paths. The driver
+    // resolves its helpers relative to its own assembly.
+    command
+        .current_dir(dir)
+        .env_clear()
+        // The driver draws an extra topmost cursor over the observed window.
+        // Keep the real pointer and Vayun task UI visible. Never exempt any
+        // overlay from the foreground validator, including our own driver.
+        .env("COMPUTER_USE_POINTER", "0")
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for key in ["SystemRoot", "SystemDrive", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+}
+
 impl Driver {
     pub(super) fn start(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
         Self::connect(exe, cancelled, true)
@@ -104,23 +128,9 @@ impl Driver {
     pub(super) fn connect(exe: &Path, cancelled: &Arc<AtomicBool>, allow_input: bool) -> Result<Self> {
         let dir = exe.parent().ok_or(UNAVAILABLE)?;
         if !exe.is_absolute() || !exe.is_file() || !dir.join("computer-use-capture.exe").is_file() {
-            return Err(UNAVAILABLE);
+            return Err("The packaged Windows driver or its window capture helper is missing.");
         }
-        let mut command = Command::new(exe);
-        // No inherited provider secrets or Python search paths. The driver
-        // resolves its helpers relative to its own assembly.
-        command
-            .current_dir(dir)
-            .env_clear()
-            .creation_flags(0x0800_0000)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LOCALAPPDATA", "USERPROFILE"] {
-            if let Some(value) = std::env::var_os(key) {
-                command.env(key, value);
-            }
-        }
+        let mut command = driver_command(exe, dir);
         check_cancel(cancelled)?;
         let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
         let job = crate::bridge_job::attach_or_stop(&mut child).map_err(|_| UNAVAILABLE)?;
@@ -168,7 +178,7 @@ impl Driver {
                 .iter()
                 .all(|name| capabilities.iter().any(|v| v.as_str() == Some(*name))))
         {
-            return Err(UNAVAILABLE);
+            return Err("The Windows driver did not negotiate the required protocol 6 capabilities.");
         }
         Ok(driver)
     }
@@ -181,7 +191,28 @@ impl Driver {
     }
 
     fn call(&mut self, method: &str, params: Value, guard: Option<Guard>, cancel: &Arc<AtomicBool>) -> Result<Value> {
-        let reply = self.exchange(method, params, guard, cancel);
+        // Give a useful stage without copying an untrusted error, caption,
+        // typed text, token, or screenshot out of the driver.
+        let failed = match method {
+            "hello" => "Windows driver handshake failed.",
+            "begin" if params["mode"] == "write" => "The driver rejected preparation of the approved input.",
+            "begin" => "The driver could not open the requested window read.",
+            "inspect" if params["query"]["kind"] == "applications" => "The driver rejected the exact title lookup.",
+            "inspect" => "The driver rejected the window catalogue query.",
+            "capture" => "The driver could not capture the approved foreground window.",
+            "finish" => "The driver could not close the current operation.",
+            _ => INVALID,
+        };
+        let reply =
+            self.exchange(method, params, guard, cancel).map_err(
+                |reason| {
+                    if reason == INVALID {
+                        failed
+                    } else {
+                        reason
+                    }
+                },
+            );
         if reply.is_err() {
             self.retired = true;
         }
@@ -282,7 +313,7 @@ impl Driver {
         )?;
         if reply["target"] != *target || token(&reply["operation"]).is_err() {
             self.retired = true;
-            return Err(INVALID);
+            return Err("The driver returned a different operation or target binding.");
         }
         Ok(token(&reply["operation"])?.to_owned())
     }
@@ -291,7 +322,7 @@ impl Driver {
         let reply = self.call("finish", json!({"operation":operation}), None, cancel)?;
         if reply["cleanup"] != "complete" || reply.get("foregroundPending").is_some() {
             self.retired = true;
-            return Err(INVALID);
+            return Err("The driver could not verify operation cleanup.");
         }
         Ok(())
     }
@@ -346,7 +377,13 @@ impl Driver {
         let command = json!({"kind":"global_input", "primitiveId":"global",
             "target":target, "foreground":false});
         let params = json!({"operation":operation, "step":1, "command":command});
-        let reply = self.call("execute", params, Some(guard), cancel).map_err(|_| UNKNOWN)?;
+        let reply = self.call("execute", params, Some(guard), cancel).map_err(|reason| {
+            if reason == BLOCKED {
+                BLOCKED
+            } else {
+                UNKNOWN
+            }
+        })?;
         self.finish(&operation, cancel).map_err(|_| UNKNOWN)?;
         if !confirmed(&reply, &target) {
             self.retired = true;
@@ -359,6 +396,13 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drivers_extra_cursor_cannot_cover_the_observed_window() {
+        let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
+        let setting = cmd.get_envs().find(|(key, _)| *key == "COMPUTER_USE_POINTER");
+        assert_eq!(setting.and_then(|(_, v)| v), Some(std::ffi::OsStr::new("0")));
+    }
 
     #[test]
     fn cancellation_after_queueing_prevents_a_pipe_write() {

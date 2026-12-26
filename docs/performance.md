@@ -2,6 +2,18 @@
 
 # Local execution and performance
 
+## Foreground Drive on Windows
+
+The [foreground measurements](../qa/foreground/README.md) separate first
+launch of a new release, new processes started from an already-used file,
+warm operations, and an authorized visible-window MCP check. In the accepted
+build the first scripted task took 2.777 s, including 2.763 s until process
+creation returned. The in-process Drive worker avoids a new bridge process
+for each task. The first approved read still starts the Windows driver.
+Warm foreground actions include the test client's stability and approval
+checks. Some repeated operations and working-set samples increased. Keep
+the worker opt-in while the full compatibility and performance gates are open.
+
 ## Agent and Desktop Driver on Windows
 
 The [Agent and driver measurements](../qa/native-agent/README.md) cover

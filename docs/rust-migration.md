@@ -6,6 +6,29 @@
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Do not begin the next removal until the previous stage passes every release gate.
 
+### Windows foreground Drive
+
+For a local Windows build run `scripts/build-windows-app.ps1 -WithRuntime -NativeDrive`
+after staging the runtime. This uses `src-tauri/native-release.toml` and
+the `native-drive` Cargo feature. To select the preview, set
+`VAYUN_NATIVE_DRIVE=1` **only for the desktop process** and leave
+`VAYUN_NATIVE_AGENT` unset. Restart normally to return to the full backend.
+No stored profile changes are required.
+
+At admission, foreground Drive can use the Rust worker when MCP is on,
+the model is configured, and Private, background input, voice, early
+start, Decision and external task policy are off. Demo and Handoff retain
+their original paths. There is no switch or replay after an action fails.
+The worker supports foreground window images, pointer moves, clicks, keys
+and single-line typing. It needs a fresh read before each input. Even a
+click-through window above the target may prevent a read.
+
+Keep this opt-in. The preview cannot run element-based batches, scroll,
+drag, or monitor human activity continuously between commands. It checks
+focus, physical coordinates, input activity and image consistency before
+dispatch. The full backend remains available for normal work.
+See the [acceptance report](../qa/foreground/README.md).
+
 ## What counts as 100% Rust
 
 Write all our production code in Rust, including the Windows UI, MCP server, agent, driver,

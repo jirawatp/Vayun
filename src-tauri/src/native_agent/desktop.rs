@@ -99,7 +99,7 @@ impl Desktop {
 #[cfg(any(windows, test))]
 mod protocol;
 #[cfg(windows)]
-use protocol::{Action, Image, Input, STALE};
+use protocol::{Action, Dispatch, Image, Input, STALE};
 
 #[cfg(windows)]
 struct Observation {
@@ -144,9 +144,9 @@ impl Desktop {
             )})]),
             Action::Read(app) => self.read(Foreground::get()?, app, cancelled),
             Action::Write(app, input) => {
-                let previous = seen.ok_or(STALE)?;
+                let previous = seen.ok_or("Input requires a fresh approved window read.")?;
                 if previous.app.as_deref() != app {
-                    return Err(STALE);
+                    return Err("The input app differs from the last approved read.");
                 }
                 self.write(previous, app, input, cancelled)
             }
@@ -210,17 +210,17 @@ impl Desktop {
         // further input during these checks invalidates the action.
         let target = driver.resolve(&guard.window, app, cancel)?;
         if target != seen.binding {
-            return Err(STALE);
+            return Err("The window binding changed since the approved read. Read it again.");
         }
         guard.check_window()?;
         let (image, _) = driver.capture(&target, cancel)?;
         if !image.matches(&seen.image) {
-            return Err(STALE);
+            return Err("Window pixels or geometry changed since the approved read. Read it again.");
         }
-        let (intent, point) = image.intent(target, input, app.is_some())?;
-        let guard = guard.with_point(point);
-        guard.check()?;
-        driver.dispatch(intent, guard, cancel)?;
+        match image.intent(target, input, app.is_some())? {
+            Dispatch::Move(point) => guard.with_point(Some(point)).move_pointer(cancel)?,
+            Dispatch::Driver(intent, point) => driver.dispatch(intent, guard.with_point(point), cancel)?,
+        }
         Ok(vec![
             json!({"type":"text","text":"Input dispatched. Read the window again to verify its effect."}),
         ])

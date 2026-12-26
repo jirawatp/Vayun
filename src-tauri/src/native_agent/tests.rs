@@ -165,6 +165,41 @@ fn duplicate_json_keys_do_not_enter_the_queue() {
 }
 
 #[test]
+fn cold_drive_cannot_touch_the_process_backend_or_skip_point_safety() {
+    use crate::agent::Agent;
+    let (tx, rx) = mpsc::channel();
+    let agent = Agent::new(
+        || panic!("a native task must not touch the old bridge"),
+        Arc::new(move |line| {
+            let _ = tx.send(parse_json(line.as_bytes()).unwrap());
+        }),
+    )
+    .with_drive(|| {
+        Some(invocation(
+            std::path::Path::new("absent"),
+            &crate::settings::Settings {
+                model: crate::model_ref::ModelRef::parse("ollama/drive").unwrap(),
+                ..Default::default()
+            },
+            false,
+            false,
+        ))
+    });
+    let receive = || rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+    agent.send(&drive().to_string());
+    assert_eq!(receive()["type"], "thinking");
+    agent.send(&step("point", "computer.point((100, 100))").to_string());
+    let refused = receive();
+    assert_eq!(refused["outcome"], "not_run");
+    assert!(refused["note"].as_str().unwrap().contains("observation"));
+    agent.send(&step("read", "computer.read()").to_string());
+    assert_eq!(receive()["type"], "confirm");
+    agent.send(&json!({"dir":"command","type":"stop","task":"t"}).to_string());
+    assert_eq!(receive()["outcome"], "stopped");
+    assert_eq!(receive()["type"], "stopped");
+}
+
+#[test]
 fn app_backend_finishes_drive_without_an_interpreter() {
     use crate::agent::Agent;
     let (tx, rx) = mpsc::channel();

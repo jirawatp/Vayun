@@ -18,6 +18,8 @@ required-features = ["mcp-launcher"]
 
 [features]
 mcp-launcher = []
+# Windows build that runs foreground MCP Drive inside the app.
+native-drive = []
 # Only for the paced offline timing harness. Never enabled by the shipping build.
 mcp-profiler = ["mcp-launcher"]
 

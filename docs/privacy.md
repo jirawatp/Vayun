@@ -7,6 +7,23 @@ This page describes what Vayun sends, to whom, and what it keeps on your compute
 
 ## Optional Rust Agent on Windows
 
+Windows builds with the `native-drive` feature also accept the process-only
+switch `VAYUN_NATIVE_DRIVE=1` when starting the desktop app. It selects
+the foreground worker for eligible Drive sessions only. The planner and
+Handoff keep their existing settings. The worker receives no provider key.
+A pointer move uses one absolute Win32 mouse event, with no button event.
+Clicks and text still use the bundled driver. Both require an approved,
+unchanged window image. The optional `VAYUN_FOREGROUND_PID` constraint
+restricts this worker to one process. It cannot grant permission.
+
+The manual [Windows check](../qa/foreground/README.md) uses an isolated
+temporary profile under `build/`. Its test window records its own geometry,
+initial cursor position, focus and event counters there. It compares
+characters in memory and never writes typed text or screenshots. The
+client writes timings and image dimensions to `build/real-foreground.json`.
+It connects to a local MCP process only. Closing the test deletes the
+temporary profile on a normal exit. A crash can leave the directory behind.
+
 The development switch `VAYUN_NATIVE_AGENT=1` selects an in-process backend.
 It does not change your saved settings. Drive asks before sharing a foreground
 window image and a short caption with the requesting MCP client. Each proposed

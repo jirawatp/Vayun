@@ -181,6 +181,29 @@ fn invocation_for(settings: &Settings, dir: &std::path::Path, env_fake: bool, wi
     invocation
 }
 
+/// Only explicit, plain foreground Drive tasks can use this adapter. Other
+/// tasks keep the full backend including batch, voice, and Decision support.
+fn foreground_drive(settings: &Settings, demo: bool, policy: bool) -> bool {
+    defer_bridge(settings, demo)
+        && !settings.private_mode
+        && !settings.background_input
+        && !settings.local_decision_model
+        && !settings.decision_vision
+        && !policy
+}
+
+fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
+    let settings = app.state::<Core>().store.load();
+    if !foreground_drive(&settings, demo_from_env(), std::env::var_os("VAYUN_TASK_POLICY").is_some()) {
+        return None;
+    }
+    let dir = bridge_dir(app.path().resource_dir().ok());
+    // A Drive worker has no model service. It only needs the packaged driver.
+    let mut invocation = crate::native_agent::invocation(&dir, &settings, false, false);
+    invocation.env.clear();
+    Some(invocation)
+}
+
 fn bridge_invocation(app: &AppHandle) -> Invocation {
     let settings = app.state::<Core>().store.load();
     let dir = bridge_dir(app.path().resource_dir().ok());
@@ -2355,7 +2378,17 @@ pub fn run() {
             });
             let invocation_handle = handle.clone();
             let invocation = move || bridge_invocation(&invocation_handle);
-            let agent = Arc::new(hands::new_agent(invocation, sink, hands_on_main(&handle)));
+            let agent = hands::new_agent(invocation, sink, hands_on_main(&handle));
+            let agent = if cfg!(all(windows, feature = "native-drive"))
+                && std::env::var_os("VAYUN_NATIVE_AGENT").is_none()
+                && std::env::var("VAYUN_NATIVE_DRIVE").as_deref() == Ok("1")
+            {
+                let drive_handle = handle.clone();
+                agent.with_drive(move || drive_invocation(&drive_handle))
+            } else {
+                agent
+            };
+            let agent = Arc::new(agent);
             let (commands, queue) = mpsc::channel::<String>();
             let worker = agent.clone();
             std::thread::spawn(move || queue.iter().for_each(|line| worker.send(&line)));
@@ -2637,6 +2670,26 @@ mod tests {
         let alpha = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3];
         let corners = [alpha(0, 0), alpha(w - 1, 0), alpha(0, h - 1), alpha(w - 1, h - 1)];
         (corners.into_iter().max().unwrap(), rgba.chunks(4).any(|pixel| pixel[3] == 255))
+    }
+
+    #[test]
+    fn only_plain_foreground_drive_can_select_the_in_process_worker() {
+        let base = Settings { mcp_enabled: true, ..configured_model() };
+        assert!(foreground_drive(&base, false, false));
+        assert!(!foreground_drive(&base, false, true));
+        assert!(!foreground_drive(&base, true, false));
+        for excluded in [
+            Settings { local_decision_model: true, ..base.clone() },
+            Settings { decision_vision: true, ..base.clone() },
+            Settings { private_mode: true, ..base.clone() },
+            Settings { background_input: true, ..base.clone() },
+            Settings { early_start: true, ..base.clone() },
+            Settings { mic_on: true, ..base.clone() },
+            Settings { voice_on: Some(true), ..base.clone() },
+            Settings { mcp_enabled: false, ..base.clone() },
+        ] {
+            assert!(!foreground_drive(&excluded, false, false));
+        }
     }
 
     fn configured_model() -> Settings {

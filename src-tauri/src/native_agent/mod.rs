@@ -172,6 +172,11 @@ pub(crate) fn offline_stdio(args: &[std::ffi::OsString]) -> i32 {
     if args == ["--probe-driver"] {
         return i32::from(desktop::Desktop::probe().is_err());
     }
+    if std::env::var_os("VAYUN_BENCH_CLOCK").is_some() {
+        if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            diagnostic!("native-entry-ns {}", now.as_nanos());
+        }
+    }
     if args != ["--fake", "--step-delay", "0", "--confirm-all"] {
         return 2;
     }

@@ -1,6 +1,6 @@
 # Build the Windows executable with anonymous Rust source locations.
 # The installer also stages its runtime. Demo provides its own standard-library runtime.
-param([switch]$WithRuntime)
+param([switch]$WithRuntime, [switch]$NativeDrive)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\windows-rustflags.ps1"
@@ -32,7 +32,12 @@ if ((Split-Path -Leaf $Staged) -eq 'openskydive_bridge' -and (Test-Path -Literal
 Push-Location $Root
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
-    npm run tauri -- build --no-bundle @Options
+    if ($NativeDrive) {
+        $profile = Join-Path $Root 'src-tauri/native-release.toml'
+        npm run tauri -- build --no-bundle @Options --features native-drive -- --config $profile
+    } else {
+        npm run tauri -- build --no-bundle @Options
+    }
     if ($LASTEXITCODE) { throw "Windows release build failed." }
     if ($WithRuntime) {
         $Python = Join-Path $Root 'build/runtime/python.exe'

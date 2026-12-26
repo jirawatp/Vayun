@@ -16,7 +16,7 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
-from time import perf_counter_ns
+from time import perf_counter_ns, time_ns
 
 
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / "qa/bench_mcp_handoff.py").is_file())
@@ -47,6 +47,7 @@ def command(home, rust):
     env.update(OTEL_SDK_DISABLED="true", VAYUN_BRIDGE_DIR=str(home / "absent"))
     if rust is not None:
         runtime = "native"
+        env["VAYUN_BENCH_CLOCK"] = "1"
         argv = [str(rust.resolve(strict=True)), "--native-bridge"]
     else:
         # Prefer the standalone interpreter to avoid the Windows venv redirector.
@@ -186,13 +187,24 @@ async def exercise(process, launch, runtime, drive_only):
 
 async def trial(home, rust, drive_only):
     runtime, argv, env = command(home, rust)
+    wall = time_ns()
     launch = perf_counter_ns()
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+        stderr=subprocess.PIPE if rust else subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    created = elapsed(launch)
     try:
         async with asyncio.timeout(60):
             report = await exercise(process, launch, runtime, drive_only)
+        if rust:
+            report["process_create_ms"] = created
+            # The optional child clock is emitted only in offline benchmark mode.
+            # Never persist raw diagnostics or a wall-clock timestamp.
+            marker = await process.stderr.readline()
+            if marker.startswith(b"native-entry-ns ") and marker[16:].strip().isdigit():
+                delta = (int(marker[16:]) - wall) / 1_000_000
+                if 0 <= delta <= report["cold_ms"]["first_response"]:
+                    report["entry_ms"] = delta
         return dict(runtime=runtime, **report)
     finally:
         if process.returncode is None:

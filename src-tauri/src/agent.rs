@@ -14,6 +14,7 @@ pub type ExitHook = Arc<dyn Fn() + Send + Sync>;
 
 struct Running {
     backend: Box<dyn AgentBackend>,
+    native: bool,
     alive: Arc<AtomicBool>,
     /// Whether cloud voice was turned on in this process, so that it can hear a sentence to its end.
     listens: bool,
@@ -35,6 +36,7 @@ fn turns_voice_on(command: &serde_json::Value) -> bool {
 
 pub struct Agent {
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
+    drive: Option<Box<dyn Fn() -> Option<Invocation> + Send + Sync>>,
     sink: Sink,
     tracker: Arc<Mutex<TaskTracker>>,
     running: Arc<Mutex<Option<Running>>>,
@@ -51,6 +53,7 @@ impl Agent {
     pub fn new(invocation: impl Fn() -> Invocation + Send + Sync + 'static, sink: Sink) -> Self {
         Self {
             invocation: Box::new(invocation),
+            drive: None,
             sink,
             tracker: Arc::new(Mutex::new(TaskTracker::default())),
             running: Arc::default(),
@@ -59,6 +62,13 @@ impl Agent {
             stale: AtomicBool::new(false),
             exit_hook: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Choose the Windows foreground backend once at task admission. No
+    /// switching or replay while the current backend owns a live task.
+    pub(crate) fn with_drive(mut self, route: impl Fn() -> Option<Invocation> + Send + Sync + 'static) -> Self {
+        self.drive = Some(Box::new(route));
+        self
     }
 
     /// Calls `hook` each time the current bridge process exits or closes its output.
@@ -86,6 +96,25 @@ impl Agent {
         if !self.is_busy() && self.stale.swap(false, Ordering::SeqCst) {
             self.replace(opening);
         }
+        let idle = !self.is_busy();
+        let route = idle
+            && self.drive.is_some()
+            && (opening || matches!(command["type"].as_str(), Some("drive" | "start" | "follow_up")));
+        let native = if route && command["type"] == "drive" {
+            self.drive.as_ref().and_then(|select| select())
+        } else {
+            None
+        };
+        if route
+            && self
+                .running
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|r| r.native != native.is_some())
+        {
+            self.replace(opening);
+        }
         self.tracker.lock().unwrap().sent(line);
         let mut running = self.running.lock().unwrap();
         // Only the bridge that heard a sentence's first words gets the rest of it.
@@ -93,7 +122,7 @@ impl Agent {
             drop(running);
             return self.withdraw();
         }
-        if let Err(error) = self.ensure_running(&mut running, &self.invocation) {
+        if let Err(error) = self.ensure_running(&mut running, || native.unwrap_or_else(|| (self.invocation)())) {
             return self.fail(&format!("Couldn't start the agent: {error}"));
         }
         if let Some(started) = running.as_mut() {
@@ -240,7 +269,12 @@ impl Agent {
         } else {
             Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
         };
-        Ok(Running { backend, alive, listens: false })
+        Ok(Running {
+            backend,
+            native: crate::native_agent::selected(invocation),
+            alive,
+            listens: false,
+        })
     }
 }
 
