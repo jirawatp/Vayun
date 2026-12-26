@@ -43,11 +43,17 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prior", type=Path)
     parser.add_argument("native", type=Path)
+    parser.add_argument("--decision", action="store_true",
+                        help="also run all three decision cases when both previews support choose")
     args = parser.parse_args()
-    paths = {k: p.resolve(strict=True) for k, p in vars(args).items()}
+    paths = {k: getattr(args, k).resolve(strict=True) for k in ("prior", "native")}
     handoff.BUILD.mkdir(exist_ok=True)
     higher = await pair("drive", drive.trial, lambda data: drive_metrics(data, True), paths)
     higher += await pair("handoff", handoff.trial, handoff_metrics, paths)
+    if args.decision:
+        import bench_mcp_decision as decision
+        from compare_mcp_decision import metrics as decision_metrics
+        higher += await pair("decision", decision.trial, lambda data: decision_metrics(data, True), paths)
     if higher:
         raise SystemExit("Some common-operation counters increased. Keep the comparison separate from release gates.")
 

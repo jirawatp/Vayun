@@ -1,0 +1,17 @@
+# Build only the opt-in stdio executable. Leave the desktop app and installer untouched.
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\windows-rustflags.ps1"
+$root = Split-Path -Parent $PSScriptRoot
+$before = $env:CARGO_ENCODED_RUSTFLAGS
+Push-Location $root
+try {
+    $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
+    # The standalone executable has room to optimize the protocol code for latency.
+    cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features mcp-launcher --bin vayun-mcp --config src-tauri/native-release.toml --config profile.release.package.vayun.opt-level=2
+    if ($LASTEXITCODE) { throw "Native MCP launcher build failed." }
+    & bridge/.venv/Scripts/python.exe -I -B scripts/check_windows_paths.py src-tauri/target/release/vayun-mcp.exe
+    if ($LASTEXITCODE) { throw "Native MCP launcher path check failed." }
+} finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $before
+    Pop-Location
+}

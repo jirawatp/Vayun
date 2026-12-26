@@ -1,5 +1,6 @@
 [package]
 name = "vayun"
+default-run = "vayun"
 version = "0.3.0"
 description = "A glass overlay that lets an agent operate your computer"
 edition = "2021"
@@ -9,7 +10,15 @@ license = "Apache-2.0"
 name = "vayun_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Explicit opt-in only. An MCP host starts this binary directly, without starting
+# the desktop UI or another launcher process.
+[[bin]]
+name = "vayun-mcp"
+path = "src/mcp_main.rs"
+required-features = ["mcp-launcher"]
+
 [features]
+mcp-launcher = ["native-mcp-drive"]
 # Experimental stdio servers. The packaged build stays unchanged.
 native-mcp-drive = ["native-mcp-handoff"]
 native-mcp-handoff = ["dep:regex", "dep:icu_normalizer", "dep:socket2", "dep:ring"]

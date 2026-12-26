@@ -1,4 +1,4 @@
-//! Bounded stdio and authenticated local socket. Readers only enqueue frames.
+//! Bounded stdio and authenticated local socket. Readers dispatch one complete frame at a time.
 //! A new connection can never inherit a queued reply from a previous one.
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -6,7 +6,7 @@ use socket2::{Domain, Socket, Type};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::path::PathBuf;
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,26 +17,56 @@ const DRIVE_REPLY: u64 = 8 * 1024 * 1024 + 64 * 1024;
 pub(super) const UNAVAILABLE: &str = "Vayun is not running, or MCP is off in Settings";
 const REFUSED: &str = "Vayun refused the connection. Restart it or re-enable MCP in Settings.";
 
-pub(super) enum Input {
-    Client(Vec<u8>),
+pub(super) enum Input<'a> {
+    Client(&'a [u8]),
     Eof,
     Opened(Result<Link, &'static str>),
-    App(u64, Vec<u8>),
+    App(u64, &'a [u8]),
     Closed(u64),
 }
 
-pub(super) type Sender = SyncSender<Input>;
+// Blocking readers must not keep the server (and therefore its socket and
+// connection request sender) alive after stdin closes.
+pub(super) struct Sender(std::sync::Weak<super::Dispatcher<io::Stdout>>);
 
-fn line(reader: &mut impl BufRead, max: u64) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader.take(max).read_until(b'\n', &mut bytes).ok()?;
+impl Sender {
+    pub(super) fn new(owner: &Arc<super::Dispatcher<io::Stdout>>) -> Self {
+        Self(Arc::downgrade(owner))
+    }
+
+    fn send(&self, input: Input<'_>) -> Result<(), ()> {
+        self.0.upgrade().ok_or(())?.send(input)
+    }
+}
+
+// Release large buffers after use so an idle client doesn't retain a screenshot.
+fn line<'a>(reader: &mut impl BufRead, max: u64, bytes: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+    bytes.clear();
+    if bytes.capacity() > 8192 {
+        *bytes = Vec::new();
+    }
+    reader.take(max).read_until(b'\n', bytes).ok()?;
     bytes.ends_with(b"\n").then_some(bytes)
+}
+
+// A panic during dispatch poisons the mutex. Wake the timer even if it was
+// waiting indefinitely, so the process fails closed instead of hanging.
+impl Drop for Sender {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let Some(owner) = self.0.upgrade() else { return };
+            let mut state = owner.state.lock().unwrap_or_else(|err| err.into_inner());
+            state.finished = Some(Err(io::Error::other("MCP reader stopped")));
+            owner.wake.notify_one();
+        }
+    }
 }
 
 pub(super) fn stdin(tx: Sender) -> io::Result<()> {
     std::thread::Builder::new().spawn(move || {
         let mut source = io::stdin().lock();
-        while let Some(bytes) = line(&mut source, LIMIT) {
+        let mut buffer = Vec::new();
+        while let Some(bytes) = line(&mut source, LIMIT, &mut buffer) {
             if tx.send(Input::Client(bytes)).is_err() {
                 return;
             }
@@ -90,9 +120,8 @@ fn prepare() -> Option<Socket> {
 }
 
 /// One reader for the lifetime of this process. No polling while idle. The
-/// main loop remains available for EOF and cancellation during authentication.
-pub(super) fn connector(tx: Sender, drive: bool) -> io::Result<SyncSender<u64>> {
-    let (open, requests) = std::sync::mpsc::sync_channel(1);
+/// stdin reader remains available for EOF and cancellation during authentication.
+pub(super) fn connector(tx: Sender, drive: bool, requests: Receiver<u64>) -> io::Result<()> {
     let mut socket = prepare();
     std::thread::Builder::new().spawn(move || {
         while let Ok(generation) = requests.recv() {
@@ -100,22 +129,27 @@ pub(super) fn connector(tx: Sender, drive: bool) -> io::Result<SyncSender<u64>> 
             let (link, mut reader) = match Link::open(generation, socket.take(), deadline) {
                 Ok(pair) => pair,
                 Err(reason) => {
-                    let _ = tx.send(Input::Opened(Err(reason)));
+                    if tx.send(Input::Opened(Err(reason))).is_err() {
+                        return;
+                    }
                     continue;
                 }
             };
             if tx.send(Input::Opened(Ok(link))).is_err() {
                 return;
             }
-            while let Some(bytes) = line(&mut reader, if drive { DRIVE_REPLY } else { LIMIT }) {
+            let mut buffer = Vec::new();
+            while let Some(bytes) = line(&mut reader, if drive { DRIVE_REPLY } else { LIMIT }, &mut buffer) {
                 if tx.send(Input::App(generation, bytes)).is_err() {
                     return;
                 }
             }
-            let _ = tx.send(Input::Closed(generation));
+            if tx.send(Input::Closed(generation)).is_err() {
+                return;
+            }
         }
     })?;
-    Ok(open)
+    Ok(())
 }
 
 impl Link {
@@ -187,8 +221,10 @@ mod tests {
     #[test]
     fn only_complete_bounded_frames_cross_the_pipe() {
         let mut data = &b"o\n1234\n"[..];
-        assert_eq!(line(&mut data, 2).unwrap(), b"o\n");
-        assert!(line(&mut data, 4).is_none());
-        assert!(line(&mut &b"{}"[..], 100).is_none());
+        let mut buffer = Vec::with_capacity(1024 * 32);
+        assert_eq!(line(&mut data, 2, &mut buffer).unwrap(), b"o\n");
+        assert!(buffer.capacity() <= 8192);
+        assert!(line(&mut data, 4, &mut buffer).is_none());
+        assert!(line(&mut &b"{}"[..], 100, &mut buffer).is_none());
     }
 }

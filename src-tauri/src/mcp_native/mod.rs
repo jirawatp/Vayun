@@ -13,7 +13,7 @@ use forms::{Forms, Output};
 use rpc::{error, fail, ok, result, Tool};
 use serde_json::{json, Value};
 use std::io::{self, Write};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use transport::{Input, Link, UNAVAILABLE};
 
@@ -70,41 +70,136 @@ pub(super) fn entry(args: &[String]) -> Option<i32> {
 }
 
 fn run(scope: Scope) -> io::Result<()> {
-    let (tx, rx) = mpsc::sync_channel(4);
-    transport::stdin(tx.clone())?;
-    let mut server = Server::new(
-        transport::connector(tx, scope.drive)?,
-        io::stdout().lock(),
-        scrub::Scrubber::new(),
-    );
+    let (open, requests) = mpsc::sync_channel(1);
+    let mut server = Server::new(open, io::stdout(), scrub::Scrubber::new());
     server.scope = scope;
-    loop {
-        server.expire(Instant::now())?;
-        let input = if let Some(at) = server.deadline() {
-            match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                Ok(input) => input,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        } else {
-            match rx.recv() {
-                Ok(input) => input,
-                Err(_) => break,
-            }
-        };
-        match input {
-            Input::Client(bytes) => server.client(&bytes)?,
-            Input::Eof => break,
-            Input::Opened(result) => server.opened(result)?,
-            Input::App(generation, bytes) if server.connected(generation) => match serde_json::from_slice(&bytes) {
-                Ok(rpc::Frame(value)) => server.app(value)?,
-                Err(_) => server.disconnected()?,
-            },
-            Input::Closed(generation) if server.connected(generation) => server.disconnected()?,
-            _ => {} // Stale socket.
+    let dispatcher = Arc::new(Dispatcher::new(server));
+    transport::connector(transport::Sender::new(&dispatcher), scope.drive, requests)?;
+    transport::stdin(transport::Sender::new(&dispatcher))?;
+    dispatcher.wait()
+}
+
+// The two readers do their blocking reads and authentication outside the lock.
+// Dispatch a complete frame on the thread that already has it. One lock keeps
+// state transitions, socket writes and stdio replies in order, with backpressure
+// at the reader instead of buffering additional screenshots in a channel.
+struct Dispatcher<W> {
+    state: Mutex<DispatchState<W>>,
+    wake: Condvar,
+}
+
+struct DispatchState<W> {
+    server: Server<W>,
+    finished: Option<io::Result<()>>,
+    alarm: Option<Instant>,
+}
+
+impl<W: Write> Dispatcher<W> {
+    fn new(server: Server<W>) -> Self {
+        Self {
+            state: Mutex::new(DispatchState {
+                server,
+                finished: None,
+                alarm: None,
+            }),
+            wake: Condvar::new(),
         }
     }
-    Ok(())
+
+    fn send(&self, input: Input<'_>) -> Result<(), ()> {
+        let mut state = self.state.lock().map_err(|_| ())?;
+        if state.finished.is_some() {
+            return Err(());
+        }
+        let done = match input {
+            Input::Eof => Some(Ok(())),
+            frame => state.server.dispatch(frame).err().map(Err),
+        };
+        if done.is_some() {
+            state.finished = done;
+            self.wake.notify_one();
+            return Err(());
+        }
+        // A cancelled request need not disarm an earlier alarm. Reuse it for
+        // subsequent requests and only wake the timer for a tighter deadline.
+        if state
+            .server
+            .deadline()
+            .is_some_and(|at| state.alarm.is_none_or(|old| at < old))
+        {
+            self.wake.notify_one();
+        }
+        Ok(())
+    }
+
+    fn wait(&self) -> io::Result<()> {
+        let failed = |_| io::Error::other("MCP reader stopped");
+        let mut state = self.state.lock().map_err(failed)?;
+        loop {
+            if let Some(done) = &mut state.finished {
+                return std::mem::replace(done, Ok(()));
+            }
+            state.alarm = state.server.deadline();
+            state = match state.alarm {
+                None => self.wake.wait(state).map_err(failed)?,
+                Some(at) => {
+                    let now = Instant::now();
+                    if now >= at {
+                        if let Err(err) = state.server.expire(now) {
+                            state.finished = Some(Ok(()));
+                            return Err(err);
+                        }
+                        continue;
+                    }
+                    self.wake
+                        .wait_timeout(state, at - now)
+                        .map_err(|_| io::Error::other("MCP reader stopped"))?
+                        .0
+                }
+            };
+        }
+    }
+}
+
+impl<W: Write> Server<W> {
+    fn expire_due(&mut self) -> io::Result<()> {
+        if let Some(at) = self.deadline() {
+            let now = Instant::now();
+            if now >= at {
+                return self.expire(now);
+            }
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, input: Input<'_>) -> io::Result<()> {
+        match input {
+            Input::Client(bytes) => self.client(bytes),
+            // Retire a lost connection before a due poll can advance the plan.
+            Input::Closed(generation) if self.connected(generation) => self.disconnected(),
+            Input::App(generation, bytes) if self.connected(generation) => {
+                let Ok(rpc::Frame(value)) = serde_json::from_slice(bytes) else {
+                    return self.disconnected();
+                };
+                // A pause or stop already in hand takes priority. Model and
+                // approval replies must still be checked against the deadline.
+                if value["dir"] == "event" || value["type"] == "cancel_form" {
+                    self.app(value)?;
+                    return self.expire_due();
+                }
+                self.expire_due()?;
+                if self.connected(generation) {
+                    self.app(value)?;
+                }
+                Ok(())
+            }
+            Input::Opened(result) => {
+                self.expire_due()?;
+                self.opened(result)
+            }
+            _ => self.expire_due(),
+        }
+    }
 }
 
 // Start replies have no request ID. Keep the slot until we get a reply or close the link,
@@ -172,12 +267,22 @@ impl<W: Write> Server<W> {
         transport::write(&mut self.writer, &data)
     }
 
+    fn answer(&mut self, id: &Value, data: Value) -> io::Result<()> {
+        rpc::write_ok(&mut self.writer, id, &data)
+    }
+
     fn client(&mut self, frame: &[u8]) -> io::Result<()> {
-        let Ok(rpc::Frame(request)) = serde_json::from_slice(frame) else {
+        let Ok(rpc::Frame(mut request)) = serde_json::from_slice(frame) else {
             return self.emit(error(&Value::Null, -32700, "Parse error"));
         };
         let id = &request["id"];
         let params = &request["params"];
+        // Never advance a due poll ahead of a cancellation or stop in hand.
+        let control = request["method"] == "notifications/cancelled"
+            || (request["method"] == "tools/call" && params["name"] == "stop");
+        if !control {
+            self.expire_due()?;
+        }
         if request["jsonrpc"] != "2.0"
             || (request.get("id").is_some()
                 && !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 256)))
@@ -215,13 +320,20 @@ impl<W: Write> Server<W> {
             }
             _ if self.phase != Phase::Ready => self.emit(error(id, -32600, "Initialize first")),
             "tools/list" => rpc::list(&mut self.writer, id, self.scope),
-            "tools/call" => match rpc::tool(params, self.scope) {
-                Some(tool) => self.call(id, tool),
-                None => self.emit(fail(
-                    id,
-                    "Invalid tool or arguments. For act, use one supported literal call or action version 1.",
-                )),
-            },
+            "tools/call" => {
+                // Move the validated arguments instead of cloning every branch of a plan.
+                let call = request
+                    .get_mut("params")
+                    .and_then(|params| rpc::tool(params, self.scope));
+                let id = &request["id"];
+                match call {
+                    Some(tool) => self.call(id, tool),
+                    None => self.emit(fail(
+                        id,
+                        "Invalid tool or arguments. For act, use one supported literal call or action version 1.",
+                    )),
+                }
+            }
             _ => self.emit(error(id, -32601, "Method not found")),
         }
     }
@@ -259,10 +371,10 @@ impl<W: Write> Server<W> {
         }
         match tool {
             Tool::Drive(request) => self.drive_call(id, request),
-            Tool::Status => self.emit(ok(id, self.state.status())),
+            Tool::Status => self.answer(id, self.state.status()),
             Tool::Mode(mode) => {
                 if self.send(&json!({"type":"set_mode","mode":mode}))? {
-                    return self.emit(ok(id, json!({"mode":mode})));
+                    return self.answer(id, json!({"mode":mode}));
                 }
                 self.emit(fail(id, UNAVAILABLE))
             }
@@ -300,7 +412,7 @@ impl<W: Write> Server<W> {
                     self.stop = Some((id.clone(), Instant::now() + ACCEPT));
                     Ok(())
                 } else {
-                    self.emit(ok(id, self.state.status()))
+                    self.answer(id, self.state.status())
                 }
             }
         }
@@ -404,14 +516,14 @@ impl<W: Write> Server<W> {
             if !self.state.finished(&task) && self.stop.is_none() {
                 self.drive.accept(&task, &mode);
             }
-            return self.emit(ok(&run.id, json!({"task":task,"mode":mode,"phase":phase})));
+            return self.answer(&run.id, json!({"task":task,"mode":mode,"phase":phase}));
         }
         let answer = if run.wait {
             self.state.outcome(&task)
         } else {
             self.state.status()
         };
-        self.emit(ok(&run.id, answer))
+        self.answer(&run.id, answer)
     }
 
     fn cancel(&mut self, id: &Value) -> io::Result<()> {
@@ -444,7 +556,7 @@ impl<W: Write> Server<W> {
 
     fn report_stop(&mut self) -> io::Result<()> {
         if let Some((id, _)) = self.stop.take() {
-            self.emit(ok(&id, self.state.status()))?;
+            self.answer(&id, self.state.status())?;
         }
         Ok(())
     }

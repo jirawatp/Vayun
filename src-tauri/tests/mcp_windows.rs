@@ -51,9 +51,47 @@ fn main() {
 #[cfg(feature = "native-mcp-drive")]
 #[test]
 fn killing_native_mcp_releases_stdout_while_stdin_is_open() {
+    native_shutdown(env!("CARGO_BIN_EXE_vayun"));
+}
+
+#[cfg(feature = "mcp-launcher")]
+#[test]
+fn standalone_mcp_has_no_gui_or_bridge_fallback() {
+    let launcher = env!("CARGO_BIN_EXE_vayun-mcp");
+    native_shutdown(launcher);
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(launcher)
+            .current_dir(dir.path())
+            .env("VAYUN_BRIDGE_DIR", dir.path().join("no-bridge"))
+            .env("VAYUN_MCP_FILE", dir.path().join("no-app"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &[][..],
+        &["--doctor"],
+        &["--mcp", "--print-config", "--tools", "drive"],
+        &["--mcp", "--tools", "invalid"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+    let output = run(&["--mcp", "--print-config"]);
+    assert!(output.status.success());
+    let config = String::from_utf8(output.stdout).unwrap();
+    assert!(config.contains("vayun-mcp.exe"));
+    assert!(config.contains("[mcp_servers.vayun]"));
+    assert!(config.contains("Claude Code:") && config.contains("Cursor (mcp.json):"));
+}
+
+#[cfg(feature = "native-mcp-drive")]
+fn native_shutdown(exe: &str) {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vayun"))
+    let mut child = Command::new(exe)
         .arg("--mcp")
         .env("VAYUN_BRIDGE_DIR", dir.path().join("missing"))
         .env("VAYUN_MCP_FILE", dir.path().join("missing.json"))

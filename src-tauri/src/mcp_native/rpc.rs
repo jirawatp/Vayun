@@ -19,10 +19,10 @@ impl<'de> Deserialize<'de> for Frame {
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Frame, A::Error> {
                 let mut fields = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
-                    if fields.contains_key(&key) {
+                    let serde_json::map::Entry::Vacant(slot) = fields.entry(key) else {
                         return Err(serde::de::Error::custom("duplicate field"));
-                    }
-                    fields.insert(key, map.next_value::<Frame>()?.0);
+                    };
+                    slot.insert(map.next_value::<Frame>()?.0);
                 }
                 Ok(Frame(Value::Object(fields)))
             }
@@ -88,8 +88,11 @@ pub(super) fn mode(value: &str) -> bool {
     matches!(value, "dry" | "act" | "guide")
 }
 
-pub(super) fn tool(params: &Value, scope: Scope) -> Option<Tool> {
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+pub(super) fn tool(params: &mut Value, scope: Scope) -> Option<Tool> {
+    let args = params
+        .get_mut("arguments")
+        .map(Value::take)
+        .unwrap_or_else(|| json!({}));
     let count = args.as_object()?.len();
     match params["name"].as_str()? {
         "run_task" if scope.handoff => {
@@ -119,11 +122,25 @@ pub(super) fn error(id: &Value, code: i32, message: &'static str) -> Value {
 }
 
 pub(super) fn ok(id: &Value, value: Value) -> Value {
-    result(
-        id,
-        json!({"content":[{"type":"text","text":value.to_string()}],
-                      "structuredContent":value,"isError":false}),
-    )
+    let mut data = json!({"content":[{"type":"text","text":value.to_string()}],"isError":false});
+    data["structuredContent"] = value;
+    result(id, data)
+}
+
+// A successful response carries the same JSON twice, once as escaped text.
+// Serialize the payload once. Only serde_json can supply the raw value below.
+pub(super) fn write_ok(writer: &mut impl Write, id: &Value, value: &Value) -> io::Result<()> {
+    let payload = serde_json::to_string(value)?;
+    let mut bytes = Vec::with_capacity(160 + 2 * payload.len());
+    bytes.extend_from_slice(br#"{"jsonrpc":"2.0","id":"#);
+    serde_json::to_writer(&mut bytes, id)?;
+    bytes.extend_from_slice(br#","result":{"content":[{"type":"text","text":"#);
+    serde_json::to_writer(&mut bytes, &payload)?;
+    bytes.extend_from_slice(br#"}],"isError":false,"structuredContent":"#);
+    bytes.extend_from_slice(payload.as_bytes());
+    bytes.extend_from_slice(b"}}\n");
+    writer.write_all(&bytes)?;
+    writer.flush()
 }
 
 pub(super) fn fail(id: &Value, message: &'static str) -> Value {
@@ -172,6 +189,22 @@ pub(super) fn list(writer: &mut impl Write, id: &Value, scope: Scope) -> io::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_result_keeps_escaped_text_and_structured_content_identical() {
+        for id in [json!(42), json!("\"test\\\nไทย")] {
+            for value in [
+                json!({"phase":"idle"}),
+                json!({"steps":[{"title":"ทดสอบ\"\n\r\\\t"}],"ok":false}),
+            ] {
+                let mut output = Vec::new();
+                write_ok(&mut output, &id, &value).unwrap();
+                assert_eq!(output.iter().filter(|b| **b == b'\n').count(), 1);
+                let Frame(msg) = serde_json::from_slice(&output).unwrap();
+                assert_eq!(msg, ok(&id, value));
+            }
+        }
+    }
 
     #[test]
     fn compact_discovery_preserves_every_field_and_escapes_client_ids() {
@@ -223,7 +256,7 @@ mod tests {
                 "set_mode" => json!({"mode":"dry"}),
                 _ => json!({}),
             };
-            assert!(tool(&json!({"name":entry["name"],"arguments":args}), Scope::HANDOFF).is_some());
+            assert!(tool(&mut json!({"name":entry["name"],"arguments":args}), Scope::HANDOFF).is_some());
         }
         for (name, args) in [
             ("run_task", json!({"text":"  "})),
@@ -236,7 +269,7 @@ mod tests {
             ("begin", json!({})),
             ("run_plan", json!({})),
         ] {
-            assert!(tool(&json!({"name":name,"arguments":args}), Scope::HANDOFF).is_none());
+            assert!(tool(&mut json!({"name":name,"arguments":args}), Scope::HANDOFF).is_none());
         }
     }
 }

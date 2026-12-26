@@ -146,17 +146,22 @@ impl Drive {
 
 // Never silently bypass the user's selected adviser. Recheck before each plan
 // transition. A missing settings file means the default (inference disabled).
-fn preferences() -> Option<Selection> {
+fn settings_path() -> Option<std::path::PathBuf> {
     let custom = |key: &str| {
         std::env::var_os(key)
             .filter(|s| !s.is_empty())
             .map(std::path::PathBuf::from)
     };
-    let path = custom("VAYUN_HOME")
+    custom("VAYUN_HOME")
         .map(|p| p.join("settings.json"))
         .or_else(|| custom("VAYUN_MCP_FILE").map(|p| p.with_file_name("settings.json")))
-        .or_else(|| dirs::config_dir().map(|dir| dir.join("com.jirawatp.vayun/settings.json")))?;
-    let file = match std::fs::File::open(path) {
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("com.jirawatp.vayun/settings.json")))
+}
+
+fn preferences() -> Option<Selection> {
+    // The environment is fixed at process start. Never cache the file or its contents.
+    static PATH: std::sync::LazyLock<Option<std::path::PathBuf>> = std::sync::LazyLock::new(settings_path);
+    let file = match std::fs::File::open(PATH.as_ref()?) {
         Ok(file) => file,
         Err(e) => return (e.kind() == io::ErrorKind::NotFound).then_some(Selection::Off),
     };
@@ -275,15 +280,15 @@ impl<W: Write> Server<W> {
                     return self.emit(refused(id, true, RECHECK));
                 }
                 let selection = preferences();
-                let choices = args["steps"]
-                    .as_array()
-                    .filter(|items| items.iter().any(|item| item["kind"] == "choose"));
                 let can_choose =
                     self.drive.mode == "act" && matches!(selection, Some(Selection::External { vision: true, .. }));
                 let Some(plan) = selection
                     .and_then(|selection| Plan::configured(&args, &task, &self.drive.mode, selection, &self.scrub))
                 else {
-                    if let Some(steps) = choices {
+                    if let Some(steps) = args["steps"]
+                        .as_array()
+                        .filter(|items| items.iter().any(|item| item["kind"] == "choose"))
+                    {
                         let (reason, note) = if can_choose {
                             (
                                 "vision_description",
@@ -392,7 +397,7 @@ impl<W: Write> Server<W> {
                 let call = p.call.clone();
                 self.drive.pending = None;
                 self.drive.uncertain = report["complete"] != true;
-                self.emit(ok(&call, report))
+                self.answer(&call, report)
             }
         }
     }

@@ -12,7 +12,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CPU_PERCENT = 10
-MEMORY_MIB = 2048
+# Allow for Windows job accounting granularity below the 2 GiB ceiling.
+MEMORY_MIB = 1920
 MAX_PROCESSES = 32
 MAX_SECONDS = 900
 JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x8
@@ -198,14 +199,18 @@ def handoff_commands():
     yield [python, "-I", "-B", "qa/compare_mcp_handoff.py"]
 
 
-def _drive_commands(*native_checks):
-    """Match every selected benchmark against the same default and combined native binaries."""
+def _drive_commands(*native_checks, launcher=False):
+    """Check every selected workload with the same default and native executables."""
     python = str(ROOT / "bridge/.venv/Scripts/python.exe")
     exe = "src-tauri/target/release/vayun.exe"
     groups = ("handoff", *native_checks)
     for flag in ([], ["-NativeDrive"]):
-        yield ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-app.ps1",
-               "-WithRuntime", *flag]
+        shell = ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
+        if launcher and flag:
+            exe = "src-tauri/target/release/vayun-mcp.exe"
+            yield [*shell, "scripts/build-windows-mcp.ps1"]
+        else:
+            yield [*shell, "scripts/build-windows-app.ps1", "-WithRuntime", *flag]
         args = [exe, *(["--native"] if flag else [])]
         yield [python, "-I", "-B", "qa/check_mcp_handoff.py", *args]
         if flag:
@@ -225,15 +230,25 @@ def decision_commands():
     yield from _drive_commands("drive", "decision")
 
 
+def launcher_commands():
+    manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml", "--features", "mcp-launcher"]
+    yield ["cargo", "test", *manifest, "--no-fail-fast", "--", "--test-threads=1"]
+    yield ["cargo", "clippy", *manifest, "--", "-D", "warnings"]
+    yield from _drive_commands("drive", "decision", launcher=True)
+
+
 def main():
     groups = suites()
-    releases = {"handoff": handoff_commands, "drive": drive_commands, "decision": decision_commands}
+    releases = {"handoff": handoff_commands, "drive": drive_commands, "decision": decision_commands,
+                "launcher": launcher_commands}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", nargs="?", default="all", choices=["all", *releases, *groups])
     args = parser.parse_args()
     if args.suite in releases:
         groups = {args.suite: releases[args.suite]()}
     peak = limit_process_tree()
+    if args.suite == "launcher":
+        os.environ.update(CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0")
     os.chdir(ROOT)
     (ROOT / "dist").mkdir(exist_ok=True)
     os.environ.update(CARGO_BUILD_JOBS="1", RUST_TEST_THREADS="1", VAYUN_LIVE="0", OPENSKYDIVE_LIVE="0")

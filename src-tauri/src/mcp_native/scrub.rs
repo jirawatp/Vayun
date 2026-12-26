@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use icu_normalizer::ComposingNormalizerBorrowed as Normalizer;
 use regex::{Captures, Regex};
@@ -12,12 +12,11 @@ const HIDDEN: &str = "[redacted]";
 
 // The first group is the sensitive portion. A long shortcut or a setting name
 // without digits isn't a credential. A proxy password may be any length.
-static CREDENTIALS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
-    [
-        Regex::new(r"(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{16,})").unwrap(),
-        Regex::new(r"(?:^|[^\p{L}\p{N}_-])(sk-[A-Za-z0-9_-]{16,})").unwrap(),
-        Regex::new(r#"(?i)(?:^|[^a-z0-9])(?:[a-z0-9]{1,32}[_-]){0,6}(?:api)?(?:key|token|secret)["']?[ \t]*[=:][ \t]*["']?([a-z0-9._~+/=-]{16,})"#).unwrap(),
-    ]
+static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{16,})").unwrap());
+static PREFIXED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:^|[^\p{L}\p{N}_-])(sk-[A-Za-z0-9_-]{16,})").unwrap());
+static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:^|[^a-z0-9])(?:[a-z0-9]{1,32}[_-]){0,6}(?:api)?(?:key|token|secret)["']?[ \t]*[=:][ \t]*["']?([a-z0-9._~+/=-]{16,})"#).unwrap()
 });
 static PROXY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(://[^/\s:@]+:)[^/\s@]+@").unwrap());
 
@@ -37,7 +36,44 @@ pub(super) struct Scrubber {
     home: Option<Regex>,
     name: String,
     usual_home: bool,
-    names: Names,
+    names: OnceLock<Names>,
+}
+
+fn redact_matches(clean: &mut Cow<'_, str>, shape: &Regex) {
+    if let Cow::Owned(replaced) = shape.replace_all(clean, |m: &Captures<'_>| {
+        if m[1].bytes().any(|b| b.is_ascii_digit()) {
+            format!("{}{HIDDEN}", &m[0][..m[0].len() - m[1].len()])
+        } else {
+            m[0].to_owned()
+        }
+    }) {
+        *clean = Cow::Owned(replaced);
+    }
+}
+
+fn redact_credentials(clean: &mut Cow<'_, str>) {
+    if clean.len() < 16 || !clean.bytes().any(|b| b.is_ascii_digit()) {
+        return;
+    }
+    // Ordinary numbered trees should not compile the credential regexes.
+    // Let regex handle Unicode folding (e.g. K in a key label) in full.
+    let ascii = clean.is_ascii();
+    let contains = |text: &str, label: &[u8]| {
+        text.as_bytes()
+            .windows(label.len())
+            .any(|w| w.eq_ignore_ascii_case(label))
+    };
+    if clean.contains([' ', '\t']) && (!ascii || contains(clean, b"bearer")) {
+        redact_matches(clean, &BEARER);
+    }
+    if clean.contains("sk-") {
+        redact_matches(clean, &PREFIXED);
+    }
+    if clean.contains(['=', ':'])
+        && (!ascii || contains(clean, b"key") || contains(clean, b"token") || contains(clean, b"secret"))
+    {
+        redact_matches(clean, &ASSIGNED);
+    }
 }
 
 impl Scrubber {
@@ -75,16 +111,15 @@ impl Scrubber {
             None => home.rsplit(['/', '\\']).next().unwrap_or_default(),
         };
         let name = if name.ends_with(':') { "" } else { name }.to_owned();
-        let names = Names::new([name.as_str()]);
-        let pattern = home
-            .split(['/', '\\'])
-            .map(regex::escape)
-            .collect::<Vec<_>>()
-            .join(r"[\\/]");
         // Never take a home out of the middle of a UNC path and leave its host behind.
         let home = if name.is_empty() || prefix.is_some() {
             None
         } else {
+            let pattern = home
+                .split(['/', '\\'])
+                .map(regex::escape)
+                .collect::<Vec<_>>()
+                .join(r"[\\/]");
             Regex::new(&format!("(?i){pattern}")).ok()
         };
         Self {
@@ -92,8 +127,12 @@ impl Scrubber {
             home,
             name,
             usual_home: prefix.is_some(),
-            names,
+            names: OnceLock::new(),
         }
+    }
+
+    fn hide_name(&self, text: &str) -> String {
+        self.names.get_or_init(|| Names::new([self.name.as_str()])).hide(text)
     }
 
     pub(super) fn text(&self, text: &str) -> String {
@@ -103,26 +142,14 @@ impl Scrubber {
                 clean = Cow::Owned(clean.replace(secret, HIDDEN));
             }
         }
-        if clean.len() >= 16 && clean.bytes().any(|b| b.is_ascii_digit()) {
-            for shape in CREDENTIALS.iter() {
-                if let Cow::Owned(replaced) = shape.replace_all(&clean, |m: &Captures<'_>| {
-                    if m[1].bytes().any(|b| b.is_ascii_digit()) {
-                        format!("{}{HIDDEN}", &m[0][..m[0].len() - m[1].len()])
-                    } else {
-                        m[0].to_owned()
-                    }
-                }) {
-                    clean = Cow::Owned(replaced);
-                }
-            }
-        }
+        redact_credentials(&mut clean);
         if clean.contains("://") {
             clean = Cow::Owned(PROXY.replace_all(&clean, "$1[redacted]@").into_owned());
         }
         let normalized = Normalizer::new_nfc().normalize(&clean);
         if !normalized.contains(['/', '\\']) {
             return if self.usual_home {
-                self.names.hide(&normalized)
+                self.hide_name(&normalized)
             } else {
                 normalized.into_owned()
             };
@@ -183,7 +210,7 @@ impl Scrubber {
         let out = TILDE.replace_all(&out, "~$1");
         let out = WINDOWS.replace_all(&out, "…\\$1");
         let out = POSIX.replace_all(&out, "$1…/$2");
-        let out = if mine { self.names.hide(&out) } else { out.into_owned() };
+        let out = if mine { self.hide_name(&out) } else { out.into_owned() };
         if names.is_empty() {
             out
         } else {
@@ -284,6 +311,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn credential_prefilters_match_running_all_patterns() {
+        let check = |text: &str| {
+            let mut reference = Cow::Borrowed(text);
+            for pattern in [&*BEARER, &*PREFIXED, &*ASSIGNED] {
+                redact_matches(&mut reference, pattern);
+            }
+            let mut actual = Cow::Borrowed(text);
+            redact_credentials(&mut actual);
+            assert_eq!(actual, reference);
+        };
+        for text in [
+            "",
+            "Window 0, App: \"Notes\"\nTree: full\n1 button One\n2 text Ready",
+            "Press key: Command+Shift+Option+Escape 2",
+            "เปิดรายการที่ 123 แล้วเลือกเมนู",
+        ] {
+            check(text);
+        }
+        let count = 10_u64.pow(15);
+        for prefix in [
+            "Bearer ",
+            "bEaReR\t",
+            "notBearer ",
+            "sk-",
+            "a_sk-",
+            "SK-",
+            "apiKEY=",
+            "tOkEn : ",
+            "SECRET\t=\t'",
+            "\"service_api_key\": \"",
+            "Key=",
+            "toKen:",
+            "ſecret=",
+            "ข้อความ BEARER ",
+        ] {
+            for suffix in [
+                count.to_string(),
+                (count - 1).to_string(),
+                "x".repeat(20),
+                format!("a+_/{count}"),
+            ] {
+                check(&format!("{prefix}{suffix}"));
+                check(&format!("1 {prefix}{suffix} ; {prefix}{suffix}"));
+            }
+        }
+        check(&format!("Bearer sk-{count}, sk-{count}, key={count}, token={count}"));
+        check(&format!("{}secret={count}", "ordinary text 7 ".repeat(1024)));
+    }
+
+    #[test]
     fn ordinary_windows_homes_keep_the_same_redaction_as_other_formats() {
         for home in [
             r"C:\Users\ExampleName",
@@ -294,7 +371,9 @@ mod tests {
             let scrub = Scrubber::from_parts(home, vec![]);
             assert!(scrub.usual_home);
             assert_eq!(scrub.name, "ExampleName");
+            assert!(scrub.names.get().is_none());
             assert_eq!(scrub.text("ExampleName saved"), "~ saved");
+            assert!(scrub.names.get().is_some());
             assert_eq!(scrub.text(&format!(r"{home}\report.txt")), r"~\report.txt");
         }
     }

@@ -61,6 +61,22 @@ class WindowsRunner(unittest.TestCase):
             if "-I" in command:
                 self.assertTrue((test_windows.ROOT / command[3]).is_file())
 
+    def test_launcher_uses_the_full_checks_and_preserves_the_default_executable(self):
+        test, lint, *commands = test_windows.launcher_commands()
+        self.assertEqual(test[:2], ["cargo", "test"])
+        self.assertIn("--test-threads=1", test)
+        self.assertEqual(lint[:2], ["cargo", "clippy"])
+        for command in (test, lint):
+            self.assertEqual(command[command.index("--features") + 1], "mcp-launcher")
+        combined = list(test_windows.decision_commands())
+        self.assertEqual(len(commands), len(combined))
+        self.assertEqual(commands[:5], combined[:5])
+        self.assertEqual(commands[5][-1], "scripts/build-windows-mcp.ps1")
+        self.assertTrue((test_windows.ROOT / commands[5][-1]).is_file())
+        for command, source in zip(commands[6:12], combined[6:12], strict=True):
+            self.assertEqual(command, [word.replace("/vayun.exe", "/vayun-mcp.exe") for word in source])
+        self.assertEqual(commands[12:], combined[12:])
+
     def test_non_live_suites_limit_parallelism(self):
         commands = test_windows.suites()
         self.assertIn("--maxWorkers=1", commands["ui"][1])

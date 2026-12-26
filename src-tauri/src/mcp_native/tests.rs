@@ -23,6 +23,59 @@ fn start(server: &mut Server<Vec<u8>>) {
 }
 
 #[test]
+fn timer_expires_an_unanswered_start_and_eof_wakes_the_waiter() {
+    let mut server = server();
+    start(&mut server);
+    server.run.as_mut().unwrap().deadline = Instant::now() + Duration::from_millis(50);
+    let dispatch = Arc::new(Dispatcher::new(server));
+    let waiting = dispatch.clone();
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || tx.send(waiting.wait()).unwrap());
+    let limit = Instant::now() + Duration::from_secs(3);
+    while dispatch.state.lock().unwrap().server.run.is_some() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(dispatch.send(Input::Eof).is_err());
+    rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+    worker.join().unwrap();
+    let state = dispatch.state.lock().unwrap();
+    assert!(state.server.run.is_none());
+    assert!(replies(&state.server)[0].to_string().contains(TIMEOUT));
+}
+
+#[test]
+fn blocked_readers_cannot_keep_connection_requests_alive_after_shutdown() {
+    let (open, requests) = mpsc::sync_channel(1);
+    let owner = Arc::new(Dispatcher::new(Server::new(
+        open,
+        io::stdout(),
+        scrub::Scrubber::fixture(),
+    )));
+    let _reader = transport::Sender::new(&owner);
+    assert!(owner.send(Input::Eof).is_err());
+    owner.wait().unwrap();
+    drop(owner);
+    assert_eq!(requests.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
+#[test]
+fn dispatcher_retires_expired_slots_before_handling_frames_and_stops_at_eof() {
+    let mut server = server();
+    start(&mut server);
+    server.run.as_mut().unwrap().deadline = Instant::now();
+    let dispatch = Dispatcher::new(server);
+    dispatch.send(Input::Closed(40)).unwrap();
+    assert!(dispatch.send(Input::Eof).is_err());
+    dispatch.wait().unwrap();
+    assert!(dispatch.send(Input::Client(b"{}")).is_err());
+    let state = dispatch.state.lock().unwrap();
+    assert!(state.server.run.is_none());
+    let messages = replies(&state.server);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].to_string().contains(TIMEOUT));
+}
+
+#[test]
 fn only_the_explicit_handoff_filter_opts_in() {
     for args in [
         vec!["--tools", "handoff"],

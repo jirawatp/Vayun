@@ -13,12 +13,17 @@ static LISTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^app=[0-9]+ windo
 static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{M}\p{N}\p{P}\p{S} ]+$").unwrap());
 
 pub(super) fn printable(value: &str) -> bool {
+    // For ASCII, the Unicode categories above are exactly space through '~'.
+    if value.is_ascii() {
+        return !value.is_empty() && value.bytes().all(|b| (b' '..=b'~').contains(&b));
+    }
     NAME.is_match(value)
 }
 
 pub(super) fn app_name(name: &str) -> bool {
-    !name.chars().all(char::is_numeric) && NAME.is_match(name)
+    !name.chars().all(char::is_numeric) && printable(name)
 }
+
 static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z ]*(?: \[[^\]\n]*\])?: ").unwrap());
 static REFERENCES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\belements? [0-9]+(?:\s*[–-]\s*[0-9]+)?").unwrap());
 static TOGGLE: LazyLock<Regex> = LazyLock::new(|| {
@@ -26,12 +31,30 @@ static TOGGLE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)protected: true|secure text|安全文本栏").unwrap());
 
+fn is_toggle(line: &str) -> bool {
+    // Avoid compiling the Unicode matcher for ordinary ASCII rows. Every ASCII
+    // alternative starts with '[' or one of these keywords, in either case.
+    if line.is_ascii() && !line.contains('[') {
+        let candidate = line
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| {
+                ["check", "checkbox", "switch", "toggle", "radio"]
+                    .iter()
+                    .any(|s| word.eq_ignore_ascii_case(s))
+            });
+        if !candidate {
+            return false;
+        }
+    }
+    TOGGLE.is_match(line)
+}
+
 // The bridge still runs its full multilingual gate on title, code and actual labels.
 // Add conservative plan markers for non-ASCII labels, prices and short commitments
 // (including ASCII words in other languages supported by gate.py).
 static RISK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)[^\x00-\x7f]|\$|USD|EUR|CNY|RMB|JPY|GBP|THB|(?:^|[^a-z])(?:",
+        r"(?i)\$|USD|EUR|CNY|RMB|JPY|GBP|THB|(?:^|[^a-z])(?:",
         r"send|delet|remov|eras|empt|pay|purchas|buy|submit|transfer|publish|post|expedit|checkout|subscrib|",
         r"confirm|valid|conferm|bevestig|akkoord|envi|mand|pag|elimin|borr|compr|transfiere|public|",
         r"envo|soumet|paie|supprim|effac|achet|publi|virement|absend|(?:ab)?schick|einreich|bezahl|",
@@ -64,7 +87,7 @@ fn content(reply: &Value) -> Option<String> {
             return None;
         }
     }
-    (result.chars().count() <= 512_000).then_some(result)
+    (result.len() <= 512_000 || result.chars().count() <= 512_000).then_some(result)
 }
 
 fn plain(text: &str) -> String {
@@ -76,6 +99,9 @@ fn plain(text: &str) -> String {
 }
 
 fn matches_label(want: &str, shown: &str) -> bool {
+    if want == shown && want.is_ascii() {
+        return !want.trim().is_empty();
+    }
     let want = plain(want);
     let shown = plain(shown);
     if want.is_empty() || want == shown {
@@ -115,7 +141,7 @@ impl Observation {
             return None;
         }
         let raw = content(reply)?;
-        if raw.contains(['\u{0085}', '\u{2028}', '\u{2029}']) {
+        if !raw.is_ascii() && raw.contains(['\u{0085}', '\u{2028}', '\u{2029}']) {
             return None;
         }
         let mut lines = raw.lines();
@@ -156,7 +182,7 @@ impl Observation {
             if toggle_group.is_some_and(|previous| depth <= previous) {
                 toggle_group = None;
             }
-            let toggle = TOGGLE.is_match(line);
+            let toggle = is_toggle(line);
             if toggle && line.ends_with(':') && toggle_group.is_none() {
                 toggle_group = Some(depth);
             }
@@ -166,7 +192,7 @@ impl Observation {
                 }
                 let part = part.trim_start_matches('\t');
                 let mut words = part;
-                if n == 0 {
+                if n == 0 && part.contains(": ") {
                     if let Some(heading) = HEADING.find(part) {
                         body.push_str(heading.as_str());
                         words = &part[heading.end()..];
@@ -192,7 +218,15 @@ impl Observation {
         if !full || labels.is_empty() {
             return None;
         }
-        let body = visible(&REFERENCES.replace_all(&body, ""));
+        // Only the literal lowercase prefix can start a reference. A plain
+        // ASCII body also has no direction marks, so reuse its allocation.
+        let body = if body.contains("element") {
+            visible(&REFERENCES.replace_all(&body, ""))
+        } else if body.is_ascii() {
+            body
+        } else {
+            visible(&body)
+        };
         Some(Self {
             raw: if keep_raw { raw } else { String::new() },
             window,
@@ -249,8 +283,12 @@ impl Observation {
         {
             return false;
         }
-        step.risky |= RISK.is_match(shown) || (matches!(step.kind.as_str(), "key" | "type") && SECRET.is_match(shown));
-        *label = shown.to_owned();
+        step.risky |= !shown.is_ascii()
+            || RISK.is_match(shown)
+            || (matches!(step.kind.as_str(), "key" | "type") && SECRET.is_match(shown));
+        if label.as_str() != shown {
+            shown.clone_into(label);
+        }
         true
     }
 
@@ -299,4 +337,43 @@ fn count(body: &str, text: &str) -> usize {
                 && (!tail || !boundary(body.as_bytes().get(*start + text.len())))
         })
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_paths_match_the_unicode_rules() {
+        for byte in 0u8..=127 {
+            let s = char::from(byte).to_string();
+            assert_eq!(printable(&s), NAME.is_match(&s));
+            assert_eq!(printable(&format!("a{s}z")), NAME.is_match(&format!("a{s}z")));
+        }
+        for s in ["", "Notes", "ข้อความ", "单选按钮", "1\u{200e}2", "\u{00a0}"] {
+            assert_eq!(printable(s), NAME.is_match(s));
+        }
+        for word in [
+            "checkbox",
+            "check box",
+            "switch",
+            "toggle",
+            "radio",
+            "check",
+            "button",
+            "[x]",
+            "[✓]",
+            "复选框",
+            "ſwitch",
+        ] {
+            for text in [
+                word.to_owned(),
+                word.to_uppercase(),
+                format!("1 {word} Foo"),
+                format!("x{word}_y"),
+            ] {
+                assert_eq!(is_toggle(&text), TOGGLE.is_match(&text), "{text}");
+            }
+        }
+    }
 }

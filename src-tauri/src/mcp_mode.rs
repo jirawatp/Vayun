@@ -18,7 +18,9 @@ pub fn arguments(command_line: &[OsString]) -> Option<Result<Vec<String>, OsStri
 /// The arguments after `flag` when the command line starts with it, or the first one that is not Unicode.
 pub fn after_flag(flag: &str, command_line: &[OsString]) -> Option<Result<Vec<String>, OsString>> {
     match command_line {
-        [first, rest @ ..] if first == flag => Some(rest.iter().map(|argument| argument.clone().into_string()).collect()),
+        [first, rest @ ..] if first == flag => {
+            Some(rest.iter().map(|argument| argument.clone().into_string()).collect())
+        }
         _ => None,
     }
 }
@@ -32,6 +34,18 @@ pub fn print_config_asked(arguments: &[String]) -> bool {
 /// That is a usage error rather than a server start, so a mistyped print request never starts the server.
 pub fn print_config_with_other_arguments(arguments: &[String]) -> bool {
     arguments.len() > 1 && arguments.iter().any(|argument| argument == PRINT_CONFIG_FLAG)
+}
+
+/// The dedicated launcher shares the protocol engine and client configuration
+/// with the desktop binary. It must never start a GUI or fall back to Python.
+#[cfg(feature = "mcp-launcher")]
+pub fn launch(command_line: &[OsString]) -> i32 {
+    match arguments(command_line) {
+        Some(Ok(args)) if print_config_asked(&args) => print_config(),
+        Some(Ok(args)) if print_config_with_other_arguments(&args) => print_config_usage_error(),
+        Some(Ok(args)) => crate::mcp_native::entry(&args).unwrap_or(2),
+        _ => 2,
+    }
 }
 
 /// Reports `--print-config` combined with other arguments and returns the usage-error exit code.
@@ -123,7 +137,11 @@ fn shell_word(executable: &str, windows: bool) -> String {
 /// `executable` as a TOML string: a single-quoted literal on Windows, so backslashes stay as they are,
 /// unless the path itself holds a single quote or a control character, which a literal cannot.
 fn toml_string(executable: &str, windows: bool) -> String {
-    if windows && !executable.chars().any(|character| character == '\'' || character.is_control()) {
+    if windows
+        && !executable
+            .chars()
+            .any(|character| character == '\'' || character.is_control())
+    {
         return format!("'{executable}'");
     }
     let mut quoted = String::from("\"");
@@ -150,7 +168,10 @@ pub fn serve(bridge_dir: &Path, arguments: &[String]) -> i32 {
     match hand_over(&invocation) {
         Ok(status) => exit_code(status),
         Err(error) => {
-            diagnostic!("Vayun {FLAG}: could not start {}: {error}", invocation.program.display());
+            diagnostic!(
+                "Vayun {FLAG}: could not start {}: {error}",
+                invocation.program.display()
+            );
             1
         }
     }
@@ -224,8 +245,16 @@ mod tests {
 
     #[test]
     fn print_config_with_other_arguments_is_a_usage_error_not_a_server_start() {
-        assert!(print_config_with_other_arguments(&strings(&["--print-config", "--tools", "drive"])));
-        assert!(print_config_with_other_arguments(&strings(&["--tools", "drive", "--print-config"])));
+        assert!(print_config_with_other_arguments(&strings(&[
+            "--print-config",
+            "--tools",
+            "drive"
+        ])));
+        assert!(print_config_with_other_arguments(&strings(&[
+            "--tools",
+            "drive",
+            "--print-config"
+        ])));
         assert!(!print_config_with_other_arguments(&strings(&["--print-config"])));
         assert!(!print_config_with_other_arguments(&strings(&["--tools", "drive"])));
         assert!(!print_config_with_other_arguments(&[]));
@@ -263,13 +292,19 @@ Cursor (mcp.json):
     #[test]
     fn a_windows_path_with_a_single_quote_uses_a_toml_basic_string() {
         let text = config_text(r"C:\Users\O'Brien\Vayun\vayun.exe", true);
-        assert!(text.contains(r#"command = "C:\\Users\\O'Brien\\Vayun\\vayun.exe""#), "{text}");
+        assert!(
+            text.contains(r#"command = "C:\\Users\\O'Brien\\Vayun\\vayun.exe""#),
+            "{text}"
+        );
     }
 
     #[test]
     fn a_unix_path_with_spaces_and_a_single_quote_is_quoted_for_every_client() {
         let text = config_text("/Users/A B/it's/vayun", false);
-        assert!(text.contains("claude mcp add vayun -- '/Users/A B/it'\\''s/vayun' --mcp"), "{text}");
+        assert!(
+            text.contains("claude mcp add vayun -- '/Users/A B/it'\\''s/vayun' --mcp"),
+            "{text}"
+        );
         assert!(text.contains("command = \"/Users/A B/it's/vayun\""), "{text}");
         assert!(text.contains("\"command\": \"/Users/A B/it's/vayun\""), "{text}");
     }
