@@ -2,9 +2,10 @@
 
 import argparse
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 import ctypes as ct
 from ctypes import wintypes as win
+from functools import cache
 import hashlib
 import json
 import os
@@ -36,6 +37,26 @@ class Memory(ct.Structure):
                 ("peak_commit", ct.c_size_t), ("private", ct.c_size_t)]
 
 
+def _family(roots, processes, created):
+    """A child may outlive a parent whose numeric PID Windows has reused."""
+    children = {}
+    for pid, (parent, _) in processes.items():
+        children.setdefault(parent, []).append(pid)
+    known = set(roots)
+    pending = list(known)
+    while pending:
+        parent = pending.pop()
+        for pid in children.get(parent, ()):
+            if pid in known:
+                continue
+            # Keep orphan checks from dead roots and ties at FILETIME resolution.
+            if parent in processes and created(pid) < created(parent):
+                continue
+            known.add(pid)
+            pending.append(pid)
+    return known.intersection(processes)
+
+
 def sample(roots):
     """Aggregate just these launchers and descendants. Do not retain process names."""
     api = ct.WinDLL("kernel32", use_last_error=True)
@@ -44,33 +65,41 @@ def sample(roots):
     entry = Entry(size=ct.sizeof(Entry))
     processes = {}
     kinds = {}
+    labels = {"python.exe": "python", "conhost.exe": "console"}
     try:
         if not api.Process32FirstW(snapshot, ct.byref(entry)):
             raise ct.WinError(ct.get_last_error())
         while True:
             processes[entry.pid] = (entry.parent, entry.threads)
-            kinds[entry.pid] = entry.name.lower() if entry.name.lower() in ("python.exe", "conhost.exe") else "other"
+            kinds[entry.pid] = labels.get(entry.name.lower())
             if not api.Process32NextW(snapshot, ct.byref(entry)):
                 if ct.get_last_error() != 18:
                     raise ct.WinError(ct.get_last_error())
                 break
     finally:
         api.CloseHandle(snapshot)
-    # A live orphan keeps its dead parent's PID. Walk from the original IDs first.
-    pids = set(roots)
-    while extra := {pid for pid, (parent, _) in processes.items() if parent in pids} - pids:
-        pids.update(extra)
-    pids.intersection_update(processes)
-    totals = dict(processes=len(pids), threads=0, handles=0, cpu_ms=0, private=0, ws=0,
-                  peak_ws_sum=0, peak_commit_sum=0, read_bytes=0, write_bytes=0)
-    for pid in pids:
-        handle = win.HANDLE(api.OpenProcess(0x410, False, pid))
-        try:
+    with ExitStack() as handles:
+        @cache
+        def opened(pid):
+            # Use the same handle for the parentage check and all resource counters.
+            handle = win.HANDLE(api.OpenProcess(0x410, False, pid))
+            if not handle:
+                raise ct.WinError(ct.get_last_error())
+            handles.callback(api.CloseHandle, handle)
+            times = (ct.c_uint64 * 4)()
+            if not api.GetProcessTimes(handle, *(ct.byref(times, i * 8) for i in range(4))):
+                raise ct.WinError(ct.get_last_error())
+            return handle, times
+
+        pids = _family(roots, processes, lambda pid: opened(pid)[1][0])
+        totals = dict(processes=len(pids), threads=0, handles=0, cpu_ms=0, private=0, ws=0,
+                      peak_ws_sum=0, peak_commit_sum=0, read_bytes=0, write_bytes=0)
+        for pid in pids:
+            handle, times = opened(pid)
             m, count = Memory(size=ct.sizeof(Memory)), win.DWORD()
-            times, io = (ct.c_uint64 * 4)(), (ct.c_uint64 * 6)()
+            io = (ct.c_uint64 * 6)()
             if not (api.K32GetProcessMemoryInfo(handle, ct.byref(m), m.size)
                     and api.GetProcessHandleCount(handle, ct.byref(count))
-                    and api.GetProcessTimes(handle, *(ct.byref(times, i * 8) for i in range(4)))
                     and api.GetProcessIoCounters(handle, ct.byref(io))):
                 raise ct.WinError(ct.get_last_error())
             totals["threads"] += processes[pid][1]
@@ -82,10 +111,8 @@ def sample(roots):
             totals["cpu_ms"] += (times[2] + times[3]) / 10000
             totals["read_bytes"] += io[3]
             totals["write_bytes"] += io[4]
-        finally:
-            api.CloseHandle(handle)
-    totals["python"] = sum(kinds[pid] == "python.exe" for pid in pids)
-    totals["console"] = sum(kinds[pid] == "conhost.exe" for pid in pids)
+    totals["python"] = sum(kinds[pid] == "python" for pid in pids)
+    totals["console"] = sum(kinds[pid] == "console" for pid in pids)
     return totals, pids
 
 
