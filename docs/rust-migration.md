@@ -16,6 +16,24 @@ for each phase. Record the before and after measurements as development
 proceeds. Tune performance after functional migration. Keep the installed
 build until every performance and resource gate passes.
 
+### Phase 1 progress on Windows
+
+Use the path taken by each task to judge progress. The installed
+`07b38d43` package contains 108 first-party Python sources and the
+[development build](../qa/windows-runtime/speech.md) contains 99.
+Eleven were omitted and two were added. Some retained names are
+adapters over Rust. These counts exclude the runtime and are not
+a percentage of features migrated.
+
+| Path in the development build | Current state |
+|---|---|
+| [MCP discovery](#native-mcp-is-the-default) | Rust by default. No Python worker needed to list tools. |
+| [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. Background input and some policy and voice combinations still use Python. |
+| [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo tasks. Local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
+| [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
+| [Local speech](#local-speech-on-windows) | Rust processes audio through the native model libraries. The Python session still handles interpretation and communication. |
+| [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
+
 ### What still requires Python on Windows
 
 The native MCP server can discover tools without Python. The task selected
@@ -26,7 +44,7 @@ Track the remaining routes directly before removing the runtime.
 | Area | What keeps Python in the Windows package |
 |---|---|
 | Agent, Drive and Handoff | [Task selection](../src-tauri/src/agent.rs) can still select a process for unsupported profiles and follow-ups. [Handoff](../src-tauri/src/app/handoff.rs) enables only a subset by default. The [general worker](../bridge/openskydive_bridge/__main__.py) still runs Jiuwen or Classic, including actions beyond the native preview. |
-| Voice and live sessions | [Local transcription](../bridge/openskydive_bridge/local_words.py), [speech detection](../bridge/openskydive_bridge/speech_detect.py), [live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker and its dependencies. |
+| Voice and live sessions | [Live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker. The [Windows adapter](../bridge/windows/speech_detect.py) passes audio to Rust and dispatches events back to the session. |
 | Diagnostics and distribution | [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) still check Python components. The [runtime build](../scripts/bundle-runtime.ps1) provides them. Remove the interpreter, extension modules and fallback paths together and verify a clean Windows installation without Python. |
 
 ### Checking what remains
@@ -35,18 +53,39 @@ Track the remaining routes directly before removing the runtime.
    can still hand a task to the Python process. Check local Act and Guide,
    background input, scoped work, unsupported actions, task policies,
    local and hosted Handoff, voice, and follow-ups separately.
-2. For Windows speech, [streaming recognition](../bridge/openskydive_bridge/local_words.py)
-   and [voice activity detection](../bridge/openskydive_bridge/speech_detect.py)
-   both import the Python Sherpa binding. The package already contains
-   `sherpa-onnx-c-api.dll`. Check the pinned ABI, compare transcripts and
-   the timing of holds on offline audio, and verify buffer and session
-   cleanup before removing the Python binding. This still leaves realtime
-   sessions and optional vision dependencies to port.
+2. For Windows speech, compare transcripts and the timing of holds with
+   the existing command and Silero models. Verify interruption and session
+   cleanup. Move realtime sessions, command interpretation and provider
+   connections off the remaining Python worker. Optional vision inference
+   also needs a native route.
 3. Retire the interpreter discovery and runtime checks only after replacing
    their work. Inspect all files, loaded libraries and child processes for
    each supported configuration on Windows without Python. Keep the
    [Phase 1 exit criteria](#phase-1--remove-all-python) separate from the
    [performance checks](#mandatory-gates-for-every-change-and-every-phase).
+
+### Local speech on Windows
+
+The packaged [Rust speech library](../native/speech/src/lib.rs) accepts
+16 kHz mono PCM16 and tracks 20 ms blocks across arbitrarily split
+chunks up to 1 MiB per call. It keeps the 300 ms preroll, two-block
+onset and default 500 ms quiet interval. The recognizer keeps the
+500 ms leading silence and 480 ms tail for short commands.
+
+The DLL opens the [Sherpa 2.0.4 C API](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/sherpa-onnx/c-api/c-api.h)
+and ONNX Runtime directly after checking file sizes and SHA-256. These
+are external native dependencies. The release still uses a Python
+session and two Windows adapters. Constructing an inactive voice session
+does not load the speech DLL. The floor and energy detectors create
+their listeners on first feed. Model-backed detectors still check
+readiness before activation. A checkout keeps the Python package for
+development and other platforms.
+
+The build uses the wheel for its pinned libraries. It first checks the
+checkout and then [retires the Python bindings](../scripts/prepare_windows_speech.py)
+from the two Windows build trees. The installed application is unchanged
+until an upgrade. See [offline voice checks](../qa/windows-runtime/speech.md)
+for measured paths and missing real-model evidence.
 
 ### Standalone Windows driver
 
@@ -463,10 +502,9 @@ notice pauses the task again. This also covers one-app Private Drive.
 Plain images are opaque and the detector only recognizes specific English
 and Thai text. It does not guarantee detection on all screens.
 
-The release worker uses the packaged driver under `bridge/runtime`. A
-debug checkout without that directory can load the same driver directly
-from `bridge/.venv`. It never runs the interpreter to find or start it.
-A missing driver in an existing runtime is an error.
+The release worker starts the [standalone driver](#standalone-windows-driver)
+from `bridge/windows-driver`. It never runs an interpreter to find or
+start it. An incomplete package is an error.
 
 The [Windows worker](../src-tauri/src/native_agent/desktop.rs) connects
 directly to the bundled driver. It uses Win32 checks and local Windows OCR
@@ -498,7 +536,7 @@ that the Python agent or either desktop helper is running.
 
 | Language | Responsibilities in the full Windows app |
 | --- | --- |
-| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, [task model diagnostics](../src-tauri/src/doctor/native.rs), keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [pixel comparisons](../native/vision/src/lib.rs), [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
+| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, [task model diagnostics](../src-tauri/src/doctor/native.rs), keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [pixel comparisons](../native/vision/src/lib.rs), [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs), [local speech](../native/speech/) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
 | Python 3.12 | [Agent sessions](../bridge/openskydive_bridge/session.py) for remaining profiles, including the full Jiuwen and classic agents, background interaction, voice sessions, some Handoff paths, optional inference and [runtime import checks](../bridge/openskydive_bridge/runtime_probe.py). [Backend selection](../src-tauri/src/backend.rs) still starts the packaged interpreter when needed. |
 | C# | The bundled Windows driver and its window capture helper behind [protocol 6](../src-tauri/src/native_agent/desktop/driver.rs), plus a separate [region capture helper](../bridge/native/screen-stream-win/ScreenStream.cs). The Rust worker can use the driver without starting Python. |
 | TypeScript | [Overlay and Lumi](../src/ui/), [Settings](../src/settings/) and [approval presentation](../src/core/overlayState.ts). Vite builds JavaScript, HTML and CSS for WebView2. |
@@ -558,9 +596,9 @@ This source transition precedes final performance tuning. The
 [earlier measurements](performance.md#mcp-timings-inside-rust) remain a record
 of the pre-transition gates. The [Windows comparison](../qa/cutover/README.md)
 separates first use from warm operations. The original latency and resource
-limits still apply to release decisions. The desktop agent, driver, consent
-checks, diagnostics and voice features still require Python. The external
-computer-use driver's internal MCP service is a separate dependency.
+limits still apply to release decisions. Some [agent, voice and diagnostic
+paths](#what-still-requires-python-on-windows) still require Python.
+The Windows driver can start independently of the interpreter.
 
 The server handles one active operation per connection. Status, stop and cancellation
 remain available. It accepts newline-delimited client messages up to 256 KiB. Each

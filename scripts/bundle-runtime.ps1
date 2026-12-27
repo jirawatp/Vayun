@@ -60,7 +60,7 @@ Copy-Item -Recurse (Split-Path -Parent $python) $Runtime
 # silicon: the Qwen brain and every Cloud voice provider connect with websockets.
 uv pip install -q --python "$Runtime\python.exe" --break-system-packages `
   -r "$Root\bridge\pyproject.toml" --extra live --extra local-words "$wheel[agent]" `
-  opentelemetry-exporter-otlp-proto-common
+  opentelemetry-exporter-otlp-proto-common "sherpa-onnx==2.0.4" "sherpa-onnx-core==2.0.4"
 Run "Installing computer-use into the runtime"
 $Reader = "$Runtime\Lib\site-packages\computer_use\interaction\read\accessibility\_ax_read.pyd"
 & "$Runtime\python.exe" -I -B "$PSScriptRoot\check_windows_paths.py" $Reader

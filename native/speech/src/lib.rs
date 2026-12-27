@@ -1,0 +1,11 @@
+//! Voice activity and local command recognition, independent of Python.
+//! No audio device, network, user preferences or cloud model is opened here.
+#![deny(unsafe_op_in_unsafe_fn)]
+
+#[cfg(windows)]
+mod abi;
+pub mod detector;
+#[cfg(windows)]
+mod loader;
+#[cfg(windows)]
+pub mod sherpa;

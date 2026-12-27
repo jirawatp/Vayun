@@ -5,6 +5,7 @@ Stages with runtime_probe.py accept both the installed baseline and the
 previously pruned Windows stages. The native grid stage also accepts the
 first vision package as a baseline. Match the six driver files across
 the wheel and standalone layouts, counting each once as retained.
+Count the retired Python speech bindings only on a transition to the native DLL.
 Reject partial or mixed file sets.
 Only enumerate package inputs and staged source modules. Ignore personal additions
 in the installed profile. Do not execute the application or a helper.
@@ -20,8 +21,9 @@ import stat
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-from prune_runtime import WINDOWS_LINK_LIBRARIES, WINDOWS_TEST_EXTENSIONS
+sys.path.insert(0, str(ROOT))
+from scripts.prepare_windows_speech import RETAINED, RETIRED
+from scripts.prune_runtime import WINDOWS_LINK_LIBRARIES, WINDOWS_TEST_EXTENSIONS
 
 
 def checked(path):
@@ -117,6 +119,56 @@ def driver_files(runtime, *, installed=False):
     return area, sizes
 
 
+SITE = Path("Lib/site-packages")
+SHERPA = SITE / "sherpa_onnx"
+SPEECH_DLL = Path("bridge/openskydive_bridge/vayun_speech.dll")
+SPEECH_ADAPTERS = {SPEECH_DLL.with_name(name) for name in ("speech_detect.py", "local_words.py")}
+SPEECH_KEPT = {
+    *(SHERPA / name for name in RETAINED),
+    SITE / "sherpa_onnx-2.0.4.dist-info/METADATA",
+    SITE / "sherpa_onnx_core-2.0.4.dist-info/METADATA",
+}
+SPEECH_RETIRED = {SHERPA / name for name in RETIRED}
+
+
+def speech_files(root, candidates):
+    """Probe only known paths, including the installed baseline's compiled modules."""
+    found = set()
+    for path in candidates:
+        try:
+            size = length(root, path)
+        except FileNotFoundError:
+            continue
+        if not size:
+            raise ValueError("Empty speech package file")
+        found.add(path)
+    return found
+
+
+def speech_transition(before, after, runtime):
+    """Allow complete Python or native packages and older fixtures with no speech payload."""
+    resources = SPEECH_KEPT | SPEECH_RETIRED
+    modules = SPEECH_ADAPTERS | {SPEECH_DLL}
+    previous = speech_files(before, modules)
+    staged = speech_files(after, modules)
+    old = speech_files(before / "bridge/runtime", resources)
+    new = speech_files(after / "bridge/runtime", resources)
+    source = speech_files(runtime, resources)
+    if not (previous or staged or old or new or source):
+        return False
+    if previous not in (SPEECH_ADAPTERS, modules) or staged not in (SPEECH_ADAPTERS, modules):
+        raise ValueError("Incomplete speech adapters")
+    had_native = SPEECH_DLL in previous
+    native = SPEECH_DLL in staged
+    if had_native and not native:
+        raise ValueError("Incompatible speech downgrade")
+    if old != (SPEECH_KEPT if had_native else resources):
+        raise ValueError("Incomplete or mixed speech baseline")
+    if new != (SPEECH_KEPT if native else resources) or source != new:
+        raise ValueError("Incomplete or mixed speech package input or staging")
+    return native and not had_native
+
+
 def compare(before, after, runtime, *, before_pruned=False):
     if os.name != "nt" or not all(p.is_absolute() and p.is_dir() for p in (before, after, runtime)):
         raise ValueError("Supply absolute Windows application and staging folders")
@@ -166,6 +218,9 @@ def compare(before, after, runtime, *, before_pruned=False):
 
     added = library.copy() if vision and not had_vision else set()
     retired = helpers.copy() if vision and not had_vision else set()
+    new_speech = speech_transition(before, after, runtime)
+    if new_speech:
+        added.add(SPEECH_DLL)
     # The 100-module package still has both Python control files. A new
     # Windows adapter replaces same_control.py and absorbs region_guard.py.
     control, region = modules / "same_control.py", modules / "region_guard.py"
@@ -241,6 +296,9 @@ def compare(before, after, runtime, *, before_pruned=False):
                 else:
                     measure(area, target)
 
+    if new_speech:
+        for rel in SPEECH_RETIRED:
+            removed("runtime", Path("bridge/runtime") / rel)
     for rel in retired:
         removed("openskydive_bridge", rel)
     if split:

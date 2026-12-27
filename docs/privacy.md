@@ -221,6 +221,21 @@ no request bodies, credentials or personal data.
 
 ## Windows setup and local previews
 
+Windows builds include `bridge/openskydive_bridge/vayun_speech.dll`.
+The existing voice session passes mono PCM to this library in memory.
+It detects speech and uses the existing local model directory for
+transcription. It opens no microphone or connection of its own and
+creates no audio or transcript files. Voice permissions and the cloud
+provider's existing audio and text handling still apply. This library
+does not make a Cloud voice session local.
+
+The Windows build uses the same package registry for the pinned Sherpa
+2.0.4 wheels. The C API and ONNX Runtime DLLs remain in the app. Only
+the retired Python binding, its sources and bytecode, and the unused
+C++ API DLL are removed on upgrade. During development, generated copies
+of these files are archived in `build/speech/retired` by content hash.
+No user cache, recording or locally downloaded model is archived.
+
 The Windows package excludes the Linux X11 and Apple silicon MLX
 modules. An upgrade removes only their old bundled copies from the
 installed bridge directory. The source files remain in the checkout.

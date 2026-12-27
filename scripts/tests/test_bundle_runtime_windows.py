@@ -30,7 +30,7 @@ def windows_sources():
     bridge = SCRIPTS.parent / "bridge"
     for path in (bridge / "openskydive_bridge").glob("*.py"):
         if path.stem not in WINDOWS_OMITTED:
-            yield bridge / "windows" / path.name if path.name in {"pixels.py", "same_control.py"} else path
+            yield bridge / "windows" / path.name if path.name in {"pixels.py", "same_control.py", "speech_detect.py", "local_words.py"} else path
 
 
 class WindowsRuntime(unittest.TestCase):
@@ -93,12 +93,33 @@ class WindowsRuntime(unittest.TestCase):
             expected["../" + path.relative_to(root).as_posix()] = f"bridge/openskydive_bridge/{path.name}"
         self.assertEqual(windows, expected)
         self.assertEqual(len(set(windows.values()) - {None}), 99)
-        for name in ("pixels.py", "same_control.py"):
+        for name in ("pixels.py", "same_control.py", "speech_detect.py", "local_words.py"):
             self.assertTrue((source / name).is_file())
             self.assertNotIn(f"../bridge/openskydive_bridge/{name}", windows)
             self.assertEqual(windows[f"../bridge/windows/{name}"], f"bridge/openskydive_bridge/{name}")
         self.assertEqual(windows["../bridge/openskydive_bridge/pixel_types.py"],
                          "bridge/openskydive_bridge/pixel_types.py")
+
+    def test_both_windows_profiles_package_the_checked_rust_speech_worker(self) -> None:
+        config = "tauri.speech-win.conf.json"
+        root = SCRIPTS.parent
+        overlay = json.loads((root / "src-tauri" / config).read_text(encoding="utf-8"))
+        self.assertEqual(overlay["bundle"]["resources"], {
+            "../build/speech/release/vayun_speech.dll": "bridge/openskydive_bridge/vayun_speech.dll",
+        })
+        stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
+        self.assertIn(f"'--config', 'src-tauri/{config}'", stage.split("if ($WithRuntime)", 1)[0])
+        self.assertLess(stage.index("native/speech/Cargo.toml"), stage.index("npm run tauri"))
+        for name in ("speech_detect.py", "local_words.py"):
+            self.assertIn(f"'{name}' = 'bridge/windows/{name}'", stage)
+        self.assertIn("'vayun_speech.dll' = 'build/speech/release/vayun_speech.dll'", stage)
+        installer = (SCRIPTS / "build-exe.ps1").read_text(encoding="utf-8")
+        self.assertIn(rf"--config src-tauri\{config}", installer.split("npx tauri bundle", 1)[1])
+        self.assertIn('"sherpa-onnx-core==2.0.4"', PS1)
+        self.assertIn('"sherpa-onnx==2.0.4"', PS1)
+        self.assertIn("speech_detect.check_native()", CHECK)
+        self.assertIn('prepare_windows_driver.py" prior-stage --speech', stage)
+        self.assertIn('prepare_windows_driver.py" check --speech', stage)
 
     def test_both_release_profiles_and_installer_ship_the_same_rust_vision_library(self) -> None:
         config = "tauri.vision-win.conf.json"
@@ -291,30 +312,37 @@ class WindowsRuntime(unittest.TestCase):
         controls = ModuleType("openskydive_bridge.same_control")
         pixels.check_native = Mock()
         controls.check_native = Mock()
+        speech = ModuleType("openskydive_bridge.speech_detect")
+        speech.check_native = Mock()
+        words = ModuleType("openskydive_bridge.local_words")
+        package.speech_detect, package.local_words = speech, words
         package.pixels, package.same_control = pixels, controls
         check = str(SCRIPTS / "check_runtime.py")
         flag = "VAYUN_CHECK_SCREEN_STREAM"
         with tempfile.TemporaryDirectory() as folder, patch.dict(
-                sys.modules, {module.__name__: module for module in (package, probe, pixels, controls)}):
+                sys.modules, {module.__name__: module for module in (package, probe, pixels, controls, speech, words)}):
             root = Path(folder)
             source = root / "openskydive_bridge"
             source.mkdir()
             package.__path__ = [str(source)]
             pixels.__file__ = str(source / "pixels.py")
             controls.__file__ = str(source / "same_control.py")
+            speech.__file__ = str(source / "speech_detect.py")
+            words.__file__ = str(source / "local_words.py")
             for name in WINDOWS_OMITTED:
                 sys.modules.pop(f"openskydive_bridge.{name}", None)
             with patch.object(sys, "prefix", str(root / "runtime")), patch.dict(os.environ, {flag: ""}):
                 for platform, value in (("win32", ""), ("linux", "1"), ("darwin", "1"), ("win32", "1")):
                     pixels.check_native.reset_mock()
                     controls.check_native.reset_mock()
+                    speech.check_native.reset_mock()
                     os.environ[flag] = value
                     with patch.object(sys, "platform", platform), self.assertRaisesRegex(SystemExit, "reached"):
                         runpy.run_path(check)
-                    for adapter in (pixels, controls):
+                    for adapter in (pixels, controls, speech):
                         self.assertEqual(adapter.check_native.call_count, int(platform == "win32" and value == "1"))
                 with patch.object(sys, "platform", "win32"):
-                    for adapter in (pixels, controls):
+                    for adapter in (pixels, controls, speech):
                         with self.subTest(adapter=adapter.__name__):
                             adapter.check_native.side_effect = RuntimeError("incompatible library")
                             with self.assertRaisesRegex(RuntimeError, "incompatible library"):
@@ -359,6 +387,11 @@ class WindowsRuntime(unittest.TestCase):
             "computer-use-driver.exe", "computer-use-capture.exe",
             "computer-use-child-session.exe", "Interop.NativeUIA.dll"))
         expected.update('Delete "' + wheel + '\\' + path + '"' for path in old)
+        speech = runpy.run_path(str(SCRIPTS / "prepare_windows_speech.py"))
+        self.assertEqual(len(speech["RETIRED"]), 20)
+        self.assertFalse(set(speech["RETIRED"]) & set(speech["RETAINED"]))
+        expected.update('Delete "$INSTDIR\\bridge\\runtime\\Lib\\site-packages\\sherpa_onnx\\'
+                        + path.replace("/", "\\") + '"' for path in speech["RETIRED"])
         self.assertEqual({line.strip() for line in post.splitlines() if line.strip().startswith("Delete")}, expected)
         self.assertNotIn("RMDir", post)
         stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")

@@ -25,6 +25,8 @@ const BRIDGE: &[&str] = &[
     "openskydive_bridge/real_agent.py",
     "openskydive_bridge/driver.py",
     "openskydive_bridge/local_words.py",
+    "openskydive_bridge/speech_detect.py",
+    "openskydive_bridge/vayun_speech.dll",
     "openskydive_bridge/screen_stream.py",
     "openskydive_bridge/pixel_types.py",
     "openskydive_bridge/pixels.py",
@@ -42,10 +44,15 @@ const EXTRA: &[&str] = &[
     "win32/win32file.pyd",
     "win32/win32job.pyd",
     "win32/lib/pywintypes.py",
-    "sherpa_onnx/__init__.py",
     "certifi/__init__.py",
-    "websockets/__init__.py",
     "opencc/__init__.py",
+];
+const VOICE_PACKAGES: &[&str] = &["numpy/__init__.py", "websockets/__init__.py"];
+// Native speech uses the C API directly. Both doctor paths check the
+// x64 lengths here. The loader checks the full hashes before loading.
+const SPEECH_DLLS: &[(&str, u64)] = &[
+    ("sherpa_onnx/lib/sherpa-onnx-c-api.dll", 5_864_960),
+    ("sherpa_onnx/lib/onnxruntime.dll", 17_799_168),
 ];
 
 fn metadata(path: &Path) -> Option<Vec<u8>> {
@@ -202,7 +209,7 @@ pub(in crate::doctor) fn driver(dir: &Path, check: DriverCheck) -> Option<()> {
 fn present(root: &Path, files: &[&str]) -> bool {
     files.iter().all(|name| {
         fs::symlink_metadata(root.join(name))
-            .is_ok_and(|m| m.is_file() && (m.len() > 0 || name.ends_with("/__init__.py")))
+            .is_ok_and(|m| m.is_file() && !linked(&m) && (m.len() > 0 || name.ends_with("/__init__.py")))
     })
 }
 
@@ -220,6 +227,15 @@ pub(super) fn inspect(dir: &Path) -> Result<(), &'static str> {
 // mismatched provider list. Compare it to the list used for native pings.
 pub(super) fn bridge(dir: &Path) -> Result<(), &'static str> {
     if !dir.is_absolute() || !present(dir, FILES) || !present(dir, BRIDGE) {
+        return Err(BAD_RUNTIME);
+    }
+    // Importing the lightweight adapters need not load the native backend.
+    let site = dir.join(SITE);
+    if !present(&site, VOICE_PACKAGES)
+        || !SPEECH_DLLS.iter().all(|&(name, bytes)| {
+            fs::symlink_metadata(site.join(name)).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == bytes)
+        })
+    {
         return Err(BAD_RUNTIME);
     }
     let catalogue = metadata(&dir.join("openskydive_bridge/providers.json")).ok_or(BAD_CATALOG)?;
@@ -252,10 +268,16 @@ pub(in crate::doctor) mod tests {
             (dir, BRIDGE),
             (site.as_path(), PACKAGES),
             (site.as_path(), EXTRA),
+            (site.as_path(), VOICE_PACKAGES),
         ] {
             for name in files {
                 put(&folder.join(name), b"marker");
             }
+        }
+        for &(name, bytes) in SPEECH_DLLS {
+            let path = site.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            File::create(path).unwrap().set_len(bytes).unwrap();
         }
         put(&dir.join("openskydive_bridge/providers.json"), PROVIDERS);
         put_driver(dir);
@@ -304,6 +326,41 @@ pub(in crate::doctor) mod tests {
             put(&path, b"");
             assert_eq!(bridge(dir), Err(BAD_RUNTIME));
             put(&path, b"marker");
+        }
+        assert_eq!(inspect(dir), Ok(()));
+    }
+
+    #[test]
+    fn both_doctor_paths_require_native_speech_without_the_sherpa_python_module() {
+        let tmp = fixture();
+        let dir = tmp.path();
+        let site = dir.join(SITE);
+        let binding = site.join("sherpa_onnx/__init__.py");
+        assert!(!binding.exists());
+        assert_eq!(bridge(dir), Ok(()));
+        assert_eq!(inspect(dir), Ok(()));
+        put(&binding, b"stale Python package");
+        let adapters = ["local_words.py", "speech_detect.py", "vayun_speech.dll"]
+            .map(|name| (dir.join("openskydive_bridge").join(name), 1));
+        for (path, bytes) in adapters
+            .into_iter()
+            .chain(SPEECH_DLLS.iter().map(|&(name, n)| (site.join(name), n)))
+        {
+            fs::remove_file(&path).unwrap();
+            assert_eq!(bridge(dir), Err(BAD_RUNTIME));
+            assert_eq!(inspect(dir), Err(BAD_RUNTIME));
+            File::create(&path).unwrap().set_len(bytes - 1).unwrap();
+            assert_eq!(bridge(dir), Err(BAD_RUNTIME));
+            assert_eq!(inspect(dir), Err(BAD_RUNTIME));
+            File::create(&path).unwrap().set_len(bytes).unwrap();
+            assert_eq!(bridge(dir), Ok(()));
+        }
+        for name in ["numpy", "websockets"] {
+            let marker = site.join(name).join("__init__.py");
+            fs::remove_file(&marker).unwrap();
+            assert_eq!(bridge(dir), Err(BAD_RUNTIME));
+            assert_eq!(inspect(dir), Err(BAD_RUNTIME));
+            put(&marker, b"");
         }
         assert_eq!(inspect(dir), Ok(()));
     }

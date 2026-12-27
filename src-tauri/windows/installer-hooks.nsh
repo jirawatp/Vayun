@@ -1,9 +1,29 @@
 ; Hooks into the NSIS installer that Tauri builds (bundle.windows.nsis.installerHooks in tauri.conf.json).
 ;
 ; In-place updates copy new files over the old installation. Remove only
-; old driver files, retired Vayun sources, CPython tests and build libraries
+; old driver files, retired speech bindings, Vayun sources, tests and build libraries
 ; omitted from the Windows bundle. Keep runtime dependencies and user data.
 !macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__init__.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__main__.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\_info.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\cli.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\display.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\keyword_spotter.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\offline_recognizer.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\online_recognizer.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\utils.py"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\__init__.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\__main__.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\_info.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\cli.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\display.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\keyword_spotter.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\offline_recognizer.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\online_recognizer.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\utils.cpython-312.pyc"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\_sherpa_onnx.cp312-win_amd64.pyd"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-cxx-api.dll"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\backend.json"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\manifest.json"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-driver.exe"

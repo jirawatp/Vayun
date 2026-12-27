@@ -364,7 +364,9 @@ desktop agent still uses its own model and sharing settings.
   but a word can still be wrong. Gemini and Qwen made none of these mistakes, with or without a language.
 - `VAYUN_LIVE_MODEL` picks the model; the default is `gemini-4-live`, and the only one with known prices: another
   model is refused, since its spend could not be held to the cap.
-- Required in the app, for short commands on this machine: the `local-words` extra (`sherpa-onnx`, `numpy`) and the X-ASR
+- The Windows package runs [local speech processing](rust-migration.md#local-speech-on-windows)
+  in Rust using Sherpa's C API. A source checkout needs the `local-words`
+  extra (`sherpa-onnx`, `numpy`). Short commands use the X-ASR
   160 ms Chinese and English streaming model (open weights, Apache-2.0) in
   `~/.cache/vayun/voice/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05/`, or a
   folder named by `VAYUN_VOICE_MODEL`. **Download** under **Voice** fetches it and Silero VAD, and
@@ -405,7 +407,7 @@ desktop agent still uses its own model and sharing settings.
 - **"Go on" means go on.** A spoken resume needs a word for it (继续, continue, go on…), English ones as whole words
   ("go online", "discontinue" are not), and no word that says no (不, 别, don't, not, stop, wait…): "不要继续" keeps the
   task paused.
-- **Speaking holds the hands** at once, on this machine's own speech detection (`speech_detect.py`), before any model
+- **Speaking holds the hands** at once, on this machine's own speech detection (Rust in the Windows package, `speech_detect.py` in a checkout), before any model
   hears a word. The hold is soft (2026-12-21): no next step starts, but the step under way finishes (within its own
   limit) and nothing is reset or read again, so a "嗯" costs nothing. It becomes a full pause, which cuts the step
   under way at once, when what you said is a pause or a stop ("停", "等一下": the moment this machine's recognizer
@@ -423,7 +425,7 @@ desktop agent still uses its own model and sharing settings.
   that dozens of times a minute. Very loud steady noise (0-5 dB) can make it miss a short sentence. Only in tests,
   without the model, loudness against the quietest tenth of the last 3 s (the app refuses cloud voice then); other people talking nearby hold the hands like you do; they go on after the reply unless it paused or stopped them. Mouse or keyboard input while you speak
   turns the hold into your hands' pause: say "继续" or press Resume.
-- **A hard pause is told on this machine** (`local_words.py` writes the sentence down; `voice_decide.hold` reads it).
+- **A hard pause is told on this machine** when the local recognizer passes text to `voice_decide.hold`.
   A short sentence with one of the seven holding words pauses at once, and the model hears nothing of it, unless you had
   paused the task before you said it. Everything
   else goes to the model like any sentence, with the hands still held. Audio waits on this machine until the sentence

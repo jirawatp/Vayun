@@ -48,17 +48,23 @@ def stage_candidate(home):
     require(catalog.is_file() and not catalog.is_symlink(), "Missing catalogue")
     shutil.copyfile(catalog, dest / catalog.name)
     adapters = {"pixels.py", "same_control.py"}
+    speech = {"speech_detect.py", "local_words.py"}
     for key, target in resources.items():
         if not isinstance(target, str) or not target.startswith(prefix):
             continue
         name = target[len(prefix):]
-        source = "bridge/windows/" + name if name in adapters else target
+        source = "bridge/windows/" + name if name in adapters | speech else target
         require(name.endswith(".py") and name[:-3].isidentifier() and key == "../" + source
                 and name not in {"appearance.py", "color_block.py", "region_guard.py"},
                 "Bad module in Windows manifest")
         src = ROOT / source
         require(src.is_file() and not src.is_symlink(), "Missing source")
         shutil.copyfile(src, dest / name)
+    if any((dest / name).is_file() for name in speech):
+        require(all((dest / name).is_file() for name in speech), "Incomplete Windows speech adapters")
+        dll = ROOT / "build/speech/release/vayun_speech.dll"
+        require(dll.is_file() and not dll.is_symlink(), "Build the Windows speech library first")
+        shutil.copyfile(dll, dest / dll.name)
     vision = adapters | {"pixel_types.py"}
     if any((dest / name).is_file() for name in vision):
         require(all((dest / name).is_file() for name in vision), "Incomplete Windows vision adapters")

@@ -220,12 +220,22 @@ def check():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("prepare", "prior-stage", "check"))
+    parser.add_argument("--speech", action="store_true", help="Check the speech payload in this same staging process")
     args = parser.parse_args()
+    if args.speech and args.operation == "prepare":
+        parser.error("Retire the old speech bindings only when staging the app")
     require(sys.platform == "win32" and sys.version_info[:2] == (3, 12)
             and Path(sys.prefix).resolve() == BUILD / "runtime"
             and sys.flags.isolated and sys.dont_write_bytecode, "Use the private Windows build interpreter -I -B")
     {"prepare": prepare, "prior-stage": prior_stage, "check": check}[args.operation]()
     print("Verified Windows driver package", args.operation)
+    if args.speech:
+        # -I does not add the checkout. Import only the adjacent build helper.
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from prepare_windows_speech import prepare as prepare_speech
+
+        prepare_speech(ROOT, check=args.operation == "check")
+        print("Verified Windows speech libraries")
 
 
 if __name__ == "__main__":

@@ -7,13 +7,13 @@ $Root = Split-Path -Parent $PSScriptRoot
 $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
 # Stage the Rust pixel library in both release profiles. Plain Cargo builds
 # and tests never merge this overlay or need the compiled library.
-$Options = @('--config', 'src-tauri/tauri.vision-win.conf.json')
+$Options = @('--config', 'src-tauri/tauri.vision-win.conf.json', '--config', 'src-tauri/tauri.speech-win.conf.json')
 if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json', '--config', 'src-tauri/tauri.driver-win.conf.json'
     $Python = Join-Path $Root 'build/runtime/python.exe'
-    & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" prior-stage
-    if ($LASTEXITCODE) { throw "Windows driver staging inputs are invalid." }
+    & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" prior-stage --speech
+    if ($LASTEXITCODE) { throw "Windows driver or speech staging inputs are invalid." }
 }
 # Tauri copies current resources incrementally. Clear only retired generated
 # files so an older target cannot put retired modules back into the app.
@@ -48,6 +48,8 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
     cargo build --locked --release --manifest-path native/vision/Cargo.toml --target-dir build/vision
     if ($LASTEXITCODE) { throw "Windows vision library build failed." }
+    cargo build --locked --release --manifest-path native/speech/Cargo.toml --target-dir build/speech
+    if ($LASTEXITCODE) { throw "Windows speech library build failed." }
     if ($NativeDrive) {
         $profile = Join-Path $Root 'src-tauri/native-release.toml'
         npm run tauri -- build --no-bundle @Options --features native-drive -- --config $profile
@@ -64,27 +66,30 @@ try {
     if (!$Expected.Count -or !$Actual.Count -or (Compare-Object -ReferenceObject $Expected -DifferenceObject $Actual -CaseSensitive)) {
         throw "Staged Python bridge files differ from the Windows release list. Check tauri.windows.conf.json and stale target files."
     }
-    # File names alone cannot distinguish the two Windows adapters from
+    # File names alone cannot distinguish the Windows adapters from
     # their checkout implementations or spot an older copy of the DLL.
-    $Vision = @{
+    $NativeResources = @{
+        'speech_detect.py' = 'bridge/windows/speech_detect.py'
+        'local_words.py' = 'bridge/windows/local_words.py'
+        'vayun_speech.dll' = 'build/speech/release/vayun_speech.dll'
         'pixel_types.py' = 'bridge/openskydive_bridge/pixel_types.py'
         'pixels.py' = 'bridge/windows/pixels.py'
         'same_control.py' = 'bridge/windows/same_control.py'
         'vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'
     }
-    foreach ($Name in $Vision.Keys) {
-        $InputFile = Join-Path $Root ($Vision[$Name])
+    foreach ($Name in $NativeResources.Keys) {
+        $InputFile = Join-Path $Root ($NativeResources[$Name])
         $StagedFile = Join-Path $StageDir $Name
         if (!(Test-Path -LiteralPath $InputFile -PathType Leaf) -or
             !(Test-Path -LiteralPath $StagedFile -PathType Leaf) -or
             (Get-FileHash -LiteralPath $InputFile -Algorithm SHA256).Hash -ne
             (Get-FileHash -LiteralPath $StagedFile -Algorithm SHA256).Hash) {
-            throw "Missing or stale Windows vision resource: $Name"
+            throw "Missing or stale Windows native resource: $Name"
         }
     }
     if ($WithRuntime) {
-        & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" check
-        if ($LASTEXITCODE) { throw "Staged Windows driver is missing or stale." }
+        & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" check --speech
+        if ($LASTEXITCODE) { throw "Staged Windows driver or speech library is missing or stale." }
     } else {
         $Python = uv python find --managed-python 3.12
         if ($LASTEXITCODE) { throw "Install a uv-managed Python 3.12 first." }

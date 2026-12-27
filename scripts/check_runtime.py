@@ -25,9 +25,10 @@ for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_
 # and bridge in the staged Windows app must omit the old setup and doctor entry points
 # and the replaced pixel helpers, plus code used only on Linux and macOS.
 prefix = Path(sys.prefix)
-if sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
+staged_windows = sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
         Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
-        for path in openskydive_bridge.__path__):
+        for path in openskydive_bridge.__path__)
+if staged_windows:
     for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
                    "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard"):
         if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
@@ -36,14 +37,17 @@ if sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
 # The first runtime check uses the checkout. Only the final Windows build
 # pairs the installed adapters with the Rust library and checks their ABI.
 if sys.platform == "win32" and os.environ.get("VAYUN_CHECK_SCREEN_STREAM"):
-    from openskydive_bridge import pixels, same_control
+    from openskydive_bridge import local_words, pixels, same_control, speech_detect
 
     bridge = prefix.resolve().parent / "openskydive_bridge"
-    for adapter, name in ((pixels, "pixels.py"), (same_control, "same_control.py")):
+    for adapter, name in ((pixels, "pixels.py"), (same_control, "same_control.py"),
+                          (speech_detect, "speech_detect.py"), (local_words, "local_words.py")):
         if Path(adapter.__file__).resolve() != bridge / name:
             sys.exit(f"The Windows adapter {name} did not load from the staged bridge.")
     pixels.check_native()
     same_control.check_native()
+    speech_detect.check_native()
+    print("Verified native speech ABI and pinned VAD and recognizer libraries.")
 
 problem = runtime_problem(importlib.import_module)
 if problem:
@@ -65,6 +69,15 @@ print(f"The agent runtime is ready: {sys.prefix}")
 VOICE_MODULES = ("websockets", "sherpa_onnx", "numpy", "certifi", "opencc")
 if sys.platform == "win32" or (sys.platform == "darwin" and platform.machine() == "arm64"):
     for name in VOICE_MODULES:
+        # The checkout still uses the Python wheel. On Windows the installed
+        # namespace directory contains just the two C libraries.
+        if name == "sherpa_onnx" and staged_windows:
+            if not os.environ.get("VAYUN_CHECK_SCREEN_STREAM"):
+                from openskydive_bridge import speech_detect
+                speech_detect.check_native()
+            if importlib.util.find_spec("sherpa_onnx.lib._sherpa_onnx") is not None:
+                sys.exit("Retired Python speech extension in the Windows runtime")
+            continue
         try:
             importlib.import_module(name)
         except ImportError as error:

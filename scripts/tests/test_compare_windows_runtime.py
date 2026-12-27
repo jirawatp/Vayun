@@ -19,6 +19,22 @@ with patch.object(sys, "path", sys.path.copy()):
 MODULES = Path("bridge/openskydive_bridge")
 DOCTOR = MODULES / "doctor.py"
 PROBE = MODULES / "runtime_probe.py"
+SPEECH_DLL = MODULES / "vayun_speech.dll"
+SITE = Path("Lib/site-packages")
+SHERPA = SITE / "sherpa_onnx"
+SPEECH_KEPT = {
+    SHERPA / "lib/onnxruntime.dll": 7,
+    SHERPA / "lib/sherpa-onnx-c-api.dll": 11,
+    SITE / "sherpa_onnx-2.0.4.dist-info/METADATA": 13,
+    SITE / "sherpa_onnx_core-2.0.4.dist-info/METADATA": 17,
+}
+SHERPA_MODULES = ("__init__", "__main__", "_info", "cli", "display", "keyword_spotter",
+                  "offline_recognizer", "online_recognizer", "utils")
+SPEECH_RETIRED = (
+    *(SHERPA / f"{name}.py" for name in SHERPA_MODULES),
+    *(SHERPA / f"__pycache__/{name}.cpython-312.pyc" for name in SHERPA_MODULES),
+    SHERPA / "lib/_sherpa_onnx.cp312-win_amd64.pyd", SHERPA / "lib/sherpa-onnx-cxx-api.dll",
+)
 WHEEL = Path("runtime/Lib/site-packages/computer_use/_resources")
 STANDALONE = Path("windows-driver")
 DRIVER_BIN = Path("os_adapter/windows/.build")
@@ -251,7 +267,7 @@ class CompareWindowsRuntime(unittest.TestCase):
             put(self.after / "bridge", after / name, size + 1)
             put(self.runtime.parent, after / name, size + 1)
 
-    def test_standalone_driver_against_the_installed_bundle(self):
+    def installed_bundle(self):
         self.stage_controls()
         self.drivers()
         for name in ("x11.py", "gui_actor_mlx.py", "running_apps.py", "voice_models.py"):
@@ -260,6 +276,9 @@ class CompareWindowsRuntime(unittest.TestCase):
             put(self.before, Path("bridge/runtime/DLLs") / name)
         for parts in comparison.WINDOWS_LINK_LIBRARIES:
             put(self.before, Path("bridge/runtime/Lib/site-packages").joinpath(*parts))
+
+    def test_standalone_driver_against_the_installed_bundle(self):
+        self.installed_bundle()
         result = self.compare()
         self.assertEqual(result["counts"], {"retained": 16, "removed": 24, "added": 3})
         self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (165, 150, -15))
@@ -267,6 +286,93 @@ class CompareWindowsRuntime(unittest.TestCase):
         self.assertNotIn("windows-driver", result["before_bytes"])
         self.assertEqual(result["after_bytes"]["runtime"], 1)
         self.assertEqual(result["after_bytes"]["windows-driver"], 27)
+
+    def speech(self, *, before_native=False, after_native=True):
+        for app, native, size in ((self.before, before_native, 3), (self.after, after_native, 7)):
+            put(app, MODULES / "speech_detect.py", size)
+            put(app, MODULES / "local_words.py", size + 2)
+            if native:
+                put(app, SPEECH_DLL, 29 if app == self.before else 31)
+        for root, native in ((self.before / "bridge/runtime", before_native),
+                             (self.after / "bridge/runtime", after_native), (self.runtime, after_native)):
+            for name, size in SPEECH_KEPT.items():
+                put(root, name, size)
+            if not native:
+                for size, name in enumerate(SPEECH_RETIRED, start=1):
+                    put(root, name, size)
+
+    def test_native_speech_against_installed_counts_only_the_retired_twenty_files(self):
+        self.installed_bundle()
+        self.speech()
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 22, "removed": 44, "added": 4})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (431, 245, -186))
+        self.assertEqual(result["before_bytes"]["runtime"], 35 + 48 + 210)
+        self.assertEqual(result["after_bytes"]["runtime"], 1 + 48)
+        self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116 + 16 + 31)
+
+    def test_unchanged_speech_layouts_never_charge_a_second_migration(self):
+        put(self.after, PROBE, 3)
+        self.speech(after_native=False)
+        legacy = self.compare()
+        self.assertEqual(legacy["counts"], {"retained": 34, "removed": 4, "added": 1})
+        self.assertEqual((legacy["before_sum"], legacy["after_sum"]), (284, 285))
+        for root in (self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime):
+            for name in SPEECH_RETIRED:
+                (root / name).unlink()
+        self.speech(before_native=True)
+        native = self.compare()
+        self.assertEqual(native["counts"], {"retained": 15, "removed": 4, "added": 1})
+        self.assertEqual((native["before_sum"], native["after_sum"]), (103, 106))
+        self.speech(before_native=True, after_native=False)
+        (self.after / SPEECH_DLL).unlink()
+        with self.assertRaisesRegex(ValueError, "speech"):
+            self.compare()
+
+    def test_no_speech_fixtures_remain_valid_only_if_all_three_locations_agree(self):
+        put(self.after, PROBE, 3)
+        self.assertEqual(self.compare()["counts"], {"retained": 8, "removed": 4, "added": 1})
+        for root, name in ((self.before, MODULES / "local_words.py"), (self.after, SPEECH_DLL),
+                           (self.runtime, SHERPA / "lib/onnxruntime.dll")):
+            with self.subTest(root=root, name=name):
+                put(root, name)
+                with self.assertRaisesRegex(ValueError, "speech"):
+                    self.compare()
+                (root / name).unlink()
+
+    def test_speech_needs_both_adapters_and_a_complete_nonempty_payload(self):
+        put(self.after, PROBE, 3)
+        self.speech()
+        required = [app / MODULES / name for app in (self.before, self.after)
+                    for name in ("speech_detect.py", "local_words.py")]
+        required.append(self.after / SPEECH_DLL)
+        for root in (self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime):
+            required.extend(root / name for name in SPEECH_KEPT)
+        required.extend(self.before / "bridge/runtime" / name for name in SPEECH_RETIRED)
+        for path in required:
+            with self.subTest(path=path):
+                size = path.stat().st_size
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, "speech"):
+                    self.compare()
+                path.touch()
+                with self.assertRaisesRegex(ValueError, "Empty speech"):
+                    self.compare()
+                path.write_bytes(b"x" * size)
+
+    def test_native_speech_rejects_mixed_inputs_and_stale_files(self):
+        put(self.after, PROBE, 3)
+        self.speech()
+        for root in (self.after / "bridge/runtime", self.runtime):
+            for name in (SPEECH_RETIRED[0], SPEECH_RETIRED[9], *SPEECH_RETIRED[-2:]):
+                with self.subTest(root=root, name=name):
+                    put(root, name)
+                    with self.assertRaisesRegex(ValueError, "speech"):
+                        self.compare()
+                    (root / name).unlink()
+        put(self.runtime, SHERPA / "lib/onnxruntime.dll", 999)
+        with self.assertRaisesRegex(ValueError, "differs from package input"):
+            self.compare()
 
     def test_99_module_stages_match_all_six_driver_files_once(self):
         self.stage_controls()

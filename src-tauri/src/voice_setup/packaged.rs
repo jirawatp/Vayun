@@ -13,6 +13,37 @@ const ASR_BYTES: u64 = 134_370_008;
 const VAD_BYTES: u64 = 643_854;
 const VAD: &str = "silero_vad.onnx";
 const VARIABLES: [&str; 2] = ["VAYUN_VOICE_MODEL", "VAYUN_VAD_MODEL"];
+const BROKEN_SPEECH: &str = "The installed speech runtime is incomplete. Reinstall Vayun.";
+
+// The package uses the Rust adapters and the two x64 DLLs pinned in
+// native/speech/src/loader.rs. The loader verifies their digests on use.
+// A status refresh only reads metadata. Release-built files vary in size.
+const SPEECH_FILES: &[(&str, Option<u64>)] = &[
+    ("openskydive_bridge/local_words.py", None),
+    ("openskydive_bridge/speech_detect.py", None),
+    ("openskydive_bridge/vayun_speech.dll", None),
+    (
+        "runtime/Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-c-api.dll",
+        Some(5_864_960),
+    ),
+    (
+        "runtime/Lib/site-packages/sherpa_onnx/lib/onnxruntime.dll",
+        Some(17_799_168),
+    ),
+];
+
+fn speech_installed(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    SPEECH_FILES.iter().all(|&(name, size)| {
+        dir.join(name).symlink_metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                && m.len() > 0
+                && size.is_none_or(|expected| expected == m.len())
+        })
+    })
+}
 
 struct Layout {
     profile: PathBuf,
@@ -26,7 +57,8 @@ impl Layout {
         // Mirror backend::python. A broken checkout cannot borrow a working
         // bundle's packages or report a model download as sufficient.
         let checkout = dir.join(".venv");
-        let (runtime, program) = if checkout.is_dir() {
+        let in_checkout = checkout.is_dir();
+        let (runtime, program) = if in_checkout {
             (checkout, "Scripts/python.exe")
         } else {
             (dir.join("runtime"), "python.exe")
@@ -46,16 +78,26 @@ impl Layout {
         if !profile.is_absolute() || profile.components().any(|c| c == Component::ParentDir) {
             return None;
         }
-        let missing: Vec<_> = ["sherpa_onnx", "numpy", "websockets"]
-            .into_iter()
+        let required: &[&str] = if in_checkout {
+            &["sherpa_onnx", "numpy", "websockets"]
+        } else {
+            &["numpy", "websockets"]
+        };
+        let missing: Vec<_> = required
+            .iter()
+            .copied()
             .filter(|name| !site.join(name).join("__init__.py").is_file())
             .collect();
-        let packages = (!missing.is_empty()).then(|| {
-            format!(
+        let packages = if !missing.is_empty() {
+            Some(format!(
                 "Python packages are not installed: {}. See docs/live-voice.md.",
                 missing.join(", ")
-            )
-        });
+            ))
+        } else if !in_checkout && !speech_installed(dir) {
+            Some(BROKEN_SPEECH.into())
+        } else {
+            None
+        };
         let overrides = VARIABLES.map(|name| var(name).filter(|v| !v.is_empty()).map(|v| dir.join(v)));
         Some(Self {
             profile,
@@ -105,13 +147,54 @@ mod tests {
     fn fixture() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         let runtime = tmp.path().join("runtime");
-        for pkg in ["certifi", "sherpa_onnx", "numpy", "websockets"] {
+        for pkg in ["certifi", "numpy", "websockets"] {
             let dir = runtime.join("Lib/site-packages").join(pkg);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("__init__.py"), []).unwrap();
         }
         fs::write(runtime.join("python.exe"), []).unwrap();
+        for &(relative, size) in SPEECH_FILES {
+            let path = tmp.path().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::File::create(path).unwrap().set_len(size.unwrap_or(1)).unwrap();
+        }
         tmp
+    }
+
+    #[test]
+    fn an_installed_speech_worker_needs_the_native_files_even_with_models_and_old_python_bindings() {
+        let root = fixture();
+        let dir = root.path();
+        let cache = dir.join(".cache/vayun/voice");
+        fs::create_dir_all(cache.join(ASR)).unwrap();
+        fs::write(cache.join(ASR).join("tokens.txt"), []).unwrap();
+        fs::write(cache.join(VAD), []).unwrap();
+        let layout = || Layout::new(dir, |key| (key == "USERPROFILE").then(|| dir.into())).unwrap();
+        let binding = dir.join("runtime/Lib/site-packages/sherpa_onnx/__init__.py");
+        assert!(!binding.exists());
+        assert_eq!(
+            layout().status(),
+            Models {
+                missing_bytes: 0,
+                problem: None
+            }
+        );
+        fs::write(binding, b"old package").unwrap();
+        for &(relative, size) in SPEECH_FILES {
+            let path = dir.join(relative);
+            fs::remove_file(&path).unwrap();
+            let blocked = layout();
+            assert_eq!(blocked.status().problem.as_deref(), Some(BROKEN_SPEECH));
+            assert_eq!(download::run(&blocked, |_| panic!()).unwrap_err(), BROKEN_SPEECH);
+            fs::write(&path, []).unwrap();
+            assert_eq!(layout().status().problem.as_deref(), Some(BROKEN_SPEECH));
+            if let Some(n) = size {
+                fs::File::create(&path).unwrap().set_len(n - 1).unwrap();
+                assert_eq!(layout().status().problem.as_deref(), Some(BROKEN_SPEECH));
+            }
+            fs::File::create(&path).unwrap().set_len(size.unwrap_or(1)).unwrap();
+            assert_eq!(layout().status().problem, None);
+        }
     }
 
     #[test]
@@ -230,6 +313,7 @@ mod tests {
         assert_eq!(download::run(&blocked, |_| panic!()).unwrap_err(), problem);
         fs::create_dir(site.join("sherpa_onnx")).unwrap();
         fs::write(site.join("sherpa_onnx/__init__.py"), []).unwrap();
+        fs::remove_file(dir.join("openskydive_bridge/vayun_speech.dll")).unwrap();
         let ready = status();
         assert_eq!(
             ready.status(),
