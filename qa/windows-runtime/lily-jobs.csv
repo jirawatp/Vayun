@@ -1,0 +1,14 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T13:22:33,lily-demo-before,failed,10,1920,1.2,1.42,59.2
+2026-12-27T13:23:45,lily-demo-reference,passed,10,1920,34.5,6.19,267.6
+2026-12-27T13:25:37,lily-rust-lint,passed,10,1920,4.6,5.17,794.4
+2026-12-27T13:28:29,lily-region-before,passed,10,1920,0.7,0.91,58.7
+2026-12-27T13:29:06,lily-region-build,passed,10,1920,1.6,2.14,256.2
+2026-12-27T13:29:43,lily-region-first,passed,10,1920,1.4,1.14,58.4
+2026-12-27T13:30:38,lily-copy-build,passed,10,1920,1.5,2.00,243.9
+2026-12-27T13:31:29,lily-copy-test,passed,10,1920,1.2,0.88,58.2
+2026-12-27T13:35:40,lily-reuse-reference,passed,10,1920,0.8,1.05,59.0
+2026-12-27T13:36:33,lily-reuse-build,passed,10,1920,2.0,2.23,251.3
+2026-12-27T13:37:09,lily-reuse-test,passed,10,1920,1.2,0.91,58.3
+2026-12-27T13:37:51,lily-hand-focus,passed,10,1920,6.8,6.77,559.4
+2026-12-27T13:38:46,lily-check-tests,passed,10,1920,20.1,20.44,1105.6

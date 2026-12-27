@@ -149,15 +149,61 @@ fn preview_profile(settings: &Settings, fake: bool, flag: Option<&OsStr>) -> boo
         && supported_profile(settings)
 }
 
+// Dictation supplies plain text to the local bar. Never alter the saved
+// profile, authenticated Handoff, visual Act or an active voice session.
+fn preview_worker(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsStr>, live: bool) -> Option<Invocation> {
+    if live || flag != Some(OsStr::new("1")) || fake {
+        return None;
+    }
+    let text;
+    let profile = if settings.mic_on {
+        if !settings.pause_on_input || !super::local_dictation(settings) {
+            return None;
+        }
+        text = super::foreground_profile(settings.clone(), || live);
+        &text
+    } else {
+        settings
+    };
+    if !preview_profile(profile, fake, flag) {
+        return None;
+    }
+    let mut launch = crate::native_agent::invocation(dir, profile, false, false);
+    if !settings.mic_on && !crate::native_agent::supports_local(&launch) {
+        return None;
+    }
+    launch.args.push("--local-preview".into());
+    if settings.mic_on {
+        // Dictation also requires an exact local launch and model, as for a recap.
+        crate::native_agent::follow_up_model(&launch)?;
+    }
+    Some(launch)
+}
+
+pub(super) fn defer_text_preview(settings: &Settings, fake: bool) -> bool {
+    matches!(
+        settings.mode,
+        crate::settings::OverlayMode::Dry | crate::settings::OverlayMode::Guide
+    ) && configured() != Routing::Legacy
+        && preview_worker(
+            Path::new(""),
+            settings,
+            fake,
+            std::env::var_os("VAYUN_LOCAL_PREVIEW").as_deref(),
+            false,
+        )
+        .is_some()
+}
+
 fn overlay_preview(
     dir: &Path,
     settings: &Settings,
     fake: bool,
     flag: Option<&OsStr>,
     command: &Value,
+    live: bool,
 ) -> Option<Invocation> {
-    if !preview_profile(settings, fake, flag)
-        || command["dir"] != "command"
+    if command["dir"] != "command"
         || command["type"] != "start"
         || !matches!(command["mode"].as_str(), Some("dry" | "guide"))
         || !command["task"]
@@ -174,12 +220,7 @@ fn overlay_preview(
     {
         return None;
     }
-    let mut launch = crate::native_agent::invocation(dir, settings, false, false);
-    if !crate::native_agent::supports_local(&launch) {
-        return None;
-    }
-    launch.args.push("--local-preview".into());
-    Some(launch)
+    preview_worker(dir, settings, fake, flag, live)
 }
 
 // A preview opt-in must never select a worker that can send input. The
@@ -231,11 +272,7 @@ fn local_follow_up(
     }
     let launch = match mode["mode"].as_str()? {
         "act" => visual_launch(dir, settings, fake, visual)?,
-        "dry" | "guide" if preview_profile(settings, fake, preview) => {
-            let mut launch = crate::native_agent::invocation(dir, settings, false, false);
-            launch.args.push("--local-preview".into());
-            launch
-        }
+        "dry" | "guide" => preview_worker(dir, settings, fake, preview, live)?,
         _ => return None,
     };
     crate::native_agent::follow_up_model(&launch)
@@ -387,11 +424,18 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 return visual_launch(&dir, &settings, fake, Some(flag));
             }
             let flag = preview.as_deref()?;
-            if pending_mode.is_some() || !preview_profile(&settings, fake, Some(flag)) {
+            if pending_mode.is_some() || flag != "1" {
                 return None;
             }
             let dir = bridge_dir(overlay.path().resource_dir().ok());
-            overlay_preview(&dir, &settings, fake, Some(flag), command)
+            overlay_preview(
+                &dir,
+                &settings,
+                fake,
+                Some(flag),
+                command,
+                core.agent.duplex.requested_or_active(),
+            )
         })
     });
     let handle = app.clone();
@@ -582,6 +626,100 @@ mod tests {
         assert!(ui_demo(&settings, false, &command, Some(r#"{"mode":"guide"}"#)).is_some());
     }
 
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn dictated_text_can_only_preview_on_the_local_bar_without_a_voice_session() {
+        use crate::settings::{OverlayMode, VoiceSource};
+        let dir = Path::new("absent");
+        let on = Some(OsStr::new("1"));
+        for provider in ["ollama/local", "lmstudio/local"] {
+            let mut settings = Settings {
+                mic_on: true,
+                voice_source: Some(VoiceSource::Dictation),
+                mode: OverlayMode::Guide,
+                ..example(provider)
+            };
+            let original = settings.clone();
+            for mode in ["dry", "guide"] {
+                let request = json!({"dir":"command","type":"start","mode":mode,"task":"t",
+                    "text":"ตรวจข้อความนี้", "ui":["confirm_picture"], "background":false});
+                let pending = json!({"dir":"command","type":"set_mode","mode":mode}).to_string();
+                let first = overlay_preview(dir, &settings, false, on, &request, false).unwrap();
+                let next = local_follow_up(dir, &settings, false, &pending, on, on, false).unwrap();
+                assert_eq!(first, next);
+                assert_eq!(first.args, ["--native-agent", "--local-preview"]);
+                assert_eq!(first.env, settings.model.env());
+                assert!(first.program.as_os_str().is_empty());
+                assert!(overlay_preview(dir, &settings, false, on, &request, true).is_none());
+                assert!(local_follow_up(dir, &settings, false, &pending, on, on, true).is_none());
+                assert!(select(dir, &settings, false, Routing::LocalPreview, &request).is_none());
+                for flag in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
+                    assert!(overlay_preview(dir, &settings, false, flag, &request, false).is_none());
+                    assert!(local_follow_up(dir, &settings, false, &pending, flag, on, false).is_none());
+                }
+            }
+            assert_eq!(settings, original);
+            assert!(visual_launch(dir, &settings, false, on).is_none());
+            let act = r#"{"dir":"command","type":"set_mode","mode":"act"}"#;
+            assert!(local_follow_up(dir, &settings, false, act, on, on, false).is_none());
+            settings.mcp_enabled = false;
+            assert!(preview_worker(dir, &settings, false, on, false).is_some());
+            assert!(preview_worker(dir, &settings, true, on, false).is_none());
+            for excluded in [
+                Settings {
+                    voice_source: None,
+                    ..settings.clone()
+                },
+                Settings {
+                    voice_source: Some(VoiceSource::OpenAi),
+                    ..settings.clone()
+                },
+                Settings {
+                    voice_approvals: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    voice_on: Some(true),
+                    ..settings.clone()
+                },
+                Settings {
+                    private_mode: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    pause_on_input: false,
+                    ..settings.clone()
+                },
+                Settings {
+                    background_input: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    early_start: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    task_model: crate::settings::TaskModel::GeminiLive,
+                    ..settings.clone()
+                },
+                Settings {
+                    language: crate::language::Language::Thai,
+                    ..settings.clone()
+                },
+                Settings {
+                    model: example("ollama/cloud-test").model,
+                    ..settings.clone()
+                },
+                Settings {
+                    model: example("openai/example").model,
+                    ..settings.clone()
+                },
+            ] {
+                assert!(preview_worker(dir, &excluded, false, on, false).is_none());
+            }
+        }
+    }
+
     #[test]
     fn direct_preview_needs_its_own_opt_in_and_an_ordinary_first_request() {
         let dir = Path::new("absent");
@@ -595,7 +733,7 @@ mod tests {
             settings.mcp_enabled = false;
             for mode in ["dry", "guide"] {
                 let msg = request(mode);
-                let launch = overlay_preview(dir, &settings, false, flag, &msg).unwrap();
+                let launch = overlay_preview(dir, &settings, false, flag, &msg, false).unwrap();
                 assert!(crate::native_agent::selected(&launch));
                 assert!(!crate::native_agent::supports_cloud(&launch));
                 assert!(launch.args.iter().any(|arg| arg == "--local-preview"));
@@ -604,11 +742,11 @@ mod tests {
                     .iter()
                     .all(|(key, _)| matches!(key.as_str(), "VAYUN_PROVIDER" | "VAYUN_MODEL")));
                 for off in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
-                    assert!(overlay_preview(dir, &settings, false, off, &msg).is_none());
+                    assert!(overlay_preview(dir, &settings, false, off, &msg, false).is_none());
                 }
-                assert!(overlay_preview(dir, &settings, true, flag, &msg).is_none());
+                assert!(overlay_preview(dir, &settings, true, flag, &msg, false).is_none());
             }
-            assert!(overlay_preview(dir, &settings, false, flag, &request("act")).is_none());
+            assert!(overlay_preview(dir, &settings, false, flag, &request("act"), false).is_none());
             for (field, value) in [
                 ("type", json!("drive")),
                 ("type", json!("follow_up")),
@@ -627,14 +765,17 @@ mod tests {
             ] {
                 let mut msg = request("dry");
                 msg[field] = value;
-                assert!(overlay_preview(dir, &settings, false, flag, &msg).is_none(), "{field}");
+                assert!(
+                    overlay_preview(dir, &settings, false, flag, &msg, false).is_none(),
+                    "{field}"
+                );
             }
             settings.language = crate::language::Language::Thai;
-            assert!(overlay_preview(dir, &settings, false, flag, &request("guide")).is_none());
+            assert!(overlay_preview(dir, &settings, false, flag, &request("guide"), false).is_none());
         }
         for name in ["demo/scripted", "openai/example", "custom/example"] {
             let settings = example(name);
-            assert!(overlay_preview(dir, &settings, false, flag, &request("dry")).is_none());
+            assert!(overlay_preview(dir, &settings, false, flag, &request("dry"), false).is_none());
         }
         let settings = example("ollama/example");
         for excluded in [
@@ -675,7 +816,7 @@ mod tests {
             let handoff = select(dir, &settings, false, Routing::Local, &command).unwrap();
             assert!(!handoff.args.iter().any(|arg| arg == "--local-visual"));
             settings.mcp_enabled = false;
-            assert!(overlay_preview(dir, &settings, false, on, &command).is_none());
+            assert!(overlay_preview(dir, &settings, false, on, &command, false).is_none());
             let launch = visual_launch(dir, &settings, false, on).unwrap();
             assert_eq!(launch.args, ["--native-agent", "--local-visual"]);
             assert_eq!(launch.cwd, dir);

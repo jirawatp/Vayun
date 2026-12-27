@@ -226,8 +226,12 @@ and short app captions to the configured Ollama or LM Studio service on
 loopback. It asks separately before each read. This route sends no captured
 pixels or OCR text to the planner and performs no proposed input. Trust the
 local service separately, including how it handles logs or forwards prompts.
-It never uses the cloud switch. Private, background, voice, notes, explicit
-languages and ineligible follow-ups retain their regular task handlers. A scope or
+It never uses the cloud switch. If Dictation supplies text to this preview,
+the Rust planner receives only the submitted text from the bar. It does
+not open the microphone or get an audio stream. The same consent and
+read limits apply on each eligible follow-up. Private, background, live
+voice, notes, explicit languages and ineligible follow-ups retain their
+regular task handlers. A scope or
 model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
 

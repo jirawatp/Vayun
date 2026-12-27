@@ -259,6 +259,10 @@ impl Desktop {
 mod frame_bench;
 #[cfg(any(windows, test))]
 mod protocol;
+// The region reader remains isolated until the window guard and mapping
+// lifetime can be verified together. Production keeps its approved reads.
+#[cfg(test)]
+mod region;
 #[cfg(any(windows, test))]
 mod stream;
 #[cfg(any(windows, test))]

@@ -109,15 +109,25 @@ supplies text to eligible foreground Drive and scripted Demo tasks. They can
 use Rust directly. The worker gets no audio device, and an active or pending
 Cloud voice request keeps its original route. The same restrictions apply to
 Private mode, policy, early start and background input. Real Handoff planner
-selection is unchanged. See the [offline comparisons](../qa/windows-runtime/dictation.md).
+selection is unchanged. The [earlier comparisons](../qa/windows-runtime/dictation.md)
+measure Demo and Drive only.
+
+The local preview below can also take text from Dictation. Pause on input
+must be on, voice approvals off, and no live voice session requested or
+active. Only an explicit Dry run or Guide may use the text path. This also
+covers a follow-up with the same task and worker after an explicit mode
+selection. The saved microphone setting never changes. With MCP off, an
+eligible Dry or Guide profile can skip the Python preload. Returning to
+Act keeps the existing planner selection.
 
 ### Local preview from the Windows overlay
 
 Set `VAYUN_LOCAL_PREVIEW=1` on the desktop process to try the Rust
 planner on a Dry run or Guide request. This is independent of
 enabling MCP. Choose the built-in Ollama or LM Studio provider, automatic
-language, no app notes and a foreground profile without microphone, active
-voice, realtime brain, early start, Private mode or external policy. The
+language, no app notes and a foreground profile with the microphone
+off or [Dictation](#windows-dictation) as described above. Exclude active
+voice, realtime brain, early start, Private mode and external policy. The
 same native build and rollback switches as scripted overlay tasks apply.
 The native planner accepts up to 4,096 UTF-8 bytes of plain text.
 
@@ -255,6 +265,14 @@ that the Python agent or either desktop helper is running.
 The Rust frame sampler pulls at most three frames during one approved
 read of a named foreground window. Its deadline is three seconds.
 It does not continuously record the desktop.
+
+The separate [OSSS v2 decoder](../src-tauri/src/native_agent/desktop/region.rs)
+is built for tests only. It reads the Windows helper layout from synthetic
+memory, with a 32 MiB limit per frame and a 128 MiB mapping limit. It can
+recycle one owned buffer between pulls in the same approved read.
+[Measurements and remaining checks](../qa/windows-runtime/region-reader.md)
+cover the copy and validation costs. Python and the C# helper still own
+production region streaming.
 
 Other targets have [Swift and a C shim for macOS](../bridge/native/screen-stream/)
 and [C for Linux X11](../bridge/native/screen-stream-linux/).

@@ -304,7 +304,7 @@ fn defer_dictation(agent: &Agent, settings: &Settings, fake: bool) -> bool {
     if fake || settings.model.is_demo() {
         handoff::defer_overlay(&worker, fake)
     } else {
-        foreground_drive(&worker, false, false)
+        foreground_drive(&worker, false, false) || handoff::defer_text_preview(settings, fake)
     }
 }
 
