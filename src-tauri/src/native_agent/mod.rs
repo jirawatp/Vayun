@@ -124,7 +124,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_scoped(launch, emit, on_exit, None)
+        Self::start_scoped(launch, emit, on_exit, None, false)
     }
 
     pub(crate) fn start_scoped(
@@ -132,6 +132,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
         captures: Option<CaptureSource>,
+        local_bar: bool,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Message>(16);
         let closed = Arc::new(AtomicBool::new(false));
@@ -155,6 +156,8 @@ impl Backend {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 let mut engine = session::Engine::new(config, emit);
                 engine.captures = captures;
+                // This comes from the admitted worker, never a field on the wire.
+                engine.local_bar = local_bar;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {

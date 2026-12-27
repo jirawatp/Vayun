@@ -234,6 +234,14 @@ voice, notes and ineligible follow-ups retain their regular task handlers.
 A scope or model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
 
+If you [revise an active local task](rust-migration.md#changing-a-local-instruction)
+from the Windows bar, review a fresh question before the model receives
+the updated request, any prior request and summary, and up to four recent
+actions. Act history can contain typed text. A pending action is discarded
+and any new window read needs separate permission. A change cannot grant
+input permission or reuse a previous image. This adds no stored file,
+destination or device access. Private tasks and MCP do not use this route.
+
 For both local experiments, choosing **My language** adds a fixed
 instruction naming your preferred answer language to the local model
 request. Automatic adds no language instruction. The planner checks
@@ -243,6 +251,9 @@ not receive the preference. This change adds no destination or permission.
 
 A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
+When using Dictation, the local Act planner gets the submitted transcript.
+It does not start the microphone or receive audio. A live voice session
+or pending voice connection is ineligible.
 The first prompt names the model and asks to share the goal and up to
 four recent steps, including proposed typing and captions. Each read
 asks separately to capture and send **one named foreground window**.
@@ -300,7 +311,9 @@ Only an explicit `--ping` requests a model response from the configured task
 provider. The Windows request skips proxies, redirects and retries. It never
 uses the Decision Model key. The check does not store keys or response bodies.
 
-When the user chooses Download, packaged Windows speech setup fetches the
+Windows speech setup checks interpreter and package files locally in
+the bundle or the checkout's `.venv`. It starts no interpreter to show
+status. When the user chooses Download, Windows speech setup fetches the
 existing pinned assets from GitHub over HTTPS. Redirects may go to
 `release-assets.githubusercontent.com` or `objects.githubusercontent.com`.
 The app checks the size and SHA-256 before extraction. It uses the existing

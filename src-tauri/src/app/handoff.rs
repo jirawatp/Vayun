@@ -150,7 +150,7 @@ fn preview_profile(settings: &Settings, fake: bool, flag: Option<&OsStr>) -> boo
 }
 
 // Dictation supplies plain text to the local bar. Never alter the saved
-// profile, authenticated Handoff, visual Act or an active voice session.
+// profile, authenticated Handoff or an active voice session.
 fn preview_worker(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsStr>, live: bool) -> Option<Invocation> {
     if live || flag != Some(OsStr::new("1")) || fake {
         return None;
@@ -217,6 +217,12 @@ fn defer_named(
 }
 
 pub(super) fn defer_text_preview(settings: &Settings, fake: bool) -> bool {
+    // defer_dictation has already ruled out a pending or active voice session.
+    // Neither the general overlay preloader nor Handoff gets this exception.
+    if settings.mode == crate::settings::OverlayMode::Act {
+        let Some(flag) = visual_flag() else { return false };
+        return defer_dictated_act(settings, fake, configured(), Some(&flag));
+    }
     let flag = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     if flag.as_deref() != Some(OsStr::new("1")) {
         return false;
@@ -229,6 +235,19 @@ pub(super) fn defer_text_preview(settings: &Settings, fake: bool) -> bool {
         crate::settings::OverlayMode::Dry | crate::settings::OverlayMode::Guide
     ) && configured() != Routing::Legacy
         && preview_worker(Path::new(""), settings, fake, flag.as_deref(), false).is_some()
+}
+
+fn defer_dictated_act(settings: &Settings, fake: bool, route: Routing, visual: Option<&OsStr>) -> bool {
+    if route == Routing::Legacy || fake || visual != Some(OsStr::new("1")) {
+        return false;
+    }
+    let Some(mut worker) = dictated_act_profile(settings.clone(), false) else {
+        return false;
+    };
+    let language = std::mem::take(&mut worker.language);
+    visual_launch(Path::new(""), &worker, fake, visual)
+        .and_then(|launch| crate::native_agent::reply::bind(launch, language))
+        .is_some()
 }
 
 fn overlay_preview(
@@ -423,6 +442,36 @@ struct BarOptions<'a> {
     fake: bool,
 }
 
+// Only use a completed WebView transcript for the foreground Act profile.
+// A mic-bearing invocation must still fail the ordinary visual selectors.
+fn dictated_act_profile(settings: Settings, live: bool) -> Option<Settings> {
+    if live
+        || settings.mode != crate::settings::OverlayMode::Act
+        || !settings.pause_on_input
+        || !super::local_dictation(&settings)
+    {
+        return None;
+    }
+    Some(super::foreground_profile(settings, || live))
+}
+
+// Only a plain recap may use the text profile. The engine independently
+// checks length, sensitive text and fresh consent before sharing context.
+fn dictated_recap(command: &Value) -> bool {
+    command["dir"] == "command"
+        && command["type"] == "follow_up"
+        && command["task"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 256 && s.trim() == s && !s.chars().any(char::is_control))
+        && command["ui"]
+            .as_array()
+            .is_some_and(|ui| matches!(ui.as_slice(), [v] if v == "confirm_picture"))
+        && ["text", "previous_request", "previous_summary"]
+            .iter()
+            .all(|key| command[*key].as_str().is_some_and(crate::native_agent::preview_goal))
+        && command.as_object().is_some_and(|fields| fields.len() == 7)
+}
+
 fn bar_worker(
     mut settings: Settings,
     command: &Value,
@@ -441,6 +490,15 @@ fn bar_worker(
     let command = plain.as_ref();
     let launch = if command["type"] == "follow_up" {
         let mode = pending?;
+        if settings.mic_on
+            && flags.visual == Some(OsStr::new("1"))
+            && serde_json::from_str::<Value>(mode).ok()?["mode"] == "act"
+        {
+            if !dictated_recap(command) {
+                return None;
+            }
+            settings = dictated_act_profile(settings, flags.live)?;
+        }
         local_follow_up(
             &directory()?,
             &settings,
@@ -452,8 +510,11 @@ fn bar_worker(
         )?
     } else if command["mode"] == "act" {
         let flag = flags.visual?;
-        if !visual_request(command, pending, flags.live) {
+        if flag != "1" || !visual_request(command, pending, flags.live) {
             return None;
+        }
+        if settings.mic_on {
+            settings = dictated_act_profile(settings, flags.live)?;
         }
         visual_launch(&directory()?, &settings, flags.fake, Some(flag))?
     } else {
@@ -785,6 +846,174 @@ mod tests {
             ] {
                 assert!(preview_worker(dir, &excluded, false, on, false).is_none());
             }
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn visual_dictation_selects_the_same_local_worker_only_for_completed_bar_text() {
+        use crate::language::Language;
+        use crate::settings::{OverlayMode, VoiceSource};
+        let on = Some(OsStr::new("1"));
+        let act = r#"{"dir":"command","type":"set_mode","mode":"act"}"#;
+        let choose = |s: &Settings, command: &Value, pending: Option<&str>, visual: Option<&OsStr>, live| {
+            bar_worker(
+                s.clone(),
+                command,
+                pending,
+                BarOptions {
+                    preview: None,
+                    visual,
+                    live,
+                    fake: false,
+                },
+                || Some("absent".into()),
+            )
+        };
+        for (model, language) in [("ollama/local", Language::Auto), ("lmstudio/local", Language::Thai)] {
+            let settings = Settings {
+                mic_on: true,
+                voice_source: Some(VoiceSource::Dictation),
+                mode: OverlayMode::Act,
+                language,
+                ..example(model)
+            };
+            let mut first = json!({"dir":"command","type":"start","task":"test","text":"อ่านบันทึก",
+                "mode":"act","ui":["confirm_picture"],"background":false});
+            let mut next = json!({"dir":"command","type":"follow_up","task":"test","text":"อ่านอีกครั้ง",
+                "previous_request":"อ่านบันทึก","previous_summary":"บันทึกเดิม","ui":["confirm_picture"]});
+            if let Some(tag) = language.tag() {
+                first["language"] = json!(tag);
+                next["language"] = json!(tag);
+            }
+            let worker = choose(&settings, &first, None, on, false).unwrap();
+            assert_eq!(worker, choose(&settings, &next, Some(act), on, false).unwrap());
+            assert_eq!(worker.args[1], "--local-visual");
+            assert_eq!(
+                worker.args.get(2).map(String::as_str),
+                language.tag().map(|_| "--reply-language=th")
+            );
+            assert_eq!(worker.env, settings.model.env());
+            assert!(worker.program.as_os_str().is_empty());
+            assert!(!crate::native_agent::supports_cloud(&worker));
+            assert!(defer_dictated_act(&settings, false, Routing::Demo, on));
+            assert!(!defer_dictated_act(&settings, false, Routing::Legacy, on));
+            assert!(!defer_dictated_act(&settings, true, Routing::Demo, on));
+            assert!(select(Path::new(""), &settings, false, Routing::LocalAndCloud, &first).is_none());
+            assert!(visual_launch(Path::new(""), &settings, false, on).is_none());
+            assert!(choose(&settings, &next, None, on, false).is_none());
+            assert!(choose(&settings, &first, Some(act), on, false).is_none());
+            for pending in [
+                r#"{"dir":"command","type":"set_mode","mode":"dry"}"#,
+                r#"{"dir":"command","type":"set_mode","mode":"act","background":true}"#,
+            ] {
+                assert!(choose(&settings, &next, Some(pending), on, false).is_none());
+            }
+            for (command, pending) in [(&first, None), (&next, Some(act))] {
+                assert!(choose(&settings, command, pending, on, true).is_none());
+                for flag in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
+                    assert!(choose(&settings, command, pending, flag, false).is_none());
+                    assert!(!defer_dictated_act(&settings, false, Routing::Demo, flag));
+                }
+                for (field, value) in [
+                    ("early", json!(true)),
+                    ("steer", json!(true)),
+                    ("remote", json!("id")),
+                    ("notes", json!({})),
+                    ("front_app", json!("Draft")),
+                    ("background", json!(true)),
+                    ("language", json!("fr")),
+                    ("ui", json!([])),
+                    ("text", json!(" ")),
+                ] {
+                    let mut invalid = command.clone();
+                    invalid[field] = value;
+                    assert!(choose(&settings, &invalid, pending, on, false).is_none(), "{field}");
+                }
+            }
+            assert!(settings.mic_on);
+            assert_eq!(settings.language, language);
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn visual_dictation_requires_foreground_with_pause_and_no_audio_worker() {
+        use crate::settings::{OverlayMode, TaskModel, VoiceSource};
+        let settings = Settings {
+            mic_on: true,
+            voice_source: Some(VoiceSource::Dictation),
+            mode: OverlayMode::Act,
+            mcp_enabled: false,
+            ..example("ollama/local")
+        };
+        let on = Some(OsStr::new("1"));
+        assert!(defer_dictated_act(&settings, false, Routing::Demo, on));
+        assert!(dictated_act_profile(settings.clone(), true).is_none());
+        for blocked in [
+            Settings {
+                mic_on: false,
+                ..settings.clone()
+            },
+            Settings {
+                voice_source: None,
+                ..settings.clone()
+            },
+            Settings {
+                voice_source: Some(VoiceSource::OpenAi),
+                ..settings.clone()
+            },
+            Settings {
+                voice_on: Some(true),
+                ..settings.clone()
+            },
+            Settings {
+                voice_approvals: true,
+                ..settings.clone()
+            },
+            Settings {
+                task_model: TaskModel::GeminiLive,
+                ..settings.clone()
+            },
+            Settings {
+                early_start: true,
+                ..settings.clone()
+            },
+            Settings {
+                private_mode: true,
+                ..settings.clone()
+            },
+            Settings {
+                background_input: true,
+                ..settings.clone()
+            },
+            Settings {
+                mode: OverlayMode::Background,
+                ..settings.clone()
+            },
+            Settings {
+                mode: OverlayMode::Guide,
+                ..settings.clone()
+            },
+            Settings {
+                pause_on_input: false,
+                ..settings.clone()
+            },
+        ] {
+            assert!(!defer_dictated_act(&blocked, false, Routing::Demo, on));
+            assert!(dictated_act_profile(blocked, false).is_none());
+        }
+        for name in [
+            "custom/example",
+            "openai/example",
+            "ollama/model:cloud",
+            "demo/scripted",
+        ] {
+            let blocked = Settings {
+                model: example(name).model,
+                ..settings.clone()
+            };
+            assert!(!defer_dictated_act(&blocked, false, Routing::Demo, on));
         }
     }
 

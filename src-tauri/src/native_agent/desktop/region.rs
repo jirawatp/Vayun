@@ -3,6 +3,12 @@
 //! The owner must separately enforce consent, cancellation, helper lifetime,
 //! window ownership, focus and occlusion. WinOnScreen alone cannot prove them.
 
+// The standalone replay benchmark has no Cargo dependencies. Only 64-bit
+// Windows supports the adapter's aligned, read-only sequence loads.
+#[cfg(all(windows, feature = "native-drive", target_pointer_width = "64"))]
+#[path = "region/windows.rs"]
+pub(super) mod windows;
+
 const PAGE: usize = 16_384;
 const TABLE: usize = 512;
 const META: usize = 96;
@@ -80,19 +86,14 @@ fn wide(bytes: &[u8], at: usize) -> u64 {
 
 impl Target {
     fn matches(&self, bytes: &[u8], at: usize) -> bool {
-        let rect = [
-            self.x as f64,
-            self.y as f64,
-            self.width as f64,
-            self.height as f64,
-        ];
+        let rect = [self.x as f64, self.y as f64, self.width as f64, self.height as f64];
         rect.iter()
             .enumerate()
             .all(|(i, v)| wide(bytes, at + i * 8) == v.to_bits())
     }
 
     /// Derive all offsets independently of what the producer advertises.
-    fn layout(&self, map: &mut impl Mapping) -> Result<(usize, usize), Error> {
+    fn bounds(&self) -> Result<(usize, usize, usize), Error> {
         if self.helper_pid == 0
             || self.hwnd == 0
             || !(2..=8).contains(&self.slots)
@@ -107,7 +108,15 @@ impl Target {
         let size = self.width as usize * self.height as usize * 4;
         let stride = size.div_ceil(PAGE) * PAGE;
         let length = PAGE + stride * self.slots as usize;
-        if size > MAX_FRAME || length > MAX_MAPPING || map.byte_len() != length {
+        if size > MAX_FRAME || length > MAX_MAPPING {
+            return Err(Layout);
+        }
+        Ok((size, stride, length))
+    }
+
+    fn layout(&self, map: &mut impl Mapping) -> Result<(usize, usize), Error> {
+        let (size, stride, length) = self.bounds()?;
+        if map.byte_len() != length {
             return Err(Layout);
         }
         let h = read::<124>(map, 0)?;
@@ -177,11 +186,7 @@ pub(super) fn latest(
     if wide(&live, 0) != window || wide(&frame, 0) != generation || wide(&frame, 8) != sequence {
         return Err(Unstable);
     }
-    if wide(&live, 40) != 1
-        || wide(&frame, 80) != 1
-        || !target.matches(&live, 8)
-        || !target.matches(&frame, 48)
-    {
+    if wide(&live, 40) != 1 || wide(&frame, 80) != 1 || !target.matches(&live, 8) || !target.matches(&frame, 48) {
         return Err(TargetChanged);
     }
     let capture = wide(&frame, 16);
@@ -201,8 +206,7 @@ pub(super) fn latest(
     let mut bgra = previous.map(|f| f.bgra).unwrap_or_default();
     bgra.clear();
     bgra.try_reserve_exact(size).map_err(|_| Unavailable)?;
-    map.pixels(PAGE + slot * stride, size, &mut bgra)
-        .ok_or(Unavailable)?;
+    map.pixels(PAGE + slot * stride, size, &mut bgra).ok_or(Unavailable)?;
     if bgra.len() != size {
         return Err(Unavailable);
     }
@@ -214,11 +218,7 @@ pub(super) fn latest(
         return Err(Unstable);
     }
     let now = now_ns();
-    if publish > now
-        || checked > now
-        || now - captured_ns > MAX_AGE_NS
-        || now - checked > WINDOW_AGE_NS
-    {
+    if publish > now || checked > now || now - captured_ns > MAX_AGE_NS || now - checked > WINDOW_AGE_NS {
         return Err(Stale);
     }
     Ok(Frame {
@@ -251,6 +251,17 @@ mod tests {
     const ACTIVE: usize = 608;
     const PIXELS: usize = 49_152;
     const BYTES: usize = 18_564;
+
+    #[cfg(all(windows, feature = "native-drive", target_pointer_width = "64"))]
+    pub(super) fn windows_fixture() -> (Target, After, u64, Vec<u8>) {
+        let mut fixture = Fixture::new();
+        let target = Target {
+            helper_pid: std::process::id(),
+            ..TARGET
+        };
+        fixture.data[112..116].copy_from_slice(&target.helper_pid.to_le_bytes());
+        (target, AFTER, NOW, fixture.data)
+    }
 
     struct Fixture {
         data: Vec<u8>,
@@ -319,11 +330,7 @@ mod tests {
         }
 
         fn pixels(&mut self, offset: usize, len: usize, out: &mut Vec<u8>) -> Option<()> {
-            out.extend_from_slice(
-                self.data
-                    .get(offset..)?
-                    .get(..len - usize::from(self.short_copy))?,
-            );
+            out.extend_from_slice(self.data.get(offset..)?.get(..len - usize::from(self.short_copy))?);
             self.pixels_read += len;
             if let Some((at, n)) = self.change.take() {
                 self.put(at, n);
@@ -411,14 +418,8 @@ mod tests {
         for target in [
             Target { slots: 1, ..TARGET },
             Target { slots: 9, ..TARGET },
-            Target {
-                x: i32::MAX,
-                ..TARGET
-            },
-            Target {
-                y: i32::MAX,
-                ..TARGET
-            },
+            Target { x: i32::MAX, ..TARGET },
+            Target { y: i32::MAX, ..TARGET },
             Target { width: 0, ..TARGET },
             Target {
                 width: u32::MAX,
@@ -441,10 +442,7 @@ mod tests {
             },
             Target { hwnd: 0, ..TARGET },
         ] {
-            assert_eq!(
-                latest(&mut f, target, AFTER, None, || NOW).err(),
-                Some(Layout)
-            );
+            assert_eq!(latest(&mut f, target, AFTER, None, || NOW).err(), Some(Layout));
         }
         assert_eq!(f.pixels_read, 0);
     }
@@ -478,13 +476,7 @@ mod tests {
 
     #[test]
     fn refuses_odd_or_mismatched_generations_before_copy() {
-        for (at, value) in [
-            (128, 0),
-            (128, 7),
-            (ACTIVE, 3),
-            (ACTIVE, 2),
-            (ACTIVE + 8, 2),
-        ] {
+        for (at, value) in [(128, 0), (128, 7), (ACTIVE, 3), (ACTIVE, 2), (ACTIVE + 8, 2)] {
             let mut f = Fixture::new();
             f.put(at, value);
             f.reject(Unstable);
@@ -517,10 +509,7 @@ mod tests {
             time_ns: 960_000_000,
             ..AFTER
         };
-        assert_eq!(
-            latest(&mut f, TARGET, after, None, || NOW).err(),
-            Some(Stale)
-        );
+        assert_eq!(latest(&mut f, TARGET, after, None, || NOW).err(), Some(Stale));
         f.put(ACTIVE + 16, 978_000_000);
         f.put(ACTIVE + 40, 978_000_000);
         let frame = latest(&mut f, TARGET, AFTER, None, || NOW).unwrap();
@@ -529,10 +518,7 @@ mod tests {
             time_ns: frame.captured_ns,
             ..AFTER
         };
-        assert_eq!(
-            latest(&mut f, TARGET, after, None, || NOW).err(),
-            Some(Stale)
-        );
+        assert_eq!(latest(&mut f, TARGET, after, None, || NOW).err(), Some(Stale));
     }
 
     #[test]

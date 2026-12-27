@@ -11,7 +11,10 @@ See the [Windows measurements](../qa/compact-drive/README.md).
 
 **Status — Phase 1 in progress.** The current app and installer stay in place.
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
-Do not begin the next removal until the previous stage passes every release gate.
+Complete functionality, privacy checks and dependency removal in that order
+for each phase. Record the before and after measurements as development
+proceeds. Tune performance after functional migration. Keep the installed
+build until every performance and resource gate passes.
 
 ### Windows portable Demo
 
@@ -38,13 +41,15 @@ live confirmation setting. Pausing, changing settings or stopping a task
 interrupts the timer. The separate MCP Handoff Demo retains its own timing.
 The scripted Demo selector cannot start a real local or hosted planner.
 
-The [packaged speech setup](../src-tauri/src/voice_setup/packaged.rs) now
+The [Windows speech setup](../src-tauri/src/voice_setup/packaged.rs) now
 checks the worker's paths and dependencies in Rust. The Download button
 streams the existing pinned assets, checks size and SHA-256, and extracts
 bounded regular files into a temporary folder. See [cache handling](privacy.md#windows-setup-and-local-previews).
-Source checkouts and other platforms retain the original setup. Speech
-inference, the microphone, voice sessions and the other remaining worker
-features still require the interpreter.
+A Windows checkout with a `.venv` now checks the interpreter path and
+standard package directories there. Even a broken virtual environment
+takes precedence over the bundle. This is a metadata check, not an
+import test. Other platforms retain the original setup. Cloud voice
+inference and live voice sessions still require the interpreter.
 
 In the Windows package, Rust checks the task provider and model, compares
 the installed provider list with the embedded list and handles an explicit
@@ -116,11 +121,13 @@ measure Demo and Drive only.
 
 The local preview below can also take text from Dictation. Pause on input
 must be on, voice approvals off, and no live voice session requested or
-active. Only an explicit Dry run or Guide may use the text path. This also
-covers a follow-up with the same task and worker after an explicit mode
-selection. The saved microphone setting never changes. With MCP off, an
-eligible Dry or Guide profile can skip the Python preload. Returning to
-Act keeps the existing planner selection.
+active. The caption-only path is limited to Dry run or Guide. The
+[visual Act experiment](#local-visual-act-on-windows) has a separate
+opt-in. To submit a completed transcript there, both the selected and
+requested modes must be Act. Each route can handle a follow-up on the
+same task and worker after explicit mode selection. The saved microphone
+setting never changes. With MCP off, an eligible profile can skip the
+Python preload for its own mode.
 
 ### Local preview from the Windows overlay
 
@@ -135,8 +142,8 @@ The native planner accepts up to 4,096 UTF-8 bytes of plain text.
 
 The worker requests consent before the first provider call and each
 read. It can reason about short window captions. It ends at the first
-suggested input. This is a single preview, without interactive Guide
-steps or steering. It does not change the Act workflow or enable hosted
+suggested input. This is a single preview without interactive Guide
+steps. See [changing instructions](#changing-a-local-instruction). It does not change the Act workflow or enable hosted
 planning. Ineligible requests keep their regular routes at admission.
 The command cannot set the opt-in, select a different address, or transfer
 an active task between engines. Unset the variable to restore normal routing.
@@ -147,9 +154,9 @@ Set `VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
 into an experimental in-process Rust path. Use a vision-capable model
 from the built-in Ollama or LM Studio profile. Start a fresh **Act**
 task from the bar with pause on input enabled,
-no shared notes, voice approvals off and the microphone and voice
-sessions off. The bar can submit text transcribed earlier. The worker
-receives only the request text. Use the standard Windows build with
+no shared notes and voice approvals off. Leave the microphone off or
+use a completed [Dictation](#windows-dictation) transcript. A pending or
+active voice session is excluded. The worker receives only request text. Use the standard Windows build with
 native Drive enabled, without a task policy, backend override, early
 start, Private mode or background input. Leave the Handoff rollback
 switch unset. The option does not require MCP.
@@ -189,6 +196,25 @@ remain independent. The setting cannot turn on visual Act, select a
 provider or authorize input. It adds no language preference to MCP requests.
 See the [Thai follow-up measurements](../qa/windows-runtime/reply-language.md)
 for the isolated session comparison and limitations.
+
+### Changing a local instruction
+
+The Windows bar can now revise an active Dry run, Guide or Act task
+on the corresponding local worker. Send a typed change while paused
+or waiting for a decision. An accepted correction replaces the pending
+prompt and clears the last observation. If paused, it stays paused.
+Review the new disclosure in the panel before allowing the local model
+to use the change. It names the destination and identifies any recap
+and recent actions. A discarded proposal can only be replaced by a
+separately approved fresh window read. Old answers cannot approve it.
+
+The original request plus up to eight corrections and any prior recap
+must fit in 4,096 UTF-8 bytes. A running planner keeps its original
+deadline, remaining calls and action history. The bar reports the change
+as read only after a successful model reply. A late or unsupported
+change cannot start another worker. An interruption with uncertain
+input stops or pauses the original work for review. This feature is
+limited to local overlay tasks. It does not change Drive or Handoff.
 
 ### Local overlay follow-ups
 
@@ -289,6 +315,11 @@ The separate [OSSS v2 decoder](../src-tauri/src/native_agent/desktop/region.rs)
 is built for tests only. It reads the Windows helper layout from synthetic
 memory, with a 32 MiB limit per frame and a 128 MiB mapping limit. It can
 recycle one owned buffer between pulls in the same approved read.
+The [64-bit Windows adapter](../src-tauri/src/native_agent/desktop/region/windows.rs)
+checks the helper handshake and reads a pinned read-only mapping.
+Synthetic tests use a real Windows file mapping without starting a helper.
+A display region can include other windows. It cannot replace the
+window-only capture authorized by the bar.
 [Measurements and remaining checks](../qa/windows-runtime/region-reader.md)
 cover the copy and validation costs. Python and the C# helper still own
 production region streaming.
@@ -646,7 +677,8 @@ path may rely on TypeScript, JavaScript, Node.js, a WebView, C# or Python.
   disk I/O and network requests and bytes across the entire process tree. Check for growth over cycles.
 - Each metric must pass independently for every workload against both references. No averages across
   cases and no trade-offs between speed and resources. Missing, noisy or inconclusive evidence blocks
-  progression and release. Repeat controlled measurements or fix the implementation before proceeding.
+  installation, default rollout and release. Record regressions even when
+  moving on to implement the remaining functionality. Repeat controlled measurements or fix the implementation before proceeding.
 - Roll out by opt-in builds. Switch only when idle. Keep the previous installer and backward-readable
   settings, protect existing credentials and test downgrade. On failure stop, discard pending input,
   restore the prior build and require a fresh observation. Never replay an interrupted action.

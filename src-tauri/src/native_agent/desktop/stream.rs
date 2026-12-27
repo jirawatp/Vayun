@@ -146,7 +146,7 @@ mod tests {
             ),
             Err(TIMEOUT)
         ));
-        for stop in 0..4 {
+        for stop in 0usize..4 {
             let count = Cell::new(0);
             let mut pulls = 0;
             let result = collect(
@@ -168,7 +168,7 @@ mod tests {
                 WINDOW,
             );
             assert!(result.is_err());
-            assert_eq!(pulls, (stop + 1) / 2);
+            assert_eq!(pulls, stop.div_ceil(2));
         }
     }
 }

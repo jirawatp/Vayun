@@ -1,23 +1,18 @@
 //! What cloud voice needs before it can be turned on: a key for the picked provider and two local speech models.
-//! The packaged Windows app checks and downloads the models without starting an interpreter.
+//! Windows checks and downloads the models without starting an interpreter, including in a checkout.
 
 #[cfg(windows)]
 mod packaged;
 
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{pump, Invocation};
 use crate::keys::{self, key_variable, KeyVault};
-use crate::login_env;
 use crate::settings::{Settings, VoiceSource};
-use crate::update::hide_console;
 
-const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(any(not(windows), test))]
+const MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 pub const NO_ANSWER: &str =
     "The agent's runtime did not answer. Reinstall Vayun, or run scripts/start.sh in a checkout.";
 
@@ -128,13 +123,15 @@ pub struct Models {
     pub problem: Option<String>,
 }
 
-/// Installed Windows builds use the same folders and overrides as the speech worker.
+/// Use the same environment, folders and overrides as the Windows speech worker.
+#[cfg(windows)]
 pub fn models(bridge_dir: &Path) -> Result<Models, String> {
-    #[cfg(windows)]
-    if !bridge_dir.join(".venv").is_dir() {
-        return packaged::inspect(bridge_dir, |key| std::env::var_os(key)).ok_or_else(|| NO_ANSWER.into());
-    }
-    let output = login_env::output_within(command(bridge_dir, false), MODELS_TIMEOUT).ok_or(NO_ANSWER)?;
+    packaged::inspect(bridge_dir, |key| std::env::var_os(key)).ok_or_else(|| NO_ANSWER.into())
+}
+
+#[cfg(not(windows))]
+pub fn models(bridge_dir: &Path) -> Result<Models, String> {
+    let output = crate::login_env::output_within(command(bridge_dir, false), MODELS_TIMEOUT).ok_or(NO_ANSWER)?;
     output
         .lines()
         .rev()
@@ -149,6 +146,7 @@ pub struct Progress {
 }
 
 /// One line the download prints.
+#[cfg(not(windows))]
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 enum Said {
@@ -158,12 +156,15 @@ enum Said {
 }
 
 /// Fetches the missing models, and returns once they are in place or with why they are not.
+#[cfg(windows)]
 pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(), String> {
-    #[cfg(windows)]
-    if !bridge_dir.join(".venv").is_dir() {
-        return packaged::download(bridge_dir, on_progress)
-            .map_err(|error| format!("Couldn't download the models: {error}"));
-    }
+    packaged::download(bridge_dir, on_progress).map_err(|error| format!("Couldn't download the models: {error}"))
+}
+
+#[cfg(not(windows))]
+pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(), String> {
+    use std::{process::Stdio, sync::Mutex};
+
     let mut child = command(bridge_dir, true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -172,7 +173,7 @@ pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(),
         .map_err(|error| format!("Couldn't start the download: {error}"))?;
     let output = child.stdout.take().ok_or(NO_ANSWER)?;
     let ended = Mutex::new(Err("The download stopped before it finished. Try again.".to_string()));
-    pump(
+    crate::backend::pump(
         output,
         |line| match serde_json::from_str(&line) {
             Ok(Said::Progress(progress)) => on_progress(progress),
@@ -188,8 +189,9 @@ pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(),
     ended.into_inner().unwrap()
 }
 
-fn command(bridge_dir: &Path, download: bool) -> Command {
-    let mut command = Invocation::voice_models(bridge_dir, download, cfg!(windows)).command();
-    hide_console(&mut command);
+#[cfg(any(not(windows), test))]
+fn command(bridge_dir: &Path, download: bool) -> std::process::Command {
+    let mut command = crate::backend::Invocation::voice_models(bridge_dir, download, cfg!(windows)).command();
+    crate::update::hide_console(&mut command);
     command
 }

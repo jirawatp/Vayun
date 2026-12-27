@@ -210,6 +210,24 @@ impl Planner {
         Ok(())
     }
 
+    // Only change a local plan at an unexecuted proposal. A cancelled
+    // request has no remaining budget and cannot be reopened here.
+    pub(super) fn editable(&mut self) -> Option<(&mut String, Option<&Recap>)> {
+        self.check_budget().ok()?;
+        if !matches!(self.destination, Destination::Local(_)) {
+            return None;
+        }
+        let pending = self.conversation.history.back()?;
+        if pending.get("feedback").is_some() || !valid_action(&pending["action"]) {
+            return None;
+        }
+        Some((&mut self.conversation.goal, self.conversation.previous.as_deref()))
+    }
+
+    pub(super) fn has_recap(&self) -> bool {
+        self.conversation.previous.is_some()
+    }
+
     pub(super) fn reobserve(&mut self) -> Result<Value, &'static str> {
         self.check_budget()?;
         self.conversation.reobserve()

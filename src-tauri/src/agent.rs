@@ -585,7 +585,11 @@ impl Agent {
                 None
             };
             Box::new(crate::native_agent::Backend::start_scoped(
-                invocation, on_line, on_exit, captures,
+                invocation,
+                on_line,
+                on_exit,
+                captures,
+                matches!(worker, Worker::UiLocal(_)),
             )?)
         } else {
             Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
@@ -1049,6 +1053,65 @@ mod handoff_tests {
         agent.send_remote(&start("remote"));
         expect(&rx, "remote", "done");
         assert_ne!(local, agent.generation.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn typed_changes_stay_on_the_active_local_bar_worker_and_renew_consent() {
+        for (mode, flag) in [
+            ("dry", "--local-preview"),
+            ("guide", "--local-preview"),
+            ("act", "--local-visual"),
+        ] {
+            let (agent, rx) = test_agent(|| panic!("unexpected process"));
+            let agent = agent.with_handoff(|_| None).with_overlay(move |command, _| {
+                assert_eq!(command["type"], "start");
+                Some(Invocation {
+                    program: Default::default(),
+                    cwd: "absent-test-runtime".into(),
+                    args: vec!["--native-agent".into(), flag.into()],
+                    env: vec![
+                        ("VAYUN_PROVIDER".into(), "ollama".into()),
+                        ("VAYUN_MODEL".into(), "offline-check".into()),
+                    ],
+                })
+            });
+            let next = |kind: &str| {
+                let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert_eq!(event["task"], "bar");
+                assert_eq!(event["type"], kind);
+                event
+            };
+            let deny = |id: &Value| {
+                agent.send(&json!({"dir":"command","type":"answer","task":"bar","id":id,"allow":false}).to_string());
+            };
+            agent.send(
+                &json!({"dir":"command","type":"start","task":"bar","mode":mode,
+                "text":"Read Notes","ui":["confirm_picture"]})
+                .to_string(),
+            );
+            expect(&rx, "bar", "thinking");
+            let first = next("confirm");
+            let generation = agent.generation.load(Ordering::SeqCst);
+            if mode == "guide" {
+                agent.send(r#"{"dir":"command","type":"pause","task":"bar"}"#);
+                expect(&rx, "bar", "paused");
+            }
+            agent.send(r#"{"dir":"command","type":"follow_up","task":"bar","text":"Only titles","steer":true,"ui":["confirm_picture"]}"#);
+            assert_eq!(next("steer")["state"], "taken");
+            if mode == "guide" {
+                deny(&first["id"]);
+                agent.send(r#"{"dir":"command","type":"resume","task":"bar"}"#);
+                next("resumed");
+            }
+            let revised = next("confirm");
+            assert_ne!(first["id"], revised["id"]);
+            assert!(revised["question"].as_str().unwrap().contains("updated task"));
+            assert_eq!(agent.generation.load(Ordering::SeqCst), generation);
+            assert!(agent.is_busy());
+            deny(&revised["id"]);
+            next("stopped");
+            assert!(!agent.is_busy());
+        }
     }
 
     #[test]

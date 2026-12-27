@@ -270,3 +270,17 @@ fn cancel_drops_an_in_flight_future_without_resending() {
         assert!(matches!(interruptible(&cancelled, unstarted).await, Err(STOPPED)));
     });
 }
+
+impl Planner {
+    pub(in crate::native_agent) fn fixture_pending_input(launch: &Invocation) -> Self {
+        let mut planner = Self::new(launch, "Draft A").unwrap();
+        planner.remaining = MAX_TURNS - 2;
+        planner.conversation.history.push_back(json!({
+            "action":{"version":1,"kind":"read","app":"Notes"}, "feedback":"Earlier read"
+        }));
+        planner.conversation.history.push_back(json!({
+            "action":{"version":1,"kind":"click","app":"Notes","x":2,"y":3}
+        }));
+        planner
+    }
+}

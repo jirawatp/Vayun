@@ -1,4 +1,4 @@
-//! The packaged speech worker and this setup code share model paths and a
+//! The Windows speech worker and this setup code share model paths and a
 //! cross-process cache lock. Status only reads metadata. The explicit Download
 //! command fetches missing files and never writes to a configured override.
 mod download;
@@ -23,10 +23,18 @@ struct Layout {
 
 impl Layout {
     fn new(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        let site = dir.join("runtime/Lib/site-packages");
-        if dir.join(".venv").is_dir() || !dir.join("runtime/python.exe").is_file() {
+        // Mirror backend::python. A broken checkout cannot borrow a working
+        // bundle's packages or report a model download as sufficient.
+        let checkout = dir.join(".venv");
+        let (runtime, program) = if checkout.is_dir() {
+            (checkout, "Scripts/python.exe")
+        } else {
+            (dir.join("runtime"), "python.exe")
+        };
+        if !runtime.join(program).is_file() {
             return None;
         }
+        let site = runtime.join("Lib/site-packages");
         let profile = match var("USERPROFILE").filter(|v| !v.is_empty()) {
             Some(home) => PathBuf::from(home),
             None => {
@@ -189,16 +197,75 @@ mod tests {
     }
 
     #[test]
+    fn checkout_checks_its_own_packages_and_keeps_overrides_relative_to_the_bridge() {
+        let root = fixture();
+        let dir = root.path();
+        let venv = dir.join(".venv");
+        let site = venv.join("Lib/site-packages");
+        fs::create_dir_all(venv.join("Scripts")).unwrap();
+        fs::write(venv.join("Scripts/python.exe"), []).unwrap();
+        let status = || {
+            Layout::new(dir, |key| match key {
+                "USERPROFILE" => Some(dir.into()),
+                "VAYUN_VOICE_MODEL" => Some("speech".into()),
+                "VAYUN_VAD_MODEL" => Some(dir.join("vad.onnx").into()),
+                _ => None,
+            })
+            .unwrap()
+        };
+        let missing = status();
+        assert_eq!(missing.status().missing_bytes, ASR_BYTES + VAD_BYTES);
+        assert!(missing.status().problem.unwrap().starts_with("VAYUN_VOICE_MODEL "));
+        fs::create_dir(dir.join("speech")).unwrap();
+        fs::write(dir.join("speech/tokens.txt"), []).unwrap();
+        fs::write(dir.join("vad.onnx"), []).unwrap();
+        for pkg in ["numpy", "websockets"] {
+            let path = site.join(pkg);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("__init__.py"), []).unwrap();
+        }
+        let blocked = status();
+        let problem = "Python packages are not installed: sherpa_onnx. See docs/live-voice.md.";
+        assert_eq!(blocked.status().problem.as_deref(), Some(problem));
+        assert_eq!(download::run(&blocked, |_| panic!()).unwrap_err(), problem);
+        fs::create_dir(site.join("sherpa_onnx")).unwrap();
+        fs::write(site.join("sherpa_onnx/__init__.py"), []).unwrap();
+        let ready = status();
+        assert_eq!(
+            ready.status(),
+            Models {
+                missing_bytes: 0,
+                problem: None
+            }
+        );
+        assert!(download::run(&ready, |_| panic!()).is_ok());
+        assert!(!ready.folder().exists());
+    }
+
+    #[test]
     #[ignore = "manual comparison with one staged Windows interpreter"]
     fn compare_packaged_status() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bridge");
+        compare_status(Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bridge"));
+    }
+
+    #[test]
+    #[ignore = "manual comparison with one checkout interpreter"]
+    fn compare_checkout_status() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bridge");
+        assert!(dir.join(".venv/Scripts/python.exe").is_file());
+        compare_status(dir);
+    }
+
+    fn compare_status(dir: PathBuf) {
         let profile = tempfile::tempdir().unwrap();
         let env = |name: &str| (name == "USERPROFILE").then(|| profile.path().into());
         let mut cmd = super::super::command(&dir, false);
-        // Keep the staged interpreter. Only this ignored comparison imports the
-        // reference module from the checkout, once and with no download flag.
+        // Only these ignored comparisons import the reference module from
+        // the checkout. Each starts one interpreter without the download flag.
         cmd.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bridge"));
-        cmd.env_clear().env("USERPROFILE", profile.path());
+        cmd.env_clear()
+            .env("USERPROFILE", profile.path())
+            .env("PYTHONDONTWRITEBYTECODE", "1");
         for name in [
             "SYSTEMROOT",
             "WINDIR",

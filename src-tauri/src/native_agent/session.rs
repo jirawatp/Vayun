@@ -4,6 +4,7 @@ mod demo_drive;
 mod follow_up;
 #[cfg(test)]
 mod private_drive_tests;
+mod steering;
 #[cfg(test)]
 mod visual_tests;
 
@@ -78,6 +79,7 @@ struct Task {
     mode: String,
     steps: usize,
     guided: usize,
+    changes: steering::Changes,
     seen: HashSet<String>,
     paused: bool,
     waiting: Option<Prompt>,
@@ -123,6 +125,7 @@ pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
 
 pub(super) struct Engine<F> {
     pub(super) captures: Option<super::CaptureSource>,
+    pub(super) local_bar: bool,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -154,6 +157,7 @@ impl<F: Fn(String)> Engine<F> {
             .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
         Self {
             captures: None,
+            local_bar: false,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             invocation,
@@ -250,7 +254,13 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn consent(&mut self, task: &mut Task) -> bool {
-        let question = if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+        let question = if task.changes.needs_consent() {
+            let Some(question) = self.change_question(task) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            question
+        } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
             let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -372,7 +382,8 @@ impl<F: Fn(String)> Engine<F> {
         // A presentation hint for the bar. The random id is still single-use.
         let prefix = if self.scoped_drive {
             "native-private"
-        } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+        } else if task.changes.needs_consent() || matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+            // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
         } else if self.visual() {
             "native-visual"
@@ -472,12 +483,11 @@ impl<F: Fn(String)> Engine<F> {
                 false
             }
             "pause" => self.pause(&mut task, "Holding…"),
-            "follow_up" if !task.drive() && msg["steer"] == true => {
-                self.event(&task, "steer", json!({"state":"not_taken"}));
-                self.pause_for_review(
-                    &mut task,
-                    "Change not applied. Resume the original task or stop to start again.",
-                )
+            "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, &msg, cancelled),
+            "resume" if task.paused && task.changes.needs_consent() => {
+                task.paused = false;
+                self.simple(&task, "resumed");
+                self.consent(&mut task)
             }
             "resume" if task.paused => {
                 // A fresh read is the only proposal allowed after a pause.
@@ -537,7 +547,13 @@ impl<F: Fn(String)> Engine<F> {
                     && prompt.issued.elapsed() < Duration::from_secs(600)
                     && !cancelled.load(Ordering::Acquire);
                 match prompt.kind {
+                    Approval::Model
+                        if allow && task.changes.needs_consent() && matches!(task.route, Route::Model(_)) =>
+                    {
+                        self.review_change(&mut task, cancelled)
+                    }
                     Approval::Model if allow => {
+                        task.changes.consented();
                         let Route::PlannerConsent(goal, recap) = &mut task.route else {
                             self.end(&mut task, INTERRUPTED);
                             return;
@@ -618,6 +634,7 @@ impl<F: Fn(String)> Engine<F> {
             },
             steps: 0,
             guided: 0,
+            changes: Default::default(),
             seen: HashSet::new(),
             paused: false,
             waiting: None,
@@ -794,8 +811,15 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         let next = planner.next(feedback, image, cancelled);
+        self.planned(task, next, cancelled)
+    }
+
+    fn planned(&mut self, task: &mut Task, next: Result<Turn, &'static str>, cancelled: &Arc<AtomicBool>) -> bool {
         if interrupted(cancelled) {
             return true;
+        }
+        if next.is_ok() {
+            self.read_changes(task);
         }
         match next {
             Ok(Turn::Done(summary)) => {

@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See the [101-module package and Desktop checks](iris-package.md), the
+See the [local instruction changes and speech setup](local-changes.md),
+the [101-module package and Desktop checks](iris-package.md), the
 [Thai follow-up experiment](reply-language.md), the
 [offline Windows diagnostic comparison](diagnostics.md), the
 [local follow-up comparison](follow-up.md), the

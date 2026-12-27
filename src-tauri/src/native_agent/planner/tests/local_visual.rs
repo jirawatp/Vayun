@@ -60,6 +60,52 @@ fn wire(
 }
 
 #[test]
+fn a_revised_goal_uses_one_fresh_frame_and_keeps_the_original_budget() {
+    let mut planner = Planner::fixture_pending_input(&launch("ollama"));
+    let original_deadline = planner.deadline;
+    let original_remaining = planner.remaining;
+    let revised = "Draft A\n\nChanged while it ran: เปลี่ยนเป็น B";
+    let (goal, previous) = planner.editable().unwrap();
+    assert!(previous.is_none());
+    *goal = revised.into();
+    let read = planner.reobserve().unwrap();
+    assert_eq!(read, json!({"version":1, "kind":"read","app":"Notes","view":"image"}));
+    let result = planner.next_with(
+        Some(LABEL),
+        Some(image("Notes")),
+        &AtomicBool::new(false),
+        async |_, destination, request, _| {
+            assert!(matches!(destination, Destination::Local(_)));
+            let Request::LocalVisual(bytes) = request else { panic!() };
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(!body["messages"][0]["content"].as_str().unwrap().contains("เปลี่ยน"));
+            let content = &body["messages"][1]["content"];
+            assert_eq!(content.as_array().unwrap().len(), 2);
+            let user: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(user["goal"], revised);
+            assert_eq!(user["recent_steps"][1], json!({"action":read, "feedback":LABEL}));
+            assert!(!user.to_string().contains("click"));
+            let frame = content[1]["image_url"]["url"].as_str().unwrap();
+            assert!(
+                STANDARD
+                    .decode(frame.strip_prefix("data:image/png;base64,").unwrap())
+                    .unwrap()
+                    == SAMPLE
+            );
+            Ok(Turn::Action(read.clone()))
+        },
+    );
+    assert!(matches!(result, Ok(Turn::Action(_))));
+    assert_eq!(planner.remaining, original_remaining - 1);
+    assert_eq!(planner.deadline, original_deadline);
+    planner.remaining = 0;
+    assert!(planner.editable().is_none());
+    planner.remaining = original_remaining;
+    planner.deadline = Instant::now();
+    assert!(planner.editable().is_none());
+}
+
+#[test]
 fn the_local_system_message_names_only_the_selected_response_language() {
     use crate::{language::Language, native_agent::reply};
     let choices = [

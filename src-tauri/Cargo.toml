@@ -76,6 +76,10 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 
+[target.'cfg(windows)'.dev-dependencies]
+# Only the synthetic OSSS mapping reader uses this feature.
+windows-sys = { version = "0.101", features = ["Win32_System_Memory"] }
+
 [target.'cfg(windows)'.dependencies]
 # Native Windows speech setup verifies the exact release before extracting it.
 # bzip2's default backend is Rust. Only decode archive members, never restore archive metadata.
