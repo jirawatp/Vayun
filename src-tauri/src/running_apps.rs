@@ -6,6 +6,8 @@ use std::time::Duration;
 #[cfg(any(not(windows), test))]
 use crate::{backend::python, login_env::run_with_timeout};
 
+#[cfg(any(windows, test))]
+pub(crate) mod picker;
 #[cfg(windows)]
 mod windows;
 

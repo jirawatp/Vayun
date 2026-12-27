@@ -124,13 +124,32 @@ class WindowsRuntime(unittest.TestCase):
                                 runpy.run_path(str(SCRIPTS / "check_runtime.py"))
                     stale.unlink()
 
-    def test_in_place_updates_remove_only_the_retired_bridge_modules(self) -> None:
+    def test_in_place_updates_remove_only_retired_modules_and_build_files(self) -> None:
         root = SCRIPTS.parent
         hooks = (root / "src-tauri/windows/installer-hooks.nsh").read_text(encoding="utf-8")
         self.assertIn("!macro NSIS_HOOK_POSTINSTALL", hooks)
         post = hooks.split("!macro NSIS_HOOK_POSTINSTALL", 1)[1].split("!macroend", 1)[0]
         retired = {"app_link", "remote_control", "remote_state", "mcp_forms", "mcp_plan", "mcp_server", "decision_model"}
         expected = {rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}.py"' for name in retired | WINDOWS_ONLY}
+        rules = runpy.run_path(str(SCRIPTS / "prune_runtime.py"))
+        paths = {"DLLs/" + name for name in rules["WINDOWS_TEST_EXTENSIONS"]}
+        paths.update("Lib/site-packages/" + "/".join(parts) for parts in rules["WINDOWS_LINK_LIBRARIES"])
+        self.assertEqual(paths, {
+            "DLLs/_ctypes_test.pyd",
+            "DLLs/_testbuffer.pyd",
+            "DLLs/_testcapi.pyd",
+            "DLLs/_testclinic.pyd",
+            "DLLs/_testconsole.pyd",
+            "DLLs/_testimportmultiple.pyd",
+            "DLLs/_testinternalcapi.pyd",
+            "DLLs/_testmultiphase.pyd",
+            "DLLs/_testsinglephase.pyd",
+            "Lib/site-packages/numpy/_core/lib/npymath.lib",
+            "Lib/site-packages/numpy/random/lib/npyrandom.lib",
+            "Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-c-api.lib",
+            "Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-cxx-api.lib",
+        })
+        expected.update('Delete "$INSTDIR\\bridge\\runtime\\' + path.replace("/", "\\") + '"' for path in paths)
         self.assertEqual({line.strip() for line in post.splitlines() if line.strip().startswith("Delete")}, expected)
         self.assertNotIn("RMDir", post)
         stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")

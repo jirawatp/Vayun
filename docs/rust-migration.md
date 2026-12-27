@@ -18,7 +18,8 @@ Do not begin the next removal until the previous stage passes every release gate
 On Windows, the [Private mode app chooser](../src-tauri/src/running_apps/windows.rs)
 uses a dedicated protocol 6 session with input disabled. The driver returns
 the application directory. Only running names reach Settings, in the original
-order. A request in progress or a repeat within five seconds cannot start
+order. The Windows picker validates its protocol reply directly, retaining
+no window metadata after parsing. A request in progress or a repeat within five seconds cannot start
 another driver. This changes app selection only. Private tasks still run
 through the existing single-app policy.
 
@@ -53,7 +54,10 @@ Windows removes `running_apps.py` and `voice_models.py` from the
 preview and upgrade directory. The Windows build checks every staged
 module against the expected list. The checkout retains the reference
 implementations for other systems, Python development environments and
-offline comparisons. Keep an installed runtime separate from a development
+offline comparisons. Fresh Windows runtime builds also omit CPython test
+extensions and NumPy and Sherpa ONNX linker libraries. The Windows
+[unpacked comparison](../qa/windows-runtime/picker.md) lists the size of
+the executable separately from its dependencies. Keep an installed runtime separate from a development
 `.venv`. See [measurements and checks](../qa/windows-runtime/drive.md).
 
 ### Local preview from the Windows overlay

@@ -1,8 +1,8 @@
 ; Hooks into the NSIS installer that Tauri builds (bundle.windows.nsis.installerHooks in tauri.conf.json).
 ;
 ; In-place updates copy new files over the old installation. Remove only
-; former Vayun sources that are no longer distributed. Preserve runtime
-; packages, models and user data.
+; former Vayun sources, CPython test extensions and build-only libraries
+; omitted from the Windows bundle. Keep runtime dependencies and user data.
 !macro NSIS_HOOK_POSTINSTALL
   Delete "$INSTDIR\bridge\openskydive_bridge\app_link.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\remote_control.py"
@@ -13,6 +13,19 @@
   Delete "$INSTDIR\bridge\openskydive_bridge\decision_model.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\running_apps.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\voice_models.py"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_ctypes_test.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testbuffer.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testcapi.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testclinic.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testconsole.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testimportmultiple.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testinternalcapi.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testmultiphase.pyd"
+  Delete "$INSTDIR\bridge\runtime\DLLs\_testsinglephase.pyd"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\numpy\_core\lib\npymath.lib"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\numpy\random\lib\npyrandom.lib"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-c-api.lib"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-cxx-api.lib"
 !macroend
 
 ; Uninstalling removes the webview's own data (EBWebView, about 30 MB in %LOCALAPPDATA%\<bundle id>), which only

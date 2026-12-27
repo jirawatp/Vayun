@@ -1,13 +1,12 @@
 //! The Private mode picker needs display names, never an input-capable
 //! session, an application launch, a screenshot or a window title.
-use serde_json::Value;
 use std::{
-    collections::HashSet,
     path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
 const BAD_REPLY: &str = "Couldn't read the list of running apps.";
 const BUSY: &str = "The app list was just requested. Try again in a few seconds.";
 const COOLDOWN: Duration = Duration::from_secs(5);
@@ -31,55 +30,23 @@ fn throttled<T>(
 
 pub(super) fn list(dir: &Path) -> Result<Vec<String>, String> {
     throttled(&LAST_REQUEST, Instant::now(), || {
-        let (session, reply) = crate::native_agent::running_applications(dir)?;
-        names(&session, &reply)
+        crate::native_agent::running_applications(dir)
     })
     .map_err(String::from)
-}
-
-fn identity(value: &Value) -> Result<&str, &'static str> {
-    value
-        .as_str()
-        .filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains(['\0', '\r', '\n']))
-        .ok_or(BAD_REPLY)
-}
-
-fn names(session: &str, reply: &Value) -> Result<Vec<String>, &'static str> {
-    if session.is_empty()
-        || reply["session"] != session
-        || reply["platform"] != "windows"
-        || reply["kind"] != "applications"
-        || ["scope", "path", "installation", "launchSelector", "windowTitle"]
-            .iter()
-            .any(|k| reply.get(*k).is_some())
-    {
-        return Err(BAD_REPLY);
-    }
-    let items = reply["applications"].as_array().ok_or(BAD_REPLY)?;
-    let stops = reply["stopReasons"].as_array().ok_or(BAD_REPLY)?;
-    if items.len() > 4096 || stops.len() > 128 || (items.is_empty() && !stops.is_empty()) {
-        return Err(BAD_REPLY);
-    }
-    let mut ids = HashSet::with_capacity(items.len());
-    let mut seen = HashSet::new();
-    let mut result = Vec::new();
-    for item in items {
-        if !ids.insert(identity(&item["id"])?) {
-            return Err(BAD_REPLY);
-        }
-        let running = item["isRunning"].as_bool().ok_or(BAD_REPLY)?;
-        let name = identity(&item["displayName"])?;
-        if running && seen.insert(name) {
-            result.push(name.to_owned());
-        }
-    }
-    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    fn names(session: &str, reply: &Value) -> Result<Vec<String>, &'static str> {
+        let data = serde_json::to_vec(&json!({"session":session, "version":6, "id":2, "result":reply})).unwrap();
+        super::super::picker::decode(&data, 2, session)
+            .ok()
+            .flatten()
+            .ok_or(BAD_REPLY)
+    }
 
     fn sample() -> Value {
         json!({"session":"s","platform":"windows","kind":"applications","stopReasons":[],"applications":[
@@ -202,13 +169,18 @@ fn measure_offline_picker() {
         assert!(child.wait().unwrap().success());
         return;
     }
+    // Identical result to the reference. The actual driver path receives
+    // this result inside a protocol-6 envelope and validates both sessions.
+    let wire = format!(
+        r#"{{"version":6,"id":2,"session":"synthetic","result":{}}}"#,
+        data.trim_end()
+    );
     for count in [1, 31] {
         let mut times = Vec::new();
         let mut result = Vec::new();
         for _ in 0..count {
             let t = Instant::now();
-            let reply = crate::mcp_native::parse_json(data.as_bytes()).unwrap();
-            result = names("synthetic", &reply).unwrap();
+            result = super::picker::decode(wire.as_bytes(), 2, "synthetic").unwrap().unwrap();
             times.push(t.elapsed().as_nanos());
         }
         let payload = serde_json::json!({"times": times, "names": result});

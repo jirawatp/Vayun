@@ -14,7 +14,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parents[1] / "prune_runtime.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
-from prune_runtime import Layout, PruneError, prune  # noqa: E402
+from prune_runtime import Layout, PruneError, WINDOWS_LINK_LIBRARIES, WINDOWS_TEST_EXTENSIONS, prune  # noqa: E402
 
 SP_WINDOWS = "Lib/site-packages"
 SP_POSIX = "lib/python3.12/site-packages"
@@ -75,6 +75,16 @@ def windows_files() -> dict[str, str]:
         files[f"Lib/{tool}/__init__.py"] = ""
     for rel in STDLIB_KEPT:
         files[f"Lib/{rel}"] = ""
+    for name in WINDOWS_TEST_EXTENSIONS:
+        files[f"DLLs/{name}"] = ""
+    for parts in WINDOWS_LINK_LIBRARIES:
+        files[f"{SP_WINDOWS}/{'/'.join(parts)}"] = ""
+    for rel in ("DLLs/_ctypes.pyd", "DLLs/_testother.pyd", "DLLs/_testbuffer.dll",
+                f"{SP_WINDOWS}/other/_testcapi.pyd", f"{SP_WINDOWS}/other/npymath.lib",
+                f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-c-api.dll",
+                f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-cxx-api.dll",
+                f"{SP_WINDOWS}/sherpa_onnx/lib/onnxruntime.dll"):
+        files[rel] = ""
     pywin32 = {
         "pythonwin/pywin/__init__.py": "",
         "pythoncom.py": "",
@@ -278,6 +288,16 @@ class SystemPartsWindows(FakeRuntime):
         self.run_prune()
         self.assert_gone(*(f"Lib/{tool}" for tool in STDLIB_TOOLS))
         self.assert_kept(*(f"Lib/{rel}" for rel in STDLIB_KEPT))
+
+    def test_windows_only_omits_exact_test_extensions_and_linker_inputs(self) -> None:
+        self.run_prune()
+        self.assert_gone(*(f"DLLs/{name}" for name in WINDOWS_TEST_EXTENSIONS))
+        self.assert_gone(*(f"{SP_WINDOWS}/{'/'.join(parts)}" for parts in WINDOWS_LINK_LIBRARIES))
+        self.assert_kept("DLLs/_ctypes.pyd", "DLLs/_testother.pyd", "DLLs/_testbuffer.dll",
+                         f"{SP_WINDOWS}/other/_testcapi.pyd", f"{SP_WINDOWS}/other/npymath.lib",
+                         f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-c-api.dll",
+                         f"{SP_WINDOWS}/sherpa_onnx/lib/sherpa-onnx-cxx-api.dll",
+                         f"{SP_WINDOWS}/sherpa_onnx/lib/onnxruntime.dll")
 
     def test_tcl_tk_goes_and_other_dlls_stay(self) -> None:
         self.run_prune()

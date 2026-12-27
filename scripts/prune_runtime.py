@@ -43,6 +43,19 @@ PYWIN32_NEEDED: tuple[Parts, ...] = (
 # Tcl/Tk and its bundled extensions under lib/ on POSIX: tcl9.0, tcl9, tk9.0, itcl4.3.9, thread3.0.7.
 POSIX_TCL_DIR = re.compile(r"(tcl|tk|itcl|thread|tdbc)\d[\w.]*")
 WINDOWS_TCL_DLL = re.compile(r"(tcl|tk)\d\w*\.dll")
+# CPython test modules and linker inputs have no role in the Windows
+# application. Only match these exact paths. Runtime DLLs and third-party
+# extension modules, including ctypes and speech inference, must stay.
+WINDOWS_TEST_EXTENSIONS = frozenset({
+    "_ctypes_test.pyd", "_testbuffer.pyd", "_testcapi.pyd", "_testclinic.pyd", "_testconsole.pyd",
+    "_testimportmultiple.pyd", "_testinternalcapi.pyd", "_testmultiphase.pyd", "_testsinglephase.pyd",
+})
+WINDOWS_LINK_LIBRARIES = frozenset({
+    ("numpy", "_core", "lib", "npymath.lib"),
+    ("numpy", "random", "lib", "npyrandom.lib"),
+    ("sherpa_onnx", "lib", "sherpa-onnx-c-api.lib"),
+    ("sherpa_onnx", "lib", "sherpa-onnx-cxx-api.lib"),
+})
 STAR_IMPORT = "from numpy import *"
 
 
@@ -132,6 +145,10 @@ def rules_for(layout: Layout) -> list[Rule]:
     rules.append(Rule("C headers", "headers and import libraries", under(relative(layout, layout.include))))
     if layout.windows:
         rules += [
+            Rule("CPython test extensions", "test suites", in_folder(("DLLs",), WINDOWS_TEST_EXTENSIONS.__contains__)),
+            Rule("package linker inputs", "headers and import libraries",
+                 lambda entry: not entry.folder_link and entry.parts[:len(sp)] == sp
+                 and entry.parts[len(sp):] in WINDOWS_LINK_LIBRARIES),
             Rule("Tcl/Tk folder", "Tcl/Tk", under(("tcl",))),
             Rule("Tcl/Tk libraries", "Tcl/Tk", in_folder(("DLLs",), lambda name: bool(WINDOWS_TCL_DLL.fullmatch(name)))),
             Rule("_tkinter module", "Tcl/Tk", in_folder(("DLLs",), lambda name: name.startswith("_tkinter."))),

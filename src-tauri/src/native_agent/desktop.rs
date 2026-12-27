@@ -38,7 +38,7 @@ pub(super) struct Desktop {
 }
 
 #[cfg(windows)]
-pub(crate) fn running_applications(bridge: &Path) -> Result<(String, Value)> {
+pub(crate) fn running_applications(bridge: &Path) -> Result<Vec<String>> {
     Driver::running_applications(&Desktop::new(bridge).path)
 }
 

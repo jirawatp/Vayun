@@ -81,6 +81,18 @@ struct Packet {
     deadline: Instant,
 }
 
+// Keep ordinary Drive responses on the existing strict parser. Only the
+// dedicated input-disabled picker can pass a bounded line for typed decoding.
+enum Incoming {
+    Frame(Value),
+    Picker(Vec<u8>),
+}
+
+enum Response {
+    Result(Value),
+    Names(Vec<String>),
+}
+
 pub(super) struct Driver {
     until: Option<Instant>,
     scope: Option<Arc<CaptureScope>>,
@@ -88,7 +100,7 @@ pub(super) struct Driver {
     // a stuck pipe or worker crash. No route here launches user applications.
     _job: OwnedHandle,
     requests: SyncSender<Packet>,
-    replies: Receiver<Result<Value>>,
+    replies: Receiver<Result<Incoming>>,
     aborted: Arc<AtomicBool>,
     session: String,
     id: u64,
@@ -98,7 +110,7 @@ pub(super) struct Driver {
 fn write_loop(
     mut input: impl Write,
     queue: Receiver<Packet>,
-    failures: SyncSender<Result<Value>>,
+    failures: SyncSender<Result<Incoming>>,
     aborted: &AtomicBool,
 ) {
     while let Ok(packet) = queue.recv() {
@@ -128,29 +140,40 @@ fn write_loop(
     }
 }
 
-fn read_loop(output: impl Read, replies: SyncSender<Result<Value>>) {
+fn parse_frame(line: &[u8]) -> Result<Option<Value>> {
+    let frame = crate::mcp_native::parse_json(line).ok_or(INVALID)?;
+    let notice = frame
+        .as_object()
+        .is_some_and(|obj| obj.len() == 1 && obj.contains_key("visualPointer"));
+    Ok((!notice).then_some(frame))
+}
+
+fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, picker: bool) {
     let mut stream = BufReader::new(output);
     loop {
         let mut line = Vec::new();
-        let reply = stream
+        let complete = stream
             .by_ref()
             .take(MAX_LINE as u64 + 1)
             .read_until(b'\n', &mut line)
-            .ok()
-            .filter(|n| *n <= MAX_LINE && line.last() == Some(&b'\n'))
-            .and_then(|_| crate::mcp_native::parse_json(&line));
-        let Some(reply) = reply else {
+            .is_ok_and(|n| n <= MAX_LINE && line.last() == Some(&b'\n'));
+        if !complete {
             let _ = replies.try_send(Err(INVALID));
             return;
-        };
-        // The driver can publish a pointer notice between two replies.
-        if reply
-            .as_object()
-            .is_some_and(|obj| obj.len() == 1 && obj.contains_key("visualPointer"))
-        {
-            continue;
         }
-        if replies.send(Ok(reply)).is_err() {
+        let incoming = if picker {
+            Incoming::Picker(line)
+        } else {
+            match parse_frame(&line) {
+                Ok(None) => continue,
+                Ok(Some(value)) => Incoming::Frame(value),
+                Err(reason) => {
+                    let _ = replies.try_send(Err(reason));
+                    return;
+                }
+            }
+        };
+        if replies.send(Ok(incoming)).is_err() {
             return;
         }
     }
@@ -234,7 +257,7 @@ impl Driver {
             .map_err(|_| UNAVAILABLE)?;
         thread::Builder::new()
             .name("desktop-driver-out".into())
-            .spawn(move || read_loop(output, tx))
+            .spawn(move || read_loop(output, tx, !allow_input && until.is_some()))
             .map_err(|_| UNAVAILABLE)?;
         // The job, not the handle in Child, now owns driver lifetime.
         drop(child);
@@ -279,21 +302,24 @@ impl Driver {
 
     /// Dedicated, short-lived read session used only for the Private mode picker.
     /// Unlike a Drive command it has no input capability, target or capture.
-    pub(super) fn running_applications(exe: &Path) -> Result<(String, Value)> {
+    pub(super) fn running_applications(exe: &Path) -> Result<Vec<String>> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let until = Instant::now() + crate::running_apps::TIMEOUT;
         let mut driver = Self::connect_until(exe, &cancelled, false, Some(until))?;
         let target = json!({"session": driver.session, "instance":null, "rootWindow":null,
             "surface":null, "node":null, "capture":null});
         let operation = driver.begin(&target, None, &cancelled)?;
-        let reply = driver.call(
+        let reply = driver.request(
             "inspect",
             json!({"operation":operation, "target":target, "query":{"kind":"applications"}}),
             None,
             &cancelled,
         )?;
         driver.finish(&operation, &cancelled)?;
-        Ok((driver.session, reply))
+        match reply {
+            Response::Names(names) => Ok(names),
+            Response::Result(_) => Err(INVALID),
+        }
     }
 
     pub(super) fn empty_read(&mut self, cancel: &Arc<AtomicBool>) -> Result<()> {
@@ -304,6 +330,19 @@ impl Driver {
     }
 
     fn call(&mut self, method: &str, params: Value, guard: Option<Guard>, cancel: &Arc<AtomicBool>) -> Result<Value> {
+        match self.request(method, params, guard, cancel)? {
+            Response::Result(result) => Ok(result),
+            Response::Names(_) => Err(INVALID),
+        }
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        guard: Option<Guard>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Response> {
         // Give a useful stage without copying an untrusted error, caption,
         // typed text, token, or screenshot out of the driver.
         let failed = match method {
@@ -339,7 +378,7 @@ impl Driver {
         params: Value,
         guard: Option<Guard>,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<Value> {
+    ) -> Result<Response> {
         check_cancel(cancel)?;
         let hello = method == "hello";
         if self.retired || hello != self.session.is_empty() || (method == "execute") != guard.is_some() {
@@ -413,7 +452,25 @@ impl Driver {
                 return Err("Desktop driver timed out or was cancelled. Read again before continuing.");
             }
             match self.replies.recv_timeout(Duration::from_millis(15)) {
-                Ok(reply) => break reply?,
+                Ok(reply) => match reply? {
+                    Incoming::Frame(value) => break value,
+                    Incoming::Picker(bytes) if self.until.is_some() && method == "inspect" => {
+                        let names =
+                            crate::running_apps::picker::decode(&bytes, id, &self.session).map_err(|_| INVALID)?;
+                        let Some(names) = names else { continue };
+                        check_cancel(cancel)?;
+                        if Instant::now() >= deadline {
+                            return Err(UNAVAILABLE);
+                        }
+                        return Ok(Response::Names(names));
+                    }
+                    Incoming::Picker(bytes) if self.until.is_some() => {
+                        if let Some(value) = parse_frame(&bytes)? {
+                            break value;
+                        }
+                    }
+                    Incoming::Picker(_) => return Err(INVALID),
+                },
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(UNAVAILABLE),
             }
@@ -434,7 +491,7 @@ impl Driver {
         if let Some(mut path) = motion {
             path.check_progress(true)?;
         }
-        Ok(response["result"].take())
+        Ok(Response::Result(response["result"].take()))
     }
 
     fn begin(&mut self, target: &Value, intent: Option<Value>, cancel: &Arc<AtomicBool>) -> Result<String> {
@@ -610,11 +667,31 @@ mod tests {
     }
 
     #[test]
+    fn the_picker_only_transfers_complete_lines_to_its_typed_parser() {
+        let (tx, rx) = mpsc::sync_channel(3);
+        let notice = "{\"visualPointer\":{}}\r\n";
+        let data = "{\"version\":6,\"id\":2,\"session\":\"s\",\"result\":{\"session\":\"s\",\
+                    \"kind\":\"applications\",\"platform\":\"windows\",\"applications\":[],\"stopReasons\":[]}}\n";
+        let input = format!("{notice}{data}{{");
+        read_loop(input.as_bytes(), tx, true);
+        for expected in [None, Some(Vec::new())] {
+            let Incoming::Picker(bytes) = rx.try_recv().unwrap().unwrap() else {
+                panic!("picker lines must reach the typed validator");
+            };
+            assert_eq!(crate::running_apps::picker::decode(&bytes, 2, "s").unwrap(), expected);
+        }
+        assert!(rx.try_recv().unwrap().is_err());
+    }
+
+    #[test]
     fn a_pointer_notice_is_not_a_reply_and_a_truncated_line_is_invalid() {
         let (tx, rx) = mpsc::sync_channel(2);
         let input = b"{\"visualPointer\":{}}\n{\"id\":8}\r\n{\"id\":9}";
-        read_loop(input.as_slice(), tx);
-        assert_eq!(rx.try_recv().unwrap().unwrap(), json!({"id":8}));
+        read_loop(input.as_slice(), tx, false);
+        let Incoming::Frame(frame) = rx.try_recv().unwrap().unwrap() else {
+            panic!("a normal driver returned an unparsed line");
+        };
+        assert_eq!(frame, json!({"id":8}));
         assert!(rx.try_recv().unwrap().is_err());
     }
 }
