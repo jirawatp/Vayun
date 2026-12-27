@@ -31,7 +31,7 @@ staged_windows = sys.platform == "win32" and prefix.name.lower() == "runtime" an
 if staged_windows:
     for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
                    "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard",
-                   "voice_overlap"):
+                   "voice_overlap", "voice_ledger"):
         if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
             sys.exit(f"Omitted Windows bridge module found in staging: {module}")
 

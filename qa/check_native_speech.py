@@ -47,7 +47,22 @@ def main():
     else:
         raise AssertionError("Closing an idle listener must prevent a late start")
     assert sd._native.cache_info().misses == 0
+    assert Ledger is sd.Ledger
+    book = Ledger(None, wall=lambda: 5000, mono=lambda: 1000)
+    assert sd._native.cache_info().misses == 0
     sd.check_native()
+    book.add(0.125)
+    assert book.reserve(0.25, 0.375) and not book.reserve(0.125, 0.375)
+    assert book.snapshot() == (0.375, 0.25)
+    book.close()
+    book.close()
+    assert book.hour() == book.last() == book.BROKEN_USD
+    assert not book.reserve(0.01, 1.0)
+    broken = Ledger(None, mono=lambda: None)
+    broken.add(1.0)
+    assert not broken.reserve(0.01, 1.0) and broken.hour() == broken.BROKEN_USD
+    broken.close()
+    print("Idle, active, closed and failed budget handles verified", flush=True)
     print("Pinned C API and VAD/ASR exports verified", flush=True)
     assert sd._rms(b"\0\x80" * 320) == 32768.0
     assert not local_words.available() and local_words.default_spotter() is None

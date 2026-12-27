@@ -50,7 +50,7 @@ struct Recognizer {
     failed: bool,
 }
 
-fn attempt<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
+pub(super) fn attempt<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
     catch_unwind(AssertUnwindSafe(run)).ok().flatten()
 }
 
@@ -68,7 +68,7 @@ unsafe fn bytes<'a>(data: *const u8, size: usize) -> Option<&'a [u8]> {
     Some(unsafe { std::slice::from_raw_parts(data, size) })
 }
 
-unsafe fn path<'a>(data: *const u8, size: usize) -> Option<&'a Path> {
+pub(super) unsafe fn path<'a>(data: *const u8, size: usize) -> Option<&'a Path> {
     // SAFETY: same input contract as bytes.
     let s = std::str::from_utf8(unsafe { bytes(data, size) }?).ok()?;
     let p = Path::new(s);

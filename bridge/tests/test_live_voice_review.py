@@ -145,14 +145,25 @@ def test_a_line_another_bridge_adds_while_this_one_prunes_is_kept(tmp_path, monk
             worker.join(0.5)
         return text
 
-    monkeypatch.setattr(type(path), "read_text", read_text)
-    mine.add(0.5)
-    monkeypatch.undo()
+    if Ledger.__module__ == "openskydive_bridge.speech_detect":
+        # Native file calls release the GIL and do not enter Path.read_text.
+        # Start both independent writers at the compaction boundary.
+        start = threading.Barrier(2, timeout=2)
+        writer = threading.Thread(target=lambda: (start.wait(), other.add(0.25)))
+        writer.start()
+        start.wait()
+        mine.add(0.5)
+        writer.join(2)
+        assert not writer.is_alive()
+    else:
+        monkeypatch.setattr(type(path), "read_text", read_text)
+        mine.add(0.5)
+        monkeypatch.undo()
     worker_done = threading.Event()
     threading.Thread(target=lambda: (other.hour(), worker_done.set())).start()
     worker_done.wait(1)
     usd = sorted(json.loads(line)["usd"] for line in path.read_text().splitlines())
-    assert 0.25 in usd and 0.5 in usd
+    assert usd == [0.25, 0.5]
     assert Ledger(path).hour() == pytest.approx(0.75)
 
 

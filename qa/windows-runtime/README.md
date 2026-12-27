@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [the standalone Windows speech libraries](speech-layout.md),
+See [hourly voice spending](voice-budget.md),
+[the standalone Windows speech libraries](speech-layout.md),
 [checked waits](bar-wait.md), [checked plans on the Windows bar](bar-plan.md),
 [speaking during a reply](voice-playback.md),
 [spoken commands and number confirmation](voice-policy.md),

@@ -10,6 +10,7 @@ from functools import cache
 import os
 from pathlib import Path
 from threading import Lock
+import time
 from weakref import finalize
 
 RATE = 16_000
@@ -47,8 +48,15 @@ def _native():
         raise OSError("Missing Windows speech worker")
     dll = c.CDLL(str(path), winmode=0x800)  # absolute name, dependencies from System32 only
     handle, u32, buf = c.c_void_p, c.c_uint32, (c.c_char_p, c.c_size_t)
+    clock = (handle, c.c_double, c.c_double)
     for fn, result, args in (
         (dll.vayun_speech_abi, u32, ()),
+        (dll.vayun_budget_abi, u32, ()),
+        (dll.vayun_budget_new, handle, buf),
+        (dll.vayun_budget_read, c.c_double, (*clock, c.POINTER(c.c_double))),
+        (dll.vayun_budget_add, c.c_int32, (*clock, c.c_double)),
+        (dll.vayun_budget_reserve, c.c_int32, (*clock, c.c_double, c.c_double)),
+        (dll.vayun_budget_free, None, (handle,)),
         (dll.vayun_speech_check, u32, buf),
         (dll.vayun_speech_rms, c.c_double, buf),
         (dll.vayun_listener_new, handle, (u32, *buf, *buf)),
@@ -59,7 +67,7 @@ def _native():
         (dll.vayun_recognizer_free, None, (handle,)),
     ):
         fn.argtypes, fn.restype = args, result
-    if dll.vayun_speech_abi() != 1:
+    if dll.vayun_speech_abi() != 1 or dll.vayun_budget_abi() != 1:
         raise OSError("Incompatible Windows speech worker")
     return dll
 
@@ -120,6 +128,68 @@ class _Owner:
             self._closed = True
             if self._free is not None:
                 self._free()
+
+
+class Ledger(_Owner):
+    """Budget handle for Live Voice. Idle sessions do not load the DLL."""
+    BROKEN_USD = 1e9
+
+    def __init__(self, path, wall=time.time, mono=time.monotonic):
+        super().__init__()
+        self._path, self._wall, self._mono = path, wall, mono
+        self._broken = False
+
+    def _start(self):
+        dll = _native()
+        raw = None if self._path is None else str(Path(self._path).absolute()).encode()
+        handle = dll.vayun_budget_new(raw, 0 if raw is None else len(raw))
+        self._own(handle, dll.vayun_budget_free)
+        self._dll = dll
+
+    def snapshot(self):
+        with self._lock:
+            if not self._closed and not self._broken:
+                try:
+                    if self._free is None:
+                        self._start()
+                    last = c.c_double(self.BROKEN_USD)
+                    total = self._dll.vayun_budget_read(self._handle, self._wall(), self._mono(), c.byref(last))
+                    return total, last.value
+                except Exception:
+                    self._broken = True
+        return self.BROKEN_USD, self.BROKEN_USD
+
+    def hour(self):
+        return self.snapshot()[0]
+
+    def last(self):
+        return self.snapshot()[1]
+
+    def _write(self, usd, cap=None):
+        with self._lock:
+            if self._closed or self._broken:
+                return False
+            try:
+                if self._free is None:
+                    self._start()
+                args = self._handle, self._wall(), self._mono(), usd
+                if cap is None:
+                    result = self._dll.vayun_budget_add(*args)
+                else:
+                    result = self._dll.vayun_budget_reserve(*args, cap)
+                if result in (0, 1):
+                    return result == 1
+            except Exception:
+                pass
+            # Never grant further credit after an unaccounted charge or ABI failure.
+            self._broken = True
+            return False
+
+    def add(self, usd):
+        self._write(usd)
+
+    def reserve(self, usd, cap):
+        return cap is not None and self._write(usd, cap)
 
 
 class _Blocks(_Owner):

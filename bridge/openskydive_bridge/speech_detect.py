@@ -27,6 +27,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
+from .voice_ledger import Ledger as Ledger
 from .voice_overlap import CONTINUATION_MS as CONTINUATION_MS, Overlap as Overlap, possible_ack as possible_ack
 
 RATE = 16000

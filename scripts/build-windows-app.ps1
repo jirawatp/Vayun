@@ -20,7 +20,7 @@ if ($WithRuntime) {
 # files so an older target cannot put retired modules back into the app.
 # Windows uses Rust for setup and doctor, retaining runtime_probe for import
 # checks. Other platforms still use these entry points and their own backends.
-$WindowsOmitted = @('running_apps','voice_models','x11','gui_actor_mlx','doctor','textedit_save','shell_ui','screen_text','appearance','color_block','region_guard','voice_overlap')
+$WindowsOmitted = @('running_apps','voice_models','x11','gui_actor_mlx','doctor','textedit_save','shell_ui','screen_text','appearance','color_block','region_guard','voice_overlap','voice_ledger')
 $Staged = $Root
 foreach ($Part in 'src-tauri', 'target', 'release', 'bridge', 'openskydive_bridge') {
     $Staged = Join-Path $Staged $Part

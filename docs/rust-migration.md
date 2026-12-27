@@ -20,8 +20,9 @@ build until every performance and resource gate passes.
 
 Use the path taken by each task to judge progress. The installed
 `07b38d43` package contains 108 first-party Python sources and the
-[development build](../qa/windows-runtime/speech-layout.md) contains 98.
-Twelve were omitted and two were added. Some retained names are
+[development build](../qa/windows-runtime/voice-budget.md) contains 98.
+Twelve installed modules were removed and two were added. The Windows
+manifest also omits the new checkout-only voice ledger. Some retained names are
 adapters over Rust. These counts exclude the runtime and are not
 a percentage of features migrated.
 
@@ -31,7 +32,7 @@ a percentage of features migrated.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo tasks. Local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
-| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows). The Python session still talks to providers and applies the decisions. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Python session still talks to providers and applies the decisions. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
 ### What still requires Python on Windows
@@ -116,6 +117,23 @@ session dependencies. An older wheel cannot substitute for a missing DLL.
 See the [layout comparison](../qa/windows-runtime/speech-layout.md)
 and [offline voice checks](../qa/windows-runtime/speech.md) for measured
 paths and missing real-model evidence.
+
+### Voice spending on Windows
+
+The [Rust ledger](../native/speech/src/budget.rs) handles the rolling
+hour, last charge, reservations and compaction for the Windows build.
+The [session](../bridge/openskydive_bridge/live_voice.py) still obtains
+the provider's usage and applies the configured limit. It reads both
+the total and the previous cost in one snapshot before a new turn.
+The adapter creates an opaque handle on first use. It serializes calls
+and closes the handle on release. Independent handles lock the same
+file during read, reservation and write.
+
+The [checkout ledger](../bridge/openskydive_bridge/voice_ledger.py)
+stays outside Windows packages. Both implementations use the same
+three numeric fields. The [offline comparison](../qa/windows-runtime/voice-budget.md)
+covers injected timestamps, charges and limits. Testing with real
+provider usage and checking a clean installation remain open.
 
 ### Spoken commands on Windows
 

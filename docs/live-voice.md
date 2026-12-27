@@ -495,6 +495,13 @@ desktop agent still uses its own model and sharing settings.
   file, appended under a lock (shared by every bridge), timed by the monotonic clock within a boot; old lines are
   dropped under the same lock; an unreadable file counts as the cap reached for an hour, and spend that could not be
   written still counts in memory.
+  On Windows, the [Rust ledger](../native/speech/src/budget.rs) checks a reservation and writes it
+  while holding one exclusive file lock. If it cannot obtain the lock within 100 ms it refuses the
+  reservation. A damaged record blocks use. After a second check under the lock, the ledger can
+  replace damaged data with an entry that blocks spending for an hour. Files over 4 MiB or 65,536
+  records block further reservations without being overwritten. If a charge stays in memory after
+  a failed write, only that session can see it. When estimating the next reply it uses the higher
+  of the latest costs in memory and on disk.
 - **What was heard and done is shown** in the panel. The run log keeps its rule of no user content: it
   records each intent and the lengths of its text, not the text.
 

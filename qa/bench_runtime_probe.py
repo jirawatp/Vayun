@@ -55,7 +55,7 @@ def stage_candidate(home):
         name = target[len(prefix):]
         source = "bridge/windows/" + name if name in adapters | speech else target
         require(name.endswith(".py") and name[:-3].isidentifier() and key == "../" + source
-                and name not in {"appearance.py", "color_block.py", "region_guard.py", "voice_overlap.py"},
+                and name not in {"appearance.py", "color_block.py", "region_guard.py", "voice_overlap.py", "voice_ledger.py"},
                 "Bad module in Windows manifest")
         src = ROOT / source
         require(src.is_file() and not src.is_symlink(), "Missing source")

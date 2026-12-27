@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 SCRIPTS = Path(__file__).resolve().parents[1]
 WINDOWS_OMITTED = {"running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
                    "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard",
-                   "voice_overlap"}
+                   "voice_overlap", "voice_ledger"}
 PS1 = (SCRIPTS / "bundle-runtime.ps1").read_text(encoding="utf-8")
 CHECK = (SCRIPTS / "check_runtime.py").read_text(encoding="utf-8")
 
@@ -203,7 +203,7 @@ class WindowsRuntime(unittest.TestCase):
                     stage("missing-" + name, base | other)
                 with self.assertRaisesRegex(ValueError, "Bad module"):
                     stage("wrong-" + name, base | other | {"../" + target: target})
-            for name in ("region_guard.py", "voice_overlap.py"):
+            for name in ("region_guard.py", "voice_overlap.py", "voice_ledger.py"):
                 stale = prefix + name
                 with self.assertRaisesRegex(ValueError, "Bad module"):
                     stage("stale-" + name, base | adapters | {"../" + stale: stale})

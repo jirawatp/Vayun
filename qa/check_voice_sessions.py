@@ -64,13 +64,17 @@ def main():
             assert Path(module.__file__).resolve().parent == root / "openskydive_bridge"
         patterns = ("test_voice_*.py", "test_live_voice*.py", "test_local_words.py",
                     "test_gpt_live_preview.py", "test_early_speech.py")
+        assert live_voice.Ledger is speech_detect.Ledger
         if reference:
             assert speech_detect.Overlap.__module__ == "openskydive_bridge.voice_overlap"
+            assert live_voice.Ledger.__module__ == "openskydive_bridge.voice_ledger"
             patterns += ("test_speech_detect.py",)  # includes Python-only fake model injection
         else:
             assert voice_decide.NATIVE_WINDOWS and voice_numbers.NATIVE_WINDOWS
             assert speech_detect._native().vayun_speech_abi() == 1
             assert speech_detect.Overlap.__module__ == speech_detect.__name__
+            assert live_voice.Ledger.__module__ == speech_detect.__name__
+            assert "openskydive_bridge.voice_ledger" not in sys.modules
             speech_detect.check_native()
             voice_decide.check_native()
         files = sorted(str(p) for pattern in patterns for p in TESTS.glob(pattern) if p.name != "test_voice_models.py")

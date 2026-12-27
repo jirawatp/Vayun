@@ -29,7 +29,7 @@ def stage(home):
     stage_candidate(home)
     files = home / "openskydive_bridge"
     require(len(list(files.glob("*.py"))) == 98, "Unexpected Windows layout")
-    for old in ("appearance", "color_block", "region_guard", "voice_overlap"):
+    for old in ("appearance", "color_block", "region_guard", "voice_overlap", "voice_ledger"):
         require(not (files / (old + ".py")).exists(), "Retired module staged")
     for name in ("pixels.py", "same_control.py", "vayun_vision.dll"):
         path = ROOT / "bridge/windows" / name if name.endswith(".py") else BUILD / "release" / name

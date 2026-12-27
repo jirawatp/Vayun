@@ -263,6 +263,14 @@ The previous development binary and bridge modules are kept in
 `build/vision/beforeSpeechLayout`. No user cache, recording or locally
 downloaded model is archived.
 
+The [Windows voice ledger](../native/speech/src/budget.rs) receives
+timestamps, costs, a spending limit and the existing ledger path.
+It uses the same local file, with no additional log, network permission
+or change to when audio is sent. Temporary offline checks use synthetic
+records in an isolated directory. The build keeps timings, test reports
+and resource counters in `build/voice-budget` and a copy of the previous
+development executable and bridge modules in `build/vision/beforeVoiceBudget`.
+
 The Windows package excludes the Linux X11 and Apple silicon MLX
 modules. An upgrade removes only their old bundled copies from the
 installed bridge directory. The source files remain in the checkout.

@@ -1,0 +1,12 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-28T01:06:27,budget-before,passed,10,1920,3.9,1.52,89.5
+2026-12-28T01:07:13,budget-lock,passed,10,1920,0.6,0.77,52.9
+2026-12-28T01:14:22,budget-rust,passed,10,1920,125.6,53.14,476.7
+2026-12-28T01:15:04,budget-scripts,passed,10,1920,6.8,7.92,109.7
+2026-12-28T01:16:15,budget-reference,passed,10,1920,36.3,8.98,144.0
+2026-12-28T01:19:43,budget-stage,passed,10,1920,173.8,171.31,1616.3
+2026-12-28T01:20:28,budget-after,passed,10,1920,4.8,1.38,85.1
+2026-12-28T01:21:04,budget-smoke,passed,10,1920,0.8,0.94,59.7
+2026-12-28T01:22:14,budget-session,passed,10,1920,34.9,8.48,135.5
+2026-12-28T01:23:09,budget-package,passed,10,1920,20.1,9.94,325.4
+2026-12-28T01:23:54,budget-size,passed,10,1920,10.1,10.33,54.1

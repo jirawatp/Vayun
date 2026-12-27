@@ -4,6 +4,9 @@
 
 #[cfg(windows)]
 mod abi;
+pub mod budget;
+#[cfg(windows)]
+mod budget_abi;
 pub mod detector;
 #[cfg(windows)]
 mod intent_abi;
