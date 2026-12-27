@@ -5,7 +5,9 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\windows-rustflags.ps1"
 $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
-$Options = @()
+# Stage the Rust pixel library in both release profiles. Plain Cargo builds
+# and tests never merge this overlay or need the compiled library.
+$Options = @('--config', 'src-tauri/tauri.vision-win.conf.json')
 if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json'
@@ -14,7 +16,7 @@ if ($WithRuntime) {
 # files so an older target cannot put retired modules back into the app.
 # Windows uses Rust for setup and doctor, retaining runtime_probe for import
 # checks. Other platforms still use these entry points and their own backends.
-$WindowsOmitted = @('running_apps','voice_models','x11','gui_actor_mlx','doctor','textedit_save','shell_ui','screen_text')
+$WindowsOmitted = @('running_apps','voice_models','x11','gui_actor_mlx','doctor','textedit_save','shell_ui','screen_text','appearance','color_block')
 $Staged = $Root
 foreach ($Part in 'src-tauri', 'target', 'release', 'bridge', 'openskydive_bridge') {
     $Staged = Join-Path $Staged $Part
@@ -41,6 +43,8 @@ if ((Split-Path -Leaf $Staged) -eq 'openskydive_bridge' -and (Test-Path -Literal
 Push-Location $Root
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
+    cargo build --locked --release --manifest-path native/vision/Cargo.toml --target-dir build/vision
+    if ($LASTEXITCODE) { throw "Windows vision library build failed." }
     if ($NativeDrive) {
         $profile = Join-Path $Root 'src-tauri/native-release.toml'
         npm run tauri -- build --no-bundle @Options --features native-drive -- --config $profile
@@ -56,6 +60,23 @@ try {
     $Actual = @(Get-ChildItem -LiteralPath $StageDir -File -Filter '*.py' | Select-Object -ExpandProperty Name)
     if (!$Expected.Count -or !$Actual.Count -or (Compare-Object -ReferenceObject $Expected -DifferenceObject $Actual -CaseSensitive)) {
         throw "Staged Python bridge files differ from the Windows release list. Check tauri.windows.conf.json and stale target files."
+    }
+    # File names alone cannot distinguish the checkout implementation of
+    # pixels.py from the Windows adapter, or spot an older copy of the DLL.
+    $Vision = @{
+        'pixel_types.py' = 'bridge/openskydive_bridge/pixel_types.py'
+        'pixels.py' = 'bridge/windows/pixels.py'
+        'vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'
+    }
+    foreach ($Name in $Vision.Keys) {
+        $InputFile = Join-Path $Root ($Vision[$Name])
+        $StagedFile = Join-Path $StageDir $Name
+        if (!(Test-Path -LiteralPath $InputFile -PathType Leaf) -or
+            !(Test-Path -LiteralPath $StagedFile -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $InputFile -Algorithm SHA256).Hash -ne
+            (Get-FileHash -LiteralPath $StagedFile -Algorithm SHA256).Hash) {
+            throw "Missing or stale Windows vision resource: $Name"
+        }
     }
     if ($WithRuntime) {
         $Python = Join-Path $Root 'build/runtime/python.exe'

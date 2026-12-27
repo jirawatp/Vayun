@@ -19,6 +19,8 @@
   Delete "$INSTDIR\bridge\openskydive_bridge\textedit_save.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\shell_ui.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\screen_text.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\appearance.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\color_block.py"
   Delete "$INSTDIR\bridge\runtime\DLLs\_ctypes_test.pyd"
   Delete "$INSTDIR\bridge\runtime\DLLs\_testbuffer.pyd"
   Delete "$INSTDIR\bridge\runtime\DLLs\_testcapi.pyd"

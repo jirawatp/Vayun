@@ -381,13 +381,27 @@ The [offline diagnostic comparison](../qa/windows-runtime/diagnostics.md)
 stages the candidate's listed Python modules and provider catalogue under a
 temporary directory in `build/` and removes it after the worker exits.
 
+## Windows pixel library
+
+The Windows installer adds `bridge/openskydive_bridge/vayun_vision.dll`,
+`pixel_types.py` and a replacement `pixels.py` adapter beside the remaining
+agent. The library works in the existing process. It receives decoded RGB
+buffers and coordinates for an already authorized image check. For a text
+overlap test the worker supplies rectangles and keeps the strings itself.
+The library has no capture or input interface. It writes no pictures to
+disk and adds no process, network destination or permission. The worker
+still performs its normal focus, approval and human intervention checks.
+Failure to load the matching library stops these checks. No substitute
+image backend is selected.
+
 ## Windows upgrades
 
 The [installer](../src-tauri/windows/installer-hooks.nsh) removes retired
 Vayun source files from `bridge/openskydive_bridge` in the installation
 directory. The list contains `app_link.py`, `remote_control.py`,
 `remote_state.py`, `mcp_forms.py`, `mcp_plan.py`, `mcp_server.py` and
-`decision_model.py`. This cleanup leaves runtime packages, profile data,
+`decision_model.py`. It also removes the replaced `appearance.py` and
+`color_block.py` from Windows packages. This cleanup leaves runtime packages, profile data,
 model downloads and user settings in place. It uses no network connection.
 
 ## Windows test runner

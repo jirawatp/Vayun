@@ -26,6 +26,9 @@ const BRIDGE: &[&str] = &[
     "openskydive_bridge/driver.py",
     "openskydive_bridge/local_words.py",
     "openskydive_bridge/screen_stream.py",
+    "openskydive_bridge/pixel_types.py",
+    "openskydive_bridge/pixels.py",
+    "openskydive_bridge/vayun_vision.dll",
 ];
 const EXTRA: &[&str] = &[
     "openjiuwen/core/context_engine/schema/config.py",
@@ -196,6 +199,23 @@ mod tests {
     }
 
     #[test]
+    fn both_package_checks_require_the_windows_pixel_adapter_and_its_library() {
+        let tmp = fixture();
+        let dir = tmp.path();
+        assert_eq!(inspect(dir), Ok(()));
+        for name in ["pixel_types.py", "pixels.py", "vayun_vision.dll"] {
+            let path = dir.join("openskydive_bridge").join(name);
+            fs::remove_file(&path).unwrap();
+            assert_eq!(bridge(dir), Err(BAD_RUNTIME));
+            assert_eq!(inspect(dir), Err(BAD_RUNTIME));
+            put(&path, b"");
+            assert_eq!(bridge(dir), Err(BAD_RUNTIME));
+            put(&path, b"marker");
+        }
+        assert_eq!(inspect(dir), Ok(()));
+    }
+
+    #[test]
     fn package_check_detects_mismatches_without_launching_an_interpreter_or_driver() {
         let tmp = fixture();
         let dir = tmp.path();
@@ -208,6 +228,8 @@ mod tests {
             "textedit_save.py",
             "shell_ui.py",
             "screen_text.py",
+            "appearance.py",
+            "color_block.py",
         ] {
             assert!(!dir.join("openskydive_bridge").join(name).exists());
         }

@@ -106,6 +106,71 @@ class CompareWindowsRuntime(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Runtime size differs"):
             self.compare()
 
+    def stage_vision(self):
+        put(self.after, PROBE, 3)
+        for name, size in (("pixels.py", 11), ("appearance.py", 13), ("color_block.py", 17)):
+            put(self.before, MODULES / name, size)
+        for name, size in (("pixels.py", 19), ("pixel_types.py", 23), ("vayun_vision.dll", 29)):
+            put(self.after, MODULES / name, size)
+
+    def test_vision_retains_the_adapter_and_counts_each_replacement_once(self):
+        self.stage_vision()
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 9, "removed": 6, "added": 3})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (59, 82, 23))
+        self.assertEqual(result["before_bytes"]["openskydive_bridge"], 52)
+        self.assertEqual(result["after_bytes"]["openskydive_bridge"], 75)
+
+        # The 101-module reference had already replaced doctor.py.
+        for name in ("doctor.py", "textedit_save.py", "shell_ui.py", "screen_text.py"):
+            (self.before / MODULES / name).unlink()
+        put(self.before, PROBE, 2)
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 10, "removed": 2, "added": 2})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (51, 82, 31))
+        self.assertEqual(result["before_bytes"]["openskydive_bridge"], 44)
+        put(self.before, DOCTOR)
+        with self.assertRaisesRegex(ValueError, "baseline"):
+            self.compare()
+
+    def test_previous_vision_helpers_can_still_be_compared_as_retained(self):
+        put(self.after, PROBE, 3)
+        for app in (self.before, self.after):
+            for name in ("pixels.py", "appearance.py", "color_block.py"):
+                put(app, MODULES / name, 5)
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 11, "removed": 4, "added": 1})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (33, 26, -7))
+        (self.after / MODULES / "appearance.py").unlink()
+        with self.assertRaisesRegex(ValueError, "pixel files in staging"):
+            self.compare()
+
+    def test_vision_rejects_partial_empty_and_stale_package_files(self):
+        self.stage_vision()
+        for app, required, stale in (
+                (self.before, ("appearance.py", "color_block.py"), ("pixel_types.py", "vayun_vision.dll")),
+                (self.after, ("pixel_types.py", "vayun_vision.dll"), ("appearance.py", "color_block.py"))):
+            for name in (*required, "pixels.py"):
+                with self.subTest(app=app.name, missing=name):
+                    path = app / MODULES / name
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "pixel files"):
+                        self.compare()
+                    put(app, MODULES / name, 0)
+                    with self.assertRaisesRegex(ValueError, "Empty pixel"):
+                        self.compare()
+                    put(app, MODULES / name)
+            for name in stale:
+                with self.subTest(app=app.name, stale=name):
+                    put(app, MODULES / name)
+                    with self.assertRaisesRegex(ValueError, "mixed pixel"):
+                        self.compare()
+                    (app / MODULES / name).unlink()
+        (self.after / PROBE).unlink()
+        put(self.after, DOCTOR)
+        with self.assertRaisesRegex(ValueError, "pixel files in staging"):
+            self.compare()
+
     def test_pre_split_comparisons_keep_both_previous_baselines(self):
         put(self.after, DOCTOR, 7)
         for name in ("x11.py", "gui_actor_mlx.py"):

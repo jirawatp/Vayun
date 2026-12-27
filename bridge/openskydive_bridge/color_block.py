@@ -15,9 +15,7 @@ pixels instead of queueing each pixel in Python.
 """
 
 from collections.abc import Iterator
-from dataclasses import dataclass
-
-from PIL import Image, ImageChops, ImageOps, ImageStat
+from .pixel_types import Block, Box, Why
 
 TOLERANCE = 24  # per channel, from the point's colour, for a pixel to be in the block
 SPREAD = 18.0  # per channel standard deviation over the block's box
@@ -27,43 +25,10 @@ SIZE_PX = 2  # and at least this many px
 MIN_SIDE = 6  # px: smaller is not a block that can be told
 MAX_SHARE = 0.25  # of the area: a larger block is not a target
 
-Box = tuple[int, int, int, int]  # left, top, right, bottom in picture px; right and bottom excluded
-
-
-class Why(str):
-    """Why a point is not a block of the agreed kind: the text says it (it may quote the window's text), ``code``
-    names it without any of the window's text, for the run log."""
-
-    code: str
-
-    def __new__(cls, text: str, code: str) -> "Why":
-        why = super().__new__(cls, text)
-        why.code = code
-        return why
-
-
-@dataclass(frozen=True)
-class Block:
-    box: Box
-    colour: tuple[int, int, int]  # median
-    spread: float  # the largest channel's standard deviation over the box
-
-    @property
-    def size(self) -> tuple[int, int]:
-        return self.box[2] - self.box[0], self.box[3] - self.box[1]
-
-    @property
-    def middle(self) -> tuple[int, int]:
-        return (self.box[0] + self.box[2]) // 2, (self.box[1] + self.box[3]) // 2
-
-    def describe(self) -> str:
-        width, height = self.size
-        r, g, b = self.colour
-        return f"a block of about {width}x{height} px of colour #{r:02x}{g:02x}{b:02x}"
-
-
 def grow(image, x: int, y: int, bound: Box) -> Block | Why:
     """The block of the point's colour around (x, y), not outgrowing ``bound``; or why there is none."""
+    from PIL import ImageStat
+
     left, top, right, bottom = bound
     if not (left <= x < right and top <= y < bottom):
         return Why("the point is outside the area", "outside_area")
@@ -107,6 +72,8 @@ def grow(image, x: int, y: int, bound: Box) -> Block | Why:
 
 def _near_mask(crop, seed):
     """One where every RGB channel is within tolerance of the seed, zero elsewhere and around the edges."""
+    from PIL import Image, ImageChops, ImageOps
+
     if crop.mode != "RGB":
         crop = crop.convert("RGB")
     red, green, blue = ImageChops.difference(crop, Image.new("RGB", crop.size, seed)).split()
@@ -196,6 +163,8 @@ def _not_solid(block: Block, lines) -> Why | None:
 def changed(image, kept: Block) -> bool:
     """Whether the block's place no longer shows it: another colour there, not even any more, or a block of
     another size (grown from its middle: a side off by more than ``SIZE``, or no block that can be told)."""
+    from PIL import ImageStat
+
     crop = image.crop(kept.box).convert("RGB")
     stat = ImageStat.Stat(crop)
     colour = tuple(int(v) for v in stat.median)

@@ -20,60 +20,15 @@ PNG, without compression noise, so a small difference per channel already counts
 selection colour (white to #e8f0fe differs by 23) is seen.
 """
 
-from dataclasses import dataclass
-from io import BytesIO
+# The Windows bundle supplies the same interface using native/vision.
+from .appearance import Box, Look, compare as compare_look, look
+from .color_block import Block, Why, agreed, changed, find, grow, matches, only
+from .pixel_types import (CHANNEL_THRESHOLD, MIN_PIXELS, MIN_SIDE, RADIUS, Change,
+                          Unreadable, box_around, decode)
 
-# A pixel counts as changed when one of its channels differs by more than this (0-255).
-CHANNEL_THRESHOLD = 10
-# A region changed when at least this many of its pixels did, over at least MIN_SIDE px each way.
-MIN_PIXELS = 16
-MIN_SIDE = 4
-# The box around a point: this many pixels on each side of it.
-RADIUS = 12
-
-
-class Unreadable(ValueError):
-    """The bytes are not a picture Pillow can read, or Pillow is not there."""
-
-
-@dataclass(frozen=True)
-class Change:
-    changed: bool
-    share: float  # of the compared region's pixels
-    bbox: tuple[int, int, int, int] | None  # (x0, y0, x1, y1) of what changed, in the window's pixels
-    pixels: int = 0  # how many changed
-    comparable: bool = True  # False: the pictures differ in size, so nothing can be said
-
-    def describe(self) -> str:
-        if not self.comparable:
-            return "the pictures differ in size"
-        if self.changed:
-            x0, y0, x1, y1 = self.bbox
-            return f"{self.pixels} pixels changed over {x1 - x0}x{y1 - y0} px"
-        return f"only {self.pixels} pixels changed" if self.pixels else "no pixel changed"
-
-
-def decode(data: bytes):
-    """A PNG or JPEG as an RGB Pillow image."""
-    try:
-        from PIL import Image, UnidentifiedImageError
-    except ModuleNotFoundError as error:
-        raise Unreadable("Pillow is not installed") from error
-    try:
-        with Image.open(BytesIO(data)) as image:
-            return image.convert("RGB")
-    except (UnidentifiedImageError, OSError, ValueError) as error:
-        raise Unreadable(f"not a picture: {type(error).__name__}") from error
-
-
-def box_around(x: float, y: float, width: int, height: int, radius: int = RADIUS) -> tuple[int, int, int, int]:
-    """The region a check at (x, y) looks at, kept inside a width x height picture."""
-    return (
-        max(0, int(x) - radius),
-        max(0, int(y) - radius),
-        min(width, int(x) + radius + 1),
-        min(height, int(y) + radius + 1),
-    )
+__all__ = ["Box", "Look", "compare_look", "look", "Block", "Why", "agreed", "changed",
+           "find", "grow", "matches", "only", "Change", "Unreadable", "box_around", "decode",
+           "compare", "RADIUS", "CHANNEL_THRESHOLD", "MIN_PIXELS", "MIN_SIDE"]
 
 
 def compare(before, after, box: tuple[int, int, int, int] | None = None, *,

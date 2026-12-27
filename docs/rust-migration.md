@@ -89,7 +89,7 @@ the legacy `doctor.py`, Linux X11, shell checks and RapidOCR support
 (`textedit_save.py`) and the Apple silicon MLX backend (`gui_actor_mlx.py`)
 from the [package resource map](../src-tauri/tauri.windows.conf.json), portable
 preview and upgrade directory. The Windows build checks every staged
-module against the expected list. The [101-module package comparison](../qa/windows-runtime/iris-package.md)
+module against the expected list. The earlier [101-module package comparison](../qa/windows-runtime/iris-package.md)
 covers the Windows payload and two isolated Demo runs per desktop.
 The checkout retains the reference
 implementations for other systems, Python development environments and
@@ -98,6 +98,26 @@ extensions and NumPy and Sherpa ONNX linker libraries. The Windows
 [unpacked comparison](../qa/windows-runtime/picker.md) lists the size of
 the executable separately from its dependencies. Keep an installed runtime separate from a development
 `.venv`. See [measurements and checks](../qa/windows-runtime/drive.md).
+
+### Windows pixel checks in the packaged agent
+
+The Windows release now builds [vayun-vision](../native/vision/) as
+both a Rust library and a DLL for the remaining task worker. Its safe
+Rust functions operate on RGB buffers without knowing about a desktop
+or interpreter. A separate [adapter](../bridge/windows/pixels.py) takes
+the place of the checkout's pixel implementation in the Windows package.
+The Windows manifest lists 100 Python modules. It omits `appearance.py`
+and `color_block.py` and adds `pixel_types.py` for shared value types and
+decoding. A checkout and other platforms retain the Pillow implementations.
+
+The package's `pixel_check` uses Rust to count and bound differences.
+The `watch_and_click` tool uses it for control shape, tone and the
+agreed block's colour, geometry, uniqueness and overlap with text.
+Area tracking, OCR, input monitoring, consent and click dispatch are
+still separate checks. The Python orchestrator and decoder are still
+needed for those paths. The Windows release script verifies the staged
+adapter, shared value types and DLL. See [offline comparisons](../qa/windows-runtime/vision-library.md).
+The [portable demo](#windows-portable-demo) does not need this library.
 
 ### Private Drive on Windows
 
@@ -393,7 +413,7 @@ that the Python agent or either desktop helper is running.
 
 | Language | Responsibilities in the full Windows app |
 | --- | --- |
-| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, [task model diagnostics](../src-tauri/src/doctor/native.rs), keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
+| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, [task model diagnostics](../src-tauri/src/doctor/native.rs), keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [pixel comparisons](../native/vision/src/lib.rs), [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
 | Python 3.12 | [Agent sessions](../bridge/openskydive_bridge/session.py) for remaining profiles, including the full Jiuwen and classic agents, background interaction, voice sessions, some Handoff paths, optional inference and [runtime import checks](../bridge/openskydive_bridge/runtime_probe.py). [Backend selection](../src-tauri/src/backend.rs) still starts the packaged interpreter when needed. |
 | C# | The bundled Windows driver and its window capture helper behind [protocol 6](../src-tauri/src/native_agent/desktop/driver.rs), plus a separate [region capture helper](../bridge/native/screen-stream-win/ScreenStream.cs). The Rust worker can use the driver without starting Python. |
 | TypeScript | [Overlay and Lumi](../src/ui/), [Settings](../src/settings/) and [approval presentation](../src/core/overlayState.ts). Vite builds JavaScript, HTML and CSS for WebView2. |

@@ -2,7 +2,7 @@
 
 from PIL import Image
 
-from openskydive_bridge.appearance import compare, look
+from openskydive_bridge.pixels import compare_look as compare, look
 
 from .control_scenes import Button, Icon, page
 

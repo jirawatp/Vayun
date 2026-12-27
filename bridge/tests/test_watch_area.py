@@ -402,7 +402,7 @@ def _decoded(url):
 
 
 def test_the_picture_is_480_px_long_and_a_small_or_flat_targets_zoom_is_added_under_it():
-    from openskydive_bridge.color_block import Block
+    from openskydive_bridge.pixel_types import Block
     from openskydive_bridge.watch_area import area_preview
 
     image = Image.new("RGB", (1400, 900), (240, 240, 240))

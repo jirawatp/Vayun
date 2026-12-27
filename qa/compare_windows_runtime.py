@@ -2,7 +2,8 @@
 
 Supply the previous application folder and the new Windows staging folder.
 Stages with runtime_probe.py accept both the installed baseline and the
-previously pruned Windows stages. A partial platform pair is invalid.
+previously pruned Windows stages. A vision stage also accepts the last
+pre-vision runtime_probe.py package. Reject partial or mixed file sets.
 Only enumerate package inputs and staged source modules. Ignore personal additions
 in the installed profile. Do not execute the application or a helper.
 """
@@ -55,14 +56,36 @@ def compare(before, after, runtime, *, before_pruned=False):
     if split == os.path.lexists(after / doctor):
         raise ValueError("Expected exactly one of doctor.py or runtime_probe.py in staging")
     length(after, probe if split else doctor)
-    if split and os.path.lexists(before / probe):
-        raise ValueError("Expected the baseline before runtime_probe.py was introduced")
+
+    # The Windows adapter replaces pixels.py in place. Count the two new
+    # resources separately and charge both retired helpers to the baseline.
+    adapter = modules / "pixels.py"
+    helpers = {modules / "appearance.py", modules / "color_block.py"}
+    library = {modules / "pixel_types.py", modules / "vayun_vision.dll"}
+    pixels = helpers | library | {adapter}
+    previous = {rel for rel in pixels if os.path.lexists(before / rel)}
+    staged = {rel for rel in pixels if os.path.lexists(after / rel)}
+    vision = staged == library | {adapter}
+    if previous or staged:
+        if previous != helpers | {adapter}:
+            raise ValueError("Incomplete or mixed pixel files in the baseline")
+        if not (staged == previous or (split and vision)):
+            raise ValueError("Incomplete or mixed pixel files in staging")
+        for root, files in ((before, previous), (after, staged)):
+            if any(not length(root, rel) for rel in files):
+                raise ValueError("Empty pixel package file")
 
     foreign = ("x11.py", "gui_actor_mlx.py")
     presence = [os.path.lexists(before / modules / name) for name in foreign]
     if split and any(presence) and not all(presence):
         raise ValueError("Mixed platform files in the baseline")
     already_omitted = split and not any(presence)
+    had_probe = split and os.path.lexists(before / probe)
+    if had_probe and (not vision or not already_omitted or os.path.lexists(before / doctor)):
+        raise ValueError("Expected a clean pre-vision baseline with one diagnostic entry point")
+    added = library.copy() if vision else set()
+    if split and not had_probe:
+        added.add(probe)
 
     def measure(key, rel):
         old[key] += length(before, rel)
@@ -100,16 +123,19 @@ def compare(before, after, runtime, *, before_pruned=False):
                 size = length(source, rel)
                 if size != length(after, target):
                     raise ValueError("Runtime size differs from package input")
-                if split and target == probe:
+                if target in added:
                     new[area] += size
                     counts["added"] += 1
                 else:
                     measure(area, target)
 
+    if vision:
+        for rel in helpers:
+            removed("openskydive_bridge", rel)
     if split:
-        removed("openskydive_bridge", doctor)
+        removed("openskydive_bridge", doctor, earlier=had_probe)
         for name in ("textedit_save.py", "shell_ui.py", "screen_text.py"):
-            removed("openskydive_bridge", modules / name)
+            removed("openskydive_bridge", modules / name, earlier=had_probe)
     for name in foreign:
         removed("openskydive_bridge", modules / name, earlier=already_omitted)
     for name in ("running_apps.py", "voice_models.py"):

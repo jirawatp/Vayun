@@ -38,7 +38,7 @@ import re
 import sys
 from dataclasses import dataclass
 
-from .appearance import Box, Look, compare, look
+from .pixels import Box, Look, compare_look as compare, look
 from .point_check import LABEL, content_of
 from .window_frames import Frame
 

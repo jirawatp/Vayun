@@ -75,12 +75,11 @@ from PIL import Image, ImageDraw
 from . import driver_options
 from .authorizer import MORE_TEXT, PREVIEW_LIMIT, Agreement, fit_screen_text, fit_target, sent_scrub
 from .frame_source import FrameSource, Opener, Refused, WindowChanged, missing
-from .color_block import Block, Why, agreed, changed, find, matches, only
 from .desk_input import AreaInput
 from .locate import MIN_REGION, locate_with
 from .locate_model import Backend
 from .path_redaction import home_names, without_user_folders
-from .pixels import Unreadable, decode
+from .pixels import Block, Unreadable, Why, agreed, changed, decode, find, matches, only
 from .region_guard import Grid, differing, grid, lines_in, new_text, outside, over, placed_lines_in, wordy
 from .same_control import _norm, buttons_corner, quoted, seen, touches
 from .window_frames import Frame, app_of, unusable, window_of

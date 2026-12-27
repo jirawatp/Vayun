@@ -23,15 +23,24 @@ for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_
 
 # bundle-runtime.ps1 first checks the full source tree. The paired runtime
 # and bridge in the staged Windows app must omit the old setup and doctor entry points
-# and platform code used only on Linux and macOS.
+# and the replaced pixel helpers, plus code used only on Linux and macOS.
 prefix = Path(sys.prefix)
 if sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
         Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
         for path in openskydive_bridge.__path__):
     for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
-                   "textedit_save", "shell_ui", "screen_text"):
+                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block"):
         if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
             sys.exit(f"Omitted Windows bridge module found in staging: {module}")
+
+# The first runtime check uses the checkout. Only the final Windows build
+# pairs the installed adapter with the Rust library and checks their ABI.
+if sys.platform == "win32" and os.environ.get("VAYUN_CHECK_SCREEN_STREAM"):
+    from openskydive_bridge import pixels
+
+    if Path(pixels.__file__).resolve() != prefix.resolve().parent / "openskydive_bridge/pixels.py":
+        sys.exit("The Windows pixel adapter did not load from the staged bridge.")
+    pixels.check_native()
 
 problem = runtime_problem(importlib.import_module)
 if problem:

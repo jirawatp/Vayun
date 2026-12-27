@@ -51,9 +51,14 @@ def stage_candidate(home):
         if not isinstance(target, str) or not target.startswith(prefix):
             continue
         name = target[len(prefix):]
-        require(name.endswith(".py") and name[:-3].isidentifier() and key == "../" + target,
+        adapter = name == "pixels.py" and key == "../bridge/windows/pixels.py"
+        require(name.endswith(".py") and name[:-3].isidentifier() and (adapter or key == "../" + target),
                 "Bad module in Windows manifest")
-        src = ROOT / target
+        if adapter:
+            dll = ROOT / "build/vision/release/vayun_vision.dll"
+            require(dll.is_file() and not dll.is_symlink(), "Build the Windows vision library first")
+            shutil.copyfile(dll, dest / dll.name)
+        src = ROOT / ("bridge/windows/pixels.py" if adapter else target)
         require(src.is_file() and not src.is_symlink(), "Missing source")
         shutil.copyfile(src, dest / name)
     require((dest / "runtime_probe.py").is_file() and (dest / "__init__.py").is_file()

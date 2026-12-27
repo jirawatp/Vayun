@@ -3,6 +3,7 @@
 import ast
 import importlib
 import json
+import os
 import re
 import runpy
 import sys
@@ -10,11 +11,11 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 WINDOWS_OMITTED = {"running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
-                   "textedit_save", "shell_ui", "screen_text"}
+                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block"}
 PS1 = (SCRIPTS / "bundle-runtime.ps1").read_text(encoding="utf-8")
 CHECK = (SCRIPTS / "check_runtime.py").read_text(encoding="utf-8")
 
@@ -22,6 +23,14 @@ CHECK = (SCRIPTS / "check_runtime.py").read_text(encoding="utf-8")
 def listed(name: str) -> set[str]:
     text = (SCRIPTS / name).read_text(encoding="utf-8")
     return {line.partition("#")[0].strip().lower() for line in text.splitlines() if line.partition("#")[0].strip()}
+
+
+def windows_sources():
+    """Apply the Windows replacement to the import audit as well as the resource map."""
+    bridge = SCRIPTS.parent / "bridge"
+    for path in (bridge / "openskydive_bridge").glob("*.py"):
+        if path.stem not in WINDOWS_OMITTED:
+            yield bridge / "windows/pixels.py" if path.name == "pixels.py" else path
 
 
 class WindowsRuntime(unittest.TestCase):
@@ -59,7 +68,7 @@ class WindowsRuntime(unittest.TestCase):
                         runpy.run_path(str(path))
                     stale.unlink()
 
-    def test_windows_omits_only_native_entry_points_and_foreign_backends(self) -> None:
+    def test_windows_omits_only_replaced_modules_and_foreign_backends(self) -> None:
         root = SCRIPTS.parent
         source = root / "bridge/openskydive_bridge"
 
@@ -80,14 +89,41 @@ class WindowsRuntime(unittest.TestCase):
                          "bridge/openskydive_bridge/runtime_probe.py")
         self.assertNotIn("../bridge/openskydive_bridge/doctor.py", windows)
         expected = {wildcard: None}
-        for path in source.glob("*.py"):
-            if path.stem not in WINDOWS_OMITTED:
-                target = f"bridge/openskydive_bridge/{path.name}"
-                expected["../" + target] = target
+        for path in windows_sources():
+            expected["../" + path.relative_to(root).as_posix()] = f"bridge/openskydive_bridge/{path.name}"
         self.assertEqual(windows, expected)
+        self.assertEqual(len(set(windows.values()) - {None}), 100)
+        self.assertTrue((source / "pixels.py").is_file())
+        self.assertNotIn("../bridge/openskydive_bridge/pixels.py", windows)
+        self.assertEqual(windows["../bridge/windows/pixels.py"], "bridge/openskydive_bridge/pixels.py")
+        self.assertEqual(windows["../bridge/openskydive_bridge/pixel_types.py"],
+                         "bridge/openskydive_bridge/pixel_types.py")
+
+    def test_both_release_profiles_and_installer_ship_the_same_rust_vision_library(self) -> None:
+        config = "tauri.vision-win.conf.json"
+        config_dir = SCRIPTS.parent / "src-tauri"
+        overlay = json.loads((config_dir / config).read_text(encoding="utf-8"))
+        self.assertEqual(overlay, {"bundle": {"resources": {
+            "../build/vision/release/vayun_vision.dll": "bridge/openskydive_bridge/vayun_vision.dll",
+        }}})
+        for name in ("tauri.conf.json", "tauri.windows.conf.json", "tauri.runtime.conf.json"):
+            self.assertNotIn("vayun_vision.dll", (config_dir / name).read_text(encoding="utf-8"))
+        stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
+        self.assertIn(f"'--config', 'src-tauri/{config}'", stage.split("if ($WithRuntime)", 1)[0])
+        build = "cargo build --locked --release --manifest-path native/vision/Cargo.toml --target-dir build/vision"
+        self.assertEqual(stage.count(build), 1)
+        self.assertLess(stage.index(build), stage.index("npm run tauri"))
+        self.assertEqual(stage.count("npm run tauri -- build --no-bundle @Options"), 2)
+        self.assertIn("'pixel_types.py' = 'bridge/openskydive_bridge/pixel_types.py'", stage)
+        self.assertIn("'pixels.py' = 'bridge/windows/pixels.py'", stage)
+        self.assertIn("'vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'", stage)
+        self.assertIn("Get-FileHash -LiteralPath $StagedFile -Algorithm SHA256", stage)
+        installer = (SCRIPTS / "build-exe.ps1").read_text(encoding="utf-8")
+        bundle = installer.split("npx tauri bundle", 1)[1].split("if ($LASTEXITCODE)", 1)[0]
+        self.assertIn(rf"--config src-tauri\{config}", bundle)
+        self.assertIn('$env:VAYUN_CHECK_SCREEN_STREAM = "1"', installer)
 
     def test_only_the_other_platforms_can_import_an_omitted_module(self) -> None:
-        package = SCRIPTS.parent / "bridge/openskydive_bridge"
         # Keep the shared sources intact. Only these lazy imports in the Linux
         # and Apple silicon branches are allowed. Never allow a setup import.
         allowed = {
@@ -106,9 +142,7 @@ class WindowsRuntime(unittest.TestCase):
             ("textedit_save", "session", "_textedit_save", None),
             ("gui_actor_mlx", "locate_model", "_load", "kind == 'mlx'"),
         }
-        for path in package.glob("*.py"):
-            if path.stem in WINDOWS_OMITTED:
-                continue
+        for path in windows_sources():
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
             for node in ast.walk(tree):
@@ -202,6 +236,40 @@ class WindowsRuntime(unittest.TestCase):
                             with self.assertRaisesRegex(SystemExit, expected):
                                 runpy.run_path(str(SCRIPTS / "check_runtime.py"))
                     stale.unlink()
+
+    def test_only_the_final_windows_check_loads_the_staged_pixel_library(self) -> None:
+        package = ModuleType("openskydive_bridge")
+        probe = ModuleType("openskydive_bridge.runtime_probe")
+        probe.runtime_problem = lambda load: "reached the agent checks"
+        pixels = ModuleType("openskydive_bridge.pixels")
+        pixels.check_native = Mock()
+        package.pixels = pixels
+        check = str(SCRIPTS / "check_runtime.py")
+        flag = "VAYUN_CHECK_SCREEN_STREAM"
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                sys.modules, {package.__name__: package, probe.__name__: probe, pixels.__name__: pixels}):
+            root = Path(folder)
+            source = root / "openskydive_bridge"
+            source.mkdir()
+            package.__path__ = [str(source)]
+            pixels.__file__ = str(source / "pixels.py")
+            for name in WINDOWS_OMITTED:
+                sys.modules.pop(f"openskydive_bridge.{name}", None)
+            with patch.object(sys, "prefix", str(root / "runtime")), patch.dict(os.environ, {flag: ""}):
+                for platform, value in (("win32", ""), ("linux", "1"), ("darwin", "1"), ("win32", "1")):
+                    pixels.check_native.reset_mock()
+                    os.environ[flag] = value
+                    with patch.object(sys, "platform", platform), self.assertRaisesRegex(SystemExit, "reached"):
+                        runpy.run_path(check)
+                    self.assertEqual(pixels.check_native.call_count, int(platform == "win32" and value == "1"))
+                with patch.object(sys, "platform", "win32"):
+                    pixels.check_native.side_effect = RuntimeError("incompatible library")
+                    with self.assertRaisesRegex(RuntimeError, "incompatible library"):
+                        runpy.run_path(check)
+                    pixels.__file__ = str(root / "checkout/pixels.py")
+                    with self.assertRaisesRegex(SystemExit, "staged bridge"):
+                        runpy.run_path(check)
+                    self.assertEqual(pixels.check_native.call_count, 2)
 
     def test_in_place_updates_remove_only_retired_modules_and_build_files(self) -> None:
         root = SCRIPTS.parent

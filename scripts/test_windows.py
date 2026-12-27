@@ -178,10 +178,13 @@ def run_guarded(command, peak, label="check"):
 def suites():
     python = str(ROOT / "bridge/.venv/Scripts/python.exe")
     manifest = ["--locked", "--manifest-path", "src-tauri/Cargo.toml"]
+    vision = ["--locked", "--manifest-path", "native/vision/Cargo.toml", "--target-dir", "build/vision"]
     return {
         "ui": [["npm.cmd", "run", "typecheck"], ["npm.cmd", "run", "test", "--", "--maxWorkers=1"]],
         "rust": [["cargo", "test", *manifest, "--no-fail-fast", "--", "--test-threads=1"],
-                 ["cargo", "clippy", *manifest, "--", "-D", "warnings"]],
+                 ["cargo", "clippy", *manifest, "--", "-D", "warnings"],
+                 ["cargo", "test", *vision, "--lib", "--", "--test-threads=1"],
+                 ["cargo", "clippy", *vision, "--tests", "--", "-D", "warnings"]],
         "bridge": [[python, "-m", "pytest", "-q", "-m", "not live", "bridge/tests"]],
         "scripts": [[python, "-m", "unittest", "discover", "-s", "scripts/tests"]],
     }

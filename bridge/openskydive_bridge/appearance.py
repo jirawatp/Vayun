@@ -16,30 +16,13 @@ The limits come from the earlier 25 px square's calibration and are to be checke
 window pictures: a false stop is the safe mistake.
 """
 
-from dataclasses import dataclass
+from .pixel_types import Box, Compared, Look
 
 PAD = 4  # px around the control's box
 SHIFT = 3  # px each way
 BLOCK = 6  # px
 SHAPE_LIMIT = 18.0  # largest block's mean edge difference (0-255)
 TONE_LIMIT = 26.0  # mean difference of the 4x4 average colours, per channel (0-255)
-
-Box = tuple[int, int, int, int]  # left, top, right, bottom in picture px; right and bottom excluded
-
-
-@dataclass(frozen=True)
-class Look:
-    box: Box  # the crop, padded and kept inside the picture
-    edges: object  # greyscale edges of the crop (a Pillow image)
-    tone: object  # RGB, 4 x 4
-
-
-@dataclass(frozen=True)
-class Compared:
-    same: bool
-    shape: float | None  # None when the crop no longer fits in the picture
-    tone: float | None
-
 
 def _crop(image, box: Box) -> tuple[object, object] | None:
     from PIL import Image, ImageFilter

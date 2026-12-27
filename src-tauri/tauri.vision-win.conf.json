@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../build/vision/release/vayun_vision.dll": "bridge/openskydive_bridge/vayun_vision.dll"
+    }
+  }
+}

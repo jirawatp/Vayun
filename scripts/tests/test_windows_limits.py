@@ -68,6 +68,10 @@ class WindowsRunner(unittest.TestCase):
         commands = test_windows.suites()
         self.assertIn("--maxWorkers=1", commands["ui"][1])
         self.assertIn("--test-threads=1", commands["rust"][0])
+        vision = [command for command in commands["rust"] if "native/vision/Cargo.toml" in command]
+        self.assertEqual([command[:2] for command in vision], [["cargo", "test"], ["cargo", "clippy"]])
+        self.assertIn("--test-threads=1", vision[0])
+        self.assertTrue(all("--locked" in command for command in vision))
         self.assertIn("not live", commands["bridge"][0])
 
     def test_low_headroom_stops_the_job_before_the_next_child(self):
