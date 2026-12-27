@@ -4,6 +4,50 @@ use std::sync::Mutex;
 
 type Events = Arc<Mutex<Vec<Value>>>;
 
+#[cfg(windows)]
+#[test]
+#[ignore = "offline one-app denial host for qa/bench_private_drive.py"]
+fn private_drive_benchmark() {
+    use std::io::{BufRead, Read, Write};
+    assert!(std::env::var_os("VAYUN_BENCH_PRIVATE_DRIVE").is_some_and(|v| v == "1"));
+    assert!(std::env::var_os("PATH").is_none() && std::env::var_os("VAYUN_TASK_POLICY").is_none());
+    let launch = private_drive::launch(std::path::Path::new("absent"), "Notes");
+    let mut monitor = input_monitor::Monitor::new(&launch);
+    let mut engine = session::Engine::new(launch, |line| {
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "VAYUN_PRIVATE_EVENT {line}").unwrap();
+        stdout.flush().unwrap();
+    });
+    engine.key_available = |_| panic!("unexpected credential lookup");
+    engine.captures = Some(Arc::new(|_, _| panic!("unexpected capture")));
+    let mut reader = std::io::stdin().lock();
+    println!("\nVAYUN_PRIVATE_READY");
+    std::io::stdout().flush().unwrap();
+    let token = Arc::new(AtomicBool::new(false));
+    for i in 0..33 {
+        let mut line = String::new();
+        reader.by_ref().take(1024).read_line(&mut line).unwrap();
+        let command = parse_json(line.as_bytes()).unwrap();
+        let expected = match i {
+            0 => json!({"dir":"command","type":"drive","task":"d1","text":"Check Notes","mode":"act"}),
+            32 => json!({"dir":"command","type":"finish","task":"d1","summary":"Finished checks"}),
+            _ => json!({"dir":"command","type":"step","task":"d1","id":format!("s{}",i-1),
+                "title":"Read Mail","code":"computer.app(\"Mail\").read()"}),
+        };
+        assert!(command == expected);
+        monitor.accept(
+            &mut engine,
+            Message {
+                command,
+                cancelled: token.clone(),
+            },
+        );
+        assert!(!engine.has_driver());
+    }
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+    println!("VAYUN_PRIVATE_CLOSED");
+}
+
 fn hosted(available: fn(&str) -> bool) -> (session::Engine<impl Fn(String)>, Events) {
     let events = Events::default();
     let output = events.clone();
@@ -795,6 +839,58 @@ fn cold_drive_cannot_touch_the_process_backend_or_skip_point_safety() {
     agent.send(&json!({"dir":"command","type":"stop","task":"t"}).to_string());
     assert_eq!(receive()["outcome"], "stopped");
     assert_eq!(receive()["type"], "stopped");
+}
+
+#[test]
+fn private_drive_checks_a_fresh_task_after_an_app_change_without_opening_any_device() {
+    use crate::agent::Agent;
+    let (tx, rx) = mpsc::channel();
+    let selected = Arc::new(Mutex::new("Notes"));
+    let picker = selected.clone();
+    let agent = Agent::new(
+        || panic!("unexpected interpreter"),
+        Arc::new(move |line| {
+            tx.send(parse_json(line.as_bytes()).unwrap()).unwrap();
+        }),
+    )
+    .with_drive(move || {
+        Some(private_drive::launch(
+            std::path::Path::new("absent-test-runtime"),
+            *picker.lock().unwrap(),
+        ))
+    })
+    .with_capture_source(Arc::new(|_, _| panic!("unexpected frame burst")));
+    let receive = || rx.recv_timeout(std::time::Duration::from_secs(4)).unwrap();
+    agent.send_remote(&drive().to_string());
+    assert_eq!(receive()["type"], "thinking");
+    agent.send(&step("one", "computer.app('Notes').read()").to_string());
+    let pending = receive();
+    assert_eq!(pending["type"], "confirm");
+    assert!(pending["id"].as_str().unwrap().starts_with("native-private-"));
+    assert!(pending.get("client_form").is_none());
+    *selected.lock().unwrap() = "Mail";
+    agent.cancel_drive();
+    let revoked = receive();
+    assert_eq!(revoked["id"], "one");
+    assert_ne!(revoked["outcome"], "ran");
+    assert_eq!(revoked["content"], json!([]));
+    assert_eq!(receive()["type"], "stopped");
+    agent.send_remote(&drive().to_string());
+    assert_eq!(receive()["type"], "thinking");
+    agent.send(&step("one", "computer.app('Notes').read()").to_string());
+    let refusal = receive();
+    assert_eq!(refusal["note"], private_drive::REFUSAL);
+    agent.send(&step("two", "computer.app('Mail').read(view=\"image\")").to_string());
+    let next = receive();
+    assert_eq!(next["type"], "confirm");
+    assert_ne!(next["id"], pending["id"]);
+    agent.send(&answer(&pending["id"], false).to_string());
+    agent.send(&answer(&next["id"], false).to_string());
+    assert_eq!(receive()["type"], "thinking");
+    assert_eq!(receive()["outcome"], "not_run");
+    agent.send(&json!({"dir":"command","type":"finish","task":"t","summary":"Finished"}).to_string());
+    assert_eq!(receive()["type"], "done");
+    assert!(!agent.is_busy());
 }
 
 #[test]

@@ -32,7 +32,8 @@ enum Worker {
 struct Admission {
     task: Option<String>,
     pending_mode: Option<String>,
-    planner_stop_sent: bool,
+    stop_sent: bool,
+    drive: bool,
 }
 
 struct Running {
@@ -230,6 +231,18 @@ impl Agent {
             _ => None,
         }
         .unwrap_or(Worker::Process);
+        if !remote && matches!(&worker, Worker::Drive(config) if crate::native_agent::private_drive::requested(config))
+        {
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"failed","task":task,
+                    "reason":"Private Drive requires an admitted MCP task.","detail":"nothing changed"})
+                    .to_string(),
+                );
+            }
+            return;
+        }
         if route
             && self
                 .running
@@ -242,7 +255,8 @@ impl Agent {
         }
         let mode = if idle && (starts || kind == "follow_up") {
             admission.task = command["task"].as_str().map(str::to_owned);
-            admission.planner_stop_sent = false;
+            admission.stop_sent = false;
+            admission.drive = kind == "drive";
             admission.pending_mode.take().filter(|_| kind == "follow_up")
         } else {
             None
@@ -340,18 +354,24 @@ impl Agent {
     /// Revoke a native cloud task without dispatching a new command to a
     /// replacement worker. Take the same locks in the same order as dispatch.
     pub(crate) fn cancel_cloud(&self) {
-        self.cancel_planning_worker(false)
+        self.cancel_worker(false, false)
     }
 
     pub(crate) fn cancel_planner(&self) {
-        self.cancel_planning_worker(true)
+        self.cancel_worker(true, false)
     }
 
-    fn cancel_planning_worker(&self, include_preview: bool) {
+    /// A scope change must also revoke the running Drive when the old
+    /// profile required a child process. Never stop an unrelated task.
+    pub(crate) fn cancel_drive(&self) {
+        self.cancel_worker(false, true)
+    }
+
+    fn cancel_worker(&self, include_preview: bool, drive: bool) {
         let failure = {
             let mut admission = self.admission.lock().unwrap();
             let Some(task) = admission.task.as_deref() else { return };
-            if admission.planner_stop_sent || !self.is_busy() {
+            if admission.stop_sent || !self.is_busy() {
                 return;
             }
             let mut running = self.running.lock().unwrap();
@@ -359,7 +379,7 @@ impl Agent {
             let cloud =
                 matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config));
             let local_preview = matches!(&active.worker, Worker::UiLocal(_));
-            if !(cloud || (include_preview && local_preview)) {
+            if drive != admission.drive || !(drive || cloud || (include_preview && local_preview)) {
                 return;
             }
             let mut tracker = self.tracker.lock().unwrap();
@@ -370,14 +390,16 @@ impl Agent {
             // enqueue. Do not admit the next task until the worker confirms Stop.
             let stop = serde_json::json!({"dir":"command","type":"stop","task":task});
             if active.is_up() && active.backend.send(&stop.to_string()).is_ok() {
-                admission.planner_stop_sent = true;
+                admission.stop_sent = true;
                 return;
             }
             // A full or disconnected queue cannot deliver a terminal event
             // reliably. Retire the worker and suppress late callbacks from it.
             self.generation.fetch_add(1, Ordering::SeqCst);
             *running = None;
-            tracker.failure(if cloud {
+            tracker.failure(if drive {
+                "Drive could not confirm cancellation. Check the window before continuing."
+            } else if cloud {
                 "The cloud task could not confirm cancellation"
             } else {
                 "The local preview could not confirm cancellation"
@@ -847,6 +869,30 @@ mod handoff_tests {
         assert!(!agent.is_busy());
         agent.send_remote(&start("other"));
         expect(&rx, "other", "done");
+    }
+
+    #[test]
+    fn only_an_admitted_private_drive_can_start_and_revocation_stops_it_once() {
+        let (agent, rx) = test_agent(|| panic!("unexpected child process"));
+        let agent = agent.with_drive(|| {
+            Some(crate::native_agent::private_drive::launch(
+                std::path::Path::new("absent"),
+                "Notes",
+            ))
+        });
+        let start = r#"{"dir":"command","type":"drive","task":"p","mode":"dry","text":"Check Notes"}"#;
+        agent.send(start);
+        expect(&rx, "p", "failed");
+        assert!(!agent.is_busy());
+        agent.send_remote(start);
+        expect(&rx, "p", "thinking");
+        agent.cancel_planner();
+        assert!(agent.is_busy());
+        agent.cancel_drive();
+        agent.cancel_drive();
+        expect(&rx, "p", "stopped");
+        assert!(!agent.is_busy());
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

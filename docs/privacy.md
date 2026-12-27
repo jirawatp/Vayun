@@ -22,8 +22,9 @@ This page describes what Vayun sends, to whom, and what it keeps on your compute
 
 Foreground MCP Drive uses Rust by default on Windows builds with the
 `native-drive` feature. The desktop process can opt out with
-`VAYUN_NATIVE_DRIVE=0`. Private mode, background input and voice keep
-their existing routes. The Drive worker receives no model key.
+`VAYUN_NATIVE_DRIVE=0`. Windows one-app Drive has additional restrictions
+[in Private mode](#private-drive-on-windows). Background input and voice
+keep their existing routes. The Drive worker receives no model key.
 The optional `VAYUN_FOREGROUND_PID` constraint further restricts this worker
 to one process. It cannot grant permission.
 
@@ -168,6 +169,37 @@ writes `build/session-single-{before,after,combined}.json` with the
 executable digest, timings, task counts and aggregate process counters.
 The published samples include filtered job statistics without computer
 names, paths, application contents, typed input or credentials.
+
+## Private Drive on Windows
+
+An eligible MCP Drive worker uses the app name chosen in Settings.
+It refuses whole-screen and unnamed reads, listings, inputs without an
+app, other apps, and names with different capitalization. The name has to
+match the Windows display name. A process nickname is insufficient.
+The worker checks the current foreground window and driver binding
+before capturing. These local checks can inspect the active window
+title and process identity. No window titles or other apps' directory
+data are returned to the caller. The setting identifies an app by name,
+not a particular document, publisher or process ID.
+
+After a local approval the calling MCP client can receive the selected
+window's image, text from Windows OCR, or both. Check that the intended
+document is in front. The caller can pass its result to its own model.
+Each input requires a new approval and must match the previous read.
+The native worker cannot request model credentials or use the Decision
+Model, client approval forms or local frame bursts in Private mode.
+
+Changing sharing or disabling MCP invalidates pending Drive steps and
+their approvals. In-memory step IDs keep a late result from reaching a
+replacement request. Even a failed settings save can cancel pending
+work. The client must start a new Drive task. No new app file, external
+destination or operating-system permission is required.
+
+The [offline check](../qa/bench_private_drive.py) uses two fictitious
+app names. It records timing, counts and worker resource data under
+`build/`. It cannot send an approval or control a real window. The
+[recorded comparison](../qa/windows-runtime/private-drive.md) contains
+no request bodies, credentials or personal data.
 
 ## Windows setup and local previews
 

@@ -126,7 +126,7 @@ fn redact_credentials(clean: &mut Cow<'_, str>) {
 
 impl Scrubber {
     #[cfg(test)]
-    pub(super) fn fixture() -> Self {
+    pub(crate) fn fixture() -> Self {
         Self::from_parts("", vec![])
     }
 

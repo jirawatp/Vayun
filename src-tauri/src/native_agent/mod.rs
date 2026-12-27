@@ -10,6 +10,7 @@ mod input_monitor;
 #[cfg(windows)]
 mod ocr;
 mod planner;
+pub(crate) mod private_drive;
 pub(crate) use planner::{preview_goal, visual_model};
 mod session;
 #[cfg(test)]
@@ -130,6 +131,16 @@ impl Backend {
         let (tx, rx) = mpsc::sync_channel::<Message>(16);
         let closed = Arc::new(AtomicBool::new(false));
         let done = closed.clone();
+        // Check the original invocation before stripping unused variables.
+        // No matching credential or capture lease is permitted in Private mode.
+        let captures = if private_drive::requested(launch) {
+            if private_drive::scope(launch).is_none() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            None
+        } else {
+            captures
+        };
         let mut config = launch.clone();
         config
             .env

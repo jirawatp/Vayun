@@ -51,6 +51,7 @@ const WELCOME: &str = "welcome";
 const ESCAPE: &str = "Escape";
 
 mod handoff;
+mod scope_epoch;
 #[cfg(all(windows, feature = "portable-demo"))]
 pub(crate) mod demo_window;
 
@@ -84,7 +85,8 @@ pub(crate) use handoff::ui_demo;
 // not a field that the webview or a model can supply on an agent command.
 enum Queued {
     Command(String),
-    RemoteStart { line: String, generation: u64 },
+    RemoteStart { line: String, generation: u64, drive_epoch: Option<u64> },
+    DriveStep { line: String, epoch: u64 },
 }
 
 struct Core {
@@ -114,8 +116,9 @@ struct Core {
     pending_remote: remote::Waiting<handoff::Pending<Reply>>,
     /// Other agents' requests for the bar's page, held until the page listens for them.
     bar_inbox: Mutex<BarInbox>,
-    /// Step id to the client that sent the step, until the bridge answers it.
-    pending_steps: Mutex<HashMap<String, Reply>>,
+    /// A settings change fences the final status update and socket delivery.
+    step_delivery: std::sync::RwLock<()>,
+    pending_steps: Mutex<scope_epoch::Steps<Reply>>,
     mcp_file: PathBuf,
     /// Where the bar was last put, so an unchanged size never touches the window.
     placed: Mutex<Option<Placement>>,
@@ -305,6 +308,15 @@ fn defer_dictation(agent: &Agent, settings: &Settings, fake: bool) -> bool {
     }
 }
 
+fn private_drive_app(settings: &Settings, demo: bool, policy: bool) -> Option<&str> {
+    if !defer_bridge(settings, demo) || settings.background_input || policy
+        || !settings.pause_on_input || settings.voice_approvals
+    {
+        return None;
+    }
+    settings.shared_app()
+}
+
 fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
     let core = app.state::<Core>();
     let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
@@ -317,6 +329,10 @@ fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
             policy,
             std::env::var_os("VAYUN_NATIVE_DEMO_DRIVE").as_deref(),
         );
+    }
+    if let Some(name) = private_drive_app(&settings, demo, policy) {
+        let dir = bridge_dir(app.path().resource_dir().ok());
+        return Some(crate::native_agent::private_drive::launch(&dir, name));
     }
     if !foreground_drive(&settings, demo, policy) {
         return None;
@@ -484,6 +500,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     };
     // A task another agent started is followed in full by remote clients; one the person started or continued
     // here is theirs, and remote clients learn only where it stands.
+    let mut drive_epoch = None;
     if let Some((task, follow_up)) = remote::task_admission(&command.line) {
         let remote = core.remote.lock().unwrap();
         if let Some((_, pending)) = &command.remote {
@@ -496,6 +513,8 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
         if let Some(hub) = remote.as_ref() {
             hub.started_by(&task, command.remote.as_ref().map(|(_, pending)| &pending.reply));
+            let drive = command.remote.as_ref().is_some_and(|(_, p)| matches!(p.request, RemoteAction::Begin { .. }));
+            drive_epoch = core.pending_steps.lock().unwrap().begin(drive.then_some(task.as_str()));
         }
         drop(remote);
         core.history.begin(task, admission.private_mode || !admission.keep_history, follow_up);
@@ -509,7 +528,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
     let line = crate::language::with_language(with_app_notes(&core, command.line), language);
     let queued = if let Some((_, pending)) = &command.remote {
-        Queued::RemoteStart { line, generation: pending.generation }
+        Queued::RemoteStart { line, generation: pending.generation, drive_epoch }
     } else {
         Queued::Command(line)
     };
@@ -1107,6 +1126,9 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     let before = core.store.load();
     let settings = settings.with_voice_consent_since(&before);
     crate::brain::check(&before, &settings, cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))?;
+    if scope_epoch::changed(&before, &settings) {
+        revoke_drive_steps(&core);
+    }
     core.store.save(&settings).map_err(|e| e.to_string())?;
     if settings.private_mode || !settings.keep_history {
         core.history.restrict();
@@ -2287,6 +2309,39 @@ fn client_forms_enabled(settings: &Settings) -> bool {
     settings.mcp_enabled && settings.mcp_approvals && !settings.private_mode
 }
 
+// Revoke before writing the file. Even a failed save cannot revive a prior
+// approval. Wait only for a delivery already in progress, never call back
+// into the worker while holding the remote, pending or delivery locks.
+fn revoke_drive_steps(core: &Core) {
+    let (task, revoked) = {
+        let _delivery = core.step_delivery.write().unwrap();
+        let server = core.remote.lock().unwrap();
+        let (task, revoked) = core.pending_steps.lock().unwrap().revoke();
+        if let Some(hub) = server.as_ref() {
+            hub.checks.lock().unwrap().clear();
+            if task.is_some() {
+                hub.cancel_form();
+            }
+        }
+        (task, revoked)
+    };
+    if let Some(task) = task {
+        for (wire, step) in &revoked {
+            if let Some(lease) = step.origin.capture_lease(&task, step.id(wire)) {
+                lease.store(true, Ordering::Release);
+            }
+        }
+    }
+    core.agent.cancel_drive();
+    if !revoked.is_empty() {
+        tauri::async_runtime::spawn_blocking(move || {
+            for (wire, step) in revoked {
+                step.origin.send(&scope_epoch::stopped(step.id(&wire)));
+            }
+        });
+    }
+}
+
 /// Only the core marks a question for the client. Keep the overlay on its usual answer path.
 fn show_question(app: &AppHandle, line: &str) -> bool {
     let Ok(mut event) = serde_json::from_str::<serde_json::Value>(line) else { return false };
@@ -2294,9 +2349,15 @@ fn show_question(app: &AppHandle, line: &str) -> bool {
         return false;
     }
     let core = app.state::<Core>();
-    let form = if client_forms_enabled(&core.store.load()) {
+    if let Some(id) = event["step_id"].as_str() {
+        if core.pending_steps.lock().unwrap().get(id).is_none() {
+            return true; // A late question cannot open a local prompt or a client form.
+        }
+    }
+    let private = event["id"].as_str().is_some_and(|id| id.starts_with("native-private-"));
+    let form = if !private && client_forms_enabled(&core.store.load()) {
         core.remote.lock().unwrap().as_ref().and_then(|hub| {
-            hub.form(&event, |id| core.pending_steps.lock().unwrap().get(id).cloned())
+            hub.form(&event, |id| core.pending_steps.lock().unwrap().get(id).map(|step| step.origin.clone()))
         })
     } else {
         None
@@ -2405,9 +2466,8 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
     }
     let token = remote::new_token();
     let handle = app.clone();
-    let hub = RemoteHub::start(token.clone(), move |action, reply| {
+    let hub = RemoteHub::start(token.clone(), move |mut action, reply| {
         let core = handle.state::<Core>();
-        let line = action.bridge_line();
         if action.starts_task() {
             let settings = core.store.load();
             if let Some(reason) = remote::rejection(core.agent.is_busy(), settings.shared_app()) {
@@ -2450,15 +2510,26 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
         if matches!(action, RemoteAction::Stop | RemoteAction::Finish { .. } | RemoteAction::SetMode(_)) {
             hub.checks.lock().unwrap().clear();
         }
-        if let Some(line) = line {
-            if let RemoteAction::Step { id, .. } = &action {
-                let mut pending = core.pending_steps.lock().unwrap();
-                if pending.contains_key(id) {
-                    return; // A second connection cannot replace the origin of a pending step.
-                }
-                hub.checks.lock().unwrap().step(&action);
-                pending.insert(id.clone(), reply);
+        if let RemoteAction::Step { id, task, .. } = &action {
+            let mut pending = core.pending_steps.lock().unwrap();
+            if !pending.active(task) {
+                drop(pending);
+                drop(server);
+                return reply.send(&scope_epoch::stopped(id));
             }
+            let Some(wire) = pending.insert(id, reply) else { return };
+            let epoch = pending.epoch();
+            drop(pending);
+            hub.checks.lock().unwrap().step(&action);
+            if let (Some(wire), RemoteAction::Step { id, .. }) = (wire, &mut action) {
+                *id = wire;
+            }
+            if let Some(line) = action.bridge_line() {
+                let _ = core.commands.lock().unwrap().send(Queued::DriveStep { line, epoch });
+            }
+            return;
+        }
+        if let Some(line) = action.bridge_line() {
             let _ = core.commands.lock().unwrap().send(Queued::Command(line));
             return;
         }
@@ -2653,7 +2724,8 @@ fn manage_core(
         remote: Mutex::new(None),
         pending_remote: remote::Waiting::default(),
         bar_inbox: Mutex::new(BarInbox::default()),
-        pending_steps: Mutex::new(HashMap::new()),
+        step_delivery: std::sync::RwLock::new(()),
+        pending_steps: Mutex::default(),
         placed: Mutex::new(None),
         spot: Mutex::new(saved_spot(&spot_file)),
         drag_from: Mutex::new(None),
@@ -2722,13 +2794,17 @@ pub fn run() {
                 }
                 // A step's answer may carry screenshots: it goes to its sender only, never to the overlay.
                 if let Some(id) = frame.reply_id() {
-                    let sender = sink_handle.state::<Core>().pending_steps.lock().unwrap().remove(id);
-                    if let Some(reply) = sender {
-                        if let Some(hub) = sink_handle.state::<Core>().remote.lock().unwrap().as_ref() {
-                            hub.checks.lock().unwrap().answered(id, &line);
-                        }
-                        reply.send(&line);
+                    let core = sink_handle.state::<Core>();
+                    let _delivery = core.step_delivery.read().unwrap();
+                    let Some(step) = core.pending_steps.lock().unwrap().take(id) else { return };
+                    let mut line = line;
+                    if step.restore(id, &mut line).is_none() {
+                        return step.origin.send(&scope_epoch::stopped(step.id(id)));
                     }
+                    if let Some(hub) = core.remote.lock().unwrap().as_ref() {
+                        hub.checks.lock().unwrap().answered(step.id(id), &line);
+                    }
+                    step.origin.send(&line);
                     return;
                 }
                 if handle_key_line(&sink_handle, &line) {
@@ -2774,7 +2850,10 @@ pub fn run() {
                 if std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1") {
                     let owner = handle.clone();
                     agent.with_capture_source(Arc::new(move |task, step| {
-                        owner.state::<Core>().pending_steps.lock().unwrap().get(step)?.capture_lease(task, step)
+                        let core = owner.state::<Core>();
+                        let pending = core.pending_steps.lock().unwrap();
+                        let request = pending.get(step)?;
+                        request.origin.capture_lease(task, request.id(step))
                     }))
                 } else {
                     agent
@@ -2789,13 +2868,38 @@ pub fn run() {
             std::thread::spawn(move || {
                 for item in queue {
                     match item {
-                        Queued::RemoteStart { line, generation } => {
+                        Queued::RemoteStart { line, generation, drive_epoch } => {
                             let core = owner.state::<Core>();
-                            if handoff::current(&core, generation) {
+                            let current = || drive_epoch.is_none_or(|value| {
+                                core.pending_steps.lock().unwrap().epoch() == value
+                            });
+                            if handoff::current(&core, generation) && current() {
                                 worker.send_remote(&line);
+                                // A save may have raced admission. No step can follow
+                                // on this queue until the stale owner has been stopped.
+                                if !current() {
+                                    worker.cancel_drive();
+                                }
                             } else {
                                 let cmd = serde_json::from_str(&line).unwrap_or_default();
-                                let _ = owner.emit_to(BAR, "agent-event", handoff::stopped(&cmd));
+                                let stopped = handoff::stopped(&cmd);
+                                if drive_epoch.is_some() {
+                                    let server = core.remote.lock().unwrap();
+                                    if cmd["task"].as_str().is_some_and(|id| core.pending_steps.lock().unwrap().active(id)) {
+                                        continue; // The id now belongs to a fresh begin.
+                                    }
+                                    if let Some(hub) = server.as_ref() {
+                                        if core.bar_inbox.lock().unwrap().generation() == generation {
+                                            hub.relay(&stopped);
+                                        }
+                                    }
+                                }
+                                let _ = owner.emit_to(BAR, "agent-event", stopped);
+                            }
+                        }
+                        Queued::DriveStep { line, epoch } => {
+                            if owner.state::<Core>().pending_steps.lock().unwrap().epoch() == epoch {
+                                worker.send(&line);
                             }
                         }
                         Queued::Command(line) => worker.send(&line),
@@ -3190,6 +3294,33 @@ mod tests {
             assert_eq!(foreground_profile(excluded.clone(), || panic!("not a candidate")), excluded);
             assert!(!foreground_drive(&excluded, false, false));
         }
+    }
+
+    #[test]
+    fn private_drive_is_an_independent_one_app_route_without_model_credentials() {
+        let base = Settings {
+            mcp_enabled: true, private_mode: true, private_app: Some("Notes".into()),
+            pause_on_input: true, voice_approvals:false, ..configured_model()
+        };
+        assert!(!foreground_drive(&base, false, false));
+        assert_eq!(private_drive_app(&base, false, false), Some("Notes"));
+        assert_eq!(private_drive_app(&base, true, false), None);
+        assert_eq!(private_drive_app(&base, false, true), None);
+        for excluded in [
+            Settings { private_mode:false, ..base.clone() },
+            Settings { mcp_enabled:false, ..base.clone() },
+            Settings { pause_on_input:false, ..base.clone() },
+            Settings { voice_approvals:true, ..base.clone() },
+            Settings { background_input:true, ..base.clone() },
+            Settings { early_start:true, ..base.clone() },
+            Settings { mic_on:true, ..base.clone() },
+            Settings { voice_on:Some(true), ..base.clone() },
+        ] {
+            assert_eq!(private_drive_app(&excluded, false, false), None);
+        }
+        let launch = crate::native_agent::private_drive::launch(std::path::Path::new("absent"),"Notes");
+        assert!(launch.env.is_empty() && launch.program.as_os_str().is_empty());
+        assert!(crate::native_agent::selected(&launch));
     }
 
     #[test]

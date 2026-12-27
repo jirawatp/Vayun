@@ -87,6 +87,8 @@ pub(super) struct Desktop {
     #[cfg(windows)]
     path: std::path::PathBuf,
     #[cfg(windows)]
+    shared: Option<String>,
+    #[cfg(windows)]
     driver: Option<Driver>,
     #[cfg(windows)]
     last_start: Option<Instant>,
@@ -121,6 +123,8 @@ impl Desktop {
         Self {
             #[cfg(windows)]
             path: bridge.join(relative),
+            #[cfg(windows)]
+            shared: None,
             #[cfg(windows)]
             driver: None,
             #[cfg(windows)]
@@ -215,6 +219,24 @@ impl Desktop {
     #[cfg(not(windows))]
     pub(super) fn foreground(&self, _: &str) -> Result<String> {
         Err("No Windows foreground target.")
+    }
+
+    pub(super) fn perform_private(
+        &mut self,
+        shared: &str,
+        action: &Value,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<Value>> {
+        if !super::private_drive::allowed(shared, action) || !super::input_monitor::armed() {
+            return Err(super::private_drive::REFUSAL);
+        }
+        #[cfg(windows)]
+        match self.shared.as_deref() {
+            None if self.seen.is_none() && self.driver.is_none() => self.shared = Some(shared.into()),
+            Some(bound) if bound == shared => {}
+            _ => return Err(super::private_drive::REFUSAL),
+        }
+        self.perform(action, None, cancelled)
     }
 
     #[cfg(not(windows))]
@@ -347,6 +369,14 @@ impl Desktop {
             action
         };
         let parsed = Action::parse(action)?;
+        if let Some(name) = &self.shared {
+            if !super::private_drive::allowed(name, action)
+                || stream.is_some()
+                || !matches!(parsed, Action::Read(Some(_)) | Action::Write(Some(_), _))
+            {
+                return Err(super::private_drive::REFUSAL);
+            }
+        }
         if stream.is_some() && !matches!(parsed, Action::Read(Some(_))) {
             return Err(STALE);
         }
@@ -432,9 +462,10 @@ impl Desktop {
         let scope = stream
             .map(|(approved, revoked)| driver::CaptureScope::new(approved, revoked, &window))
             .transpose()?;
+        let private = self.shared.is_some();
         let driver = self.connect(cancel)?;
         let (binding, latest) = driver.scoped(scope.clone(), |driver| {
-            let binding = driver.resolve(&window, app, cancel)?;
+            let binding = driver.resolve(&window, app, private, cancel)?;
             let latest = stream::sample(
                 scope.is_some(),
                 || {
@@ -536,7 +567,7 @@ impl Desktop {
         // A consent click may have occurred after observation. Only accept
         // the same focused window and identical pixels after approval. Any
         // further input during these checks invalidates the action.
-        let target = driver.resolve(&guard.window, app, cancel)?;
+        let target = driver.resolve(&guard.window, app, self.shared.is_some(), cancel)?;
         if target != seen.binding {
             return Err("The window binding changed since the approved read. Read it again.");
         }

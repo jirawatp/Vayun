@@ -523,6 +523,7 @@ impl Driver {
         &mut self,
         window: &Foreground,
         app: Option<&str>,
+        private: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Value> {
         let target = json!({"session": self.session, "instance":null, "rootWindow":null,
@@ -537,6 +538,10 @@ impl Driver {
             None,
             cancel,
         )?;
+        if private && !super::protocol::private_directory(&exact, app) {
+            self.finish(&operation, cancel)?;
+            return Err(super::super::private_drive::REFUSAL);
+        }
         let catalogue = self.call(
             "inspect",
             params(json!({"kind":"windowCatalogue", "appName":window.app})),
@@ -544,6 +549,9 @@ impl Driver {
             cancel,
         )?;
         self.finish(&operation, cancel)?;
+        if private && !super::protocol::complete(&catalogue) {
+            return Err(super::super::private_drive::REFUSAL);
+        }
         binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)
     }
 

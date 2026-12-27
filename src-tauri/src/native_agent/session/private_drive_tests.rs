@@ -1,0 +1,289 @@
+//! The input monitor uses synthetic ticks under cfg(test). All answers deny.
+use super::*;
+use crate::native_agent::Message;
+use std::{cell::RefCell, rc::Rc};
+
+fn launch() -> Invocation {
+    Invocation {
+        program: Default::default(),
+        args: vec!["--native-agent".into(), "--private-drive".into(), "Notes".into()],
+        cwd: Default::default(),
+        env: Vec::new(),
+    }
+}
+
+fn drive(mode: &str) -> Value {
+    json!({"dir":"command","type":"drive","task":"p","mode":mode,"text":"Check sample"})
+}
+
+fn step(id: &str, code: &str) -> Value {
+    json!({"dir":"command","type":"step","task":"p","id":id,"code":code,"title":"Check","risky":false})
+}
+
+fn deny(id: &Value) -> Value {
+    json!({"dir":"command","type":"answer","task":"p","id":id,"allow":false})
+}
+
+struct Fixture {
+    engine: Engine<Box<dyn Fn(String)>>,
+    monitor: input_monitor::Monitor,
+    events: Rc<RefCell<Vec<Value>>>,
+}
+
+impl Fixture {
+    fn new(config: Invocation) -> Self {
+        let monitor = input_monitor::Monitor::new(&config);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let out = events.clone();
+        let emit: Box<dyn Fn(String)> = Box::new(move |line| {
+            let event: Value = serde_json::from_str(&line).unwrap();
+            assert!(!matches!(event["type"].as_str(), Some("ask_form" | "step" | "guide")));
+            assert!(event.get("form_call").is_none() && event.get("challenge").is_none());
+            if event["dir"] == "reply" {
+                assert_eq!(event["type"], "step_result");
+                assert_ne!(event["outcome"], "ran");
+                assert_eq!(event["content"], json!([]));
+            }
+            out.borrow_mut().push(event);
+        });
+        let mut engine = Engine::new(config, emit);
+        engine.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
+        engine.key_available = |_| panic!("private Drive cannot request a provider key");
+        engine.captures = Some(Arc::new(|_, _| panic!("private Drive cannot acquire a stream")));
+        Self {
+            engine,
+            monitor,
+            events,
+        }
+    }
+
+    fn send(&mut self, command: Value) -> Vec<Value> {
+        self.monitor.accept(
+            &mut self.engine,
+            Message {
+                command,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        assert!(self.engine.desktop.is_none());
+        self.events.take()
+    }
+
+    fn active(mode: &str) -> Self {
+        let mut fixture = Self::new(launch());
+        let trace = fixture.send(drive(mode));
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["type"], "thinking");
+        assert!(fixture.engine.task.as_ref().unwrap().drive());
+        fixture
+    }
+
+    fn question(&mut self, id: &str, source: &str) -> Value {
+        let trace = self.send(step(id, source));
+        assert_eq!(trace.len(), 1);
+        let event = &trace[0];
+        assert_eq!(event["dir"], "event");
+        assert_eq!(event["type"], "confirm");
+        assert_eq!(event["task"], "p");
+        let question = event["question"].as_str().unwrap();
+        assert!(question.contains("Notes") && !question.contains("3 local frames"));
+        let task = self.engine.task.as_ref().unwrap();
+        let pending = task.waiting.as_ref().unwrap();
+        assert_eq!(event["id"], pending.id);
+        let Approval::Operation(op) = &pending.kind else {
+            panic!("expected a scoped read")
+        };
+        assert!(op.stream.is_none());
+        assert_eq!(op.id.as_deref(), Some(id));
+        assert_eq!(op.data["kind"], READ);
+        assert_eq!(op.data["app"], "Notes");
+        event["id"].clone()
+    }
+}
+
+#[test]
+fn named_reads_need_a_new_local_prompt_in_every_mode() {
+    for mode in ["act", "dry", "guide"] {
+        let mut f = Fixture::active(mode);
+        let mut old = None;
+        for (index, action) in [
+            json!({"version":1,"kind":"read","app":"Notes","view":"image"}),
+            json!({"version":1,"kind":"read","app":"Notes","view":"tree","full":true}),
+            json!({"version":1,"kind":"read","app":"Notes","view":"both"}),
+            json!({"version":1,"kind":"read","app":"Notes"}),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = index.to_string();
+            let code = action::render(action).unwrap();
+            let new = f.question(&id, &code);
+            if let Some(prior) = old {
+                assert_ne!(new, prior);
+                assert!(f.send(deny(&prior)).is_empty());
+            }
+            let output = f.send(deny(&new));
+            assert!(output.iter().any(|v| v["id"] == id && v["outcome"] == "not_run"));
+            assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+            old = Some(new);
+        }
+        let legacy = f.question("legacy", "computer.app('Notes').read()");
+        assert_ne!(legacy, old.unwrap());
+        assert_eq!(f.send(deny(&legacy)).last().unwrap()["outcome"], "not_run");
+    }
+}
+
+#[test]
+fn private_steps_cannot_enumerate_escape_or_use_an_alias_even_in_preview() {
+    for mode in ["act", "dry", "guide"] {
+        for source in [
+            "computer.read()",
+            "computer.list_apps()",
+            "computer.app('Other').read()",
+            "computer.app('notes').read()",
+            "computer.app('Notes.exe').read()",
+            "computer.app('Notes Helper').read()",
+            "computer.app('Notes ').read()",
+            "computer.app('Notes\u{202e}').read()",
+            "computer.app('Notes').read(); computer.read()",
+            "computer.app(name).read()",
+            "computer.app('Notes').unknown()",
+            "computer.app('Other').click(at=(2, 3))",
+            "computer.click(at=(2, 3))",
+            "computer.app('Other').type_text('sample')",
+            "computer.point((1, 1))",
+            "unknown",
+        ] {
+            let mut f = Fixture::active(mode);
+            let trace = f.send(step("outside", source));
+            assert_eq!(trace.len(), 1, "{mode} {source}");
+            assert_eq!(trace[0]["outcome"], "not_run", "{mode} {source}");
+            assert!(f.engine.task.as_ref().unwrap().waiting.is_none());
+        }
+    }
+}
+
+#[test]
+fn a_plan_cannot_even_list_the_scoped_window_after_a_fresh_read() {
+    for app in ["Notes", "Other"] {
+        let mut f = Fixture::active("act");
+        // A synthetic freshness marker isolates the scope check. The desktop
+        // stays absent, so a fall-through to the foreground probe yields EXPIRED.
+        f.engine.task.as_mut().unwrap().observation = Some((app.into(), Instant::now()));
+        let source = format!(r#"print(computer.list_windows(app_name="{app}"))"#);
+        let trace = f.send(step("guard", &source));
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["outcome"], "not_run");
+        assert_eq!(trace[0]["note"], crate::native_agent::private_drive::REFUSAL);
+        assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+    }
+}
+
+#[test]
+fn a_paused_read_cannot_be_settled_after_resume_or_by_another_task() {
+    let mut f = Fixture::active("act");
+    let code = "computer.app('Notes').read()";
+    let first = f.question("one", code);
+    let paused = f.send(json!({"type":"pause","task":"p"}));
+    assert!(paused.iter().any(|v| v["id"] == "one" && v["outcome"] == "not_run"));
+    assert!(f.engine.task.as_ref().unwrap().waiting.is_none());
+    let resumed = f.send(json!({"type":"resume","task":"p"}));
+    assert!(!resumed.iter().any(|v| v["type"] == "confirm"));
+    assert_eq!(f.send(step("one", code))[0]["outcome"], "not_run");
+    let fresh = f.question("two", code);
+    assert_ne!(first, fresh);
+    let mut other = deny(&fresh);
+    other["task"] = json!("unrelated");
+    assert!(f.send(other).is_empty());
+    assert!(f.send(deny(&first)).is_empty());
+    assert_eq!(f.send(deny(&fresh)).last().unwrap()["id"], "two");
+}
+
+#[test]
+fn either_private_mode_transition_revokes_the_pending_read_and_ends_its_owner() {
+    for on in [true, false] {
+        let mut f = Fixture::active("act");
+        let id = f.question("one", "computer.app('Notes').read()");
+        let trace = f.send(json!({"type":"private_mode","on":on,"app":"Other"}));
+        assert!(trace.iter().any(|v| v["dir"] == "reply" && v["id"] == "one"));
+        assert!(trace
+            .iter()
+            .any(|v| matches!(v["type"].as_str(), Some("failed" | "stopped"))));
+        assert!(f.engine.task.is_none());
+        assert!(f.send(deny(&id)).is_empty());
+        assert_eq!(
+            f.send(step("late", "computer.app('Notes').read()"))[0]["outcome"],
+            "no_task"
+        );
+    }
+}
+
+fn rejected(config: Invocation, command: Value) {
+    let mut f = Fixture::new(config);
+    let trace = f.send(command);
+    assert!(f.engine.task.is_none());
+    assert!(trace.iter().all(|v| v["type"] != "confirm"));
+    assert_eq!(trace.last().unwrap()["type"], "failed");
+}
+
+#[test]
+fn invalid_private_invocations_cannot_fall_through_to_another_worker() {
+    for scope in [
+        "",
+        " ",
+        " Notes",
+        "Notes ",
+        "No\ntes",
+        "Notes\u{202e}",
+        "--fake",
+        &"a".repeat(257),
+    ] {
+        let mut config = launch();
+        config.args[2] = scope.into();
+        rejected(config, drive("act"));
+    }
+    let mut config = launch();
+    config.args.pop();
+    rejected(config, drive("act"));
+    let mut config = launch();
+    config.args = vec!["--native-agent".into(), "--private-drive=Notes".into()];
+    rejected(config, drive("act"));
+    for extra in [
+        "--private-drive",
+        "--private-app",
+        "--fake",
+        "--demo-drive",
+        "--no-pause-on-input",
+        "--local-visual",
+        "--local-preview",
+        "--cloud-handoff",
+        "--restricted",
+        "Other",
+    ] {
+        let mut config = launch();
+        config.args.push(extra.into());
+        rejected(config, drive("act"));
+    }
+    let mut config = launch();
+    config.env.push(("VAYUN_PROVIDER".into(), "ollama".into()));
+    rejected(config, drive("act"));
+    let mut config = launch();
+    config.program = "unexpected".into();
+    rejected(config, drive("act"));
+}
+
+#[test]
+fn scoped_worker_rejects_planning_and_unsupported_drive_modes() {
+    for (key, value) in [
+        ("type", json!("start")),
+        ("type", json!("follow_up")),
+        ("mode", json!("unknown")),
+        ("background", json!(true)),
+        ("early", json!(true)),
+        ("steer", json!(true)),
+    ] {
+        let mut request = drive("act");
+        request[key] = value;
+        rejected(launch(), request);
+    }
+}

@@ -984,9 +984,9 @@ describe("a question's picture", () => {
     image?.dispatchEvent(new Event("load"));
   };
 
-  it("opens a local visual question without a picture and waits for its last line before Allow", () => {
+  it.each(["native-visual-read", "native-private-read"])("opens %s without a picture and waits for its last line before Allow", (id) => {
     const question = "Share the foreground window?\n" + "Window details ".repeat(20) + "\nLocal model only.";
-    const view = live([...working, { type: "ui/close" }, ask(undefined, { id: "native-visual-read", question })]);
+    const view = live([...working, { type: "ui/close" }, ask(undefined, { id, question })]);
     expect(view.current().view).toBe("panel");
     expect(text("[data-part=question]")).toBe(question);
     expect(images()).toEqual([]);

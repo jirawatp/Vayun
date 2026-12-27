@@ -1,0 +1,106 @@
+"""Private Drive benchmark contract. All child output and counters are in memory."""
+
+import json
+import os
+from pathlib import Path
+import tempfile
+from time import perf_counter_ns
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from qa import bench_private_drive as bench
+
+
+def reply(i, rust, **changes):
+    data = dict(dir="reply", type="step_result", id=f"s{i}", outcome="not_run", is_error=False, content=[],
+                note=bench.RUST_NOTE if rust else bench.REFERENCE_NOTE)
+    return bench.EVENT + json.dumps({**data, **changes}).encode() + b"\n"
+
+
+def child(rust, *, wrong=None, steps=0, passed=1, extra=False):
+    lines = [b"\n", b"running 1 test\n"] if rust else []
+    lines.extend([bench.READY + b"\n", bench.EVENT + b'{"dir":"event","type":"thinking","task":"d1"}\n'])
+    lines.extend(reply(i, rust, **(wrong if wrong and i == 1 else {})) for i in range(31))
+    lines.append(bench.EVENT + json.dumps(dict(dir="event", type="done", task="d1",
+                                               summary="Finished checks", steps=steps)).encode() + b"\n")
+    lines.append(bench.CLOSED + b"\n")
+    if rust:
+        lines.extend([b".\n", f"test result: ok. {passed} passed; 0 failed; 0 ignored\n".encode()])
+    if extra:
+        lines.extend([b"\n", b"unexpected\n"])
+    lines.append(b"")
+    return SimpleNamespace(pid=9, stdin=SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock()),
+                           stdout=SimpleNamespace(readline=AsyncMock(side_effect=lines)), wait=AsyncMock(return_value=0))
+
+
+async def measure(worker, rust, *, changed=False, driver=False, orphan=False):
+    def snapshot(cpu):
+        return (dict(console=0, python=int(not rust), driver=int(driver), native_adapter=0, capture_helper=0,
+                     session_helper=0, processes=1, cpu_ms=cpu), {9: 14 if changed and cpu > 10 else 13})
+
+    sample = Mock(side_effect=[snapshot(10), snapshot(25), ({"processes": int(orphan)}, {})])
+    job = Mock(side_effect=[(2, 2, 0), (2, 2, 0), (2, 1, 0)])
+    return await bench.exercise(worker, perf_counter_ns(), rust, sample, job)
+
+
+class PrivateDrive(unittest.IsolatedAsyncioTestCase):
+    def test_only_the_fixed_private_worker_and_test_host(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"VAYUN_PROVIDER": "unexpected"}):
+            home = Path(directory)
+            runtime = home / "src-tauri/target/release/bridge/runtime"
+            runtime.mkdir(parents=True)
+            (runtime / "python.exe").touch()
+            with patch.object(bench, "ROOT", home):
+                env, argv = bench.command(home, None)
+            self.assertEqual(argv[1:4], ["-I", "-B", "-S"])
+            self.assertEqual(argv[5:], ["--worker", "--private-app", "Notes", "--confirm-all"])
+            host = home / "vayun_lib-123abcd.exe"
+            host.touch()
+            native_env, argv = bench.command(home, host)
+            self.assertEqual(env, native_env)
+            self.assertEqual(env[bench.MARKER], "1")
+            self.assertTrue(all(env[k] == str(home) for k in bench.PROFILE))
+            self.assertFalse(set(env) & {"VAYUN_PROVIDER", "VAYUN_TASK_POLICY", "PATH", "PYTHONPATH"})
+            self.assertEqual(argv[1:4], ["--ignored", "--exact", "native_agent::tests::private_drive_benchmark"])
+            for name in ("vayun.exe", "vayun_lib-other.exe"):
+                exe = home / name
+                exe.touch()
+                with self.assertRaises(ValueError):
+                    bench.command(home, exe)
+
+    async def test_identical_fixed_requests_exact_denial_counts_and_no_payloads(self):
+        for rust in (True, False):
+            worker = child(rust)
+            report = await measure(worker, rust)
+            messages = [json.loads(call.args[0]) for call in worker.stdin.write.call_args_list]
+            base = dict(dir="command", task="d1")
+            expected = [dict(base, type="drive", text="Check Notes", mode="act")]
+            expected += [dict(base, type="step", id=f"s{i}", title="Read Mail", code='computer.app("Mail").read()')
+                         for i in range(31)]
+            expected.append(dict(base, type="finish", summary="Finished checks"))
+            self.assertEqual(messages, expected)
+            self.assertEqual((report["denied"], report["executed"]), (31, 0))
+            self.assertEqual(len(report["warm_denial_ms"]["samples"]), 30)
+            self.assertEqual(report["cpu_ms"], {"cold": 10, "warm": 15})
+            self.assertEqual(report["leftover_processes"], 0)
+            worker.stdin.close.assert_called_once()
+            worker.wait.assert_awaited_once()
+            for text in ("Notes", "Mail", "Finished checks", "computer.app", str(bench.ROOT)):
+                self.assertNotIn(text, json.dumps(report))
+
+    async def test_reject_wrong_scope_result_or_missing_test(self):
+        for bad in ({"type": "confirm"}, {"outcome": "ran"}, {"id": "s0"}, {"note": "unrelated denial"},
+                    {"note": bench.REFERENCE_NOTE}, {"content": [{}]}, {"is_error": 0}, {"extra": True}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                await measure(child(True, wrong=bad), True)
+        for bad in ({"steps": 1}, {"steps": False}, {"passed": 0}, {"extra": True}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                await measure(child(True, **bad), True)
+        with self.assertRaises(ValueError):
+            bench.verify(bench.EVENT + b'{"steps":1,"steps":0}', {"steps": 0})
+
+    async def test_refuse_unexpected_process_or_changed_identity(self):
+        for bad in ({"changed": True}, {"driver": True}, {"orphan": True}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                await measure(child(False), False, **bad)

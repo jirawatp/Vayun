@@ -29,8 +29,8 @@ uses a dedicated protocol 6 session with input disabled. The driver returns
 the application directory. Only running names reach Settings, in the original
 order. The Windows picker validates its protocol reply directly, retaining
 no window metadata after parsing. A request in progress or a repeat within five seconds cannot start
-another driver. This changes app selection only. Private tasks still run
-through the existing single-app policy.
+another driver. A separate [one-app Drive worker](#private-drive-on-windows)
+checks the selected name when admitting each operation.
 
 Eligible overlay Demo tasks and follow-ups use a keyless Rust worker even
 with MCP off. They keep a roughly one-second delay per simulated operation and the
@@ -69,6 +69,27 @@ extensions and NumPy and Sherpa ONNX linker libraries. The Windows
 [unpacked comparison](../qa/windows-runtime/picker.md) lists the size of
 the executable separately from its dependencies. Keep an installed runtime separate from a development
 `.venv`. See [measurements and checks](../qa/windows-runtime/drive.md).
+
+### Private Drive on Windows
+
+With native foreground Drive enabled, a configured non-Demo model and
+MCP enabled, a private task uses the one-app Rust worker when manual
+input pausing is on and background input, microphone, automatic voice,
+voice approvals, early start and external policy are off. The worker has
+no provider settings or child interpreter. Handoff and the overlay have
+separate routing. The global `VAYUN_NATIVE_DRIVE=0` rollback still applies.
+
+Only a named, parsed operation on the exact selected app can reach a
+local approval. A read must pass a unique, complete title query and
+exact running display-name check in addition to the normal foreground
+and surface checks. A write must match the previous read and pass the
+existing focus, geometry and pixel checks. Unscoped operations and the
+`list_windows` probe are refused. A plan requiring that probe cannot
+complete under this policy. There is no retry in a different backend.
+
+See [privacy and revocation](privacy.md#private-drive-on-windows) and
+the [offline denial benchmark](../qa/windows-runtime/private-drive.md).
+The comparison cannot certify live capture or input on real applications.
 
 ### Windows Dictation
 
@@ -138,7 +159,7 @@ The optional build switch `-NativeDrive` also selects the compact release
 profile used for [the measurements](../qa/visual-drive/README.md).
 
 The app selects a worker once, when admitting an idle task. MCP must be
-enabled with a configured model. Private scope, background input, microphone,
+enabled with a configured model. Background input, microphone,
 automatic voice startup, realtime brain, early start and external task policy
 keep their previous routes. Handoff has an independent selection rule.
 The app never replays a rejected or interrupted action through a different backend.

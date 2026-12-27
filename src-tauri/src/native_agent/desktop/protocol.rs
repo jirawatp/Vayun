@@ -222,6 +222,33 @@ pub(super) fn confirmed(reply: &Value, target: &Value) -> bool {
         && reply.get("click").is_none()
 }
 
+pub(super) fn complete(reply: &Value) -> bool {
+    reply
+        .get("stopReasons")
+        .is_none_or(|stops| stops.as_array().is_some_and(Vec::is_empty))
+        && reply.get("complete").is_none_or(|v| v == true)
+}
+
+// Settings stores the picker's displayName. Never let an alias, process
+// basename or case-insensitive comparison widen that selection. The
+// common binding below still verifies the session, live foreground row,
+// complete title lookup, unique HWND tokens and native surface.
+pub(super) fn private_directory(directory: &Value, requested: Option<&str>) -> bool {
+    let Some(name) = requested.filter(|n| !n.trim().is_empty()) else {
+        return false;
+    };
+    let Some([app]) = directory["applications"].as_array().map(Vec::as_slice) else {
+        return false;
+    };
+    directory["kind"] == "applications"
+        && directory["windowTitle"]["complete"] == true
+        && app["displayName"] == name
+        && app["isRunning"] == true
+        && complete(directory)
+        && complete(&directory["windowTitle"])
+        && complete(app)
+}
+
 // Directory and catalogue are separate Win32-only protocol queries. The
 // exact-caption query must identify precisely one live native window. Require
 // the second query to return the very same opaque instance and window tokens.
@@ -567,6 +594,35 @@ mod tests {
             "image":{"id":"image-1","kind":"window","scope":"s","width":4,"height":3,"png":png},
             "coordinates":{"space":"window-pixels","nativeSpace":"screen-pixels",
                 "origin":"top-left","toNative":[2,0,0,2,-8,20]}})
+    }
+
+    #[test]
+    fn private_binding_permits_only_the_exact_running_picker_display_name() {
+        let one = json!({"id":"proc", "displayName":"Notes","isRunning":true,"aliases":["Mail"]});
+        let directory = json!({"kind":"applications","windowTitle":{"complete":true},
+            "applications":[one.clone()], "stopReasons":[]});
+        assert!(private_directory(&directory, Some("Notes")));
+        for app in [
+            None,
+            Some(""),
+            Some("notes"),
+            Some("Mail"),
+            Some("proc"),
+            Some(" Notes"),
+        ] {
+            assert!(!private_directory(&directory, app));
+        }
+        for (key, value) in [
+            ("stopReasons", json!(["partial"])),
+            ("complete", json!(false)),
+            ("applications", json!([one.clone(), one])),
+            ("windowTitle", json!({"complete":false})),
+            ("applications", json!([{"displayName":"Notes","isRunning":false}])),
+        ] {
+            let mut bad = directory.clone();
+            bad[key] = value;
+            assert!(!private_directory(&bad, Some("Notes")));
+        }
     }
 
     #[test]

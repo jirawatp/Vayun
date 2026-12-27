@@ -1,0 +1,235 @@
+//! A bridge reply identifies its step, not the task, socket or settings.
+//! Namespace the bridge id after revocation so that reusing even the same
+//! client task and step cannot claim an old reply, form or capture lease.
+use super::Settings;
+use std::collections::HashMap;
+
+pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
+    before.shared_app() != after.shared_app() || before.mcp_enabled != after.mcp_enabled
+}
+
+pub(super) struct Steps<T> {
+    epoch: u64,
+    // Until a step has actually crossed a scope boundary there is no old
+    // namespace to protect. In particular, first enabling MCP is free.
+    issued: bool,
+    scoped: bool,
+    task: Option<String>,
+    entries: HashMap<String, Step<T>>,
+}
+
+impl<T> Default for Steps<T> {
+    fn default() -> Self {
+        Self {
+            epoch: 0,
+            issued: false,
+            scoped: false,
+            task: None,
+            entries: HashMap::new(),
+        }
+    }
+}
+
+pub(super) struct Step<T> {
+    original: Option<String>,
+    pub origin: T,
+}
+
+impl<T> Step<T> {
+    pub fn id<'a>(&'a self, bridge: &'a str) -> &'a str {
+        self.original.as_deref().unwrap_or(bridge)
+    }
+
+    /// Change only the top-level reply id. Never replace text in a screenshot
+    /// or in a label. An unmodified id needs no extra parsing or allocation.
+    pub fn restore(&self, bridge: &str, line: &mut String) -> Option<()> {
+        let Some(id) = &self.original else { return Some(()) };
+        #[derive(serde::Deserialize)]
+        struct Borrowed<'a> {
+            id: &'a str,
+        }
+        let field = serde_json::from_str::<Borrowed<'_>>(line).ok()?.id;
+        if field != bridge {
+            return None;
+        }
+        let offset = field.as_ptr() as usize - line.as_ptr() as usize;
+        let original = serde_json::to_string(id).ok()?;
+        line.replace_range(offset - 1..offset + field.len() + 1, &original);
+        Some(())
+    }
+}
+
+impl<T> Steps<T> {
+    pub fn begin(&mut self, task: Option<&str>) -> Option<u64> {
+        self.task = task.map(str::to_owned);
+        task.map(|_| self.epoch)
+    }
+
+    pub fn active(&self, task: &str) -> bool {
+        self.task.as_deref() == Some(task)
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Keep a stable id within an epoch for the worker's duplicate check.
+    /// Reserve the entire internal namespace even before the first change.
+    fn bridge_id(&self, id: &str) -> Option<String> {
+        if !self.scoped && !id.starts_with("scope-") {
+            return None;
+        }
+        let digest = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+        let key = u128::from_be_bytes(digest.as_ref()[..16].try_into().unwrap());
+        Some(format!("scope-{:016x}-{key:032x}", self.epoch))
+    }
+
+    /// Outer None means a duplicate. Inner None keeps the original id.
+    pub fn insert(&mut self, id: &str, origin: T) -> Option<Option<String>> {
+        let wire = self.bridge_id(id);
+        let key = wire.as_deref().unwrap_or(id);
+        if self.entries.contains_key(key) {
+            return None;
+        }
+        self.issued = true;
+        self.entries.insert(
+            key.to_owned(),
+            Step {
+                original: wire.as_ref().map(|_| id.to_owned()),
+                origin,
+            },
+        );
+        Some(wire)
+    }
+
+    pub fn get(&self, wire: &str) -> Option<&Step<T>> {
+        self.entries.get(wire)
+    }
+
+    pub fn take(&mut self, wire: &str) -> Option<Step<T>> {
+        self.entries.remove(wire)
+    }
+
+    pub fn revoke(&mut self) -> (Option<String>, HashMap<String, Step<T>>) {
+        self.epoch = self.epoch.checked_add(1).expect("scope epoch exhausted");
+        self.scoped = self.issued;
+        (self.task.take(), std::mem::take(&mut self.entries))
+    }
+}
+
+pub(super) fn stopped(id: &str) -> String {
+    serde_json::json!({"dir":"reply","type":"step_result","id":id,"outcome":"stopped",
+        "note":"Sharing changed. Start a new Drive task.","is_error":true,"content":[]})
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn changing_only_the_selected_app_also_revokes() {
+        let s = Settings {
+            mcp_enabled: true,
+            private_mode: true,
+            private_app: Some("A".into()),
+            ..Settings::default()
+        };
+        assert!(changed(
+            &s,
+            &Settings {
+                private_app: Some("B".into()),
+                ..s.clone()
+            }
+        ));
+        assert!(changed(
+            &s,
+            &Settings {
+                private_mode: false,
+                ..s.clone()
+            }
+        ));
+        assert!(changed(
+            &s,
+            &Settings {
+                mcp_enabled: false,
+                ..s.clone()
+            }
+        ));
+        assert!(!changed(
+            &s,
+            &Settings {
+                confirm_all: !s.confirm_all,
+                ..s.clone()
+            }
+        ));
+        let public = Settings {
+            private_mode: false,
+            ..s
+        };
+        assert!(!changed(
+            &public,
+            &Settings {
+                private_app: Some("B".into()),
+                ..public.clone()
+            }
+        ));
+    }
+
+    #[test]
+    fn queued_begin_expires_before_any_step_and_a_new_begin_is_independent() {
+        let mut steps = Steps::default();
+        let queued = steps.begin(Some("task")).unwrap();
+        steps.revoke();
+        assert_ne!(queued, steps.epoch());
+        assert!(!steps.active("task"));
+        assert_eq!(steps.begin(Some("task")), Some(steps.epoch()));
+        assert_eq!(steps.insert("id", 1), Some(None));
+        assert_eq!(steps.begin(None), None);
+        assert!(!steps.active("task"));
+    }
+
+    #[test]
+    fn reused_ids_cannot_route_old_answers_forms_or_leases() {
+        let mut steps = Steps::default();
+        steps.begin(Some("task"));
+        assert_eq!(steps.insert("step", 1), Some(None));
+        assert_eq!(steps.insert("step", 2), None);
+        let (task, entries) = steps.revoke();
+        assert_eq!(task.as_deref(), Some("task"));
+        assert_eq!(entries["step"].origin, 1);
+        assert!(!steps.active("task"));
+        steps.begin(Some("task"));
+        let wire = steps.insert("step", 3).unwrap().unwrap();
+        assert!(steps.get("step").is_none());
+        assert!(steps.take("step").is_none());
+        assert_eq!(steps.get(&wire).unwrap().origin, 3);
+        steps.revoke();
+        steps.begin(Some("task"));
+        let next = steps.insert("step", 4).unwrap().unwrap();
+        assert_ne!(wire, next);
+        assert!(steps.take(&wire).is_none());
+        assert_eq!(steps.take(&next).unwrap().origin, 4);
+    }
+
+    #[test]
+    fn internal_ids_are_reserved_and_only_the_routing_field_changes() {
+        let mut steps = Steps::default();
+        steps.begin(Some("task"));
+        let id = "scope-test\"quoted";
+        let wire = steps.insert(id, 1).unwrap().unwrap();
+        let step = steps.take(&wire).unwrap();
+        let mut line = json!({"content":[{"id":wire,"text":wire}], "id":wire}).to_string();
+        step.restore(&wire, &mut line).unwrap();
+        let result: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(result["id"], id);
+        assert_eq!(result["content"][0]["id"], wire);
+        assert_eq!(result["content"][0]["text"], wire);
+        assert!(step.restore(&wire, &mut line).is_none());
+        assert_eq!(
+            serde_json::from_str::<Value>(&stopped(id)).unwrap()["content"],
+            json!([])
+        );
+    }
+}

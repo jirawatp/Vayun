@@ -2,12 +2,15 @@
 //! A refusal, cancellation or driver error never retries input.
 mod demo_drive;
 #[cfg(test)]
+mod private_drive_tests;
+#[cfg(test)]
 mod visual_tests;
 
 use super::{
     desktop::Desktop,
     input_monitor,
     planner::{Planner, Turn},
+    private_drive,
 };
 use crate::backend::Invocation;
 use crate::mcp_native::{action, scrub::Scrubber, DRY, GUIDE};
@@ -124,6 +127,9 @@ pub(super) struct Engine<F> {
     pub(super) key_available: fn(&str) -> bool,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
+    // A private Drive keeps its original one-app selection for its
+    // entire lifetime. 'private' is a separate hard revocation latch.
+    scoped_drive: bool,
     private: bool,
     task: Option<Task>,
     desktop: Option<Desktop>,
@@ -135,7 +141,12 @@ pub(super) struct Engine<F> {
 impl<F: Fn(String)> Engine<F> {
     pub(super) fn new(invocation: Invocation, emit: F) -> Self {
         let fake = invocation.args.iter().any(|v| v == "--fake");
-        let private = invocation.args.iter().any(|v| v == "--private-app");
+        let scoped_drive = private_drive::requested(&invocation);
+        let private = invocation
+            .args
+            .iter()
+            .any(|v| v == "--private-app" || v.starts_with("--private-app="))
+            || (scoped_drive && private_drive::scope(&invocation).is_none());
         let ui_demo_confirm_all = (fake && invocation.args.iter().any(|v| v == "--ui-demo"))
             .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
         Self {
@@ -145,6 +156,7 @@ impl<F: Fn(String)> Engine<F> {
             invocation,
             fake,
             ui_demo_confirm_all,
+            scoped_drive,
             private,
             desktop: None,
             task: None,
@@ -170,7 +182,9 @@ impl<F: Fn(String)> Engine<F> {
         !self.fake
             && !self.private
             && self.task.as_ref().is_some_and(|task| {
-                (task.mode == "act" || self.preview_only()) && !task.paused && (answering || task.waiting.is_none())
+                (task.mode == "act" || self.preview_only() || self.scoped_drive)
+                    && !task.paused
+                    && (answering || task.waiting.is_none())
             })
     }
 
@@ -323,7 +337,13 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         // A presentation hint for the bar. The random id is still single-use.
-        let prefix = if self.visual() { "native-visual" } else { "native" };
+        let prefix = if self.scoped_drive {
+            "native-private"
+        } else if self.visual() {
+            "native-visual"
+        } else {
+            "native"
+        };
         let id = format!("{prefix}-{:032x}", u128::from_le_bytes(random));
         let mut fields = json!({"id":id,"question":question,"allow":"Allow"});
         if let Approval::Operation(op) = &kind {
@@ -359,7 +379,8 @@ impl<F: Fn(String)> Engine<F> {
             self.ui_demo_confirm_all = Some(msg["confirm_all"] != false);
         }
         if kind == "private_mode" {
-            self.private = msg["on"] != false;
+            // Only a fresh invocation may change or release the one-app scope.
+            self.private = self.scoped_drive || msg["on"] != false;
         }
         if kind == "set_mode" {
             self.mode = msg["mode"].as_str().unwrap_or("").into();
@@ -400,7 +421,7 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let keep = match kind {
-            "input_settings" if self.visual() && msg["pause_on_input"] == false => {
+            "input_settings" if (self.visual() || self.scoped_drive) && msg["pause_on_input"] == false => {
                 self.end(&mut task, RESTRICTED);
                 false
             }
@@ -560,6 +581,7 @@ impl<F: Fn(String)> Engine<F> {
         };
         if self.private
             || !supported_mode(mode)
+            || (self.scoped_drive && (!drive || private_drive::scope(&self.invocation).is_none()))
             || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
             || (self.visual() && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))
             || (self.preview_only()
@@ -752,6 +774,14 @@ impl<F: Fn(String)> Engine<F> {
         if matches!(task.route, Route::DemoDrive(_)) {
             return self.simulated_step(task, msg, id, source, cancelled);
         }
+        if self.scoped_drive {
+            // Only the parsed, single named app grammar. Never accept
+            // plan_window, list_apps, global reads or unqualified input.
+            let Some(data) = action::decode(source).filter(|a| self.within_scope(a)) else {
+                return self.refuse(task, Some(id), private_drive::REFUSAL);
+            };
+            return self.offer(task, Some(id.into()), None, data, cancelled);
+        }
         if !self.fake && msg["risky"] == false {
             if let Some(app) = plan_window(source) {
                 if !Self::fresh(task, &app) {
@@ -838,6 +868,12 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    fn within_scope(&self, action: &Value) -> bool {
+        !self.scoped_drive
+            || (!self.private
+                && private_drive::scope(&self.invocation).is_some_and(|app| private_drive::allowed(app, action)))
+    }
+
     fn offer(
         &mut self,
         task: &mut Task,
@@ -846,6 +882,9 @@ impl<F: Fn(String)> Engine<F> {
         data: Value,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
+        if !self.within_scope(&data) {
+            return self.refuse(task, id.as_deref(), private_drive::REFUSAL);
+        }
         let Some(code) = action::render(&data) else {
             return self.refuse(task, id.as_deref(), INVALID);
         };
@@ -893,6 +932,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         let title = format!("Foreground window · {kind}");
         let stream = if kind == READ
+            && !self.scoped_drive
             && task.drive()
             && task.mode == "act"
             && !self.fake
@@ -958,6 +998,11 @@ impl<F: Fn(String)> Engine<F> {
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
         let approved = Instant::now();
+        if self.scoped_drive
+            && (!task.drive() || !input_monitor::armed() || op.stream.is_some() || !self.within_scope(&op.data))
+        {
+            return self.refuse(task, id, private_drive::REFUSAL);
+        }
         if interrupted(cancelled)
             || self.private
             || op
@@ -1019,7 +1064,16 @@ impl<F: Fn(String)> Engine<F> {
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
             }
         }
-        let result = if self.fake {
+        let result = if self.scoped_drive {
+            let Some(shared) = private_drive::scope(&self.invocation) else {
+                return self.refuse(task, id, private_drive::REFUSAL);
+            };
+            if Desktop::wait_for_bar(cancelled).is_err() {
+                return self.refuse(task, id, INTERRUPTED);
+            }
+            let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+            driver.perform_private(shared, &op.data, cancelled)
+        } else if self.fake {
             Ok(vec![
                 json!({"type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{}",op.code)}),
             ])

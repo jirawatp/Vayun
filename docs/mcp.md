@@ -144,7 +144,18 @@ When MCP is on at startup, Vayun prepares the Drive client and leaves the built-
 unloaded until you ask it to work. This reduces idle memory. The first task in the panel or
 through `run_task` can take a few extra seconds. With the microphone, cloud voice, early
 speech or a streaming task model enabled, Vayun keeps the usual early setup for voice.
-Changing MCP during a task leaves the running bridge in place.
+Changing the one-app sharing scope or disabling MCP cancels pending
+Drive steps. Begin a new task after changing scope.
+
+### Private Drive on Windows
+
+Select an app in Settings and pass its exact display name on each
+`observe` and `act`. The [native one-app worker](rust-migration.md#private-drive-on-windows)
+asks locally before each read and input. It rejects unnamed reads,
+app listings, global pointer commands and actions on other apps.
+A plan that needs to list windows is refused, even for the selected
+app. The local frame stream and Decision Model are unavailable here.
+See [what the client receives](privacy.md#private-drive-on-windows).
 
 ### Local frame streaming on Windows
 
