@@ -1,5 +1,6 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
+mod batch;
 mod demo_drive;
 mod dry;
 mod follow_up;
@@ -408,6 +409,9 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn invalidate(&mut self, task: &mut Task) {
+        if let Route::Model(planner) = &mut task.route {
+            planner.cancel_batch();
+        }
         task.observation = None;
         if let Some(desktop) = &mut self.desktop {
             desktop.invalidate();
@@ -673,6 +677,9 @@ impl<F: Fn(String)> Engine<F> {
                         };
                         match Planner::with_recap(&self.invocation, goal, recap.take()) {
                             Ok(mut planner) => {
+                                if self.bar_plans(&task) {
+                                    planner.enable_bar_plans();
+                                }
                                 if !self.dry_plan() {
                                     planner.set_notes(task.notes.take());
                                 }
@@ -981,8 +988,7 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, None, RESTRICTED);
         };
         match planner.verification(feedback, cancelled) {
-            Ok(Turn::Action(mut data)) if data["kind"] == READ && data["app"] == target => {
-                data["view"] = json!("image");
+            Ok(Turn::Action(data)) if data["kind"] == READ && data["app"] == target => {
                 self.offer(task, None, None, data, cancelled)
             }
             Ok(_) => self.refuse(task, None, INVALID),
@@ -998,6 +1004,7 @@ impl<F: Fn(String)> Engine<F> {
             self.read_changes(task);
         }
         match next {
+            Ok(Turn::Batch(_)) => self.refuse(task, None, INVALID),
             Ok(Turn::DryPlan(steps)) => self.display_plan(task, steps, cancelled),
             Ok(Turn::Done(summary)) if self.dry_plan() => {
                 self.done(task, &format!("Dry run only. No input was sent.\n{summary}"));
@@ -1010,7 +1017,7 @@ impl<F: Fn(String)> Engine<F> {
             Ok(Turn::Action(mut data)) => {
                 // A named Drive read can include OCR. Text planning only
                 // has consent for a caption, never text extracted from pixels.
-                if data["kind"] == READ {
+                if data["kind"] == READ && !task.checking_plan() {
                     data["view"] = json!("image");
                 }
                 self.offer(task, None, None, data, cancelled)
@@ -1231,7 +1238,15 @@ impl<F: Fn(String)> Engine<F> {
         if stream.as_ref().is_some_and(|revoked| revoked.load(Ordering::Acquire)) {
             return self.refuse(task, id.as_deref(), INTERRUPTED);
         }
-        let question = if kind == LIST {
+        let question = if task.checking_plan() {
+            if !self.bar_plans(task) || id.is_some() || stream.is_some() {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
+            }
+            let Some(prompt) = batch::question(task, &data, &code, &location, sensitive_label) else {
+                return self.refuse(task, None, INVALID);
+            };
+            prompt
+        } else if kind == LIST {
             "Share the foreground app name with the MCP client?".into()
         } else if read && task.drive() {
             let share = match data["view"].as_str() {
@@ -1334,6 +1349,14 @@ impl<F: Fn(String)> Engine<F> {
             // the named foreground window and recheck all evidence for inputs.
             if let Err(reason) = Desktop::wait_for_bar(cancelled) {
                 return self.refuse(task, id, reason);
+            }
+            if task.checking_plan() {
+                if !self.bar_plans(task) || id.is_some() || op.stream.is_some() {
+                    return self.refuse(task, id, RESTRICTED);
+                }
+                if read {
+                    return self.local_check(task, &op.data, cancelled);
+                }
             }
             if read {
                 let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));

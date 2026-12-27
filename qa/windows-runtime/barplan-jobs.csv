@@ -1,0 +1,12 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-28T00:19:40,barplan-before,failed,10,1920,34.9,1.50,69.0
+2026-12-28T00:20:51,barplan-direct-before,failed,10,1920,27.1,1.39,65.9
+2026-12-28T00:23:24,barplan-unit,passed,10,1920,34.4,25.16,1589.2
+2026-12-28T00:25:41,barplan-flow,failed,10,1920,22.8,21.22,1518.8
+2026-12-28T00:28:24,barplan-all,passed,10,1920,88.5,40.00,1514.7
+2026-12-28T00:30:30,barplan-with-bench,passed,10,1920,88.9,41.62,1512.0
+2026-12-28T00:31:35,barplan-single,failed,10,1920,27.6,1.64,67.0
+2026-12-28T00:32:48,barplan-diag-batch,failed,10,1920,26.8,1.81,66.5
+2026-12-28T00:33:40,barplan-scripts,passed,10,1920,1.6,1.78,81.7
+2026-12-28T00:34:43,barplan-timed-single,failed,10,1920,28.1,2.64,66.7
+2026-12-28T00:35:54,barplan-timed-batch,failed,10,1920,27.7,2.22,65.9

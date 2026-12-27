@@ -17,6 +17,7 @@ mod forms;
 mod plan;
 #[cfg(any(windows, test))]
 pub(crate) use plan::visual_status;
+pub(crate) use plan::VisualBatch;
 pub(crate) use plan::{DRY, GUIDE};
 mod rpc;
 pub(crate) mod scrub;

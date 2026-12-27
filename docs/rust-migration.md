@@ -57,11 +57,13 @@ when verifying a build without Python.
 
 For local foreground Act, the [bar selector](../src-tauri/src/app/handoff.rs)
 still requires the visual opt-in. The [visual planner](../src-tauri/src/native_agent/planner/visual.rs)
-can request a foreground read or one checked input at a time. The
-[general agent](../bridge/openskydive_bridge/jiuwen_agent.py) also
-offers `run_plan` and conditional local tools. The native **MCP Drive**
-batch path does not automatically make those tools available to a
-local planning session.
+can request a foreground read, propose one input or submit a checked
+sequence for one window. The
+[general agent](../bridge/openskydive_bridge/jiuwen_agent.py) offers
+`run_plan` and conditional local tools. The bar now supports a
+[checked subset](#checked-plans-on-the-windows-bar) of those plans.
+Background operation, waits, conditional local tools and the full
+general agent loop still require other paths.
 
 Before switching that profile, check permission for every read and
 input, freshness of the target, interruption between steps, per-task
@@ -375,14 +377,16 @@ switch unset. The option does not require MCP.
 
 Read the [privacy notes](privacy.md#windows-setup-and-local-previews)
 before enabling it. Check for the named local model and the 16-request
-limit in the first prompt. Each approved window read adds one PNG to
+limit in the first prompt. Each approved image request adds one PNG to
 one local request, up to 1,280 pixels per side and 6 MiB encoded.
 The four recent steps keep captions and action data. Immediately after
 each successful input Rust proposes another read of the same app.
 The user still decides whether to share a new image. The proposal uses
 one turn of the existing budget but needs no model round trip. A refused,
-cancelled or incomplete read cannot stand in for verification. The model
+cancelled or incomplete read cannot stand in for verification. For individual proposals the model
 must inspect the new image before continuing or declaring success.
+[Checked plans](#checked-plans-on-the-windows-bar) verify intermediate
+steps locally and require a new image before returning to the model.
 
 In addition to clicks and focused keys or text, a local visual model can
 suggest a scroll or drag. Both require a named app and a current approved
@@ -401,6 +405,37 @@ from Dry run, Guide, MCP Drive and either Handoff planner. Unset the
 variable and restart to disable it. The [offline comparison](../qa/windows-runtime/visual-agent.md)
 covers request construction only. Keep this path experimental pending
 live consent, focus and model checks and full application measurements.
+
+### Checked plans on the Windows bar
+
+With local visual Act enabled, the Windows bar can accept a
+`run_plan` proposal from the local model after an approved image.
+The plan must name the same app. It can include click, double-click,
+type, key and scroll proposals. Every step needs a title, an exact
+visible label and a check for a changed image or newly visible text.
+All targets must already be visible. The desktop rejects ambiguous
+labels, arbitrary code, coordinates, supplied element numbers and
+unverified actions. It does not offer this response format to Handoff,
+Drive, cloud, text-only or preview workers.
+
+1. The user decides whether to allow a separate local OCR read.
+   The foreground window identifier and image digest must still match
+   the image the model saw. Vayun binds each label to a unique line.
+2. Each proposed input goes through the ordinary approval, freshness,
+   target and hands-off checks. The driver verifies window identity
+   and pixels again at dispatch. Keyboard input requires existing focus.
+3. The next local read requires a new approval and must verify the
+   expected change. Remaining labels must still match their original
+   lines. Any mismatch ends the attempt without a retry.
+4. After the final check, the local model needs a separately approved
+   image to continue. A pause or an edit discards pending proposals.
+   Resume starts with a fresh image request.
+
+The original 16-turn limit includes local proposals. With one initial
+image read and no other steps, there is room for up to six inputs,
+seven local checks, a final image and the final response. The
+[synthetic comparison](../qa/windows-runtime/bar-plan.md) describes
+the additional prompts and the limits of these measurements.
 
 ### Response language on the Windows bar
 

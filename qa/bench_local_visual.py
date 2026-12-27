@@ -5,6 +5,8 @@ HTTPX JSON encoder. --rust uses the local planner's ignored library test. The
 two envelopes differ. Both start with the latest synthetic read already encoded.
 This measures neither the full Jiuwen agent nor capture, inference or input.
 Each launch includes the respective test host, with no cache flush.
+With --rust, --plan single or --plan batch instead measures four
+simulated inputs including the planner and local checks. No model runs.
 """
 
 import argparse
@@ -25,6 +27,7 @@ PNG = 129200
 ENCODED = ((PNG + 2) // 3) * 4
 WARM = 51
 TEST = "native_agent::planner::tests::visual_wire_benchmark"
+PLAN_TEST = "native_agent::planner::tests::local_visual::plan_comparison::bar_plan_benchmark"
 READY = b"VAYUN_VISUAL_READY"
 RESULT = b"VAYUN_VISUAL_RESULT "
 GOAL = "Read the active window."
@@ -138,11 +141,12 @@ def command(home, rust):
     return env, argv
 
 
-def result(line, count):
-    def fields(pairs):
-        require(len(dict(pairs)) == len(pairs), "Duplicate field")
-        return dict(pairs)
+def fields(pairs):
+    require(len(dict(pairs)) == len(pairs), "Duplicate field")
+    return dict(pairs)
 
+
+def result(line, count):
     require(line.startswith(RESULT) and len(line) <= 2048, "Missing or oversized result")
     data = json.loads(line[len(RESULT):], object_pairs_hook=fields)
     require(type(data) is dict and data.keys() == {"ns", "bytes", "png"}, "Unexpected report fields")
@@ -222,12 +226,29 @@ async def check_job(read, console, *, finished=False):
     raise JobMismatch(total, active, terminated, console, int(finished))
 
 
-async def exercise(process, launched, rust, sample, read_job):
+def plan_result(line, count, phase, mode):
+    prefix = b"VAYUN_PLAN_RESULT "
+    require(line.startswith(prefix) and len(line) <= 2048, "Invalid plan report")
+    data = json.loads(line[len(prefix):], object_pairs_hook=fields)
+    keys = {"model_calls", "image_requests", "request_bytes", "read_and_input_prompts"}
+    require(data.keys() == keys | {"phase", "ns"} and data.pop("phase") == phase, "Wrong phase")
+    ns = data.pop("ns")
+    require(type(ns) is list and len(ns) == count
+            and all(type(t) is int and 0 < t < 60_000_000_000 for t in ns), "Unexpected plan timing")
+    expected = (3, 2, 11) if mode == "batch" else (6, 5, 9)
+    require(all(type(v) is int for v in data.values())
+            and (data["model_calls"], data["image_requests"], data["read_and_input_prompts"]) == expected
+            and ENCODED * expected[1] < data["request_bytes"] < ENCODED * expected[1] + 16384 * expected[0],
+            "Unexpected plan costs")
+    return ns, data
+
+
+async def exercise(process, launched, rust, sample, read_job, plan=None):
     # Accept only the expected libtest framing and numeric results. A filtered
     # test executable can exit successfully after running zero tests.
     for _ in range(5):
         line = (await process.stdout.readline()).strip()
-        if line == READY:
+        if line == (b"VAYUN_PLAN_READY" if plan else READY):
             break
         require(rust and line in (b"", b"running 1 test"), "Unexpected worker greeting")
     else:
@@ -237,7 +258,36 @@ async def exercise(process, launched, rust, sample, read_job):
     snapshots, timing, costs = {}, {}, {}
     previous = 0
     size = None
-    for phase, count in (("cold", 1), ("warm", WARM)):
+    # Keep a diagnostic sample on an unsuccessful plan comparison only
+    # when all unexpected processes already exited. A different set of
+    # live processes or a job termination still aborts immediately.
+    mismatches = {}
+
+    async def count_processes(phase, console, finished=False):
+        try:
+            await check_job(read_job, console, finished=finished)
+        except JobMismatch as error:
+            total, active, terminated, consoles, _ = error.args
+            expected = 2 + console
+            if not plan or consoles not in (0, 1) or terminated or total <= expected:
+                raise
+            if finished and active == 2 and console == 1:
+                # The strict comparison fails at the total count before
+                # waiting for its observed console to close. Give the
+                # diagnostic the same 500 ms tail and retain the failure.
+                import asyncio
+                for _ in range(25):
+                    await asyncio.sleep(.02)
+                    current, active, killed = read_job()
+                    if current != total or killed:
+                        raise
+                    if active == 1:
+                        break
+            if active != (1 if finished else expected):
+                raise
+            mismatches[phase] = dict(total=total, expected=expected, active=active, terminated=terminated)
+
+    for phase, count in (("cold", 1), ("warm", 30 if plan else WARM)):
         start = perf_counter_ns()
         process.stdin.write((phase + "\n").encode())
         await process.stdin.drain()
@@ -245,7 +295,7 @@ async def exercise(process, launched, rust, sample, read_job):
         costs[phase] = elapsed(start)
         if phase == "cold":
             through_first = elapsed(launched)
-        timing[phase], length = result(line.strip(), count)
+        timing[phase], length = plan_result(line.strip(), count, phase, plan) if plan else result(line.strip(), count)
         require(size in (None, length), "Request size changed on repeat")
         size = length
         totals, ids = sample(roots, driver_counts=True)
@@ -253,7 +303,7 @@ async def exercise(process, launched, rust, sample, read_job):
                 and not any(totals[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
                 "Unexpected worker tree")
         require(phase == "cold" or roots == ids, "Worker process changed")
-        await check_job(read_job, totals["console"])
+        await count_processes(phase, totals["console"])
         require(totals["cpu_ms"] >= previous, "Invalid worker CPU counter")
         snapshots[phase] = totals
         roots.update(ids)
@@ -277,10 +327,17 @@ async def exercise(process, launched, rust, sample, read_job):
     else:
         raise ValueError("Excessive output")
     require(rust == passed and await process.wait() == 0, "Worker failed")
-    await check_job(read_job, snapshots["warm"]["console"], finished=True)
+    await count_processes("exit", snapshots["warm"]["console"], finished=True)
     close_ms = elapsed(start)
     require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
     values = sorted(timing["warm"])
+    if plan:
+        return dict(trace="four_simulated_inputs", process_check="failed" if mismatches else "passed",
+                    unexpected_processes=mismatches, png_bytes=PNG, **size, ready_ms=ready_ms,
+                    launch_through_first_ms=through_first, round_trip_ms=costs, close_ms=close_ms,
+                    cold_ns=timing["cold"][0], warm_ns=timing["warm"], warm_median_ns=(values[14] + values[15]) / 2,
+                    warm_p95_ns=values[28], snapshots=snapshots, cpu_ms=dict(cold=snapshots["cold"]["cpu_ms"],
+                    warm=snapshots["warm"]["cpu_ms"] - snapshots["cold"]["cpu_ms"]), leftover_processes=0)
     return dict(trace="one_approved_png_to_json", png_bytes=PNG, serialized_bytes=size, ready_ms=ready_ms,
                 launch_through_first_ms=through_first, round_trip_ms=costs, close_ms=close_ms,
                 cold_ns=timing["cold"][0], warm_ns=timing["warm"], warm_median_ns=values[25], warm_p95_ns=values[48],
@@ -289,7 +346,7 @@ async def exercise(process, launched, rust, sample, read_job):
                 leftover_processes=0)
 
 
-async def trial(rust, sample):
+async def trial(rust, sample, plan=None):
     import asyncio
     import subprocess
     import tempfile
@@ -297,6 +354,10 @@ async def trial(rust, sample):
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         home = Path(tmp)
         env, argv = command(home, rust)
+        if plan:
+            require(rust and plan in ("single", "batch"), "Choose a Rust test host for plan timings")
+            env["VAYUN_BENCH_PLANNER"] = plan
+            argv[argv.index(TEST)] = PLAN_TEST
         read_job = worker_job()
         launch = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
@@ -305,7 +366,7 @@ async def trial(rust, sample):
         created = elapsed(launch)
         try:
             async with asyncio.timeout(60):
-                report = await exercise(process, launch, rust is not None, sample, read_job)
+                report = await exercise(process, launch, rust is not None, sample, read_job, plan)
             require(not any(home.iterdir()), "Unexpected worker files")
             return dict(process_create_ms=created, **report)
         finally:
@@ -324,19 +385,24 @@ def main():
     choice.add_argument("--reference", action="store_true")
     choice.add_argument("--rust", type=Path, metavar="EXE")
     parser.add_argument("--out", type=Path, help="New JSON report path")
+    parser.add_argument("--plan", choices=("single", "batch"), help="Use the synthetic four-input Rust scenario")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
-    variant = "reference" if args.reference else "rust"
+    variant = args.plan or ("reference" if args.reference else "rust")
     BUILD.mkdir(exist_ok=True)
     path = args.out or BUILD / f"local-visual-{variant}.json"
     require(path.parent.is_dir() and path.suffix.lower() == ".json" and not path.exists(), "Choose a new JSON path")
     fixture()
-    data = asyncio.run(trial(args.rust, sample))
+    data = asyncio.run(trial(args.rust, sample, args.plan))
+    if data.get("process_check") == "failed":
+        path = path.with_suffix(".failed.json")
     with path.open("x", encoding="utf-8") as output:
         json.dump(dict(variant=variant, **data), output, indent=2)
         output.write("\n")
     print(variant, "first ns", data["cold_ns"], "warm median ns", data["warm_median_ns"],
           "warm p95 ns", data["warm_p95_ns"])
+    if data.get("process_check") == "failed":
+        sys.exit("FAILED process counts. Diagnostic timings only: " + str(data["unexpected_processes"]))
 
 
 if __name__ == "__main__":

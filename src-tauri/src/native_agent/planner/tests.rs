@@ -285,3 +285,19 @@ impl Planner {
         planner
     }
 }
+
+#[cfg(windows)]
+impl Planner {
+    pub(in crate::native_agent) fn fixture_bar_plan(launch: &Invocation, app: &str) -> (Self, Turn) {
+        let mut p = Self::new(launch, "Synthetic local plan").unwrap();
+        p.enable_bar_plans();
+        let request = json!({"app":app,"steps":[{"kind":"click","label":"SyntheticTarget",
+            "title":"Synthetic","risky":true,"expect":{"kind":"screen_change"}}]});
+        let plan = crate::mcp_native::VisualBatch::parse(&request, app, 1).unwrap();
+        p.conversation
+            .history
+            .push_back(json!({"action":{"version":1,"kind":"read","app":app},"feedback":"Image"}));
+        let read = p.begin_batch(plan, MAX_TURNS - 1, &AtomicBool::new(false)).unwrap();
+        (p, read)
+    }
+}

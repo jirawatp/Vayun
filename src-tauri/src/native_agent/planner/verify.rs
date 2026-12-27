@@ -22,16 +22,35 @@ impl Planner {
         if !self.visual || !matches!(self.destination, Destination::Local(_)) {
             return Err(LOCAL);
         }
+        let local = self.checking_plan();
+        if local {
+            self.take_batch_input()?;
+        }
         let pending = self.conversation.history.back_mut().ok_or(READ_FIRST)?;
         let action = &pending["action"];
-        if action["kind"] == "read" || !(valid_action(action) || visual::gesture(action)) {
+        let supported = if local {
+            pending["local_input"] == true && action.get("element").is_some()
+        } else {
+            valid_action(action) || visual::gesture(action)
+        };
+        if action["kind"] == "read" || !supported {
             return Err(READ_FIRST);
         }
         if pending.get("feedback").is_some() || !plain(feedback, 2048) {
             return Err(UNSAFE_TEXT);
         }
-        let read = Turn::Action(json!({"version":1,"kind":"read","app":action["app"],"view":"image"}));
-        pending["feedback"] = Value::String(feedback.to_owned());
+        let read = if local {
+            Turn::Action(json!({"version":1,"kind":"read","app":action["app"],"view":"tree","full":true}))
+        } else {
+            Turn::Action(json!({"version":1,"kind":"read","app":action["app"],"view":"image"}))
+        };
+        if local {
+            pending.as_object_mut().ok_or(INVALID)?.remove("local_input");
+            pending["action"].as_object_mut().ok_or(INVALID)?.remove("element");
+            pending["feedback"] = json!("Input dispatched. Check the effect locally.");
+        } else {
+            pending["feedback"] = Value::String(feedback.to_owned());
+        }
         self.conversation.check(&read, remaining)?;
         self.remaining = remaining - 1;
         Ok(read)

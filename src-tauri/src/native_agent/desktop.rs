@@ -247,6 +247,11 @@ impl Desktop {
         Err("No Windows foreground target.")
     }
 
+    #[cfg(not(windows))]
+    pub(super) fn batch_origin(&self, _: &str) -> Result<(u64, [u8; 32])> {
+        Err("Local visual tasks require Windows.")
+    }
+
     pub(super) fn perform_private(
         &mut self,
         shared: &str,
@@ -303,6 +308,7 @@ struct Observation {
     binding: Value,
     image: Image,
     lines: Option<visual::Index>,
+    local_image: bool,
     captured: Instant,
 }
 
@@ -368,6 +374,30 @@ impl Desktop {
         }
         seen.window.check()?;
         Ok(format!("app=0 window={} foreground", self.serial))
+    }
+
+    // Bind the first separately approved OCR read to the image seen by
+    // this planner. Drive reads (including failed OCR) cannot seed a plan.
+    pub(super) fn batch_origin(&self, app: &str) -> Result<(u64, [u8; 32])> {
+        let seen = self.seen.as_ref().ok_or(STALE)?;
+        Image::fresh(seen.captured)?;
+        if self.shared.is_some()
+            || !seen.local_image
+            || seen.lines.is_some()
+            || seen.app.as_deref() != Some(app)
+            || self
+                .document
+                .as_ref()
+                .is_none_or(|doc| !doc.same_document(&seen.window))
+        {
+            return Err(STALE);
+        }
+        // A consent prompt may hold focus. This only returns a comparison
+        // value. The approved read must still check the actual foreground.
+        if !Foreground::overlay_active() {
+            seen.window.check()?;
+        }
+        Ok((self.serial, *seen.image.fingerprint()))
     }
 
     fn connect(&mut self, cancelled: &Arc<AtomicBool>) -> Result<&mut Driver> {
@@ -463,6 +493,7 @@ impl Desktop {
             .and_then(|Readout { label, png, bytes }| {
                 let image = WindowImage::checked(app, png, &bytes)?;
                 super::input_monitor::before_dispatch()?;
+                self.seen.as_mut().ok_or(STALE)?.local_image = true;
                 Ok((label, image))
             });
         if result.is_err() {
@@ -577,6 +608,7 @@ impl Desktop {
         Image::fresh(captured)?;
         self.seen = Some(Observation {
             lines,
+            local_image: false,
             window,
             app: app.map(str::to_owned),
             binding,
@@ -627,6 +659,26 @@ impl Desktop {
             json!({"type":"text","text":"Input dispatched. Read the window again to verify its effect."}),
         ])
     }
+}
+
+#[cfg(test)]
+pub(super) fn fixture_rows(app: &str, serial: u64, digest: [u8; 32], labels: &[&str]) -> String {
+    let rows = labels
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.to_string(), [5, i as u32 * 20, 110, 15]))
+        .collect();
+    visual::Index::new(rows, [200, 300])
+        .unwrap()
+        .render(app, serial, &digest)
+}
+
+#[cfg(test)]
+#[test]
+fn a_batch_cannot_create_its_own_observation() {
+    let desktop = Desktop::new(Path::new("absent-test-runtime"));
+    assert!(desktop.batch_origin("Notes").is_err());
+    assert!(!desktop.connected());
 }
 
 #[cfg(all(windows, test))]

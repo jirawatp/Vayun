@@ -25,9 +25,10 @@ pub(super) fn gesture(action: &Value) -> bool {
 // Bound to a single response. Neither the caption nor the model can supply
 // dimensions, and no image or frame marker survives in conversation history.
 pub(super) struct Frame {
-    app: String,
+    pub(super) app: String,
     width: u32,
     height: u32,
+    pub(super) capacity: usize,
 }
 
 impl Frame {
@@ -40,6 +41,7 @@ impl Frame {
         }
         Ok(Self {
             app: app.to_owned(),
+            capacity: 0,
             width: u32::from_be_bytes(header[16..20].try_into().unwrap()),
             height: u32::from_be_bytes(header[20..24].try_into().unwrap()),
         })
@@ -93,6 +95,7 @@ pub(super) fn prepare(
     recap: bool,
     notes: bool,
     reply: Option<&'static str>,
+    capacity: usize,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     body["messages"][0]["content"] = super::instructions(RULES, recap, notes, reply);
     let approved_app = previous.filter(|p| p["kind"] == "read").and_then(|p| p["app"].as_str());
@@ -102,7 +105,17 @@ pub(super) fn prepare(
         _ => return Err(READ_FIRST),
     };
     let png = image.into_png(app)?;
-    let frame = Frame::from_png(app, &png)?;
+    let mut frame = Frame::from_png(app, &png)?;
+    if capacity != 0 {
+        frame.capacity = capacity;
+        let prompt = &mut body["messages"][0]["content"];
+        *prompt = Value::String(format!(
+            "{}\n{}",
+            prompt.as_str().ok_or(LOCAL)?,
+            super::batch::rules(capacity)
+        ));
+        body["max_tokens"] = json!(2048);
+    }
     let text = body["messages"][1]["content"].take();
     let mut parts = json!([{"type":"text"},{"type":"image_url","image_url":{"url":"data:image/png;base64,"}}]);
     parts[0]["text"] = text;

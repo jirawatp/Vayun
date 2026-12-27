@@ -2,6 +2,7 @@
 //! input, or return an observation, label, typed value or driver diagnostic in the report.
 mod advice;
 mod choice;
+mod local;
 mod picture;
 mod status;
 #[cfg(test)]
@@ -11,6 +12,7 @@ mod tree;
 use super::{action, scrub::Scrubber};
 pub(super) use advice::Selection;
 use choice::Item;
+pub(crate) use local::VisualBatch;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tree::Observation;

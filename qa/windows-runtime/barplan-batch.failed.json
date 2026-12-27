@@ -1,0 +1,116 @@
+{
+  "variant": "batch",
+  "process_create_ms": 26105.668,
+  "trace": "four_simulated_inputs",
+  "process_check": "failed",
+  "unexpected_processes": {
+    "cold": {
+      "total": 5,
+      "expected": 3,
+      "active": 3,
+      "terminated": 0
+    },
+    "warm": {
+      "total": 5,
+      "expected": 3,
+      "active": 3,
+      "terminated": 0
+    },
+    "exit": {
+      "total": 5,
+      "expected": 3,
+      "active": 1,
+      "terminated": 0
+    }
+  },
+  "png_bytes": 129200,
+  "image_requests": 2,
+  "model_calls": 3,
+  "read_and_input_prompts": 11,
+  "request_bytes": 351414,
+  "ready_ms": 26153.4299,
+  "launch_through_first_ms": 26186.4372,
+  "round_trip_ms": {
+    "cold": 32.9995,
+    "warm": 213.0261
+  },
+  "close_ms": 36.0014,
+  "cold_ns": 27879400,
+  "warm_ns": [
+    2201100,
+    2224100,
+    2284000,
+    2338500,
+    2873300,
+    1566300,
+    2031200,
+    2641900,
+    2584300,
+    2301900,
+    1998200,
+    3411600,
+    2033200,
+    1737600,
+    1895200,
+    2120800,
+    1430200,
+    3069000,
+    2535700,
+    2945100,
+    2542400,
+    2724300,
+    2193100,
+    1840100,
+    3156200,
+    2971700,
+    2623000,
+    3236800,
+    2210000,
+    2198300
+  ],
+  "warm_median_ns": 2292950.0,
+  "warm_p95_ns": 3236800,
+  "snapshots": {
+    "cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 140.625,
+      "private": 4780032,
+      "ws": 25358336,
+      "peak_ws_sum": 25518080,
+      "peak_commit_sum": 5603328,
+      "read_bytes": 959,
+      "write_bytes": 171,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 312.5,
+      "private": 4800512,
+      "ws": 25370624,
+      "peak_ws_sum": 25845760,
+      "peak_commit_sum": 5607424,
+      "read_bytes": 964,
+      "write_bytes": 539,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    }
+  },
+  "cpu_ms": {
+    "cold": 140.625,
+    "warm": 171.875
+  },
+  "leftover_processes": 0
+}

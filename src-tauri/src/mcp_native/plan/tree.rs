@@ -204,6 +204,37 @@ fn matches_label(want: &str, shown: &str) -> bool {
 }
 
 impl Observation {
+    // The local session already knows the exact app spelling and document
+    // serial. Only the canonical header from the native OCR index is valid.
+    pub(super) fn local_visual(raw: &str, app: &str, window: u64) -> Option<Self> {
+        if window == 0 || !within_tree_limit(raw) {
+            return None;
+        }
+        let prefix = format!("Window {window}, App: {}", serde_json::to_string(app).ok()?);
+        let digest = visual_digest(raw.lines().next()?.strip_prefix(&prefix)?)?;
+        Self::read_visual(raw.to_owned(), window, digest, false)
+    }
+
+    // Row zero means not yet bound. Require an exact label with no other
+    // plausible match, even if the other spelling only differs by case.
+    pub(super) fn bind_local(&self, step: &mut Step) -> bool {
+        let Some((id, want)) = &mut step.target else {
+            return false;
+        };
+        let folded = want.to_lowercase();
+        let mut matches = self.labels.iter().filter_map(|(&n, value)| {
+            let shown = value.as_deref()?;
+            (shown.to_lowercase() == folded).then_some((n, shown))
+        });
+        let Some((n, shown)) = matches.next() else { return false };
+        if shown != want.as_str() || matches.next().is_some() || (*id != 0 && *id != n) {
+            return false;
+        }
+        *id = n;
+        step.risky |= !step.title.is_ascii() || RISK.is_match(&step.title);
+        self.current(step)
+    }
+
     // OCR labels are untrusted pixels, never legacy tree syntax. In
     // particular, a printed " | 2 button ..." cannot create another target.
     fn read_visual(raw: String, window: u64, digest: [u8; 32], keep_raw: bool) -> Option<Self> {

@@ -303,3 +303,83 @@ fn completed_visual_input_requests_a_new_image_without_dispatch_or_a_model_turn(
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn bar_plan_checks_use_individual_approvals_and_no_drive_or_provider_authority() {
+    for control in ["refuse", "pause", "manual", "private", "settings", "handoff", "stop"] {
+        let events = Events::default();
+        let mut e = engine(launch("ollama"), &events);
+        if control != "handoff" {
+            e.local_bar = Some(Arc::new(|_| false));
+        }
+        e.begin(start(), &token());
+        let initial = prompt(&events, &[MODEL, "image"]);
+        let mut task = e.task.take().unwrap();
+        assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
+        assert_eq!(e.bar_plans(&task), control != "handoff");
+        let (p, read) = Planner::fixture_bar_plan(&e.invocation, APP);
+        task.route = Route::Model(Box::new(p));
+        if control == "handoff" {
+            assert!(!e.planned(&mut task, Ok(read), &token()));
+            assert_eq!(events.take().last().unwrap()["type"], "failed");
+            assert!(e.desktop.is_none());
+            continue;
+        }
+        assert!(e.planned(&mut task, Ok(read), &token()));
+        let id = prompt(
+            &events,
+            &[APP, "check the proposed plan targets", "no image or recognized text"],
+        );
+        assert_ne!(initial, id);
+        let Approval::Operation(op) = &task.waiting.as_ref().unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(op.data["view"], "tree");
+        assert_eq!(op.data["full"], true);
+        assert!(op.id.is_none() && op.stream.is_none());
+        e.task = Some(task);
+        e.accept(deny(&initial), &token());
+        assert!(events.take().is_empty());
+        match control {
+            "refuse" => e.accept(deny(&id), &token()),
+            "manual" => e.pause_for_input(),
+            "private" => e.accept(json!({"type":"private_mode","on":true}), &token()),
+            "settings" => e.accept(json!({"type":"input_settings","pause_on_input":false}), &token()),
+            other => e.accept(json!({"type":other,"task":"v"}), &token()),
+        }
+        if matches!(control, "pause" | "manual") {
+            assert_eq!(events.take().last().unwrap()["type"], "paused");
+            assert!(!e.task.as_ref().unwrap().checking_plan());
+            e.accept(json!({"type":"resume","task":"v"}), &token());
+            let fresh = prompt(&events, &[APP, MODEL, "image"]);
+            assert_ne!(fresh, id);
+            e.accept(deny(&id), &token());
+            assert!(events.take().is_empty());
+            e.accept(deny(&fresh), &token());
+        }
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn local_plan_warning_is_not_a_model_title_or_an_ocr_label() {
+    let events = Events::default();
+    let mut e = engine(launch("ollama"), &events);
+    e.local_bar = Some(Arc::new(|_| false));
+    e.begin(start(), &token());
+    let mut task = e.task.take().unwrap();
+    let (mut p, _) = Planner::fixture_bar_plan(&e.invocation, APP);
+    let frame = crate::native_agent::desktop::fixture_rows(APP, 33, [0x15; 32], &["SyntheticTarget"]);
+    let Turn::Action(op) = p.local_check(&frame, Some((33, [0x15; 32])), &token()).unwrap() else {
+        panic!()
+    };
+    task.route = Route::Model(Box::new(p));
+    let code = action::render(&op).unwrap();
+    let question = batch::question(&task, &op, &code, " · OCR #1 at (60, 7)", false).unwrap();
+    assert!(question.starts_with(CAUTION) && question.contains("this one action"));
+    assert!(!question.contains("SyntheticTarget"));
+    assert!(batch::question(&task, &op, &code, "", false).is_none());
+    assert!(e.desktop.is_none());
+}

@@ -341,8 +341,8 @@ When using Dictation, the local Act planner gets the submitted transcript.
 It does not start the microphone or receive audio. A live voice session
 or pending voice connection is ineligible.
 The first prompt names the model and asks to share the goal and up to
-four recent steps, including proposed typing and captions. Each read
-asks separately to capture and send **one named foreground window**.
+four recent steps, including proposed typing and captions. Each image
+request asks separately to capture and send **one named foreground window**.
 A read identifies the app by name. It captures whichever window of that
 app is in front when the bar returns focus, including a different window
 of the same app if you switched while deciding. Decline if the intended
@@ -356,6 +356,17 @@ It sends no OCR results, API key or captured image to a hosted provider
 on this route. The proposed input needs a separate approval. Existing
 task history preferences still apply to the task itself.
 
+When the local model proposes a [checked plan](rust-migration.md#checked-plans-on-the-windows-bar),
+Vayun asks separately to capture the foreground window and recognize its
+text on this PC. The first check verifies all targets against the exact
+image shown to the planner. A further local check follows each approved
+input. These checks keep OCR lines, temporary target numbers and window
+fingerprints in memory. They send no image or recognized text to the
+planner. Each input still needs its own approval. After the last check,
+another question asks before sending a new image to the local service.
+The service can see recent actions, including typed text and short
+verification messages. Pausing or changing the task discards the queue.
+
 The [local overlay follow-up](rust-migration.md#local-overlay-follow-ups)
 asks again before sending the previous request and summary along with
 your new goal. This goes to the same local service. The two prior text
@@ -368,7 +379,11 @@ Its JSON contains timings and process counters, without conversation text.
 
 The [offline request check](../qa/bench_local_visual.py) reads a bundled
 setup illustration and writes sizes, timings and process counts to the
-chosen JSON output under `build/`. It never captures your screen,
+chosen JSON output under `build/`. The plan comparison uses synthetic
+OCR rows and saves a separate `.failed.json` diagnostic if transient
+process counts fail the check. A copy of the previous development test
+host is retained in `build/local-plan/baseline-host` for comparison.
+It never captures your screen,
 contacts a model or stores a request body. The
 [measurements](../qa/windows-runtime/visual-agent.md) include numeric
 results and resource logs.
