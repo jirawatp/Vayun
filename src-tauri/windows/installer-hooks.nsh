@@ -24,6 +24,8 @@
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\utils.cpython-312.pyc"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\_sherpa_onnx.cp312-win_amd64.pyd"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-cxx-api.dll"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-c-api.dll"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\onnxruntime.dll"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\backend.json"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\manifest.json"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-driver.exe"

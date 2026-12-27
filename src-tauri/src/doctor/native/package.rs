@@ -50,12 +50,6 @@ const EXTRA: &[&str] = &[
     "opencc/__init__.py",
 ];
 const VOICE_PACKAGES: &[&str] = &["numpy/__init__.py", "websockets/__init__.py"];
-// Native speech uses the C API directly. Both doctor paths check the
-// x64 lengths here. The loader checks the full hashes before loading.
-const SPEECH_DLLS: &[(&str, u64)] = &[
-    ("sherpa_onnx/lib/sherpa-onnx-c-api.dll", 5_864_960),
-    ("sherpa_onnx/lib/onnxruntime.dll", 17_799_168),
-];
 
 fn metadata(path: &Path) -> Option<Vec<u8>> {
     if !path.is_file() {
@@ -233,11 +227,7 @@ pub(super) fn bridge(dir: &Path) -> Result<(), &'static str> {
     }
     // Importing the lightweight adapters need not load the native backend.
     let site = dir.join(SITE);
-    if !present(&site, VOICE_PACKAGES)
-        || !SPEECH_DLLS.iter().all(|&(name, bytes)| {
-            fs::symlink_metadata(site.join(name)).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == bytes)
-        })
-    {
+    if !present(&site, VOICE_PACKAGES) || !crate::speech_resources::installed(dir) {
         return Err(BAD_RUNTIME);
     }
     let catalogue = metadata(&dir.join("openskydive_bridge/providers.json")).ok_or(BAD_CATALOG)?;
@@ -276,8 +266,8 @@ pub(in crate::doctor) mod tests {
                 put(&folder.join(name), b"marker");
             }
         }
-        for &(name, bytes) in SPEECH_DLLS {
-            let path = site.join(name);
+        for &(name, bytes) in crate::speech_resources::DLLS {
+            let path = dir.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             File::create(path).unwrap().set_len(bytes).unwrap();
         }
@@ -342,6 +332,12 @@ pub(in crate::doctor) mod tests {
         assert_eq!(bridge(dir), Ok(()));
         assert_eq!(inspect(dir), Ok(()));
         put(&binding, b"stale Python package");
+        // A previous install's matching DLLs cannot supply the native tree.
+        for &(name, size) in crate::speech_resources::DLLS {
+            let old = site.join("sherpa_onnx/lib").join(Path::new(name).file_name().unwrap());
+            put(&old, b"");
+            File::create(old).unwrap().set_len(size).unwrap();
+        }
         let adapters = [
             "local_words.py",
             "speech_detect.py",
@@ -350,10 +346,11 @@ pub(in crate::doctor) mod tests {
             "vayun_speech.dll",
         ]
         .map(|name| (dir.join("openskydive_bridge").join(name), 1));
-        for (path, bytes) in adapters
-            .into_iter()
-            .chain(SPEECH_DLLS.iter().map(|&(name, n)| (site.join(name), n)))
-        {
+        for (path, bytes) in adapters.into_iter().chain(
+            crate::speech_resources::DLLS
+                .iter()
+                .map(|&(name, n)| (dir.join(name), n)),
+        ) {
             fs::remove_file(&path).unwrap();
             assert_eq!(bridge(dir), Err(BAD_RUNTIME));
             assert_eq!(inspect(dir), Err(BAD_RUNTIME));

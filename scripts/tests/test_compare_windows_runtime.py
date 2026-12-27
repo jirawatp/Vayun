@@ -22,6 +22,7 @@ PROBE = MODULES / "runtime_probe.py"
 SPEECH_DLL = MODULES / "vayun_speech.dll"
 SITE = Path("Lib/site-packages")
 SHERPA = SITE / "sherpa_onnx"
+SPEECH = Path("windows-speech")
 SPEECH_KEPT = {
     SHERPA / "lib/onnxruntime.dll": 7,
     SHERPA / "lib/sherpa-onnx-c-api.dll": 11,
@@ -314,6 +315,107 @@ class CompareWindowsRuntime(unittest.TestCase):
         self.assertEqual(result["before_bytes"]["runtime"], 35 + 48 + 210)
         self.assertEqual(result["after_bytes"]["runtime"], 1 + 48)
         self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116 + 16 + 8 + 31)
+
+    def detach(self, *runtimes):
+        for runtime in runtimes:
+            for name, size in SPEECH_KEPT.items():
+                if name.suffix == ".dll":
+                    put(runtime.parent / SPEECH, name.relative_to(SHERPA), size)
+                    (runtime / name).unlink()
+
+    def test_standalone_speech_from_installed_keeps_both_dlls_once_alongside_the_driver(self):
+        self.installed_bundle()
+        self.speech()
+        self.detach(self.after / "bridge/runtime", self.runtime)
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 24, "removed": 45, "added": 4})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (450, 253, -197))
+        self.assertEqual(result["before_bytes"]["runtime"], 35 + 48 + 210)
+        self.assertNotIn("windows-speech", result["before_bytes"])
+        self.assertEqual(result["after_bytes"]["runtime"], 1 + 30)
+        self.assertEqual(result["after_bytes"]["windows-speech"], 18)
+        self.assertEqual(result["after_bytes"]["windows-driver"], 27)
+
+    def test_native_speech_migration_and_rebuild_move_only_the_dll_bytes(self):
+        put(self.after, PROBE, 3)
+        self.speech(before_native=True)
+        reference = self.compare()
+        self.detach(self.after / "bridge/runtime", self.runtime)
+        detached = self.compare()
+        self.assertEqual(detached["before_bytes"], reference["before_bytes"])
+        self.assertEqual(detached["after_bytes"]["runtime"], 31)
+        self.assertEqual(detached["after_bytes"]["windows-speech"], 18)
+        self.detach(self.before / "bridge/runtime")
+        rebuilt = self.compare()
+        self.assertEqual(rebuilt["after_bytes"], detached["after_bytes"])
+        self.assertEqual(rebuilt["before_bytes"]["runtime"], 31)
+        self.assertEqual(rebuilt["before_bytes"]["windows-speech"], 18)
+        for result in (detached, rebuilt):
+            self.assertEqual(result["counts"], {"retained": 17, "removed": 4, "added": 1})
+            self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (111, 114, 3))
+
+    def test_standalone_speech_requires_a_complete_matching_pair_and_metadata_at_all_locations(self):
+        put(self.after, PROBE, 3)
+        self.speech(before_native=True)
+        roots = self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime
+        self.detach(*roots)
+        for runtime in roots:
+            for name, size in SPEECH_KEPT.items():
+                dll = name.suffix == ".dll"
+                path = runtime.parent / SPEECH / name.relative_to(SHERPA) if dll else runtime / name
+                with self.subTest(path=path):
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "speech"):
+                        self.compare()
+                    path.touch()
+                    with self.assertRaisesRegex(ValueError, "Empty speech"):
+                        self.compare()
+                    if dll:
+                        path.write_bytes(b"y" * size)
+                        with self.assertRaisesRegex(ValueError, "speech content differs"):
+                            self.compare()
+                    path.write_bytes(b"x" * size)
+
+    def test_standalone_speech_rejects_stale_unexpected_and_redirected_files(self):
+        put(self.after, PROBE, 3)
+        self.speech(before_native=True)
+        roots = self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime
+        self.detach(*roots)
+        lstat = Path.lstat
+        for runtime in roots:
+            folder = runtime.parent / SPEECH
+            for path in (runtime / SHERPA / "lib/onnxruntime.dll", runtime / SPEECH_RETIRED[0],
+                         runtime / SHERPA / "lib/unknown.pyd", folder / "extra.py", folder / "lib/extra.dll"):
+                with self.subTest(path=path):
+                    put(path.parent, path.name)
+                    with self.assertRaisesRegex(ValueError, "speech"):
+                        self.compare()
+                    path.unlink()
+            for path in (folder, folder / "lib", folder / "lib/onnxruntime.dll", runtime / SHERPA / "lib"):
+                def redirected(item):
+                    info = lstat(item)
+                    if item == path:
+                        return SimpleNamespace(st_file_attributes=comparison.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                                               st_mode=info.st_mode, st_size=info.st_size)
+                    return info
+
+                with self.subTest(path=path), patch.object(Path, "lstat", redirected):
+                    with self.assertRaisesRegex(ValueError, "[Rr]edirected"):
+                        self.compare()
+
+    def test_standalone_speech_rejects_downgrade_and_different_source_layout(self):
+        put(self.after, PROBE, 3)
+        self.speech(before_native=True)
+        self.detach(self.before / "bridge/runtime")
+        with self.assertRaisesRegex(ValueError, "speech downgrade"):
+            self.compare()
+        self.detach(self.after / "bridge/runtime")
+        with self.assertRaisesRegex(ValueError, "speech package input"):
+            self.compare()
+        self.detach(self.runtime)
+        put(self.before, MODULES / "voice_overlap.py", 11)
+        with self.assertRaisesRegex(ValueError, "speech baseline"):
+            self.compare()
 
     def test_unchanged_speech_layouts_never_charge_a_second_migration(self):
         put(self.after, PROBE, 3)

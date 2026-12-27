@@ -58,7 +58,8 @@ if (Test-Path $Runtime) { Remove-Item -Recurse -Force $Runtime }
 Copy-Item -Recurse (Split-Path -Parent $python) $Runtime
 # Cloud voice (live: websockets) and its local speech models (local-words: sherpa-onnx, numpy) come too, as on Apple
 # silicon: the Qwen brain and every Cloud voice provider connect with websockets.
-uv pip install -q --python "$Runtime\python.exe" --break-system-packages `
+# Detaching the voice DLLs must not leave links to the shared wheel cache.
+uv pip install -q --python "$Runtime\python.exe" --link-mode copy --break-system-packages `
   -r "$Root\bridge\pyproject.toml" --extra live --extra local-words "$wheel[agent]" `
   opentelemetry-exporter-otlp-proto-common "sherpa-onnx==2.0.4" "sherpa-onnx-core==2.0.4"
 Run "Installing computer-use into the runtime"

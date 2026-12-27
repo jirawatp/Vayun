@@ -122,6 +122,22 @@ class WindowsRuntime(unittest.TestCase):
         self.assertIn('prepare_windows_driver.py" prior-stage --speech', stage)
         self.assertIn('prepare_windows_driver.py" check --speech', stage)
 
+    def test_only_the_full_runtime_bundles_the_detached_speech_pair(self) -> None:
+        config = "tauri.speech-libs-win.conf.json"
+        speech = runpy.run_path(str(SCRIPTS / "prepare_windows_speech.py"))
+        expected = {f"../build/windows-speech/{file}": f"bridge/windows-speech/{file}"
+                    for file in speech["RETAINED"]}
+        overlay = json.loads((SCRIPTS.parent / "src-tauri" / config).read_text(encoding="utf-8"))
+        self.assertEqual(overlay, {"bundle": {"resources": expected}})
+        stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
+        prefix, runtime = stage.split("if ($WithRuntime) {", 1)
+        self.assertNotIn(config, prefix)
+        self.assertIn(f"'--config', 'src-tauri/{config}'", runtime.split("\n}", 1)[0])
+        installer = (SCRIPTS / "build-exe.ps1").read_text(encoding="utf-8")
+        self.assertIn(rf"--config src-tauri\{config}", installer.split("npx tauri bundle", 1)[1])
+        self.assertIn('--link-mode copy', PS1)
+        self.assertIn('find_spec("sherpa_onnx")', CHECK)
+
     def test_both_release_profiles_and_installer_ship_the_same_rust_vision_library(self) -> None:
         config = "tauri.vision-win.conf.json"
         config_dir = SCRIPTS.parent / "src-tauri"
@@ -400,7 +416,7 @@ class WindowsRuntime(unittest.TestCase):
         self.assertEqual(len(speech["RETIRED"]), 20)
         self.assertFalse(set(speech["RETIRED"]) & set(speech["RETAINED"]))
         expected.update('Delete "$INSTDIR\\bridge\\runtime\\Lib\\site-packages\\sherpa_onnx\\'
-                        + path.replace("/", "\\") + '"' for path in speech["RETIRED"])
+                        + path.replace("/", "\\") + '"' for path in (*speech["RETIRED"], *speech["RETAINED"]))
         self.assertEqual({line.strip() for line in post.splitlines() if line.strip().startswith("Delete")}, expected)
         self.assertNotIn("RMDir", post)
         stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")

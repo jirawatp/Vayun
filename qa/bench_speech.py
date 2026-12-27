@@ -1,6 +1,7 @@
 """Offline Windows floor/energy benchmark. One staged Python worker per variant.
 
 --reference uses the checkout, --rust uses _speech_native beside the staged DLL.
+--layout uses the packaged adapter and checks both pinned DLLs once before ready.
 Each trial creates and releases a detector, feeds the same 5.98 s of synthetic
 mono PCM and reads the live flags. Timers exclude the correctness checks.
 Launch and CPU counters include imports and checks. No microphone or model.
@@ -81,12 +82,27 @@ def replay(factory, pcm, native):
     return flags, edges
 
 
-def worker(dll):
+def worker(dll, layout=None):
     require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
             and os.environ.get(MARKER) == "1" and "PATH" not in os.environ
             and all(os.environ.get(k) == str(Path.cwd()) for k in PROFILE), "Use the isolated runner")
     sys.addaudithook(offline)
-    if dll is None:
+    if layout is not None:
+        stage = ROOT / "src-tauri/target/release/bridge"
+        package = stage / "openskydive_bridge"
+        sys.path.insert(0, str(stage))
+        from openskydive_bridge import speech_detect as module
+
+        old = stage / "runtime/Lib/site-packages/sherpa_onnx"
+        new = stage / "windows-speech"
+        chosen, other = (old, new) if layout == "wheel" else (new, old)
+        require(layout in ("wheel", "detached") and not os.path.lexists(other)
+                and module._API == chosen / "lib/sherpa-onnx-c-api.dll"
+                and Path(module.__file__).resolve() == package / "speech_detect.py"
+                and module._native.cache_info().misses == 0, "Unexpected packaged speech layout")
+        module.check_native()
+        factories = {kind: module.detector(kind) for kind in KINDS}
+    elif dll is None:
         package = ROOT / "bridge/openskydive_bridge"
         sys.path.insert(0, str(package.parent))
         from openskydive_bridge import speech_detect as module
@@ -109,7 +125,7 @@ def worker(dll):
         for _ in range(count):
             for kind in KINDS:
                 start = perf_counter_ns()
-                trace = replay(factories[kind], pcm, dll is not None)
+                trace = replay(factories[kind], pcm, dll is not None or layout is not None)
                 times[kind].append(perf_counter_ns() - start)
                 require(trace == targets[kind], "Changed speech trace")
                 if kind not in signatures:
@@ -149,6 +165,12 @@ def timings(raw, phase, count, signatures):
                 and all(type(t) is int and 0 < t < 20_000_000_000 for t in samples), "Invalid timing")
         result[kind] = dict(samples=samples, median=median(samples), p95=sorted(samples)[ceil(.95 * count) - 1])
     return result
+
+
+def layout_command(home, layout):
+    env, argv = command(home, None)
+    argv.extend(["--layout", layout])
+    return env, argv
 
 
 def audio_contract():
@@ -227,6 +249,7 @@ def main():
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--reference", action="store_true")
     choice.add_argument("--rust", type=Path, metavar="DLL")
+    choice.add_argument("--layout", choices=("wheel", "detached"))
     parser.add_argument("--out", type=Path, required=True, help="New JSON report")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
@@ -235,8 +258,8 @@ def main():
     BUILD.mkdir(parents=True, exist_ok=True)
     require(args.out.parent.is_dir() and args.out.suffix.lower() == ".json" and not args.out.exists(),
             "Choose a new JSON path")
-    variant = "reference" if args.reference else "rust"
-    data = asyncio.run(trial(args.rust, sample))
+    variant = args.layout or ("reference" if args.reference else "rust")
+    data = asyncio.run(trial(args.layout, sample, layout_command) if args.layout else trial(args.rust, sample))
     with args.out.open("x", encoding="utf-8") as output:
         json.dump(dict(variant=variant, **data), output, indent=2)
         output.write("\n")
@@ -246,7 +269,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) in (2, 3) and sys.argv[1] == "--worker":
+        if len(sys.argv) == 4 and sys.argv[1:3] == ["--worker", "--layout"]:
+            worker(None, sys.argv[3])
+        elif len(sys.argv) in (2, 3) and sys.argv[1] == "--worker":
             worker(Path(sys.argv[2]) if len(sys.argv) == 3 else None)
         else:
             main()

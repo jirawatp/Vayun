@@ -14,12 +14,12 @@ mod app;
 mod portable;
 #[cfg(all(windows, feature = "portable-demo"))]
 pub use app::demo_window::run as run_portable;
-mod decision;
 pub mod backend;
 pub mod bar_spot;
 pub mod brain;
 #[cfg(windows)]
 mod bridge_job;
+mod decision;
 pub mod dev_home;
 pub mod doctor;
 pub mod esc_esc;
@@ -36,10 +36,10 @@ pub mod login_env;
 mod login_item;
 mod mascot_sheet;
 pub mod mcp_mode;
-mod native_agent;
 mod mcp_native;
-pub mod notes;
 pub mod model_ref;
+mod native_agent;
+pub mod notes;
 pub mod permissions;
 pub mod providers;
 pub mod remote;
@@ -47,6 +47,8 @@ pub mod ring;
 pub mod running_apps;
 pub mod settings;
 pub mod shortcuts;
+#[cfg(any(test, windows))]
+mod speech_resources;
 #[cfg(any(test, windows))]
 mod task_policy;
 pub mod tracker;

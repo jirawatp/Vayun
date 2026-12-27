@@ -11,6 +11,7 @@ $Options = @('--config', 'src-tauri/tauri.vision-win.conf.json', '--config', 'sr
 if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json', '--config', 'src-tauri/tauri.driver-win.conf.json'
+    $Options += '--config', 'src-tauri/tauri.speech-libs-win.conf.json'
     $Python = Join-Path $Root 'build/runtime/python.exe'
     & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" prior-stage --speech
     if ($LASTEXITCODE) { throw "Windows driver or speech staging inputs are invalid." }

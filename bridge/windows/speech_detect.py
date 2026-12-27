@@ -16,7 +16,7 @@ RATE = 16_000
 BLOCK_MS = 20
 BLOCK_BYTES = 640
 _HERE = Path(__file__).resolve().parent
-_API = _HERE.parent / "runtime/Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-c-api.dll"
+_API = _HERE.parent / "windows-speech/lib/sherpa-onnx-c-api.dll"
 _LIMIT = 1024 * 1024
 
 

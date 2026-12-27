@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../build/windows-speech/lib/sherpa-onnx-c-api.dll": "bridge/windows-speech/lib/sherpa-onnx-c-api.dll",
+      "../build/windows-speech/lib/onnxruntime.dll": "bridge/windows-speech/lib/onnxruntime.dll"
+    }
+  }
+}

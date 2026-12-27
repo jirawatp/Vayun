@@ -18,33 +18,23 @@ const BROKEN_SPEECH: &str = "The installed speech runtime is incomplete. Reinsta
 // The package uses the Rust adapters and the two x64 DLLs pinned in
 // native/speech/src/loader.rs. The loader verifies their digests on use.
 // A status refresh only reads metadata. Release-built files vary in size.
-const SPEECH_FILES: &[(&str, Option<u64>)] = &[
-    ("openskydive_bridge/local_words.py", None),
-    ("openskydive_bridge/speech_detect.py", None),
-    ("openskydive_bridge/voice_decide.py", None),
-    ("openskydive_bridge/voice_numbers.py", None),
-    ("openskydive_bridge/vayun_speech.dll", None),
-    (
-        "runtime/Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-c-api.dll",
-        Some(5_864_960),
-    ),
-    (
-        "runtime/Lib/site-packages/sherpa_onnx/lib/onnxruntime.dll",
-        Some(17_799_168),
-    ),
+const SPEECH_FILES: &[&str] = &[
+    "openskydive_bridge/local_words.py",
+    "openskydive_bridge/speech_detect.py",
+    "openskydive_bridge/voice_decide.py",
+    "openskydive_bridge/voice_numbers.py",
+    "openskydive_bridge/vayun_speech.dll",
 ];
 
 fn speech_installed(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    SPEECH_FILES.iter().all(|&(name, size)| {
-        dir.join(name).symlink_metadata().is_ok_and(|m| {
-            m.is_file()
-                && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
-                && m.len() > 0
-                && size.is_none_or(|expected| expected == m.len())
+    crate::speech_resources::installed(dir)
+        && SPEECH_FILES.iter().all(|name| {
+            dir.join(name)
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 && m.len() > 0)
         })
-    })
 }
 
 struct Layout {
@@ -146,6 +136,14 @@ mod tests {
     use std::fs;
     use std::time::Instant;
 
+    fn speech_files() -> impl Iterator<Item = (&'static str, Option<u64>)> {
+        SPEECH_FILES.iter().map(|&file| (file, None)).chain(
+            crate::speech_resources::DLLS
+                .iter()
+                .map(|&(file, size)| (file, Some(size))),
+        )
+    }
+
     fn fixture() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
         let runtime = tmp.path().join("runtime");
@@ -155,7 +153,7 @@ mod tests {
             fs::write(dir.join("__init__.py"), []).unwrap();
         }
         fs::write(runtime.join("python.exe"), []).unwrap();
-        for &(relative, size) in SPEECH_FILES {
+        for (relative, size) in speech_files() {
             let path = tmp.path().join(relative);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::File::create(path).unwrap().set_len(size.unwrap_or(1)).unwrap();
@@ -181,8 +179,9 @@ mod tests {
                 problem: None
             }
         );
+        fs::create_dir_all(binding.parent().unwrap()).unwrap();
         fs::write(binding, b"old package").unwrap();
-        for &(relative, size) in SPEECH_FILES {
+        for (relative, size) in speech_files() {
             let path = dir.join(relative);
             fs::remove_file(&path).unwrap();
             let blocked = layout();

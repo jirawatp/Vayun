@@ -250,11 +250,18 @@ and a copy of the previous development program and its bridge modules
 in `build/vision/beforeVoicePlayback`. These copies contain no recordings.
 
 The Windows build uses the same package registry for the pinned Sherpa
-2.0.4 wheels. The C API and ONNX Runtime DLLs remain in the app.
-The retired Python binding, its sources and bytecode, and the unused
-C++ API DLL are removed on upgrade. During development, generated copies
-of these files are archived in `build/speech/retired` by content hash.
-No user cache, recording or locally downloaded model is archived.
+2.0.4 wheels. The two pinned C API and ONNX Runtime libraries move from
+the Python package into `bridge/windows-speech/lib` in the full Windows app.
+The installer removes the old DLL copies, Python binding, its sources
+and bytecode, and the unused C++ API DLL on upgrade. The loader verifies
+both files on use. No new network access or voice permissions are needed.
+
+The build places the pair in `build/windows-speech/lib` and archives
+retired generated files in `build/speech/retired` by content hash.
+Offline comparisons store counts and timings in `build/speech-layout`.
+The previous development binary and bridge modules are kept in
+`build/vision/beforeSpeechLayout`. No user cache, recording or locally
+downloaded model is archived.
 
 The Windows package excludes the Linux X11 and Apple silicon MLX
 modules. An upgrade removes only their old bundled copies from the

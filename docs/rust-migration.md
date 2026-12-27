@@ -20,7 +20,7 @@ build until every performance and resource gate passes.
 
 Use the path taken by each task to judge progress. The installed
 `07b38d43` package contains 108 first-party Python sources and the
-[development build](../qa/windows-runtime/voice-playback.md) contains 98.
+[development build](../qa/windows-runtime/speech-layout.md) contains 98.
 Twelve were omitted and two were added. Some retained names are
 adapters over Rust. These counts exclude the runtime and are not
 a percentage of features migrated.
@@ -106,10 +106,16 @@ readiness before activation. A checkout keeps the Python package for
 development and other platforms.
 
 The build uses the wheel for its pinned libraries. It first checks the
-checkout and then [retires the Python bindings](../scripts/prepare_windows_speech.py)
-from the two Windows build trees. The installed application is unchanged
-until an upgrade. See [offline voice checks](../qa/windows-runtime/speech.md)
-for measured paths and missing real-model evidence.
+checkout and then [stages both DLLs](../scripts/prepare_windows_speech.py)
+in `bridge/windows-speech/lib`, outside the embedded interpreter. A
+[separate resource map](../src-tauri/tauri.speech-libs-win.conf.json)
+ships the libraries only in full Windows packages. The Python adapter
+passes the native path to Rust. Setup and Doctor use a [shared file
+check](../src-tauri/src/speech_resources.rs) and still verify the live
+session dependencies. An older wheel cannot substitute for a missing DLL.
+See the [layout comparison](../qa/windows-runtime/speech-layout.md)
+and [offline voice checks](../qa/windows-runtime/speech.md) for measured
+paths and missing real-model evidence.
 
 ### Spoken commands on Windows
 

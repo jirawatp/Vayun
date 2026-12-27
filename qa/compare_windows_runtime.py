@@ -6,6 +6,7 @@ previously pruned Windows stages. The native grid stage also accepts the
 first vision package as a baseline. Match the six driver files across
 the wheel and standalone layouts, counting each once as retained.
 Count the retired Python speech bindings only on a transition to the native DLL.
+Match the two speech libraries by content across runtime and standalone layouts.
 Reject partial or mixed file sets.
 Only enumerate package inputs and staged source modules. Ignore personal additions
 in the installed profile. Do not execute the application or a helper.
@@ -14,6 +15,7 @@ in the installed profile. Do not execute the application or a helper.
 import argparse
 from collections import Counter
 from functools import lru_cache
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -121,14 +123,15 @@ def driver_files(runtime, *, installed=False):
 
 SITE = Path("Lib/site-packages")
 SHERPA = SITE / "sherpa_onnx"
+SPEECH = "windows-speech"
 SPEECH_DLL = Path("bridge/openskydive_bridge/vayun_speech.dll")
 SPEECH_OVERLAP = SPEECH_DLL.with_name("voice_overlap.py")
 SPEECH_ADAPTERS = {SPEECH_DLL.with_name(name) for name in ("speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py")}
-SPEECH_KEPT = {
-    *(SHERPA / name for name in RETAINED),
+SPEECH_METADATA = {
     SITE / "sherpa_onnx-2.0.4.dist-info/METADATA",
     SITE / "sherpa_onnx_core-2.0.4.dist-info/METADATA",
 }
+SPEECH_KEPT = SPEECH_METADATA | {SHERPA / name for name in RETAINED}
 SPEECH_RETIRED = {SHERPA / name for name in RETIRED}
 
 
@@ -146,32 +149,80 @@ def speech_files(root, candidates):
     return found
 
 
+def speech_entries(directory):
+    if not stat.S_ISDIR(checked(directory).lstat().st_mode):
+        raise ValueError("Invalid speech directory")
+    return {item.name for item in directory.iterdir()}
+
+
+def speech_payload(runtime):
+    """Normalize the standalone pair to its former names for the layout checks."""
+    folder = runtime.parent / SPEECH
+    if os.path.lexists(folder):
+        # A previous install or build can leave empty Python directories.
+        # Refuse any remaining files, including unexpected extension modules.
+        package = runtime / SHERPA
+        if os.path.lexists(package):
+            names = speech_entries(parent_dir(runtime, SHERPA))
+            if names - {"lib", "__pycache__"} or any(speech_entries(package / name) for name in names):
+                raise ValueError("Duplicate or mixed speech locations")
+        if (speech_entries(folder) != {"lib"}
+                or speech_entries(folder / "lib") != {Path(name).name for name in RETAINED}):
+            raise ValueError("Incomplete or unexpected standalone speech files")
+        libraries = speech_files(folder, (Path(name) for name in RETAINED))
+        if len(libraries) != len(RETAINED):
+            raise ValueError("Incomplete standalone speech libraries")
+        metadata = speech_files(runtime, SPEECH_METADATA)
+        return metadata | {SHERPA / name for name in libraries}, SPEECH
+    return speech_files(runtime, SPEECH_KEPT | SPEECH_RETIRED), "runtime"
+
+
+def speech_fingerprints(runtime, area):
+    folder = runtime.parent / SPEECH if area == SPEECH else runtime / SHERPA
+    result = {}
+    for name in RETAINED:
+        size = length(folder, Path(name))
+        if not 0 < size <= 32 * 1024 * 1024:
+            raise ValueError("Invalid speech library size")
+        with (folder / name).open("rb") as stream:
+            result[name] = size, file_digest(stream, "sha256").digest()
+    return result
+
+
 def speech_transition(before, after, runtime):
-    """Identify the DLL addition and the later removal of the Python overlap helper."""
+    """Account separately for the adapter, overlap helper and detached libraries."""
     resources = SPEECH_KEPT | SPEECH_RETIRED
     legacy = SPEECH_ADAPTERS | {SPEECH_OVERLAP}
     current = SPEECH_ADAPTERS | {SPEECH_DLL}
     modules = legacy | current
     previous = speech_files(before, modules)
     staged = speech_files(after, modules)
-    old = speech_files(before / "bridge/runtime", resources)
-    new = speech_files(after / "bridge/runtime", resources)
-    source = speech_files(runtime, resources)
+    old, old_area = speech_payload(before / "bridge/runtime")
+    new, area = speech_payload(after / "bridge/runtime")
+    source, source_area = speech_payload(runtime)
     if not (previous or staged or old or new or source):
-        return False, False
+        return False, False, None
     # Early native releases still shipped voice_overlap.py. Only the installed
     # baseline may have both files. A staged native update must remove it.
     if previous not in (legacy, modules, current) or staged not in (legacy, current):
         raise ValueError("Incomplete speech adapters")
     had_native = SPEECH_DLL in previous
     native = SPEECH_DLL in staged
-    if had_native and not native:
+    if (had_native and not native) or (old_area == SPEECH and area != SPEECH):
         raise ValueError("Incompatible speech downgrade")
-    if old != (SPEECH_KEPT if had_native else resources):
+    if old != (SPEECH_KEPT if had_native else resources) or (old_area == SPEECH and previous != current):
         raise ValueError("Incomplete or mixed speech baseline")
-    if new != (SPEECH_KEPT if native else resources) or source != new:
+    if new != (SPEECH_KEPT if native else resources) or (source, source_area) != (new, area):
         raise ValueError("Incomplete or mixed speech package input or staging")
-    return native and not had_native, SPEECH_OVERLAP in previous and SPEECH_OVERLAP not in staged
+    moved = None
+    if area == SPEECH:
+        pair = speech_fingerprints(after / "bridge/runtime", area)
+        if pair != speech_fingerprints(runtime, source_area):
+            raise ValueError("Standalone speech content differs from package input")
+        if pair != speech_fingerprints(before / "bridge/runtime", old_area):
+            raise ValueError("Retained speech content differs from baseline")
+        moved = old_area, sum(size for size, _ in pair.values())
+    return native and not had_native, SPEECH_OVERLAP in previous and SPEECH_OVERLAP not in staged, moved
 
 
 def compare(before, after, runtime, *, before_pruned=False):
@@ -223,7 +274,13 @@ def compare(before, after, runtime, *, before_pruned=False):
 
     added = library.copy() if vision and not had_vision else set()
     retired = helpers.copy() if vision and not had_vision else set()
-    new_speech, retired_overlap = speech_transition(before, after, runtime)
+    new_speech, retired_overlap, moved = speech_transition(before, after, runtime)
+    if moved:
+        # Only the metadata remains in the ordinary runtime walk.
+        speech_area, size = moved
+        old[speech_area] += size
+        new[SPEECH] += size
+        counts["retained"] += len(RETAINED)
     if new_speech:
         added.add(SPEECH_DLL)
     if retired_overlap:

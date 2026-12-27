@@ -72,14 +72,13 @@ print(f"The agent runtime is ready: {sys.prefix}")
 VOICE_MODULES = ("websockets", "sherpa_onnx", "numpy", "certifi", "opencc")
 if sys.platform == "win32" or (sys.platform == "darwin" and platform.machine() == "arm64"):
     for name in VOICE_MODULES:
-        # The checkout still uses the Python wheel. On Windows the installed
-        # namespace directory contains just the two C libraries.
+        # The checkout uses the wheel. The package has no Sherpa namespace.
         if name == "sherpa_onnx" and staged_windows:
             if not os.environ.get("VAYUN_CHECK_SCREEN_STREAM"):
                 from openskydive_bridge import speech_detect
                 speech_detect.check_native()
-            if importlib.util.find_spec("sherpa_onnx.lib._sherpa_onnx") is not None:
-                sys.exit("Retired Python speech extension in the Windows runtime")
+            if importlib.util.find_spec("sherpa_onnx") is not None:
+                sys.exit("Retired Sherpa package in the Windows runtime")
             continue
         try:
             importlib.import_module(name)

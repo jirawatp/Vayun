@@ -1,4 +1,4 @@
-"""Keep only Sherpa's pinned C API and ONNX Runtime in Windows builds.
+"""Stage Sherpa's pinned C API and ONNX Runtime outside the Python tree.
 
 The wheel still supplies licenses and native libraries. Never modify the
 checkout environment or an installed app. Old build inputs are preserved
@@ -13,6 +13,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path("Lib/site-packages/sherpa_onnx")
+NATIVE = Path("windows-speech")
 RETAINED = ("lib/onnxruntime.dll", "lib/sherpa-onnx-c-api.dll")
 HASHES = {
     RETAINED[0]: "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25",
@@ -33,6 +34,8 @@ def plain(path):
 
 
 def directory(root, path, *, create=False):
+    if not root.is_absolute() or not stat.S_ISDIR(plain(root).st_mode):
+        raise ValueError("Invalid speech staging root")
     current = root
     for part in path.relative_to(root).parts:
         if part in ("", ".", ".."):
@@ -56,55 +59,69 @@ def digest(path):
     return h.hexdigest()
 
 
-def inspect_tree(root, base, allow_old):
+def inspect_tree(root, base, *, legacy):
     directory(root, base)
-    found = set()
-    for rel in ("", "lib", "__pycache__"):
+    folders = ("lib", "__pycache__") if legacy else ("lib",)
+    found = {}
+    for rel in ("", *folders):
         folder = base / rel
         if not folder.exists():
             continue
         for path in folder.iterdir():
             info = plain(path)
             name = path.relative_to(base).as_posix()
-            if name in ("lib", "__pycache__") and stat.S_ISDIR(info.st_mode):
+            if name in folders and stat.S_ISDIR(info.st_mode):
                 continue
-            if not stat.S_ISREG(info.st_mode) or name not in (*RETAINED, *RETIRED):
+            if name not in RETAINED and not (legacy and name in RETIRED):
                 raise ValueError("Unexpected speech package entry")
-            found.add(name)
-    old = found.intersection(RETIRED)
-    if old and not allow_old:
-        raise ValueError("Retired Sherpa bindings found")
-    if not set(RETAINED) <= found or any(digest(base / name) != HASHES[name] for name in RETAINED):
-        raise ValueError("Sherpa 2.0.4 Windows x64 libraries missing or changed")
-    return [(base / name, digest(base / name)) for name in sorted(old)]
+            found[name] = digest(path)
+            if name in RETAINED and (info.st_nlink != 1 or found[name] != HASHES[name]):
+                raise ValueError("Linked or changed Sherpa 2.0.4 Windows x64 library")
+    return found
 
 
 def prepare(root, *, check):
-    source = root / "build/runtime" / PACKAGE
-    stage = root / "src-tauri/target/release/bridge/runtime" / PACKAGE
-    directory(root, stage)
-    old = inspect_tree(root, source, not check)
-    if check or stage.exists():
-        old += inspect_tree(root, stage, not check)
+    # Validate both trees and all archive destinations before changing either.
+    # A first build has no Tauri output. A repeated build may have a fresh
+    # wheel alongside detached libraries, or have stopped between the two moves.
+    moves, cleanup = [], []
+    build = root / "build"
+    for home in (build, root / "src-tauri/target/release/bridge"):
+        old = home / "runtime" / PACKAGE
+        native = home / NATIVE
+        prior = inspect_tree(root, old, legacy=True)
+        current = inspect_tree(root, native, legacy=False)
+        if check and old.exists():
+            raise ValueError("Legacy Sherpa namespace in Windows runtime")
+        if check or home == build or prior or native.exists():
+            if not set(RETAINED) <= prior.keys() | current.keys():
+                raise ValueError("Sherpa 2.0.4 Windows x64 libraries missing")
+        for name, fingerprint in prior.items():
+            path = old / name
+            target = native / name if name in RETAINED else build / "speech/retired" / fingerprint / path.name
+            directory(root, target.parent)
+            if os.path.lexists(target) and digest(target) != fingerprint:
+                raise ValueError("Conflicting Windows speech resource")
+            moves.append((path, target, fingerprint))
+        if old.exists():
+            cleanup.extend((old / "__pycache__", old / "lib", old))
     if check:
         return
-    # Reject a conflicting or redirected backup before retiring either copy.
-    moves = []
-    for path, fingerprint in old:
-        backup = directory(root, root / "build/speech/retired" / fingerprint, create=True) / path.name
-        if os.path.lexists(backup) and digest(backup) != fingerprint:
-            raise ValueError("Unexpected speech backup")
-        moves.append((path, backup, fingerprint))
-    for path, backup, fingerprint in moves:
+    for path, target, fingerprint in moves:
+        directory(root, path.parent)
         if digest(path) != fingerprint:
             raise ValueError("Speech build input changed")
-        if os.path.lexists(backup):
-            if digest(backup) != fingerprint:
-                raise ValueError("Speech backup changed")
-            path.unlink()  # identical copy retained in the build archive
+        directory(root, target.parent, create=True)
+        if os.path.lexists(target):
+            if digest(target) != fingerprint:
+                raise ValueError("Speech destination changed")
+            path.unlink()  # identical verified copy retained
         else:
-            path.rename(backup)
-    print(f"Archived {len(moves)} retired speech files outside package roots")
+            path.rename(target)
+    for folder in cleanup:
+        if os.path.lexists(directory(root, folder)):
+            folder.rmdir()  # only the known, now empty package directories
+    print(f"Detached or archived {len(moves)} Windows speech files")
 
 
 if __name__ == "__main__":
