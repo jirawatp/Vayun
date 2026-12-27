@@ -2,7 +2,7 @@
 //! and reports a task the dead process left unfinished.
 
 #[cfg(all(test, windows))]
-mod demo_bench;
+pub(crate) mod demo_bench;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

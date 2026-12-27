@@ -50,6 +50,8 @@ const HIDE_MASCOT: &str = "hide-mascot";
 const WELCOME: &str = "welcome";
 const ESCAPE: &str = "Escape";
 
+#[cfg(all(test, windows, feature = "native-drive"))]
+mod drive_bench;
 mod handoff;
 mod scope_epoch;
 #[cfg(all(windows, feature = "portable-demo"))]
@@ -394,12 +396,21 @@ fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
         let dir = bridge_dir(app.path().resource_dir().ok());
         return Some(crate::native_agent::private_drive::launch(&dir, name));
     }
-    if !foreground_drive(&settings, demo, policy) {
+    foreground_launch(&settings, demo, policy, || bridge_dir(app.path().resource_dir().ok()))
+}
+
+fn foreground_launch(
+    settings: &Settings,
+    demo: bool,
+    policy: bool,
+    directory: impl FnOnce() -> PathBuf,
+) -> Option<Invocation> {
+    if !foreground_drive(settings, demo, policy) {
         return None;
     }
-    let dir = bridge_dir(app.path().resource_dir().ok());
+    let dir = directory();
     // A Drive worker has no model service. It only needs the packaged driver.
-    let mut invocation = crate::native_agent::invocation(&dir, &settings, false, false);
+    let mut invocation = crate::native_agent::invocation(&dir, settings, false, false);
     invocation.env.clear();
     Some(invocation)
 }

@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 use std::sync::{atomic::Ordering, Arc};
 
-fn reference_bridge(selective: bool) -> Invocation {
+pub(crate) fn reference_bridge(selective: bool) -> Invocation {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = manifest.join("target/release/bridge");
     assert!(dir.is_absolute() && !dir.join(".venv").exists());

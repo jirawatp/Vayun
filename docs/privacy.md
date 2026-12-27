@@ -259,6 +259,9 @@ both files on use. No new network access or voice permissions are needed.
 The build places the pair in `build/windows-speech/lib` and archives
 retired generated files in `build/speech/retired` by content hash.
 Offline comparisons store counts and timings in `build/speech-layout`.
+The [offline Drive test](../qa/bench_quiet_drive.py) uses a temporary
+profile and records synthetic timings and process counters in
+`build/quiet-drive`. It sends no step to a device or model.
 The previous development binary and bridge modules are kept in
 `build/vision/beforeSpeechLayout`. No user cache, recording or locally
 downloaded model is archived.
