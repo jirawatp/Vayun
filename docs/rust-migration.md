@@ -69,6 +69,15 @@ extensions and NumPy and Sherpa ONNX linker libraries. The Windows
 the executable separately from its dependencies. Keep an installed runtime separate from a development
 `.venv`. See [measurements and checks](../qa/windows-runtime/drive.md).
 
+### Windows Dictation
+
+When the selected voice is Dictation and the microphone is on, the WebView
+supplies text to eligible foreground Drive and scripted Demo tasks. They can
+use Rust directly. The worker gets no audio device, and an active or pending
+Cloud voice request keeps its original route. The same restrictions apply to
+Private mode, policy, early start and background input. Real Handoff planner
+selection is unchanged. See the [offline comparisons](../qa/windows-runtime/dictation.md).
+
 ### Local preview from the Windows overlay
 
 Set `VAYUN_LOCAL_PREVIEW=1` on the desktop process to try the Rust

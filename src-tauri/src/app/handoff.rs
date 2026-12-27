@@ -262,6 +262,17 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
     None
 }
 
+// Only scripted tasks have the same behaviour for typed and locally
+// dictated requests. Keep the real planner eligibility checks unchanged.
+fn overlay_settings(core: &Core, fake: bool) -> Settings {
+    let settings = core.store.load();
+    if fake || settings.model.is_demo() {
+        super::foreground_profile(settings, || core.agent.duplex.requested_or_active())
+    } else {
+        settings
+    }
+}
+
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let route = configured();
     if route == Routing::Legacy {
@@ -270,8 +281,8 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let overlay = app.clone();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     let agent = agent.with_overlay(move |command, pending_mode| {
-        let settings = overlay.state::<Core>().store.load();
         let fake = demo_from_env();
+        let settings = overlay_settings(&overlay.state::<Core>(), fake);
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
             let flag = preview.as_deref()?;
             if pending_mode.is_some() || !preview_profile(&settings, fake, Some(flag)) {
@@ -283,9 +294,10 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     });
     let handle = app.clone();
     agent.with_handoff(move |command| {
-        let settings = handle.state::<Core>().store.load();
+        let fake = demo_from_env();
+        let settings = overlay_settings(&handle.state::<Core>(), fake);
         let dir = bridge_dir(handle.path().resource_dir().ok());
-        select(&dir, &settings, demo_from_env(), route, command)
+        select(&dir, &settings, fake, route, command)
     })
 }
 

@@ -264,8 +264,50 @@ pub(crate) fn scripted_drive(
     })
 }
 
+/// WebView dictation supplies text to the bar. Only the control routes below
+/// may use this profile. It is never saved, used for cloud planning, or passed
+/// to an interpreter. Preserve the existing route for a live voice session.
+fn local_dictation(settings: &Settings) -> bool {
+    cfg!(all(windows, feature = "native-drive"))
+        && settings.mic_on
+        && settings.voice_source == Some(VoiceSource::Dictation)
+        && settings.voice_on != Some(true)
+        && !settings.voice_approvals
+        && settings.brain().is_none()
+        && !settings.early_start
+        && !settings.private_mode
+        && !settings.background_input
+}
+
+pub(crate) fn foreground_profile(mut settings: Settings, live: impl FnOnce() -> bool) -> Settings {
+    if local_dictation(&settings) && !live() {
+        // An invocation is restricted when the *worker* needs a microphone.
+        // Dictation stays with the WebView and never grants a device to Rust.
+        settings.mic_on = false;
+    }
+    settings
+}
+
+fn defer_dictation(agent: &Agent, settings: &Settings, fake: bool) -> bool {
+    if !local_dictation(settings)
+        || std::env::var_os("VAYUN_NATIVE_AGENT").is_some()
+        || std::env::var_os("VAYUN_TASK_POLICY").is_some()
+        || !native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
+        || agent.duplex.requested_or_active()
+    {
+        return false;
+    }
+    let worker = Settings { mic_on: false, ..settings.clone() };
+    if fake || settings.model.is_demo() {
+        handoff::defer_overlay(&worker, fake)
+    } else {
+        foreground_drive(&worker, false, false)
+    }
+}
+
 fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
-    let settings = app.state::<Core>().store.load();
+    let core = app.state::<Core>();
+    let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
     let demo = demo_from_env();
     let policy = std::env::var_os("VAYUN_TASK_POLICY").is_some();
     if demo || settings.model.is_demo() {
@@ -330,7 +372,10 @@ fn start_bridge(app: &AppHandle) {
 fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
     // Check before Agent::start constructs an invocation and looks up credentials.
     // Agent::send reads current settings and starts the bridge on first use.
-    if !defer_bridge(settings, env_fake) && !handoff::defer_overlay(settings, env_fake) {
+    if !defer_bridge(settings, env_fake)
+        && !handoff::defer_overlay(settings, env_fake)
+        && !defer_dictation(agent, settings, env_fake)
+    {
         agent.start(|invocation| has_what_it_needs(settings, invocation));
     }
 }
@@ -3089,6 +3134,57 @@ mod tests {
         assert_eq!(recv()["outcome"], "stopped");
         assert_eq!(recv()["type"], "stopped");
         assert!(!agent.is_busy());
+    }
+
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn only_local_dictation_can_supply_text_without_worker_audio() {
+        let mic = Settings {
+            mic_on: true,
+            voice_source: Some(VoiceSource::Dictation),
+            mcp_enabled: true,
+            ..configured_model()
+        };
+        let active = foreground_profile(mic.clone(), || true);
+        assert_eq!(active, mic);
+        assert!(!foreground_drive(&active, false, false));
+        let worker = foreground_profile(mic.clone(), || false);
+        assert!(mic.mic_on);
+        assert_eq!(worker, Settings { mic_on: false, ..mic.clone() });
+        assert!(foreground_drive(&worker, false, false));
+        assert!(!foreground_drive(&worker, false, true));
+        let launch = crate::native_agent::invocation(std::path::Path::new("absent"), &worker, false, false);
+        assert_eq!(launch.args, ["--native-agent"]);
+        let agent = Agent::new(|| panic!("unexpected interpreter discovery"), Arc::new(|_| {}));
+        prepare_bridge(&agent, &mic, false);
+        agent.restart();
+        prepare_bridge(&agent, &mic, false);
+        let demo = Settings { model: crate::model_ref::ModelRef::demo(), ..mic.clone() };
+        prepare_bridge(&agent, &demo, false);
+        agent.duplex.request();
+        assert!(!defer_dictation(&agent, &mic, false));
+        let listening = foreground_profile(mic.clone(), || agent.duplex.requested_or_active());
+        assert_eq!(listening, mic);
+        assert!(agent.duplex.stop());
+        assert!(defer_dictation(&agent, &mic, false));
+        let start = serde_json::json!({"dir":"command","type":"start","mode":"act","task":"t","text":"Demo"});
+        for live in [false, true] {
+            let profile = foreground_profile(demo.clone(), || live);
+            assert_eq!(scripted_drive(&profile, false, false, None).is_some(), !live);
+            assert_eq!(handoff::ui_demo(&profile, false, &start, None).is_some(), !live);
+        }
+        for excluded in [
+            Settings { voice_source: None, ..mic.clone() },
+            Settings { voice_source: Some(VoiceSource::OpenAi), ..mic.clone() },
+            Settings { voice_on: Some(true), ..mic.clone() },
+            Settings { voice_approvals: true, ..mic.clone() },
+            Settings { early_start: true, ..mic.clone() },
+            Settings { private_mode: true, ..mic.clone() },
+            Settings { background_input: true, ..mic.clone() },
+        ] {
+            assert_eq!(foreground_profile(excluded.clone(), || panic!("not a candidate")), excluded);
+            assert!(!foreground_drive(&excluded, false, false));
+        }
     }
 
     #[test]

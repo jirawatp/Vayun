@@ -95,7 +95,11 @@ fn exercise(drive: bool) {
     ] {
         assert!(std::env::var_os(key).as_deref() == Some(home.as_os_str()));
     }
+    let dictation = std::env::var_os("VAYUN_BENCH_DICTATION").is_some_and(|v| v == "1");
+    assert!(!dictation || !portable);
     let settings = Settings {
+        mic_on: dictation,
+        voice_source: dictation.then_some(crate::settings::VoiceSource::Dictation),
         mcp_enabled: drive,
         ..Settings::default()
     };
@@ -128,9 +132,13 @@ fn exercise(drive: bool) {
     } else if drive {
         agent.with_drive(move || {
             if reference {
+                if dictation {
+                    assert!(crate::app::scripted_drive(&settings, false, false, None).is_none());
+                }
                 return None;
             }
-            let launch = crate::app::scripted_drive(&settings, false, false, None).expect("no native Demo Drive");
+            let profile = crate::app::foreground_profile(settings.clone(), || false);
+            let launch = crate::app::scripted_drive(&profile, false, false, None).expect("no native Demo Drive");
             assert!(crate::native_agent::selected(&launch));
             assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
             assert_eq!(launch.args, ["--native-agent", "--fake", "--demo-drive"]);
@@ -139,9 +147,13 @@ fn exercise(drive: bool) {
     } else {
         agent.with_overlay(move |command, mode| {
             if reference {
+                if dictation {
+                    assert!(crate::app::ui_demo(&settings, false, command, mode).is_none());
+                }
                 return None;
             }
-            let launch = crate::app::ui_demo(&settings, false, command, mode).expect("demo was not admitted");
+            let profile = crate::app::foreground_profile(settings.clone(), || false);
+            let launch = crate::app::ui_demo(&profile, false, command, mode).expect("demo was not admitted");
             assert!(crate::native_agent::selected(&launch) && launch.env.is_empty());
             for marker in ["--fake", "--ui-demo", "--confirm-all"] {
                 assert!(launch.args.iter().any(|arg| arg == marker));

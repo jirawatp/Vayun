@@ -95,6 +95,13 @@ fn encode(frame: &Frame) -> String {
 }
 
 impl Duplex {
+    /// A pending request becomes a stream under this same lock in voice_ready.
+    /// An initial voice-off greeting can precede the reply to the request.
+    pub(crate) fn requested_or_active(&self) -> bool {
+        let active = self.active.lock().unwrap();
+        active.is_some() || self.requested.load(Ordering::Acquire)
+    }
+
     pub fn request(&self) {
         self.requested.store(true, Ordering::Release);
     }
@@ -226,6 +233,31 @@ mod tests {
     const ON: &str = r#"{"dir":"event","type":"voice_ready"}"#;
     const OFF: &str = r#"{"dir":"event","type":"live_voice","on":false}"#;
     const AUDIO: &str = r#"{"dir":"event","type":"voice_audio","pcm":"AQA="}"#;
+
+    #[test]
+    fn voice_snapshot_tracks_a_pending_request_a_fake_stream_and_revocation() {
+        let device = Duplex::default();
+        let send: SendLine = Arc::new(|_| panic!("no device or audio expected"));
+        assert!(!device.requested_or_active());
+        device.request();
+        device.receive(OFF, send.clone()); // A new bridge's greeting preserves the pending switch.
+        assert!(device.requested_or_active());
+        {
+            // Simulate voice_ready's handover without starting capture or playback threads.
+            let mut active = device.active.lock().unwrap();
+            assert!(device.requested.swap(false, Ordering::AcqRel));
+            *active = Some(Stream::default());
+        }
+        assert!(device.requested_or_active());
+        device.receive(OFF, send.clone());
+        assert!(!device.requested_or_active());
+        device.request();
+        device.receive(r#"{"type":"live_voice","on":false,"reason":"declined"}"#, send);
+        assert!(!device.requested_or_active());
+        device.request();
+        assert!(device.stop());
+        assert!(!device.requested_or_active());
+    }
 
     #[test]
     fn permission_failure_requires_a_fresh_request_and_never_opens_a_real_device() {

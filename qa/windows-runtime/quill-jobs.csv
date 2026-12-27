@@ -1,0 +1,8 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T11:05:03,quill-tests,passed,10,1920,48.2,34.20,1679.6
+2026-12-27T11:06:33,quill-host,passed,10,1920,86.6,86.81,1449.3
+2026-12-27T11:06:55,quill-bar-reference,passed,10,1920,14.4,1.88,99.3
+2026-12-27T11:07:42,quill-bar-rust,passed,10,1920,12.9,1.28,65.3
+2026-12-27T11:08:25,quill-drive-reference,passed,10,1920,8.0,1.91,100.7
+2026-12-27T11:09:05,quill-drive-rust,passed,10,1920,6.9,1.12,64.6
+2026-12-27T11:10:50,quill-scripts,passed,10,1920,89.4,88.19,139.1

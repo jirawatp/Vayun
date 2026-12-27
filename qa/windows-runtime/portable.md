@@ -46,6 +46,21 @@ The cap was 10% CPU and 1,920 MiB aggregate commit, with one build job and one t
 This comparison excludes WebView and tray startup, real speech, GPU, network and the installed app.
 The sample is too small to establish tail latency or qualify the full release against both baselines.
 
+## Package check
+
+The archived local staging folder contained 754 files and 47,693,771 bytes,
+including 699 Python source files. The new preview contains six files and
+14,477,227 bytes. Total size fell by 33,216,544 bytes. The executable itself
+grew from 11,643,904 to 11,878,400 bytes. The old folder predates the README
+and launcher and was inspected statically. The comparison includes other
+build changes and refreshed license notices.
+
+Before each packaged check, QA required exact byte equality with the reviewed
+local release build. The final single launch of `--check-demo` verified two
+approvals, two skips, rejection of a stale approval and stop on a third task.
+The nested job accounted for just the checker and the executable. The
+disposable home directory stayed empty.
+
 Final executable SHA-256 `f82a8bb492065d196a3e198fe24998d420c29c5ae73324cc4b489fd9d86a2eea`.
 The job log retains a Clippy failure for nested control flow, fixed before the final
 build, and a failing regression test for Ctrl+Y intercepting Redo. The last job
