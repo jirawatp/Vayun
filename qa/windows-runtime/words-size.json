@@ -1,0 +1,31 @@
+{
+  "before_bytes": {
+    "runtime": 492569209,
+    "vayun.exe": 13570560,
+    "vayun-mcp.exe": 2975744,
+    "THIRD_PARTY_LICENSES.txt": 2567188,
+    "LICENSE": 11560,
+    "NOTICE": 584,
+    "openskydive_bridge": 1719004,
+    "screen-stream-win": 30720
+  },
+  "after_bytes": {
+    "windows-driver": 1082540,
+    "vayun.exe": 14127104,
+    "vayun-mcp.exe": 2975744,
+    "THIRD_PARTY_LICENSES.txt": 2618542,
+    "LICENSE": 11560,
+    "NOTICE": 584,
+    "runtime": 482050093,
+    "openskydive_bridge": 2167534,
+    "screen-stream-win": 30720
+  },
+  "counts": {
+    "retained": 33361,
+    "added": 4,
+    "removed": 44
+  },
+  "before_sum": 513444569,
+  "after_sum": 505064421,
+  "change_bytes": -8380148
+}

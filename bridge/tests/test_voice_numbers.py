@@ -32,6 +32,8 @@ def test_conflicting_values(texts):
     ("请看一下账号", "检查账号"),
     ("用计算器算9加1", "算一下三加五"),
     ("打开第一个文件", "打开文件2"),
+    ("转账号10.00", "金额10"),
+    ("accountransfer 10.00", "account 10.00"),
     ("", ""),
 ])
 def test_equivalent_or_not_sensitive(texts):

@@ -291,6 +291,8 @@ class CompareWindowsRuntime(unittest.TestCase):
         for app, native, size in ((self.before, before_native, 3), (self.after, after_native, 7)):
             put(app, MODULES / "speech_detect.py", size)
             put(app, MODULES / "local_words.py", size + 2)
+            put(app, MODULES / "voice_decide.py", 5)
+            put(app, MODULES / "voice_numbers.py", 3)
             if native:
                 put(app, SPEECH_DLL, 29 if app == self.before else 31)
         for root, native in ((self.before / "bridge/runtime", before_native),
@@ -305,25 +307,25 @@ class CompareWindowsRuntime(unittest.TestCase):
         self.installed_bundle()
         self.speech()
         result = self.compare()
-        self.assertEqual(result["counts"], {"retained": 22, "removed": 44, "added": 4})
-        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (431, 245, -186))
+        self.assertEqual(result["counts"], {"retained": 24, "removed": 44, "added": 4})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (439, 253, -186))
         self.assertEqual(result["before_bytes"]["runtime"], 35 + 48 + 210)
         self.assertEqual(result["after_bytes"]["runtime"], 1 + 48)
-        self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116 + 16 + 31)
+        self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116 + 16 + 8 + 31)
 
     def test_unchanged_speech_layouts_never_charge_a_second_migration(self):
         put(self.after, PROBE, 3)
         self.speech(after_native=False)
         legacy = self.compare()
-        self.assertEqual(legacy["counts"], {"retained": 34, "removed": 4, "added": 1})
-        self.assertEqual((legacy["before_sum"], legacy["after_sum"]), (284, 285))
+        self.assertEqual(legacy["counts"], {"retained": 36, "removed": 4, "added": 1})
+        self.assertEqual((legacy["before_sum"], legacy["after_sum"]), (292, 293))
         for root in (self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime):
             for name in SPEECH_RETIRED:
                 (root / name).unlink()
         self.speech(before_native=True)
         native = self.compare()
-        self.assertEqual(native["counts"], {"retained": 15, "removed": 4, "added": 1})
-        self.assertEqual((native["before_sum"], native["after_sum"]), (103, 106))
+        self.assertEqual(native["counts"], {"retained": 17, "removed": 4, "added": 1})
+        self.assertEqual((native["before_sum"], native["after_sum"]), (111, 114))
         self.speech(before_native=True, after_native=False)
         (self.after / SPEECH_DLL).unlink()
         with self.assertRaisesRegex(ValueError, "speech"):
@@ -344,7 +346,7 @@ class CompareWindowsRuntime(unittest.TestCase):
         put(self.after, PROBE, 3)
         self.speech()
         required = [app / MODULES / name for app in (self.before, self.after)
-                    for name in ("speech_detect.py", "local_words.py")]
+                    for name in ("speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py")]
         required.append(self.after / SPEECH_DLL)
         for root in (self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime):
             required.extend(root / name for name in SPEECH_KEPT)

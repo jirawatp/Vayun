@@ -47,6 +47,30 @@ async def asked(words=PAY, spotter=None):
     return app, agent
 
 
+async def test_failed_readback_cannot_leave_an_unseen_request_waiting_for_yes(monkeypatch):
+    from openskydive_bridge import live_voice
+
+    def invalid(_):
+        raise ValueError("Unrepresentable number")
+
+    monkeypatch.setattr(live_voice, "read_back", invalid)
+    agent = Steerable([("Reading", "app.read()")] * 3, step_delay=SLOW)
+    app = App(agent, backend=Responds)
+    try:
+        await app.voice_on()
+        await app.start()
+        await app.speak()
+        await app.backend.says(once(PAY), call("steer", text=PAY), LiveEvent("turn_done"))
+        assert app.live._unchecked is None
+        assert app.session._arbiter.paused
+        assert app.of("voice_alert")[-1].fields["text"] == live_voice.SAY_AGAIN
+        await app.speak("yes")
+        await app.backend.says(LiveEvent("turn_done"))
+        assert not agent.steered and app.session._arbiter.paused
+    finally:
+        await app.session.close()
+
+
 async def test_a_number_heard_once_is_read_back_and_the_task_waits():
     app, agent = await asked()
     said = [s for s in app.backend.sent if s[0] == "respond"]
@@ -69,7 +93,7 @@ async def test_a_clear_yes_gives_the_task_the_words_and_it_goes_on(reply):
     await app.session.close()
 
 
-@pytest.mark.parametrize("answer", ["no", "continue", "is that right?", "what is the weather", "yes but no"])
+@pytest.mark.parametrize("answer", ["no", "continue", "is that right?", "what is the weather", "yes but no", "yes ไม่", "yes؟"])
 async def test_anything_but_a_clear_yes_keeps_it_paused(answer):
     app, agent = await asked()
     await app.speak(answer)

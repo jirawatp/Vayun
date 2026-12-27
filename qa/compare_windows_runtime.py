@@ -122,7 +122,7 @@ def driver_files(runtime, *, installed=False):
 SITE = Path("Lib/site-packages")
 SHERPA = SITE / "sherpa_onnx"
 SPEECH_DLL = Path("bridge/openskydive_bridge/vayun_speech.dll")
-SPEECH_ADAPTERS = {SPEECH_DLL.with_name(name) for name in ("speech_detect.py", "local_words.py")}
+SPEECH_ADAPTERS = {SPEECH_DLL.with_name(name) for name in ("speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py")}
 SPEECH_KEPT = {
     *(SHERPA / name for name in RETAINED),
     SITE / "sherpa_onnx-2.0.4.dist-info/METADATA",

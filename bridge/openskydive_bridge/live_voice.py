@@ -2192,8 +2192,20 @@ class LiveVoice:
         """The question that the user is asked before anything goes on, if one is, and how the model is told to ask it."""
         if name in TAKES_TEXT and turn.one_hearing and needs_checking(heard) and not self._stop_after(turn) \
                 and not self._echo(turn):
-            if self._check_number(turn, name, words, heard):
-                return read_back(in_digits(heard)), CHECK_NUMBERS
+            try:
+                prompt = self._check_number(turn, name, words, heard)
+            except (ValueError, OSError, AttributeError, OverflowError):
+                # No number was shown. The next sentence must not confirm this request.
+                self._unchecked = None
+                turn.keep_hold = turn.loss_told = True
+                if self._hands.running():
+                    self._hands.pause()
+                    self._block_continue(turn)
+                retry = SAY_AGAIN_ZH if _SYLLABLE.search(heard) else SAY_AGAIN
+                self._alert(retry)
+                return retry, "The request is paused. Ask for a new request. {question}"
+            if prompt is not None:
+                return prompt, CHECK_NUMBERS
         elif question is not None:
             self._ask_which(turn, heard, question)
         return question, CLARIFY
@@ -2209,22 +2221,29 @@ class LiveVoice:
     def _numbers_differ(turn: _Turn, heard: str, model_text: str, quoted: bool) -> bool:
         """Whether the hearings of a request differ in a number. The ear's quote may leave out some of the numbers: it is a
         part of the transcript."""
-        if quoted:
-            return quote_differs(model_text, heard) or numbers_conflict(*map(in_digits, (turn.local_words, heard)))
-        return numbers_conflict(*map(in_digits, (turn.local_words, heard, model_text)))
+        try:
+            if quoted:
+                return quote_differs(model_text, heard) or numbers_conflict(*map(in_digits, (turn.local_words, heard)))
+            return numbers_conflict(*map(in_digits, (turn.local_words, heard, model_text)))
+        except (ValueError, OSError, AttributeError, OverflowError):
+            return True  # Unable to establish agreement.
 
-    def _check_number(self, turn: _Turn, name: str, words: str, heard: str) -> bool:
-        """A long number that was heard once: whether it is asked about. Muted, it is shown and the request goes on."""
+    def _check_number(self, turn: _Turn, name: str, words: str, heard: str) -> str | None:
+        """Show the number once. Only a displayed question may wait for an answer."""
+        self._unchecked = None
         if not self.sound:
             self._alert(heard_once(in_digits(heard)))
-            return False
-        turn.asking = turn.asked = turn.keep_hold = turn.checking = True
-        self._unchecked = (turn.n, turn.task_epoch, name, words)
-        self._alert(read_back(in_digits(heard)))
+            return None
+        prompt = read_back(in_digits(heard))
+        if not prompt:
+            raise ValueError("Missing number confirmation")
         if self._hands.running():
             self._hands.pause()  # a sentence that began its task holds nothing by itself
             self._block_continue(turn)  # "continue" is no yes
-        return True
+        self._alert(prompt)
+        turn.asking = turn.asked = turn.keep_hold = turn.checking = True
+        self._unchecked = (turn.n, turn.task_epoch, name, words)
+        return prompt
 
     def _ask_which(self, turn: _Turn, heard: str, question: str) -> None:
         turn.asked = turn.keep_hold = True
@@ -2623,11 +2642,13 @@ class LiveVoice:
     def _more_heard_here(turn: "_Turn", heard: str) -> bool:
         """Whether this machine heard clearly more than the cloud did: its transcript or, with none, the quote that a
         resume rests on. The quote may leave out a polite word or two ("yes please continue")."""
-        if heard:
-            return vd.syllables(turn.local_words) >= vd.syllables(heard) + 2
         ear = turn.intent or {}
         quote = str(ear.get("evidence") or "") if ear.get("kind") == RESUME else ""
-        return bool(quote) and vd.syllables(turn.local_words) >= vd.syllables(quote) + 3
+        if not (heard or quote):
+            return False
+        local, remote = vd.syllables(turn.local_words), vd.syllables(heard or quote)
+        # Missing lengths cannot establish that all the user's words were heard.
+        return min(local, remote) < 0 or local >= remote + (2 if heard else 3)
 
     def _undelivered(self, said: "_Turn", ended: "_Turn") -> None:
         """The task was paused because ``said`` delivered nothing: the panel and the bar say so, with its words. A task

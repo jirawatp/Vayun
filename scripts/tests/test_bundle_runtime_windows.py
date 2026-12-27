@@ -30,7 +30,7 @@ def windows_sources():
     bridge = SCRIPTS.parent / "bridge"
     for path in (bridge / "openskydive_bridge").glob("*.py"):
         if path.stem not in WINDOWS_OMITTED:
-            yield bridge / "windows" / path.name if path.name in {"pixels.py", "same_control.py", "speech_detect.py", "local_words.py"} else path
+            yield bridge / "windows" / path.name if path.name in {"pixels.py", "same_control.py", "speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py"} else path
 
 
 class WindowsRuntime(unittest.TestCase):
@@ -93,7 +93,7 @@ class WindowsRuntime(unittest.TestCase):
             expected["../" + path.relative_to(root).as_posix()] = f"bridge/openskydive_bridge/{path.name}"
         self.assertEqual(windows, expected)
         self.assertEqual(len(set(windows.values()) - {None}), 99)
-        for name in ("pixels.py", "same_control.py", "speech_detect.py", "local_words.py"):
+        for name in ("pixels.py", "same_control.py", "speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py"):
             self.assertTrue((source / name).is_file())
             self.assertNotIn(f"../bridge/openskydive_bridge/{name}", windows)
             self.assertEqual(windows[f"../bridge/windows/{name}"], f"bridge/openskydive_bridge/{name}")
@@ -110,7 +110,7 @@ class WindowsRuntime(unittest.TestCase):
         stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
         self.assertIn(f"'--config', 'src-tauri/{config}'", stage.split("if ($WithRuntime)", 1)[0])
         self.assertLess(stage.index("native/speech/Cargo.toml"), stage.index("npm run tauri"))
-        for name in ("speech_detect.py", "local_words.py"):
+        for name in ("speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py"):
             self.assertIn(f"'{name}' = 'bridge/windows/{name}'", stage)
         self.assertIn("'vayun_speech.dll' = 'build/speech/release/vayun_speech.dll'", stage)
         installer = (SCRIPTS / "build-exe.ps1").read_text(encoding="utf-8")
@@ -315,12 +315,16 @@ class WindowsRuntime(unittest.TestCase):
         speech = ModuleType("openskydive_bridge.speech_detect")
         speech.check_native = Mock()
         words = ModuleType("openskydive_bridge.local_words")
+        policy = ModuleType("openskydive_bridge.voice_decide")
+        numbers = ModuleType("openskydive_bridge.voice_numbers")
+        policy.check_native = Mock()
+        package.voice_decide, package.voice_numbers = policy, numbers
         package.speech_detect, package.local_words = speech, words
         package.pixels, package.same_control = pixels, controls
         check = str(SCRIPTS / "check_runtime.py")
         flag = "VAYUN_CHECK_SCREEN_STREAM"
         with tempfile.TemporaryDirectory() as folder, patch.dict(
-                sys.modules, {module.__name__: module for module in (package, probe, pixels, controls, speech, words)}):
+                sys.modules, {module.__name__: module for module in (package, probe, pixels, controls, speech, words, policy, numbers)}):
             root = Path(folder)
             source = root / "openskydive_bridge"
             source.mkdir()
@@ -329,6 +333,8 @@ class WindowsRuntime(unittest.TestCase):
             controls.__file__ = str(source / "same_control.py")
             speech.__file__ = str(source / "speech_detect.py")
             words.__file__ = str(source / "local_words.py")
+            policy.__file__ = str(source / "voice_decide.py")
+            numbers.__file__ = str(source / "voice_numbers.py")
             for name in WINDOWS_OMITTED:
                 sys.modules.pop(f"openskydive_bridge.{name}", None)
             with patch.object(sys, "prefix", str(root / "runtime")), patch.dict(os.environ, {flag: ""}):
@@ -336,13 +342,14 @@ class WindowsRuntime(unittest.TestCase):
                     pixels.check_native.reset_mock()
                     controls.check_native.reset_mock()
                     speech.check_native.reset_mock()
+                    policy.check_native.reset_mock()
                     os.environ[flag] = value
                     with patch.object(sys, "platform", platform), self.assertRaisesRegex(SystemExit, "reached"):
                         runpy.run_path(check)
-                    for adapter in (pixels, controls, speech):
+                    for adapter in (pixels, controls, speech, policy):
                         self.assertEqual(adapter.check_native.call_count, int(platform == "win32" and value == "1"))
                 with patch.object(sys, "platform", "win32"):
-                    for adapter in (pixels, controls, speech):
+                    for adapter in (pixels, controls, speech, policy):
                         with self.subTest(adapter=adapter.__name__):
                             adapter.check_native.side_effect = RuntimeError("incompatible library")
                             with self.assertRaisesRegex(RuntimeError, "incompatible library"):

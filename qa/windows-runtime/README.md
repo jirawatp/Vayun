@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [local speech processing](speech.md),
+See [spoken commands and number confirmation](voice-policy.md),
+[local speech processing](speech.md),
 [text-only local Dry run](dry-plan.md),
 [the standalone Windows driver](driver-split.md),
 [Rust target and area checks](region-checks.md),

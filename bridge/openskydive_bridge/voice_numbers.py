@@ -203,13 +203,16 @@ def is_yes(words: str) -> bool:
     left to the voice model, which does not know that a number is being asked about: a question, a digit, a no or any
     other word makes it no yes."""
     text = _plain(words).replace("\u2019", "'").strip()
-    if "?" in text or re.search(r"[吗呢么嘛][\W_]*$", text) or any(ch.isdigit() for ch in text):
+    if any(q in text for q in "?¿؟") or re.search(r"[吗呢么嘛][\W_]*$", text) or any(ch.isdigit() for ch in text):
         return False
     han = "".join(_HAN.findall(text))
     if han:
         if re.search(r"[^\W\d_]", _HAN.sub(" ", text)):
             return False  # mixed languages
         return _only(re.sub("[啊呀的哦噢]", "", han), _YES_ZH, _YES_TOO_ZH, "")
+    # Never drop an unrecognized denial when extracting the English words.
+    if any(not ch.isascii() and ch.isalnum() for ch in text):
+        return False
     return _only(" ".join(w for w in re.findall(r"[a-z']+", text) if w not in _BESIDE), _YES, _YES_TOO, " ")
 
 

@@ -142,7 +142,7 @@ def timings(raw, phase, count, signatures):
     data = json.loads(raw[len(RESULT):])
     require(type(data) is dict and data.keys() == {"phase", "ns", "fingerprints"}
             and data["phase"] == phase and data["fingerprints"] == signatures
-            and type(data["ns"]) is dict and data["ns"].keys() == set(KINDS), "Unexpected result")
+            and type(data["ns"]) is dict and data["ns"].keys() == signatures.keys(), "Unexpected result")
     result = {}
     for kind, samples in data["ns"].items():
         require(type(samples) is list and len(samples) == count
@@ -151,12 +151,19 @@ def timings(raw, phase, count, signatures):
     return result
 
 
-async def exercise(process, launch, sample, read_job):
+def audio_contract():
+    pcm = fixture()
+    signatures = {kind: fingerprint(*expected(kind, pcm)) for kind in KINDS}
+    return dict(trace="speech_pcm", blocks=len(pcm), pcm_sha256=sha256(b"".join(pcm)).hexdigest(),
+                fingerprints=signatures)
+
+
+async def exercise(process, launch, sample, read_job, contract):
     stream = process.stdout
     require(await line(stream) == READY, "Missing worker greeting")
     ready = elapsed(launch)
-    pcm = fixture()
-    signatures = {kind: fingerprint(*expected(kind, pcm)) for kind in KINDS}
+    spec = contract()
+    signatures = spec["fingerprints"]
     roots = {process.pid: None}
     phases, snapshots = {}, {}
     previous = 0
@@ -190,15 +197,14 @@ async def exercise(process, launch, sample, read_job):
     await check_job(read_job, snapshots["warm"]["console"], finished=True)
     close_ms = elapsed(start)
     require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
-    return dict(trace="speech_pcm", blocks=len(pcm), pcm_sha256=sha256(b"".join(pcm)).hexdigest(),
-                fingerprints=signatures, ready_ms=ready, launch_through_first_trial_ms=first_trial,
+    return dict(**spec, ready_ms=ready, launch_through_first_trial_ms=first_trial,
                 phases=phases, snapshots=snapshots, close_ms=close_ms, leftover_processes=0)
 
 
-async def trial(rust, sample):
+async def trial(rust, sample, launch_worker=command, contract=audio_contract):
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         home = Path(tmp)
-        env, argv = command(home, rust)
+        env, argv = launch_worker(home, rust)
         read_job = worker_job()
         start = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
@@ -207,7 +213,7 @@ async def trial(rust, sample):
         created = elapsed(start)
         try:
             async with asyncio.timeout(20):
-                report = await exercise(process, start, sample, read_job)
+                report = await exercise(process, start, sample, read_job, contract)
             require(not any(home.iterdir()), "Unexpected worker files")
             return dict(process_create_ms=created, **report)
         finally:

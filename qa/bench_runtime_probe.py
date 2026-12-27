@@ -48,7 +48,7 @@ def stage_candidate(home):
     require(catalog.is_file() and not catalog.is_symlink(), "Missing catalogue")
     shutil.copyfile(catalog, dest / catalog.name)
     adapters = {"pixels.py", "same_control.py"}
-    speech = {"speech_detect.py", "local_words.py"}
+    speech = {"speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py"}
     for key, target in resources.items():
         if not isinstance(target, str) or not target.startswith(prefix):
             continue

@@ -20,7 +20,7 @@ build until every performance and resource gate passes.
 
 Use the path taken by each task to judge progress. The installed
 `07b38d43` package contains 108 first-party Python sources and the
-[development build](../qa/windows-runtime/speech.md) contains 99.
+[development build](../qa/windows-runtime/voice-policy.md) contains 99.
 Eleven were omitted and two were added. Some retained names are
 adapters over Rust. These counts exclude the runtime and are not
 a percentage of features migrated.
@@ -31,7 +31,7 @@ a percentage of features migrated.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo tasks. Local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
-| [Local speech](#local-speech-on-windows) | Rust processes audio through the native model libraries. The Python session still handles interpretation and communication. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [intent decisions and readback](#spoken-commands-on-windows). The Python session still talks to providers and applies the decisions. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
 ### What still requires Python on Windows
@@ -55,8 +55,8 @@ Track the remaining routes directly before removing the runtime.
    local and hosted Handoff, voice, and follow-ups separately.
 2. For Windows speech, compare transcripts and the timing of holds with
    the existing command and Silero models. Verify interruption and session
-   cleanup. Move realtime sessions, command interpretation and provider
-   connections off the remaining Python worker. Optional vision inference
+   cleanup. Move the remaining turn handling, Unicode normalization,
+   OpenCC conversion and realtime provider connections off Python. Optional vision inference
    also needs a native route.
 3. Retire the interpreter discovery and runtime checks only after replacing
    their work. Inspect all files, loaded libraries and child processes for
@@ -75,7 +75,7 @@ onset and default 500 ms quiet interval. The recognizer keeps the
 The DLL opens the [Sherpa 2.0.4 C API](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/sherpa-onnx/c-api/c-api.h)
 and ONNX Runtime directly after checking file sizes and SHA-256. These
 are external native dependencies. The release still uses a Python
-session and two Windows adapters. Constructing an inactive voice session
+session and four Windows adapters. Constructing an inactive voice session
 does not load the speech DLL. The floor and energy detectors create
 their listeners on first feed. Model-backed detectors still check
 readiness before activation. A checkout keeps the Python package for
@@ -86,6 +86,28 @@ checkout and then [retires the Python bindings](../scripts/prepare_windows_speec
 from the two Windows build trees. The installed application is unchanged
 until an upgrade. See [offline voice checks](../qa/windows-runtime/speech.md)
 for measured paths and missing real-model evidence.
+
+### Spoken commands on Windows
+
+The Windows session sends intent tags, speech transcripts, evidence,
+the local hearing and pause and question state to the [Rust table](../native/speech/src/policy.rs).
+The result is an action and a reason. The session checks the question
+owner and task again before acting. An echo cannot grant permission,
+a quiet answer cannot allow an action and a stop during an unpaused
+task only pauses it. A spoken resume cannot undo a pause button.
+
+Rust also checks [numbers](../native/speech/src/numbers.rs), keeps
+account zeros, handles [unfinished spoken scales](../native/speech/src/uppercase.rs)
+and compares the local and remote hearings. The [Windows bridge](../bridge/windows/voice_numbers.py)
+still supplies Unicode normalization and the existing OpenCC converter.
+The [second adapter](../bridge/windows/voice_decide.py) preserves the
+session's argument and result types. Neither adapter executes the result.
+The two older Python implementations stay in the development checkout.
+
+The [offline comparison](../qa/windows-runtime/voice-policy.md) checks
+the decision table and text handling independently of model accuracy.
+Live session orchestration, transcript collection, provider events,
+hold lifetimes and executing a confirmed request still require Python.
 
 ### Standalone Windows driver
 

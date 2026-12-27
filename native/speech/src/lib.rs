@@ -6,6 +6,12 @@
 mod abi;
 pub mod detector;
 #[cfg(windows)]
+mod intent_abi;
+#[cfg(windows)]
 mod loader;
+pub mod numbers;
+pub mod policy;
 #[cfg(windows)]
 pub mod sherpa;
+pub mod uppercase;
+mod words;

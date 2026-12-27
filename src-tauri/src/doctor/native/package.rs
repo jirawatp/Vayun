@@ -26,6 +26,8 @@ const BRIDGE: &[&str] = &[
     "openskydive_bridge/driver.py",
     "openskydive_bridge/local_words.py",
     "openskydive_bridge/speech_detect.py",
+    "openskydive_bridge/voice_decide.py",
+    "openskydive_bridge/voice_numbers.py",
     "openskydive_bridge/vayun_speech.dll",
     "openskydive_bridge/screen_stream.py",
     "openskydive_bridge/pixel_types.py",
@@ -340,8 +342,14 @@ pub(in crate::doctor) mod tests {
         assert_eq!(bridge(dir), Ok(()));
         assert_eq!(inspect(dir), Ok(()));
         put(&binding, b"stale Python package");
-        let adapters = ["local_words.py", "speech_detect.py", "vayun_speech.dll"]
-            .map(|name| (dir.join("openskydive_bridge").join(name), 1));
+        let adapters = [
+            "local_words.py",
+            "speech_detect.py",
+            "voice_numbers.py",
+            "voice_decide.py",
+            "vayun_speech.dll",
+        ]
+        .map(|name| (dir.join("openskydive_bridge").join(name), 1));
         for (path, bytes) in adapters
             .into_iter()
             .chain(SPEECH_DLLS.iter().map(|&(name, n)| (site.join(name), n)))

@@ -21,6 +21,8 @@ const BROKEN_SPEECH: &str = "The installed speech runtime is incomplete. Reinsta
 const SPEECH_FILES: &[(&str, Option<u64>)] = &[
     ("openskydive_bridge/local_words.py", None),
     ("openskydive_bridge/speech_detect.py", None),
+    ("openskydive_bridge/voice_decide.py", None),
+    ("openskydive_bridge/voice_numbers.py", None),
     ("openskydive_bridge/vayun_speech.dll", None),
     (
         "runtime/Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-c-api.dll",

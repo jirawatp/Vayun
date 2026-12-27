@@ -106,7 +106,13 @@ choose, for example `GEMINI_API_KEY` for Gemini; see [Setup](#setup).
 
 Every change to cloud voice is checked against this rule.
 
-- **One table decides what a sentence does** (`voice_decide.decide` in `bridge/openskydive_bridge/voice_decide.py`,
+- **Confirming a number** requires an unambiguous answer. For example,
+  “yes ไม่” contains a Thai refusal and cannot confirm a readback.
+  The same applies to a question containing `?`, `¿` or `؟`. If Vayun cannot
+  prepare the readback it asks for a new request and keeps the task paused.
+  A later “yes” cannot submit the failed request.
+- **One table decides what a sentence does** ([Rust in the Windows package](../native/speech/src/policy.rs),
+  `voice_decide.decide` in `bridge/openskydive_bridge/voice_decide.py` in the checkout,
   RFC v2, the user's decision of 2026-12-21). The ear (the cloud voice model) has one tool, `intent`: what kind of
   thing you said (request, change, answer, stop, pause, resume, cancel_queued, question, chat, ack, unclear) and
   your own words it rests on (`evidence`), which must be found in the transcript. The kind routes; what runs is

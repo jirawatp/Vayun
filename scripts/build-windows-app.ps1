@@ -71,6 +71,8 @@ try {
     $NativeResources = @{
         'speech_detect.py' = 'bridge/windows/speech_detect.py'
         'local_words.py' = 'bridge/windows/local_words.py'
+        'voice_decide.py' = 'bridge/windows/voice_decide.py'
+        'voice_numbers.py' = 'bridge/windows/voice_numbers.py'
         'vayun_speech.dll' = 'build/speech/release/vayun_speech.dll'
         'pixel_types.py' = 'bridge/openskydive_bridge/pixel_types.py'
         'pixels.py' = 'bridge/windows/pixels.py'

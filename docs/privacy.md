@@ -229,6 +229,17 @@ creates no audio or transcript files. Voice permissions and the cloud
 provider's existing audio and text handling still apply. This library
 does not make a Cloud voice session local.
 
+The same Windows library checks spoken commands, recent playback text,
+numbers, confirmation answers and local pause state. These inputs and
+the result stay in the existing process. An OpenCC conversion, when
+needed for a comparison, runs locally. The policy has no file, audio
+device, network or desktop input interface. Its bridge exchanges at most
+64 KiB per input request. A failed comparison cannot authorize a step.
+The existing live voice sharing and history settings still apply.
+The local development checks use synthetic words and report timing,
+memory and fixed test fingerprints in `build/voice-policy`. They do
+not collect a microphone recording or the user's spoken commands.
+
 The Windows build uses the same package registry for the pinned Sherpa
 2.0.4 wheels. The C API and ONNX Runtime DLLs remain in the app. Only
 the retired Python binding, its sources and bytecode, and the unused
