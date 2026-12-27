@@ -1,10 +1,12 @@
 # Windows Phase 1 measurements
 
-See the [offline Windows diagnostic comparison](diagnostics.md), the
+See the [101-module package and Desktop checks](iris-package.md), the
+[Thai follow-up experiment](reply-language.md), the
+[offline Windows diagnostic comparison](diagnostics.md), the
 [local follow-up comparison](follow-up.md), the
 [one-app refusal check](private-drive.md), the
 [local visual request comparison](visual-agent.md) and the
-[full staged package and Demo comparison](visual-package.md) for the
+[earlier 104-module package](visual-package.md) for the
 latest Windows checks. These experiments leave the installed app unchanged.
 
 The installed reference was built from `07b38d43`. The experiments use a

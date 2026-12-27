@@ -73,7 +73,9 @@ the legacy `doctor.py`, Linux X11, shell checks and RapidOCR support
 (`textedit_save.py`) and the Apple silicon MLX backend (`gui_actor_mlx.py`)
 from the [package resource map](../src-tauri/tauri.windows.conf.json), portable
 preview and upgrade directory. The Windows build checks every staged
-module against the expected list. The checkout retains the reference
+module against the expected list. The [101-module package comparison](../qa/windows-runtime/iris-package.md)
+covers the Windows payload and two isolated Demo runs per desktop.
+The checkout retains the reference
 implementations for other systems, Python development environments and
 offline comparisons. Fresh Windows runtime builds also omit CPython test
 extensions and NumPy and Sherpa ONNX linker libraries. The Windows
