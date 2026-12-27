@@ -59,9 +59,8 @@ from .app_selector import DESCRIPTION as APP_DESCRIPTION
 from .app_selector import ambiguous, explain, selector
 from .plan_steps import app_handle
 from .point_check import check_code, new_mark, parse, with_local_text
-from .same_control import Control, buttons_corner, control, differs, quoted, seen, touches
 from .frame_source import SHELL_COVER_PREFIX, FrameSource, Refused, missing
-from .region_guard import grid, outside
+from .same_control import Control, buttons_corner, control, differs, grid, outside, quoted, seen, touches
 from .watch_area import (COVER_SEND_MAX, FIRST_FRAME_WAIT, GRACE, OPEN_AGAIN, AreaClicker, _no_paths, _pasted, _tries,
                          _window_part, area_preview, cover_now)
 from .window_frames import Frame, frame_from_result, unusable, window_of

@@ -5,8 +5,20 @@
 mod abi;
 pub mod appearance;
 pub mod block;
+pub mod control;
+pub mod grid;
+pub mod labels;
 
 pub type Rect = [i32; 4];
+
+/// A normalized OCR label, with a second form that masks decimal runs.
+/// The adapter supplies both forms using the existing Unicode rules.
+#[derive(Debug, Clone, Copy)]
+pub struct Line<'a> {
+    pub text: &'a str,
+    pub kind: &'a str,
+    pub rect: Rect,
+}
 const MAX_PIXELS: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Copy)]

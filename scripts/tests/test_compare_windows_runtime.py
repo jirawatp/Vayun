@@ -171,6 +171,72 @@ class CompareWindowsRuntime(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pixel files in staging"):
             self.compare()
 
+    def stage_controls(self):
+        self.stage_vision()
+        put(self.before, MODULES / "same_control.py", 31)
+        put(self.before, MODULES / "region_guard.py", 37)
+        put(self.after, MODULES / "same_control.py", 41)
+
+    def first_vision_baseline(self):
+        for name in ("doctor.py", "textedit_save.py", "shell_ui.py", "screen_text.py",
+                     "appearance.py", "color_block.py"):
+            (self.before / MODULES / name).unlink()
+        put(self.before, PROBE, 2)
+        put(self.before, MODULES / "pixel_types.py", 23)
+        put(self.before, MODULES / "vayun_vision.dll", 25)
+
+    def test_control_stage_charges_each_retired_helper_to_the_pre_vision_baseline(self):
+        self.stage_controls()
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 10, "removed": 7, "added": 3})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (127, 123, -4))
+        self.assertEqual(result["before_bytes"]["openskydive_bridge"], 120)
+        self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116)
+
+        # A comparison to the original 100-module stage still includes the grid helper.
+        put(self.after, MODULES / "region_guard.py", 43)
+        prior = self.compare()
+        self.assertEqual(prior["counts"], {"retained": 11, "removed": 6, "added": 3})
+        self.assertEqual((prior["before_sum"], prior["after_sum"]), (127, 166))
+        (self.after / MODULES / "region_guard.py").unlink()
+        for name in ("doctor.py", "textedit_save.py", "shell_ui.py", "screen_text.py"):
+            (self.before / MODULES / name).unlink()
+        put(self.before, PROBE, 2)
+        split = self.compare()
+        self.assertEqual(split["counts"], {"retained": 11, "removed": 3, "added": 2})
+        self.assertEqual((split["before_sum"], split["after_sum"], split["change_bytes"]), (119, 123, 4))
+
+    def test_100_to_99_keeps_both_adapters_and_the_resized_dll(self):
+        self.stage_controls()
+        self.first_vision_baseline()
+        for pruned in (False, True):
+            result = self.compare(before_pruned=pruned)
+            self.assertEqual(result["counts"], {"retained": 13, "removed": 1})
+            self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (137, 123, -14))
+            self.assertEqual(result["before_bytes"]["openskydive_bridge"], 130)
+            self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116)
+
+    def test_control_stage_rejects_partial_or_stale_files(self):
+        self.stage_controls()
+        self.first_vision_baseline()
+        for app, name in ((self.before, "region_guard.py"), (self.before, "same_control.py"),
+                          (self.after, "same_control.py")):
+            with self.subTest(app=app.name, name=name):
+                (app / MODULES / name).unlink()
+                with self.assertRaisesRegex(ValueError, "control files"):
+                    self.compare()
+                put(app, MODULES / name, 0)
+                with self.assertRaisesRegex(ValueError, "Empty control"):
+                    self.compare()
+                put(app, MODULES / name)
+        put(self.after, MODULES / "region_guard.py")
+        with self.assertRaisesRegex(ValueError, "stale control"):
+            self.compare()
+        (self.after / MODULES / "region_guard.py").unlink()
+        (self.before / MODULES / "vayun_vision.dll").unlink()
+        with self.assertRaisesRegex(ValueError, "pixel files in the baseline"):
+            self.compare()
+
     def test_pre_split_comparisons_keep_both_previous_baselines(self):
         put(self.after, DOCTOR, 7)
         for name in ("x11.py", "gui_actor_mlx.py"):

@@ -16,6 +16,20 @@ for each phase. Record the before and after measurements as development
 proceeds. Tune performance after functional migration. Keep the installed
 build until every performance and resource gate passes.
 
+### What still requires Python on Windows
+
+The native MCP server can discover tools without Python. The task selected
+after discovery determines which runtime is required. The Windows bridge
+source count excludes the interpreter and third-party dependencies.
+Track the remaining routes directly before removing the runtime.
+
+| Area | What keeps Python in the Windows package |
+|---|---|
+| Desktop driver | The [Rust driver client](../src-tauri/src/native_agent/desktop.rs) locates the C# helper under `runtime/Lib/site-packages`. Both workers need a shared location independent of the interpreter. |
+| Agent, Drive and Handoff | [Task selection](../src-tauri/src/agent.rs) can still select a process for unsupported profiles and follow-ups. [Handoff](../src-tauri/src/app/handoff.rs) enables only a subset by default. The [general worker](../bridge/openskydive_bridge/__main__.py) still runs Jiuwen or Classic, including actions beyond the native preview. |
+| Voice and live sessions | [Local transcription](../bridge/openskydive_bridge/local_words.py), [speech detection](../bridge/openskydive_bridge/speech_detect.py), [live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker and its dependencies. |
+| Diagnostics and distribution | [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) still check Python components. The [runtime build](../scripts/bundle-runtime.ps1) provides them. Remove the interpreter, extension modules and fallback paths together and verify a clean Windows installation without Python. |
+
 ### Windows portable Demo
 
 The [standalone preview](building.md#windows-demo-preview) has a separate entry point and
@@ -106,17 +120,22 @@ both a Rust library and a DLL for the remaining task worker. Its safe
 Rust functions operate on RGB buffers without knowing about a desktop
 or interpreter. A separate [adapter](../bridge/windows/pixels.py) takes
 the place of the checkout's pixel implementation in the Windows package.
-The Windows manifest lists 100 Python modules. It omits `appearance.py`
-and `color_block.py` and adds `pixel_types.py` for shared value types and
-decoding. A checkout and other platforms retain the Pillow implementations.
+The Windows manifest lists 99 Python modules. It omits `appearance.py`,
+`color_block.py` and `region_guard.py`. It maps the Windows
+[control adapter](../bridge/windows/same_control.py) to `same_control.py`
+and uses `pixel_types.py` for shared value types, decoding and recognition
+coordinates. A checkout and other platforms retain the Pillow implementations.
 
 The package's `pixel_check` uses Rust to count and bound differences.
 The `watch_and_click` tool uses it for control shape, tone and the
 agreed block's colour, geometry, uniqueness and overlap with text.
-Area tracking, OCR, input monitoring, consent and click dispatch are
-still separate checks. The Python orchestrator and decoder are still
-needed for those paths. The Windows release script verifies the staged
-adapter, shared value types and DLL. See [offline comparisons](../qa/windows-runtime/vision-library.md).
+It also compares the control's position, label, row and window context,
+joins changed blocks within or around the agreed area, and flags new text.
+Recognition, decoding, orchestration, input monitoring, consent and click
+dispatch remain separate. Windows packaging checks both adapters, the
+shared value types and the versioned library. See the
+[pixel comparison](../qa/windows-runtime/vision-library.md) and
+[control and area comparison](../qa/windows-runtime/region-checks.md).
 The [portable demo](#windows-portable-demo) does not need this library.
 
 ### Private Drive on Windows

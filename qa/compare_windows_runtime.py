@@ -2,8 +2,8 @@
 
 Supply the previous application folder and the new Windows staging folder.
 Stages with runtime_probe.py accept both the installed baseline and the
-previously pruned Windows stages. A vision stage also accepts the last
-pre-vision runtime_probe.py package. Reject partial or mixed file sets.
+previously pruned Windows stages. The native grid stage also accepts the
+first vision package as a baseline. Reject partial or mixed file sets.
 Only enumerate package inputs and staged source modules. Ignore personal additions
 in the installed profile. Do not execute the application or a helper.
 """
@@ -57,17 +57,19 @@ def compare(before, after, runtime, *, before_pruned=False):
         raise ValueError("Expected exactly one of doctor.py or runtime_probe.py in staging")
     length(after, probe if split else doctor)
 
-    # The Windows adapter replaces pixels.py in place. Count the two new
-    # resources separately and charge both retired helpers to the baseline.
+    # Both adapters replace a module in place. The DLL and pixel_types.py
+    # are additions only when measuring against a pre-vision baseline.
+    had_probe = split and os.path.lexists(before / probe)
     adapter = modules / "pixels.py"
     helpers = {modules / "appearance.py", modules / "color_block.py"}
     library = {modules / "pixel_types.py", modules / "vayun_vision.dll"}
     pixels = helpers | library | {adapter}
     previous = {rel for rel in pixels if os.path.lexists(before / rel)}
     staged = {rel for rel in pixels if os.path.lexists(after / rel)}
+    had_vision = previous == library | {adapter}
     vision = staged == library | {adapter}
     if previous or staged:
-        if previous != helpers | {adapter}:
+        if previous != helpers | {adapter} and not (had_vision and had_probe):
             raise ValueError("Incomplete or mixed pixel files in the baseline")
         if not (staged == previous or (split and vision)):
             raise ValueError("Incomplete or mixed pixel files in staging")
@@ -75,15 +77,32 @@ def compare(before, after, runtime, *, before_pruned=False):
             if any(not length(root, rel) for rel in files):
                 raise ValueError("Empty pixel package file")
 
+    added = library.copy() if vision and not had_vision else set()
+    retired = helpers.copy() if vision and not had_vision else set()
+    # The 100-module package still has both Python control files. A new
+    # Windows adapter replaces same_control.py and absorbs region_guard.py.
+    control, region = modules / "same_control.py", modules / "region_guard.py"
+    controls = {control, region}
+    old_controls = {rel for rel in controls if os.path.lexists(before / rel)}
+    new_controls = {rel for rel in controls if os.path.lexists(after / rel)}
+    if old_controls or new_controls or had_vision:
+        if old_controls != controls:
+            raise ValueError("Incomplete control files in the baseline")
+        if new_controls == {control} and vision:
+            retired.add(region)
+        elif new_controls != controls or had_vision:
+            raise ValueError("Incomplete or stale control files in staging")
+        for root, files in ((before, old_controls), (after, new_controls)):
+            if any(not length(root, rel) for rel in files):
+                raise ValueError("Empty control package file")
+
     foreign = ("x11.py", "gui_actor_mlx.py")
     presence = [os.path.lexists(before / modules / name) for name in foreign]
     if split and any(presence) and not all(presence):
         raise ValueError("Mixed platform files in the baseline")
     already_omitted = split and not any(presence)
-    had_probe = split and os.path.lexists(before / probe)
     if had_probe and (not vision or not already_omitted or os.path.lexists(before / doctor)):
-        raise ValueError("Expected a clean pre-vision baseline with one diagnostic entry point")
-    added = library.copy() if vision else set()
+        raise ValueError("Expected a clean baseline with one diagnostic entry point")
     if split and not had_probe:
         added.add(probe)
 
@@ -129,9 +148,8 @@ def compare(before, after, runtime, *, before_pruned=False):
                 else:
                     measure(area, target)
 
-    if vision:
-        for rel in helpers:
-            removed("openskydive_bridge", rel)
+    for rel in retired:
+        removed("openskydive_bridge", rel)
     if split:
         removed("openskydive_bridge", doctor, earlier=had_probe)
         for name in ("textedit_save.py", "shell_ui.py", "screen_text.py"):

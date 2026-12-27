@@ -29,18 +29,21 @@ if sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
         Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
         for path in openskydive_bridge.__path__):
     for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
-                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block"):
+                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard"):
         if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
             sys.exit(f"Omitted Windows bridge module found in staging: {module}")
 
 # The first runtime check uses the checkout. Only the final Windows build
-# pairs the installed adapter with the Rust library and checks their ABI.
+# pairs the installed adapters with the Rust library and checks their ABI.
 if sys.platform == "win32" and os.environ.get("VAYUN_CHECK_SCREEN_STREAM"):
-    from openskydive_bridge import pixels
+    from openskydive_bridge import pixels, same_control
 
-    if Path(pixels.__file__).resolve() != prefix.resolve().parent / "openskydive_bridge/pixels.py":
-        sys.exit("The Windows pixel adapter did not load from the staged bridge.")
+    bridge = prefix.resolve().parent / "openskydive_bridge"
+    for adapter, name in ((pixels, "pixels.py"), (same_control, "same_control.py")):
+        if Path(adapter.__file__).resolve() != bridge / name:
+            sys.exit(f"The Windows adapter {name} did not load from the staged bridge.")
     pixels.check_native()
+    same_control.check_native()
 
 problem = runtime_problem(importlib.import_module)
 if problem:

@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [packaged Rust pixel comparisons](vision-library.md),
+See [Rust target and area checks](region-checks.md),
+[packaged Rust pixel comparisons](vision-library.md),
 [local visual Handoff, input verification and app notes](visual-handoff.md),
 [silent Demo with saved preferences](saved-demo.md),
 [selective Demo Drive and manual review](selective-drive.md),

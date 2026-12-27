@@ -16,7 +16,7 @@ if ($WithRuntime) {
 # files so an older target cannot put retired modules back into the app.
 # Windows uses Rust for setup and doctor, retaining runtime_probe for import
 # checks. Other platforms still use these entry points and their own backends.
-$WindowsOmitted = @('running_apps','voice_models','x11','gui_actor_mlx','doctor','textedit_save','shell_ui','screen_text','appearance','color_block')
+$WindowsOmitted = @('running_apps','voice_models','x11','gui_actor_mlx','doctor','textedit_save','shell_ui','screen_text','appearance','color_block','region_guard')
 $Staged = $Root
 foreach ($Part in 'src-tauri', 'target', 'release', 'bridge', 'openskydive_bridge') {
     $Staged = Join-Path $Staged $Part
@@ -61,11 +61,12 @@ try {
     if (!$Expected.Count -or !$Actual.Count -or (Compare-Object -ReferenceObject $Expected -DifferenceObject $Actual -CaseSensitive)) {
         throw "Staged Python bridge files differ from the Windows release list. Check tauri.windows.conf.json and stale target files."
     }
-    # File names alone cannot distinguish the checkout implementation of
-    # pixels.py from the Windows adapter, or spot an older copy of the DLL.
+    # File names alone cannot distinguish the two Windows adapters from
+    # their checkout implementations or spot an older copy of the DLL.
     $Vision = @{
         'pixel_types.py' = 'bridge/openskydive_bridge/pixel_types.py'
         'pixels.py' = 'bridge/windows/pixels.py'
+        'same_control.py' = 'bridge/windows/same_control.py'
         'vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'
     }
     foreach ($Name in $Vision.Keys) {

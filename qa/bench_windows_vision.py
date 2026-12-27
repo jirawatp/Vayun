@@ -28,11 +28,11 @@ def stage(home):
     home.mkdir()
     stage_candidate(home)
     files = home / "openskydive_bridge"
-    require(len(list(files.glob("*.py"))) == 100, "Unexpected Windows layout")
-    for old in ("appearance", "color_block"):
+    require(len(list(files.glob("*.py"))) == 99, "Unexpected Windows layout")
+    for old in ("appearance", "color_block", "region_guard"):
         require(not (files / (old + ".py")).exists(), "Retired module staged")
-    for name in ("pixels.py", "vayun_vision.dll"):
-        path = ROOT / "bridge/windows/pixels.py" if name.endswith(".py") else BUILD / "release" / name
+    for name in ("pixels.py", "same_control.py", "vayun_vision.dll"):
+        path = ROOT / "bridge/windows" / name if name.endswith(".py") else BUILD / "release" / name
         require((files / name).read_bytes() == path.read_bytes(), "Wrong staged image code")
     target = home / "reference/openskydive_bridge"
     target.mkdir(parents=True)
@@ -41,7 +41,7 @@ def stage(home):
         for name in ("__init__", "appearance", "color_block", "pixels"):
             leaf = name + ".py"
             (target / leaf).write_bytes(archive.read("bridge/openskydive_bridge/" + leaf))
-    print("Staged 100 modules and one vision DLL. Reference 7f232950.")
+    print("Staged 99 modules and one vision DLL. Reference 7f232950.")
 
 
 def package(path, name):

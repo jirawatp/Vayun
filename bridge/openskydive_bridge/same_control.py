@@ -32,15 +32,18 @@ What it cannot tell apart: a control whose text, neighbours, window text and loo
 same while its meaning changed. The click limit bounds that.
 """
 
-import json
 import math
-import re
 import sys
 from dataclasses import dataclass
 
 from .pixels import Box, Look, compare_look as compare, look
-from .point_check import LABEL, content_of
-from .window_frames import Frame
+from .pixel_types import Seen, _kind, _norm, quoted, seen
+from .region_guard import Grid, differing, grid, lines_in, new_text, outside, over, placed_lines_in, wordy
+
+# Keep the same worker-facing interface as the staged Windows guard.
+__all__ = ["Seen", "Control", "ICON", "buttons_corner", "touches", "quoted", "seen",
+           "_norm", "control", "differs", "Grid", "differing", "grid", "lines_in",
+           "new_text", "outside", "over", "placed_lines_in", "wordy"]
 
 # The window's own buttons (close, minimize, zoom or maximize), in points, from the corner they sit in: never clicked
 # by a repeated click (a zoom clicked by mistake takes the window to full screen). macOS: top left; Windows: top right.
@@ -57,17 +60,6 @@ WINDOW_SHARE = 0.7
 
 
 @dataclass(frozen=True)
-class Seen:
-    """One picture of the window with its text lines, in the picture's pixels."""
-
-    frame: Frame
-    image: object  # RGB Pillow image
-    content: tuple[int, int]  # the window's part of the picture
-    scale: float  # capture px per picture px
-    lines: tuple[tuple[str, Box], ...]  # (text, spaces and case aside; box)
-
-
-@dataclass(frozen=True)
 class Control:
     box: Box
     text: str
@@ -78,47 +70,6 @@ class Control:
 
     def describe(self) -> str:
         return f"the text {quoted(self.text)}" if self.text else "no text"
-
-
-def quoted(text: str) -> str:
-    return json.dumps(text[:LABEL], ensure_ascii=False)
-
-
-def _norm(text: str) -> str:
-    return " ".join(text.split()).casefold()
-
-
-def _kind(text: str) -> str:
-    """A line with its numbers left out: what stays the same while a counter beside a control counts."""
-    return re.sub(r"\d+", "#", text)
-
-
-def seen(frame: Frame, image, found: dict, *, need_text: bool = True) -> Seen | str:
-    """The picture with its text lines, or why it cannot be held to: no text recognition, or sizes that disagree.
-
-    ``need_text=False`` (the area mode, where a game board may show no text at all): no lines is no lines.
-    """
-    elements, source = found.get("elements"), found.get("source")
-    if not elements and need_text:
-        why = " ".join(str(found.get("detail") or "").split())[:200]
-        return ("the driver gave no text recognition for this window" + (f" ({why})" if why else "")
-                + ", and without it the same control cannot be told from another")
-    if not (isinstance(source, list) and len(source) == 2 and all(isinstance(v, int) and v > 0 for v in source)):
-        return "the size of the driver's capture is unknown"
-    content = content_of(frame, (source[0], source[1]))
-    if content is None:
-        return "the window changed size while it was read"
-    scale = source[0] / content[0]
-    lines = []
-    for item in elements or []:
-        if not (isinstance(item, list) and len(item) == 5 and isinstance(item[0], str)
-                and all(isinstance(v, (int, float)) for v in item[1:])):
-            continue
-        label, left, top, width, height = item
-        box = (int(left / scale), int(top / scale), int((left + width) / scale + 0.999),
-               int((top + height) / scale + 0.999))
-        lines.append((_norm(label), box))
-    return Seen(frame, image, content, scale, tuple(lines))
 
 
 def buttons_corner(content: tuple[int, int], scale: float, system: str | None = None) -> Box | None:

@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 WINDOWS_OMITTED = {"running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
-                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block"}
+                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard"}
 PS1 = (SCRIPTS / "bundle-runtime.ps1").read_text(encoding="utf-8")
 CHECK = (SCRIPTS / "check_runtime.py").read_text(encoding="utf-8")
 
@@ -26,11 +26,11 @@ def listed(name: str) -> set[str]:
 
 
 def windows_sources():
-    """Apply the Windows replacement to the import audit as well as the resource map."""
+    """Apply the Windows replacements to the import audit as well as the resource map."""
     bridge = SCRIPTS.parent / "bridge"
     for path in (bridge / "openskydive_bridge").glob("*.py"):
         if path.stem not in WINDOWS_OMITTED:
-            yield bridge / "windows/pixels.py" if path.name == "pixels.py" else path
+            yield bridge / "windows" / path.name if path.name in {"pixels.py", "same_control.py"} else path
 
 
 class WindowsRuntime(unittest.TestCase):
@@ -92,10 +92,11 @@ class WindowsRuntime(unittest.TestCase):
         for path in windows_sources():
             expected["../" + path.relative_to(root).as_posix()] = f"bridge/openskydive_bridge/{path.name}"
         self.assertEqual(windows, expected)
-        self.assertEqual(len(set(windows.values()) - {None}), 100)
-        self.assertTrue((source / "pixels.py").is_file())
-        self.assertNotIn("../bridge/openskydive_bridge/pixels.py", windows)
-        self.assertEqual(windows["../bridge/windows/pixels.py"], "bridge/openskydive_bridge/pixels.py")
+        self.assertEqual(len(set(windows.values()) - {None}), 99)
+        for name in ("pixels.py", "same_control.py"):
+            self.assertTrue((source / name).is_file())
+            self.assertNotIn(f"../bridge/openskydive_bridge/{name}", windows)
+            self.assertEqual(windows[f"../bridge/windows/{name}"], f"bridge/openskydive_bridge/{name}")
         self.assertEqual(windows["../bridge/openskydive_bridge/pixel_types.py"],
                          "bridge/openskydive_bridge/pixel_types.py")
 
@@ -116,12 +117,57 @@ class WindowsRuntime(unittest.TestCase):
         self.assertEqual(stage.count("npm run tauri -- build --no-bundle @Options"), 2)
         self.assertIn("'pixel_types.py' = 'bridge/openskydive_bridge/pixel_types.py'", stage)
         self.assertIn("'pixels.py' = 'bridge/windows/pixels.py'", stage)
+        self.assertIn("'same_control.py' = 'bridge/windows/same_control.py'", stage)
         self.assertIn("'vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'", stage)
         self.assertIn("Get-FileHash -LiteralPath $StagedFile -Algorithm SHA256", stage)
         installer = (SCRIPTS / "build-exe.ps1").read_text(encoding="utf-8")
         bundle = installer.split("npx tauri bundle", 1)[1].split("if ($LASTEXITCODE)", 1)[0]
         self.assertIn(rf"--config src-tauri\{config}", bundle)
         self.assertIn('$env:VAYUN_CHECK_SCREEN_STREAM = "1"', installer)
+
+    def test_probe_stages_both_windows_adapters_beside_one_library(self) -> None:
+        with patch.object(sys, "path", [str(SCRIPTS.parent), *sys.path]):
+            from qa import bench_runtime_probe as bench
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(bench, "ROOT", Path(folder)):
+            root = Path(folder)
+            prefix = "bridge/openskydive_bridge/"
+            source = root / prefix
+            windows = root / "bridge/windows"
+            manifest = root / "src-tauri/tauri.windows.conf.json"
+            library = root / "build/vision/release/vayun_vision.dll"
+            for directory in (source, windows, manifest.parent, library.parent):
+                directory.mkdir(parents=True)
+            library.write_bytes(b"fixture only")
+            (source / "providers.json").write_text("{}", encoding="utf-8")
+            base = {f"../{prefix}{name}": prefix + name
+                    for name in ("__init__.py", "runtime_probe.py", "pixel_types.py")}
+            adapters = {f"../bridge/windows/{name}": prefix + name for name in ("pixels.py", "same_control.py")}
+            for target in (base | adapters).values():
+                (root / target).write_bytes(b"shared")
+            for target in adapters.values():
+                (windows / Path(target).name).write_bytes(b"windows")
+
+            def stage(label, resources):
+                dest = root / label
+                dest.mkdir()
+                manifest.write_text(json.dumps({"bundle": {"resources": resources}}), encoding="utf-8")
+                bench.stage_candidate(dest)
+                return dest / source.name
+
+            staged = stage("good", base | adapters)
+            self.assertEqual((staged / library.name).read_bytes(), library.read_bytes())
+            for key, target in adapters.items():
+                name = Path(target).name
+                self.assertEqual((staged / name).read_bytes(), b"windows")
+                other = {k: v for k, v in adapters.items() if k != key}
+                with self.assertRaisesRegex(ValueError, "Incomplete Windows vision"):
+                    stage("missing-" + name, base | other)
+                with self.assertRaisesRegex(ValueError, "Bad module"):
+                    stage("wrong-" + name, base | other | {"../" + target: target})
+            stale = prefix + "region_guard.py"
+            with self.assertRaisesRegex(ValueError, "Bad module"):
+                stage("stale", base | adapters | {"../" + stale: stale})
 
     def test_only_the_other_platforms_can_import_an_omitted_module(self) -> None:
         # Keep the shared sources intact. Only these lazy imports in the Linux
@@ -242,34 +288,44 @@ class WindowsRuntime(unittest.TestCase):
         probe = ModuleType("openskydive_bridge.runtime_probe")
         probe.runtime_problem = lambda load: "reached the agent checks"
         pixels = ModuleType("openskydive_bridge.pixels")
+        controls = ModuleType("openskydive_bridge.same_control")
         pixels.check_native = Mock()
-        package.pixels = pixels
+        controls.check_native = Mock()
+        package.pixels, package.same_control = pixels, controls
         check = str(SCRIPTS / "check_runtime.py")
         flag = "VAYUN_CHECK_SCREEN_STREAM"
         with tempfile.TemporaryDirectory() as folder, patch.dict(
-                sys.modules, {package.__name__: package, probe.__name__: probe, pixels.__name__: pixels}):
+                sys.modules, {module.__name__: module for module in (package, probe, pixels, controls)}):
             root = Path(folder)
             source = root / "openskydive_bridge"
             source.mkdir()
             package.__path__ = [str(source)]
             pixels.__file__ = str(source / "pixels.py")
+            controls.__file__ = str(source / "same_control.py")
             for name in WINDOWS_OMITTED:
                 sys.modules.pop(f"openskydive_bridge.{name}", None)
             with patch.object(sys, "prefix", str(root / "runtime")), patch.dict(os.environ, {flag: ""}):
                 for platform, value in (("win32", ""), ("linux", "1"), ("darwin", "1"), ("win32", "1")):
                     pixels.check_native.reset_mock()
+                    controls.check_native.reset_mock()
                     os.environ[flag] = value
                     with patch.object(sys, "platform", platform), self.assertRaisesRegex(SystemExit, "reached"):
                         runpy.run_path(check)
-                    self.assertEqual(pixels.check_native.call_count, int(platform == "win32" and value == "1"))
+                    for adapter in (pixels, controls):
+                        self.assertEqual(adapter.check_native.call_count, int(platform == "win32" and value == "1"))
                 with patch.object(sys, "platform", "win32"):
-                    pixels.check_native.side_effect = RuntimeError("incompatible library")
-                    with self.assertRaisesRegex(RuntimeError, "incompatible library"):
-                        runpy.run_path(check)
-                    pixels.__file__ = str(root / "checkout/pixels.py")
-                    with self.assertRaisesRegex(SystemExit, "staged bridge"):
-                        runpy.run_path(check)
-                    self.assertEqual(pixels.check_native.call_count, 2)
+                    for adapter in (pixels, controls):
+                        with self.subTest(adapter=adapter.__name__):
+                            adapter.check_native.side_effect = RuntimeError("incompatible library")
+                            with self.assertRaisesRegex(RuntimeError, "incompatible library"):
+                                runpy.run_path(check)
+                            adapter.check_native.side_effect = None
+                            adapter.check_native.reset_mock()
+                            checkout = root / "checkout" / Path(adapter.__file__).name
+                            with patch.object(adapter, "__file__", str(checkout)):
+                                with self.assertRaisesRegex(SystemExit, "staged bridge"):
+                                    runpy.run_path(check)
+                            adapter.check_native.assert_not_called()
 
     def test_in_place_updates_remove_only_retired_modules_and_build_files(self) -> None:
         root = SCRIPTS.parent

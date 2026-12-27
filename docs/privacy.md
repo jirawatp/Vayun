@@ -383,14 +383,18 @@ temporary directory in `build/` and removes it after the worker exits.
 
 ## Windows pixel library
 
-The Windows installer adds `bridge/openskydive_bridge/vayun_vision.dll`,
-`pixel_types.py` and a replacement `pixels.py` adapter beside the remaining
-agent. The library works in the existing process. It receives decoded RGB
-buffers and coordinates for an already authorized image check. For a text
-overlap test the worker supplies rectangles and keeps the strings itself.
-The library has no capture or input interface. It writes no pictures to
-disk and adds no process, network destination or permission. The worker
-still performs its normal focus, approval and human intervention checks.
+The Windows installer packages `bridge/openskydive_bridge/vayun_vision.dll`,
+`pixel_types.py` and two adapters, `pixels.py` and `same_control.py`.
+An update removes the old packaged `region_guard.py`. The library works
+in the agent process. For an authorized observation, pixel checks receive
+decoded RGB buffers and coordinates. Checks for a changed control or new
+text also receive normalized text, a copy with numbers masked and line
+positions. Rust borrows these inputs during the call and returns numeric
+results, including which line triggered a warning. The worker uses its
+own copy when displaying a reason. The library has no capture or input
+interface. It saves no images or text and adds no process, network
+destination or permission. The worker still performs its normal focus,
+approval and human intervention checks.
 Failure to load the matching library stops these checks. No substitute
 image backend is selected.
 

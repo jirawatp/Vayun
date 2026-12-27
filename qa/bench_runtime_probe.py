@@ -47,20 +47,24 @@ def stage_candidate(home):
     catalog = ROOT / prefix / "providers.json"
     require(catalog.is_file() and not catalog.is_symlink(), "Missing catalogue")
     shutil.copyfile(catalog, dest / catalog.name)
+    adapters = {"pixels.py", "same_control.py"}
     for key, target in resources.items():
         if not isinstance(target, str) or not target.startswith(prefix):
             continue
         name = target[len(prefix):]
-        adapter = name == "pixels.py" and key == "../bridge/windows/pixels.py"
-        require(name.endswith(".py") and name[:-3].isidentifier() and (adapter or key == "../" + target),
+        source = "bridge/windows/" + name if name in adapters else target
+        require(name.endswith(".py") and name[:-3].isidentifier() and key == "../" + source
+                and name not in {"appearance.py", "color_block.py", "region_guard.py"},
                 "Bad module in Windows manifest")
-        if adapter:
-            dll = ROOT / "build/vision/release/vayun_vision.dll"
-            require(dll.is_file() and not dll.is_symlink(), "Build the Windows vision library first")
-            shutil.copyfile(dll, dest / dll.name)
-        src = ROOT / ("bridge/windows/pixels.py" if adapter else target)
+        src = ROOT / source
         require(src.is_file() and not src.is_symlink(), "Missing source")
         shutil.copyfile(src, dest / name)
+    vision = adapters | {"pixel_types.py"}
+    if any((dest / name).is_file() for name in vision):
+        require(all((dest / name).is_file() for name in vision), "Incomplete Windows vision adapters")
+        dll = ROOT / "build/vision/release/vayun_vision.dll"
+        require(dll.is_file() and not dll.is_symlink(), "Build the Windows vision library first")
+        shutil.copyfile(dll, dest / dll.name)
     require((dest / "runtime_probe.py").is_file() and (dest / "__init__.py").is_file()
             and not (dest / "doctor.py").exists(), "Wrong Windows manifest")
 

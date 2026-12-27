@@ -80,8 +80,8 @@ from .locate import MIN_REGION, locate_with
 from .locate_model import Backend
 from .path_redaction import home_names, without_user_folders
 from .pixels import Block, Unreadable, Why, agreed, changed, decode, find, matches, only
-from .region_guard import Grid, differing, grid, lines_in, new_text, outside, over, placed_lines_in, wordy
-from .same_control import _norm, buttons_corner, quoted, seen, touches
+from .same_control import (Grid, _norm, buttons_corner, differing, grid, lines_in, new_text, outside, over,
+                           placed_lines_in, quoted, seen, touches, wordy)
 from .window_frames import Frame, app_of, unusable, window_of
 
 log = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ STALE_CHECKS = 2
 READ_HOLD = 0.1  # s a held cycle waits for the driver's read before it looks again
 # The driver's read beside the stream is also held against the stream itself (``_cross_checked``): the window's
 # title read from X11 then, and a stream frame looked at while the read ran whose picture is the driver's, block for
-# block (no block of the window differing, ``region_guard.differing``), with the same words in the area. No click is
+# block (no block of the window differing, ``same_control.differing``), with the same words in the area. No click is
 # sent while the read runs, so what the clicks change is the same in both; a frame from before the read and every
 # frame during it are tried, so a screen that changed once on its own during the read still finds its match.
 # Anything else stops the loop: a stream that keeps vouching for an old picture shows no frame like the driver's.

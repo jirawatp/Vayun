@@ -28,6 +28,7 @@ const BRIDGE: &[&str] = &[
     "openskydive_bridge/screen_stream.py",
     "openskydive_bridge/pixel_types.py",
     "openskydive_bridge/pixels.py",
+    "openskydive_bridge/same_control.py",
     "openskydive_bridge/vayun_vision.dll",
 ];
 const EXTRA: &[&str] = &[
@@ -199,11 +200,11 @@ mod tests {
     }
 
     #[test]
-    fn both_package_checks_require_the_windows_pixel_adapter_and_its_library() {
+    fn both_package_checks_require_the_windows_vision_adapters_and_their_library() {
         let tmp = fixture();
         let dir = tmp.path();
         assert_eq!(inspect(dir), Ok(()));
-        for name in ["pixel_types.py", "pixels.py", "vayun_vision.dll"] {
+        for name in ["pixel_types.py", "pixels.py", "same_control.py", "vayun_vision.dll"] {
             let path = dir.join("openskydive_bridge").join(name);
             fs::remove_file(&path).unwrap();
             assert_eq!(bridge(dir), Err(BAD_RUNTIME));
@@ -230,6 +231,7 @@ mod tests {
             "screen_text.py",
             "appearance.py",
             "color_block.py",
+            "region_guard.py",
         ] {
             assert!(!dir.join("openskydive_bridge").join(name).exists());
         }

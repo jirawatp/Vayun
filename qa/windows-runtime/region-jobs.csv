@@ -1,0 +1,17 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T17:01:31,guard-before,passed,10,1920,0.7,0.98,61.5
+2026-12-27T17:03:31,region-build,passed,10,1920,3.2,3.69,246.6
+2026-12-27T17:04:08,region-lint,failed,10,1920,1.1,1.36,195.3
+2026-12-27T17:06:52,region-build2,passed,10,1920,4.5,4.67,247.7
+2026-12-27T17:07:35,region-lint2,passed,10,1920,2.1,2.52,200.9
+2026-12-27T17:08:27,region-unit,failed,10,1920,17.1,16.77,303.5
+2026-12-27T17:09:06,region-scripts,passed,10,1920,3.1,3.30,89.0
+2026-12-27T17:10:10,region-source,passed,10,1920,28.5,25.47,233.5
+2026-12-27T17:11:48,region-fixed,passed,10,1920,62.2,22.17,340.3
+2026-12-27T17:12:26,region-validate,passed,10,1920,1.9,1.81,72.3
+2026-12-27T17:13:44,region-worker,passed,10,1920,42.0,18.95,235.4
+2026-12-27T17:14:20,region-sample,passed,10,1920,0.8,1.03,61.4
+2026-12-27T17:16:07,region-app,passed,10,1920,71.0,32.36,1433.9
+2026-12-27T17:20:01,region-stage,passed,10,1920,199.1,179.89,1608.7
+2026-12-27T17:20:47,region-runtime,passed,10,1920,11.0,9.70,326.4
+2026-12-27T17:21:34,region-size,passed,10,1920,12.0,11.84,54.8

@@ -62,7 +62,7 @@ fn blocks(size: usize) -> Option<Vec<Bin>> {
 // Pillow 13 changes pass order when the vertical reduction exceeds
 // twice the horizontal reduction. BOX rounds after each axis, so the
 // order can change both edge thresholds and tone by one level.
-fn vertical_first(w: usize, h: usize, out_w: usize, out_h: usize) -> bool {
+pub(super) fn vertical_first(w: usize, h: usize, out_w: usize, out_h: usize) -> bool {
     h - out_h > 2 * (w - out_w)
 }
 
@@ -95,7 +95,7 @@ fn tone(image: Rgb<'_>, [left, top]: [usize; 2], [w, h]: [usize; 2]) -> [u8; 48]
     out
 }
 
-fn grey([r, g, b]: [u8; 3]) -> i16 {
+pub(super) fn grey([r, g, b]: [u8; 3]) -> i16 {
     ((19595 * u32::from(r) + 38470 * u32::from(g) + 7471 * u32::from(b) + 32768) >> 16) as i16
 }
 

@@ -2,7 +2,8 @@
 
 Use only the DLL built with this package. Never retry a failed check with
 another backend. ctypes holds a reference to each byte string until the
-synchronous call returns. No OCR text, image file or process handle is passed.
+synchronous call returns. The pixel routines receive no text. The separate
+control guard passes normalized labels for comparison in this process.
 """
 
 import ctypes as c
@@ -41,7 +42,7 @@ def _native():
         rect, reply, u32, i32, length = c.POINTER(_Rect), c.POINTER(_Reply), c.c_uint32, c.c_int32, c.c_size_t
         dll.vayun_vision_abi.argtypes = ()
         dll.vayun_vision_abi.restype = u32
-        if dll.vayun_vision_abi() != 1:
+        if dll.vayun_vision_abi() != 2:
             raise Unreadable("Incompatible Windows image checks")
         for func, args in (
             (dll.vayun_diff, (_Image, _Image, u32, u32, u32)),

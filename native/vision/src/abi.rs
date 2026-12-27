@@ -8,6 +8,8 @@ use super::{
 };
 use std::{panic::catch_unwind, slice};
 
+mod guards;
+
 #[repr(C)]
 pub struct Image {
     data: *const u8,
@@ -42,7 +44,7 @@ pub struct Reply {
 
 #[no_mangle]
 pub extern "C" fn vayun_vision_abi() -> u32 {
-    1
+    2
 }
 
 fn run(out: *mut Reply, f: impl FnOnce(&mut Reply) -> Option<i32> + std::panic::UnwindSafe) -> i32 {
@@ -333,7 +335,7 @@ mod tests {
         let mut saved = [91u8; 150];
         let mut reply = Reply::default();
         let mut result = Reply::default();
-        assert_eq!(vayun_vision_abi(), 1);
+        assert_eq!(vayun_vision_abi(), 2);
         unsafe {
             assert_eq!(
                 vayun_look(

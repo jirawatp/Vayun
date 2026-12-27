@@ -6,7 +6,7 @@ Pictures are drawn here as a game board and the things that must not pass for it
 from PIL import Image, ImageDraw
 
 from openskydive_bridge.pixels import agreed, changed, find, grow, matches, only
-from openskydive_bridge.region_guard import grid, lines_in, new_text, outside, over, placed_lines_in, wordy
+from openskydive_bridge.same_control import grid, lines_in, new_text, outside, over, placed_lines_in, wordy
 
 GREY, BLUE, WHITE = (200, 200, 200), (47, 107, 255), (255, 255, 255)
 AREA = (100, 100, 500, 500)  # the board: 8 x 8 cells of 50 px, 40 px of colour each
