@@ -50,9 +50,12 @@ def test_without_the_screen_stream_windows_reads_every_cycle_and_linux_has_no_ar
     assert stream_effect("linux", "no X11").startswith("the area mode (region) does not run: ")
 
 
-def test_linux_without_text_recognition_offers_locate_only(monkeypatch) -> None:
-    monkeypatch.setattr(local_status.screen_text, "unavailable", lambda system=None: "RapidOCR is not installed")
-    found = status(DEFAULT, "linux", backend=BACKEND, recognizes=False, idle=READABLE, stream=None)
+@pytest.mark.parametrize("recognizes", [False, None])
+def test_linux_without_text_recognition_offers_locate_only(monkeypatch, recognizes) -> None:
+    from openskydive_bridge import screen_text
+
+    monkeypatch.setattr(screen_text, "unavailable", lambda system=None: "RapidOCR is not installed")
+    found = status(DEFAULT, "linux", backend=BACKEND, recognizes=recognizes, idle=READABLE, stream=None)
     assert (found["locate"], found["watch_and_click"]) == (True, False)
     assert found["reason"] == "the driver has no text recognition here, and RapidOCR is not installed"
 

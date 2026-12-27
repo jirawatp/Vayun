@@ -13,7 +13,8 @@ from types import ModuleType
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-WINDOWS_OMITTED = {"running_apps", "voice_models", "x11", "gui_actor_mlx"}
+WINDOWS_OMITTED = {"running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
+                   "textedit_save", "shell_ui", "screen_text"}
 PS1 = (SCRIPTS / "bundle-runtime.ps1").read_text(encoding="utf-8")
 CHECK = (SCRIPTS / "check_runtime.py").read_text(encoding="utf-8")
 
@@ -41,10 +42,10 @@ class WindowsRuntime(unittest.TestCase):
 
     def test_runtime_check_rejects_stale_bridge_files_without_importing_them(self) -> None:
         package = ModuleType("openskydive_bridge")
-        doctor = ModuleType("openskydive_bridge.doctor")
-        doctor.runtime_problem = lambda load: "reached the agent checks"
+        probe = ModuleType("openskydive_bridge.runtime_probe")
+        probe.runtime_problem = lambda load: "reached the agent checks"
         with tempfile.TemporaryDirectory() as folder, patch.dict(
-                sys.modules, {package.__name__: package, doctor.__name__: doctor}):
+                sys.modules, {package.__name__: package, probe.__name__: probe}):
             package.__path__ = [folder]
             path = SCRIPTS / "check_runtime.py"
             with self.assertRaisesRegex(SystemExit, "reached the agent checks"):
@@ -75,6 +76,9 @@ class WindowsRuntime(unittest.TestCase):
         self.assertEqual(runtime["../build/runtime"], "bridge/runtime")
         # The optional runtime overlay is merged after the target platform.
         self.assertFalse(any(name.endswith(".py") for name in runtime))
+        self.assertEqual(windows["../bridge/openskydive_bridge/runtime_probe.py"],
+                         "bridge/openskydive_bridge/runtime_probe.py")
+        self.assertNotIn("../bridge/openskydive_bridge/doctor.py", windows)
         expected = {wildcard: None}
         for path in source.glob("*.py"):
             if path.stem not in WINDOWS_OMITTED:
@@ -93,7 +97,13 @@ class WindowsRuntime(unittest.TestCase):
             ("x11", "foreground", "_x11_front", "display is None"),
             ("x11", "frame_source", "missing", "system.startswith('linux')"),
             ("x11", "screen_stream", "offered", "system == 'linux'"),
-            ("x11", "shell_ui", "open_check", None),
+            ("shell_ui", "area_stream", "open_window_stream", "system.startswith('linux') and here"),
+            ("screen_text", "local_status", "watch_unavailable",
+             "system not in ('darwin', 'win32') and (not recognizes) and system.startswith('linux')"),
+            ("screen_text", "jiuwen_local_tools", "local_tools", "system.startswith('linux')"),
+            ("screen_text", "point_check", "text_available", "system.startswith('linux')"),
+            ("screen_text", "point_check", "with_local_text", None),
+            ("textedit_save", "session", "_textedit_save", None),
             ("gui_actor_mlx", "locate_model", "_load", "kind == 'mlx'"),
         }
         for path in package.glob("*.py"):
@@ -114,13 +124,21 @@ class WindowsRuntime(unittest.TestCase):
                     if f"openskydive_bridge.{name}" not in names:
                         continue
                     owner = parents[node]
-                    guard = None
-                    if isinstance(owner, ast.If) and node in owner.body:
-                        guard = ast.unparse(owner.test)
-                        owner = parents[owner]
+                    guards = []
+                    child = node
+                    while isinstance(owner, ast.If) and child in owner.body:
+                        guards.append(ast.unparse(owner.test))
+                        child, owner = owner, parents[owner]
+                    guard = " and ".join(reversed(guards)) or None
                     if isinstance(owner, ast.Try):  # frame_source.missing handles a failed system check
                         owner = parents[owner]
-                    self.assertIsInstance(owner, ast.FunctionDef, path.name)
+                    if guard == "TYPE_CHECKING" and isinstance(owner, ast.Module):
+                        self.assertIn((name, path.stem), {
+                            ("textedit_save", "authorizer"), ("textedit_save", "session"),
+                            ("screen_text", "watch_click"),
+                        })
+                        continue
+                    self.assertIsInstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef), path.name)
                     self.assertIn((name, path.stem, owner.name, guard), allowed)
 
     def test_windows_selectors_work_without_x11_or_mlx(self) -> None:
@@ -144,16 +162,32 @@ class WindowsRuntime(unittest.TestCase):
                                       installed=lambda _: self.fail("Windows must reject MLX before import"))
                 self.assertIsInstance(result, model.Unavailable)
 
+    def test_runtime_dependencies_are_checked_without_the_doctor_entry_point(self) -> None:
+        package = ModuleType("openskydive_bridge")
+        probe = ModuleType("openskydive_bridge.runtime_probe")
+        probe.WALKED = ("agent",)
+        probe.CALL_TIME_PACKAGES = ("dependency",)
+        with patch.dict(sys.modules, {package.__name__: package, probe.__name__: probe,
+                                      "openskydive_bridge.doctor": None}):
+            check = runpy.run_path(str(SCRIPTS / "check_left_out.py"))
+            self.assertIs(check["WALKED"], probe.WALKED)
+            self.assertIs(check["CALL_TIME_PACKAGES"], probe.CALL_TIME_PACKAGES)
+
     def test_only_a_paired_windows_runtime_rejects_the_omitted_checkout_modules(self) -> None:
         package = ModuleType("openskydive_bridge")
-        doctor = ModuleType("openskydive_bridge.doctor")
-        doctor.runtime_problem = lambda load: "reached the agent checks"
+        probe = ModuleType("openskydive_bridge.runtime_probe")
+        probe.runtime_problem = lambda load: "reached the agent checks"
         with tempfile.TemporaryDirectory() as folder, patch.dict(
-                sys.modules, {package.__name__: package, doctor.__name__: doctor}):
+                sys.modules, {package.__name__: package, probe.__name__: probe}):
             root = Path(folder)
             source = root / "openskydive_bridge"
             source.mkdir()
             package.__path__ = [str(source)]
+            for name in WINDOWS_OMITTED:
+                sys.modules.pop(f"openskydive_bridge.{name}", None)
+            with patch.object(sys, "platform", "win32"), patch.object(sys, "prefix", str(root / "runtime")):
+                with self.assertRaisesRegex(SystemExit, "reached the agent checks"):
+                    runpy.run_path(str(SCRIPTS / "check_runtime.py"))
             for name in WINDOWS_OMITTED:
                 with self.subTest(name):
                     stale = source / (name + ".py")

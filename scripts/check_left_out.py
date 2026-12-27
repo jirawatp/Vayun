@@ -8,7 +8,7 @@ import sys
 from importlib.metadata import Distribution, distributions
 from pathlib import Path
 
-from openskydive_bridge.doctor import CALL_TIME_PACKAGES, WALKED
+from openskydive_bridge.runtime_probe import CALL_TIME_PACKAGES, WALKED
 
 # A list line and a Requires-Dist value both start with a distribution name (PEP 508).
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")

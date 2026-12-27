@@ -118,12 +118,19 @@ fn present(root: &Path, files: &[&str]) -> bool {
 }
 
 pub(super) fn inspect(dir: &Path) -> Result<(), &'static str> {
+    bridge(dir)?;
     let site = dir.join(SITE);
-    if !dir.is_absolute() || !present(dir, FILES) || !present(dir, BRIDGE) {
-        return Err(BAD_RUNTIME);
-    }
     driver(&site.join("computer_use/_resources")).ok_or(BAD_DRIVER)?;
     if !present(&site, PACKAGES) || !present(&site, EXTRA) {
+        return Err(BAD_RUNTIME);
+    }
+    Ok(())
+}
+
+// Import discovery skips __main__ and cannot catch a well-formed but
+// mismatched provider list. Compare it to the list used for native pings.
+pub(super) fn bridge(dir: &Path) -> Result<(), &'static str> {
+    if !dir.is_absolute() || !present(dir, FILES) || !present(dir, BRIDGE) {
         return Err(BAD_RUNTIME);
     }
     let catalogue = metadata(&dir.join("openskydive_bridge/providers.json")).ok_or(BAD_CATALOG)?;
@@ -177,10 +184,31 @@ mod tests {
     }
 
     #[test]
+    fn import_probe_also_needs_the_agent_entry_and_identical_provider_table() {
+        let tmp = fixture();
+        let dir = tmp.path();
+        assert_eq!(bridge(dir), Ok(()));
+        put(&dir.join("openskydive_bridge/providers.json"), b"[]");
+        assert_eq!(bridge(dir), Err(BAD_CATALOG));
+        put(&dir.join("openskydive_bridge/providers.json"), PROVIDERS);
+        fs::remove_file(dir.join("openskydive_bridge/__main__.py")).unwrap();
+        assert_eq!(bridge(dir), Err(BAD_RUNTIME));
+    }
+
+    #[test]
     fn package_check_detects_mismatches_without_launching_an_interpreter_or_driver() {
         let tmp = fixture();
         let dir = tmp.path();
-        for name in ["running_apps.py", "voice_models.py", "x11.py", "gui_actor_mlx.py"] {
+        for name in [
+            "running_apps.py",
+            "voice_models.py",
+            "x11.py",
+            "gui_actor_mlx.py",
+            "doctor.py",
+            "textedit_save.py",
+            "shell_ui.py",
+            "screen_text.py",
+        ] {
             assert!(!dir.join("openskydive_bridge").join(name).exists());
         }
         assert_eq!(inspect(dir), Ok(()));

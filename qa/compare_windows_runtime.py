@@ -1,6 +1,8 @@
 """Compare the known unpacked Windows payloads for the bridge migration.
 
 Supply the previous application folder and the new Windows staging folder.
+Stages with runtime_probe.py accept both the installed baseline and the
+previously pruned Windows stages. A partial platform pair is invalid.
 Only enumerate package inputs and staged source modules. Ignore personal additions
 in the installed profile. Do not execute the application or a helper.
 """
@@ -45,6 +47,22 @@ def compare(before, after, runtime, *, before_pruned=False):
         raise ValueError("Supply absolute Windows application and staging folders")
     parent_dir.cache_clear()
     old, new, counts = Counter(), Counter(), Counter()
+    modules = Path("bridge/openskydive_bridge")
+    doctor, probe = modules / "doctor.py", modules / "runtime_probe.py"
+    parent_dir(before, modules)
+    parent_dir(after, modules)
+    split = os.path.lexists(after / probe)
+    if split == os.path.lexists(after / doctor):
+        raise ValueError("Expected exactly one of doctor.py or runtime_probe.py in staging")
+    length(after, probe if split else doctor)
+    if split and os.path.lexists(before / probe):
+        raise ValueError("Expected the baseline before runtime_probe.py was introduced")
+
+    foreign = ("x11.py", "gui_actor_mlx.py")
+    presence = [os.path.lexists(before / modules / name) for name in foreign]
+    if split and any(presence) and not all(presence):
+        raise ValueError("Mixed platform files in the baseline")
+    already_omitted = split and not any(presence)
 
     def measure(key, rel):
         old[key] += length(before, rel)
@@ -54,7 +72,7 @@ def compare(before, after, runtime, *, before_pruned=False):
     def removed(key, rel, *, earlier=False):
         if os.path.lexists(after / rel):
             raise ValueError("Retired resource present in staging")
-        if earlier and before_pruned:
+        if earlier and (before_pruned or already_omitted):
             if os.path.lexists(before / rel):
                 raise ValueError("Expected a baseline with the earlier runtime pruning already applied")
             return
@@ -79,14 +97,23 @@ def compare(before, after, runtime, *, before_pruned=False):
             for name in files:
                 rel = (parent / name).relative_to(source)
                 target = Path("bridge") / area / rel
-                if length(source, rel) != length(after, target):
+                size = length(source, rel)
+                if size != length(after, target):
                     raise ValueError("Runtime size differs from package input")
-                measure(area, target)
+                if split and target == probe:
+                    new[area] += size
+                    counts["added"] += 1
+                else:
+                    measure(area, target)
 
-    for name in ("x11.py", "gui_actor_mlx.py"):
-        removed("openskydive_bridge", Path("bridge/openskydive_bridge") / name)
+    if split:
+        removed("openskydive_bridge", doctor)
+        for name in ("textedit_save.py", "shell_ui.py", "screen_text.py"):
+            removed("openskydive_bridge", modules / name)
+    for name in foreign:
+        removed("openskydive_bridge", modules / name, earlier=already_omitted)
     for name in ("running_apps.py", "voice_models.py"):
-        removed("openskydive_bridge", Path("bridge/openskydive_bridge") / name, earlier=True)
+        removed("openskydive_bridge", modules / name, earlier=True)
     for name in sorted(WINDOWS_TEST_EXTENSIONS):
         removed("runtime", Path("bridge/runtime/DLLs") / name, earlier=True)
     for parts in sorted(WINDOWS_LINK_LIBRARIES):

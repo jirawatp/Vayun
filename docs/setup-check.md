@@ -33,6 +33,15 @@ and other folders by their last part only. Settings → Models shows the same li
 Add `--ping` to send the chosen model one short request as well. The request uses a few tokens on your model
 account, so the check sends it only when asked.
 
+On packaged Windows the app checks the installed provider catalogue before
+a full runtime check. A missing or mismatched file prevents the model
+request. The app uses the selected task provider and its key directly.
+It does not use proxy settings or follow redirects. Custom servers need
+HTTPS except on loopback. A successful reply says nothing about the
+separate Decision Model key or Cloud Handoff. On Windows x64, setting
+`VAYUN_NATIVE_DOCTOR=1` checks the package files and driver manifests
+without loading Python. Clear that variable to test actual imports.
+
 Add `--json` to print the same checks as one JSON object instead of the text report, for scripts and coding
 agents: `{"healthy":false,"checks":[{"name":"model_key","status":"missing","text":"…","fix":"…"}]}`. Each check
 has a stable `name` to match on, a `status` (`ok`, `missing` or `warn`), its `text`, and a `fix` (or `null` when

@@ -36,7 +36,8 @@ pub(super) fn target<'a>(
                 .ok_or(NO_ADDRESS)?;
             // Reuse the pre-normalization checks against userinfo, fragments,
             // numeric aliases, encoded paths and cleartext outside loopback.
-            crate::decision::validate("custom", base, &model.model).map_err(|_| BAD_ADDRESS)?;
+            let id = super::task_model_id(&model.model).ok_or(INVALID_MODEL)?;
+            crate::decision::validate("custom", base, id).map_err(|_| BAD_ADDRESS)?;
             base
         }
         None => return Err(BAD_ADDRESS),
@@ -199,6 +200,11 @@ mod tests {
         ] {
             assert!(matches!(target(&model, Some(base), None, None), Err(BAD_ADDRESS)));
         }
+        let alias = ModelRef::parse("custom/~anthropic/claude-opus-5-5[1m]").unwrap();
+        let alias_target = target(&alias, Some("http://localhost:8100/v1"), None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(alias_target.model, alias.model);
         let local = target(&model, Some("http://127.0.0.1:8100/v1/"), None, None)
             .unwrap()
             .unwrap();

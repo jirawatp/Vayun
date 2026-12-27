@@ -31,8 +31,9 @@ import re
 import subprocess
 from typing import Callable, Mapping
 
+from .frame_source import SHELL_COVER_PREFIX as PREFIX
+
 DBUS_WAIT = 0.3  # s at most for GNOME Shell's answer; its time counts in the cover read's age (COVER_SEND_MAX)
-PREFIX = "the desktop's own"  # how every "covered" reason from here begins
 
 TAKEN = (f"{PREFIX} menu, overview, switcher or lock screen may be open: another program holds the pointer (it "
          "can also be an app's own menu, a drag or a held button)")

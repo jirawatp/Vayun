@@ -97,11 +97,9 @@ def area_possible(env, system: str | None = None) -> bool:
     import sys
 
     from .locate_model import Unavailable, choose, cpu_named
-    from .screen_text import unavailable
+    from .point_check import text_available
 
-    system = system or sys.platform
-    readable = system in ("darwin", "win32") or (system.startswith("linux") and unavailable(system) is None)
-    if not readable or cpu_named(env):
+    if not text_available(system or sys.platform) or cpu_named(env):
         return False
     return not isinstance(choose(env), Unavailable)
 

@@ -1,0 +1,124 @@
+"""Compare synthetic Windows bundles without starting a packaged application."""
+
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / "qa/compare_windows_runtime.py"
+spec = importlib.util.spec_from_file_location("compare_windows_runtime", SCRIPT)
+comparison = importlib.util.module_from_spec(spec)
+with patch.object(sys, "path", sys.path.copy()):
+    spec.loader.exec_module(comparison)
+
+MODULES = Path("bridge/openskydive_bridge")
+DOCTOR = MODULES / "doctor.py"
+PROBE = MODULES / "runtime_probe.py"
+
+
+def put(root, relative, size=1):
+    file = root / relative
+    file.parent.mkdir(exist_ok=True, parents=True)
+    file.write_bytes(b"x" * size)
+
+
+class CompareWindowsRuntime(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.before, self.after, self.runtime = root / "old", root / "stage", root / "runtime"
+        for app in (self.before, self.after):
+            for name in ("vayun.exe", "vayun-mcp.exe", "THIRD_PARTY_LICENSES.txt", "LICENSE", "NOTICE",
+                         "bridge/screen-stream-win/helper", "bridge/runtime/core", MODULES / "__init__.py"):
+                put(app, name)
+        put(self.runtime, "core")
+        put(self.before, DOCTOR, 7)
+        for name in ("textedit_save.py", "shell_ui.py", "screen_text.py"):
+            put(self.before, MODULES / name)
+        put(self.before, "unrelated", 42)
+        self.addCleanup(comparison.parent_dir.cache_clear)
+        if os.name != "nt":
+            # Supply only the Windows attributes missing from a POSIX fixture.
+            lstat = Path.lstat
+
+            def attributes(path):
+                info = lstat(path)
+                return SimpleNamespace(st_file_attributes=0, st_mode=info.st_mode, st_size=info.st_size)
+
+            self.enterContext(patch.object(Path, "lstat", attributes))
+            self.enterContext(patch.object(comparison, "os", SimpleNamespace(name="nt", path=os.path, walk=os.walk)))
+
+    def compare(self, **kwargs):
+        return comparison.compare(self.before, self.after, self.runtime, **kwargs)
+
+    def test_doctor_split_counts_the_new_probe_and_the_removed_entry_point_once(self):
+        put(self.after, PROBE, 3)
+        for flag in (False, True):
+            with self.subTest(before_pruned=flag):
+                result = self.compare(before_pruned=flag)
+                self.assertEqual(result["counts"], {"retained": 8, "removed": 4, "added": 1})
+                self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (18, 11, -7))
+                self.assertEqual(result["before_bytes"]["openskydive_bridge"], 11)
+                self.assertEqual(result["after_bytes"]["openskydive_bridge"], 4)
+
+    def test_split_accepts_the_installed_108_module_baseline_and_the_106_stage(self):
+        put(self.after, PROBE, 3)
+        for name in ("x11.py", "gui_actor_mlx.py"):
+            put(self.before, MODULES / name)
+        intermediate = self.compare(before_pruned=True)
+        self.assertEqual(intermediate["counts"], {"retained": 8, "removed": 6, "added": 1})
+        for name in ("running_apps.py", "voice_models.py"):
+            put(self.before, MODULES / name)
+        for name in comparison.WINDOWS_TEST_EXTENSIONS:
+            put(self.before, Path("bridge/runtime/DLLs") / name)
+        for parts in comparison.WINDOWS_LINK_LIBRARIES:
+            put(self.before, Path("bridge/runtime/Lib/site-packages").joinpath(*parts))
+        full = self.compare()
+        self.assertEqual(full["counts"], {"retained": 8, "removed": 21, "added": 1})
+        self.assertEqual(full["change_bytes"], -24)
+
+    def test_split_rejects_mixed_stages_and_stale_baselines(self):
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            self.compare()
+        put(self.after, DOCTOR)
+        put(self.after, PROBE)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            self.compare()
+        (self.after / DOCTOR).unlink()
+        for extra in (PROBE, MODULES / "x11.py", MODULES / "running_apps.py"):
+            with self.subTest(extra=extra):
+                put(self.before, extra)
+                with self.assertRaisesRegex(ValueError, "baseline"):
+                    self.compare()
+                (self.before / extra).unlink()
+        for name in ("textedit_save.py", "shell_ui.py", "screen_text.py"):
+            put(self.after, MODULES / name)
+            with self.assertRaisesRegex(ValueError, "Retired resource"):
+                self.compare()
+            (self.after / MODULES / name).unlink()
+        put(self.after, "bridge/runtime/core", 2)
+        with self.assertRaisesRegex(ValueError, "Runtime size differs"):
+            self.compare()
+
+    def test_pre_split_comparisons_keep_both_previous_baselines(self):
+        put(self.after, DOCTOR, 7)
+        for name in ("x11.py", "gui_actor_mlx.py"):
+            put(self.before, MODULES / name)
+        pruned = self.compare(before_pruned=True)
+        self.assertEqual(pruned["counts"], {"retained": 9, "removed": 2})
+        self.assertEqual(pruned["change_bytes"], -2)
+        for name in ("running_apps.py", "voice_models.py"):
+            put(self.before, MODULES / name)
+        for name in comparison.WINDOWS_TEST_EXTENSIONS:
+            put(self.before, Path("bridge/runtime/DLLs") / name)
+        for parts in comparison.WINDOWS_LINK_LIBRARIES:
+            put(self.before, Path("bridge/runtime/Lib/site-packages").joinpath(*parts))
+        full = self.compare()
+        self.assertEqual(full["counts"], {"retained": 9, "removed": 17})
+        self.assertEqual(full["change_bytes"], -17)

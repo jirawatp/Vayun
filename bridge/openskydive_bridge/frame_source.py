@@ -18,6 +18,10 @@ from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
 
+# A shell cover must never be mistaken for the app's own overlay.
+SHELL_COVER_PREFIX = "the desktop's own"
+
+
 class WindowChanged(str):
     """A source's word that its window moved, changed size, went, or had another window over it, from a frame's
     own record. On Linux with the stream checks (``watch_area``) the loop ends on it: the driver's picture there is

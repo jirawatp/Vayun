@@ -277,9 +277,18 @@ approval for each read. Only the task and short text results go to the
 configured loopback model. The first input suggestion ends the preview.
 The app never types the proposed text or echoes it in the preview.
 
-The optional `VAYUN_NATIVE_DOCTOR=1` package check reads the installed files
-and driver manifests. Only an explicit `--ping` requests a model response
-from the configured provider. The check does not store keys or response bodies.
+On packaged Windows, Rust checks the task model and the installed provider
+list. A separate Python process loads the remaining agent dependencies.
+It receives selected system and cache paths, local model options and the
+background-input setting. The app clears inherited variables before passing
+these settings. No provider key, model name, server address or policy is
+passed to this process. Import failures return a generic explanation.
+Settings can request just the local tool status. The optional x64
+`VAYUN_NATIVE_DOCTOR=1` check inspects files and driver manifests in Rust.
+
+Only an explicit `--ping` requests a model response from the configured task
+provider. The Windows request skips proxies, redirects and retries. It never
+uses the Decision Model key. The check does not store keys or response bodies.
 
 When the user chooses Download, packaged Windows speech setup fetches the
 existing pinned assets from GitHub over HTTPS. Redirects may go to
@@ -294,6 +303,9 @@ The [Windows runtime checks](../qa/windows-runtime/README.md) use generated
 application names and a fixed Demo task. Reports under `build/` and
 `qa/windows-runtime/` contain synthetic timings and aggregate process counters.
 The checks use a disposable profile and do not enumerate the user's windows.
+The [offline diagnostic comparison](../qa/windows-runtime/diagnostics.md)
+stages the candidate's listed Python modules and provider catalogue under a
+temporary directory in `build/` and removes it after the worker exits.
 
 ## Windows upgrades
 

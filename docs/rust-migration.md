@@ -46,22 +46,31 @@ Source checkouts and other platforms retain the original setup. Speech
 inference, the microphone, voice sessions and the other remaining worker
 features still require the interpreter.
 
-Set `VAYUN_NATIVE_DOCTOR=1` for the Windows x64 package to check the
-provider catalogue, model settings and driver files against the packaged
-manifests. The report marks runtime imports as unverified. Unset the flag
-for the full Python import check. As before, only an explicit `--ping`
-can contact a model from this diagnostic. No diagnostic is a live
-Cloud Handoff test.
+In the Windows package, Rust checks the task provider and model, compares
+the installed provider list with the embedded list and handles an explicit
+`--ping`. By default a [keyless helper](../bridge/openskydive_bridge/runtime_probe.py)
+still imports the required Python packages, checks the actual symbols and
+checks the native helper. Missing files, an unsuccessful exit, a timeout or
+the wrong reply scope cannot establish successful imports. The full check
+skips the ping on runtime failure. This diagnostic never tests Cloud Handoff.
+
+Set `VAYUN_NATIVE_DOCTOR=1` on packaged Windows x64 for the faster file
+and driver manifest inspection. The report marks imports as unverified.
+See the [offline probe measurements](../qa/windows-runtime/diagnostics.md).
 
 In an unmodified x64 package the Settings status check also recognizes
 explicit torch, MLX and classic selections without importing the interpreter.
 With Classic, even an unrecognized backend has the same inactive-agent
 explanation on an intact stock package. Settings never prints that value.
 An optional backend, modified search roots, an unknown choice or missing
-package files still use the full check.
+package files use local capability discovery without walking unrelated
+agent packages. This abbreviated Settings check cannot establish that the
+full runtime works.
 
 Windows omits the two setup modules `running_apps.py` and `voice_models.py`,
-Linux X11 (`x11.py`) and the Apple silicon MLX backend (`gui_actor_mlx.py`)
+the legacy `doctor.py`, Linux X11, shell checks and RapidOCR support
+(`x11.py`, `shell_ui.py`, `screen_text.py`), macOS TextEdit save verification
+(`textedit_save.py`) and the Apple silicon MLX backend (`gui_actor_mlx.py`)
 from the [package resource map](../src-tauri/tauri.windows.conf.json), portable
 preview and upgrade directory. The Windows build checks every staged
 module against the expected list. The checkout retains the reference
@@ -238,8 +247,8 @@ that the Python agent or either desktop helper is running.
 
 | Language | Responsibilities in the full Windows app |
 | --- | --- |
-| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
-| Python 3.12 | [Agent sessions](../bridge/openskydive_bridge/session.py) for remaining profiles, including the full Jiuwen and classic agents, background interaction, voice sessions, some Handoff paths, optional inference and [runtime import checks](../bridge/openskydive_bridge/doctor.py). [Backend selection](../src-tauri/src/backend.rs) still starts the packaged interpreter when needed. |
+| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, [task model diagnostics](../src-tauri/src/doctor/native.rs), keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
+| Python 3.12 | [Agent sessions](../bridge/openskydive_bridge/session.py) for remaining profiles, including the full Jiuwen and classic agents, background interaction, voice sessions, some Handoff paths, optional inference and [runtime import checks](../bridge/openskydive_bridge/runtime_probe.py). [Backend selection](../src-tauri/src/backend.rs) still starts the packaged interpreter when needed. |
 | C# | The bundled Windows driver and its window capture helper behind [protocol 6](../src-tauri/src/native_agent/desktop/driver.rs), plus a separate [region capture helper](../bridge/native/screen-stream-win/ScreenStream.cs). The Rust worker can use the driver without starting Python. |
 | TypeScript | [Overlay and Lumi](../src/ui/), [Settings](../src/settings/) and [approval presentation](../src/core/overlayState.ts). Vite builds JavaScript, HTML and CSS for WebView2. |
 

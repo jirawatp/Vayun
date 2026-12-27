@@ -10,7 +10,7 @@ import os
 import re
 import time
 from dataclasses import KW_ONLY, dataclass, field
-from typing import Any, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 from uuid import uuid4
 
 from .arbiter import Arbiter, user_input
@@ -34,9 +34,11 @@ from .gate import (
 from .element_labels import ElementLabels, result_text
 from .hands_off import OWN_SLACK, HandsOff
 from .task_outcome import TaskOutcome
-from .textedit_save import TextEditSave
 from .redact import Redactor
 from .run import Run
+
+if TYPE_CHECKING:
+    from .textedit_save import TextEditSave
 
 # Background mode: how long after a takeover step your mouse and keyboard still pause the task. While the step runs,
 # HandsOff counts all input as the agent's own (up to OWN_SLACK past its end), so input of yours during the step is
@@ -416,7 +418,7 @@ class Authorizer:
         # Global input that the gate does not see, used by a step or to be expected here: every later input step counts.
         self._missed = hands_only_taking_over and app_input_takes_over
         self.outcome: TaskOutcome | None = None
-        self.save: TextEditSave | None = None
+        self.save: "TextEditSave | None" = None
         # The user's own words for this task, as typed or said, without what the session puts around them: the
         # agent's first look (first_look.py) names the app from them. Set by the session; "" when there are none.
         self.asked_for = ""

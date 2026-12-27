@@ -1,11 +1,13 @@
 //! `Vayun --doctor [--ping] [--json]` says what the agent needs, what is missing and how to fix it.
-//! By default the bridge checks all imports. The Windows package also offers
-//! an explicit native file and model check that does not run an interpreter.
+//! On packaged Windows, Rust handles the model and optional ping. A separate
+//! helper checks Python imports unless a file-only inspection was requested.
 
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(test, windows))]
 mod native;
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(test, windows))]
 mod packaged;
+#[cfg(any(test, windows))]
+mod runtime;
 #[cfg(all(windows, target_arch = "x86_64", test))]
 mod settings_bench;
 
@@ -362,6 +364,12 @@ pub(crate) fn settings_local_model(bridge_dir: &Path, model: &ModelRef, backgrou
     if let Some(found) = packaged::inspect(bridge_dir, |key| std::env::var_os(key)) {
         return render_local_model(&found, false);
     }
+    #[cfg(windows)]
+    if runtime::packaged(bridge_dir) {
+        // A non-stock package may need actual discovery. Do not walk
+        // unrelated packages or resolve any model configuration here.
+        return runtime::status_line(runtime::inspect(bridge_dir, background, runtime::Scope::Local));
+    }
     let result = probe(bridge_dir, model, Vec::new(), Options::default(), background);
     local_model_line(&result, bridge_dir.join(".venv").is_dir())
 }
@@ -557,10 +565,8 @@ pub fn check(
 ) -> i32 {
     let variable = key_variable(&model.provider);
     let found = variable.and_then(|name| keys::locate_key(name, &login_env::lookup, &SystemVault));
-    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
-    if cfg!(all(windows, target_arch = "x86_64"))
-        && native::selected(bridge_dir, std::env::var_os("VAYUN_NATIVE_DOCTOR").as_deref())
-    {
+    #[cfg(windows)]
+    if runtime::packaged(bridge_dir) {
         // A non-Unicode policy is invalid, never equivalent to an absent policy.
         let policy = std::env::var_os("VAYUN_TASK_POLICY");
         let input = native::Inputs {
@@ -573,7 +579,14 @@ pub fn check(
             policy: policy.as_ref().map(|raw| raw.to_str().unwrap_or_default()),
             ping: asked.ping,
         };
-        return print_checks(&native::checks(bridge_dir, input), asked);
+        let checks = if cfg!(target_arch = "x86_64")
+            && native::selected(bridge_dir, std::env::var_os("VAYUN_NATIVE_DOCTOR").as_deref())
+        {
+            native::checks(bridge_dir, input)
+        } else {
+            native::full_checks(bridge_dir, background, input)
+        };
+        return print_checks(&checks, asked);
     }
     let facts = Facts {
         desktop: desktop(bridge_dir),

@@ -1,0 +1,64 @@
+{
+  "variant": "status",
+  "scope": "local",
+  "runtime_checked": false,
+  "ready_ms": 146.9896,
+  "launch_through_first_ms": 687.3009,
+  "round_trip_ms": {
+    "cold": 540.3033,
+    "warm": 1.6334
+  },
+  "close_ms": 71.4648,
+  "cold_ns": 539851800,
+  "warm_ns": [
+    521400,
+    210000,
+    168400,
+    165500,
+    148400
+  ],
+  "warm_median_ns": 168400,
+  "snapshots": {
+    "cold": {
+      "processes": 2,
+      "threads": 7,
+      "handles": 262,
+      "cpu_ms": 515.625,
+      "private": 27398144,
+      "ws": 43548672,
+      "peak_ws_sum": 46473216,
+      "peak_commit_sum": 30584832,
+      "read_bytes": 4464554,
+      "write_bytes": 20,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "warm": {
+      "processes": 2,
+      "threads": 7,
+      "handles": 262,
+      "cpu_ms": 515.625,
+      "private": 27398144,
+      "ws": 43548672,
+      "peak_ws_sum": 46473216,
+      "peak_commit_sum": 30584832,
+      "read_bytes": 4464559,
+      "write_bytes": 62,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    }
+  },
+  "cpu_ms": {
+    "cold": 515.625,
+    "warm": 0.0
+  },
+  "leftover_processes": 0
+}

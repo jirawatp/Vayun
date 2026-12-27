@@ -65,6 +65,18 @@ impl Invocation {
         )
     }
 
+    /// The packaged Windows helper can inspect the remaining interpreter
+    /// dependencies only. It never receives provider settings or --ping.
+    #[cfg(any(test, windows))]
+    pub(crate) fn runtime_probe(bridge_dir: &Path, local_only: bool) -> Self {
+        Self::python_module(
+            bridge_dir,
+            "openskydive_bridge.runtime_probe",
+            local_only.then(|| "--local-status".into()),
+            true,
+        )
+    }
+
     /// How to check the speech models cloud voice needs, or fetch the missing ones when `download`.
     pub fn voice_models(bridge_dir: &Path, download: bool, windows: bool) -> Self {
         let arguments = download.then(|| "--download".into());

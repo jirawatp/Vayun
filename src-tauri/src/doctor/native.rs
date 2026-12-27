@@ -1,11 +1,11 @@
-//! Optional Windows package check. No subprocess, package imports, microphone,
-//! screen access or secret-bearing diagnostics. Network use requires --ping.
+//! Windows package diagnostics. The full check requires runtime import evidence.
+//! Both paths keep model checks and the single optional ping in this process.
 mod package;
 mod ping;
 
 use super::{
-    key_line, line, local_model_line, model_line, ping_line, runtime_line, KeySource, Line, LocalModel, ModelRef, Ping,
-    Probe, Status,
+    key_line, line, local_model_line, model_line, ping_line, runtime_line, KeySource, Line, ModelRef, Ping, Probe,
+    Status,
 };
 use crate::providers;
 use std::ffi::OsStr;
@@ -32,7 +32,18 @@ pub(super) struct Inputs<'a> {
 
 pub(super) fn checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let files = package::inspect(dir).map(|()| super::packaged::inspect(dir, |name| std::env::var_os(name)));
-    evaluate(input, files, ping::send)
+    evaluate(input, Evidence::Files(files), ping::send)
+}
+
+pub(super) fn full_checks(dir: &Path, background: bool, input: Inputs<'_>) -> Vec<Line> {
+    let report =
+        package::bridge(dir).and_then(|()| super::runtime::inspect(dir, background, super::runtime::Scope::Imports));
+    evaluate(input, Evidence::Imports(report), ping::send)
+}
+
+enum Evidence {
+    Files(super::runtime::Result),
+    Imports(super::runtime::Result),
 }
 
 // A misplaced credential can pass model syntax even with no configured
@@ -45,11 +56,31 @@ fn credential_like(model: &str) -> bool {
     PREFIX.is_match(model)
 }
 
-fn evaluate(
-    input: Inputs<'_>,
-    files: Result<Option<LocalModel>, &'static str>,
-    send: impl FnOnce(&ping::Target<'_>) -> Ping,
-) -> Vec<Line> {
+// A task model may carry the OpenRouter alias marker and a context
+// suffix. Validate the core ID separately, preserving the actual model
+// for the request and leaving the Decision Model contract unchanged.
+fn task_model_id(model: &str) -> Option<&str> {
+    if model.len() > 128 {
+        return None;
+    }
+    let id = model.strip_prefix('~').unwrap_or(model);
+    let core = if let Some((base, suffix)) = id.split_once('[') {
+        let capacity = suffix.strip_suffix(']')?.strip_suffix(['m', 'k', 'M', 'K'])?;
+        if capacity.is_empty() || !capacity.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        base
+    } else {
+        id
+    };
+    crate::decision::valid_model(core).then_some(core)
+}
+
+fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Target<'_>) -> Ping) -> Vec<Line> {
+    let (imports, files) = match evidence {
+        Evidence::Files(result) => (false, result),
+        Evidence::Imports(result) => (true, result),
+    };
     let key = input.key.and_then(|(secret, source)| {
         let trimmed = secret.trim();
         (!trimmed.is_empty()).then_some((trimmed, source))
@@ -57,7 +88,7 @@ fn evaluate(
     let secret = key.map(|(k, _)| k);
     let mut model = input.model.clone();
     let valid = (model.is_demo() || providers::find(&model.provider).is_some())
-        && crate::decision::valid_model(&model.model)
+        && task_model_id(&model.model).is_some()
         && !credential_like(&model.model)
         && !secret.is_some_and(|value| model.model.contains(value));
     if !valid {
@@ -86,7 +117,7 @@ fn evaluate(
     let missing = probe.runtime.is_some();
     let local_unknown = !missing && probe.local_model.is_none();
     let result = Ok(probe);
-    let runtime = if missing {
+    let runtime = if missing || imports {
         runtime_line(&result, false)
     } else {
         // A static file inventory cannot prove Python modules load. Never
@@ -98,7 +129,9 @@ fn evaluate(
             Some(VERIFY.into()),
         )
     };
-    let local = if local_unknown {
+    let local = if local_unknown && imports {
+        super::runtime::unknown_local()
+    } else if local_unknown {
         line(
             "local_model",
             Status::Warn,
@@ -184,7 +217,7 @@ mod tests {
         };
         let files = if installed { Ok(None) } else { Err("Package missing") };
         let mut calls = 0;
-        let lines = evaluate(input, files, |_| {
+        let lines = evaluate(input, Evidence::Files(files), |_| {
             calls += 1;
             Ping {
                 ok: true,
@@ -192,6 +225,41 @@ mod tests {
             }
         });
         (lines, calls)
+    }
+
+    #[test]
+    fn full_check_needs_successful_imports_and_explicit_ping_before_model_io() {
+        let model = ModelRef::parse("ollama/offline-check").unwrap();
+        for (ping, verified, expected) in [(false, true, 0), (true, false, 0), (true, true, 1)] {
+            let evidence = Evidence::Imports(if verified { Ok(None) } else { Err("Missing dependency") });
+            let mut calls = 0;
+            let rows = evaluate(
+                Inputs {
+                    model: &model,
+                    key: None,
+                    address: None,
+                    policy: None,
+                    ping,
+                },
+                evidence,
+                |_| {
+                    calls += 1;
+                    Ping {
+                        ok: true,
+                        reason: String::new(),
+                    }
+                },
+            );
+            assert_eq!(calls, expected);
+            assert_eq!(rows.len(), if ping { 5 } else { 4 });
+            assert_eq!(rows[2].status, if verified { Status::Ok } else { Status::Missing });
+            assert!(!rows[2].text.contains("not tested"));
+            assert_eq!(rows[3].status, Status::Warn);
+            if verified {
+                assert!(!rows[3].text.contains("full runtime check"));
+            }
+            assert_eq!(super::super::json_report(&rows).1, verified);
+        }
     }
 
     #[test]
@@ -215,6 +283,34 @@ mod tests {
         assert!(lines[2].text.contains("imports were not tested"));
         assert!(super::super::json_report(&lines).1);
         assert!(super::super::report(&lines, false).1);
+    }
+
+    #[test]
+    fn supported_task_aliases_and_context_suffixes_keep_their_original_spelling() {
+        for name in [
+            "openrouter/~anthropic/claude-sonnet-latest",
+            "anthropic/claude-opus-5-5[1m]",
+        ] {
+            let (lines, _) = run(name, true, false);
+            assert_eq!(lines[0].status, Status::Ok);
+            assert!(lines[0].text.contains(name));
+        }
+        for id in [
+            "~",
+            "~~a",
+            "~https://example.invalid",
+            "a[]",
+            "a[1m]more",
+            "a[bad]",
+            "a[1m][1m]",
+        ] {
+            assert!(task_model_id(id).is_none());
+        }
+        for id in ["~sk-", "a/sk-[1m]"] {
+            let (lines, sent) = run(&format!("ollama/{id}"), true, true);
+            assert_eq!(sent, 0);
+            assert_eq!(lines[0].status, Status::Missing);
+        }
     }
 
     #[test]

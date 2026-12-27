@@ -7,7 +7,7 @@ import inspect
 import logging
 import sys
 from collections import OrderedDict
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
 from .agent_port import AgentPort
@@ -32,8 +32,10 @@ from .scope import OneApp, Scope
 from .task_policy import NEW_TASK, TaskPolicy
 from .hands_off import HandsOff
 from .task_outcome import TaskOutcome
-from .textedit_save import TextEditSave
 from .run import CALL_ENDED, Run, sends_input
+
+if TYPE_CHECKING:
+    from .textedit_save import TextEditSave
 
 FRONT_WITHIN_S = 0.3  # the most that a task waits for the name of the app in front
 BRAIN_PRIVATE = "Private mode is on, so the realtime model stopped. Run the task again: your own model runs it."
@@ -58,6 +60,14 @@ EARS = ("qwen", "gemini", "openai", "openrouter")
 YOU_MOVED_WHILE_VOICE = "Paused: you used the mouse or keyboard while voice held the task. Say 继续 or press Resume"
 VOICE_STEER_WAIT_S = 3.0  # how long a spoken change waits for the app to send it on
 VOICE_ANSWER_WAIT_S = 2.0  # how long a spoken answer waits for the overlay to answer the question with it
+
+
+def _textedit_save(mode: str, text: str) -> "TextEditSave | None":
+    if sys.platform != "darwin":
+        return None
+    from .textedit_save import TextEditSave
+
+    return TextEditSave.requested(mode, text)
 
 
 def _with_recap(command: Command, text: str) -> str:
@@ -316,7 +326,7 @@ class Session:
         request = with_preamble(self._mode, _with_notes(command, text, self._scope), command.text,
                                 language=_language_name(command))
         await self._begin(command.task, self._scope.instructions(request), self._agent, pictures=_shows_pictures(command),
-                          save=TextEditSave.requested(self._mode, command.text))
+                          save=_textedit_save(self._mode, command.text))
 
     async def _look_first(self) -> None:
         """Names the app in front to an agent that looks before it asks a model, when the task may see that app."""
@@ -360,7 +370,7 @@ class Session:
             if goes_on is None or self._confirmations.waiting or not goes_on():
                 self._confirmations.withdraw()
             self._authorize.outcome = self._outcome(command.text)
-            self._authorize.save = TextEditSave.requested(self._mode, command.text)
+            self._authorize.save = _textedit_save(self._mode, command.text)
             if whole:
                 self._run.asked_for = self._asked_for = command.text
             self._run.say("steer", state="taken")
@@ -798,7 +808,7 @@ class Session:
         return self._run is not None and not self._run.ended
 
     async def _begin(self, task: str, request: str, agent: AgentPort, *, pictures: bool = False,
-                     save: TextEditSave | None = None) -> None:
+                     save: "TextEditSave | None" = None) -> None:
         """``pictures``: the overlay that sent the task shows a question's picture (it said so in ``ui``)."""
         await self._halt()
         asked_for, self._asked_for, self._last_request = ("" if isinstance(agent, Driver) else self._asked_for), "", ""

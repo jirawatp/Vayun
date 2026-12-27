@@ -8,10 +8,10 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-// Markers from doctor.py and computer_use.paths. A damaged or nonstandard
+// Markers from runtime_probe.py and computer_use.paths. A damaged or nonstandard
 // bundle should get the bridge's own explanation, never a guessed answer.
 pub(super) const FILES: &[&str] = &[
-    "openskydive_bridge/doctor.py",
+    "openskydive_bridge/runtime_probe.py",
     "openskydive_bridge/local_status.py",
     "openskydive_bridge/locate_model.py",
     "runtime/python.exe",

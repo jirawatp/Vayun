@@ -47,7 +47,7 @@ pub mod ring;
 pub mod running_apps;
 pub mod settings;
 pub mod shortcuts;
-#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+#[cfg(any(test, windows))]
 mod task_policy;
 pub mod tracker;
 pub mod update;

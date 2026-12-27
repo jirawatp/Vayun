@@ -172,6 +172,23 @@ def text_at(found: dict, frame: Frame, x: float, y: float) -> Checked:
                    "the target before clicking.", "text", label)
 
 
+def text_available(system: str) -> bool:
+    """The driver supplies OCR on Windows and macOS. Linux needs the optional recognizer."""
+    if system.startswith("linux"):
+        from .screen_text import unavailable
+
+        return unavailable(system) is None
+    return system in ("darwin", "win32")
+
+
+async def with_local_text(found: dict, result: Any, recognize) -> dict | str:
+    if recognize is None:
+        return found
+    from .screen_text import filled
+
+    return await filled(found, result, recognize)
+
+
 def text_checker(call: Call, authorize: Authorize, timeout: float = CHECK_TIMEOUT,
                  recognize=None) -> Callable[[str, Frame, int, int], Awaitable[Checked]]:
     """The check as locate takes it: asked about as any read, then one driver call (at most ``timeout`` s).
@@ -193,9 +210,7 @@ def text_checker(call: Call, authorize: Authorize, timeout: float = CHECK_TIMEOU
         found = None if getattr(result, "isError", False) else parse(result, mark)
         if found is None:
             return Checked("Not checked: the driver did not say what text is in the window.", "unchecked")
-        from .screen_text import filled
-
-        found = await filled(found, result, recognize)
+        found = await with_local_text(found, result, recognize)
         if isinstance(found, str):
             return Checked(f"Not checked: {found}.", "unchecked")
         return text_at(found, frame, x, y)

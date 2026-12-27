@@ -9,12 +9,10 @@ it is shown in the app and printed by ``--doctor``, which people paste into issu
 import sys
 from typing import Mapping
 
-from . import screen_text
 from .agent_choice import AGENT_VARIABLE, CHOICE, CLASSIC, chosen
 from .driver_options import background_input
 from .locate_model import Unavailable, choose, cpu_named
 from .path_redaction import without_paths
-from .watch_click import input_watch
 
 NO_TEXT = "the driver has no text recognition here"
 ON_CPU = "on the CPU a picture is about 2 s old before the model answers"
@@ -30,10 +28,16 @@ def watch_unavailable(env: Mapping[str, str], system: str, recognizes: bool, idl
     if background_input(env, system):
         return "repeated clicks need global mouse input, disabled by background input"
     if system not in ("darwin", "win32") and not recognizes:
-        why = screen_text.unavailable(system)
-        return NO_TEXT + (f", and {why}" if system.startswith("linux") and why else "")
+        if system.startswith("linux"):
+            from .screen_text import unavailable
+
+            if why := unavailable(system):
+                return f"{NO_TEXT}, and {why}"
+        return NO_TEXT
     if cpu_named(env):
         return ON_CPU
+    from .watch_click import input_watch
+
     if not input_watch(idle).readable():
         return NO_IDLE
     return None
@@ -71,7 +75,9 @@ def status(env: Mapping[str, str], system: str | None = None, *, backend=None, r
         return {"agent": not_used is None, "locate": False, "watch_and_click": False,
                 "reason": without_paths(not_used or found.reason), "stream": None}
     if recognizes is None:
-        recognizes = system in ("darwin", "win32") or screen_text.unavailable(system) is None
+        from .point_check import text_available
+
+        recognizes = text_available(system)
     if idle is None:
         from .hands_off import desktop_idle
 

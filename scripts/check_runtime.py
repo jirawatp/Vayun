@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 import openskydive_bridge
-from openskydive_bridge.doctor import runtime_problem
+from openskydive_bridge.runtime_probe import runtime_problem
 
 # The reference implementation lives only in tests. Check the package found on
 # the runtime's own import path, including stale files in a staged application.
@@ -22,13 +22,14 @@ for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_
         sys.exit(f"Retired Python MCP module in the bridge package: {module}")
 
 # bundle-runtime.ps1 first checks the full source tree. The paired runtime
-# and bridge in the staged Windows app must omit the old setup entry points
-# plus the Linux X11 and Apple silicon MLX backends.
+# and bridge in the staged Windows app must omit the old setup and doctor entry points
+# and platform code used only on Linux and macOS.
 prefix = Path(sys.prefix)
 if sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
         Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
         for path in openskydive_bridge.__path__):
-    for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx"):
+    for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
+                   "textedit_save", "shell_ui", "screen_text"):
         if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
             sys.exit(f"Omitted Windows bridge module found in staging: {module}")
 

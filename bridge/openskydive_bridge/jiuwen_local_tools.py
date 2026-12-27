@@ -21,7 +21,7 @@ from typing import Any, Callable, Mapping
 from openjiuwen.core.foundation.tool import Tool, ToolCard
 from openjiuwen.core.foundation.tool.schema import ToolOutput
 
-from . import screen_text, watch_click
+from . import watch_click
 from .desk_input import desk_input
 from .hands_off import desktop_idle
 from .locate import PROMPT_SECTION, TOOL, TOOL_DESCRIPTION, TOOL_SCHEMA, Found, Locate, min_score, point_binder
@@ -151,7 +151,11 @@ def local_tools(env: Mapping[str, str], call: Callable[[str, dict], Any], author
     preload(env, backend)
     frames = DeliveredFrames(call, authorize)
     system = system or sys.platform
-    recognize = screen_text.recognizer(system)  # Linux: the driver has no text recognition of its own
+    recognize = None
+    if system.startswith("linux"):  # The driver has no text recognition of its own there.
+        from .screen_text import recognizer
+
+        recognize = recognizer(system)
     locate = Locate(frames, backend, min_score=min_score(env), bind=point_binder(call, authorize),
                     check=text_checker(call, authorize, recognize=recognize))
     tools, prompt = [LocateTool(locate, lambda found: record(TOOL, found.record))], PROMPT_SECTION

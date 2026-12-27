@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See the [local follow-up comparison](follow-up.md), the
+See the [offline Windows diagnostic comparison](diagnostics.md), the
+[local follow-up comparison](follow-up.md), the
 [one-app refusal check](private-drive.md), the
 [local visual request comparison](visual-agent.md) and the
 [full staged package and Demo comparison](visual-package.md) for the

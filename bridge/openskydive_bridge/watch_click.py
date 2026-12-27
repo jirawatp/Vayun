@@ -47,7 +47,7 @@ import json
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 from . import driver_options
 from .authorizer import Agreement
@@ -58,15 +58,16 @@ from .pixels import Unreadable, decode
 from .app_selector import DESCRIPTION as APP_DESCRIPTION
 from .app_selector import ambiguous, explain, selector
 from .plan_steps import app_handle
-from .point_check import check_code, new_mark, parse
-from .screen_text import Recognizer, filled
+from .point_check import check_code, new_mark, parse, with_local_text
 from .same_control import Control, buttons_corner, control, differs, quoted, seen, touches
-from .frame_source import FrameSource, Refused, missing
-from . import shell_ui
+from .frame_source import SHELL_COVER_PREFIX, FrameSource, Refused, missing
 from .region_guard import grid, outside
 from .watch_area import (COVER_SEND_MAX, FIRST_FRAME_WAIT, GRACE, OPEN_AGAIN, AreaClicker, _no_paths, _pasted, _tries,
                          _window_part, area_preview, cover_now)
 from .window_frames import Frame, frame_from_result, unusable, window_of
+
+if TYPE_CHECKING:
+    from .screen_text import Recognizer
 
 TOOL = "watch_and_click"
 MAX_SECONDS = 120.0
@@ -265,14 +266,14 @@ class TextFrames:
     TITLE = "Look at the app"
 
     def __init__(self, call: Call, authorize: Authorize, clock: Callable[[], float] = time.monotonic,
-                 recognize: Recognizer | None = None):
+                 recognize: "Recognizer | None" = None):
         self._call = call
         self._authorize = authorize
         self._clock = clock
         self._recognize = recognize  # where the driver has no text recognition (Linux): ``screen_text``
 
     @property
-    def recognize(self) -> Recognizer | None:
+    def recognize(self) -> "Recognizer | None":
         """The text recognition these looks add to the driver's pictures, if any (the area mode's stream checks)."""
         return self._recognize
 
@@ -299,7 +300,7 @@ class TextFrames:
         found = parse(result, mark)
         if found is None:
             return "the driver's reply had no text recognition lines for the picture"
-        found = await filled(found, result, self._recognize)
+        found = await with_local_text(found, result, self._recognize)
         if isinstance(found, str):
             return found
         return frame, found
@@ -604,7 +605,7 @@ class WatchAndClick:
         if moved is not None:
             return "window_changed", moved
         why, cover_at = await cover_now(source, self._run, self._clock, cycle)
-        if why is not None and why[0] == "covered" and not why[1].startswith(shell_ui.PREFIX):  # it may be our bar:
+        if why is not None and why[0] == "covered" and not why[1].startswith(SHELL_COVER_PREFIX):  # it may be our bar:
             return "covered", f"{why[1]}; {OWN_OVER}"  # the control mode does not ask Vayun's to step aside
         if why is None and cover_at is not None and self._clock() - cover_at > COVER_SEND_MAX:
             cycle["cover_again"] = True

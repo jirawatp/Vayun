@@ -203,7 +203,7 @@ def test_on_linux_the_stream_is_opened_with_the_shell_check(monkeypatch):
     shell = Shell()
     monkeypatch.setattr(area_stream, "own_app_pid", lambda: None)
     monkeypatch.setattr(area_stream.sys, "platform", "linux")
-    monkeypatch.setattr(area_stream.shell_ui, "open_check", lambda: shell)
+    monkeypatch.setattr(shell_ui, "open_check", lambda: shell)
     source = area_stream.open_window_stream('Window 0: "Board", App: Board', "Board", (600, 500), (100, 50, 300, 250),
                                             module=Module([window()]), system="linux")
     assert isinstance(source, area_stream.X11WindowStream) and source._shell is shell

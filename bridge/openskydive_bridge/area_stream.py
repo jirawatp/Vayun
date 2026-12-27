@@ -48,7 +48,7 @@ import subprocess
 import sys
 import time
 
-from . import screen_stream, shell_ui
+from . import screen_stream
 from .frame_source import Refused, WindowChanged, Shot
 from .window_frames import app_of
 
@@ -465,6 +465,9 @@ def open_window_stream(caption: str, title: str, content: tuple[int, int], area=
             window_id, over, OWN_BUNDLE_ID, timeout=COVER_WAIT, passes=OVERLAY_TITLES))
     if system.startswith("linux"):
         here = sys.platform.startswith("linux")
+        if here:
+            from . import shell_ui
+
         return X11WindowStream(stream, content, title=x11_title(int(window["id"])) if here else None,
                                shell=shell_ui.open_check() if here else None)
     return WindowStream(stream, content)
