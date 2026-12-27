@@ -12,6 +12,8 @@ from threading import Timer
 def check(bridge: Path, allow: bool) -> None:
     python = bridge / "runtime/python.exe"
     assert python.is_file() and (bridge / "openskydive_bridge/__main__.py").is_file()
+    for name in ("running_apps.py", "voice_models.py"):
+        assert not (bridge / "openskydive_bridge" / name).exists()
     with tempfile.TemporaryDirectory() as home:
         env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH", "COMSPEC") if k in os.environ}
         for name in ("TEMP", "TMP", "VAYUN_HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):

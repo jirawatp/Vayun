@@ -9,7 +9,9 @@ import os
 import platform
 import subprocess
 import sys
+from pathlib import Path
 
+import openskydive_bridge
 from openskydive_bridge.doctor import runtime_problem
 
 # The reference implementation lives only in tests. Check the package found on
@@ -18,6 +20,16 @@ from openskydive_bridge.doctor import runtime_problem
 for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_state", "app_link", "decision_model"):
     if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
         sys.exit(f"Retired Python MCP module in the bridge package: {module}")
+
+# bundle-runtime.ps1 first checks the full source tree. The paired runtime
+# and bridge in the staged Windows app must omit the two native entry points.
+prefix = Path(sys.prefix)
+if sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
+        Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
+        for path in openskydive_bridge.__path__):
+    for module in ("running_apps", "voice_models"):
+        if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
+            sys.exit(f"Retired Python Windows setup module in the bridge package: {module}")
 
 problem = runtime_problem(importlib.import_module)
 if problem:

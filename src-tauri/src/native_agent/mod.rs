@@ -10,6 +10,7 @@ mod input_monitor;
 #[cfg(windows)]
 mod ocr;
 mod planner;
+pub(crate) use planner::preview_goal;
 mod session;
 #[cfg(test)]
 mod tests;

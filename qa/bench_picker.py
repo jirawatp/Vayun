@@ -1,6 +1,6 @@
 """One cold process and 31 warm reads, synthetic Private mode app catalogue only.
 
-The baseline uses the packaged running_names and the candidate uses the native
+The baseline uses the checkout running_names and the candidate uses the native
 parser under the Rust test harness. Neither starts the Windows driver. Execute
 each separately under the Windows job limiter, with a pause between them.
 """
@@ -55,7 +55,7 @@ def run(home, rust, reference):
         cmd = [str(exe), "--ignored", "--test-threads=1", "--nocapture",
                "running_apps::windows::measure_offline_picker"]
     else:
-        cmd = [str(BRIDGE / "runtime/python.exe"), "-I", "-B", "-c", REFERENCE, str(BRIDGE)]
+        cmd = [str(BRIDGE / "runtime/python.exe"), "-I", "-B", "-c", REFERENCE, str(ROOT / "bridge")]
     launch = perf_counter_ns()
     with subprocess.Popen(cmd, env=env, cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           creationflags=subprocess.CREATE_NO_WINDOW) as p:

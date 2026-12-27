@@ -42,6 +42,12 @@ pub(super) const DRIVER: &[&str] = &[
 const DEFAULT_REASON: &str = "no local model backend: MLX needs Apple silicon, not win32/AMD64; \
     PyTorch is not installed (torch, torchvision, transformers, safetensors missing)";
 
+const MLX_REASON: &str = "no local model backend: MLX needs Apple silicon, not win32/AMD64";
+const TORCH_REASON: &str =
+    "no local model backend: PyTorch is not installed (torch, torchvision, transformers, safetensors missing)";
+const CLASSIC_REASON: &str =
+    "the classic agent is chosen (VAYUN_AGENT=classic); only the default agent, jiuwen, uses the local model";
+
 // The only .pth file in the packaged runtime. Never evaluate it. A new
 // import root, including a local-model add-on, needs real Python discovery.
 fn stock_paths(site: &Path) -> Option<()> {
@@ -111,25 +117,36 @@ fn stock(dir: &Path) -> Option<()> {
 
 pub(super) fn inspect(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<LocalModel> {
     let option = |key| Some(var(key).unwrap_or_default().to_str()?.trim().to_ascii_lowercase());
-    // An explicitly whitespace-only backend is invalid in Python.
-    let choice = var("VAYUN_LOCATE_BACKEND").unwrap_or_default();
-    if !matches!(option("VAYUN_AGENT")?.as_str(), "" | "default" | "jiuwen")
-        || (!choice.is_empty() && !choice.to_str()?.trim().eq_ignore_ascii_case("auto"))
-        || !matches!(option("PROCESSOR_ARCHITEW6432")?.as_str(), "" | "amd64")
+    let agent = match option("VAYUN_AGENT")?.as_str() {
+        "" | "default" | "jiuwen" => true,
+        "classic" => false,
+        _ => return None,
+    };
+    if !matches!(option("PROCESSOR_ARCHITEW6432")?.as_str(), "" | "amd64")
         || !matches!(option("PROCESSOR_ARCHITECTURE")?.as_str(), "" | "amd64")
     {
         return None;
     }
-    // locate_model.choose checks the off switch before package discovery.
-    // Neither early return depends on GPU state, input settings or weights.
-    let reason = match option("VAYUN_LOCATE")?.as_str() {
-        "off" | "0" | "false" | "no" => "turned off with VAYUN_LOCATE",
-        "" => DEFAULT_REASON,
-        _ => return None,
+    // locate_model.choose checks the off switch before backend selection.
+    // An absent or empty backend means auto. Whitespace alone is invalid.
+    let reason = if matches!(option("VAYUN_LOCATE")?.as_str(), "off" | "0" | "false" | "no") {
+        "turned off with VAYUN_LOCATE"
+    } else {
+        let choice = var("VAYUN_LOCATE_BACKEND").unwrap_or_default();
+        match choice.to_str()?.trim().to_ascii_lowercase().as_str() {
+            "" if choice.is_empty() => DEFAULT_REASON,
+            "auto" => DEFAULT_REASON,
+            "mlx" => MLX_REASON,
+            "torch" => TORCH_REASON,
+            _ => return None,
+        }
     };
+    // local_status.status prefers the inactive-agent reason. Only answer
+    // after confirming that the stock package still lacks these backends.
     stock(dir)?;
+    let reason = if agent { reason } else { CLASSIC_REASON };
     Some(LocalModel {
-        agent: true,
+        agent,
         locate: false,
         watch_and_click: false,
         reason: Some(reason.to_owned()),
@@ -176,11 +193,56 @@ mod tests {
     }
 
     #[test]
-    fn custom_selection_and_other_architectures_require_the_full_probe() {
+    fn explicit_backend_choices_match_python_when_the_bundle_has_no_optional_backend() {
+        let root = fixture();
+        for (choice, reason) in [
+            ("torch", TORCH_REASON),
+            (" TORCH ", TORCH_REASON),
+            ("MlX", MLX_REASON),
+            ("", DEFAULT_REASON),
+            ("auto", DEFAULT_REASON),
+        ] {
+            let status = inspect(root.path(), |key| match key {
+                "VAYUN_LOCATE" => Some("1".into()),
+                "VAYUN_LOCATE_BACKEND" => Some(choice.into()),
+                _ => None,
+            })
+            .unwrap();
+            assert!(status.agent && !status.locate && !status.watch_and_click && status.stream.is_none());
+            assert_eq!(status.reason.as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn disabled_model_and_classic_agent_keep_their_precedence() {
+        let root = fixture();
+        for (choice, active, reason) in [
+            ("jiuwen", true, "turned off with VAYUN_LOCATE"),
+            ("classic", false, CLASSIC_REASON),
+            (" Classic ", false, CLASSIC_REASON),
+        ] {
+            let status = inspect(root.path(), |key| match key {
+                "VAYUN_AGENT" => Some(choice.into()),
+                "VAYUN_LOCATE" => Some("OFF".into()),
+                "VAYUN_LOCATE_BACKEND" => Some("torch".into()),
+                _ => None,
+            })
+            .unwrap();
+            assert_eq!(status.agent, active);
+            assert!(!status.locate && !status.watch_and_click && status.stream.is_none());
+            assert_eq!(status.reason.as_deref(), Some(reason));
+        }
+        let classic = inspect(root.path(), |key| (key == "VAYUN_AGENT").then(|| "classic".into())).unwrap();
+        assert!(!classic.agent);
+        assert_eq!(classic.reason.as_deref(), Some(CLASSIC_REASON));
+    }
+
+    #[test]
+    fn unknown_selection_and_other_architectures_require_the_full_probe() {
         let root = fixture();
         for (name, value) in [
-            ("VAYUN_AGENT", "classic"),
-            ("VAYUN_LOCATE_BACKEND", "torch"),
+            ("VAYUN_AGENT", "typo"),
+            ("VAYUN_LOCATE_BACKEND", "typo"),
             ("VAYUN_LOCATE_BACKEND", " "),
             ("PROCESSOR_ARCHITEW6432", "ARM64"),
         ] {

@@ -43,6 +43,37 @@ for the full Python import check. As before, only an explicit `--ping`
 can contact a model from this diagnostic. No diagnostic is a live
 Cloud Handoff test.
 
+In an unmodified x64 package the Settings status check also recognizes
+explicit torch, MLX and classic selections without importing the interpreter.
+An optional backend, modified search roots, an unknown choice or missing
+package files still use the full check.
+
+Windows removes `running_apps.py` and `voice_models.py` from the
+[package resource map](../src-tauri/tauri.windows.conf.json), portable
+preview and upgrade directory. The Windows build checks every staged
+module against the expected list. The checkout retains the reference
+implementations for other systems, Python development environments and
+offline comparisons. Keep an installed runtime separate from a development
+`.venv`. See [measurements and checks](../qa/windows-runtime/drive.md).
+
+### Local preview from the Windows overlay
+
+Set `VAYUN_LOCAL_PREVIEW=1` on the desktop process to try the Rust
+planner on a **new** Dry run or Guide request. This is independent of
+enabling MCP. Choose the built-in Ollama or LM Studio provider, automatic
+language, no app notes and a foreground profile without microphone, active
+voice, realtime brain, early start, Private mode or external policy. The
+same native build and rollback switches as scripted overlay tasks apply.
+The native planner accepts up to 4,096 UTF-8 bytes of plain text.
+
+The worker requests consent before the first provider call and each
+read. It can reason about short window captions. It ends at the first
+suggested input. This is a single preview, without interactive Guide
+steps or steering. It does not change the Act workflow or enable hosted
+planning. Ineligible requests keep their regular routes at admission.
+The command cannot set the opt-in, select a different address, or transfer
+an active task between engines. Unset the variable to restore normal routing.
+
 ### Windows foreground Drive
 
 The default Windows Cargo features include `native-drive`. A normal desktop
@@ -54,17 +85,19 @@ profile used for [the measurements](../qa/visual-drive/README.md).
 
 The app selects a worker once, when admitting an idle task. MCP must be
 enabled with a configured model. Private scope, background input, microphone,
-automatic voice startup, realtime brain, early start, external task policy,
-and Demo Drive keep their previous routes by default. For a simulated MCP
-client test, `VAYUN_NATIVE_DEMO_DRIVE=1` enables the Windows Rust simulator
-only when the profile is Demo or `VAYUN_FAKE=1` and the other exclusions
-are absent. It has no driver path, provider environment or capture lease.
-It requests confirmation for every simulated input, even when Confirm All
-is off, and refuses untargeted key and typing steps. The Python simulator
-still owns the default until that behavior and the timing are verified.
-Handoff has an independent
-selection rule. The app never replays a rejected or interrupted action
-through a different backend.
+automatic voice startup, realtime brain, early start and external task policy
+keep their previous routes. Handoff has an independent selection rule.
+The app never replays a rejected or interrupted action through a different backend.
+
+On Windows, eligible MCP sessions with the Demo model or `VAYUN_FAKE=1`
+use the Rust simulator by default when Confirm All is on at admission.
+With Confirm All off, the Python simulator retains its selective approval
+policy. Set `VAYUN_NATIVE_DEMO_DRIVE=1` to use Rust and ask on every
+simulated input in either case. Set `VAYUN_NATIVE_DEMO_DRIVE=0` to use
+the previous simulator. The broader Drive switches and exclusions still
+apply. The Rust simulator refuses untargeted typing and keys. After an
+interrupted simulated input, complete an observation of the affected app
+or the desktop before submitting another input.
 
 The release worker uses the packaged driver under `bridge/runtime`. A
 debug checkout without that directory can load the same driver directly

@@ -205,16 +205,18 @@ fn foreground_drive(settings: &Settings, demo: bool, policy: bool) -> bool {
     defer_bridge(settings, demo) && !settings.private_mode && !settings.background_input && !policy
 }
 
-// This route deliberately asks before every simulated input, including when
-// Confirm All is off. Keep it independent from both foreground and UI Demo.
-fn scripted_drive(
+// By default preserve the selected confirmation policy. An explicit 1
+// opts into always asking even when Confirm All is off. Unknown flags
+// and 0 select the previous bridge, independently of foreground Drive.
+pub(crate) fn scripted_drive(
     settings: &Settings,
     fake: bool,
     policy: bool,
     enabled: Option<&std::ffi::OsStr>,
 ) -> Option<Invocation> {
     if !cfg!(all(windows, feature = "native-drive"))
-        || enabled != Some(std::ffi::OsStr::new("1"))
+        || !native_drive_enabled(enabled)
+        || (enabled.is_none() && !settings.confirm_all)
         || !settings.mcp_enabled
         || !(fake || settings.model.is_demo())
         || policy
@@ -302,7 +304,7 @@ fn start_bridge(app: &AppHandle) {
 fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
     // Check before Agent::start constructs an invocation and looks up credentials.
     // Agent::send reads current settings and starts the bridge on first use.
-    if !defer_bridge(settings, env_fake) && !handoff::defer_demo(settings, env_fake) {
+    if !defer_bridge(settings, env_fake) && !handoff::defer_overlay(settings, env_fake) {
         agent.start(|invocation| has_what_it_needs(settings, invocation));
     }
 }
@@ -1035,9 +1037,15 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     if settings.private_mode || !settings.keep_history {
         core.history.restrict();
     }
-    // A hosted plan cannot keep using a previous provider or consent after
-    // its scope changes. Interrupt its I/O before closing pending forms.
-    if before.restarts_bridge(&settings)
+    // Revoke a local preview before a changed provider or scope can use
+    // the previous consent. Credential revocation remains cloud-only.
+    if before.model != settings.model || before.private_mode != settings.private_mode
+        || before.background_input != settings.background_input || before.language != settings.language
+        || before.brain() != settings.brain() || before.early_start != settings.early_start
+        || before.mic_on != settings.mic_on || before.voice_on != settings.voice_on
+    {
+        core.agent.cancel_planner();
+    } else if before.restarts_bridge(&settings)
         || before.mcp_enabled != settings.mcp_enabled
         || before.private_mode != settings.private_mode
         || before.mic_on != settings.mic_on
@@ -2963,15 +2971,23 @@ mod tests {
     }
 
     #[test]
-    fn scripted_drive_has_a_separate_opt_in_and_no_real_target() {
+    fn scripted_drive_has_a_separate_rollback_and_no_real_target() {
         let demo = Settings { mcp_enabled: true, ..Settings::default() };
         let real = Settings { mcp_enabled: true, ..configured_model() };
         let enabled = Some(std::ffi::OsStr::new("1"));
         assert!(!foreground_drive(&demo, false, false));
         assert!(scripted_drive(&real, false, false, enabled).is_none());
         assert!(scripted_drive(&demo, false, true, enabled).is_none());
-        for flag in [None, Some("0"), Some(""), Some("true")] {
-            assert!(scripted_drive(&demo, false, false, flag.map(std::ffi::OsStr::new)).is_none());
+        assert!(scripted_drive(&real, false, false, None).is_none());
+        assert!(scripted_drive(&demo, false, true, None).is_none());
+        let selective = Settings { confirm_all: false, ..demo.clone() };
+        assert!(scripted_drive(&selective, false, false, None).is_none());
+        assert_eq!(
+            scripted_drive(&selective, false, false, enabled).is_some(),
+            cfg!(all(windows, feature = "native-drive"))
+        );
+        for flag in ["0", "", "true", "unknown"] {
+            assert!(scripted_drive(&demo, false, false, Some(flag.as_ref())).is_none());
         }
         for excluded in [
             Settings { mcp_enabled: false, ..demo.clone() },
@@ -2984,9 +3000,11 @@ mod tests {
             Settings { task_model: crate::settings::TaskModel::QwenOmni, ..demo.clone() },
         ] {
             assert!(scripted_drive(&excluded, true, false, enabled).is_none());
+            assert!(scripted_drive(&excluded, true, false, None).is_none());
         }
         for (settings, forced) in [(demo, false), (real, true)] {
-            let selected = scripted_drive(&settings, forced, false, enabled);
+            let selected = scripted_drive(&settings, forced, false, None);
+            assert_eq!(selected, scripted_drive(&settings, forced, false, enabled));
             if !cfg!(all(windows, feature = "native-drive")) {
                 assert!(selected.is_none());
                 continue;
@@ -3013,7 +3031,7 @@ mod tests {
         .with_capture_source(Arc::new(|_, _| panic!("no live frames in Demo")))
         .with_drive(|| {
             let demo = Settings { mcp_enabled: true, ..Settings::default() };
-            scripted_drive(&demo, false, false, Some("1".as_ref()))
+            scripted_drive(&demo, false, false, None)
         });
         let recv = || rx.recv_timeout(std::time::Duration::from_secs(4)).unwrap();
         agent.send_remote(r#"{"dir":"command","type":"drive","task":"demo","text":"test","mode":"act"}"#);

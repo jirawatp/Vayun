@@ -1,4 +1,4 @@
-"""Staged Python name filter for the synthetic Private picker benchmark only."""
+"""Checkout Python name filter for the synthetic Private picker benchmark only."""
 import json, sys
 from time import perf_counter_ns
 sys.path.insert(0, sys.argv[1])

@@ -11,7 +11,9 @@ if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json'
 }
 # Tauri copies current resources incrementally. Clear only retired generated
-# files so an older target cannot put retired MCP code back into the app.
+# files so an older target cannot put retired modules back into the app.
+# These two entry points still ship on other platforms.
+$WindowsOmitted = @('running_apps','voice_models')
 $Staged = $Root
 foreach ($Part in 'src-tauri', 'target', 'release', 'bridge', 'openskydive_bridge') {
     $Staged = Join-Path $Staged $Part
@@ -28,6 +30,12 @@ if ((Split-Path -Leaf $Staged) -eq 'openskydive_bridge' -and (Test-Path -Literal
             Remove-Item -LiteralPath $Copy
         }
     }
+    foreach ($Module in $WindowsOmitted) {
+        $Copy = Join-Path $Staged "$Module.py"
+        if (Test-Path -LiteralPath $Copy -PathType Leaf) {
+            Remove-Item -LiteralPath $Copy
+        }
+    }
 }
 Push-Location $Root
 try {
@@ -39,6 +47,15 @@ try {
         npm run tauri -- build --no-bundle @Options
     }
     if ($LASTEXITCODE) { throw "Windows release build failed." }
+    # Check the result of Tauri's platform merge, including incremental builds.
+    $SourceDir = Join-Path $Root 'bridge/openskydive_bridge'
+    $StageDir = Join-Path $Root 'src-tauri/target/release/bridge/openskydive_bridge'
+    $Expected = @(Get-ChildItem -LiteralPath $SourceDir -File -Filter '*.py' |
+        Where-Object { $_.BaseName -notin $WindowsOmitted } | Select-Object -ExpandProperty Name)
+    $Actual = @(Get-ChildItem -LiteralPath $StageDir -File -Filter '*.py' | Select-Object -ExpandProperty Name)
+    if (!$Expected.Count -or !$Actual.Count -or (Compare-Object -ReferenceObject $Expected -DifferenceObject $Actual -CaseSensitive)) {
+        throw "Staged Python bridge files differ from the Windows release list. Check tauri.windows.conf.json and stale target files."
+    }
     if ($WithRuntime) {
         $Python = Join-Path $Root 'build/runtime/python.exe'
     } else {

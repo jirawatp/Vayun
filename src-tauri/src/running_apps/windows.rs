@@ -158,7 +158,7 @@ fn measure_offline_picker() {
     assert!(data.len() < 128 * 1024);
     if std::env::var("VAYUN_PICKER_REFERENCE").as_deref() == Ok("1") {
         // Same loaded Rust host, plus the old per-request child. The Python
-        // script uses the staged name filter only. It never loads the driver.
+        // script uses the checkout name filter only. It never loads the driver.
         use std::os::windows::process::CommandExt;
         use std::process::{Command, Stdio};
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bridge");
@@ -180,7 +180,7 @@ fn measure_offline_picker() {
         }
         let mut child = cmd
             .args(["-I", "-B", "-c", include_str!("../../../qa/picker_reference.py")])
-            .arg(dir)
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bridge"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

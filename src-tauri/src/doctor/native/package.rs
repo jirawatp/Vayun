@@ -26,7 +26,6 @@ const BRIDGE: &[&str] = &[
     "openskydive_bridge/driver.py",
     "openskydive_bridge/local_words.py",
     "openskydive_bridge/screen_stream.py",
-    "openskydive_bridge/voice_models.py",
 ];
 const EXTRA: &[&str] = &[
     "openjiuwen/core/context_engine/schema/config.py",
@@ -181,6 +180,9 @@ mod tests {
     fn package_check_detects_mismatches_without_launching_an_interpreter_or_driver() {
         let tmp = fixture();
         let dir = tmp.path();
+        for name in ["running_apps.py", "voice_models.py"] {
+            assert!(!dir.join("openskydive_bridge").join(name).exists());
+        }
         assert_eq!(inspect(dir), Ok(()));
         let assets = dir.join(SITE).join("computer_use/_resources");
         let sentinel = assets.join("backend-status.json");

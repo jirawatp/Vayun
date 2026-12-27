@@ -15,6 +15,8 @@ a process without clearing OS caches. The Rust test harness is part of that
 cost. Warm samples stay inside the same process. These small samples show
 direction, not statistically established production latency.
 
+For the next round see [Demo Drive, the reversed picker run and Windows packaging](drive.md).
+
 ## Scripted overlay
 
 Run `qa/bench_ui_demo.py --python` and, separately,

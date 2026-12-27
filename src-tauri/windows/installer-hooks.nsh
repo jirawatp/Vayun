@@ -11,6 +11,8 @@
   Delete "$INSTDIR\bridge\openskydive_bridge\mcp_plan.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\mcp_server.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\decision_model.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\running_apps.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\voice_models.py"
 !macroend
 
 ; Uninstalling removes the webview's own data (EBWebView, about 30 MB in %LOCALAPPDATA%\<bundle id>), which only

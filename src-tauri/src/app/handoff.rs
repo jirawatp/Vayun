@@ -1,4 +1,4 @@
-//! Select a worker only for an authenticated MCP run_task at admission.
+//! Keep authenticated MCP admission separate from direct overlay requests.
 //! The caller keeps its chosen model. Local and hosted text planning use
 //! independent opt-ins until they reach feature parity with the full agent.
 use super::{bridge_dir, demo_from_env, Agent, AppHandle, Core, Invocation, Manager, Settings};
@@ -138,8 +138,52 @@ fn scripted(settings: &Settings, fake: bool) -> bool {
     (fake || settings.model.is_demo()) && supported_profile(settings)
 }
 
-pub(super) fn defer_demo(settings: &Settings, fake: bool) -> bool {
-    scripted(settings, fake) && configured() != Routing::Legacy
+// Select a local preview independently of MCP and its hosted model switch.
+// A model id, command field, or remote request cannot opt in.
+fn preview_profile(settings: &Settings, fake: bool, flag: Option<&OsStr>) -> bool {
+    flag == Some(OsStr::new("1"))
+        && !fake
+        && matches!(settings.model.provider.as_str(), "ollama" | "lmstudio")
+        && settings.language.tag().is_none()
+        && supported_profile(settings)
+}
+
+fn overlay_preview(
+    dir: &Path,
+    settings: &Settings,
+    fake: bool,
+    flag: Option<&OsStr>,
+    command: &Value,
+) -> Option<Invocation> {
+    if !preview_profile(settings, fake, flag)
+        || command["dir"] != "command"
+        || command["type"] != "start"
+        || !matches!(command["mode"].as_str(), Some("dry" | "guide"))
+        || !command["task"]
+            .as_str()
+            .is_some_and(|id| !id.trim().is_empty() && id.len() <= 256)
+        || !command["text"].as_str().is_some_and(crate::native_agent::preview_goal)
+        || !command.as_object()?.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "dir" | "type" | "mode" | "task" | "text" | "ui" | "background"
+            )
+        })
+        || has_overrides(command)
+    {
+        return None;
+    }
+    let mut launch = crate::native_agent::invocation(dir, settings, false, false);
+    if !crate::native_agent::supports_local(&launch) {
+        return None;
+    }
+    launch.args.push("--local-preview".into());
+    Some(launch)
+}
+
+pub(super) fn defer_overlay(settings: &Settings, fake: bool) -> bool {
+    (scripted(settings, fake) || preview_profile(settings, fake, std::env::var_os("VAYUN_LOCAL_PREVIEW").as_deref()))
+        && configured() != Routing::Legacy
 }
 
 // The direct overlay shares only the fixed four-step script. Never use an
@@ -224,9 +268,18 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         return agent;
     }
     let overlay = app.clone();
-    let agent = agent.with_ui_demo(move |command, pending_mode| {
+    let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
+    let agent = agent.with_overlay(move |command, pending_mode| {
         let settings = overlay.state::<Core>().store.load();
-        ui_demo(&settings, demo_from_env(), command, pending_mode)
+        let fake = demo_from_env();
+        ui_demo(&settings, fake, command, pending_mode).or_else(|| {
+            let flag = preview.as_deref()?;
+            if pending_mode.is_some() || !preview_profile(&settings, fake, Some(flag)) {
+                return None;
+            }
+            let dir = bridge_dir(overlay.path().resource_dir().ok());
+            overlay_preview(&dir, &settings, fake, Some(flag), command)
+        })
     });
     let handle = app.clone();
     agent.with_handoff(move |command| {
@@ -363,6 +416,87 @@ mod tests {
         assert!(ui_demo(&settings, false, &command, None).is_none());
         assert!(ui_demo(&settings, false, &command, Some(r#"{"mode":"act","background":true}"#)).is_none());
         assert!(ui_demo(&settings, false, &command, Some(r#"{"mode":"guide"}"#)).is_some());
+    }
+
+    #[test]
+    fn direct_preview_needs_its_own_opt_in_and_an_ordinary_first_request() {
+        let dir = Path::new("absent");
+        let flag = Some(OsStr::new("1"));
+        let request = |mode| {
+            json!({"dir":"command","task":"preview","type":"start","mode":mode,
+            "ui":["confirm"],"text":"ตรวจบันทึก","background":false})
+        };
+        for model in ["ollama/example", "lmstudio/example"] {
+            let mut settings = example(model);
+            settings.mcp_enabled = false;
+            for mode in ["dry", "guide"] {
+                let msg = request(mode);
+                let launch = overlay_preview(dir, &settings, false, flag, &msg).unwrap();
+                assert!(crate::native_agent::selected(&launch));
+                assert!(!crate::native_agent::supports_cloud(&launch));
+                assert!(launch.args.iter().any(|arg| arg == "--local-preview"));
+                assert!(launch
+                    .env
+                    .iter()
+                    .all(|(key, _)| matches!(key.as_str(), "VAYUN_PROVIDER" | "VAYUN_MODEL")));
+                for off in [None, Some(OsStr::new("0")), Some(OsStr::new("true"))] {
+                    assert!(overlay_preview(dir, &settings, false, off, &msg).is_none());
+                }
+                assert!(overlay_preview(dir, &settings, true, flag, &msg).is_none());
+            }
+            assert!(overlay_preview(dir, &settings, false, flag, &request("act")).is_none());
+            for (field, value) in [
+                ("type", json!("drive")),
+                ("type", json!("follow_up")),
+                ("early", json!(true)),
+                ("remote", json!("id")),
+                ("notes", json!([])),
+                ("front_app", json!("Demo")),
+                ("language", json!("th")),
+                ("background", json!(true)),
+                ("recap", json!({})),
+                ("steer", json!(true)),
+                ("text", json!("ก".repeat(1366))),
+                ("text", json!(" ")),
+                ("text", json!("data:image/png")),
+                ("text", json!("bad\u{0}text")),
+            ] {
+                let mut msg = request("dry");
+                msg[field] = value;
+                assert!(overlay_preview(dir, &settings, false, flag, &msg).is_none(), "{field}");
+            }
+            settings.language = crate::language::Language::Thai;
+            assert!(overlay_preview(dir, &settings, false, flag, &request("guide")).is_none());
+        }
+        for name in ["demo/scripted", "openai/example", "custom/example"] {
+            let settings = example(name);
+            assert!(overlay_preview(dir, &settings, false, flag, &request("dry")).is_none());
+        }
+        let settings = example("ollama/example");
+        for excluded in [
+            Settings {
+                mic_on: true,
+                ..settings.clone()
+            },
+            Settings {
+                early_start: true,
+                ..settings.clone()
+            },
+            Settings {
+                private_mode: true,
+                ..settings.clone()
+            },
+            Settings {
+                background_input: true,
+                ..settings.clone()
+            },
+            Settings {
+                voice_on: Some(true),
+                ..settings.clone()
+            },
+        ] {
+            assert!(!preview_profile(&excluded, false, flag));
+        }
     }
 
     #[test]

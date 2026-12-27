@@ -77,6 +77,8 @@ def build(destination: Path) -> None:
     module.mkdir()
     source = ROOT / "bridge/openskydive_bridge"
     for path in [*source.glob("*.py"), source / "providers.json"]:
+        if path.name in {"running_apps.py", "voice_models.py"}:
+            continue
         if path.name == "__main__.py":
             (module / path.name).write_text(GUARD + path.read_text(encoding="utf-8"), encoding="utf-8")
         else:

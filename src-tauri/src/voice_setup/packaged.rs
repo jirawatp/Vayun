@@ -195,6 +195,9 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let env = |name: &str| (name == "USERPROFILE").then(|| profile.path().into());
         let mut cmd = super::super::command(&dir, false);
+        // Keep the staged interpreter. Only this ignored comparison imports the
+        // reference module from the checkout, once and with no download flag.
+        cmd.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bridge"));
         cmd.env_clear().env("USERPROFILE", profile.path());
         for name in [
             "SYSTEMROOT",

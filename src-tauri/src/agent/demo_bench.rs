@@ -45,6 +45,37 @@ fn marker(state: &str, reference: bool) {
 #[test]
 #[ignore = "run through qa/bench_ui_demo.py with a fresh process under the Windows limiter"]
 fn direct_ui_demo() {
+    exercise(false);
+}
+
+#[test]
+#[ignore = "run through qa/bench_ui_demo.py --drive under the Windows limiter"]
+fn simulated_drive() {
+    exercise(true);
+}
+
+fn drive_request(task: &str, index: usize, id: &Value) -> Value {
+    let mut event = match index {
+        0 => json!({"type":"drive", "text":"Check Demo", "mode":"act"}),
+        1 | 6 => json!({"type":"step", "id":format!("{task}-{index}"), "title":"Looking at Demo",
+                       "code":r#"computer.app("Demo").read()"#}),
+        2 => json!({"type":"step", "id":format!("{task}-skip"), "title":"Check",
+                   "code":r#"computer.app("Demo").element(2).click()"#}),
+        3 => {
+            assert!(id.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128));
+            json!({"type":"answer", "id":id, "allow":false})
+        }
+        4 => json!({"type":"pause"}),
+        5 => json!({"type":"resume"}),
+        7 => json!({"type":"finish", "summary":"Checked Demo"}),
+        _ => unreachable!(),
+    };
+    event["dir"] = json!("command");
+    event["task"] = json!(task);
+    event
+}
+
+fn exercise(drive: bool) {
     let reference = match std::env::var("VAYUN_BENCH_UI_DEMO").as_deref() {
         Ok("rust") => false,
         Ok("reference") => true,
@@ -63,12 +94,19 @@ fn direct_ui_demo() {
     ] {
         assert!(std::env::var_os(key).as_deref() == Some(home.as_os_str()));
     }
-    let settings = Settings::default();
+    let settings = Settings {
+        mcp_enabled: drive,
+        ..Settings::default()
+    };
     assert!(settings.model.is_demo() && settings.confirm_all);
     let agent = Agent::new(
         move || {
             assert!(reference, "forbidden process fallback");
-            reference_bridge()
+            let mut launch = reference_bridge();
+            if drive {
+                launch.env.clear();
+            }
+            launch
         },
         Arc::new(|line| {
             // Start a new line even if libtest has just printed a test name.
@@ -76,18 +114,31 @@ fn direct_ui_demo() {
             writeln!(out, "\nVAYUN_DEMO_EVENT {line}").unwrap();
             out.flush().unwrap();
         }),
-    )
-    .with_ui_demo(move |command, mode| {
-        if reference {
-            return None;
-        }
-        let launch = crate::app::ui_demo(&settings, false, command, mode).expect("demo was not admitted");
-        assert!(crate::native_agent::selected(&launch) && launch.env.is_empty());
-        for marker in ["--fake", "--ui-demo", "--confirm-all"] {
-            assert!(launch.args.iter().any(|arg| arg == marker));
-        }
-        Some(launch)
-    });
+    );
+    let agent = if drive {
+        agent.with_drive(move || {
+            if reference {
+                return None;
+            }
+            let launch = crate::app::scripted_drive(&settings, false, false, None).expect("no native Demo Drive");
+            assert!(crate::native_agent::selected(&launch));
+            assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
+            assert_eq!(launch.args, ["--native-agent", "--fake", "--demo-drive"]);
+            Some(launch)
+        })
+    } else {
+        agent.with_overlay(move |command, mode| {
+            if reference {
+                return None;
+            }
+            let launch = crate::app::ui_demo(&settings, false, command, mode).expect("demo was not admitted");
+            assert!(crate::native_agent::selected(&launch) && launch.env.is_empty());
+            for marker in ["--fake", "--ui-demo", "--confirm-all"] {
+                assert!(launch.args.iter().any(|arg| arg == marker));
+            }
+            Some(launch)
+        })
+    };
 
     // Only accept one cold and two warm copies of the fixed, synthetic task.
     // No caller-supplied settings, model, input, target or code.
@@ -98,12 +149,15 @@ fn direct_ui_demo() {
     marker("READY", reference);
     for n in 0..3 {
         let task = format!("a{n}");
-        for index in 0..3 {
+        let commands = if drive { 8 } else { 3 };
+        for index in 0..commands {
             let mut line = String::new();
             input.by_ref().take(2048).read_line(&mut line).unwrap();
             assert!(line.ends_with('\n'));
             let request: Value = serde_json::from_str(&line).expect("invalid benchmark command");
-            let expected = if index == 0 {
+            let expected = if drive {
+                drive_request(&task, index, &request["id"])
+            } else if index == 0 {
                 json!({"dir":"command", "type":"start", "task":task, "mode":"act",
                        "text":"Export this report as a PDF"})
             } else {
@@ -112,7 +166,11 @@ fn direct_ui_demo() {
                 json!({"dir":"command", "type":"answer", "task":task, "id":id, "allow":true})
             };
             assert!(request == expected, "unexpected benchmark command");
-            agent.send(&expected.to_string());
+            if drive && index == 0 {
+                agent.send_remote(&expected.to_string());
+            } else {
+                agent.send(&expected.to_string());
+            }
             let generation = agent.generation.load(Ordering::SeqCst);
             assert_eq!(
                 *worker.get_or_insert(generation),
@@ -123,8 +181,8 @@ fn direct_ui_demo() {
             let active = running.as_ref().expect("missing worker");
             assert!(active.is_up());
             assert!(matches!(
-                (reference, &active.worker),
-                (true, Worker::Process) | (false, Worker::UiDemo(_))
+                (reference, drive, &active.worker),
+                (true, _, Worker::Process) | (false, true, Worker::Drive(_)) | (false, false, Worker::UiDemo(_))
             ));
         }
     }

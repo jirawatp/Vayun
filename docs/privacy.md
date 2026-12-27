@@ -184,10 +184,22 @@ Private mode cannot restore a revoked permission for that task or a
 follow-up. A continuation without a matching task ID is omitted even if
 the newest unrelated task allowed history. The on-disk format is unchanged.
 
+On Windows, `VAYUN_LOCAL_PREVIEW=1` opts eligible **overlay** Dry run and
+Guide requests into a local Rust planner. It first asks to send your task
+and short app captions to the configured Ollama or LM Studio service on
+loopback. It asks separately before each read. This route sends no captured
+pixels or OCR text to the planner and performs no proposed input. Trust the
+local service separately, including how it handles logs or forwards prompts.
+It never uses the cloud switch. Private, background, voice, notes, explicit
+languages and follow-ups retain their regular task handlers. A scope or
+model change cancels the preview. A refusal never starts a replacement
+task. This feature adds no file on disk.
+
 The scripted Windows overlay Demo never needs a model or desktop input.
-The optional `VAYUN_NATIVE_DEMO_DRIVE=1` simulator has no capture or input
+The Windows Rust MCP Demo Drive simulator has no capture or input
 capabilities. It returns a scrubbed description of each simulated step to
 the calling client and keeps task-local target hashes in memory.
+[Drive selection](rust-migration.md) describes the defaults and rollback.
 With both `VAYUN_NATIVE_HANDOFF=1` and `VAYUN_NATIVE_HANDOFF_PREVIEW=1`,
 eligible local Dry run and Guide tasks request planning consent and a separate
 approval for each read. Only the task and short text results go to the

@@ -15,7 +15,7 @@ pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 const VOICE_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Voice stopped with the agent. Turn Cloud voice on again."}"#;
 pub type ExitHook = Arc<dyn Fn() + Send + Sync>;
 type Handoff = dyn Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync;
-type UiDemo = dyn Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync;
+type OverlayRoute = dyn Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync;
 
 /// Never reuse a Drive worker for Handoff. A native worker owns its launch
 /// configuration, including its model and address. Do not retain process keys.
@@ -25,13 +25,14 @@ enum Worker {
     Drive(Invocation),
     Handoff(Invocation),
     UiDemo(Invocation),
+    UiLocal(Invocation),
 }
 
 #[derive(Default)]
 struct Admission {
     task: Option<String>,
     pending_mode: Option<String>,
-    cloud_stop_sent: bool,
+    planner_stop_sent: bool,
 }
 
 struct Running {
@@ -75,7 +76,7 @@ pub struct Agent {
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
     drive: Option<Box<dyn Fn() -> Option<Invocation> + Send + Sync>>,
     handoff: Option<Box<Handoff>>,
-    ui_demo: Option<Box<UiDemo>>,
+    overlay: Option<Box<OverlayRoute>>,
     admission: Mutex<Admission>,
     sink: Sink,
     tracker: Arc<Mutex<TaskTracker>>,
@@ -96,7 +97,7 @@ impl Agent {
             captures: None,
             drive: None,
             handoff: None,
-            ui_demo: None,
+            overlay: None,
             admission: Mutex::default(),
             sink,
             tracker: Arc::new(Mutex::new(TaskTracker::default())),
@@ -120,11 +121,11 @@ impl Agent {
         self
     }
 
-    pub(crate) fn with_ui_demo(
+    pub(crate) fn with_overlay(
         mut self,
         route: impl Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync + 'static,
     ) -> Self {
-        self.ui_demo = Some(Box::new(route));
+        self.overlay = Some(Box::new(route));
         self
     }
 
@@ -202,10 +203,21 @@ impl Agent {
         let worker = match kind {
             "drive" if route => self.drive.as_ref().and_then(|select| select()).map(Worker::Drive),
             "start" | "follow_up" if route && !remote && command["dir"] == "command" => self
-                .ui_demo
+                .overlay
                 .as_ref()
-                .and_then(|select| select(&command, admission.pending_mode.as_deref()))
-                .map(Worker::UiDemo),
+                .and_then(|select| {
+                    // A fresh start owns its mode. Only a follow-up can inherit
+                    // a pending set_mode, exactly as when forwarding below.
+                    let pending = admission.pending_mode.as_deref().filter(|_| kind == "follow_up");
+                    select(&command, pending)
+                })
+                .map(|config| {
+                    if config.args.iter().any(|a| a == "--local-preview") {
+                        Worker::UiLocal(config)
+                    } else {
+                        Worker::UiDemo(config)
+                    }
+                }),
             "start" if route && remote && command["dir"] == "command" => self
                 .handoff
                 .as_ref()
@@ -226,7 +238,7 @@ impl Agent {
         }
         let mode = if idle && (starts || kind == "follow_up") {
             admission.task = command["task"].as_str().map(str::to_owned);
-            admission.cloud_stop_sent = false;
+            admission.planner_stop_sent = false;
             admission.pending_mode.take().filter(|_| kind == "follow_up")
         } else {
             None
@@ -324,15 +336,26 @@ impl Agent {
     /// Revoke a native cloud task without dispatching a new command to a
     /// replacement worker. Take the same locks in the same order as dispatch.
     pub(crate) fn cancel_cloud(&self) {
+        self.cancel_planning_worker(false)
+    }
+
+    pub(crate) fn cancel_planner(&self) {
+        self.cancel_planning_worker(true)
+    }
+
+    fn cancel_planning_worker(&self, include_preview: bool) {
         let failure = {
             let mut admission = self.admission.lock().unwrap();
             let Some(task) = admission.task.as_deref() else { return };
-            if admission.cloud_stop_sent || !self.is_busy() {
+            if admission.planner_stop_sent || !self.is_busy() {
                 return;
             }
             let mut running = self.running.lock().unwrap();
             let Some(active) = running.as_mut() else { return };
-            if !matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config)) {
+            let cloud =
+                matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config));
+            let local_preview = matches!(&active.worker, Worker::UiLocal(_));
+            if !(cloud || (include_preview && local_preview)) {
                 return;
             }
             let mut tracker = self.tracker.lock().unwrap();
@@ -343,14 +366,18 @@ impl Agent {
             // enqueue. Do not admit the next task until the worker confirms Stop.
             let stop = serde_json::json!({"dir":"command","type":"stop","task":task});
             if active.is_up() && active.backend.send(&stop.to_string()).is_ok() {
-                admission.cloud_stop_sent = true;
+                admission.planner_stop_sent = true;
                 return;
             }
             // A full or disconnected queue cannot deliver a terminal event
             // reliably. Retire the worker and suppress late callbacks from it.
             self.generation.fetch_add(1, Ordering::SeqCst);
             *running = None;
-            tracker.failure("The cloud task could not confirm cancellation")
+            tracker.failure(if cloud {
+                "The cloud task could not confirm cancellation"
+            } else {
+                "The local preview could not confirm cancellation"
+            })
         };
         if let Some(event) = failure {
             (self.sink)(event);
@@ -402,7 +429,9 @@ impl Agent {
                 fallback = process();
                 &fallback
             }
-            Worker::Drive(config) | Worker::Handoff(config) | Worker::UiDemo(config) => config,
+            Worker::Drive(config) | Worker::Handoff(config) | Worker::UiDemo(config) | Worker::UiLocal(config) => {
+                config
+            }
         };
         let alive = Arc::new(AtomicBool::new(true));
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -748,6 +777,45 @@ mod handoff_tests {
     }
 
     #[test]
+    fn overlay_preview_asks_before_connecting_and_cancels_without_a_fallback() {
+        let (agent, rx) = test_agent(|| panic!("unexpected worker startup"));
+        let agent = agent
+            .with_overlay(|request, pending| {
+                assert_eq!(request["type"], "start");
+                assert_eq!(pending, None, "deferred modes apply only to follow-ups");
+                Some(Invocation {
+                    program: Default::default(),
+                    args: vec!["--native-agent".into(), "--local-preview".into()],
+                    cwd: "absent-test-runtime".into(),
+                    env: vec![
+                        ("VAYUN_PROVIDER".into(), "ollama".into()),
+                        ("VAYUN_MODEL".into(), "offline-check".into()),
+                    ],
+                })
+            })
+            .with_handoff(|_| Some(demo()));
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#);
+        agent.send(&start("local-preview"));
+        expect(&rx, "local-preview", "confirm");
+        assert!(matches!(
+            agent.running.lock().unwrap().as_ref().unwrap().worker,
+            Worker::UiLocal(_)
+        ));
+        agent.cancel_cloud();
+        assert!(agent.is_busy());
+        agent.cancel_planner();
+        agent.cancel_planner();
+        expect(&rx, "local-preview", "stopped");
+        assert!(!agent.is_busy());
+        agent.send_remote(&start("remote"));
+        expect(&rx, "remote", "done");
+        assert!(matches!(
+            agent.running.lock().unwrap().as_ref().unwrap().worker,
+            Worker::Handoff(_)
+        ));
+    }
+
+    #[test]
     fn only_a_core_remote_start_can_select_handoff() {
         // Both paths use an in-memory scripted backend. No desktop or child process.
         let (agent, rx) = test_agent(demo);
@@ -823,7 +891,7 @@ mod handoff_tests {
                 assert_eq!(command["task"], "remote");
                 Some(demo())
             })
-            .with_ui_demo(|command, mode| {
+            .with_overlay(|command, mode| {
                 assert_eq!(command["task"], "overlay");
                 if command["type"] == "follow_up" {
                     assert_eq!(serde_json::from_str::<Value>(mode.unwrap()).unwrap()["mode"], "dry");

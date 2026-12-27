@@ -10,6 +10,15 @@ fn measure_packaged_settings() {
     assert!(dir.is_absolute() && dir.join("runtime/python.exe").is_file());
     assert!(!dir.join(".venv").exists());
     let model = ModelRef::parse("ollama/offline-check").unwrap();
+    // Supply the same known selection to both isolated checks. No additional
+    // interpreter is started to collect the warm native samples.
+    let selection: &[(&str, &str)] = match std::env::var("VAYUN_TEST_LOCATE_CASE").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("auto") => &[],
+        Ok("classic") => &[("VAYUN_AGENT", "classic")],
+        Ok("torch") => &[("VAYUN_LOCATE_BACKEND", "torch"), ("VAYUN_LOCATE", "1")],
+        Ok("mlx") => &[("VAYUN_LOCATE_BACKEND", "mlx")],
+        _ => panic!("choose auto, classic, torch or mlx"),
+    };
     let legacy = || {
         let spec = probe_invocation(&dir, &model, false, true, false);
         let mut cmd = spec.command();
@@ -38,6 +47,7 @@ fn measure_packaged_settings() {
             }
         }
         cmd.envs(spec.env)
+            .envs(selection.iter().copied())
             .env("HF_HUB_OFFLINE", "1")
             .env("OTEL_SDK_DISABLED", "true")
             .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -52,7 +62,13 @@ fn measure_packaged_settings() {
     };
     let native = || {
         // Exercise the fast path directly. Never start a fallback interpreter in the timed loop.
-        let local = packaged::inspect(&dir, |key| std::env::var_os(key)).expect("unrecognized package");
+        let local = packaged::inspect(&dir, |key| match key {
+            "VAYUN_AGENT" | "VAYUN_LOCATE" | "VAYUN_LOCATE_BACKEND" => selection
+                .iter()
+                .find_map(|(k, value)| (*k == key).then(|| (*value).into())),
+            _ => std::env::var_os(key),
+        })
+        .expect("unrecognized package");
         render_local_model(&local, false)
     };
     let start = Instant::now();

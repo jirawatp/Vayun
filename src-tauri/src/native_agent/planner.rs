@@ -347,9 +347,13 @@ struct Conversation {
     history: VecDeque<Value>,
 }
 
+pub(crate) fn preview_goal(goal: &str) -> bool {
+    plain(goal, 4096)
+}
+
 impl Conversation {
     fn new(goal: &str) -> Result<Self, &'static str> {
-        if !plain(goal, 4096) {
+        if !preview_goal(goal) {
             return Err(UNSAFE_TEXT);
         }
         Ok(Self {

@@ -196,6 +196,54 @@ fn scripted_drive_binds_approval_to_one_step_and_cancels_the_matching_timer() {
 }
 
 #[test]
+fn scripted_drive_after_interrupted_input_requires_a_completed_observation_covering_it() {
+    for observation in [r#"computer.app("Demo").read()"#, "computer.read()"] {
+        let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+        let click = r#"computer.app("Demo").element(1).click()"#;
+        engine.accept(drive(), &token());
+        engine.accept(step("click", click), &token());
+        let prompt = take(&out).pop().unwrap();
+        assert_eq!(prompt["type"], "confirm");
+        engine.accept(answer(&prompt["id"], true), &token());
+        assert_eq!(take(&out)[0]["type"], "step");
+        let pause = json!({"type":"pause","task":"t"});
+        let resume = json!({"type":"resume","task":"t"});
+        engine.accept(pause.clone(), &token());
+        assert_eq!(take(&out)[0]["outcome"], "not_run");
+        engine.accept(resume.clone(), &token());
+        engine.accept(step("elsewhere", r#"computer.app("Other").read()"#), &token());
+        engine.advance_demo(after_demo_step());
+        assert_eq!(take(&out).last().unwrap()["outcome"], "ran");
+        for (id, source) in [
+            ("again", click),
+            ("listing", "computer.list_apps()"),
+            ("partial", r#"computer.app("Demo").read(full=False)"#),
+        ] {
+            engine.accept(step(id, source), &token());
+            let denied = take(&out);
+            assert_eq!(denied[0]["outcome"], "not_run");
+            assert!(denied[0]["note"].as_str().unwrap().contains("uncertain"));
+        }
+        engine.accept(step("cancelled", observation), &token());
+        engine.accept(pause, &token());
+        engine.accept(resume, &token());
+        engine.advance_demo(after_demo_step());
+        engine.accept(step("still-uncertain", click), &token());
+        assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
+        engine.accept(step("complete", observation), &token());
+        engine.advance_demo(after_demo_step());
+        let read = take(&out).pop().unwrap();
+        assert_eq!(read["outcome"], "ran");
+        assert!(read["content"][0]["text"].as_str().unwrap().contains("full=True"));
+        engine.accept(step("next", click), &token());
+        let next = take(&out);
+        assert_eq!(next[0]["type"], "confirm");
+        assert_ne!(next[0]["id"], prompt["id"]);
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
 fn scripted_drive_rechecks_focus_after_a_completed_observation_of_the_same_target() {
     let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
     engine.accept(drive(), &token());
