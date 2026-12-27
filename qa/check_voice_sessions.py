@@ -1,7 +1,8 @@
 """Exercise offline session tests against the Windows release adapters.
 
 Use the isolated development interpreter with -I -B under the Windows test
-job. The product Python environment does not include pytest.
+job. Pass --checkout for the reference implementation. The product
+Python environment does not include pytest.
 """
 import os
 from pathlib import Path
@@ -44,6 +45,10 @@ def main():
     flags = sys.flags
     if sys.platform != "win32" or not (flags.isolated and flags.dont_write_bytecode and not flags.optimize):
         sys.exit("Use the guarded Windows test Python with -I -B")
+    if sys.argv[1:] not in ([], ["--checkout"]):
+        sys.exit("Expected no arguments or --checkout")
+    reference = bool(sys.argv[1:])
+    root = ROOT / "bridge" if reference else BRIDGE
     for key in tuple(os.environ):
         if key.endswith(("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")):
             del os.environ[key]
@@ -53,16 +58,24 @@ def main():
         sys.addaudithook(offline)
         import pytest
 
-        sys.path.insert(0, str(BRIDGE))
+        sys.path.insert(0, str(root))
         from openskydive_bridge import speech_detect, local_words, voice_decide, voice_numbers, live_voice
         for module in (speech_detect, local_words, voice_decide, voice_numbers, live_voice):
-            assert Path(module.__file__).resolve().parent == BRIDGE / "openskydive_bridge"
-        assert voice_decide.NATIVE_WINDOWS and voice_numbers.NATIVE_WINDOWS
-        assert speech_detect._native().vayun_speech_abi() == 1
-        voice_decide.check_native()
-        patterns = ("test_voice_*.py", "test_live_voice*.py", "test_local_words.py")
+            assert Path(module.__file__).resolve().parent == root / "openskydive_bridge"
+        patterns = ("test_voice_*.py", "test_live_voice*.py", "test_local_words.py",
+                    "test_gpt_live_preview.py", "test_early_speech.py")
+        if reference:
+            assert speech_detect.Overlap.__module__ == "openskydive_bridge.voice_overlap"
+            patterns += ("test_speech_detect.py",)  # includes Python-only fake model injection
+        else:
+            assert voice_decide.NATIVE_WINDOWS and voice_numbers.NATIVE_WINDOWS
+            assert speech_detect._native().vayun_speech_abi() == 1
+            assert speech_detect.Overlap.__module__ == speech_detect.__name__
+            speech_detect.check_native()
+            voice_decide.check_native()
         files = sorted(str(p) for pattern in patterns for p in TESTS.glob(pattern) if p.name != "test_voice_models.py")
-        print("Using four packaged Windows adapters and", len(files), "offline test modules", flush=True)
+        label = "checkout" if reference else "four packaged Windows adapters"
+        print("Using", label, "and", len(files), "offline test modules", flush=True)
         code = pytest.main(["--maxfail=6", "--tb=short", "-p", "pytest_asyncio.plugin", "-p", "no:cacheprovider", "-q", "-m", "not live", *files])
         assert "sherpa_onnx" not in sys.modules
         return code

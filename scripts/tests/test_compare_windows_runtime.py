@@ -295,6 +295,8 @@ class CompareWindowsRuntime(unittest.TestCase):
             put(app, MODULES / "voice_numbers.py", 3)
             if native:
                 put(app, SPEECH_DLL, 29 if app == self.before else 31)
+            else:
+                put(app, MODULES / "voice_overlap.py", 11)
         for root, native in ((self.before / "bridge/runtime", before_native),
                              (self.after / "bridge/runtime", after_native), (self.runtime, after_native)):
             for name, size in SPEECH_KEPT.items():
@@ -303,12 +305,12 @@ class CompareWindowsRuntime(unittest.TestCase):
                 for size, name in enumerate(SPEECH_RETIRED, start=1):
                     put(root, name, size)
 
-    def test_native_speech_against_installed_counts_only_the_retired_twenty_files(self):
+    def test_native_speech_against_installed_counts_twenty_runtime_files_and_overlap(self):
         self.installed_bundle()
         self.speech()
         result = self.compare()
-        self.assertEqual(result["counts"], {"retained": 24, "removed": 44, "added": 4})
-        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (439, 253, -186))
+        self.assertEqual(result["counts"], {"retained": 24, "removed": 45, "added": 4})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (450, 253, -197))
         self.assertEqual(result["before_bytes"]["runtime"], 35 + 48 + 210)
         self.assertEqual(result["after_bytes"]["runtime"], 1 + 48)
         self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116 + 16 + 8 + 31)
@@ -317,8 +319,10 @@ class CompareWindowsRuntime(unittest.TestCase):
         put(self.after, PROBE, 3)
         self.speech(after_native=False)
         legacy = self.compare()
-        self.assertEqual(legacy["counts"], {"retained": 36, "removed": 4, "added": 1})
-        self.assertEqual((legacy["before_sum"], legacy["after_sum"]), (292, 293))
+        self.assertEqual(legacy["counts"], {"retained": 37, "removed": 4, "added": 1})
+        self.assertEqual((legacy["before_sum"], legacy["after_sum"]), (303, 304))
+        for app in (self.before, self.after):
+            (app / MODULES / "voice_overlap.py").unlink()
         for root in (self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime):
             for name in SPEECH_RETIRED:
                 (root / name).unlink()
@@ -331,10 +335,22 @@ class CompareWindowsRuntime(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "speech"):
             self.compare()
 
+    def test_native_speech_upgrade_counts_only_overlap_and_rejects_a_stale_copy(self):
+        put(self.after, PROBE, 3)
+        self.speech(before_native=True)
+        put(self.before, MODULES / "voice_overlap.py", 11)
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 17, "removed": 5, "added": 1})
+        self.assertEqual((result["before_sum"], result["after_sum"]), (122, 114))
+        put(self.after, MODULES / "voice_overlap.py", 11)
+        with self.assertRaisesRegex(ValueError, "speech"):
+            self.compare()
+
     def test_no_speech_fixtures_remain_valid_only_if_all_three_locations_agree(self):
         put(self.after, PROBE, 3)
         self.assertEqual(self.compare()["counts"], {"retained": 8, "removed": 4, "added": 1})
         for root, name in ((self.before, MODULES / "local_words.py"), (self.after, SPEECH_DLL),
+                           (self.before, MODULES / "voice_overlap.py"),
                            (self.runtime, SHERPA / "lib/onnxruntime.dll")):
             with self.subTest(root=root, name=name):
                 put(root, name)
@@ -347,7 +363,7 @@ class CompareWindowsRuntime(unittest.TestCase):
         self.speech()
         required = [app / MODULES / name for app in (self.before, self.after)
                     for name in ("speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py")]
-        required.append(self.after / SPEECH_DLL)
+        required.extend((self.before / MODULES / "voice_overlap.py", self.after / SPEECH_DLL))
         for root in (self.before / "bridge/runtime", self.after / "bridge/runtime", self.runtime):
             required.extend(root / name for name in SPEECH_KEPT)
         required.extend(self.before / "bridge/runtime" / name for name in SPEECH_RETIRED)

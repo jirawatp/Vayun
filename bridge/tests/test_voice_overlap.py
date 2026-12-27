@@ -396,5 +396,5 @@ async def test_a_backchannel_over_an_answer_leaves_a_running_task_running(reply,
     ("", 0.3, False, True), ("", 0.3, True, False),  # no words yet: wait; none at the end: it may have been "停"
 ])
 def test_an_ack_is_short_speech_that_is_no_hold(text, speech_s, final, ack):
-    from openskydive_bridge.voice_overlap import possible_ack
+    from openskydive_bridge.speech_detect import possible_ack
     assert possible_ack(text, speech_s, final=final) is ack

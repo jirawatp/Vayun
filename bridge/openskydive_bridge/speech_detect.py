@@ -22,9 +22,12 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
+
+from .voice_overlap import CONTINUATION_MS as CONTINUATION_MS, Overlap as Overlap, possible_ack as possible_ack
 
 RATE = 16000
 BLOCK_MS = 20
@@ -36,6 +39,20 @@ class Edge:
     kind: str  # "start", "end", or "cancel": a start that turned out to be no speech (``ConfirmDetector``)
     at_ms: float  # on the stream's clock: milliseconds of audio fed before it
     preroll: bytes = b""  # with "start": the audio just before and including the onset blocks
+
+
+def frame_level(pcm: bytes) -> tuple[float, bool, bool]:
+    level = _rms(pcm[-BLOCK_BYTES:]) if pcm else 0.0
+    return level, level >= 655, level >= 1305
+
+
+_SYLLABLE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+_WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
+
+
+def keep_local(text: str, holding: bool, audio_s: float) -> bool:
+    han, words = len(_SYLLABLE.findall(text)), len(_WORD.findall(_SYLLABLE.sub(" ", text)))
+    return audio_s < 2.0 and ((han <= 6 and words <= 4) or holding)
 
 
 def _rms(block: bytes) -> float:

@@ -34,6 +34,7 @@ class Overlap:
         self.pending_words = False
         self.awaiting_until = 0.0
         self.protecting = False
+        self.cut_first = False
         self.reply = None  # only this turn may continue sending audio, never tools
 
     def start(self, now: float, reply: int | None = None):
@@ -47,6 +48,30 @@ class Overlap:
         # sample below -30 dBFS. Never use this to release a task or to discard input.
         if self.faint and (text.strip() or speech_s > 0.1 or not faint_audio(pcm)):
             self.faint = False
+
+    def preview(self, pcm: bytes, text: str, speech_s: float, speaking: bool) -> bool:
+        self.cut_first = self.protecting and (not faint_audio(pcm) or hold(text))
+        if self.cut_first:
+            return True
+        if not self.checking:
+            return False
+        if speaking:
+            self.observe(pcm, text, speech_s)
+            return not possible_ack(text, speech_s)
+        if possible_ack(text, speech_s, final=True) or (self.faint and not text):
+            self.checking = False
+            return False
+        return True
+
+    def end_preview(self, text: str, speech_s: float, spotting: bool, stopped: bool, deadline: float) -> bool:
+        if not spotting:
+            stopped = False
+        elif text:
+            stopped = hold(text)
+            if not stopped and not self.protecting and not possible_ack(text, speech_s, final=True):
+                self.awaiting_until = deadline
+        self.protecting = False
+        return stopped
 
     def playback(self, data: bytes, now: float) -> bytes:
         samples = memoryview(data).cast("h")

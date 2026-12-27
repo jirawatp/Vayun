@@ -23,14 +23,15 @@ for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_
 
 # bundle-runtime.ps1 first checks the full source tree. The paired runtime
 # and bridge in the staged Windows app must omit the old setup and doctor entry points
-# and the replaced pixel helpers, plus code used only on Linux and macOS.
+# and the replaced pixel and speech helpers, plus code used only on Linux and macOS.
 prefix = Path(sys.prefix)
 staged_windows = sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
         Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
         for path in openskydive_bridge.__path__)
 if staged_windows:
     for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
-                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard"):
+                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard",
+                   "voice_overlap"):
         if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
             sys.exit(f"Omitted Windows bridge module found in staging: {module}")
 

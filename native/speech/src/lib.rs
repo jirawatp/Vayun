@@ -10,6 +10,9 @@ mod intent_abi;
 #[cfg(windows)]
 mod loader;
 pub mod numbers;
+pub mod overlap;
+#[cfg(windows)]
+mod playback_abi;
 pub mod policy;
 #[cfg(windows)]
 pub mod sherpa;

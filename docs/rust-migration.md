@@ -20,8 +20,8 @@ build until every performance and resource gate passes.
 
 Use the path taken by each task to judge progress. The installed
 `07b38d43` package contains 108 first-party Python sources and the
-[development build](../qa/windows-runtime/voice-policy.md) contains 99.
-Eleven were omitted and two were added. Some retained names are
+[development build](../qa/windows-runtime/voice-playback.md) contains 98.
+Twelve were omitted and two were added. Some retained names are
 adapters over Rust. These counts exclude the runtime and are not
 a percentage of features migrated.
 
@@ -31,7 +31,7 @@ a percentage of features migrated.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo tasks. Local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
-| [Local speech](#local-speech-on-windows) | Rust handles local audio, [intent decisions and readback](#spoken-commands-on-windows). The Python session still talks to providers and applies the decisions. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows). The Python session still talks to providers and applies the decisions. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
 ### What still requires Python on Windows
@@ -46,6 +46,28 @@ Track the remaining routes directly before removing the runtime.
 | Agent, Drive and Handoff | [Task selection](../src-tauri/src/agent.rs) can still select a process for unsupported profiles and follow-ups. [Handoff](../src-tauri/src/app/handoff.rs) enables only a subset by default. The [general worker](../bridge/openskydive_bridge/__main__.py) still runs Jiuwen or Classic, including actions beyond the native preview. |
 | Voice and live sessions | [Live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker. The [Windows adapter](../bridge/windows/speech_detect.py) passes audio to Rust and dispatches events back to the session. |
 | Diagnostics and distribution | [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) still check Python components. The [runtime build](../scripts/bundle-runtime.ps1) provides them. Remove the interpreter, extension modules and fallback paths together and verify a clean Windows installation without Python. |
+
+### Why an MCP connection can still need the interpreter
+
+[Core](../src-tauri/src/app.rs) can prepare a bridge at startup when no
+deferral rule applies. At task time, [Agent::dispatch](../src-tauri/src/agent.rs)
+selects the worker again. If no selector handles the request, the
+process worker starts the Python bridge. These are two separate checks
+when verifying a build without Python.
+
+For local foreground Act, the [bar selector](../src-tauri/src/app/handoff.rs)
+still requires the visual opt-in. The [visual planner](../src-tauri/src/native_agent/planner/visual.rs)
+can request a foreground read or one checked input at a time. The
+[general agent](../bridge/openskydive_bridge/jiuwen_agent.py) also
+offers `run_plan` and conditional local tools. The native **MCP Drive**
+batch path does not automatically make those tools available to a
+local planning session.
+
+Before switching that profile, check permission for every read and
+input, freshness of the target, interruption between steps, per-task
+policies and ownership of follow-ups. Test both startup and the first
+actual task with the interpreter absent. Keep image sharing opt-in
+and verify Handoff separately.
 
 ### Checking what remains
 
@@ -108,6 +130,21 @@ The [offline comparison](../qa/windows-runtime/voice-policy.md) checks
 the decision table and text handling independently of model accuracy.
 Live session orchestration, transcript collection, provider events,
 hold lifetimes and executing a confirmed request still require Python.
+
+### Speaking during a reply on Windows
+
+The [Rust playback controller](../native/speech/src/overlap.rs) tracks
+queued speech for each session, lowers the volume while the person starts
+speaking and checks whether to interrupt playback. It checks the most
+recent microphone block and decides whether a short command stays
+local. These decisions cannot grant consent, release the hands or start
+a task. The live session still owns playback, permission checks and
+provider events.
+
+The Windows speech adapter borrows the caller's buffers for one call.
+Creating an idle session does not load the library. Windows builds omit
+`voice_overlap.py`. The checkout keeps it for other platforms and the
+[offline comparison](../qa/windows-runtime/voice-playback.md).
 
 ### Standalone Windows driver
 
@@ -217,7 +254,7 @@ both a Rust library and a DLL for the remaining task worker. Its safe
 Rust functions operate on RGB buffers without knowing about a desktop
 or interpreter. A separate [adapter](../bridge/windows/pixels.py) takes
 the place of the checkout's pixel implementation in the Windows package.
-The Windows manifest lists 99 Python modules. It omits `appearance.py`,
+The Windows manifest lists 98 Python modules. It omits `appearance.py`,
 `color_block.py` and `region_guard.py`. It maps the Windows
 [control adapter](../bridge/windows/same_control.py) to `same_control.py`
 and uses `pixel_types.py` for shared value types, decoding and recognition

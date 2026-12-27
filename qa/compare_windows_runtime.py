@@ -122,6 +122,7 @@ def driver_files(runtime, *, installed=False):
 SITE = Path("Lib/site-packages")
 SHERPA = SITE / "sherpa_onnx"
 SPEECH_DLL = Path("bridge/openskydive_bridge/vayun_speech.dll")
+SPEECH_OVERLAP = SPEECH_DLL.with_name("voice_overlap.py")
 SPEECH_ADAPTERS = {SPEECH_DLL.with_name(name) for name in ("speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py")}
 SPEECH_KEPT = {
     *(SHERPA / name for name in RETAINED),
@@ -146,17 +147,21 @@ def speech_files(root, candidates):
 
 
 def speech_transition(before, after, runtime):
-    """Allow complete Python or native packages and older fixtures with no speech payload."""
+    """Identify the DLL addition and the later removal of the Python overlap helper."""
     resources = SPEECH_KEPT | SPEECH_RETIRED
-    modules = SPEECH_ADAPTERS | {SPEECH_DLL}
+    legacy = SPEECH_ADAPTERS | {SPEECH_OVERLAP}
+    current = SPEECH_ADAPTERS | {SPEECH_DLL}
+    modules = legacy | current
     previous = speech_files(before, modules)
     staged = speech_files(after, modules)
     old = speech_files(before / "bridge/runtime", resources)
     new = speech_files(after / "bridge/runtime", resources)
     source = speech_files(runtime, resources)
     if not (previous or staged or old or new or source):
-        return False
-    if previous not in (SPEECH_ADAPTERS, modules) or staged not in (SPEECH_ADAPTERS, modules):
+        return False, False
+    # Early native releases still shipped voice_overlap.py. Only the installed
+    # baseline may have both files. A staged native update must remove it.
+    if previous not in (legacy, modules, current) or staged not in (legacy, current):
         raise ValueError("Incomplete speech adapters")
     had_native = SPEECH_DLL in previous
     native = SPEECH_DLL in staged
@@ -166,7 +171,7 @@ def speech_transition(before, after, runtime):
         raise ValueError("Incomplete or mixed speech baseline")
     if new != (SPEECH_KEPT if native else resources) or source != new:
         raise ValueError("Incomplete or mixed speech package input or staging")
-    return native and not had_native
+    return native and not had_native, SPEECH_OVERLAP in previous and SPEECH_OVERLAP not in staged
 
 
 def compare(before, after, runtime, *, before_pruned=False):
@@ -218,9 +223,11 @@ def compare(before, after, runtime, *, before_pruned=False):
 
     added = library.copy() if vision and not had_vision else set()
     retired = helpers.copy() if vision and not had_vision else set()
-    new_speech = speech_transition(before, after, runtime)
+    new_speech, retired_overlap = speech_transition(before, after, runtime)
     if new_speech:
         added.add(SPEECH_DLL)
+    if retired_overlap:
+        retired.add(SPEECH_OVERLAP)
     # The 100-module package still has both Python control files. A new
     # Windows adapter replaces same_control.py and absorbs region_guard.py.
     control, region = modules / "same_control.py", modules / "region_guard.py"

@@ -15,7 +15,8 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 WINDOWS_OMITTED = {"running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
-                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard"}
+                   "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard",
+                   "voice_overlap"}
 PS1 = (SCRIPTS / "bundle-runtime.ps1").read_text(encoding="utf-8")
 CHECK = (SCRIPTS / "check_runtime.py").read_text(encoding="utf-8")
 
@@ -92,7 +93,7 @@ class WindowsRuntime(unittest.TestCase):
         for path in windows_sources():
             expected["../" + path.relative_to(root).as_posix()] = f"bridge/openskydive_bridge/{path.name}"
         self.assertEqual(windows, expected)
-        self.assertEqual(len(set(windows.values()) - {None}), 99)
+        self.assertEqual(len(set(windows.values()) - {None}), 98)
         for name in ("pixels.py", "same_control.py", "speech_detect.py", "local_words.py", "voice_decide.py", "voice_numbers.py"):
             self.assertTrue((source / name).is_file())
             self.assertNotIn(f"../bridge/openskydive_bridge/{name}", windows)
@@ -186,9 +187,10 @@ class WindowsRuntime(unittest.TestCase):
                     stage("missing-" + name, base | other)
                 with self.assertRaisesRegex(ValueError, "Bad module"):
                     stage("wrong-" + name, base | other | {"../" + target: target})
-            stale = prefix + "region_guard.py"
-            with self.assertRaisesRegex(ValueError, "Bad module"):
-                stage("stale", base | adapters | {"../" + stale: stale})
+            for name in ("region_guard.py", "voice_overlap.py"):
+                stale = prefix + name
+                with self.assertRaisesRegex(ValueError, "Bad module"):
+                    stage("stale-" + name, base | adapters | {"../" + stale: stale})
 
     def test_only_the_other_platforms_can_import_an_omitted_module(self) -> None:
         # Keep the shared sources intact. Only these lazy imports in the Linux

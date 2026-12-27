@@ -93,10 +93,9 @@ from .local_words import Spotter
 from .protocol import Event
 from .redact import Redactor
 from .request_language import LATIN, language_of
-from .speech_detect import BLOCK_BYTES, BLOCK_MS, FloorDetector, _rms
+from .speech_detect import BLOCK_MS, FloorDetector, Overlap, frame_level, keep_local, possible_ack
 from . import voice_decide as vd
 from .voice_numbers import heard_once, in_digits, is_yes, needs_checking, numbers_conflict, quote_differs, read_back
-from .voice_overlap import Overlap, faint_audio, possible_ack
 
 log = logging.getLogger(__name__)
 
@@ -143,8 +142,6 @@ EARLY_WAIT_S = 2.0  # the most that a sentence waits for the task its first word
 START_WAIT_S = 10.0  # a request sent to start that has not begun after this is taken as not started
 STOPPED_AFTER = "not started: you said stop after it"
 CANCEL_NEXT = "cancel_next"  # an intent shown in the panel, decided from the words like the control intents
-COMMAND_MAX_S = 2.0  # a sentence still going after this is no short command: its audio goes to the model from then
-COMMAND_MAX_HAN, COMMAND_MAX_WORDS = 6, 4  # nor is one whose words so far are more than these
 HELD_NOT_CAUGHT = "Didn't catch that: paused. Say continue, or press Resume"
 # A stop is a pause (the user's decision, 2026-12-21): the task ends on an exit said while it is paused, or the button.
 STOP_IS_PAUSE = "Paused. Say continue, or say exit to end the task"
@@ -850,13 +847,10 @@ class LiveVoice:
                     if edge and edge.kind != "start":
                         # The continuous track may carry another word even after a quiet gap.
                         # A standalone stop keeps it muted through noise, but not a new request.
-                        if not self._preview_spotting:
-                            stopped = False
-                        elif self._preview_words:
-                            stopped = vd.hold(self._preview_words)
-                            if not stopped and not self._overlap.protecting and not possible_ack(self._preview_words, self._detector.speech_s, final=True):
-                                self._overlap.awaiting_until = self._clock() + REPLY_TIMEOUT_S
-                        self._overlap.protecting = False
+                        stopped = self._overlap.end_preview(
+                            self._preview_words, self._detector.speech_s, self._preview_spotting,
+                            stopped, self._clock() + REPLY_TIMEOUT_S,
+                        )
                         self._preview_words = ""
                         self._preview_spotting = False
                         first = backend.resume_playback() if backend and not stopped else None
@@ -906,17 +900,13 @@ class LiveVoice:
             self._preview_words = text
             # A faint second onset before an answer arrives can itself produce words.
             # Leave playback running only until a louder block or a stop command.
-            if self._overlap.protecting and (not faint_audio(pcm) or vd.hold(text)):
+            cut = self._overlap.preview(pcm, text, self._detector.speech_s, self._detector.speaking)
+            if cut and self._overlap.cut_first:
                 self._cut_reply()
+                cut = False
             if self._detector.speaking:
                 self._endpoint("" if self._overlap.protecting else text)
-                if not self._overlap.checking:
-                    return
-                self._overlap.observe(pcm, text, self._detector.speech_s)
-                if possible_ack(text, self._detector.speech_s):
-                    return
-            elif not self._overlap.checking or possible_ack(text, self._detector.speech_s, final=True) or (self._overlap.faint and not text):
-                self._overlap.checking = False
+            if not cut:
                 return
         except Exception as error:
             self._mark("live_spotter_failed", error=type(error).__name__)
@@ -1333,14 +1323,15 @@ class LiveVoice:
         if speech_s is not None:
             if turn.clear_frames is None:
                 turn.clear_frames, turn.faint = 0, True
-            level = _rms(pcm16_16k[-BLOCK_BYTES:]) if pcm16_16k else 0
+            level, audible, clear = frame_level(pcm16_16k)
             turn.loudest = max(turn.loudest, level)
-            if level >= 655:  # -34 dBFS
+            if audible:  # -34 dBFS
                 turn.faint = False
-            if level >= 1305:  # -28 dBFS for approval or resume
+            if clear:  # -28 dBFS for approval or resume
                 turn.clear_frames += 1
         was_local = turn.local
         text = ""
+        holding = False
         if turn.spotting:
             text = await self._spot(turn, pcm16_16k)
             if text is None:  # the recognizer failed: withheld
@@ -1351,10 +1342,11 @@ class LiveVoice:
             turn.partial = text
             self._endpoint(text)
             self._early(turn, text)
+            holding = vd.hold(text)
             # A holding or stop word heard here makes the soft hold a full pause at once, as the spotter hears it, not
             # when the sentence is decided: the call under way is cut within 100-250 ms (2026-12-21). Only a hold: the
             # sentence's end, and the cloud transcript, decide what more it was (a stop is confirmed there).
-            if (not turn.cut and turn.task_epoch == self._task_epoch and vd.hold(text)
+            if (not turn.cut and turn.task_epoch == self._task_epoch and holding
                     and self._hands.pause()):
                 turn.cut = True
                 self._mark("live_cut_at_once", turn=turn.n)
@@ -1364,11 +1356,8 @@ class LiveVoice:
             turn.audio_s = speech_s if speech_s is not None else turn.audio_s + len(pcm16_16k) / 32000
             if self._overlap.checking and not possible_ack(text, turn.audio_s):
                 self._cut_reply()
-            han, words = len(_SYLLABLE.findall(text)), len(_WORD.findall(_SYLLABLE.sub(" ", text)))
             # Polite words may push a pause past the word limit. Only the final text can act on it.
-            if turn.audio_s < COMMAND_MAX_S and (
-                (han <= COMMAND_MAX_HAN and words <= COMMAND_MAX_WORDS) or vd.hold(text)
-            ):
+            if keep_local(text, holding, turn.audio_s):
                 return
             if self._connecting is not None and not self._connecting.done():
                 return  # held locally until connected, bounded by MAX_SPEECH_S

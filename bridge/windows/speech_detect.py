@@ -73,6 +73,7 @@ def _paths(path):
 
 
 def check_native():
+    _playback_api()
     api = str(_API).encode()
     if not _native().vayun_speech_check(api, len(api)):
         raise OSError("Incompatible Windows speech libraries")
@@ -234,3 +235,138 @@ class Recognizer(_Owner):
 
     def finish(self):
         return self._run(2)
+
+
+CONTINUATION_MS = 800
+
+
+@cache
+def _playback_api():
+    # Keep the GIL while Rust borrows session-owned memory. These short
+    # calls use no callbacks, model inference, I/O or shared playback state.
+    from types import SimpleNamespace
+    dll = _native()
+    p, f, i, flag = c.POINTER(Overlap), c.c_double, c.c_int64, c.c_uint32
+    buf = (c.c_char_p, c.c_size_t)
+
+    def bind(name, *args):
+        addr = c.cast(getattr(dll, "vayun_" + name), c.c_void_p).value
+        return c.PYFUNCTYPE(c.c_int32, *args)(addr)
+
+    if bind("playback_abi")() != 1 or c.sizeof(Overlap) != 32 or Overlap.cut_first.offset != 28:
+        raise OSError("Incompatible Windows playback worker")
+    return SimpleNamespace(
+        start=bind("playback_start", p, f, i),
+        audio=bind("playback_audio", p, *buf, f, c.c_void_p, c.c_size_t),
+        level=bind("microphone_level", *buf, c.POINTER(f)),
+        faint=bind("playback_faint", *buf),
+        observe=bind("playback_observe", p, *buf, flag, f),
+        preview=bind("playback_preview", p, *buf, *buf, f, flag),
+        end=bind("playback_end", p, *buf, f, flag, flag, f),
+        ack=bind("voice_ack", *buf, f, flag),
+        local=bind("voice_keep_local", *buf, flag, f),
+    )
+
+
+def _decision(result):
+    if result not in (0, 1):
+        raise ValueError("Invalid playback input")
+    return bool(result)
+
+
+def _normalized(text):
+    from .voice_numbers import _plain
+    return _plain(text).encode()
+
+
+def frame_level(pcm):
+    data = _pcm(pcm)
+    rms = c.c_double()
+    flags = _playback_api().level(data, len(data), c.byref(rms))
+    if flags not in (0, 1, 2):
+        raise ValueError("Invalid microphone input")
+    return rms.value, flags >= 1, flags >= 2
+
+
+def faint_audio(pcm):
+    data = _pcm(pcm)
+    return _decision(_playback_api().faint(data, len(data)))
+
+
+def possible_ack(text, speech_s, final=False):
+    try:
+        raw = _normalized(text)
+        return _decision(_playback_api().ack(raw, len(raw), speech_s, final))
+    except ValueError:
+        return False
+
+
+def keep_local(text, holding, audio_s):
+    try:
+        raw = text.encode()
+        return _decision(_playback_api().local(raw, len(raw), holding, audio_s))
+    except ValueError:
+        # Failure to classify a command never releases its buffered audio.
+        return True
+
+
+class Overlap(c.Structure):
+    _fields_ = [("until", c.c_double), ("awaiting_until", c.c_double), ("_reply", c.c_int64),
+                ("checking", c.c_bool), ("faint", c.c_bool), ("pending_words", c.c_bool),
+                ("protecting", c.c_bool), ("cut_first", c.c_bool)]
+
+    def __init__(self):
+        super().__init__()
+        self.reset()
+
+    def reset(self):
+        self.until = self.awaiting_until = 0.
+        self._reply = -1
+        self.checking = self.faint = self.pending_words = self.protecting = self.cut_first = False
+
+    @property
+    def reply(self):
+        return None if self._reply == -1 else self._reply
+
+    @reply.setter
+    def reply(self, value):
+        self._reply = -1 if value is None else value
+
+    def start(self, now, reply=None):
+        _decision(_playback_api().start(c.byref(self), now, -1 if reply is None else reply))
+
+    def observe(self, pcm, text, speech_s):
+        data = _pcm(pcm)
+        _decision(_playback_api().observe(c.byref(self), data, len(data), bool(text.strip()), speech_s))
+
+    def preview(self, pcm, text, speech_s, speaking):
+        data, raw = _pcm(pcm), _normalized(text)
+        return _decision(_playback_api().preview(c.byref(self), data, len(data), raw, len(raw), speech_s, speaking))
+
+    def end_preview(self, text, speech_s, spotting, stopped, deadline):
+        raw = _normalized(text)
+        return _decision(_playback_api().end(c.byref(self), raw, len(raw), speech_s, spotting, stopped, deadline))
+
+    def playback(self, data, now):
+        if not isinstance(data, bytes):
+            data = _pcm(data)
+        if len(data) % 2:
+            raise ValueError("Invalid PCM16 block")
+        if len(data) <= _LIMIT:
+            return self._packet(data, now)
+        # Keep the same clock for an unusually long provider packet. Every
+        # chunk, including the last, spans at least 512 KiB (>6.4 s). Any
+        # audible chunk therefore saturates exactly the same queue limit.
+        def chunks():
+            start = 0
+            while len(data) - start > _LIMIT:
+                end = start + _LIMIT // 2
+                yield self._packet(data[start:end], now)
+                start = end
+            yield self._packet(data[start:], now)
+        return b"".join(chunks())
+
+    def _packet(self, data, now):
+        out = c.create_string_buffer(len(data)) if self.checking else None
+        used = _playback_api().audio(c.byref(self), data, len(data), now, out, len(data) if out is not None else 0)
+        return out.raw if _decision(used) else data

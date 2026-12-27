@@ -413,6 +413,10 @@ desktop agent still uses its own model and sharing settings.
 - **"Go on" means go on.** A spoken resume needs a word for it (继续, continue, go on…), English ones as whole words
   ("go online", "discontinue" are not), and no word that says no (不, 别, don't, not, stop, wait…): "不要继续" keeps the
   task paused.
+- **Speaking during a reply** can lower the volume while the app listens for
+  a short acknowledgment. A stop word cuts the reply. The Windows
+  [playback controller](../native/speech/src/overlap.rs) checks this locally.
+  Acknowledging a reply never approves a step or resumes a paused task.
 - **Speaking holds the hands** at once, on this machine's own speech detection (Rust in the Windows package, `speech_detect.py` in a checkout), before any model
   hears a word. The hold is soft (2026-12-21): no next step starts, but the step under way finishes (within its own
   limit) and nothing is reset or read again, so a "嗯" costs nothing. It becomes a full pause, which cuts the step

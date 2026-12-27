@@ -5,7 +5,7 @@ from time import monotonic
 from uuid import uuid4
 
 from .live_port import LiveEvent
-from .voice_overlap import CONTINUATION_MS
+from .speech_detect import CONTINUATION_MS
 
 MODEL = "gpt-live-1.2"
 ENDPOINT = "https://api.openai.com/v1/live/sessions"

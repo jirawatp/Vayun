@@ -535,6 +535,7 @@ pub(in crate::doctor) mod tests {
             "appearance.py",
             "color_block.py",
             "region_guard.py",
+            "voice_overlap.py",
         ] {
             assert!(!dir.join("openskydive_bridge").join(name).exists());
         }

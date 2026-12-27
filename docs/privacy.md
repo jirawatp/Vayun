@@ -240,9 +240,18 @@ The local development checks use synthetic words and report timing,
 memory and fixed test fingerprints in `build/voice-policy`. They do
 not collect a microphone recording or the user's spoken commands.
 
+When you speak during a reply, the same library checks microphone
+levels and lowers or interrupts playback. Each session holds its own
+playback clock and flags in memory. This adds no permission or network
+destination. A Windows upgrade removes the bundled `voice_overlap.py`.
+Development checks use generated audio and phrases. They save test
+results, timing and resource measurements in `build/voice-playback`
+and a copy of the previous development program and its bridge modules
+in `build/vision/beforeVoicePlayback`. These copies contain no recordings.
+
 The Windows build uses the same package registry for the pinned Sherpa
-2.0.4 wheels. The C API and ONNX Runtime DLLs remain in the app. Only
-the retired Python binding, its sources and bytecode, and the unused
+2.0.4 wheels. The C API and ONNX Runtime DLLs remain in the app.
+The retired Python binding, its sources and bytecode, and the unused
 C++ API DLL are removed on upgrade. During development, generated copies
 of these files are archived in `build/speech/retired` by content hash.
 No user cache, recording or locally downloaded model is archived.
