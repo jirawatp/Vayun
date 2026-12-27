@@ -29,3 +29,4 @@ local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_pea
 2026-12-27T08:14:32,lark-status-red,failed,10,1920,11.5,10.11,1253.5
 2026-12-27T08:15:09,lark-status-core,passed,10,1920,35.0,22.23,1250.5
 2026-12-27T08:21:15,lark-bridge,passed,10,1920,358.5,157.44,1321.8
+2026-12-27T08:40:34,lark-list-1,failed,10,1920,1.1,0.80,49.8

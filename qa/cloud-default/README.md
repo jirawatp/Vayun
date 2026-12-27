@@ -169,3 +169,12 @@ connection budget and failure categories were run before each fix and
 confirmed after it. Both OpenAI checks failed. With the initial scope of
 two attempts exhausted, subsequent error handling changes were verified
 offline only. They cannot recover the missing HTTP status retroactively.
+
+## Model discovery follow-up
+
+One separately authorized [GET /v1/models](list-1.json) returned HTTP
+403 in 593.6 ms. The operator confirmed that the available credential
+cannot call Chat Completions. Discovery stopped after one request. No
+additional completion, model fallback, application launch or installation
+occurred. This response applies to discovery only. It does not identify
+the status of either earlier completion. The one-off helper was removed.
