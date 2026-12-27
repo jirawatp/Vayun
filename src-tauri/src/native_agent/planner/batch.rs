@@ -2,20 +2,28 @@
 //! back through the session's approval path. Only the final, independent
 //! image read can restart communication with the local model.
 use super::*;
-use crate::mcp_native::VisualBatch;
+use crate::mcp_native::{LocalProposal, VisualBatch};
+use std::sync::Arc;
 
 pub(super) fn rules(capacity: usize) -> String {
     format!(
-        r#"For 1 to {capacity} predictable inputs in this same image you may instead propose one JSON object:
+        r#"For 1 to {capacity} predictable steps in this same image you may instead propose one JSON object:
 {{"run_plan":{{"app":"exact app name","steps":[{{"kind":"click","title":"Select Open","label":"Open","expect":{{"kind":"tree_text","text":"Ready"}}}}]}}}}
-Every target must be an exact, unique, already visible line of text. Use only stable labels. Never supply numbers for targets, coordinates or code. Each step requires title, label, kind and expect. Use click, double_click, key or type with text for the latter two, or scroll with direction and optional pages. Expect tree_text with new visible text or screen_change without text. Mark sensitive actions risky:true. If any step depends on future content, propose just one ordinary action. Every read and input still needs consent. The local checker stops on any mismatch."#
+Each step needs title, kind and expect. Inputs need an exact, unique, stable label visible now. Never supply target numbers, coordinates or code. Use click, double_click, key or type with text for the latter two, or scroll with direction and optional pages. For wait give seconds (0 < seconds <= 10), no label. Expect tree_text with newly visible text or screen_change without text, including after a wait. Mark sensitive actions risky:true. Never target future content. Each read and input still needs consent. Stop on any mismatch."#
     )
 }
 
 pub(super) struct Active {
     plan: VisualBatch,
-    first: bool,
-    pending_risk: Option<bool>,
+    stage: Stage,
+}
+
+enum Stage {
+    Origin,
+    Input(bool),
+    AfterInput,
+    Waiting { until: Instant, owner: Arc<AtomicBool> },
+    AfterWait,
 }
 
 impl Planner {
@@ -24,7 +32,7 @@ impl Planner {
     }
 
     pub(super) fn batch_capacity(&self, remaining: usize) -> usize {
-        // One initial OCR read, input + check per step, then one separately
+        // One initial OCR read, input/wait + check per step, then one separately
         // approved image and one model turn to inspect the result.
         if self.allow_batch {
             (remaining.saturating_sub(3) / 2).min(7)
@@ -54,8 +62,7 @@ impl Planner {
         self.conversation.check(&read, remaining)?;
         self.batch = Some(Active {
             plan,
-            first: true,
-            pending_risk: None,
+            stage: Stage::Origin,
         });
         self.remaining = remaining - 1;
         Ok(read)
@@ -66,11 +73,14 @@ impl Planner {
     }
 
     pub(in crate::native_agent) fn needs_origin(&self) -> bool {
-        self.batch.as_ref().is_some_and(|b| b.first)
+        self.batch.as_ref().is_some_and(|b| matches!(b.stage, Stage::Origin))
     }
 
     pub(in crate::native_agent) fn pending_risk(&self) -> Option<bool> {
-        self.batch.as_ref()?.pending_risk
+        match self.batch.as_ref()?.stage {
+            Stage::Input(risky) => Some(risky),
+            _ => None,
+        }
     }
 
     pub(in crate::native_agent) fn cancel_batch(&mut self) {
@@ -79,15 +89,59 @@ impl Planner {
 
     pub(super) fn take_batch_input(&mut self) -> Result<(), &'static str> {
         let batch = self.batch.as_mut().ok_or(INVALID)?;
-        batch.pending_risk.take().ok_or(INVALID)?;
+        if !matches!(batch.stage, Stage::Input(_)) {
+            return Err(INVALID);
+        }
+        batch.stage = Stage::AfterInput;
         Ok(())
+    }
+
+    pub(in crate::native_agent) fn plan_delay(&self) -> Option<(Instant, &Arc<AtomicBool>)> {
+        match &self.batch.as_ref()?.stage {
+            Stage::Waiting { until, owner } => Some((*until, owner)),
+            _ => None,
+        }
+    }
+
+    pub(in crate::native_agent) fn rebind_delay(&mut self, next: &Arc<AtomicBool>) {
+        if let Some(Active {
+            stage: Stage::Waiting { owner, .. },
+            ..
+        }) = &mut self.batch
+        {
+            *owner = next.clone();
+        }
+    }
+
+    pub(in crate::native_agent) fn after_wait(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| matches!(b.stage, Stage::AfterWait))
+    }
+
+    /// Release only the request for consent, never a capture or an input.
+    pub(in crate::native_agent) fn finish_wait(&mut self, now: Instant) -> Result<Turn, &'static str> {
+        self.check_budget()?;
+        let (until, owner) = self.plan_delay().ok_or(INVALID)?;
+        if interrupted(owner) || now < until {
+            return Err(STOPPED);
+        }
+        if now >= self.deadline {
+            return Err(LIMIT);
+        }
+        let pending = self.conversation.history.back().ok_or(READ_FIRST)?;
+        let read = &pending["action"];
+        if pending.get("feedback").is_some() || read["kind"] != "read" || read["view"] != "tree" || read["full"] != true
+        {
+            return Err(INVALID);
+        }
+        self.batch.as_mut().ok_or(INVALID)?.stage = Stage::AfterWait;
+        Ok(Turn::Action(read.clone()))
     }
 
     pub(in crate::native_agent) fn local_check(
         &mut self,
         text: &str,
         initial: Option<(u64, [u8; 32])>,
-        cancelled: &AtomicBool,
+        cancelled: &Arc<AtomicBool>,
     ) -> Result<Turn, &'static str> {
         self.check_budget()?;
         let remaining = std::mem::take(&mut self.remaining);
@@ -95,7 +149,12 @@ impl Planner {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        if !self.visual || !self.allow_batch || batch.pending_risk.is_some() || batch.first != initial.is_some() {
+        let first = matches!(batch.stage, Stage::Origin);
+        if !self.visual
+            || !self.allow_batch
+            || matches!(batch.stage, Stage::Input(_) | Stage::Waiting { .. })
+            || first != initial.is_some()
+        {
             return Err(INVALID);
         }
         let pending = self.conversation.history.back_mut().ok_or(READ_FIRST)?;
@@ -110,24 +169,41 @@ impl Planner {
         // labels or expected text. The next proposal contains a row ID
         // resolved only for this approved observation.
         let next = batch.plan.observe(text, initial)?;
-        pending["feedback"] = json!(if batch.first {
+        pending["feedback"] = json!(if first {
             "Plan targets checked locally."
         } else {
             "Plan step checked locally."
         });
-        let turn = if let Some((action, risky)) = next {
-            if action["app"] != pending["action"]["app"]
-                || action.get("element").is_none()
-                || !super::super::desktop::Desktop::supports(&action)
-            {
-                return Err(INVALID);
+        let turn = match next {
+            Some(LocalProposal::Wait(duration)) => {
+                let until = Instant::now() + duration;
+                // Reserve the wait, its local check, a separate final image and
+                // one model response. A pause replaces this pending read.
+                if until >= self.deadline || remaining < 4 {
+                    return Err(LIMIT);
+                }
+                let read = Turn::Action(pending["action"].clone());
+                self.conversation.check(&read, remaining - 1)?;
+                self.remaining = remaining - 2;
+                batch.stage = Stage::Waiting {
+                    until,
+                    owner: cancelled.clone(),
+                };
+                self.batch = Some(batch);
+                return Ok(Turn::Waiting);
             }
-            batch.first = false;
-            batch.pending_risk = Some(risky);
-            self.batch = Some(batch);
-            Turn::Action(action)
-        } else {
-            Turn::Action(json!({"version":1,"kind":"read","app":pending["action"]["app"],"view":"image"}))
+            Some(LocalProposal::Input(action, risky)) => {
+                if action["app"] != pending["action"]["app"]
+                    || action.get("element").is_none()
+                    || !super::super::desktop::Desktop::supports(&action)
+                {
+                    return Err(INVALID);
+                }
+                batch.stage = Stage::Input(risky);
+                self.batch = Some(batch);
+                Turn::Action(action)
+            }
+            None => Turn::Action(json!({"version":1,"kind":"read","app":pending["action"]["app"],"view":"image"})),
         };
         self.conversation.check(&turn, remaining)?;
         if self.batch.is_some() {

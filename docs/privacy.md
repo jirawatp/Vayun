@@ -360,7 +360,11 @@ When the local model proposes a [checked plan](rust-migration.md#checked-plans-o
 Vayun asks separately to capture the foreground window and recognize its
 text on this PC. The first check verifies all targets against the exact
 image shown to the planner. A further local check follows each approved
-input. These checks keep OCR lines, temporary target numbers and window
+input or planned wait. During a wait (up to ten seconds), the worker
+keeps the existing checks for user activity, without taking additional
+images or calling the model. When the timer expires, Vayun asks before
+reading the window again. A pause or edit cancels the timer.
+These checks keep OCR lines, temporary target numbers and window
 fingerprints in memory. They send no image or recognized text to the
 planner. Each input still needs its own approval. After the last check,
 another question asks before sending a new image to the local service.

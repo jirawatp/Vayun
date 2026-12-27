@@ -12,7 +12,7 @@ mod tree;
 use super::{action, scrub::Scrubber};
 pub(super) use advice::Selection;
 use choice::Item;
-pub(crate) use local::VisualBatch;
+pub(crate) use local::{LocalProposal, VisualBatch};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tree::Observation;

@@ -51,6 +51,8 @@ pub(super) enum Turn {
     Action(Value),
     DryPlan(Vec<String>),
     Batch(crate::mcp_native::VisualBatch),
+    // Local queue state only, never a model response or driver operation.
+    Waiting,
     Done(String),
 }
 

@@ -1,6 +1,6 @@
 # Windows Phase 1 measurements
 
-See [checked plans on the Windows bar](bar-plan.md),
+See [checked waits](bar-wait.md), [checked plans on the Windows bar](bar-plan.md),
 [speaking during a reply](voice-playback.md),
 [spoken commands and number confirmation](voice-policy.md),
 [local speech processing](speech.md),

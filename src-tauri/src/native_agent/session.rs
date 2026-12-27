@@ -255,9 +255,13 @@ impl<F: Fn(String)> Engine<F> {
         if task.paused && !task.drive() {
             return true;
         }
-        // Only an unanswered question or a display-only plan with no
-        // emitted steps can be resumed. Both require fresh consent.
-        if task.planning() && task.waiting.is_none() && !(self.dry_plan() && task.steps == 0) {
+        // A delayed read is still unexecuted. Discard the timer and queue
+        // just as for an unanswered prompt. Resume needs a fresh read.
+        if task.planning()
+            && task.waiting.is_none()
+            && task.plan_delay().is_none()
+            && !(self.dry_plan() && task.steps == 0)
+        {
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -558,6 +562,9 @@ impl<F: Fn(String)> Engine<F> {
             if matches!(kind, "pause" | "stop") {
                 if let Route::DemoDrive(demo) = &mut task.route {
                     demo.rebind(cancelled);
+                }
+                if let Route::Model(planner) = &mut task.route {
+                    planner.rebind_delay(cancelled);
                 }
                 if let Route::Script {
                     delay: Some((_, owner)),
@@ -1005,6 +1012,20 @@ impl<F: Fn(String)> Engine<F> {
         }
         match next {
             Ok(Turn::Batch(_)) => self.refuse(task, None, INVALID),
+            Ok(Turn::Waiting) => {
+                if !self.bar_plans(task)
+                    || !input_monitor::armed()
+                    || task.waiting.is_some()
+                    || !task
+                        .plan_delay()
+                        .is_some_and(|(_, owner)| Arc::ptr_eq(owner, cancelled))
+                {
+                    return self.refuse(task, None, RESTRICTED);
+                }
+                task.observation = None;
+                self.simple(task, "thinking");
+                true
+            }
             Ok(Turn::DryPlan(steps)) => self.display_plan(task, steps, cancelled),
             Ok(Turn::Done(summary)) if self.dry_plan() => {
                 self.done(task, &format!("Dry run only. No input was sent.\n{summary}"));

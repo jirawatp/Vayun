@@ -62,7 +62,7 @@ sequence for one window. The
 [general agent](../bridge/openskydive_bridge/jiuwen_agent.py) offers
 `run_plan` and conditional local tools. The bar now supports a
 [checked subset](#checked-plans-on-the-windows-bar) of those plans.
-Background operation, waits, conditional local tools and the full
+Background operation, region checks in plans, conditional local tools and the full
 general agent loop still require other paths.
 
 Before switching that profile, check permission for every read and
@@ -411,9 +411,9 @@ live consent, focus and model checks and full application measurements.
 With local visual Act enabled, the Windows bar can accept a
 `run_plan` proposal from the local model after an approved image.
 The plan must name the same app. It can include click, double-click,
-type, key and scroll proposals. Every step needs a title, an exact
-visible label and a check for a changed image or newly visible text.
-All targets must already be visible. The desktop rejects ambiguous
+type, key, scroll and wait proposals. Every step needs a title and a
+check for a changed image or newly visible text. All input targets
+must have exact, unique labels that are already visible. The desktop rejects ambiguous
 labels, arbitrary code, coordinates, supplied element numbers and
 unverified actions. It does not offer this response format to Handoff,
 Drive, cloud, text-only or preview workers.
@@ -424,16 +424,22 @@ Drive, cloud, text-only or preview workers.
 2. Each proposed input goes through the ordinary approval, freshness,
    target and hands-off checks. The driver verifies window identity
    and pixels again at dispatch. Keyboard input requires existing focus.
-3. The next local read requires a new approval and must verify the
-   expected change. Remaining labels must still match their original
+3. A `wait` takes `seconds` greater than zero and at most ten. It has no
+   target and sends no input. The worker continues to receive controls
+   and check for manual input. It does no screen polling during the delay.
+   When the time elapses, it offers one new local verification read.
+4. After either an input or a wait, the local read requires a new
+   approval and must verify the expected change. Remaining labels must still match their original
    lines. Any mismatch ends the attempt without a retry.
-4. After the final check, the local model needs a separately approved
+5. After the final check, the local model needs a separately approved
    image to continue. A pause or an edit discards pending proposals.
    Resume starts with a fresh image request.
 
 The original 16-turn limit includes local proposals. With one initial
-image read and no other steps, there is room for up to six inputs,
-seven local checks, a final image and the final response. The
+image read and no other steps, there is room for up to six steps,
+seven local checks, a final image and the final response. Each wait
+uses the same budget as an input, keeps the original task deadline
+and loses its timer on interruption. The
 [synthetic comparison](../qa/windows-runtime/bar-plan.md) describes
 the additional prompts and the limits of these measurements.
 

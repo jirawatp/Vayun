@@ -656,7 +656,7 @@ mod checked_batch {
 
     #[test]
     fn an_untrusted_title_cannot_drop_a_caution_or_become_a_prompt() {
-        let c = AtomicBool::new(false);
+        let c = std::sync::Arc::new(AtomicBool::new(false));
         let mut p = prepare(true);
         let mut proposal = plan();
         proposal["run_plan"]["steps"][0]["title"] = json!("Enter password");
@@ -671,7 +671,7 @@ mod checked_batch {
 
     #[test]
     fn two_inputs_have_three_local_read_approvals_and_a_fresh_final_image() {
-        let cancel = AtomicBool::new(false);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let mut p = started();
         let until = p.deadline;
         for i in 0..2 {
@@ -711,7 +711,7 @@ mod checked_batch {
     fn pausing_or_editing_at_any_prompt_discards_the_plan_and_requires_fresh_consent() {
         for phase in 0..3 {
             let mut p = started();
-            let cancel = AtomicBool::new(false);
+            let cancel = std::sync::Arc::new(AtomicBool::new(false));
             if phase > 0 {
                 p.local_check(&frame(10), INITIAL, &cancel).unwrap();
             }
@@ -729,15 +729,90 @@ mod checked_batch {
         }
     }
 
+    fn waiting(cancel: &std::sync::Arc<AtomicBool>) -> Planner {
+        let mut p = prepare(true);
+        let mut proposal = plan();
+        proposal["run_plan"]["steps"][0] = json!({"kind":"wait","title":"NeverShareWait","seconds":2,
+            "expect":{"kind":"tree_text","text":"Ready"}});
+        check_read(wire(&mut p, Some(LABEL), Some(image("Notes")), proposal).unwrap(), true);
+        let start = Instant::now();
+        assert!(matches!(p.local_check(&frame(10), INITIAL, cancel), Ok(Turn::Waiting)));
+        let (until, owner) = p.plan_delay().unwrap();
+        assert!(until >= start + Duration::from_secs(2));
+        assert!(std::sync::Arc::ptr_eq(owner, cancel));
+        assert_eq!(p.remaining, MAX_TURNS - 4);
+        assert!(p.editable().is_some());
+        p
+    }
+
+    #[test]
+    fn wait_defers_a_local_read_and_requires_its_expected_change_before_any_input() {
+        let c = std::sync::Arc::new(AtomicBool::new(false));
+        let mut p = waiting(&c);
+        let until = p.plan_delay().unwrap().0;
+        assert!(p.finish_wait(until - Duration::from_nanos(1)).is_err());
+        assert!(p.pending_risk().is_none());
+        check_read(p.finish_wait(until).unwrap(), true);
+        assert!(p.plan_delay().is_none() && p.after_wait());
+        assert!(p.finish_wait(until).is_err());
+        let Turn::Action(a) = p.local_check(&frame(11), None, &c).unwrap() else {
+            panic!()
+        };
+        assert_eq!(a, json!({"version":1,"kind":"click","app":"Notes","element":2}));
+        assert_eq!(p.pending_risk(), Some(true));
+        check_read(p.verification("Checked", &c).unwrap(), true);
+        check_read(p.local_check(&frame(12), None, &c).unwrap(), false);
+        assert_eq!(p.remaining, MAX_TURNS - 7);
+        assert!(!p.checking_plan());
+        let history = serde_json::to_string(&p.conversation.history).unwrap();
+        for private in ["NeverShareWait", "Ready", "LocalOnly", "NeverForward", "element"] {
+            assert!(!history.contains(private));
+        }
+        let mut p = waiting(&c);
+        let until = p.plan_delay().unwrap().0;
+        check_read(p.finish_wait(until).unwrap(), true);
+        assert!(p.local_check(&frame(12), None, &c).is_err());
+        assert!(!p.checking_plan());
+    }
+
+    #[test]
+    fn a_wait_cannot_extend_the_budget_or_accept_an_early_frame() {
+        let c = std::sync::Arc::new(AtomicBool::new(false));
+        let mut p = waiting(&c);
+        assert!(p.local_check(&frame(11), None, &c).is_err());
+        assert!(!p.checking_plan());
+        let mut p = waiting(&c);
+        assert!(matches!(p.finish_wait(p.deadline), Err(LIMIT)));
+        for steps in [3, 4] {
+            let mut p = prepare(true);
+            let proposal = json!({"run_plan":{"app":"Notes","steps":[{"kind":"wait","title":"Wait","seconds":10,
+                "expect":{"kind":"screen_change"}}]}});
+            check_read(wire(&mut p, Some(LABEL), Some(image("Notes")), proposal).unwrap(), true);
+            p.remaining = steps;
+            if steps == 4 {
+                p.deadline = Instant::now() + Duration::from_secs(8);
+            }
+            assert!(matches!(p.local_check(&frame(10), INITIAL, &c), Err(LIMIT)));
+            assert!(!p.checking_plan());
+        }
+        let mut p = waiting(&c);
+        let until = p.plan_delay().unwrap().0;
+        c.store(true, std::sync::atomic::Ordering::Release);
+        assert!(matches!(p.finish_wait(until), Err(STOPPED)));
+        p.cancel_batch();
+        assert!(p.plan_delay().is_none());
+        check_read(Turn::Action(p.reobserve().unwrap()), false);
+    }
+
     #[test]
     fn interrupted_expired_or_unverified_plans_never_propose_another_input() {
-        let c = AtomicBool::new(false);
+        let c = std::sync::Arc::new(AtomicBool::new(false));
         let mut p = started();
         p.deadline = Instant::now();
         assert!(matches!(p.local_check(&frame(10), INITIAL, &c), Err(LIMIT)));
         let mut p = started();
         assert!(matches!(
-            p.local_check(&frame(10), INITIAL, &AtomicBool::new(true)),
+            p.local_check(&frame(10), INITIAL, &std::sync::Arc::new(AtomicBool::new(true))),
             Err(STOPPED)
         ));
         let mut p = started();
@@ -820,7 +895,7 @@ mod plan_comparison {
         let rows: Vec<_> = (10..=14)
             .map(|x| crate::native_agent::desktop::fixture_rows("Notes", 5, [x; 32], &NAMES))
             .collect();
-        let cancel = AtomicBool::new(false);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let mut output = std::io::stdout().lock();
         use std::io::{BufRead, Write};
         let mut input = std::io::stdin().lock();

@@ -156,11 +156,13 @@ impl Monitor {
     /// A poll must never extend the driver's existing idle lifetime.
     pub(super) fn timeout(&self, engine: &Engine<impl Fn(String)>) -> Option<Duration> {
         let active = self.watch(engine, false);
-        if !engine.has_driver() {
-            return active.then_some(POLL).or_else(|| engine.demo_timeout());
-        }
-        let idle = RETIRE.saturating_sub(self.last_command.elapsed());
-        Some(if active { POLL.min(idle) } else { idle })
+        let wake = if engine.has_driver() {
+            let idle = RETIRE.saturating_sub(self.last_command.elapsed());
+            Some(if active { POLL.min(idle) } else { idle })
+        } else {
+            active.then_some(POLL).or_else(|| engine.demo_timeout())
+        };
+        wake.into_iter().chain(engine.plan_timeout()).min()
     }
 
     pub(super) fn poll(&self, engine: &mut Engine<impl Fn(String)>) {
@@ -171,7 +173,9 @@ impl Monitor {
         if engine.has_driver() && self.last_command.elapsed() >= RETIRE {
             engine.retire_driver();
         }
-        engine.advance_demo(Instant::now());
+        let now = Instant::now();
+        engine.advance_plan(now);
+        engine.advance_demo(now);
     }
 
     pub(super) fn accept(&mut self, engine: &mut Engine<impl Fn(String)>, message: Message) {

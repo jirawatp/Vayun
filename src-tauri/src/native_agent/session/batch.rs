@@ -6,6 +6,13 @@ impl Task {
     pub(super) fn checking_plan(&self) -> bool {
         matches!(&self.route, Route::Model(planner) if planner.checking_plan())
     }
+
+    pub(super) fn plan_delay(&self) -> Option<(Instant, &Arc<AtomicBool>)> {
+        match &self.route {
+            Route::Model(planner) => planner.plan_delay(),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, sensitive: bool) -> Option<String> {
@@ -14,9 +21,15 @@ pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, se
     };
     let app = data["app"].as_str()?;
     match planner.pending_risk() {
-        None if data["kind"] == READ && data["view"] == "tree" && data["full"] == true => {
+        None if planner.plan_delay().is_none()
+            && data["kind"] == READ
+            && data["view"] == "tree"
+            && data["full"] == true =>
+        {
             let reason = if planner.needs_origin() {
-                "check the proposed plan targets"
+                "check the proposed plan targets and starting state"
+            } else if planner.after_wait() {
+                "check for the expected change after waiting"
             } else {
                 "verify the last input"
             };
@@ -33,6 +46,47 @@ pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, se
 }
 
 impl<F: Fn(String)> Engine<F> {
+    // The existing mailbox and input monitor drive the clock. No separate
+    // thread, capture, or timer message can outlive the owning task.
+    pub(in crate::native_agent) fn plan_timeout(&self) -> Option<Duration> {
+        let (until, owner) = self.task.as_ref()?.plan_delay()?;
+        // A queued control owns a latched token. Do not spin on a past deadline.
+        (!owner.load(Ordering::Acquire)).then(|| until.saturating_duration_since(Instant::now()))
+    }
+
+    pub(in crate::native_agent) fn advance_plan(&mut self, now: Instant) {
+        let Some((until, owner)) = self.task.as_ref().and_then(Task::plan_delay) else {
+            return;
+        };
+        if now < until || owner.load(Ordering::Acquire) {
+            return;
+        }
+        let owner = owner.clone();
+        if input_monitor::interrupted() {
+            self.pause_for_input();
+            return;
+        }
+        let mut task = self.task.take().unwrap();
+        if !self.bar_plans(&task) || !input_monitor::armed() || task.waiting.is_some() {
+            self.end(&mut task, INTERRUPTED);
+            return;
+        }
+        let Route::Model(planner) = &mut task.route else {
+            unreachable!()
+        };
+        // Once the timer is consumed there must be either an outstanding
+        // question or a terminal outcome. An interrupt between the last
+        // tick and offer must not leave a task with neither.
+        let keep = match planner.finish_wait(now) {
+            Ok(Turn::Action(read)) => self.offer(&mut task, None, None, read, &owner),
+            Ok(_) => self.refuse(&mut task, None, INVALID),
+            Err(reason) => self.refuse(&mut task, None, reason),
+        };
+        if keep {
+            self.task = Some(task);
+        }
+    }
+
     pub(super) fn bar_plans(&self, task: &Task) -> bool {
         cfg!(windows)
             && self.local_bar.is_some()

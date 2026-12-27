@@ -289,10 +289,20 @@ impl Planner {
 #[cfg(windows)]
 impl Planner {
     pub(in crate::native_agent) fn fixture_bar_plan(launch: &Invocation, app: &str) -> (Self, Turn) {
-        let mut p = Self::new(launch, "Synthetic local plan").unwrap();
-        p.enable_bar_plans();
         let request = json!({"app":app,"steps":[{"kind":"click","label":"SyntheticTarget",
             "title":"Synthetic","risky":true,"expect":{"kind":"screen_change"}}]});
+        Self::fixture_local_steps(launch, app, request)
+    }
+
+    pub(in crate::native_agent) fn fixture_wait(launch: &Invocation, app: &str) -> (Self, Turn) {
+        let request = json!({"app":app,"steps":[{"kind":"wait","seconds":0.1,
+            "title":"Private wait title","expect":{"kind":"screen_change"}}]});
+        Self::fixture_local_steps(launch, app, request)
+    }
+
+    fn fixture_local_steps(launch: &Invocation, app: &str, request: Value) -> (Self, Turn) {
+        let mut p = Self::new(launch, "Synthetic local plan").unwrap();
+        p.enable_bar_plans();
         let plan = crate::mcp_native::VisualBatch::parse(&request, app, 1).unwrap();
         p.conversation
             .history

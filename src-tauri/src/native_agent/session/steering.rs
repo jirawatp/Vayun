@@ -49,7 +49,10 @@ impl<F: Fn(String)> Engine<F> {
             || self.cloud.is_some()
             || task.id != msg["task"].as_str()?
             || task.changes.count >= 8
-            || !(task.paused || task.waiting.is_some() || (self.dry_plan() && task.steps == 0))
+            || !(task.paused
+                || task.waiting.is_some()
+                || task.plan_delay().is_some()
+                || (self.dry_plan() && task.steps == 0))
         {
             return None;
         }

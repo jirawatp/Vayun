@@ -383,3 +383,188 @@ fn local_plan_warning_is_not_a_model_title_or_an_ocr_label() {
     assert!(batch::question(&task, &op, &code, "", false).is_none());
     assert!(e.desktop.is_none());
 }
+
+#[cfg(windows)]
+mod waits {
+    use super::*;
+
+    fn scheduled<'a>(events: &'a Events, owner: &Arc<AtomicBool>) -> (Engine<impl Fn(String) + 'a>, Instant) {
+        let mut e = Engine::new(launch("ollama"), |line| {
+            assert!(!line.contains("Private wait title") && !line.contains("NeverForward"));
+            let item: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(item["dir"], "event");
+            events.borrow_mut().push(item);
+        });
+        e.local_bar = Some(Arc::new(|_| true));
+        let monitor = input_monitor::Monitor::new(&e.invocation);
+        e.begin(start(), owner);
+        prompt(events, &[MODEL, "image"]);
+        let task = e.task.as_mut().unwrap();
+        assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
+        monitor.timeout(&e);
+        assert!(input_monitor::armed());
+        let (mut planner, _) = Planner::fixture_wait(&e.invocation, APP);
+        let rows = crate::native_agent::desktop::fixture_rows(APP, 5, [11; 32], &["NeverForward"]);
+        let next = planner.local_check(&rows, Some((5, [11; 32])), owner);
+        assert!(matches!(next, Ok(Turn::Waiting)));
+        let until = planner.plan_delay().unwrap().0;
+        let mut task = e.task.take().unwrap();
+        task.route = Route::Model(Box::new(planner));
+        task.observation = Some((APP.into(), Instant::now()));
+        assert!(e.planned(&mut task, next, owner));
+        assert!(task.waiting.is_none() && task.observation.is_none());
+        assert!(task.plan_delay().is_some());
+        e.task = Some(task);
+        assert!(monitor.timeout(&e).unwrap() <= Duration::from_millis(100));
+        assert_eq!(
+            events
+                .take()
+                .iter()
+                .map(|item| item["type"].clone())
+                .collect::<Vec<_>>(),
+            vec![json!("thinking")]
+        );
+        (e, until)
+    }
+
+    #[test]
+    fn timer_wakes_once_for_a_new_question_without_a_capture_or_a_driver() {
+        let events = Events::default();
+        let owner = token();
+        let (mut e, until) = scheduled(&events, &owner);
+        e.advance_plan(until - Duration::from_nanos(1));
+        assert!(events.take().is_empty() && e.desktop.is_none());
+        assert!(e.watching_input(false));
+        e.advance_plan(until);
+        let id = prompt(&events, &[APP, "after waiting", "no image or recognized text"]);
+        let task = e.task.as_ref().unwrap();
+        let Approval::Operation(op) = &task.waiting.as_ref().unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(
+            op.data,
+            json!({"version":1,"app":APP,"kind":"read","view":"tree","full":true})
+        );
+        assert!(op.id.is_none() && op.stream.is_none());
+        assert!(e.plan_timeout().is_none() && !e.watching_input(false));
+        e.advance_plan(until + Duration::from_secs(1));
+        assert!(events.take().is_empty() && e.desktop.is_none());
+        e.accept(deny(&id), &owner);
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
+
+    #[test]
+    fn controls_and_manual_input_discard_wait_and_cannot_resume_the_old_plan() {
+        for control in ["manual", "pause", "settings", "stop", "private", "background", "edit"] {
+            let events = Events::default();
+            let owner = token();
+            let (mut e, until) = scheduled(&events, &owner);
+            if control != "manual" {
+                owner.store(true, Ordering::Release);
+                assert!(e.plan_timeout().is_none());
+                e.advance_plan(until);
+                assert!(events.take().is_empty());
+            }
+            let new = token();
+            match control {
+                "manual" => e.pause_for_input(),
+                "settings" => e.accept(json!({"type":"input_settings","pause_on_input":true}), &new),
+                "background" => e.accept(json!({"type":"input_settings","background":true}), &new),
+                "private" => e.accept(json!({"type":"private_mode","on":true}), &new),
+                "edit" => e.accept(
+                    json!({"dir":"command","type":"follow_up","task":"v","steer":true,
+                    "text":"Read the revised status", "ui":["confirm_picture"]}),
+                    &new,
+                ),
+                other => e.accept(json!({"type":other,"task":"v"}), &new),
+            }
+            assert!(e.plan_timeout().is_none());
+            assert!(!e.task.as_ref().is_some_and(Task::checking_plan));
+            let trace = events.take();
+            e.advance_plan(until + Duration::from_secs(1));
+            assert!(events.take().is_empty() && e.desktop.is_none());
+            if control == "edit" {
+                assert!(
+                    trace.iter().any(|ev| ev["type"] == "steer" && ev["state"] == "taken"),
+                    "{trace:?}"
+                );
+                assert_eq!(trace.last().unwrap()["type"], "confirm");
+                assert!(matches!(
+                    e.task.as_ref().unwrap().waiting.as_ref().unwrap().kind,
+                    Approval::Model
+                ));
+            } else if matches!(control, "manual" | "pause" | "settings") {
+                assert_eq!(trace.last().unwrap()["type"], "paused");
+                e.accept(json!({"type":"resume","task":"v"}), &new);
+                prompt(&events, &[MODEL, "image", APP]);
+            } else {
+                assert!(e.task.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn stop_and_a_late_answer_cannot_reactivate_a_read_at_either_edge_of_expiry() {
+        for release_first in [true, false] {
+            let events = Events::default();
+            let owner = token();
+            let (mut e, until) = scheduled(&events, &owner);
+            let id = if release_first {
+                e.advance_plan(until);
+                prompt(&events, &[APP, "after waiting"])
+            } else {
+                json!("previous-approval")
+            };
+            owner.store(true, Ordering::Release);
+            e.advance_plan(until);
+            assert!(events.take().is_empty());
+            e.accept(deny(&id), &owner);
+            assert!(events.take().is_empty());
+            let fresh = token();
+            e.accept(json!({"type":"stop","task":"v"}), &fresh);
+            assert_eq!(events.take().last().unwrap()["type"], "stopped");
+            e.advance_plan(until + Duration::from_secs(10));
+            e.accept(deny(&id), &fresh);
+            assert!(events.take().is_empty() && e.task.is_none() && e.desktop.is_none());
+        }
+    }
+
+    #[test]
+    fn losing_the_input_monitor_at_the_deadline_stops_before_any_question() {
+        let events = Events::default();
+        let (mut e, until) = scheduled(&events, &token());
+        // A new monitor drops the existing thread-local input baseline.
+        let _reset = input_monitor::Monitor::new(&e.invocation);
+        assert!(!input_monitor::armed());
+        e.advance_plan(until);
+        let trace = events.take();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["type"], "failed");
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
+
+    #[test]
+    fn a_rotated_token_does_not_strand_the_timer_and_expiration_cannot_trigger_a_read() {
+        for expired in [true, false] {
+            let events = Events::default();
+            let owner = token();
+            let (mut e, until) = scheduled(&events, &owner);
+            owner.store(true, Ordering::Release);
+            let new = token();
+            e.accept(json!({"type":"stop"}), &new);
+            assert!(e.plan_timeout().is_some());
+            e.advance_plan(if expired {
+                until + Duration::from_secs(241)
+            } else {
+                until
+            });
+            if expired {
+                assert_eq!(events.take().last().unwrap()["type"], "failed");
+                assert!(e.task.is_none());
+            } else {
+                prompt(&events, &[APP, "after waiting"]);
+            }
+            assert!(e.desktop.is_none());
+        }
+    }
+}

@@ -2,9 +2,18 @@
 //! permissions, reads and input. This object has no desktop or transport.
 use super::{action, only, text, tree, Observation, Step};
 use serde_json::Value;
+use std::time::Duration;
 
 const INVALID: &str = "The plan no longer matches the approved window. Review the task before continuing.";
 const UNVERIFIED: &str = "An input may have run. Its result could not be verified. Review the task before continuing.";
+const WAIT_UNVERIFIED: &str =
+    "The expected change after waiting could not be verified. Review the task before continuing.";
+
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(crate) enum LocalProposal {
+    Input(Value, bool),
+    Wait(Duration),
+}
 
 // Keep this small in the planner. Take the complete state on every
 // transition so a failure or completion cannot issue another proposal.
@@ -13,7 +22,13 @@ pub(crate) struct VisualBatch(Option<Box<Batch>>);
 struct Batch {
     app: String,
     steps: std::vec::IntoIter<Step>,
-    check: Option<(Observation, Option<String>)>,
+    check: Option<Check>,
+}
+
+struct Check {
+    before: Observation,
+    expected: Option<String>,
+    after_wait: bool,
 }
 
 fn safe_field(s: &str) -> bool {
@@ -26,14 +41,11 @@ fn safe_field(s: &str) -> bool {
 
 fn parse_step(value: &Value, app: &str) -> Option<Step> {
     let fields = value.as_object()?;
-    if !matches!(
-        value["kind"].as_str()?,
-        "click" | "double_click" | "key" | "type" | "scroll"
-    ) || fields.contains_key("element")
-        || value["label"].as_str()?.contains('|')
-    {
-        return None;
-    }
+    let wait = match value["kind"].as_str()? {
+        "wait" => true,
+        "click" | "double_click" | "key" | "type" | "scroll" if !value["label"].as_str()?.contains('|') => false,
+        _ => return None,
+    };
     // MCP accepts optional nulls. A generated proposal must instead be
     // unambiguous, flat except for its check, and preserve the exact label.
     for (key, field) in fields {
@@ -47,7 +59,7 @@ fn parse_step(value: &Value, app: &str) -> Option<Step> {
                 }
             }
             "risky" if field.is_boolean() => {}
-            "pages" if field.is_number() => {}
+            "pages" | "seconds" if field.is_number() => {}
             "kind" | "title" | "label" | "text" | "direction" => {
                 let s = field.as_str()?;
                 if !safe_field(s) || (key != "text" && s.trim() != s) {
@@ -57,8 +69,13 @@ fn parse_step(value: &Value, app: &str) -> Option<Step> {
             _ => return None,
         }
     }
-    // Reuse MCP's kind-specific grammar. Zero cannot name a visual row
-    // and is replaced only after matching the approved OCR observations.
+    // Only a wait has no target. Step::parse also rejects extra fields
+    // for each kind and bounds the wait duration.
+    if wait {
+        return Step::parse(app, value);
+    }
+    // Zero cannot name a visual row and is replaced only after matching
+    // the approved OCR observations.
     let mut item = value.clone();
     item["element"] = 0.into();
     Step::parse(app, &item)
@@ -98,12 +115,12 @@ impl VisualBatch {
     }
 
     /// The first approved OCR read must reproduce the exact frame shown
-    /// to the model. Later reads verify one completed input at a time.
+    /// to the model. Later reads verify one completed input or wait at a time.
     pub(crate) fn observe(
         &mut self,
         text: &str,
         initial: Option<(u64, [u8; 32])>,
-    ) -> Result<Option<(Value, bool)>, &'static str> {
+    ) -> Result<Option<LocalProposal>, &'static str> {
         let mut batch = self.0.take().ok_or(INVALID)?;
         let observed = match (batch.check.take(), initial) {
             (None, Some((serial, digest))) => {
@@ -113,10 +130,11 @@ impl VisualBatch {
                 }
                 first
             }
-            (Some((before, expected)), None) => {
-                let after = Observation::local_visual(text, &batch.app, before.window).ok_or(UNVERIFIED)?;
-                if !before.changed(&after, expected.as_deref()) {
-                    return Err(UNVERIFIED);
+            (Some(check), None) => {
+                let failure = if check.after_wait { WAIT_UNVERIFIED } else { UNVERIFIED };
+                let after = Observation::local_visual(text, &batch.app, check.before.window).ok_or(failure)?;
+                if !check.before.changed(&after, check.expected.as_deref()) {
+                    return Err(failure);
                 }
                 after
             }
@@ -124,18 +142,32 @@ impl VisualBatch {
         };
         // Bind all targets before the first proposal. A disappearing,
         // reordered or newly ambiguous row invalidates the rest of the batch.
-        if !batch.steps.as_mut_slice().iter_mut().all(|s| observed.bind_local(s)) {
+        if !batch
+            .steps
+            .as_mut_slice()
+            .iter_mut()
+            .all(|step| step.delay.is_some() || observed.bind_local(step))
+        {
             return Err(INVALID);
         }
         let Some(step) = batch.steps.next() else {
             return Ok(None);
         };
-        let (id, _) = step.target.ok_or(INVALID)?;
-        let mut proposal = action::decode(&step.code).ok_or(INVALID)?;
-        proposal["element"] = id.into();
-        batch.check = Some((observed, step.expected));
+        let proposal = if let Some(delay) = step.delay {
+            LocalProposal::Wait(delay)
+        } else {
+            let (id, _) = step.target.ok_or(INVALID)?;
+            let mut action = action::decode(&step.code).ok_or(INVALID)?;
+            action["element"] = id.into();
+            LocalProposal::Input(action, step.risky)
+        };
+        batch.check = Some(Check {
+            before: observed,
+            expected: step.expected,
+            after_wait: step.delay.is_some(),
+        });
         self.0 = Some(batch);
-        Ok(Some((proposal, step.risky)))
+        Ok(Some(proposal))
     }
 }
 
@@ -156,6 +188,17 @@ mod tests {
         json!({"kind":"click", "title":"Select item", "label":label, "expect":{"kind":"screen_change"}})
     }
 
+    fn wait() -> Value {
+        json!({"kind":"wait","title":"Wait for change","seconds":0.25,"expect":{"kind":"screen_change"}})
+    }
+
+    fn expect_input(proposal: Option<LocalProposal>) -> (Value, bool) {
+        let Some(LocalProposal::Input(action, risky)) = proposal else {
+            panic!("expected one input");
+        };
+        (action, risky)
+    }
+
     fn plan(steps: Vec<Value>) -> Value {
         json!({"app":"Notes","steps":steps})
     }
@@ -171,7 +214,7 @@ mod tests {
         second["expect"] = json!({"kind":"tree_text","text":"Saved"});
         let mut b = batch(vec![click("Search"), second]);
         for (byte, first, kind, id) in [(0xaa, INITIAL, "click", 1), (0xbb, None, "double_click", 3)] {
-            let (data, risky) = b.observe(&frame(byte, ROWS), first).unwrap().unwrap();
+            let (data, risky) = expect_input(b.observe(&frame(byte, ROWS), first).unwrap());
             assert!(!risky);
             assert_eq!(data, json!({"version":1,"kind":kind,"app":"Notes","element":id}));
         }
@@ -194,10 +237,7 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(fields.as_object().unwrap().clone());
-            let (action, flagged) = batch(vec![input])
-                .observe(&frame(0xaa, ROWS), INITIAL)
-                .unwrap()
-                .unwrap();
+            let (action, flagged) = expect_input(batch(vec![input]).observe(&frame(0xaa, ROWS), INITIAL).unwrap());
             assert_eq!(flagged, risky);
             let mut expected = json!({"version":1,"app":"Notes","kind":fields["kind"],"element":3});
             for field in ["text", "direction", "pages"] {
@@ -211,12 +251,10 @@ mod tests {
             let mut input = click(label);
             input["risky"] = false.into();
             let mut b = batch(vec![input]);
-            assert!(
-                b.observe(&frame(0xaa, &format!("4 visual {label}")), INITIAL)
-                    .unwrap()
-                    .unwrap()
-                    .1
-            );
+            assert!(matches!(
+                b.observe(&frame(0xaa, &format!("4 visual {label}")), INITIAL),
+                Ok(Some(LocalProposal::Input(_, true)))
+            ));
         }
     }
 
@@ -229,6 +267,8 @@ mod tests {
             json!({"code":"x"}),
             json!({"app":"Notes"}),
             json!({"kind":"wait","seconds":1}),
+            json!({"seconds":1}),
+            json!({"seconds":null}),
             json!({"kind":"choose"}),
             json!({"kind":"right_click"}),
             json!({"kind":"read"}),
@@ -265,6 +305,103 @@ mod tests {
             step.as_object_mut().unwrap().remove(missing);
             assert!(VisualBatch::parse(&plan(vec![step]), "Notes", 7).is_none());
         }
+    }
+
+    #[test]
+    fn wait_requires_a_duration_and_a_check_without_any_input_fields() {
+        for change in [
+            json!({"seconds":0}),
+            json!({"seconds":-1}),
+            json!({"seconds":10.0001}),
+            json!({"seconds":"1"}),
+            json!({"seconds":null}),
+            json!({"seconds":true}),
+            json!({"label":"Open"}),
+            json!({"label":null}),
+            json!({"element":1}),
+            json!({"element":null}),
+            json!({"text":"Open"}),
+            json!({"pages":1}),
+            json!({"direction":"up"}),
+            json!({"risky":null}),
+            json!({"title":" Wait"}),
+            json!({"expect":{"kind":"screen_change","text":null}}),
+            json!({"expect":{"kind":"tree_text","text":" "}}),
+            json!({"expect":{"kind":"timeout"}}),
+        ] {
+            let mut step = wait();
+            step.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            assert!(VisualBatch::parse(&plan(vec![click("Open"), step]), "Notes", 2).is_none());
+        }
+        for missing in ["title", "seconds", "expect"] {
+            let mut step = wait();
+            step.as_object_mut().unwrap().remove(missing);
+            assert!(VisualBatch::parse(&plan(vec![step]), "Notes", 1).is_none());
+        }
+        assert!(VisualBatch::parse(&plan(vec![wait(), wait()]), "Notes", 1).is_none());
+    }
+
+    #[test]
+    fn waits_are_separate_proposals_and_each_needs_its_own_fresh_change() {
+        let mut last = wait();
+        last["seconds"] = json!(10);
+        last["risky"] = json!(true);
+        last["expect"] = json!({"kind":"tree_text","text":"Saved"});
+        let mut b = batch(vec![click("Open"), wait(), last.clone()]);
+        let (action, _) = expect_input(b.observe(&frame(0xaa, ROWS), INITIAL).unwrap());
+        assert_eq!(action["element"], 3);
+        assert_eq!(
+            b.observe(&frame(0xbb, ROWS), None),
+            Ok(Some(LocalProposal::Wait(Duration::from_millis(250))))
+        );
+        assert_eq!(
+            b.observe(&frame(0xcc, ROWS), None),
+            Ok(Some(LocalProposal::Wait(Duration::from_secs(10))))
+        );
+        assert_eq!(b.observe(&frame(0xdd, "1 status Saved"), None), Ok(None));
+        assert!(b.observe(&frame(0xee, ROWS), None).is_err());
+
+        let saved = "1 status Saved";
+        for (before, after) in [
+            (ROWS, frame(0xaa, saved)),
+            (ROWS, frame(0xbb, ROWS)),
+            (saved, frame(0xbb, saved)),
+            (ROWS, frame(0xbb, saved).replace("Window 12", "Window 13")),
+            (ROWS, frame(0xbb, saved).replace("Notes", "Other")),
+        ] {
+            let mut b = batch(vec![last.clone()]);
+            assert!(matches!(
+                b.observe(&frame(0xaa, before), INITIAL),
+                Ok(Some(LocalProposal::Wait(_)))
+            ));
+            assert_eq!(b.observe(&after, None), Err(WAIT_UNVERIFIED));
+            assert!(b.observe(&frame(0xcc, saved), None).is_err());
+        }
+    }
+
+    #[test]
+    fn waits_bind_later_targets_before_starting_and_recheck_them_afterwards() {
+        let mixed = || batch(vec![wait(), click("Open")]);
+        let first = frame(0xaa, ROWS);
+        assert_eq!(mixed().observe(&frame(0xbb, ROWS), INITIAL), Err(INVALID));
+        assert_eq!(mixed().observe(&frame(0xaa, "1 visual Search"), INITIAL), Err(INVALID));
+        for rows in ["1 visual Search", "1 visual Open", "3 visual Open\n5 visual OPEN"] {
+            let mut b = mixed();
+            assert!(matches!(b.observe(&first, INITIAL), Ok(Some(LocalProposal::Wait(_)))));
+            assert_eq!(b.observe(&frame(0xbb, rows), None), Err(INVALID));
+            assert!(b.observe(&frame(0xcc, ROWS), None).is_err());
+        }
+        let mut b = mixed();
+        assert!(matches!(b.observe(&first, INITIAL), Ok(Some(LocalProposal::Wait(_)))));
+        assert_eq!(b.observe(&first, None), Err(WAIT_UNVERIFIED));
+        let mut b = mixed();
+        assert!(matches!(b.observe(&first, INITIAL), Ok(Some(LocalProposal::Wait(_)))));
+        let (action, _) = expect_input(b.observe(&frame(0xbb, ROWS), None).unwrap());
+        assert_eq!(action["kind"], "click");
+        assert_eq!(action["element"], 3);
+        assert_eq!(b.observe(&frame(0xcc, ROWS), None), Ok(None));
     }
 
     #[test]
