@@ -230,14 +230,30 @@ Windows APIs, drivers, fonts and credential storage remain OS dependencies. Exte
 and model services have separate requirements. Inventory build, installer and test tools separately.
 Existing Python and TypeScript tests can remain development references outside the shipped product.
 
-## Starting points
+## Current Windows stack
 
-| Area | What the current checkout uses |
+The full package still needs four application languages. Which processes
+start depends on the task. In particular, starting MCP does not imply
+that the Python agent or either desktop helper is running.
+
+| Language | Responsibilities in the full Windows app |
 | --- | --- |
-| Desktop | [Tauri](../src-tauri/tauri.conf.json) hosts the TypeScript [overlay](../src/ui/) and [Settings](../src/settings/). The [Rust core](../src-tauri/src/) already handles credentials, settings, shortcuts, history, remote requests and decision API calls. |
-| MCP | [Rust stdio](../src-tauri/src/mcp_mode.rs) handles Drive and Handoff in the caller's process. It uses [authenticated loopback](../src-tauri/src/remote.rs) to reach the app. |
-| Tasks | [`backend.rs`](../src-tauri/src/backend.rs) starts Python for the bridge and diagnostics. The [bridge](../bridge/openskydive_bridge/) owns the agent loops, approval rules, input checks, plan execution and much of voice. |
-| Windows | [Runtime packaging](../scripts/bundle-runtime.ps1) includes the computer-use driver, its C# helper and a Rust reader loaded by Python. [Setup](../scripts/build-exe.ps1) also builds a separate [C# region capture helper](../bridge/native/screen-stream-win/ScreenStream.cs). |
+| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
+| Python 3.12 | [Agent sessions](../bridge/openskydive_bridge/session.py) for remaining profiles, including the full Jiuwen and classic agents, background interaction, voice sessions, some Handoff paths, optional inference and [runtime import checks](../bridge/openskydive_bridge/doctor.py). [Backend selection](../src-tauri/src/backend.rs) still starts the packaged interpreter when needed. |
+| C# | The bundled Windows driver and its window capture helper behind [protocol 6](../src-tauri/src/native_agent/desktop/driver.rs), plus a separate [region capture helper](../bridge/native/screen-stream-win/ScreenStream.cs). The Rust worker can use the driver without starting Python. |
+| TypeScript | [Overlay and Lumi](../src/ui/), [Settings](../src/settings/) and [approval presentation](../src/core/overlayState.ts). Vite builds JavaScript, HTML and CSS for WebView2. |
+
+The Rust frame sampler pulls at most three frames during one approved
+read of a named foreground window. Its deadline is three seconds.
+It does not continuously record the desktop.
+
+Other targets have [Swift and a C shim for macOS](../bridge/native/screen-stream/)
+and [C for Linux X11](../bridge/native/screen-stream-linux/).
+PowerShell, shell scripts, Node.js, Python test utilities and installer
+scripts also appear in the repository. They have different roles from
+runtime dependencies. Counting source files cannot certify a migration.
+Inspect the installed files, loaded modules and child processes for
+each supported configuration.
 
 ## Before migration — Freeze the contracts and baseline
 
