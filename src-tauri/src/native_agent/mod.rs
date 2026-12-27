@@ -1,5 +1,6 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
 pub(crate) mod app_notes;
+mod commitment;
 mod desktop;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;

@@ -245,6 +245,16 @@ the existing notes file and the same local endpoints. No new file,
 credential or permission is needed. MCP, Private mode and Cloud Handoff
 do not use this selector.
 
+Some Windows Rust input questions include a warning about a possibly
+sensitive action. The check runs locally on the proposed input and
+step title. A numbered OCR target can also use the matching line from
+the already approved window read. It does not read other windows,
+request another capture or add the OCR line to the prompt. When the
+MCP client handles approval, the same warning can appear in its form.
+On the bar, a warned action needs full-panel review. No extra data
+file, service or permission is needed. Review the action
+itself even when no warning appears.
+
 If you [revise an active local task](rust-migration.md#changing-a-local-instruction)
 from the Windows bar, review a fresh question before the model receives
 the updated request, any prior request and summary, and up to four recent

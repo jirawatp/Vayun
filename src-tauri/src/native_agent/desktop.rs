@@ -212,7 +212,7 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
-    pub(super) fn target(&self, _: &Value) -> Result<String> {
+    pub(super) fn target(&self, _: &Value) -> Result<(String, bool)> {
         Err("No visual targets.")
     }
 
@@ -326,9 +326,12 @@ fn check_cancel(cancelled: &AtomicBool) -> Result<()> {
 
 #[cfg(windows)]
 impl Desktop {
-    pub(super) fn target(&self, data: &Value) -> Result<String> {
-        let [x, y] = self.seen.as_ref().ok_or(STALE)?.point(data)?;
-        Ok(format!("OCR #{} at ({x}, {y})", data["element"]))
+    pub(super) fn target(&self, data: &Value) -> Result<(String, bool)> {
+        let seen = self.seen.as_ref().ok_or(STALE)?;
+        let [x, y] = seen.point(data)?;
+        let id = data["element"].as_u64().ok_or(STALE)?;
+        let sensitive = seen.lines.as_ref().ok_or(STALE)?.sensitive(id)?;
+        Ok((format!("OCR #{id} at ({x}, {y})"), sensitive))
     }
 
     pub(super) fn foreground(&self, app: &str) -> Result<String> {

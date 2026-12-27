@@ -267,6 +267,31 @@ If a mid-task instruction arrives late, the desktop reports it as not taken
 without starting a new worker. A running voice bridge can still settle
 a pending spoken instruction. See the [offline measurements](../qa/windows-runtime/follow-up.md).
 
+### Sensitive action warnings
+
+The [Rust word checks](../src-tauri/src/native_agent/commitment.rs)
+and [label checks](../src-tauri/src/native_agent/commitment/label.rs)
+port two functions from `gate.py`. They can add a caution to the
+existing single-use question before input. An explicit risk flag
+from the plan can also trigger it. When Vayun shows the warning
+locally, the full question must be reviewed before approval. Private
+requests retain their local-only route. The existing client approval
+setting still applies to ordinary Drive. A negative classification or
+`risky=false` cannot suppress the question. The same principle applies
+to the Rust Demo Drive simulation. The scripted overlay is separate.
+
+For a numbered target, the label comes from a previously approved,
+unambiguous OCR observation. A visual line has no known control role.
+The visual check also reads the raw line so a label such as
+`[Delete]` cannot disappear as presumed state metadata. Use the
+generic visual role, which can flag prices on a row that a
+more specific role would exclude. No accessibility tree is queried
+for this check. A warning can be wrong or absent. Neither a title nor
+an OCR label can authorize input. The [comparison](../qa/windows-runtime/commitment.md)
+covers synthetic text, independent of real capture and model latency.
+The interpreter's remaining input, scope and selective approval paths
+still need separate coverage.
+
 ### Windows foreground Drive
 
 The default Windows Cargo features include `native-drive`. A normal desktop

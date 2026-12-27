@@ -22,6 +22,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+const CAUTION: &str = "Potentially sensitive action. ";
+
+// A secondary warning only. No classification can approve or bypass
+// the per-operation question, even if a plan explicitly says risky=false.
+fn caution(step: Option<&Value>, code: &str, sensitive_label: bool) -> &'static str {
+    use super::commitment::risky_words;
+    if sensitive_label
+        || step.is_some_and(|msg| msg["risky"] == true || field(msg, "title", 180 * 4).is_some_and(risky_words))
+        || risky_words(code)
+    {
+        CAUTION
+    } else {
+        ""
+    }
+}
+
 const SCRIPT: [&str; 4] = [
     "Reading the window",
     "Opening the File menu",
@@ -440,7 +456,9 @@ impl<F: Fn(String)> Engine<F> {
         {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
-        } else if self.visual() {
+        } else if self.visual() || question.starts_with(CAUTION) {
+            // For local approval, read the full action below the warning
+            // before a shortcut or the panel can grant permission.
             "native-visual"
         } else {
             "native"
@@ -933,7 +951,7 @@ impl<F: Fn(String)> Engine<F> {
             let Some(data) = action::decode(source).filter(|a| self.within_scope(a)) else {
                 return self.refuse(task, Some(id), private_drive::REFUSAL);
             };
-            return self.offer(task, Some(id.into()), None, data, cancelled);
+            return self.offer(task, Some(id.into()), Some(msg), data, cancelled);
         }
         if !self.fake && msg["risky"] == false {
             if let Some(app) = plan_window(source) {
@@ -981,7 +999,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             return self.confirmation(task, Approval::Operation(op), "Allow this simulated action?".into());
         }
-        self.offer(task, Some(id.into()), field(msg, "title", 256), data, cancelled)
+        self.offer(task, Some(id.into()), Some(msg), data, cancelled)
     }
 
     fn refuse(&mut self, task: &mut Task, id: Option<&str>, note: &str) -> bool {
@@ -1031,7 +1049,7 @@ impl<F: Fn(String)> Engine<F> {
         &mut self,
         task: &mut Task,
         id: Option<String>,
-        preview_title: Option<&str>,
+        step: Option<&Value>,
         data: Value,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
@@ -1058,13 +1076,13 @@ impl<F: Fn(String)> Engine<F> {
         {
             return self.refuse(task, id.as_deref(), EXPIRED);
         }
-        let location = if data.get("element").is_some() {
+        let (location, sensitive_label) = if data.get("element").is_some() {
             match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| d.target(&data)) {
-                Ok(location) => format!(" · {location}"),
+                Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
                 Err(reason) => return self.refuse(task, id.as_deref(), reason),
             }
         } else {
-            String::new()
+            (String::new(), false)
         };
         if interrupted(cancelled) {
             return self.refuse(task, id.as_deref(), INTERRUPTED);
@@ -1079,6 +1097,9 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         if !read && task.mode != "act" {
+            let preview_title = step
+                .filter(|_| !self.scoped_drive)
+                .and_then(|msg| field(msg, "title", 256));
             let title = self.scrubber.text(preview_title.unwrap_or(kind));
             self.preview(task, id.as_deref(), &format!("{title}{location}"));
             return true;
@@ -1126,7 +1147,8 @@ impl<F: Fn(String)> Engine<F> {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
-            format!("Allow this one action on the observed window? {code}{location}")
+            let warning = caution(step, &code, sensitive_label);
+            format!("{warning}Allow this one action on the observed window? {code}{location}")
         };
         // Match the private form's byte limit after adding the prompt. The
         // action parser separately limits the input in UTF-16 code units.

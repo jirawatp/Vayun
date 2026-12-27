@@ -331,6 +331,73 @@ fn scripted_drive_never_captures_and_echoes_the_validated_demo_read_only_after_d
 }
 
 #[test]
+fn risk_flags_and_words_warn_without_granting_permission_or_echoing_typed_words() {
+    let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+    engine.accept(drive(), &token());
+    take(&out);
+    let long_title = format!("{} ชำระเงิน", "ก".repeat(90));
+    for (id, title, flagged, code, warn) in [
+        (
+            "long",
+            long_title.as_str(),
+            false,
+            r#"computer.app("Demo").element(1).click()"#,
+            true,
+        ),
+        (
+            "plain",
+            "Check",
+            false,
+            r#"computer.app("Demo").element(1).click()"#,
+            false,
+        ),
+        (
+            "marked",
+            "Check",
+            true,
+            r#"computer.app("Demo").element(1).click()"#,
+            true,
+        ),
+        (
+            "thai",
+            "ชำระเงิน",
+            false,
+            r#"computer.app("Demo").element(1).click()"#,
+            true,
+        ),
+        (
+            "typing",
+            "Check",
+            false,
+            r#"computer.app("Demo").type_text("submit")"#,
+            true,
+        ),
+    ] {
+        let mut request = step(id, code);
+        request["title"] = json!(title);
+        request["risky"] = json!(flagged);
+        engine.accept(request, &token());
+        let prompts = take(&out);
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0]["type"], "confirm");
+        assert_eq!(prompts[0]["step_id"], id);
+        let question = prompts[0]["question"].as_str().unwrap();
+        assert_eq!(question.starts_with("Potentially sensitive action."), warn);
+        assert_eq!(prompts[0]["id"].as_str().unwrap().starts_with("native-visual-"), warn);
+        assert!(question.contains("Allow this simulated action?"));
+        assert!(!question.contains("submit"));
+        engine.accept(answer(&prompts[0]["id"], false), &token());
+        let denied = take(&out);
+        assert_eq!(denied.len(), 2);
+        assert_eq!(denied[0]["type"], "thinking");
+        assert_eq!(denied[1]["type"], "step_result");
+        assert_eq!(denied[1]["id"], id);
+        assert_eq!(denied[1]["outcome"], "not_run");
+        assert!(engine.demo_timeout().is_none() && !engine.has_driver());
+    }
+}
+
+#[test]
 fn scripted_drive_binds_approval_to_one_step_and_cancels_the_matching_timer() {
     let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
     engine.accept(drive(), &token());

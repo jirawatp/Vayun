@@ -186,9 +186,9 @@ impl<F: Fn(String)> Engine<F> {
         if read {
             return self.execute(task, op, cancelled);
         }
-        // Python's risk classifier has no direct equivalent in this route.
-        // Never silently skip a simulated input approval.
-        let question = format!("Allow this simulated action? {}", op.title);
+        // Even a negative match still asks before every simulated input.
+        let warning = caution(Some(msg), &op.code, false);
+        let question = format!("{warning}Allow this simulated action? {}", op.title);
         self.confirmation(task, Approval::Operation(op), question)
     }
 

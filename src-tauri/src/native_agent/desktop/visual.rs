@@ -56,6 +56,15 @@ impl Index {
         s
     }
 
+    /// For the confirmation question only. The caller must have verified
+    /// the unique point in this same observation. Avoid putting OCR text
+    /// into any prompt, log or new event.
+    pub(super) fn sensitive(&self, id: u64) -> Result<bool> {
+        let at = usize::try_from(id).ok().and_then(|v| v.checked_sub(1)).ok_or(BAD)?;
+        let (label, _) = self.0.get(at).ok_or(BAD)?;
+        Ok(crate::native_agent::commitment::label::risky_visual(label))
+    }
+
     pub(super) fn point(&self, id: u64) -> Result<[i32; 2]> {
         let at = usize::try_from(id).ok().and_then(|v| v.checked_sub(1)).ok_or(BAD)?;
         let (label, [x, y, w, h]) = self.0.get(at).ok_or(BAD)?;
@@ -108,6 +117,28 @@ mod tests {
     fn index(rows: &[(&str, [u32; 4])]) -> Result<Index> {
         Index::new(rows.iter().map(|(t, r)| (t.to_string(), *r)).collect(), [80, 60])
     }
+    #[test]
+    fn ocr_brackets_are_visible_text_not_hidden_metadata() {
+        for text in ["[Delete]", "(ชำระเงิน)", "(+¥30)"] {
+            let rows = index(&[(text, [0, 0, 60, 10])]).unwrap();
+            assert!(rows.sensitive(1).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_caution_uses_only_the_requested_visible_line() {
+        let rows = index(&[
+            ("Open", [0, 0, 10, 9]),
+            ("ชำระเงิน", [23, 0, 20, 10]),
+            ("+¥30", [53, 0, 18, 10]),
+        ])
+        .unwrap();
+        assert!(!rows.sensitive(1).unwrap());
+        assert!(rows.sensitive(2).unwrap());
+        assert!(rows.sensitive(3).unwrap());
+        assert!(rows.sensitive(0).is_err() && rows.sensitive(4).is_err());
+    }
+
     #[test]
     fn labels_are_untrusted_and_never_create_driver_segments() {
         let r = [0, 0, 14, 10];
