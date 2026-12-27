@@ -357,6 +357,13 @@ fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
     }
 }
 
+/// Verify the standalone Windows helper without requiring an interpreter,
+/// a provider catalogue or any installed Python modules.
+#[cfg(any(windows, test))]
+pub(crate) fn verify_driver(bridge: &Path) -> bool {
+    native::driver(bridge, native::DriverCheck::Contents).is_some()
+}
+
 /// Settings asks about one optional model. Keep the full runtime check
 /// for the doctor and for installations where the answer depends on Python.
 pub(crate) fn settings_local_model(bridge_dir: &Path, model: &ModelRef, background: bool) -> Line {

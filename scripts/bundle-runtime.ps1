@@ -1,4 +1,4 @@
-# Builds build\runtime: a portable CPython 3.12 with computer-use (and its Windows helper) and the
+# Build the Windows helper under build\windows-driver beside the portable CPython runtime and the
 # bridge's dependencies installed into it. build-exe.ps1 puts it into the installer, so the installed
 # app runs the agent without a checkout.
 # Usage: scripts\bundle-runtime.ps1
@@ -77,6 +77,8 @@ uv pip uninstall --python "$Runtime\python.exe" --break-system-packages -r $left
 Run "Leaving out the packages the app never imports"
 # Deletes what nothing the app runs reads: test suites, pip, headers, Tcl/Tk and more (see the script).
 & "$Runtime\python.exe" -B -s "$Root\scripts\prune_runtime.py" $Runtime; Run "Pruning the runtime"
+& "$Runtime\python.exe" -I -B "$PSScriptRoot\prepare_windows_driver.py" prepare
+Run "Separating the Windows driver from the private Python runtime"
 # Hash-checked bytecode stays valid after copies reset file times, so Python never rewrites it in the app.
 # One process: with -j 0 the worker processes start by importing standard modules (pickle, _compat_pickle, ...)
 # from this same Lib while compileall replaces their .pyc files, and Windows refuses to replace a file another

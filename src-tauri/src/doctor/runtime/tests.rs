@@ -49,6 +49,26 @@ fn the_packaged_runtime_command_has_no_model_key_or_policy_channel() {
 }
 
 #[test]
+fn broken_or_duplicate_drivers_stop_before_the_packaged_interpreter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let reject = || {
+        for scope in [Scope::Local, Scope::Imports] {
+            assert_eq!(inspect(dir, false, scope), Err(DRIVER_FAILURE));
+        }
+    };
+    reject();
+    super::super::native::put_driver(dir);
+    let old = dir.join("runtime/Lib/site-packages/computer_use/_resources");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("backend-status.json"), b"{}").unwrap();
+    reject();
+    std::fs::remove_file(old.join("backend-status.json")).unwrap();
+    std::fs::write(dir.join("windows-driver/manifest.json"), b"{}").unwrap();
+    reject();
+}
+
+#[test]
 fn only_a_complete_successful_import_reply_can_prove_imports() {
     let valid = br#"{"scope":"imports","runtime":null,"local_model":null}"#;
     assert_eq!(parse(Scope::Imports, true, valid), Ok(None));

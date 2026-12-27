@@ -1,9 +1,15 @@
 ; Hooks into the NSIS installer that Tauri builds (bundle.windows.nsis.installerHooks in tauri.conf.json).
 ;
 ; In-place updates copy new files over the old installation. Remove only
-; former Vayun sources, CPython test extensions and build-only libraries
+; old driver files, retired Vayun sources, CPython tests and build libraries
 ; omitted from the Windows bundle. Keep runtime dependencies and user data.
 !macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\backend.json"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\manifest.json"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-driver.exe"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-child-session.exe"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-capture.exe"
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\Interop.NativeUIA.dll"
   Delete "$INSTDIR\bridge\openskydive_bridge\app_link.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\remote_control.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\remote_state.py"

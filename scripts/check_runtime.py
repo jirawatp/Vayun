@@ -48,6 +48,18 @@ if sys.platform == "win32" and os.environ.get("VAYUN_CHECK_SCREEN_STREAM"):
 problem = runtime_problem(importlib.import_module)
 if problem:
     sys.exit(problem)
+if sys.platform == "win32" and prefix.name.lower() == "runtime":
+    from computer_use import paths
+
+    installed = prefix.resolve() / "Lib/site-packages/computer_use"
+    assets = prefix.resolve().parent / "windows-driver"
+    driver = assets / "os_adapter/windows/.build/computer-use-driver.exe"
+    if (Path(paths.__file__).resolve() != installed / "paths.py"
+            or os.path.lexists(installed / "_resources")
+            or paths.repository_root() != assets
+            or paths.native_driver() != {"command": str(driver), "args": []}):
+        sys.exit("The SDK did not select the standalone Vayun Windows driver.")
+    print("The SDK resolved the standalone Windows driver.")
 print(f"The agent runtime is ready: {sys.prefix}")
 # Cloud voice and the Qwen brain (the bridge's live and local-words extras), bundled on Windows and Apple silicon.
 VOICE_MODULES = ("websockets", "sherpa_onnx", "numpy", "certifi", "opencc")

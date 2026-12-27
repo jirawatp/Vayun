@@ -3,7 +3,9 @@
 Supply the previous application folder and the new Windows staging folder.
 Stages with runtime_probe.py accept both the installed baseline and the
 previously pruned Windows stages. The native grid stage also accepts the
-first vision package as a baseline. Reject partial or mixed file sets.
+first vision package as a baseline. Match the six driver files across
+the wheel and standalone layouts, counting each once as retained.
+Reject partial or mixed file sets.
 Only enumerate package inputs and staged source modules. Ignore personal additions
 in the installed profile. Do not execute the application or a helper.
 """
@@ -43,6 +45,78 @@ def length(root, relative):
     return info.st_size
 
 
+SDK_ASSETS = Path("Lib/site-packages/computer_use/_resources")
+DRIVER = "windows-driver"
+BINARIES = Path("os_adapter/windows/.build")
+DRIVER_CACHES = {"%SystemDrive%", "NVIDIA Corporation"}
+DRIVER_TREE = {
+    Path(): {"backend.json", "manifest.json", "os_adapter"},
+    Path("os_adapter"): {"windows"},
+    Path("os_adapter/windows"): {".build"},
+    BINARIES: {"computer-use-driver.exe", "computer-use-capture.exe", "computer-use-child-session.exe",
+               "Interop.NativeUIA.dll"},
+}
+
+
+def driver_entries(directory, *, allow_caches=False):
+    if not stat.S_ISDIR(directory.lstat().st_mode):
+        raise ValueError("Unexpected Windows driver directory")
+    names = set()
+    for item in directory.iterdir():
+        if allow_caches and item.name in DRIVER_CACHES:
+            # These two OS-created directories are not package inputs.
+            # Inspect the directory entry only. Never visit its contents.
+            info = item.lstat()
+            if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not stat.S_ISDIR(info.st_mode):
+                raise ValueError("Invalid Windows driver cache directory")
+            continue
+        names.add(item.name)
+    return names
+
+
+def retired_wheel(root):
+    """An in-place upgrade removes the six files but can leave empty ancestor directories."""
+    directory = root
+    for child in BINARIES.parts:
+        names = driver_entries(directory)
+        if not names:
+            return True
+        if names != {child}:
+            return False
+        directory = checked(directory / child)
+    return not driver_entries(directory, allow_caches=True)
+
+
+def driver_files(runtime, *, installed=False):
+    """Inspect only the two known locations. Never follow a redirect or a manifest-supplied name."""
+    locations = {}
+    for area, path in (("runtime", Path(runtime.name) / SDK_ASSETS), (DRIVER, Path(DRIVER))):
+        try:
+            directory = parent_dir(runtime.parent, path)
+        except FileNotFoundError:
+            continue
+        locations[area] = directory
+    if len(locations) == 2:
+        if not installed or not retired_wheel(locations["runtime"]):
+            raise ValueError("Duplicate Windows driver locations")
+        del locations["runtime"]
+    if not locations:
+        # A bridge-only comparison has neither an SDK nor a driver.
+        if os.path.lexists(runtime / SDK_ASSETS.parent / "paths.py"):
+            raise ValueError("Missing Windows driver")
+        return None, {}
+    area, root = locations.popitem()
+    for relative, names in DRIVER_TREE.items():
+        directory = parent_dir(root, relative)
+        if driver_entries(directory, allow_caches=installed and relative == BINARIES) != names:
+            raise ValueError("Incomplete or unexpected Windows driver files")
+    files = [Path("backend.json"), Path("manifest.json"), *(BINARIES / name for name in DRIVER_TREE[BINARIES])]
+    sizes = {file: length(root, file) for file in files}
+    if not all(sizes.values()):
+        raise ValueError("Empty Windows driver file")
+    return area, sizes
+
+
 def compare(before, after, runtime, *, before_pruned=False):
     if os.name != "nt" or not all(p.is_absolute() and p.is_dir() for p in (before, after, runtime)):
         raise ValueError("Supply absolute Windows application and staging folders")
@@ -56,6 +130,19 @@ def compare(before, after, runtime, *, before_pruned=False):
     if split == os.path.lexists(after / doctor):
         raise ValueError("Expected exactly one of doctor.py or runtime_probe.py in staging")
     length(after, probe if split else doctor)
+
+    prior_area, prior_sizes = driver_files(before / "bridge/runtime", installed=True)
+    staged_area, staged_sizes = driver_files(after / "bridge/runtime")
+    if (staged_area, staged_sizes) != driver_files(runtime):
+        raise ValueError("Windows driver layout or size differs from package input")
+    if prior_sizes.keys() != staged_sizes.keys() or (prior_area == DRIVER and staged_area != DRIVER):
+        raise ValueError("Missing or incompatible Windows driver layout")
+    if staged_area == DRIVER:
+        # Wheel-to-wheel comparisons still use the ordinary runtime walk.
+        # The standalone tree is outside that walk on the destination side.
+        old[prior_area] += sum(prior_sizes.values())
+        new[DRIVER] += sum(staged_sizes.values())
+        counts["retained"] += len(staged_sizes)
 
     # Both adapters replace a module in place. The DLL and pixel_types.py
     # are additions only when measuring against a pre-vision baseline.
@@ -85,11 +172,17 @@ def compare(before, after, runtime, *, before_pruned=False):
     controls = {control, region}
     old_controls = {rel for rel in controls if os.path.lexists(before / rel)}
     new_controls = {rel for rel in controls if os.path.lexists(after / rel)}
+    same_grid = staged_area is not None and had_vision and old_controls == {control}
+    if prior_area == DRIVER and not same_grid:
+        raise ValueError("Incompatible standalone Windows driver baseline")
+    if staged_area == DRIVER and (not vision or new_controls != {control}):
+        raise ValueError("Expected a native grid package with the standalone Windows driver")
     if old_controls or new_controls or had_vision:
-        if old_controls != controls:
+        if old_controls != controls and not same_grid:
             raise ValueError("Incomplete control files in the baseline")
         if new_controls == {control} and vision:
-            retired.add(region)
+            if not same_grid:
+                retired.add(region)
         elif new_controls != controls or had_vision:
             raise ValueError("Incomplete or stale control files in staging")
         for root, files in ((before, old_controls), (after, new_controls)):

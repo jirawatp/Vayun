@@ -25,10 +25,27 @@ Track the remaining routes directly before removing the runtime.
 
 | Area | What keeps Python in the Windows package |
 |---|---|
-| Desktop driver | The [Rust driver client](../src-tauri/src/native_agent/desktop.rs) locates the C# helper under `runtime/Lib/site-packages`. Both workers need a shared location independent of the interpreter. |
 | Agent, Drive and Handoff | [Task selection](../src-tauri/src/agent.rs) can still select a process for unsupported profiles and follow-ups. [Handoff](../src-tauri/src/app/handoff.rs) enables only a subset by default. The [general worker](../bridge/openskydive_bridge/__main__.py) still runs Jiuwen or Classic, including actions beyond the native preview. |
 | Voice and live sessions | [Local transcription](../bridge/openskydive_bridge/local_words.py), [speech detection](../bridge/openskydive_bridge/speech_detect.py), [live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker and its dependencies. |
 | Diagnostics and distribution | [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) still check Python components. The [runtime build](../scripts/bundle-runtime.ps1) provides them. Remove the interpreter, extension modules and fallback paths together and verify a clean Windows installation without Python. |
+
+### Standalone Windows driver
+
+The [Rust client](../src-tauri/src/native_agent/desktop.rs) resolves the
+protocol 6 driver in `bridge/windows-driver/os_adapter/windows/.build`.
+The Windows app can check its manifests and start it without Python.
+The client verifies the four binaries at launch, before opening the pipe.
+A development checkout may use its virtual environment only when both
+packaged directories are absent. A bad package cannot select another driver.
+
+The remaining agent uses the same files. The
+[Windows packaging step](../scripts/prepare_windows_driver.py) extracts
+the six resources from the pinned SDK wheel, keeps its existing Windows
+binary and reader checks and removes the alternate cache path from the
+packaged SDK resolver. The checkout SDK and other platforms are unchanged.
+The driver is still C# and the wheel still supplies its binaries at build
+time. [Offline measurements](../qa/windows-runtime/driver-split.md) cover
+the driver protocol, including an isolated run without the runtime tree.
 
 ### Windows portable Demo
 

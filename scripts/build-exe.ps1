@@ -31,7 +31,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & "$Root\scripts\build-windows-app.ps1" -WithRuntime -NativeDrive
 npx tauri bundle --bundles nsis --config src-tauri\tauri.runtime.conf.json --config src-tauri\tauri.licenses.conf.json `
   --config src-tauri\tauri.screen-stream-win.conf.json --config src-tauri\tauri.vision-win.conf.json `
-  --config src-tauri\tauri.mcp-win.conf.json
+  --config src-tauri\tauri.driver-win.conf.json --config src-tauri\tauri.mcp-win.conf.json
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $userPath = $env:PYTHONPATH
 $env:PYTHONPATH = "$Root\src-tauri\target\release\bridge"

@@ -19,6 +19,14 @@ with patch.object(sys, "path", sys.path.copy()):
 MODULES = Path("bridge/openskydive_bridge")
 DOCTOR = MODULES / "doctor.py"
 PROBE = MODULES / "runtime_probe.py"
+WHEEL = Path("runtime/Lib/site-packages/computer_use/_resources")
+STANDALONE = Path("windows-driver")
+DRIVER_BIN = Path("os_adapter/windows/.build")
+DRIVER_FILES = (
+    Path("backend.json"), Path("manifest.json"), DRIVER_BIN / "computer-use-driver.exe",
+    DRIVER_BIN / "computer-use-capture.exe", DRIVER_BIN / "computer-use-child-session.exe",
+    DRIVER_BIN / "Interop.NativeUIA.dll",
+)
 
 
 def put(root, relative, size=1):
@@ -235,6 +243,181 @@ class CompareWindowsRuntime(unittest.TestCase):
         (self.after / MODULES / "region_guard.py").unlink()
         (self.before / MODULES / "vayun_vision.dll").unlink()
         with self.assertRaisesRegex(ValueError, "pixel files in the baseline"):
+            self.compare()
+
+    def drivers(self, before=WHEEL, after=STANDALONE):
+        for size, name in enumerate(DRIVER_FILES, start=1):
+            put(self.before / "bridge", before / name, size)
+            put(self.after / "bridge", after / name, size + 1)
+            put(self.runtime.parent, after / name, size + 1)
+
+    def test_standalone_driver_against_the_installed_bundle(self):
+        self.stage_controls()
+        self.drivers()
+        for name in ("x11.py", "gui_actor_mlx.py", "running_apps.py", "voice_models.py"):
+            put(self.before, MODULES / name)
+        for name in comparison.WINDOWS_TEST_EXTENSIONS:
+            put(self.before, Path("bridge/runtime/DLLs") / name)
+        for parts in comparison.WINDOWS_LINK_LIBRARIES:
+            put(self.before, Path("bridge/runtime/Lib/site-packages").joinpath(*parts))
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 16, "removed": 24, "added": 3})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (165, 150, -15))
+        self.assertEqual(result["before_bytes"]["runtime"], 35)
+        self.assertNotIn("windows-driver", result["before_bytes"])
+        self.assertEqual(result["after_bytes"]["runtime"], 1)
+        self.assertEqual(result["after_bytes"]["windows-driver"], 27)
+
+    def test_99_module_stages_match_all_six_driver_files_once(self):
+        self.stage_controls()
+        self.first_vision_baseline()
+        (self.before / MODULES / "region_guard.py").unlink()
+        for old, new in ((WHEEL, WHEEL), (WHEEL, STANDALONE), (STANDALONE, STANDALONE)):
+            with self.subTest(old=old, new=new):
+                self.drivers(old, new)
+                result = self.compare()
+                self.assertEqual(result["counts"], {"retained": 19})
+                self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (121, 150, 29))
+                for areas, layout, size in ((result["before_bytes"], old, 21), (result["after_bytes"], new, 27)):
+                    self.assertEqual(areas["runtime"], 1 + (size if layout == WHEEL else 0))
+                    self.assertEqual(areas.get("windows-driver", 0), size if layout == STANDALONE else 0)
+                for root, folder in ((self.before / "bridge", old), (self.after / "bridge", new),
+                                     (self.runtime.parent, new)):
+                    for name in DRIVER_FILES:
+                        (root / folder / name).unlink()
+                    for path in (DRIVER_BIN, DRIVER_BIN.parent, DRIVER_BIN.parent.parent, Path()):
+                        (root / folder / path).rmdir()
+
+    def test_driver_rejects_missing_empty_unknown_and_duplicate_resources(self):
+        self.stage_controls()
+        self.drivers()
+        for root, folder in ((self.before / "bridge", WHEEL), (self.after / "bridge", STANDALONE),
+                             (self.runtime.parent, STANDALONE)):
+            with self.subTest(root=root):
+                for name in DRIVER_FILES:
+                    path = root / folder / name
+                    size = path.stat().st_size
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "Incomplete"):
+                        self.compare()
+                    put(root, folder / name, 0)
+                    with self.assertRaisesRegex(ValueError, "Empty Windows driver"):
+                        self.compare()
+                    put(root, folder / name, size)
+                for unexpected in ("backend-status.json", DRIVER_BIN / "other.dll"):
+                    put(root, folder / unexpected)
+                    with self.assertRaisesRegex(ValueError, "unexpected"):
+                        self.compare()
+                    (root / folder / unexpected).unlink()
+                other = STANDALONE if folder == WHEEL else WHEEL
+                put(root, other / "backend.json")
+                with self.assertRaisesRegex(ValueError, "Duplicate Windows driver"):
+                    self.compare()
+                (root / other / "backend.json").unlink()
+                (root / other).rmdir()
+
+    def test_installed_driver_ignores_only_known_cache_directories_without_descending(self):
+        self.stage_controls()
+        self.drivers()
+        expected = self.compare()
+        driver = self.before / "bridge" / WHEEL / DRIVER_BIN
+        for name in ("%SystemDrive%", "NVIDIA Corporation"):
+            put(driver / name, "nested/cache.bin", 300)
+        iterdir = Path.iterdir
+
+        def bounded(path):
+            if driver in path.parents:
+                self.fail("Visited an installed cache")
+            return iterdir(path)
+
+        with patch.object(Path, "iterdir", bounded):
+            self.assertEqual(self.compare(), expected)
+        for stray in (driver / "NVIDIA", driver.parent / "%SystemDrive%"):
+            stray.mkdir()
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                self.compare()
+            stray.rmdir()
+
+    def test_installed_driver_never_accepts_files_or_redirects_as_caches(self):
+        self.stage_controls()
+        self.drivers()
+        driver = self.before / "bridge" / WHEEL / DRIVER_BIN
+        lstat = Path.lstat
+        for name in ("%SystemDrive%", "NVIDIA Corporation"):
+            entry = driver / name
+            put(driver, name)
+            with self.assertRaisesRegex(ValueError, "cache directory"):
+                self.compare()
+            entry.unlink()
+            entry.mkdir()
+
+            def redirected(item):
+                info = lstat(item)
+                if item == entry:
+                    return SimpleNamespace(st_file_attributes=comparison.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                                           st_mode=info.st_mode)
+                return info
+
+            with patch.object(Path, "lstat", redirected), self.assertRaisesRegex(ValueError, "cache directory"):
+                self.compare()
+
+    def test_installed_upgrade_allows_only_retired_wheel_prefixes_and_leaf_caches(self):
+        self.stage_controls()
+        self.first_vision_baseline()
+        (self.before / MODULES / "region_guard.py").unlink()
+        self.drivers(before=STANDALONE)
+        expected = self.compare()
+        bridge = self.before / "bridge"
+        old = bridge / WHEEL
+        for prefix in (Path(), DRIVER_BIN.parent.parent, DRIVER_BIN.parent, DRIVER_BIN):
+            (old / prefix).mkdir(parents=True)
+            self.assertEqual(self.compare(), expected)
+        for root in (old, bridge / STANDALONE):
+            for name in ("%SystemDrive%", "NVIDIA Corporation"):
+                put(root / DRIVER_BIN / name, "cache/data", 222)
+        self.assertEqual(self.compare(), expected)
+        for stale in (*DRIVER_FILES, DRIVER_BIN / "unexpected", DRIVER_BIN.parent / "%SystemDrive%"):
+            put(old, stale)
+            with self.assertRaisesRegex(ValueError, "Duplicate Windows driver"):
+                self.compare()
+            (old / stale).unlink()
+        (bridge / STANDALONE / "manifest.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.compare()
+
+    def test_release_and_package_inputs_cannot_contain_caches_or_an_empty_old_layout(self):
+        self.stage_controls()
+        self.drivers()
+        for base in (self.after / "bridge", self.runtime.parent):
+            for name in ("%SystemDrive%", "NVIDIA Corporation"):
+                cache = base / STANDALONE / DRIVER_BIN / name
+                cache.mkdir()
+                with self.assertRaisesRegex(ValueError, "unexpected"):
+                    self.compare()
+                cache.rmdir()
+            (base / WHEEL).mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "Duplicate Windows driver"):
+                self.compare()
+            (base / WHEEL).rmdir()
+
+    def test_driver_input_size_and_redirect_guards(self):
+        self.stage_controls()
+        self.drivers()
+        lstat = Path.lstat
+        for path in (self.runtime.parent / STANDALONE, self.before / "bridge" / WHEEL / "os_adapter",
+                     self.after / "bridge" / STANDALONE / DRIVER_BIN / "computer-use-driver.exe"):
+            def redirected(item):
+                info = lstat(item)
+                if item == path:
+                    return SimpleNamespace(st_file_attributes=comparison.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                                           st_mode=info.st_mode, st_size=info.st_size)
+                return info
+
+            with self.subTest(path=path), patch.object(Path, "lstat", redirected):
+                with self.assertRaisesRegex(ValueError, "[Rr]edirected"):
+                    self.compare()
+        put(self.runtime.parent, STANDALONE / "manifest.json", 23)
+        with self.assertRaisesRegex(ValueError, "differs from package input"):
             self.compare()
 
     def test_pre_split_comparisons_keep_both_previous_baselines(self):

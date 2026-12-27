@@ -3,6 +3,10 @@
 mod package;
 mod ping;
 
+#[cfg(test)]
+pub(super) use package::tests::put_driver;
+pub(super) use package::{driver, DriverCheck};
+
 use super::{
     key_line, line, local_model_line, model_line, ping_line, runtime_line, KeySource, Line, ModelRef, Ping, Probe,
     Status,

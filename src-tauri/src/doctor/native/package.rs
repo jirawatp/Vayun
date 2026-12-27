@@ -1,6 +1,7 @@
 //! Inspect only known relative paths. Manifest entries are data, never
 //! filenames to open. This checks package consistency, not authenticity.
 use super::super::packaged::{DRIVER, FILES, PACKAGES};
+use crate::native_agent::WINDOWS_DRIVER_BUILD;
 use ring::digest::{digest, Context, SHA256};
 use serde_json::Value;
 use std::fs::{self, File};
@@ -12,7 +13,6 @@ const BAD_DRIVER: &str = "The Windows driver package is incomplete or does not m
 const BAD_CATALOG: &str = "The packaged provider catalogue does not match this release.";
 const PROVIDERS: &[u8] = include_bytes!("../../../../bridge/openskydive_bridge/providers.json");
 const SITE: &str = "runtime/Lib/site-packages";
-const DRIVER_PATH: &str = "os_adapter/windows/.build";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const ASSET_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -88,10 +88,89 @@ fn asset_hash(path: &Path) -> Option<String> {
     (stream.limit() == 1).then(|| sha256(context.finish()))
 }
 
-fn driver(root: &Path) -> Option<()> {
-    if root.join("backend-status.json").try_exists().ok()? {
+fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
+// Only one named subdirectory can continue the chain. Return whether it
+// exists, rejecting unexpected files (including backend-status.json),
+// junctions and links before descending or opening any of the assets.
+fn folder(path: &Path, files: &[&str], child: Option<&str>) -> Option<bool> {
+    let mut count = 0;
+    let mut found = false;
+    for entry in fs::read_dir(path).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name();
+        let name = name.to_str()?;
+        let meta = entry.metadata().ok()?;
+        if linked(&meta) {
+            return None;
+        }
+        // Windows or the graphics driver can put caches under a helper's
+        // working directory. Never read them or accept a file or link here.
+        if child.is_none() && meta.is_dir() && matches!(name, "%SystemDrive%" | "NVIDIA Corporation") {
+            continue;
+        }
+        if Some(name) == child && meta.is_dir() {
+            found = true;
+        } else if files.contains(&name) && meta.is_file() && (1..=ASSET_LIMIT).contains(&meta.len()) {
+            count += 1;
+        } else {
+            return None;
+        }
+    }
+    (count == files.len()).then_some(found)
+}
+
+// Upgrades remove just the old files. Empty prefixes of the former wheel
+// hierarchy may remain, but no second backend can coexist with this one.
+fn layout(root: &Path, chain: &str, retired: bool) -> Option<()> {
+    match fs::symlink_metadata(root) {
+        Err(e) if retired && e.kind() == std::io::ErrorKind::NotFound => return Some(()),
+        Ok(meta) if meta.is_dir() && !linked(&meta) => {}
+        _ => return None,
+    }
+    let mut path = root.to_owned();
+    let mut files: &[&str] = if retired {
+        &[]
+    } else {
+        &["backend.json", "manifest.json"]
+    };
+    for child in chain.split('/') {
+        if !folder(&path, files, Some(child))? {
+            return retired.then_some(());
+        }
+        files = &[];
+        path.push(child);
+    }
+    folder(&path, if retired { &[] } else { DRIVER }, None)?;
+    Some(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::doctor) enum DriverCheck {
+    // Settings answers only a model availability question. Check the
+    // manifest pair without reading every executable on a status refresh.
+    Manifest,
+    Contents,
+}
+
+pub(in crate::doctor) fn driver(dir: &Path, check: DriverCheck) -> Option<()> {
+    if !dir.is_absolute() {
         return None;
     }
+    let (name, chain) = WINDOWS_DRIVER_BUILD.split_once('/')?;
+    let root = dir.join(name);
+    let build = dir.join(WINDOWS_DRIVER_BUILD);
+    layout(&dir.join(SITE).join("computer_use/_resources"), chain, true)?;
+    layout(&root, chain, false)?;
     let meta = metadata(&root.join("backend.json"))?;
     let backend = crate::mcp_native::parse_json(&meta)?;
     let manifest = crate::mcp_native::parse_json(&metadata(&root.join("manifest.json"))?)?;
@@ -105,9 +184,15 @@ fn driver(root: &Path) -> Option<()> {
         return None;
     }
     for file in DRIVER {
-        let relative = format!("{DRIVER_PATH}/{file}");
+        let relative = format!("{chain}/{file}");
         let expected = manifest[&relative].as_str()?;
-        if backend["files"][&relative]["sha256"] != expected || asset_hash(&root.join(relative))? != expected {
+        if expected.len() != 64
+            || !expected
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || backend["files"][&relative]["sha256"] != expected
+            || (check == DriverCheck::Contents && asset_hash(&build.join(file))? != expected)
+        {
             return None;
         }
     }
@@ -124,7 +209,7 @@ fn present(root: &Path, files: &[&str]) -> bool {
 pub(super) fn inspect(dir: &Path) -> Result<(), &'static str> {
     bridge(dir)?;
     let site = dir.join(SITE);
-    driver(&site.join("computer_use/_resources")).ok_or(BAD_DRIVER)?;
+    driver(dir, DriverCheck::Contents).ok_or(BAD_DRIVER)?;
     if !present(&site, PACKAGES) || !present(&site, EXTRA) {
         return Err(BAD_RUNTIME);
     }
@@ -146,9 +231,12 @@ pub(super) fn bridge(dir: &Path) -> Result<(), &'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::doctor) mod tests {
     use super::*;
     use serde_json::json;
+
+    const DRIVER_ROOT: &str = "windows-driver";
+    const DRIVER_PATH: &str = "os_adapter/windows/.build";
 
     fn put(path: &Path, bytes: &[u8]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -159,7 +247,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let site = dir.join(SITE);
-        let assets = site.join("computer_use/_resources");
         for (folder, files) in [
             (dir, FILES),
             (dir, BRIDGE),
@@ -171,6 +258,12 @@ mod tests {
             }
         }
         put(&dir.join("openskydive_bridge/providers.json"), PROVIDERS);
+        put_driver(dir);
+        root
+    }
+
+    pub(in crate::doctor) fn put_driver(dir: &Path) {
+        let assets = dir.join(DRIVER_ROOT);
         let mut manifest = json!({});
         let mut files = json!({});
         for name in DRIVER {
@@ -184,7 +277,6 @@ mod tests {
         put(&assets.join("backend.json"), meta.as_bytes());
         manifest["backend.json"] = json!(sha256(digest(&SHA256, meta.as_bytes())));
         put(&assets.join("manifest.json"), manifest.to_string().as_bytes());
-        root
     }
 
     #[test]
@@ -217,6 +309,152 @@ mod tests {
     }
 
     #[test]
+    fn standalone_driver_verification_requires_no_interpreter_or_python_packages() {
+        use crate::doctor::verify_driver;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(!verify_driver(dir));
+        put_driver(dir);
+        assert!(!dir.join("runtime").exists());
+        assert!(verify_driver(dir));
+        let binary = dir.join(WINDOWS_DRIVER_BUILD).join(DRIVER[0]);
+        put(&binary, b"changed data");
+        assert!(!verify_driver(dir));
+        put(&binary, b"fixture only");
+        let old = dir.join(SITE).join("computer_use/_resources");
+        fs::create_dir_all(old.join(DRIVER_PATH)).unwrap();
+        assert!(verify_driver(dir));
+        put(&old.join("backend.json"), b"{}");
+        assert!(!verify_driver(dir));
+    }
+
+    #[test]
+    fn matching_hashes_do_not_allow_an_incompatible_backend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        put_driver(dir);
+        let root = dir.join(DRIVER_ROOT);
+        let backend = root.join("backend.json");
+        let manifest = root.join("manifest.json");
+        let original: Value = serde_json::from_slice(&fs::read(&backend).unwrap()).unwrap();
+        let mut hashes: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        for (field, invalid) in [
+            ("format", json!(2)),
+            ("protocol", json!(5)),
+            ("target", json!("windows-arm64")),
+        ] {
+            let mut changed = original.clone();
+            changed[field] = invalid;
+            let bytes = serde_json::to_vec(&changed).unwrap();
+            hashes["backend.json"] = json!(sha256(digest(&SHA256, &bytes)));
+            put(&backend, &bytes);
+            put(&manifest, hashes.to_string().as_bytes());
+            assert_eq!(driver(dir, DriverCheck::Manifest), None);
+            assert!(!crate::doctor::verify_driver(dir));
+        }
+    }
+
+    #[test]
+    fn upgrades_allow_only_empty_prefixes_of_the_old_driver_layout() {
+        let tmp = fixture();
+        let dir = tmp.path();
+        let old = dir.join(SITE).join("computer_use/_resources");
+        let mut path = old.clone();
+        for child in ["", "os_adapter", "windows", ".build"] {
+            path.push(child);
+            fs::create_dir_all(&path).unwrap();
+            assert_eq!(inspect(dir), Ok(()));
+            fs::create_dir(path.join("unexpected")).unwrap();
+            assert_eq!(inspect(dir), Err(BAD_DRIVER));
+            fs::remove_dir(path.join("unexpected")).unwrap();
+        }
+        for file in ["backend.json", "manifest.json", "backend-status.json"]
+            .iter()
+            .map(|f| old.join(f))
+            .chain(DRIVER.iter().map(|f| path.join(f)))
+        {
+            put(&file, b"");
+            assert_eq!(inspect(dir), Err(BAD_DRIVER));
+            fs::remove_file(file).unwrap();
+        }
+        assert_eq!(inspect(dir), Ok(()));
+    }
+
+    #[test]
+    fn system_cache_directories_in_the_working_directory_are_never_driver_assets() {
+        let tmp = fixture();
+        let dir = tmp.path();
+        for root in [dir.join(DRIVER_ROOT), dir.join(SITE).join("computer_use/_resources")] {
+            for name in ["%SystemDrive%", "NVIDIA Corporation"] {
+                let path = root.join(DRIVER_PATH).join(name);
+                put(&path.join("cache.db"), b"cached");
+                assert_eq!(inspect(dir), Ok(()));
+                fs::remove_file(path.join("cache.db")).unwrap();
+                fs::remove_dir(&path).unwrap();
+                put(&path, b"unexpected file");
+                assert_eq!(inspect(dir), Err(BAD_DRIVER));
+                fs::remove_file(&path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn driver_requires_only_the_six_declared_files_even_when_both_manifests_agree() {
+        let tmp = fixture();
+        let dir = tmp.path();
+        let root = dir.join(DRIVER_ROOT);
+        let build = root.join(DRIVER_PATH);
+        for file in [
+            root.join("extra.txt"),
+            root.join("os_adapter/other"),
+            build.join("extra.dll"),
+        ] {
+            put(&file, b"unexpected");
+            assert_eq!(inspect(dir), Err(BAD_DRIVER));
+            fs::remove_file(file).unwrap();
+        }
+        for file in [root.join("backend.json"), root.join("manifest.json")]
+            .into_iter()
+            .chain(DRIVER.iter().map(|f| build.join(f)))
+        {
+            let original = fs::read(&file).unwrap();
+            fs::remove_file(&file).unwrap();
+            assert_eq!(inspect(dir), Err(BAD_DRIVER));
+            put(&file, b"");
+            assert_eq!(inspect(dir), Err(BAD_DRIVER));
+            put(&file, b"changed");
+            assert_eq!(inspect(dir), Err(BAD_DRIVER));
+            put(&file, &original);
+        }
+        assert_eq!(inspect(dir), Ok(()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn valid_contents_through_links_are_not_a_package() {
+        use std::os::unix::fs::symlink;
+        let tmp = fixture();
+        let dir = tmp.path();
+        let root = dir.join(DRIVER_ROOT);
+        let original = dir.join("original");
+        for path in [
+            root.join("backend.json"),
+            root.join(DRIVER_PATH).join(DRIVER[0]),
+            root.join("os_adapter"),
+            root,
+        ] {
+            fs::rename(&path, &original).unwrap();
+            symlink(&original, &path).unwrap();
+            assert_eq!(inspect(dir), Err(BAD_DRIVER));
+            fs::remove_file(&path).unwrap();
+            fs::rename(&original, &path).unwrap();
+        }
+        fs::create_dir(&original).unwrap();
+        symlink(&original, dir.join(SITE).join("computer_use/_resources")).unwrap();
+        assert_eq!(inspect(dir), Err(BAD_DRIVER));
+    }
+
+    #[test]
     fn package_check_detects_mismatches_without_launching_an_interpreter_or_driver() {
         let tmp = fixture();
         let dir = tmp.path();
@@ -236,7 +474,7 @@ mod tests {
             assert!(!dir.join("openskydive_bridge").join(name).exists());
         }
         assert_eq!(inspect(dir), Ok(()));
-        let assets = dir.join(SITE).join("computer_use/_resources");
+        let assets = dir.join(DRIVER_ROOT);
         let sentinel = assets.join("backend-status.json");
         put(&sentinel, b"{}");
         assert_eq!(inspect(dir), Err(BAD_DRIVER));

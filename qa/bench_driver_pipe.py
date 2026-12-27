@@ -8,6 +8,7 @@ startup and protocol overhead, never inspection, capture or input.
 
 import asyncio
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -18,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / "src-tauri/target/release"
 RUNTIME = RELEASE / "bridge/runtime"
 PYTHON = RUNTIME / "python.exe"
-DRIVER = RUNTIME / "Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe"
+DRIVER = RELEASE / "bridge/windows-driver/os_adapter/windows/.build/computer-use-driver.exe"
 READS = 30
 
 
@@ -69,7 +70,27 @@ async def sdk_probe():
         raise RuntimeError("Unexpected SDK process count")
 
 
-def command(home, rust):
+def standalone(home, exe):
+    """Copy just the reviewed executable and the six fixed driver files."""
+    if exe.resolve(strict=True) != RELEASE / "vayun.exe":
+        raise ValueError("A staged Vayun executable is required")
+    folder = home / "standalone"
+    folder.mkdir()
+    target = folder / "vayun.exe"
+    shutil.copyfile(exe, target)
+    base = RELEASE / "bridge/windows-driver"
+    for path in [base / "backend.json", base / "manifest.json",
+                 *(DRIVER.parent / name for name in ("computer-use-driver.exe", "computer-use-child-session.exe",
+                                                     "computer-use-capture.exe", "Interop.NativeUIA.dll"))]:
+        dest = folder / path.relative_to(RELEASE)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest)
+    if {p.name for p in (folder / "bridge").iterdir()} != {"windows-driver"}:
+        raise RuntimeError("Unexpected runtime in standalone probe")
+    return target
+
+
+def command(home, rust, isolated=False):
     # A private empty PATH also prevents SDK source provenance from starting
     # git.exe. The adapter and driver are both started by absolute path.
     env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
@@ -83,6 +104,8 @@ def command(home, rust):
     exe = rust.resolve(strict=True)
     if not (exe.parent / DRIVER.relative_to(RELEASE)).samefile(DRIVER):
         raise ValueError("The adapters must share the staged driver")
+    if isolated:
+        exe = standalone(home, exe)
     return [str(exe), "--native-bridge", "--probe-driver"], env
 
 
@@ -150,8 +173,8 @@ async def exercise(process, launch, python):
     )
 
 
-async def trial(home, rust):
-    argv, env = command(home, rust)
+async def trial(home, rust, isolated=False):
+    argv, env = command(home, rust, isolated)
     launch = perf_counter_ns()
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -178,15 +201,19 @@ def main():
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--python", action="store_true")
     choice.add_argument("--rust", type=Path, metavar="EXE")
+    parser.add_argument("--standalone", action="store_true",
+                        help="run the staged Rust probe in an empty folder without the Python runtime")
     args = parser.parse_args()
+    if args.standalone and not args.rust:
+        parser.error("--standalone needs --rust")
     if sys.platform != "win32":
         parser.error("Windows process counters are required")
-    variant = "python" if args.python else "rust"
+    variant = "standalone" if args.standalone else "python" if args.python else "rust"
     build = ROOT / "build"
     build.mkdir(exist_ok=True)
     path = build / f"driver-pipe-{variant}.json"
     with tempfile.TemporaryDirectory(dir=build) as folder:
-        report = asyncio.run(trial(Path(folder), args.rust))
+        report = asyncio.run(trial(Path(folder), args.rust, args.standalone))
         pending = Path(folder) / path.name
         pending.write_text(json.dumps(dict(variant=variant, **report), indent=2) + "\n", encoding="utf8")
         pending.replace(path)

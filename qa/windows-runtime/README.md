@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [Rust target and area checks](region-checks.md),
+See [the standalone Windows driver](driver-split.md),
+[Rust target and area checks](region-checks.md),
 [packaged Rust pixel comparisons](vision-library.md),
 [local visual Handoff, input verification and app notes](visual-handoff.md),
 [silent Demo with saved preferences](saved-demo.md),

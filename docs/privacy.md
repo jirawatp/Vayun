@@ -177,7 +177,7 @@ images and a staged runtime. They retain timings, counters and an
 output comparison digest, without capturing a user's desktop.
 
 The optional [developer benchmarks](../qa/native-agent/README.md) write
-`build/native-{python,rust}[-drive].json` and `build/driver-pipe-{python,rust}.json`.
+`build/native-{python,rust}[-drive].json` and `build/driver-pipe-{python,rust,standalone}.json`.
 They contain synthetic timings, counts and process resource samples. Temporary
 profiles under `build/` keep the runs separate from desktop settings. Neither
 benchmark reads window contents, types or connects to a model.
@@ -398,6 +398,27 @@ approval and human intervention checks.
 Failure to load the matching library stops these checks. No substitute
 image backend is selected.
 
+## Separate Windows driver files
+
+The Windows app and its agent use one `bridge/windows-driver` folder.
+It contains `manifest.json`, `backend.json` and four binaries under
+`os_adapter/windows/.build`. They are `computer-use-driver.exe`,
+`computer-use-capture.exe`, `computer-use-child-session.exe` and
+`Interop.NativeUIA.dll`. The Windows SDK in the app resolves this location
+directly. It no longer creates or selects a second writable driver cache.
+The app verifies the package locally. This relocation adds no capture,
+input, network connection or permission. The installer removes only the
+six old files from `bridge/runtime/Lib/site-packages/computer_use/_resources`
+after updating. It leaves any system caches there alone.
+
+During development, packaging stages the files under `build/windows-driver`.
+If Windows or the graphics driver created a `%SystemDrive%` or
+`NVIDIA Corporation` cache directory under the old or new driver working
+directory in the release staging tree, the incremental build preserves it
+under `build/driver-cache-*` outside the package. Cache contents are not
+inspected or included in measurements. The standalone test uses a temporary
+folder under `build` with the desktop executable and these six package files.
+
 ## Windows upgrades
 
 The [installer](../src-tauri/windows/installer-hooks.nsh) removes retired
@@ -405,7 +426,7 @@ Vayun source files from `bridge/openskydive_bridge` in the installation
 directory. The list contains `app_link.py`, `remote_control.py`,
 `remote_state.py`, `mcp_forms.py`, `mcp_plan.py`, `mcp_server.py` and
 `decision_model.py`. It also removes the replaced `appearance.py` and
-`color_block.py` from Windows packages. This cleanup leaves runtime packages, profile data,
+`color_block.py` and the retired `region_guard.py`. This cleanup leaves other runtime packages, profile data,
 model downloads and user settings in place. It uses no network connection.
 
 ## Windows test runner

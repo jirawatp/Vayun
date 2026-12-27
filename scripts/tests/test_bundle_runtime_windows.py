@@ -353,6 +353,12 @@ class WindowsRuntime(unittest.TestCase):
             "Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-cxx-api.lib",
         })
         expected.update('Delete "$INSTDIR\\bridge\\runtime\\' + path.replace("/", "\\") + '"' for path in paths)
+        wheel = r"$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources"
+        old = ["backend.json", "manifest.json"]
+        old.extend(r"os_adapter\windows\.build" + "\\" + name for name in (
+            "computer-use-driver.exe", "computer-use-capture.exe",
+            "computer-use-child-session.exe", "Interop.NativeUIA.dll"))
+        expected.update('Delete "' + wheel + '\\' + path + '"' for path in old)
         self.assertEqual({line.strip() for line in post.splitlines() if line.strip().startswith("Delete")}, expected)
         self.assertNotIn("RMDir", post)
         stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")

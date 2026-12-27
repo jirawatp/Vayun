@@ -40,6 +40,15 @@ scripts\build-exe.ps1
 This builds the agent (`scripts\bundle-runtime.ps1`) and a setup `.exe` in `src-tauri\target\release\bundle\nsis\`
 that includes it. Add `-Install` to run it silently for the current user.
 
+On Windows, `scripts/bundle-runtime.ps1` produces sibling directories
+`build/runtime` and `build/windows-driver`. Keep them together when building
+the full app. The [driver overlay](../src-tauri/tauri.driver-win.conf.json)
+selects just the two manifests and four driver binaries. The
+[packaging tool](../scripts/prepare_windows_driver.py) checks the pinned
+SDK resolver before adapting the build copy. Review that source and the
+expected digest on SDK upgrades. Only the full Windows package uses this
+step. Running a development checkout leaves its SDK wheel unchanged.
+
 ## Windows Demo preview
 
 The separate Windows x64 Demo uses the existing overlay and a Rust worker

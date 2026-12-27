@@ -30,8 +30,6 @@ pub(super) const PACKAGES: &[&str] = &[
     "anthropic/__init__.py",
     "httpcore/__init__.py",
     "trafilatura/__init__.py",
-    "computer_use/_resources/backend.json",
-    "computer_use/_resources/manifest.json",
 ];
 pub(super) const DRIVER: &[&str] = &[
     "computer-use-driver.exe",
@@ -68,19 +66,14 @@ fn stock(dir: &Path) -> Option<()> {
     let runtime = dir.join("runtime");
     let lib = runtime.join("Lib");
     let site = lib.join("site-packages");
-    let driver = site.join("computer_use/_resources/os_adapter/windows/.build");
     if !dir.is_absolute()
         || dir.join(".venv").try_exists().ok()?
-        || site
-            .join("computer_use/_resources/backend-status.json")
-            .try_exists()
-            .ok()?
         || FILES.iter().any(|p| !dir.join(p).is_file())
         || PACKAGES.iter().any(|p| !site.join(p).is_file())
-        || DRIVER.iter().any(|p| !driver.join(p).is_file())
     {
         return None;
     }
+    super::native::driver(dir, super::native::DriverCheck::Manifest)?;
     stock_paths(&site)?;
     // Match Python's -B -s -E -m launch. Look only at the import roots,
     // including extension modules and namespace packages. Never walk weights.
@@ -165,8 +158,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
         let site = dir.join("runtime/Lib/site-packages");
-        let driver = site.join("computer_use/_resources/os_adapter/windows/.build");
-        for (base, names) in [(dir, FILES), (site.as_path(), PACKAGES), (driver.as_path(), DRIVER)] {
+        super::super::native::put_driver(dir);
+        for (base, names) in [(dir, FILES), (site.as_path(), PACKAGES)] {
             for name in names {
                 let file = base.join(name);
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -306,13 +299,33 @@ mod tests {
             site.join("torchvision.cp312-win_amd64.pyd"),
             site.join("safetensors.py"),
             site.join("addon.pth"),
-            site.join("computer_use/_resources/backend-status.json"),
+            dir.join("windows-driver/backend-status.json"),
         ] {
             fs::write(&path, []).unwrap();
             assert!(inspect(dir, |_| None).is_none());
             fs::remove_file(path).unwrap();
         }
         fs::remove_file(site.join("numpy/__init__.py")).unwrap();
+        assert!(inspect(dir, |_| None).is_none());
+    }
+
+    #[test]
+    fn settings_needs_one_matching_driver_manifest_at_the_dedicated_location() {
+        let tmp = fixture();
+        let dir = tmp.path();
+        let old = dir.join("runtime/Lib/site-packages/computer_use/_resources");
+        let current = dir.join("windows-driver");
+        fs::rename(&current, &old).unwrap();
+        assert!(inspect(dir, |_| None).is_none());
+        super::super::native::put_driver(dir);
+        assert!(inspect(dir, |_| None).is_none());
+        fs::rename(&old, dir.join("removed")).unwrap();
+        fs::create_dir_all(old.join("os_adapter/windows/.build")).unwrap();
+        assert!(inspect(dir, |_| None).is_some());
+        let manifest = current.join("manifest.json");
+        let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        data["os_adapter/windows/.build/computer-use-driver.exe"] = "0".repeat(64).into();
+        fs::write(&manifest, data.to_string()).unwrap();
         assert!(inspect(dir, |_| None).is_none());
     }
 

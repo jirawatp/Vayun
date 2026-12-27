@@ -144,6 +144,11 @@ pub(super) fn inspect(dir: &Path, background: bool, scope: Scope) -> Result {
     if !dir.is_absolute() || !packaged(dir) {
         return Err(UNAVAILABLE);
     }
+    let check = match scope {
+        Scope::Imports => super::native::DriverCheck::Contents,
+        Scope::Local => super::native::DriverCheck::Manifest,
+    };
+    super::native::driver(dir, check).ok_or(DRIVER_FAILURE)?;
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut child = command(dir, background, scope, |key| std::env::var_os(key))
         .spawn()

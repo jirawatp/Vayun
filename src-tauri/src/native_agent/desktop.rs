@@ -85,7 +85,7 @@ impl Readout {
 
 pub(super) struct Desktop {
     #[cfg(windows)]
-    path: std::path::PathBuf,
+    bridge: std::path::PathBuf,
     #[cfg(windows)]
     shared: Option<String>,
     #[cfg(windows)]
@@ -102,27 +102,53 @@ pub(super) struct Desktop {
 
 #[cfg(windows)]
 pub(crate) fn running_applications(bridge: &Path) -> Result<Vec<String>> {
-    Driver::running_applications(&Desktop::new(bridge).path)
+    Driver::running_applications(&verified_driver_path(bridge)?)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_DRIVER_BUILD: &str = "windows-driver/os_adapter/windows/.build";
+
+#[cfg(any(windows, test))]
+fn driver_path(bridge: &Path) -> std::path::PathBuf {
+    const DRIVER: &str = "computer-use-driver.exe";
+    // A checkout may use the SDK's development build. An incomplete
+    // package, broken link or failed metadata check is never a checkout.
+    // Release resolves a single path without probing any Python files.
+    #[cfg(debug_assertions)]
+    {
+        let absent = |name: &str| matches!(bridge.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        if absent("windows-driver") && absent("runtime") && bridge.join(".venv").is_dir() {
+            return bridge
+                .join(".venv/Lib/site-packages/computer_use/_resources/os_adapter/windows/.build")
+                .join(DRIVER);
+        }
+    }
+    bridge.join(WINDOWS_DRIVER_BUILD).join(DRIVER)
+}
+
+// Verify the four binaries once per launch, never per request. The debug
+// checkout has no package manifest of its own. Its SDK path is selected
+// only if neither deployment directory is present.
+#[cfg(any(windows, test))]
+fn verified_driver_path(bridge: &Path) -> Result<std::path::PathBuf> {
+    let exe = driver_path(bridge);
+    #[cfg(debug_assertions)]
+    if exe.starts_with(bridge.join(".venv")) {
+        return Ok(exe);
+    }
+    if !crate::doctor::verify_driver(bridge) {
+        return Err("The packaged Windows driver is incomplete or does not match its manifest.");
+    }
+    Ok(exe)
 }
 
 impl Desktop {
     pub(super) fn new(bridge: &Path) -> Self {
         #[cfg(not(windows))]
         let _ = bridge;
-        #[cfg(windows)]
-        let relative =
-            "runtime/Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe";
-        // Only a debug checkout can use the venv's driver directly. Never
-        // fall back to a different executable after a failed launch.
-        #[cfg(all(windows, debug_assertions))]
-        let relative = if matches!(bridge.join("runtime").try_exists(), Ok(false)) && bridge.join(".venv").is_dir() {
-            relative.replacen("runtime/", ".venv/", 1)
-        } else {
-            relative.to_owned()
-        };
         Self {
             #[cfg(windows)]
-            path: bridge.join(relative),
+            bridge: bridge.to_path_buf(),
             #[cfg(windows)]
             shared: None,
             #[cfg(windows)]
@@ -147,7 +173,7 @@ impl Desktop {
         let exe = std::env::current_exe().map_err(|_| FAILED)?;
         let root = exe.parent().ok_or(FAILED)?.join("bridge");
         let cancelled = Arc::new(AtomicBool::new(false));
-        let mut driver = Driver::connect(&Self::new(&root).path, &cancelled, false)?;
+        let mut driver = Driver::connect(&verified_driver_path(&root)?, &cancelled, false)?;
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
         let mut send = |data: &[u8]| output.write_all(data).and_then(|_| output.flush()).map_err(|_| FAILED);
@@ -351,7 +377,7 @@ impl Desktop {
             }
             check_cancel(cancelled)?;
             self.last_start = Some(Instant::now());
-            self.driver = Some(Driver::start(&self.path, cancelled)?);
+            self.driver = Some(Driver::start(&verified_driver_path(&self.bridge)?, cancelled)?);
         }
         self.driver.as_mut().ok_or(STALE)
     }
@@ -617,18 +643,71 @@ fn idle_retirement_preserves_window_numbers_and_launch_cooldown() {
     assert!(desktop.document.is_none() && desktop.seen.is_none());
 }
 
-#[cfg(all(windows, test, debug_assertions))]
-#[test]
-fn checkout_uses_the_driver_in_the_venv_without_starting_an_interpreter() {
-    let base = tempfile::tempdir().unwrap();
-    let root = base.path();
-    let relative = "Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe";
-    let dev = root.join(".venv").join(relative);
-    let bundled = root.join("runtime").join(relative);
-    assert_eq!(Desktop::new(root).path, bundled);
-    std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
-    assert_eq!(Desktop::new(root).path, dev);
-    // Even an incomplete installed runtime must never fall back to the checkout.
-    std::fs::create_dir(root.join("runtime")).unwrap();
-    assert_eq!(Desktop::new(root).path, bundled);
+#[cfg(test)]
+mod driver_paths {
+    use super::*;
+    use std::fs;
+
+    const PACKAGE: &str = "windows-driver/os_adapter/windows/.build/computer-use-driver.exe";
+    const SDK: &str = "Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe";
+
+    fn selected(root: &Path, expected: &Path) {
+        assert_eq!(driver_path(root), expected);
+        #[cfg(windows)]
+        assert_eq!(driver_path(&Desktop::new(root).bridge), expected);
+    }
+
+    #[test]
+    fn checkout_uses_the_driver_in_the_venv_without_starting_an_interpreter() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        let dev = root.join(".venv").join(SDK);
+        let packaged = root.join(PACKAGE);
+        selected(root, &packaged);
+        fs::create_dir_all(dev.parent().unwrap()).unwrap();
+        selected(root, if cfg!(debug_assertions) { &dev } else { &packaged });
+        // An incomplete old package must not be mistaken for a checkout.
+        fs::create_dir(root.join("runtime")).unwrap();
+        selected(root, &packaged);
+    }
+
+    #[test]
+    fn standalone_driver_is_selected_without_python_and_with_stale_sdk_copies() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        let packaged = root.join(PACKAGE);
+        fs::create_dir_all(packaged.parent().unwrap()).unwrap();
+        selected(root, &packaged);
+        assert!(verified_driver_path(root).is_err());
+        for folder in [".venv", "runtime"] {
+            let stale = root.join(folder).join(SDK);
+            fs::create_dir_all(stale.parent().unwrap()).unwrap();
+            fs::write(stale, b"stale test fixture").unwrap();
+            // The packaged executable is still missing. Never search elsewhere.
+            selected(root, &packaged);
+        }
+        fs::write(&packaged, b"damaged test fixture").unwrap();
+        selected(root, &packaged);
+    }
+
+    #[test]
+    fn broken_package_marker_prevents_checkout_fallback() {
+        for marker in ["windows-driver", "runtime"] {
+            let base = tempfile::tempdir().unwrap();
+            let root = base.path();
+            fs::create_dir(root.join(".venv")).unwrap();
+            fs::write(root.join(marker), b"not a directory").unwrap();
+            selected(root, &root.join(PACKAGE));
+        }
+    }
+
+    #[cfg(all(unix, debug_assertions))]
+    #[test]
+    fn a_dangling_package_marker_is_not_absent() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        fs::create_dir(root.join(".venv")).unwrap();
+        std::os::unix::fs::symlink(root.join("missing"), root.join("windows-driver")).unwrap();
+        selected(root, &root.join(PACKAGE));
+    }
 }

@@ -7,6 +7,8 @@ mod drive_notice;
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
 pub(crate) use desktop::synthetic_observation;
+#[cfg(any(windows, test))]
+pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 mod input_monitor;

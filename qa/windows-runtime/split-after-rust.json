@@ -1,0 +1,114 @@
+{
+  "variant": "rust",
+  "cold_ms": {
+    "ready": 2663.3652,
+    "first_read": 31.8874
+  },
+  "warm_ms": {
+    "read": {
+      "samples": [
+        1.1076,
+        0.8846,
+        0.7827,
+        0.7381,
+        0.6997,
+        0.6538,
+        0.6799,
+        0.7121,
+        0.7313,
+        0.7036,
+        0.6903,
+        0.676,
+        0.6553,
+        0.6556,
+        0.6521,
+        0.6637,
+        0.693,
+        0.6768,
+        0.6778,
+        0.6862,
+        0.6572,
+        0.665,
+        0.665,
+        0.7624,
+        0.6779,
+        0.9516,
+        0.7669,
+        0.858,
+        0.7163,
+        0.6802
+      ],
+      "median": 0.68825,
+      "p95": 0.9516
+    }
+  },
+  "close_ms": 7.0367,
+  "tree_closed_ms": 18.0135,
+  "snapshots": {
+    "ready": {
+      "processes": 5,
+      "threads": 47,
+      "handles": 1012,
+      "cpu_ms": 453.125,
+      "private": 55447552,
+      "ws": 93929472,
+      "peak_ws_sum": 94986240,
+      "peak_commit_sum": 57118720,
+      "read_bytes": 1380855,
+      "write_bytes": 4276,
+      "driver": 2,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 1,
+      "python": 0,
+      "console": 2
+    },
+    "first_read": {
+      "processes": 5,
+      "threads": 47,
+      "handles": 1016,
+      "cpu_ms": 484.375,
+      "private": 55873536,
+      "ws": 95920128,
+      "peak_ws_sum": 99635200,
+      "peak_commit_sum": 60166144,
+      "read_bytes": 1382753,
+      "write_bytes": 6172,
+      "driver": 2,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 1,
+      "python": 0,
+      "console": 2
+    },
+    "warm_reads": {
+      "processes": 5,
+      "threads": 47,
+      "handles": 1016,
+      "cpu_ms": 531.25,
+      "private": 59097088,
+      "ws": 99205120,
+      "peak_ws_sum": 99741696,
+      "peak_commit_sum": 60166144,
+      "read_bytes": 1439905,
+      "write_bytes": 63264,
+      "driver": 2,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 1,
+      "python": 0,
+      "console": 2
+    }
+  },
+  "cpu_ms": {
+    "ready": 453.125,
+    "first_read": 31.25,
+    "warm_reads": 46.875
+  },
+  "counts": {
+    "hello": 1,
+    "begin": 31,
+    "finish": 31
+  },
+  "leftover_processes": 0
+}

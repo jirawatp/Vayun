@@ -10,7 +10,10 @@ $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
 $Options = @('--config', 'src-tauri/tauri.vision-win.conf.json')
 if ($WithRuntime) {
     $Options += '--config', 'src-tauri/tauri.runtime.conf.json', '--config', 'src-tauri/tauri.licenses.conf.json'
-    $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json'
+    $Options += '--config', 'src-tauri/tauri.screen-stream-win.conf.json', '--config', 'src-tauri/tauri.driver-win.conf.json'
+    $Python = Join-Path $Root 'build/runtime/python.exe'
+    & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" prior-stage
+    if ($LASTEXITCODE) { throw "Windows driver staging inputs are invalid." }
 }
 # Tauri copies current resources incrementally. Clear only retired generated
 # files so an older target cannot put retired modules back into the app.
@@ -80,7 +83,8 @@ try {
         }
     }
     if ($WithRuntime) {
-        $Python = Join-Path $Root 'build/runtime/python.exe'
+        & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" check
+        if ($LASTEXITCODE) { throw "Staged Windows driver is missing or stale." }
     } else {
         $Python = uv python find --managed-python 3.12
         if ($LASTEXITCODE) { throw "Install a uv-managed Python 3.12 first." }
