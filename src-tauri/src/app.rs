@@ -562,6 +562,10 @@ fn voice_line_allowed(line: &str, private_mode: bool) -> bool {
     let Ok(Value::Object(command)) = serde_json::from_str::<Value>(line) else {
         return false; // never accept multiple commands packed into one line
     };
+    // Only Core can attach saved context, after checking the command.
+    if command.contains_key("notes") || command.contains_key("front_app") {
+        return false;
+    }
     match command.get("type").and_then(Value::as_str) {
         Some("input_settings" | "private_mode" | "voice_pcm" | "voice_device_failed") => false,
         Some("set_live_voice") => !private_mode || command.get("on") == Some(&Value::Bool(false)),
@@ -3015,6 +3019,19 @@ mod tests {
     fn only_its_own_menu_choice_hides_the_mascot() {
         assert!(hides_mascot(HIDE_MASCOT));
         assert!(!hides_mascot("quit"));
+    }
+
+    #[test]
+    fn only_core_attaches_stored_app_notes() {
+        for field in ["notes", "front_app"] {
+            for kind in ["start", "follow_up"] {
+                let mut msg = serde_json::json!({"dir":"command","type":kind,"text":"Notes"});
+                assert!(super::voice_line_allowed(&msg.to_string(), false));
+                msg[field] = serde_json::Value::Null;
+                assert!(!super::voice_line_allowed(&msg.to_string(), false));
+                assert!(!super::voice_line_allowed(&msg.to_string(), true));
+            }
+        }
     }
 
     #[test]

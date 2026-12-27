@@ -79,6 +79,28 @@ impl AppNotes {
         self.apps.iter().position(|entry| entry.app.to_lowercase() == app)
     }
 
+    /// Revalidate the exact subset approved earlier. Removing or editing a
+    /// note may revoke the whole subset, but can never add a new note.
+    pub(crate) fn permits(&self, approved: &Value) -> bool {
+        !self.never_send
+            && approved.as_object().is_some_and(|selected| {
+                !selected.is_empty()
+                    && selected.iter().all(|(app, notes)| {
+                        self.apps.iter().any(|stored| {
+                            &stored.app == app
+                                && notes.as_array().is_some_and(|items| {
+                                    !items.is_empty()
+                                        && items.len() == stored.notes.len()
+                                        && items
+                                            .iter()
+                                            .zip(&stored.notes)
+                                            .all(|(item, text)| item.as_str() == Some(text.as_str()))
+                                })
+                        })
+                    })
+            })
+    }
+
     /// The notes the bridge gets with each request: none while sending is off.
     fn sent(&self) -> BTreeMap<&str, &[String]> {
         if self.never_send {
@@ -192,6 +214,22 @@ mod tests {
 
     fn parsed(line: &str) -> Value {
         serde_json::from_str(line).unwrap()
+    }
+
+    #[test]
+    fn revocation_applies_to_pending_notes_even_if_the_person_later_resumes() {
+        let mut notes = mail();
+        let snapshot = json!(notes.sent());
+        assert!(notes.permits(&snapshot));
+        notes.add("Chat", "Example").unwrap();
+        assert!(notes.permits(&snapshot));
+        notes.never_send = true;
+        assert!(!notes.permits(&snapshot));
+        notes.never_send = false;
+        notes.add("Mail", "Edited").unwrap();
+        assert!(!notes.permits(&snapshot));
+        notes.remove("Mail", 0).unwrap();
+        assert!(!notes.permits(&snapshot));
     }
 
     #[test]

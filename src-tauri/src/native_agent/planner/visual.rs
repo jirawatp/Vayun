@@ -45,9 +45,10 @@ pub(super) fn prepare(
     previous: Option<&Value>,
     image: Option<WindowImage>,
     recap: bool,
+    notes: bool,
     reply: Option<&'static str>,
 ) -> Result<Vec<u8>, &'static str> {
-    body["messages"][0]["content"] = super::instructions(RULES, recap, reply);
+    body["messages"][0]["content"] = super::instructions(RULES, recap, notes, reply);
     let approved_app = previous.filter(|p| p["kind"] == "read").and_then(|p| p["app"].as_str());
     let (app, image) = match (approved_app, image) {
         (None, None) => return serde_json::to_vec(&body).map_err(|_| LOCAL),

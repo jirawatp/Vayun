@@ -106,6 +106,57 @@ fn a_revised_goal_uses_one_fresh_frame_and_keeps_the_original_budget() {
 }
 
 #[test]
+fn revoked_notes_are_absent_from_the_next_call_even_after_reenabling_sharing() {
+    let mut planner = Planner::new(&launch("ollama"), "Read Notes").unwrap();
+    let selected = json!({"Notes":["Synthetic preference"]});
+    planner.set_notes(Some(Box::new(selected.clone())));
+    let allowed: crate::native_agent::NotePolicy = std::sync::Arc::new(move |value| value == &selected);
+    let denied: crate::native_agent::NotePolicy = std::sync::Arc::new(|_| false);
+    planner.revalidate_notes(Some(&allowed));
+    assert!(planner.conversation.notes.is_some());
+    planner.revalidate_notes(Some(&denied));
+    planner.revalidate_notes(Some(&allowed));
+    let result = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, request, _| {
+        let Request::LocalVisual(body) = request else { panic!() };
+        let wire = std::str::from_utf8(&body).unwrap();
+        assert!(!wire.contains("app_notes") && !wire.contains("Synthetic preference"));
+        Ok(Turn::Done("Done".into()))
+    });
+    assert!(matches!(result, Ok(Turn::Done(_))));
+}
+
+#[test]
+fn preferences_are_untrusted_user_data_in_both_local_profiles() {
+    for flag in ["--local-visual", "--local-preview"] {
+        let mut spec = launch("lmstudio");
+        spec.args[1] = flag.into();
+        let mut planner = Planner::new(&spec, "Summarize Notes").unwrap();
+        let notes = json!({"Notes":["Synthetic demo preference"]});
+        planner.set_notes(Some(Box::new(notes.clone())));
+        let reply = planner.next_with(
+            None,
+            None,
+            &AtomicBool::new(false),
+            async |_, destination, request, _| {
+                assert!(matches!(destination, Destination::Local(_)));
+                let body = match request {
+                    Request::Json(value) => value,
+                    Request::LocalVisual(wire) => serde_json::from_slice(&wire).unwrap(),
+                };
+                let system = body["messages"][0]["content"].as_str().unwrap();
+                assert!(system.contains(NOTE_RULES) && !system.contains("Synthetic demo preference"));
+                let user: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(user["goal"], "Summarize Notes");
+                assert_eq!(user["app_notes"], notes);
+                assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+                Ok(Turn::Done("Done".into()))
+            },
+        );
+        assert!(matches!(reply, Ok(Turn::Done(_))));
+    }
+}
+
+#[test]
 fn the_local_system_message_names_only_the_selected_response_language() {
     use crate::{language::Language, native_agent::reply};
     let choices = [
@@ -300,6 +351,7 @@ fn escaped_user_text_cannot_redirect_image_insertion() {
         chat.history.back().map(|h| &h["action"]),
         Some(image("Notes")),
         false,
+        false,
         None,
     )
     .unwrap();
@@ -358,6 +410,7 @@ pub(super) fn benchmark() {
                 body,
                 chat.history.back().map(|item| &item["action"]),
                 Some(frame),
+                false,
                 false,
                 None,
             )

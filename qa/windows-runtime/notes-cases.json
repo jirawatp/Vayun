@@ -1,0 +1,60 @@
+{
+  "notes": {
+    "Mail": [
+      "Sign briefly"
+    ],
+    "C++": [
+      "Use a short example"
+    ],
+    "To Do": [
+      "Keep list compact"
+    ],
+    "Notes": [
+      "Use plain text"
+    ],
+    "x-x": [
+      "Brief title"
+    ]
+  },
+  "requests": [
+    "Use Mail with Notes.",
+    "เปิด Mail และ Notes ให้หน่อย",
+    "Open To Do in the morning",
+    "mailbox and emails",
+    "Open C++ and Mail",
+    "Mail and _Notes",
+    "Use C+++ now",
+    "_Mail2",
+    "ax-x-x",
+    "Calendar"
+  ],
+  "expected": [
+    [
+      "Mail",
+      "Notes"
+    ],
+    [
+      "Mail",
+      "Notes"
+    ],
+    [
+      "To Do"
+    ],
+    [],
+    [
+      "C++",
+      "Mail"
+    ],
+    [
+      "Mail"
+    ],
+    [
+      "C++"
+    ],
+    [],
+    [
+      "x-x"
+    ],
+    []
+  ]
+}

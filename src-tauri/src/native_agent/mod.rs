@@ -1,4 +1,5 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
+pub(crate) mod app_notes;
 mod desktop;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
@@ -25,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
 const MAX_COMMAND: usize = 256 * 1024;
+pub(crate) type NotePolicy = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
 
 pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
@@ -124,7 +126,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_scoped(launch, emit, on_exit, None, false)
+        Self::start_scoped(launch, emit, on_exit, None, None)
     }
 
     pub(crate) fn start_scoped(
@@ -132,7 +134,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
         captures: Option<CaptureSource>,
-        local_bar: bool,
+        local_bar: Option<NotePolicy>,
     ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Message>(16);
         let closed = Arc::new(AtomicBool::new(false));

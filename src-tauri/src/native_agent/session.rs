@@ -80,6 +80,7 @@ struct Task {
     steps: usize,
     guided: usize,
     changes: steering::Changes,
+    notes: Option<Box<Value>>,
     seen: HashSet<String>,
     paused: bool,
     waiting: Option<Prompt>,
@@ -125,7 +126,8 @@ pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
 
 pub(super) struct Engine<F> {
     pub(super) captures: Option<super::CaptureSource>,
-    pub(super) local_bar: bool,
+    // Only a Core-admitted local bar worker can revalidate saved notes.
+    pub(super) local_bar: Option<super::NotePolicy>,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -157,7 +159,7 @@ impl<F: Fn(String)> Engine<F> {
             .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
         Self {
             captures: None,
-            local_bar: false,
+            local_bar: None,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             invocation,
@@ -253,6 +255,37 @@ impl<F: Fn(String)> Engine<F> {
         self.invocation.args.iter().any(|flag| flag == "--local-visual")
     }
 
+    fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, ()> {
+        if msg.get("notes").is_none() {
+            return Ok(None);
+        }
+        if !cfg!(windows)
+            || self.local_bar.is_none()
+            || self.private
+            || self.fake
+            || self.cloud.is_some()
+            || super::follow_up_model(&self.invocation).is_none()
+        {
+            return Err(());
+        }
+        let selected = super::app_notes::select(msg)?;
+        msg.as_object_mut().ok_or(())?.remove("notes");
+        if let Some(selected) = &selected {
+            for (app, values) in selected.as_object().ok_or(())? {
+                if self.scrubber.text(app) != *app {
+                    return Err(());
+                }
+                for entry in values.as_array().ok_or(())? {
+                    let note = entry.as_str().ok_or(())?;
+                    if self.scrubber.text(note) != note {
+                        return Err(());
+                    }
+                }
+            }
+        }
+        Ok(selected.map(Box::new))
+    }
+
     fn consent(&mut self, task: &mut Task) -> bool {
         let question = if task.changes.needs_consent() {
             let Some(question) = self.change_question(task) else {
@@ -299,6 +332,25 @@ impl<F: Fn(String)> Engine<F> {
             )
         } else {
             "Send this task and short text results to the configured local model? Each desktop action will require approval.".into()
+        };
+        let question = if let Some(notes) = &task.notes {
+            let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            if self.scrubber.text(model) != model {
+                self.end(task, RESTRICTED);
+                return false;
+            }
+            let count = notes
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_array().unwrap().len())
+                .sum::<usize>();
+            format!("Include {count} saved app note(s) for apps named in this request with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
+        } else {
+            question
         };
         self.confirmation(task, Approval::Model, question)
     }
@@ -382,7 +434,10 @@ impl<F: Fn(String)> Engine<F> {
         // A presentation hint for the bar. The random id is still single-use.
         let prefix = if self.scoped_drive {
             "native-private"
-        } else if task.changes.needs_consent() || matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+        } else if task.notes.is_some()
+            || task.changes.needs_consent()
+            || matches!(task.route, Route::PlannerConsent(_, Some(_)))
+        {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
         } else if self.visual() {
@@ -483,7 +538,7 @@ impl<F: Fn(String)> Engine<F> {
                 false
             }
             "pause" => self.pause(&mut task, "Holding…"),
-            "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, &msg, cancelled),
+            "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, msg, cancelled),
             "resume" if task.paused && task.changes.needs_consent() => {
                 task.paused = false;
                 self.simple(&task, "resumed");
@@ -559,7 +614,8 @@ impl<F: Fn(String)> Engine<F> {
                             return;
                         };
                         match Planner::with_recap(&self.invocation, goal, recap.take()) {
-                            Ok(planner) => {
+                            Ok(mut planner) => {
+                                planner.set_notes(task.notes.take());
                                 task.route = Route::Model(Box::new(planner));
                                 self.plan(&mut task, None, None, cancelled)
                             }
@@ -605,6 +661,14 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
+        // Keep Demo, remote Handoff and Drive on their original paths.
+        // Their planners do not receive any saved context.
+        let notes = if self.local_bar.is_some() {
+            self.consume_notes(&mut message)
+        } else {
+            Ok(None)
+        };
+        let notes_ok = notes.is_ok();
         let language_ok = super::reply::consume(&self.invocation, &mut message).is_some();
         let msg = &message;
         let follow_mode = std::mem::take(&mut self.follow_mode);
@@ -635,6 +699,7 @@ impl<F: Fn(String)> Engine<F> {
             steps: 0,
             guided: 0,
             changes: Default::default(),
+            notes: notes.unwrap_or_default(),
             seen: HashSet::new(),
             paused: false,
             waiting: None,
@@ -642,6 +707,7 @@ impl<F: Fn(String)> Engine<F> {
         };
         let continuing = msg["type"] == "follow_up" && (self.visual() || self.preview_only());
         if !language_ok
+            || !notes_ok
             || self.private
             || !supported_mode(mode)
             || (continuing && !follow_mode)
@@ -810,6 +876,7 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, INTERRUPTED);
             return false;
         }
+        planner.revalidate_notes(self.local_bar.as_ref());
         let next = planner.next(feedback, image, cancelled);
         self.planned(task, next, cancelled)
     }

@@ -42,8 +42,8 @@ fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
 }
 
 impl<F: Fn(String)> Engine<F> {
-    fn amend(&self, task: &mut Task, msg: &Value) -> Option<()> {
-        if !self.local_bar
+    fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
+        if self.local_bar.is_none()
             || self.fake
             || self.private
             || self.cloud.is_some()
@@ -53,7 +53,8 @@ impl<F: Fn(String)> Engine<F> {
         {
             return None;
         }
-        let text = instruction(&self.invocation, msg)?;
+        let selected = self.consume_notes(&mut msg).ok()?;
+        let text = instruction(&self.invocation, &msg)?;
         if self.scrubber.text(text) != text {
             return None;
         }
@@ -70,13 +71,14 @@ impl<F: Fn(String)> Engine<F> {
             return None;
         }
         *goal = revised;
+        task.notes = selected;
         task.changes.count += 1;
         task.changes.unread = true;
         task.changes.consent = true;
         Some(())
     }
 
-    pub(super) fn change(&mut self, task: &mut Task, msg: &Value, cancelled: &AtomicBool) -> bool {
+    pub(super) fn change(&mut self, task: &mut Task, msg: Value, cancelled: &AtomicBool) -> bool {
         if interrupted(cancelled) || self.amend(task, msg).is_none() {
             self.event(task, "steer", json!({"state":"not_taken"}));
             return self.pause_for_review(
@@ -91,7 +93,7 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn change_question(&self, task: &Task) -> Option<String> {
         let (provider, model) = follow_up_model(&self.invocation)?;
-        if !self.local_bar || self.scrubber.text(model) != model {
+        if self.local_bar.is_none() || self.scrubber.text(model) != model {
             return None;
         }
         let recap = match &task.route {
@@ -125,6 +127,7 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             }
         };
+        planner.set_notes(task.notes.take());
         task.changes.consented();
         self.offer(task, None, None, read, cancelled)
     }
@@ -163,7 +166,7 @@ mod tests {
             assert!(!line.contains("เปลี่ยน") && !line.contains("Draft A") && !line.contains("Earlier task"));
             events.borrow_mut().push(serde_json::from_str(&line).unwrap());
         });
-        engine.local_bar = true;
+        engine.local_bar = Some(Arc::new(|_| true));
         engine.key_available = |_| panic!("no credentials");
         engine
     }
@@ -262,6 +265,54 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_selected_notes_require_panel_consent_and_a_revision_replaces_the_selection() {
+        for mode in ["act", "dry", "guide"] {
+            let events = Events::default();
+            let mut e = local(&events, mode);
+            let mut msg = start(mode);
+            msg["notes"] = json!({"Draft":["Synthetic style"],"Other":["Unrelated entry"]});
+            e.accept(msg, &token());
+            let trace = events.borrow();
+            let question = trace.last().unwrap()["question"].as_str().unwrap();
+            assert!(question.contains("1 saved app note") && question.contains("ollama/offline-test"));
+            assert!(!question.contains("Synthetic style") && !question.contains("Unrelated entry"));
+            drop(trace);
+            assert_eq!(
+                e.task.as_ref().unwrap().notes.as_deref(),
+                Some(&json!({"Draft":["Synthetic style"]}))
+            );
+            let old = prompt(&events);
+            assert!(old.as_str().unwrap().starts_with("native-recap-"));
+            let mut change = edit();
+            change["notes"] = json!({"Draft":["Synthetic style"],"Other":["Unrelated entry"]});
+            e.accept(change, &token());
+            assert!(e.task.as_ref().unwrap().notes.is_none());
+            assert!(!events.borrow().last().unwrap()["question"]
+                .as_str()
+                .unwrap()
+                .contains("saved app"));
+            let latest = prompt(&events);
+            e.accept(answer(old, true), &token());
+            assert!(events.take().is_empty());
+            e.accept(answer(latest, false), &token());
+            assert!(e.task.is_none());
+        }
+    }
+
+    #[test]
+    fn non_overlay_commands_cannot_supply_local_note_context() {
+        let events = Events::default();
+        let mut e = local(&events, "guide");
+        e.local_bar = None;
+        let mut msg = start("guide");
+        msg["notes"] = json!({"Draft":["Synthetic style"]});
+        e.accept(msg, &token());
+        assert_eq!(events.take()[0]["type"], "failed");
+        assert!(e.task.is_none());
+    }
+
     #[test]
     fn paused_recap_retains_its_scope_and_revisions_wait_for_resume() {
         let events = Events::default();
@@ -325,7 +376,7 @@ mod tests {
         }
         let events = Events::default();
         let mut e = local(&events, "dry");
-        e.local_bar = false;
+        e.local_bar = None;
         e.accept(start("dry"), &token());
         prompt(&events);
         let mut other = edit();

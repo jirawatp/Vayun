@@ -77,6 +77,7 @@ fn deferred_mode(command: &serde_json::Value) -> Option<String> {
 }
 
 pub struct Agent {
+    note_policy: crate::native_agent::NotePolicy,
     captures: Option<crate::native_agent::CaptureSource>,
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
     drive: Option<Box<dyn Fn() -> Option<Invocation> + Send + Sync>>,
@@ -99,6 +100,7 @@ impl Agent {
     pub fn new(invocation: impl Fn() -> Invocation + Send + Sync + 'static, sink: Sink) -> Self {
         Self {
             invocation: Box::new(invocation),
+            note_policy: Arc::new(|_| false),
             captures: None,
             drive: None,
             handoff: None,
@@ -123,6 +125,14 @@ impl Agent {
 
     pub(crate) fn with_capture_source(mut self, source: crate::native_agent::CaptureSource) -> Self {
         self.captures = Some(source);
+        self
+    }
+
+    pub(crate) fn with_note_policy(
+        mut self,
+        check: impl Fn(&serde_json::Value) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.note_policy = Arc::new(check);
         self
     }
 
@@ -589,7 +599,7 @@ impl Agent {
                 on_line,
                 on_exit,
                 captures,
-                matches!(worker, Worker::UiLocal(_)),
+                matches!(worker, Worker::UiLocal(_)).then(|| self.note_policy.clone()),
             )?)
         } else {
             Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
@@ -952,6 +962,23 @@ mod handoff_tests {
         expect(&rx, "p", "stopped");
         assert!(!agent.is_busy());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn saved_notes_cannot_disrupt_demo_or_attach_to_native_handoff() {
+        let (agent, rx) = test_agent(|| panic!("unexpected bridge"));
+        let agent = agent
+            .with_handoff(|_| Some(demo()))
+            .with_overlay(|_, _| Some(demo()))
+            .with_note_policy(|_| panic!("non-local worker tried to authorize app notes"));
+        let mut notes = crate::notes::AppNotes::default();
+        notes.add("Mail", "Synthetic preference").unwrap();
+        let local = crate::notes::with_notes(&start("sample"), &notes, Some("Mail"));
+        agent.send(&local);
+        expect(&rx, "sample", "done");
+        let remote = crate::notes::with_notes(&start("external"), &notes, None);
+        agent.send_remote(&remote);
+        expect(&rx, "external", "done");
     }
 
     #[test]

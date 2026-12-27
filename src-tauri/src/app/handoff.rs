@@ -486,6 +486,19 @@ fn bar_worker(
     // This is the disposable Settings snapshot owned by this admission.
     // The underlying selectors still reject unverified language overrides.
     let selected = std::mem::take(&mut settings.language);
+    // Only the local overlay may select a worker for a Core-enriched
+    // request. Validate the original command again inside the worker.
+    let stripped;
+    let command = if command.get("notes").is_some() {
+        if !cfg!(windows) || settings.private_mode {
+            return None;
+        }
+        crate::native_agent::app_notes::select(command).ok()?;
+        stripped = crate::native_agent::app_notes::without_notes(command)?;
+        &stripped
+    } else {
+        command
+    };
     let plain = reply::request(selected, command)?;
     let command = plain.as_ref();
     let launch = if command["type"] == "follow_up" {
@@ -542,6 +555,12 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     if route == Routing::Legacy {
         return agent;
     }
+    let notes = app.clone();
+    let agent = agent.with_note_policy(move |approved| {
+        notes
+            .try_state::<Core>()
+            .is_some_and(|core| core.notes.load().is_ok_and(|saved| saved.permits(approved)))
+    });
     let overlay = app.clone();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     let visual = visual_flag();
@@ -1049,6 +1068,39 @@ mod tests {
                 settings.model = example(other).model;
                 assert!(!defer_named(&settings, false, Routing::Demo, on, on));
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_overlay_selects_only_reviewable_note_requests() {
+        let on = OsStr::new("1");
+        let choose = |settings, command: &Value| {
+            bar_worker(
+                settings,
+                command,
+                None,
+                BarOptions {
+                    preview: Some(on),
+                    visual: Some(on),
+                    live: false,
+                    fake: false,
+                },
+                || Some("absent".into()),
+            )
+        };
+        for mode in ["act", "dry", "guide"] {
+            let mut settings = example("ollama/local");
+            let mut msg = json!({"dir":"command","type":"start","mode":mode,"task":"one",
+                "text":"Read Mail","ui":["confirm_picture"],"notes":{"Mail":["Use short titles"]}});
+            let launch = choose(settings.clone(), &msg).unwrap();
+            msg["text"] = json!("Read Calendar");
+            assert_eq!(choose(settings.clone(), &msg), Some(launch));
+            msg["front_app"] = json!("Mail");
+            assert!(choose(settings.clone(), &msg).is_none());
+            msg.as_object_mut().unwrap().remove("front_app");
+            settings.private_mode = true;
+            assert!(choose(settings, &msg).is_none());
         }
     }
 

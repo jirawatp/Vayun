@@ -134,7 +134,7 @@ Python preload for its own mode.
 Set `VAYUN_LOCAL_PREVIEW=1` on the desktop process to try the Rust
 planner on a Dry run or Guide request. This is independent of
 enabling MCP. Choose the built-in Ollama or LM Studio provider,
-no app notes and a foreground profile with the microphone
+a foreground profile with the microphone
 off or [Dictation](#windows-dictation) as described above. Exclude active
 voice, realtime brain, early start, Private mode and external policy. The
 same native build and rollback switches as scripted overlay tasks apply.
@@ -153,10 +153,11 @@ an active task between engines. Unset the variable to restore normal routing.
 Set `VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
 into an experimental in-process Rust path. Use a vision-capable model
 from the built-in Ollama or LM Studio profile. Start a fresh **Act**
-task from the bar with pause on input enabled,
-no shared notes and voice approvals off. Leave the microphone off or
+task from the bar with pause on input enabled and voice approvals off. Leave the microphone off or
 use a completed [Dictation](#windows-dictation) transcript. A pending or
-active voice session is excluded. The worker receives only request text. Use the standard Windows build with
+active voice session is excluded. The worker receives transcribed text
+without audio. See [eligible app notes](#app-notes-on-the-windows-bar).
+Use the standard Windows build with
 native Drive enabled, without a task policy, backend override, early
 start, Private mode or background input. Leave the Handoff rollback
 switch unset. The option does not require MCP.
@@ -196,6 +197,30 @@ remain independent. The setting cannot turn on visual Act, select a
 provider or authorize input. It adds no language preference to MCP requests.
 See the [Thai follow-up measurements](../qa/windows-runtime/reply-language.md)
 for the isolated session comparison and limitations.
+
+### App notes on the Windows bar
+
+The local preview and visual Act workers can now use the
+[app notes selector](../src-tauri/src/native_agent/app_notes.rs).
+Core supplies the notes from local storage. The bar cannot supply
+saved preferences or name a foreground app for this purpose. Only
+apps explicitly named in the current request qualify. A prior request,
+summary or image cannot select an app. A revision replaces the old
+selection even when the new set is empty.
+
+The Windows path accepts bounded ASCII app names in plain text, including
+punctuation and spaces. It recognizes names in Thai requests with
+ASCII separators. An ambiguous word boundary, unsupported case fold,
+foreground override or more than 4,096 bytes of selected JSON makes
+the request ineligible. A new ineligible task keeps its existing route.
+A live native worker cannot switch to Python to accept a revision.
+
+A nonempty selection requires full-panel review. Rust names the local
+destination and counts the notes without displaying the note text in
+the event. It rechecks the original selection against the saved settings
+before each call. If permission is gone or any selected app's notes
+changed, it drops the whole selection. The ordinary approval and input
+checks still apply. [Offline comparison](../qa/windows-runtime/notes.md).
 
 ### Changing a local instruction
 

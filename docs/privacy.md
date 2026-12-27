@@ -230,9 +230,20 @@ It never uses the cloud switch. If Dictation supplies text to this preview,
 the Rust planner receives only the submitted text from the bar. It does
 not open the microphone or get an audio stream. The same consent and
 read limits apply on each eligible follow-up. Private, background, live
-voice, notes and ineligible follow-ups retain their regular task handlers.
+voice and ineligible follow-ups retain their regular task handlers.
 A scope or model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
+
+On Windows, either local experiment can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar)
+when the current request names the app. Review the note count, model
+and provider before sharing. Only the selected notes go in the model's
+user message, separate from the goal. The model may quote them in its
+response. Switching off sharing or removing a selected note drops the
+selection before the next model request. It cannot recall an earlier
+request. The local provider may retain data or forward it. This uses
+the existing notes file and the same local endpoints. No new file,
+credential or permission is needed. MCP, Private mode and Cloud Handoff
+do not use this selector.
 
 If you [revise an active local task](rust-migration.md#changing-a-local-instruction)
 from the Windows bar, review a fresh question before the model receives
