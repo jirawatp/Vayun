@@ -124,8 +124,8 @@ Act keeps the existing planner selection.
 
 Set `VAYUN_LOCAL_PREVIEW=1` on the desktop process to try the Rust
 planner on a Dry run or Guide request. This is independent of
-enabling MCP. Choose the built-in Ollama or LM Studio provider, automatic
-language, no app notes and a foreground profile with the microphone
+enabling MCP. Choose the built-in Ollama or LM Studio provider,
+no app notes and a foreground profile with the microphone
 off or [Dictation](#windows-dictation) as described above. Exclude active
 voice, realtime brain, early start, Private mode and external policy. The
 same native build and rollback switches as scripted overlay tasks apply.
@@ -144,7 +144,7 @@ an active task between engines. Unset the variable to restore normal routing.
 Set `VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
 into an experimental in-process Rust path. Use a vision-capable model
 from the built-in Ollama or LM Studio profile. Start a fresh **Act**
-task from the bar with automatic language, pause on input enabled,
+task from the bar with pause on input enabled,
 no shared notes, voice approvals off and the microphone and voice
 sessions off. The bar can submit text transcribed earlier. The worker
 receives only the request text. Use the standard Windows build with
@@ -171,12 +171,29 @@ variable and restart to disable it. The [offline comparison](../qa/windows-runti
 covers request construction only. Keep this path experimental pending
 live consent, focus and model checks and full application measurements.
 
+### Response language on the Windows bar
+
+Both local experiments accept Automatic or a language selected in Settings.
+The [Core](../src-tauri/src/language.rs) owns the language. A matching
+local request uses a [worker bound to that choice](../src-tauri/src/native_agent/reply.rs).
+The worker checks the tag again before asking to use the model.
+It uses a fixed instruction naming the language for the final answer.
+Model identifiers, JSON keys, app names, quoted input and recap data remain
+unchanged. The model can still answer incorrectly.
+
+The existing switches, local model checks, private and background exclusions,
+voice restrictions and per-step approvals still apply. The two opt-ins
+remain independent. The setting cannot turn on visual Act, select a
+provider or authorize input. It adds no language preference to MCP requests.
+See the [Thai follow-up measurements](../qa/windows-runtime/reply-language.md)
+for the isolated session comparison and limitations.
+
 ### Local overlay follow-ups
 
 After a local overlay task, the next typed request can stay in Rust.
 The bar sends `set_mode` immediately before `follow_up`. It must be
-the same task ID and the same running local worker, including model and
-provider. Act needs the visual opt-in. Dry run and Guide share the
+the same task ID and the same running local worker, including response
+language, model and provider. Act needs the visual opt-in. Dry run and Guide share the
 preview opt-in. Both need the built-in local profile, pause on manual
 input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.

@@ -180,19 +180,55 @@ fn preview_worker(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsS
     Some(launch)
 }
 
+// Preloading is the only point without a submitted command. For an
+// explicit language, require the same exact local launch as admission.
+// Leave profiles with no opt-in alone without cloning their settings.
+fn defer_named(
+    settings: &Settings,
+    fake: bool,
+    route: Routing,
+    preview: Option<&OsStr>,
+    visual: Option<&OsStr>,
+) -> bool {
+    use crate::settings::OverlayMode;
+    let on = Some(OsStr::new("1"));
+    if route == Routing::Legacy || fake || settings.model.is_demo() {
+        return false;
+    }
+    match settings.mode {
+        OverlayMode::Act if visual != on => return false,
+        OverlayMode::Dry | OverlayMode::Guide if preview != on => return false,
+        OverlayMode::Background => return false,
+        _ => {}
+    }
+    let dir = Path::new("");
+    let worker = Settings {
+        language: Default::default(),
+        ..settings.clone()
+    };
+    let launch = if worker.mode == OverlayMode::Act {
+        visual_launch(dir, &worker, fake, visual)
+    } else {
+        preview_worker(dir, &worker, fake, preview, false)
+    };
+    launch
+        .and_then(|spec| crate::native_agent::reply::bind(spec, settings.language))
+        .is_some()
+}
+
 pub(super) fn defer_text_preview(settings: &Settings, fake: bool) -> bool {
+    let flag = std::env::var_os("VAYUN_LOCAL_PREVIEW");
+    if flag.as_deref() != Some(OsStr::new("1")) {
+        return false;
+    }
+    if settings.language.tag().is_some() {
+        return defer_named(settings, fake, configured(), flag.as_deref(), None);
+    }
     matches!(
         settings.mode,
         crate::settings::OverlayMode::Dry | crate::settings::OverlayMode::Guide
     ) && configured() != Routing::Legacy
-        && preview_worker(
-            Path::new(""),
-            settings,
-            fake,
-            std::env::var_os("VAYUN_LOCAL_PREVIEW").as_deref(),
-            false,
-        )
-        .is_some()
+        && preview_worker(Path::new(""), settings, fake, flag.as_deref(), false).is_some()
 }
 
 fn overlay_preview(
@@ -289,13 +325,17 @@ fn defer_for(settings: &Settings, fake: bool, route: Routing, preview: Option<&O
 }
 
 pub(super) fn defer_overlay(settings: &Settings, fake: bool) -> bool {
-    defer_for(
-        settings,
-        fake,
-        configured(),
-        std::env::var_os("VAYUN_LOCAL_PREVIEW").as_deref(),
-        visual_flag().as_deref(),
-    )
+    let route = configured();
+    let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
+    let visual = visual_flag();
+    if settings.language.tag().is_some() && !fake && !settings.model.is_demo() {
+        if settings.mic_on {
+            // Only defer_dictation may decide about requested or active voice.
+            return false;
+        }
+        return defer_named(settings, fake, route, preview.as_deref(), visual.as_deref());
+    }
+    defer_for(settings, fake, route, preview.as_deref(), visual.as_deref())
 }
 
 // The Demo overlay shares only the fixed four-step script. Never use an
@@ -374,8 +414,59 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
     None
 }
 
-// Only scripted tasks have the same behaviour for typed and locally
-// dictated requests. Keep the real planner eligibility checks unchanged.
+// Only the local bar supplies a Core-selected response language. Keep
+// command admission and the model choice independent of that selection.
+struct BarOptions<'a> {
+    preview: Option<&'a OsStr>,
+    visual: Option<&'a OsStr>,
+    live: bool,
+    fake: bool,
+}
+
+fn bar_worker(
+    mut settings: Settings,
+    command: &Value,
+    pending: Option<&str>,
+    flags: BarOptions<'_>,
+    directory: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Option<Invocation> {
+    use crate::native_agent::reply;
+    if flags.live || flags.fake || (flags.preview.is_none() && flags.visual.is_none()) {
+        return None;
+    }
+    // This is the disposable Settings snapshot owned by this admission.
+    // The underlying selectors still reject unverified language overrides.
+    let selected = std::mem::take(&mut settings.language);
+    let plain = reply::request(selected, command)?;
+    let command = plain.as_ref();
+    let launch = if command["type"] == "follow_up" {
+        let mode = pending?;
+        local_follow_up(
+            &directory()?,
+            &settings,
+            flags.fake,
+            mode,
+            flags.preview,
+            flags.visual,
+            flags.live,
+        )?
+    } else if command["mode"] == "act" {
+        let flag = flags.visual?;
+        if !visual_request(command, pending, flags.live) {
+            return None;
+        }
+        visual_launch(&directory()?, &settings, flags.fake, Some(flag))?
+    } else {
+        let flag = flags.preview?;
+        if pending.is_some() || flag != "1" {
+            return None;
+        }
+        overlay_preview(&directory()?, &settings, flags.fake, Some(flag), command, flags.live)?
+    };
+    reply::bind(launch, selected)
+}
+
+// Only Demo shares microphone normalization with authenticated Handoff.
 fn overlay_settings(core: &Core, fake: bool) -> Settings {
     let settings = core.store.load();
     if fake || settings.model.is_demo() {
@@ -398,43 +489,20 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         let core = overlay.state::<Core>();
         let settings = overlay_settings(&core, fake);
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
-            if command["type"] == "follow_up" {
-                let pending = pending_mode?;
-                if preview.is_none() && visual.is_none() {
-                    return None;
-                }
-                let dir = bridge_dir(overlay.path().resource_dir().ok());
-                return local_follow_up(
-                    &dir,
-                    &settings,
-                    fake,
-                    pending,
-                    preview.as_deref(),
-                    visual.as_deref(),
-                    core.agent.duplex.requested_or_active(),
-                );
-            }
-            if command["mode"] == "act" {
-                let flag = visual.as_deref()?;
-                // GPT-Live can be requested without changing the saved voice settings.
-                if !visual_request(command, pending_mode, core.agent.duplex.requested_or_active()) {
-                    return None;
-                }
-                let dir = bridge_dir(overlay.path().resource_dir().ok());
-                return visual_launch(&dir, &settings, fake, Some(flag));
-            }
-            let flag = preview.as_deref()?;
-            if pending_mode.is_some() || flag != "1" {
+            if preview.is_none() && visual.is_none() {
                 return None;
             }
-            let dir = bridge_dir(overlay.path().resource_dir().ok());
-            overlay_preview(
-                &dir,
-                &settings,
-                fake,
-                Some(flag),
+            bar_worker(
+                settings,
                 command,
-                core.agent.duplex.requested_or_active(),
+                pending_mode,
+                BarOptions {
+                    preview: preview.as_deref(),
+                    visual: visual.as_deref(),
+                    live: core.agent.duplex.requested_or_active(),
+                    fake,
+                },
+                || Some(bridge_dir(overlay.path().resource_dir().ok())),
             )
         })
     });
@@ -717,6 +785,122 @@ mod tests {
             ] {
                 assert!(preview_worker(dir, &excluded, false, on, false).is_none());
             }
+        }
+    }
+
+    #[test]
+    fn explicit_language_defers_only_for_the_selected_local_mode() {
+        use crate::settings::OverlayMode;
+        let on = Some(OsStr::new("1"));
+        for mode in [
+            OverlayMode::Act,
+            OverlayMode::Dry,
+            OverlayMode::Guide,
+            OverlayMode::Background,
+        ] {
+            let mut settings = Settings {
+                mode,
+                mcp_enabled: false,
+                language: crate::language::Language::Thai,
+                ..example("lmstudio/local")
+            };
+            assert_eq!(
+                defer_named(&settings, false, Routing::Demo, on, None),
+                matches!(mode, OverlayMode::Dry | OverlayMode::Guide)
+            );
+            assert_eq!(
+                defer_named(&settings, false, Routing::Demo, None, on),
+                mode == OverlayMode::Act
+            );
+            assert!(!defer_named(&settings, false, Routing::Legacy, on, on));
+            assert!(!defer_named(&settings, false, Routing::Demo, None, None));
+            assert!(!defer_named(&settings, true, Routing::Demo, on, on));
+            assert_eq!(settings.language, crate::language::Language::Thai);
+            for other in ["openai/model", "custom/test", "ollama/model:cloud"] {
+                settings.model = example(other).model;
+                assert!(!defer_named(&settings, false, Routing::Demo, on, on));
+            }
+        }
+    }
+
+    #[test]
+    fn selected_answer_language_is_bound_to_a_local_worker_and_the_matching_bar_request() {
+        use crate::language::{for_request, with_language, Language};
+        let on = OsStr::new("1");
+        let mut settings = example("ollama/local");
+        settings.language = Language::Thai;
+        let choose = |s: &Settings, command: &Value, pending: Option<&str>, preview: bool, visual: bool, live| {
+            bar_worker(
+                s.clone(),
+                command,
+                pending,
+                BarOptions {
+                    preview: preview.then_some(on),
+                    visual: visual.then_some(on),
+                    live,
+                    fake: false,
+                },
+                || Some("missing".into()),
+            )
+        };
+        for mode in ["act", "dry", "guide"] {
+            let mut start =
+                json!({"dir":"command","type":"start","task":"t","mode":mode,"text":"สรุป","ui":["confirm_picture"]});
+            let pending = json!({"dir":"command","type":"set_mode","mode":mode}).to_string();
+            let next = json!({"dir":"command","type":"follow_up","task":"t","text":"แล้วต่อไปล่ะ","ui":["confirm_picture"],
+                "language":"th","previous_request":"สรุป","previous_summary":"ตัวอย่าง"});
+            assert!(choose(&settings, &start, None, true, true, false).is_none());
+            start["language"] = json!("th");
+            let worker = choose(&settings, &start, None, true, true, false).unwrap();
+            let again = choose(&settings, &next, Some(&pending), true, true, false).unwrap();
+            assert_eq!(worker, again);
+            assert_eq!(
+                worker.args[1],
+                if mode == "act" {
+                    "--local-visual"
+                } else {
+                    "--local-preview"
+                }
+            );
+            assert_eq!(worker.args[2], "--reply-language=th");
+            assert_eq!(worker.env, settings.model.env());
+            assert!(worker.program.as_os_str().is_empty());
+            assert!(choose(&settings, &start, None, mode == "act", mode != "act", false).is_none());
+            assert!(choose(&settings, &start, None, true, true, true).is_none());
+            assert!(choose(&settings, &next, None, true, true, false).is_none());
+            for (field, invalid) in [
+                ("language", json!(null)),
+                ("language", json!("ja")),
+                ("language", json!("auto")),
+                ("language", json!(["th"])),
+                ("notes", json!([])),
+                ("front_app", json!("Untrusted")),
+                ("background", json!(true)),
+                ("early", json!(true)),
+                ("steer", json!(true)),
+                ("remote", json!("r")),
+                ("provider", json!("custom")),
+                ("ui", json!(["other"])),
+            ] {
+                for (mut command, mode_line) in [(start.clone(), None), (next.clone(), Some(pending.as_str()))] {
+                    command[field] = invalid.clone();
+                    assert!(
+                        choose(&settings, &command, mode_line, true, true, false).is_none(),
+                        "{field}"
+                    );
+                }
+            }
+            let mut japanese = settings.clone();
+            japanese.language = Language::Japanese;
+            assert!(choose(&japanese, &next, Some(&pending), true, true, false).is_none());
+            start["language"] = json!("ja");
+            let changed = choose(&japanese, &start, None, true, true, false).unwrap();
+            assert_ne!(worker, changed);
+            let wire = with_language(start.to_string(), for_request(true, settings.language));
+            let remote: Value = serde_json::from_str(&wire).unwrap();
+            let selected = select(Path::new("missing"), &settings, false, Routing::LocalPreview, &remote).unwrap();
+            assert!(!selected.args.iter().any(|a| a.starts_with("--reply-language")));
+            assert_eq!(settings.language, Language::Thai);
         }
     }
 

@@ -22,9 +22,9 @@ def packet(phase, **changes):
 PHASES = ("act_cold", "act_warm", "dry_cold", "dry_warm", "guide_cold", "guide_warm")
 
 
-def child(rust, *, passed=1, extra=False, closed=True):
+def child(rust, *, thai=False, passed=1, extra=False, closed=True):
     lines = [b"\n", b"running 1 test\n"] if rust else []
-    lines += [bench.READY + b"\n", *map(packet, PHASES)]
+    lines += [bench.READY + (b"_TH" if thai else b"") + b"\n", *map(packet, PHASES)]
     if closed:
         lines.append(bench.CLOSED + b"\n")
     if rust:
@@ -133,6 +133,27 @@ class FollowUpBench(unittest.IsolatedAsyncioTestCase):
             for value in (bench.REQUEST, bench.GOAL, "Ready", str(bench.ROOT)):
                 self.assertNotIn(value, json.dumps(report))
             process.wait.assert_awaited_once()
+
+    async def test_explicit_language_is_scoped_and_requires_matching_greeting(self):
+        for mode in bench.MODES:
+            plain = list(map(json.loads, bench.commands(mode, 0)))
+            tagged = list(map(json.loads, bench.commands(mode, 0, thai=True)))
+            self.assertEqual(tagged[1].pop("language"), "th")
+            self.assertEqual(tagged, plain)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            host = home / "vayun_lib-abc.exe"
+            host.touch()
+            with patch.dict(os.environ, {bench.THAI: "1"}):
+                normal, _ = bench.command(home, host)
+                tagged, _ = bench.command(home, host, thai=True)
+            self.assertNotIn(bench.THAI, normal)
+            self.assertEqual(tagged, {**normal, bench.THAI: "1"})
+        for rust in (False, True):
+            with self.assertRaises(ValueError):
+                await exercise(child(rust, thai=True), rust)
+            with self.assertRaises(ValueError):
+                await bench.exercise(child(rust), perf_counter_ns(), rust, Mock(), Mock(), thai=True)
 
     async def test_fail_closed_on_teardown_or_worker_mismatch(self):
         for bad in ({"extra": True}, {"passed": 0}, {"closed": False}):

@@ -25,7 +25,8 @@ pub(crate) fn overlay_model<'a>(launch: &'a Invocation, flag: &str) -> Option<(&
         return None;
     };
     if !launch.program.as_os_str().is_empty()
-        || launch.args != ["--native-agent", flag]
+        || launch.args.get(1).map(String::as_str) != Some(flag)
+        || crate::native_agent::reply::language(launch).is_none()
         || provider_var != "VAYUN_PROVIDER"
         || model_var != "VAYUN_MODEL"
         || !matches!(id.as_str(), "ollama" | "lmstudio")
@@ -44,8 +45,9 @@ pub(super) fn prepare(
     previous: Option<&Value>,
     image: Option<WindowImage>,
     recap: bool,
+    reply: Option<&'static str>,
 ) -> Result<Vec<u8>, &'static str> {
-    body["messages"][0]["content"] = super::instructions(RULES, recap);
+    body["messages"][0]["content"] = super::instructions(RULES, recap, reply);
     let approved_app = previous.filter(|p| p["kind"] == "read").and_then(|p| p["app"].as_str());
     let (app, image) = match (approved_app, image) {
         (None, None) => return serde_json::to_vec(&body).map_err(|_| LOCAL),

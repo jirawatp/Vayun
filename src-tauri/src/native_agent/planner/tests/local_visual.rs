@@ -60,6 +60,58 @@ fn wire(
 }
 
 #[test]
+fn the_local_system_message_names_only_the_selected_response_language() {
+    use crate::{language::Language, native_agent::reply};
+    let choices = [
+        (Language::Thai, "Thai"),
+        (Language::English, "English"),
+        (Language::SimplifiedChinese, "Simplified Chinese"),
+        (Language::Japanese, "Japanese"),
+        (Language::Korean, "Korean"),
+        (Language::French, "French"),
+        (Language::German, "German"),
+        (Language::Spanish, "Spanish"),
+    ];
+    for (selected, name) in choices {
+        for flag in ["--local-visual", "--local-preview"] {
+            let mut original = launch("ollama");
+            original.args[1] = flag.into();
+            let spec = reply::bind(original, selected).unwrap();
+            let mut planner = Planner::with_recap(
+                &spec,
+                GOAL,
+                Some(Box::new(Recap {
+                    request: "earlier".into(),
+                    summary: "Synthetic recap 6074".into(),
+                })),
+            )
+            .unwrap();
+            let out = planner.next_with(None, None, &AtomicBool::new(false), async |_, dest, request, _| {
+                assert!(matches!(dest, Destination::Local(_)));
+                let body = match request {
+                    Request::Json(body) => body,
+                    Request::LocalVisual(wire) => serde_json::from_slice(&wire).unwrap(),
+                };
+                let rules = body["messages"][0]["content"].as_str().unwrap();
+                assert!(rules.contains(&format!("final done message in {name}.")));
+                assert!(rules.contains(RECAP_RULES) && !rules.contains("Synthetic recap 6074"));
+                let user: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+                assert_eq!(user["goal"], GOAL);
+                assert!(user.get("language").is_none());
+                Ok(Turn::Done("เสร็จ".into()))
+            });
+            assert!(matches!(out, Ok(Turn::Done(_))));
+        }
+    }
+    for mut invalid in [launch("custom"), launch("openai"), launch("ollama")] {
+        invalid.args[1] = "--cloud-handoff".into();
+        assert!(reply::bind(invalid.clone(), Language::Thai).is_none());
+        invalid.args.push("--reply-language=th".into());
+        assert!(Planner::new(&invalid, GOAL).is_err());
+    }
+}
+
+#[test]
 fn recap_is_separate_untrusted_text_and_cannot_satisfy_the_read_before_input() {
     for flag in ["--local-visual", "--local-preview"] {
         let mut invocation = launch("ollama");
@@ -202,6 +254,7 @@ fn escaped_user_text_cannot_redirect_image_insertion() {
         chat.history.back().map(|h| &h["action"]),
         Some(image("Notes")),
         false,
+        None,
     )
     .unwrap();
     let value: Value = serde_json::from_slice(&bytes).unwrap();
@@ -260,6 +313,7 @@ pub(super) fn benchmark() {
                 chat.history.back().map(|item| &item["action"]),
                 Some(frame),
                 false,
+                None,
             )
             .unwrap();
             ns.push(started.elapsed().as_nanos() as u64);

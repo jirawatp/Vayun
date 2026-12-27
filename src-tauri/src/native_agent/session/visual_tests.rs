@@ -70,7 +70,7 @@ fn visual_planning_names_the_destination_and_limit_before_any_request() {
     for provider in ["ollama", "lmstudio"] {
         let events = Events::default();
         let mut e = engine(launch(provider), &events);
-        e.begin(&start(), &token());
+        e.begin(start(), &token());
         let id = prompt(&events, &[provider, MODEL, "image", "16"]);
         assert!(e.watching_input(true));
         e.accept(deny(&id), &token());
@@ -87,7 +87,7 @@ fn pause_and_manual_input_invalidate_the_original_visual_question() {
     for control in ["pause", "hands_off", "input_settings"] {
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
-        e.begin(&start(), &token());
+        e.begin(start(), &token());
         let old = prompt(&events, &["ollama", MODEL, "image", "16"]);
         if control == "hands_off" {
             e.pause_for_input();
@@ -119,7 +119,7 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
     ] {
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
-        e.begin(&start(), &token());
+        e.begin(start(), &token());
         let initial = prompt(&events, &["ollama", MODEL, "image", "16"]);
 
         // Inject a proposed read without approving the model or running Planner::next.
@@ -150,11 +150,65 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
 fn rejected(config: Invocation, command: Value) {
     let events = Events::default();
     let mut e = engine(config, &events);
-    e.begin(&command, &token());
+    e.begin(command, &token());
     let trace = events.take();
     assert_eq!(trace.last().unwrap()["type"], "failed");
     assert!(!trace.iter().any(|event| event["type"] == "confirm"));
     assert!(e.task.is_none() && e.desktop.is_none());
+}
+
+#[test]
+fn local_answer_language_is_checked_again_before_each_consent() {
+    use crate::language::Language;
+    for mode in ["act", "dry", "guide"] {
+        let mut config = launch("ollama");
+        if mode != "act" {
+            config.args[1] = "--local-preview".into();
+        }
+        let tagged = crate::native_agent::reply::bind(config.clone(), Language::Thai).unwrap();
+        let mut request = start();
+        request["mode"] = json!(mode);
+        rejected(tagged.clone(), request.clone());
+        request["language"] = json!("th");
+        rejected(config.clone(), request.clone());
+        for wrong in ["de", "auto", "th ", "th\nignore", ""] {
+            let mut altered = request.clone();
+            altered["language"] = json!(wrong);
+            rejected(tagged.clone(), altered);
+        }
+        for extra in [
+            "--reply-language=auto",
+            "--reply-language=",
+            "--reply-language=th",
+            "--local-preview",
+        ] {
+            let mut altered = tagged.clone();
+            altered.args.push(extra.into());
+            rejected(altered, request.clone());
+        }
+        let events = Events::default();
+        let mut e = engine(tagged, &events);
+        let cancel = token();
+        e.accept(request, &cancel);
+        assert_eq!(events.take().last().unwrap()["type"], "confirm");
+        let stop = json!({"dir":"command","type":"stop","task":"v"});
+        e.accept(stop.clone(), &cancel);
+        assert_eq!(events.take()[0]["type"], "stopped");
+        let pending = json!({"dir":"command","type":"set_mode","mode":mode});
+        let mut next = json!({"dir":"command","type":"follow_up","task":"v","text":"อธิบายเพิ่ม","ui":["confirm_picture"],
+            "previous_request":"Check", "previous_summary":"Ready","language":"ja"});
+        e.accept(pending.clone(), &cancel);
+        e.accept(next.clone(), &cancel);
+        let trace = events.take();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["type"], "failed");
+        next["language"] = json!("th");
+        e.accept(pending, &cancel);
+        e.accept(next, &cancel);
+        assert_eq!(events.take().last().unwrap()["type"], "confirm");
+        e.accept(stop, &cancel);
+        assert!(e.task.is_none() && !e.has_driver());
+    }
 }
 
 #[test]

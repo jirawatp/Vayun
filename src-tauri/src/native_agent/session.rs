@@ -428,7 +428,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         let Some(mut task) = self.task.take() else {
             if matches!(kind, "start" | "drive" | "follow_up") {
-                self.begin(&msg, cancelled);
+                self.begin(msg, cancelled);
             } else if kind == "step" {
                 self.reply(field(&msg, "id", 256), "no_task", "No active Drive task.", vec![]);
             }
@@ -588,7 +588,9 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    fn begin(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) {
+    fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
+        let language_ok = super::reply::consume(&self.invocation, &mut message).is_some();
+        let msg = &message;
         let follow_mode = std::mem::take(&mut self.follow_mode);
         let Some(id) = field(msg, "task", 256) else { return };
         let drive = msg["type"] == "drive";
@@ -622,9 +624,11 @@ impl<F: Fn(String)> Engine<F> {
             observation: None,
         };
         let continuing = msg["type"] == "follow_up" && (self.visual() || self.preview_only());
-        if self.private
+        if !language_ok
+            || self.private
             || !supported_mode(mode)
             || (continuing && !follow_mode)
+            || ((self.visual() || self.preview_only()) && msg.get("language").is_some())
             || (self.scoped_drive && (!drive || private_drive::scope(&self.invocation).is_none()))
             || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
             || (self.visual()

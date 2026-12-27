@@ -66,7 +66,9 @@ pub fn for_request(from_another_agent: bool, picked: Language) -> Language {
 /// on. Any other line, or Automatic, goes as it came, and a `language` the page put on a line is never trusted: the
 /// core's own setting replaces it, or takes it away.
 pub fn with_language(line: String, language: Language) -> String {
-    if language == Language::Auto && !line.contains("\"language\"") {
+    // An escaped key such as langu\u0061ge is still "language" after parsing.
+    // Keep the cheap path for PCM and other lines without JSON escapes.
+    if language == Language::Auto && !line.contains("\"language\"") && !line.contains("\\u") {
         return line; // most lines (each voice_pcm among them) are not parsed at all
     }
     let Ok(Value::Object(mut command)) = serde_json::from_str::<Value>(&line) else { return line };
@@ -105,6 +107,17 @@ mod tests {
         assert_eq!(parsed(&with_language(follow_up.into(), Language::SimplifiedChinese))["language"], "zh-CN");
         assert_eq!(parsed(&with_language(voice.into(), Language::Japanese))["language"], "ja");
         assert_eq!(parsed(&with_language(START.into(), Language::English))["text"], "Export");
+    }
+
+    #[test]
+    fn escaped_field_names_cannot_set_the_response_language() {
+        for kind in ["start", "follow_up", "set_live_voice"] {
+            let wire = format!(r#"{{"dir":"command","type":"{kind}","on":true,"langu\u0061ge":"de"}}"#);
+            let remote = with_language(wire.clone(), for_request(true, Language::English));
+            assert!(parsed(&remote).get("language").is_none());
+            assert!(parsed(&with_language(wire.clone(), Language::Auto)).get("language").is_none());
+            assert_eq!(parsed(&with_language(wire, Language::English))["language"], "en");
+        }
     }
 
     #[test]

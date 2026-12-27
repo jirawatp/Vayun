@@ -11,6 +11,7 @@ mod input_monitor;
 mod ocr;
 mod planner;
 pub(crate) mod private_drive;
+pub(crate) mod reply;
 pub(crate) use planner::{preview_goal, visual_model};
 mod session;
 #[cfg(test)]
@@ -27,10 +28,7 @@ const MAX_COMMAND: usize = 256 * 1024;
 pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
 
 pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
-    let [_, flag] = launch.args.as_slice() else {
-        return None;
-    };
-    planner::overlay_model(launch, flag)
+    planner::overlay_model(launch, launch.args.get(1)?)
 }
 
 pub(crate) fn visual_start(command: &Value) -> bool {

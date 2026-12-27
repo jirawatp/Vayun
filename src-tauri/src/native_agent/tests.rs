@@ -32,7 +32,8 @@ fn local_follow_up_benchmark() {
         reader.by_ref().take(32).read_line(&mut line).unwrap();
         assert!(line.trim_end() == phase);
     };
-    println!("\nVAYUN_FOLLOW_UP_READY");
+    let thai = std::env::var_os("VAYUN_BENCH_FOLLOW_UP_THAI").is_some_and(|v| v == "1");
+    println!("\nVAYUN_FOLLOW_UP_READY{}", if thai { "_TH" } else { "" });
     std::io::stdout().flush().unwrap();
     let mut seen = HashSet::new();
     for mode in ["act", "dry", "guide"] {
@@ -53,6 +54,13 @@ fn local_follow_up_benchmark() {
                 ("VAYUN_MODEL".into(), "offline-check".into()),
             ],
         };
+        let launch = if thai {
+            let tagged = reply::bind(launch, crate::language::Language::Thai).unwrap();
+            assert_eq!(reply::name(&tagged), Some("Thai"));
+            tagged
+        } else {
+            launch
+        };
         let events = RefCell::new(Vec::new());
         let mut monitor = input_monitor::Monitor::new(&launch);
         let mut engine = session::Engine::new(launch, |line| events.borrow_mut().push(line));
@@ -71,10 +79,13 @@ fn local_follow_up_benchmark() {
             for i in range {
                 let task = format!("{mode}-{i}");
                 let select = json!({"dir":"command","type":"set_mode","mode":mode}).to_string();
-                let follow = json!({"dir":"command","type":"follow_up","task":task,"text":"What changed?",
+                let mut follow = json!({"dir":"command","type":"follow_up","task":task,"text":"What changed?",
                     "previous_request":"Check the draft.","previous_summary":"The draft says \"Ready\".",
-                    "ui":["confirm_picture"]})
-                .to_string();
+                    "ui":["confirm_picture"]});
+                if thai {
+                    follow["language"] = json!("th");
+                }
+                let follow = follow.to_string();
                 let end = json!({"dir":"command","type":"stop","task":task}).to_string();
                 let start = Instant::now();
                 monitor.accept(&mut engine, parse(&select));

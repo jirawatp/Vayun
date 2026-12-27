@@ -8,6 +8,8 @@ Timers start at parsing the already prepared commands. Python stops preparing
 at AgentPort.run with the assembled query. Rust stops at fresh planner consent.
 Both then parse and handle Stop. No approval, model call, input or capture.
 Host totals include fixtures, validation and pipe traffic outside the timers.
+Pass --thai to both hosts for an explicit response language. The request
+itself remains in English to distinguish the setting from inference.
 """
 
 import argparse
@@ -29,6 +31,7 @@ from qa.bench_private_drive import PROFILE, line
 BUILD = ROOT / "build"
 TEST = "native_agent::tests::local_follow_up_benchmark"
 MARKER = "VAYUN_BENCH_LOCAL_FOLLOW_UP"
+THAI = "VAYUN_BENCH_FOLLOW_UP_THAI"
 READY = b"VAYUN_FOLLOW_UP_READY"
 RESULT = b"VAYUN_FOLLOW_UP_RESULT "
 CLOSED = b"VAYUN_FOLLOW_UP_CLOSED"
@@ -39,7 +42,7 @@ REQUEST = "Check the draft."
 SUMMARY = 'The draft says "Ready".'
 
 
-def commands(mode, i):
+def commands(mode, i, thai=False):
     task = f"{mode}-{i}"
     messages = (
         dict(dir="command", type="set_mode", mode=mode),
@@ -47,6 +50,8 @@ def commands(mode, i):
              previous_request=REQUEST, previous_summary=SUMMARY),
         dict(dir="command", type="stop", task=task),
     )
+    if thai:
+        messages[1]["language"] = "th"
     return tuple(json.dumps(msg, separators=(",", ":")) for msg in messages)
 
 
@@ -63,9 +68,9 @@ class BeforeModel:
             self.pending = None
 
 
-async def measure(session, agent, events, mode, i, parse, request_in):
+async def measure(session, agent, events, mode, i, parse, request_in, thai=False):
     task = f"{mode}-{i}"
-    select, follow, stop = commands(mode, i)
+    select, follow, stop = commands(mode, i, thai)
     start = perf_counter_ns()
     await session.handle(parse(select))
     await session.handle(parse(follow))
@@ -73,6 +78,10 @@ async def measure(session, agent, events, mode, i, parse, request_in):
     # that the return trip to the benchmark isn't charged to preparation.
     await asyncio.sleep(0)
     ready, query = agent.pending
+    if thai:
+        from openskydive_bridge.preamble import language_named
+
+        require(language_named(mode, query) == "Thai", "Missing response language")
     require(request_in(mode, query) == (
         f'Earlier in this task you were asked: "{REQUEST}". It ended with: "{SUMMARY}". '
         f'Carry on from there.\n\n{GOAL}'), "Missing or changed recap")
@@ -110,7 +119,8 @@ async def reference():
     def expect(phase):
         require(sys.stdin.readline(32) == phase + "\n", "Unexpected trial")
 
-    print(READY.decode(), flush=True)
+    thai = os.environ.get(THAI) == "1"
+    print((READY + (b"_TH" if thai else b"")).decode(), flush=True)
     for mode in MODES:
         agent = BeforeModel()
         session = Session(agent, emit, scope=EveryApp())
@@ -118,7 +128,7 @@ async def reference():
             for name, trials in (("cold", range(1)), ("warm", range(1, WARM + 1))):
                 phase = f"{mode}_{name}"
                 expect(phase)
-                times = [await measure(session, agent, events, mode, i, parse_command, request_in) for i in trials]
+                times = [await measure(session, agent, events, mode, i, parse_command, request_in, thai) for i in trials]
                 prepare, stop = zip(*times)
                 report = dict(phase=phase, prepare_ns=prepare, stop_ns=stop)
                 print(RESULT.decode() + json.dumps(report, separators=(",", ":")), flush=True)
@@ -130,11 +140,13 @@ async def reference():
     print(CLOSED.decode(), flush=True)
 
 
-def command(home, rust):
+def command(home, rust, thai=False):
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
     env.update(dict.fromkeys(PROFILE, str(home)))
     env.update(NoDefaultCurrentDirectoryInExePath="1", VAYUN_BRIDGE_DIR=str(home / "absent"))
     env[MARKER] = "1"
+    if thai:
+        env[THAI] = "1"
     if rust is None:
         exe = ROOT / "src-tauri/target/release/bridge/runtime/python.exe"
         require(exe.is_file(), "Expected the staged Windows interpreter")
@@ -166,12 +178,12 @@ def timings(raw, phase, count):
     return result
 
 
-async def exercise(process, launch, rust, sample, read_job):
+async def exercise(process, launch, rust, sample, read_job, thai=False):
     stream = process.stdout
     first = await line(stream)
     if rust and first == b"running 1 test":
         first = await line(stream)
-    require(first == READY, "Missing worker greeting")
+    require(first == (READY + (b"_TH" if thai else b"")), "Missing or mismatched worker greeting")
     ready = elapsed(launch)
     roots = {process.pid: None}
     phases, snapshots = {}, {}
@@ -223,10 +235,10 @@ async def exercise(process, launch, rust, sample, read_job):
                 phases=phases, snapshots=snapshots, close_ms=close_ms, leftover_processes=0)
 
 
-async def trial(rust, sample):
+async def trial(rust, sample, thai=False):
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         home = Path(tmp)
-        env, argv = command(home, rust)
+        env, argv = command(home, rust, thai)
         read_job = worker_job()
         start = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
@@ -235,7 +247,7 @@ async def trial(rust, sample):
         created = elapsed(start)
         try:
             async with asyncio.timeout(60):
-                report = await exercise(process, start, rust is not None, sample, read_job)
+                report = await exercise(process, start, rust is not None, sample, read_job, thai)
             require(not any(home.iterdir()), "Unexpected worker files")
             return dict(process_create_ms=created, **report)
         finally:
@@ -250,6 +262,7 @@ def main():
     choice.add_argument("--reference", action="store_true")
     choice.add_argument("--rust", type=Path, metavar="EXE")
     parser.add_argument("--out", type=Path, required=True, help="New JSON report")
+    parser.add_argument("--thai", action="store_true", help="Set Thai as the reply language in the isolated worker")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
     from qa.bench_mcp_handoff import sample
@@ -258,7 +271,9 @@ def main():
     require(args.out.parent.is_dir() and args.out.suffix.lower() == ".json" and not args.out.exists(),
             "Choose a new JSON path")
     variant = "reference" if args.reference else "rust"
-    data = asyncio.run(trial(args.rust, sample))
+    data = asyncio.run(trial(args.rust, sample, args.thai))
+    if args.thai:
+        data["language"] = "th"
     with args.out.open("x", encoding="utf-8") as output:
         json.dump(dict(variant=variant, **data), output, indent=2)
         output.write("\n")

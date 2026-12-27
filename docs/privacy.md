@@ -230,10 +230,16 @@ It never uses the cloud switch. If Dictation supplies text to this preview,
 the Rust planner receives only the submitted text from the bar. It does
 not open the microphone or get an audio stream. The same consent and
 read limits apply on each eligible follow-up. Private, background, live
-voice, notes, explicit languages and ineligible follow-ups retain their
-regular task handlers. A scope or
-model change cancels the preview. A refusal never starts a replacement
+voice, notes and ineligible follow-ups retain their regular task handlers.
+A scope or model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
+
+For both local experiments, choosing **My language** adds a fixed
+instruction naming your preferred answer language to the local model
+request. Automatic adds no language instruction. The planner checks
+the setting on the first request and each follow-up. It cannot reuse
+the same worker across language changes. Tasks started through MCP do
+not receive the preference. This change adds no destination or permission.
 
 A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
