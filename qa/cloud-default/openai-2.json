@@ -1,0 +1,11 @@
+{
+  "suite": "handoff-openai-text",
+  "consent_sent": true,
+  "verified": false,
+  "desktop_ms": 9835.5416,
+  "launch_gap_ms": 31029.628,
+  "to_consent_ms": 2970.9982,
+  "task_ms": 8887.8744,
+  "after_consent_ms": 5916.8869,
+  "category": "model unavailable"
+}

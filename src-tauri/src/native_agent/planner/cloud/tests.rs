@@ -16,7 +16,8 @@ fn launch(provider: &str) -> Invocation {
 #[test]
 fn cloud_failures_expose_only_static_categories() {
     assert_eq!(rejection(401), "The cloud provider rejected the task key.");
-    assert_eq!(rejection(404), rejection(403));
+    assert_eq!(rejection(403), "The cloud provider denied access (HTTP 403).");
+    assert_eq!(rejection(404), "The cloud model or endpoint was not found (HTTP 404).");
     assert_ne!(rejection(429), rejection(401));
     assert_ne!(rejection(504), rejection(500));
     assert_eq!(rejection(301), UNAVAILABLE);

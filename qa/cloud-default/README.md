@@ -84,3 +84,88 @@ not predict network or model latency. Peaks are sampled private memory
 across the application tree, separate from whole-job committed memory.
 Retained [first build](first.json), [first run of the revised build](ring-new.json)
 and all subsequent runs include the measured Windows process creation time.
+
+
+## OpenAI text probe
+
+The operator explicitly authorized up to two one-shot runs with the
+existing OpenAI credential from Decision settings. A separate local
+helper supplied the task credential to the disposable process in memory.
+It was never saved as a main model key. The installed desktop retained
+its Ollama configuration. The app itself has no cross-provider or
+Decision Model credential fallback.
+
+The [probe](../check_cloud_handoff_openai.py) uses an empty driver
+directory, no worker runtime, a fresh WebView profile, MCP Handoff,
+a fixed text-only goal and one exactly matched sharing question. Other
+questions are declined. Success requires the same task ID, expected
+answer and no actions in both `run_task` and `task_status`. The 31-second
+launch gap is outside the task latency. Only fixed error categories,
+timings and verification flags are retained for these attempts.
+
+1. [Attempt 1](openai-1.json) reached consent. The task returned a
+   generic provider error in 5,322.51 ms. This includes time to admission
+   and consent. A separate credential-free TLS handshake succeeded without
+   sending an HTTP request. It cannot explain the first failure.
+2. The original three-second connection timeout now applies only to
+   loopback connections. Hosted HTTPS allows 15 seconds within the same
+   45-second turn and 240-second task budgets. Cancellation and the
+   no-retry policy are unchanged. After [five offline checks](tls-new.json),
+   [attempt 2](openai-2.json) returned the category for HTTP 403 or 404.
+   The task took 8,887.87 ms with 5,916.89 ms after consent. The first
+   two attempts used `gpt-5.4-mini`. Neither passed. That version could
+   not distinguish the two statuses, and neither response body was logged.
+
+## Reproduction and scope
+
+Use the Windows Job Object in `scripts/test_windows.py` with 10% CPU,
+1,920 MiB aggregate commit and one build or test job at a time. Run
+`scripts/build-windows-app.ps1 -WithRuntime -NativeDrive` and check
+the staged interpreter with `scripts/check_runtime.py`. Use the same
+reviewed standalone launcher for comparisons. The offline command was
+
+```powershell
+& bridge/.venv/Scripts/python.exe -I -B qa/bench_cloud_handoff.py --exe src-tauri/target/release/vayun.exe --mcp build/launcher/vayun-mcp.exe --expect rust --out build/unused-report.json
+```
+
+Choose an unused output path for every trial. Keep an additional pause
+between probes. Do not treat the wall time of the test process as the
+startup benchmark. The OpenAI check is separate and requires explicit
+authorization for each potential charge. It is never part of this command.
+The probe takes `--live-openai`, an explicitly chosen `--model` and
+the same file arguments as the offline check, without `--expect`.
+Do not reuse the one-off credential arrangement from this session.
+
+The [guarded job ledger](jobs.csv) includes intentionally failing tests
+and intermediate diagnostics. A successful job indicates completion of
+that command. The two timing limits use the samples above. No test
+disabled antivirus, created an exclusion or cleared the file cache.
+
+- `npm run typecheck` and `npm run test -- --maxWorkers=1` passed with
+  1,347 UI tests.
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test mcp_mode --test update --test doctor --test voice_setup --no-fail-fast -- --test-threads=1`
+  passed 624 library tests and 65 integration tests. Six library tests
+  were ignored by default. Both synthetic Windows OCR tests and the
+  staged `input_settings` check passed separately. The remaining manual
+  timing, packaged voice comparison, real audio and Qwen replay checks
+  were outside this task. The library tests and `cargo clippy --locked
+  --manifest-path src-tauri/Cargo.toml -- -D warnings` also passed
+  after splitting the two HTTP failure categories.
+- `python -B -m unittest discover -s scripts/tests` ran 229 tests,
+  including 5 shutdown and profile checks. 39 were skipped.
+- `python -B -m pytest -q -m 'not live' bridge/tests` completed with
+  5,858 passed, 204 skipped, 3 deselected, 3 expected failures and
+  2,792 warnings. These include dependency deprecations.
+- The native Windows release build and staged runtime checks passed.
+  The Windows equivalents of the suites in `scripts/test.sh` ran
+  individually. No real desktop input, other cloud providers, other
+  operating systems or long-duration soak checks were exercised.
+  Packaging, default selection and installation are gated on a successful
+  live Handoff. No live default or installed upgrade is claimed.
+
+Peak committed memory for the largest guarded job was 1,552.5 MiB.
+The regression tests for the exit probe, terminal-event delivery, remote
+connection budget and failure categories were run before each fix and
+confirmed after it. Both OpenAI checks failed. With the initial scope of
+two attempts exhausted, subsequent error handling changes were verified
+offline only. They cannot recover the missing HTTP status retroactively.

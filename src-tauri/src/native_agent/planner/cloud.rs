@@ -12,7 +12,8 @@ fn rejection(status: u16) -> &'static str {
     match status {
         400 | 422 => "The cloud provider rejected the request format for this model.",
         401 => "The cloud provider rejected the task key.",
-        403 | 404 => "The selected cloud model is unavailable to this account.",
+        403 => "The cloud provider denied access (HTTP 403).",
+        404 => "The cloud model or endpoint was not found (HTTP 404).",
         408 | 504 => "The cloud request timed out.",
         429 => "The cloud provider reported a rate or quota limit.",
         500..=599 => "The cloud provider reported a server error.",

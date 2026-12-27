@@ -216,10 +216,14 @@ interface and JSON output. See [destinations and data](privacy.md#optional-rust-
 
 One worker owns the request, deadline and action history. The budget is
 16 turns, 45 seconds per turn, 240 seconds per plan and 16 KiB per reply.
+The connection timeout is 3 seconds for loopback and 15 seconds for
+hosted HTTPS, within the same turn. A denial (403) and missing resource
+(404) produce separate fixed messages. Provider error bodies stay out
+of task events. A text-only task may finish without a desktop action.
 Each reply must contain one proposal or a final answer. The driver requires
 a fresh read of the named app for input. A later read is mandatory before
-another input or a final answer. Changing providers, enabling Private
-mode or disabling MCP cancels the cloud task. There is no automatic
+another input or a final answer. Changing providers or the active task
+key, enabling Private mode or disabling MCP cancels the cloud task. There is no automatic
 fallback to a second worker after admission.
 
 Cloud planning without the preview flag, other modes for non-Demo models,
@@ -230,8 +234,9 @@ the same app. An interruption with no safe checkpoint ends the task.
 An attempted change of goal during a task is declined. The user can
 review the existing task before resuming or stop and submit a new one.
 The planners see captions, so they cannot assess visual completion.
-See [the local checks](../qa/status-handoff/README.md) and
-[cloud preflight and startup measurements](../qa/cold-cloud/README.md).
+See [the local checks](../qa/status-handoff/README.md),
+[cloud preflight and startup measurements](../qa/cold-cloud/README.md)
+and [the follow-up Windows and OpenAI checks](../qa/cloud-default/README.md).
 
 ### Windows foreground Agent preview
 
