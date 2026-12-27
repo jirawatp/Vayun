@@ -277,8 +277,8 @@ from the plan can also trigger it. When Vayun shows the warning
 locally, the full question must be reviewed before approval. Private
 requests retain their local-only route. The existing client approval
 setting still applies to ordinary Drive. A negative classification or
-`risky=false` cannot suppress the question. The same principle applies
-to the Rust Demo Drive simulation. The scripted overlay is separate.
+`risky=false` cannot suppress the question for a real native input.
+The simulated worker follows the Demo settings described below.
 
 For a numbered target, the label comes from a previously approved,
 unambiguous OCR observation. A visual line has no known control role.
@@ -308,14 +308,32 @@ keep their previous routes. Handoff has an independent selection rule.
 The app never replays a rejected or interrupted action through a different backend.
 
 On Windows, eligible MCP sessions with the Demo model or `VAYUN_FAKE=1`
-use the Rust simulator by default when Confirm All is on at admission.
-With Confirm All off, the Python simulator retains its selective approval
-policy. Set `VAYUN_NATIVE_DEMO_DRIVE=1` to use Rust and ask on every
-simulated input in either case. Set `VAYUN_NATIVE_DEMO_DRIVE=0` to use
-the previous simulator. The broader Drive switches and exclusions still
-apply. The Rust simulator refuses untargeted typing and keys. After an
-interrupted simulated input, complete an observation of the affected app
-or the desktop before submitting another input.
+use the Rust simulator with the current confirmation settings. Changing
+the settings cancels a pending question or simulated operation. It never
+answers a question or resumes a pause. Confirm All asks before each
+simulated input. With just risk checks enabled, a flagged step, a risky
+title or command, or an untargeted pointer operation asks for confirmation.
+The simulator refuses untargeted typing and keys. Its only output is a
+description. It cannot send input or obtain a desktop connection.
+
+A repeated input needs a fresh, complete observation covering it unless
+the simulator independently requires a separate confirmation. A step
+flag alone cannot make a repeat eligible. Focus changes, pointer movement
+and interrupted inputs keep their existing observation checks. Set
+`VAYUN_NATIVE_DEMO_DRIVE=1` to keep asking for every simulated input even
+after a settings update. Set `VAYUN_NATIVE_DEMO_DRIVE=0` to use the previous
+simulator. The broader Drive switches and exclusions still apply.
+See the [selective simulation comparison](../qa/windows-runtime/selective-drive.md).
+
+When an approved native Drive read of a named app returns an explicit
+verification or rate limit prompt in its text, the task pauses. A numeric
+Retry-After delay blocks early Resume. Finishing the wait cannot resume
+the session or retry a step. After the user resumes, the next operation
+must be a separately approved full observation of the same app. A missing
+OCR result or an image alone cannot clear this check. A still-visible
+notice pauses the task again. This also covers one-app Private Drive.
+Plain images are opaque and the detector only recognizes specific English
+and Thai text. It does not guarantee detection on all screens.
 
 The release worker uses the packaged driver under `bridge/runtime`. A
 debug checkout without that directory can load the same driver directly

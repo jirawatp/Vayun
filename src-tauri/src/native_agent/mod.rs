@@ -2,6 +2,7 @@
 pub(crate) mod app_notes;
 mod commitment;
 mod desktop;
+mod drive_notice;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]

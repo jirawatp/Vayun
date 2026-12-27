@@ -383,6 +383,9 @@ fn risk_flags_and_words_warn_without_granting_permission_or_echoing_typed_words(
         assert_eq!(prompts[0]["step_id"], id);
         let question = prompts[0]["question"].as_str().unwrap();
         assert_eq!(question.starts_with("Potentially sensitive action."), warn);
+        if id == "long" {
+            assert!(question.contains(&long_title));
+        }
         assert_eq!(prompts[0]["id"].as_str().unwrap().starts_with("native-visual-"), warn);
         assert!(question.contains("Allow this simulated action?"));
         assert!(!question.contains("submit"));
@@ -395,6 +398,176 @@ fn risk_flags_and_words_warn_without_granting_permission_or_echoing_typed_words(
         assert_eq!(denied[1]["outcome"], "not_run");
         assert!(engine.demo_timeout().is_none() && !engine.has_driver());
     }
+}
+
+fn simulated_profile(mode: &str) -> (session::Engine<impl Fn(String)>, Events) {
+    let out: Events = Arc::default();
+    let sink = out.clone();
+    let launch = Invocation {
+        args: vec![
+            "--native-agent".into(),
+            "--fake".into(),
+            "--demo-drive".into(),
+            format!("--demo-policy={mode}"),
+        ],
+        cwd: Default::default(),
+        program: Default::default(),
+        env: Vec::new(),
+    };
+    let mut engine = session::Engine::new(launch, move |line| {
+        sink.lock().unwrap().push(parse_json(line.as_bytes()).unwrap())
+    });
+    engine.accept(drive(), &token());
+    take(&out);
+    (engine, out)
+}
+
+fn input_policy(all: bool, risky: bool) -> Value {
+    json!({"dir":"command","type":"input_settings","confirm_all":all,"confirm_risky":risky,"pause_on_input":true})
+}
+
+#[test]
+fn demo_drive_selective_checks_the_raw_title_global_input_and_code_before_simulating() {
+    let (mut engine, out) = simulated_profile("risky");
+    let click = r#"computer.app("Demo").element(1).click()"#;
+    let long = format!("{}\nDelete", "a".repeat(728));
+    for (id, title, code, risky) in [
+        ("flag", "Check", click, true),
+        ("global", "Check", "computer.click(at=(20, 30))", false),
+        ("title", "Delete", click, false),
+        ("long", &long[..], click, false),
+        ("typed", "Check", r#"computer.app("Demo").type_text("submit")"#, false),
+    ] {
+        let mut request = step(id, code);
+        request["risky"] = json!(risky);
+        request["title"] = json!(title);
+        engine.accept(request, &token());
+        let events = take(&out);
+        assert_eq!(events[0]["type"], "confirm", "{id}");
+        assert!(!events[0]["question"].as_str().unwrap().contains("submit"));
+        engine.accept(answer(&events[0]["id"], false), &token());
+        assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
+    }
+    // Declining a risky step does not record an input or authorize another.
+    engine.accept(step("ordinary", click), &token());
+    assert_eq!(take(&out)[0]["type"], "step");
+    engine.advance_demo(after_demo_step());
+    let reply = take(&out).pop().unwrap();
+    assert_eq!(reply["outcome"], "ran");
+    assert!(reply["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Demo: nothing was clicked."));
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn demo_drive_requires_observation_for_a_repeat_even_after_policy_change() {
+    let (mut engine, out) = simulated_profile("all");
+    let click = r#"computer.app("Demo").element(1).click()"#;
+    engine.accept(step("first", click), &token());
+    let prompt = take(&out).pop().unwrap();
+    assert_eq!(prompt["type"], "confirm");
+    engine.accept(answer(&prompt["id"], true), &token());
+    engine.advance_demo(after_demo_step());
+    assert_eq!(take(&out).last().unwrap()["outcome"], "ran");
+    engine.accept(input_policy(false, true), &token());
+    take(&out);
+    for (id, code) in [
+        ("dup", click),
+        ("hint", click),
+        ("equiv", r#"computer.app('Demo').element(1).click()"#),
+    ] {
+        let mut request = step(id, code);
+        request["risky"] = json!(id == "hint");
+        engine.accept(request, &token());
+        let reply = take(&out).pop().unwrap();
+        assert_eq!(reply["outcome"], "not_run");
+        assert!(reply["note"].as_str().unwrap().contains("already sent"), "{id}");
+    }
+    let mut explicit = step("explicit", click);
+    explicit["title"] = json!("Delete");
+    engine.accept(explicit, &token());
+    let prompt = take(&out).pop().unwrap();
+    assert_eq!(prompt["type"], "confirm");
+    engine.accept(answer(&prompt["id"], false), &token());
+    take(&out);
+    for (id, read) in [
+        ("other", r#"computer.app("Other").read()"#),
+        ("partial", r#"computer.app("Demo").read(full=False)"#),
+    ] {
+        engine.accept(step(id, read), &token());
+        engine.advance_demo(after_demo_step());
+        assert_eq!(take(&out).last().unwrap()["outcome"], "ran");
+        engine.accept(step(&format!("repeat-{id}"), click), &token());
+        assert_eq!(take(&out)[0]["outcome"], "not_run");
+    }
+    engine.accept(step("cover", r#"computer.app("Demo").read()"#), &token());
+    engine.advance_demo(after_demo_step());
+    assert_eq!(take(&out).last().unwrap()["outcome"], "ran");
+    engine.accept(step("again", click), &token());
+    assert_eq!(take(&out)[0]["type"], "step");
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn demo_drive_settings_invalidate_prompts_and_pending_simulations_without_resuming() {
+    let click = r#"computer.app("Demo").element(1).click()"#;
+    let (mut engine, out) = simulated_profile("all");
+    engine.accept(step("first", click), &token());
+    let prompt = take(&out).pop().unwrap();
+    engine.accept(input_policy(false, false), &token());
+    assert_eq!(take(&out)[0]["outcome"], "not_run");
+    engine.accept(answer(&prompt["id"], true), &token());
+    assert!(take(&out).is_empty() && engine.demo_timeout().is_none());
+    let mut marked = step("next", click);
+    marked["risky"] = json!(true);
+    engine.accept(marked, &token());
+    assert_eq!(take(&out)[0]["type"], "step");
+    engine.accept(input_policy(true, true), &token());
+    assert_eq!(take(&out)[0]["outcome"], "not_run");
+    engine.advance_demo(after_demo_step());
+    assert!(take(&out).is_empty());
+    engine.accept(step("unknown", click), &token());
+    assert!(take(&out)[0]["note"].as_str().unwrap().contains("uncertain"));
+    engine.accept(step("check", "computer.read()"), &token());
+    engine.advance_demo(after_demo_step());
+    take(&out);
+    engine.accept(step("now", click), &token());
+    assert_eq!(take(&out)[0]["type"], "confirm");
+    engine.accept(json!({"type":"pause","task":"t"}), &token());
+    engine.accept(input_policy(false, false), &token());
+    take(&out);
+    engine.accept(step("paused", click), &token());
+    assert_eq!(take(&out)[0]["outcome"], "not_run");
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn demo_drive_invalid_profiles_or_incomplete_settings_stay_strict() {
+    for (mode, msg) in [
+        ("unexpected", input_policy(false, false)),
+        (
+            "off",
+            json!({"dir":"command","type":"input_settings","confirm_all":false}),
+        ),
+        (
+            "off",
+            json!({"type":"input_settings","confirm_all":false,"confirm_risky":false,"pause_on_input":true}),
+        ),
+    ] {
+        let (mut engine, out) = simulated_profile(mode);
+        engine.accept(msg, &token());
+        engine.accept(step("one", r#"computer.app("Demo").element(1).click()"#), &token());
+        assert_eq!(take(&out).last().unwrap()["type"], "confirm");
+        assert!(!engine.has_driver());
+    }
+    let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+    engine.accept(drive(), &token());
+    engine.accept(input_policy(false, false), &token());
+    engine.accept(step("fixed", r#"computer.app("Demo").element(1).click()"#), &token());
+    assert_eq!(take(&out).last().unwrap()["type"], "confirm");
+    assert!(!engine.has_driver());
 }
 
 #[test]

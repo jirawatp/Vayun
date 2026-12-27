@@ -234,10 +234,44 @@ fn foreground_drive(settings: &Settings, demo: bool, policy: bool) -> bool {
     defer_bridge(settings, demo) && !settings.private_mode && !settings.background_input && !policy
 }
 
-// By default preserve the selected confirmation policy. An explicit 1
-// opts into always asking even when Confirm All is off. Unknown flags
-// and 0 select the previous bridge, independently of foreground Drive.
+// The fixed-policy simulator always asks. Keep that contract for explicit
+// opt-in and comparisons with the original Confirm All worker.
 pub(crate) fn scripted_drive(
+    settings: &Settings,
+    fake: bool,
+    policy: bool,
+    enabled: Option<&std::ffi::OsStr>,
+) -> Option<Invocation> {
+    if enabled.is_none() && !settings.confirm_all {
+        return None;
+    }
+    demo_drive_base(settings, fake, policy, enabled)
+}
+
+// Only the normal Settings route may follow changes during a task. A
+// forced 1 stays strict, and 0 or an unknown flag retains the rollback.
+pub(crate) fn demo_drive_profile(
+    settings: &Settings,
+    fake: bool,
+    policy: bool,
+    enabled: Option<&std::ffi::OsStr>,
+) -> Option<Invocation> {
+    if enabled.is_some() {
+        return scripted_drive(settings, fake, policy, enabled);
+    }
+    let mut launch = demo_drive_base(settings, fake, policy, None)?;
+    let mode = if settings.confirm_all {
+        "all"
+    } else if settings.confirm_risky {
+        "risky"
+    } else {
+        "off"
+    };
+    launch.args.push(format!("--demo-policy={mode}"));
+    Some(launch)
+}
+
+fn demo_drive_base(
     settings: &Settings,
     fake: bool,
     policy: bool,
@@ -245,7 +279,6 @@ pub(crate) fn scripted_drive(
 ) -> Option<Invocation> {
     if !cfg!(all(windows, feature = "native-drive"))
         || !native_drive_enabled(enabled)
-        || (enabled.is_none() && !settings.confirm_all)
         || !settings.mcp_enabled
         || !(fake || settings.model.is_demo())
         || policy
@@ -323,7 +356,7 @@ fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
     let demo = demo_from_env();
     let policy = std::env::var_os("VAYUN_TASK_POLICY").is_some();
     if demo || settings.model.is_demo() {
-        return scripted_drive(
+        return demo_drive_profile(
             &settings,
             demo,
             policy,
@@ -3187,6 +3220,32 @@ mod tests {
     }
 
     #[test]
+    fn demo_drive_follows_local_settings_only_in_the_simulator() {
+        let demo = Settings { mcp_enabled: true, ..Settings::default() };
+        for (confirm_all, confirm_risky, expected) in [
+            (true, true, "all"), (true, false, "all"), (false, true, "risky"), (false, false, "off"),
+        ] {
+            let profile = Settings { confirm_all, confirm_risky, ..demo.clone() };
+            let select = |flag| demo_drive_profile(&profile, false, false, flag);
+            for flag in ["0", "", "true", "unknown"] {
+                assert!(select(Some(flag.as_ref())).is_none());
+            }
+            assert!(demo_drive_profile(&profile, false, true, None).is_none());
+            let launch = select(None);
+            assert_eq!(launch.is_some(), cfg!(all(windows, feature = "native-drive")));
+            if let Some(launch) = launch {
+                assert!(crate::native_agent::selected(&launch));
+                assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
+                assert_eq!(&launch.args[..3], ["--native-agent", "--fake", "--demo-drive"]);
+                assert_eq!(launch.args[3..], [format!("--demo-policy={expected}")]);
+                assert_eq!(select(Some("1".as_ref())).unwrap().args, launch.args[..3]);
+            }
+        }
+        let real = Settings { mcp_enabled: true, confirm_all: false, ..configured_model() };
+        assert!(demo_drive_profile(&real, false, false, None).is_none());
+    }
+
+    #[test]
     fn scripted_drive_has_a_separate_rollback_and_no_real_target() {
         let demo = Settings { mcp_enabled: true, ..Settings::default() };
         let real = Settings { mcp_enabled: true, ..configured_model() };
@@ -3217,6 +3276,7 @@ mod tests {
         ] {
             assert!(scripted_drive(&excluded, true, false, enabled).is_none());
             assert!(scripted_drive(&excluded, true, false, None).is_none());
+            assert!(demo_drive_profile(&excluded, true, false, None).is_none());
         }
         for (settings, forced) in [(demo, false), (real, true)] {
             let selected = scripted_drive(&settings, forced, false, None);

@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 use std::sync::{atomic::Ordering, Arc};
 
-fn reference_bridge() -> Invocation {
+fn reference_bridge(selective: bool) -> Invocation {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = manifest.join("target/release/bridge");
     assert!(dir.is_absolute() && !dir.join(".venv").exists());
@@ -26,9 +26,10 @@ fn reference_bridge() -> Invocation {
     let mut launch = Invocation::bridge(&dir, true, true);
     assert!(launch.program == dir.join("runtime/python.exe") && launch.cwd == dir);
     assert_eq!(launch.args, ["-B", "-s", "-E", "-m", "openskydive_bridge", "--fake"]);
-    launch
-        .args
-        .extend(["--step-delay", "1", "--confirm-all"].map(str::to_owned));
+    launch.args.extend(["--step-delay", "1"].map(str::to_owned));
+    if !selective {
+        launch.args.push("--confirm-all".into());
+    }
     launch.env = vec![
         ("VAYUN_PROVIDER".into(), "demo".into()),
         ("VAYUN_BAR".into(), "1".into()),
@@ -54,12 +55,13 @@ fn simulated_drive() {
     exercise(true);
 }
 
-fn drive_request(task: &str, index: usize, id: &Value) -> Value {
+fn drive_request(task: &str, index: usize, id: &Value, selective: bool) -> Value {
+    let declined = if selective { "Delete" } else { "Check" };
     let mut event = match index {
         0 => json!({"type":"drive", "text":"Check Demo", "mode":"act"}),
         1 | 6 => json!({"type":"step", "id":format!("{task}-{index}"), "title":"Looking at Demo",
                        "code":r#"computer.app("Demo").read()"#}),
-        2 => json!({"type":"step", "id":format!("{task}-skip"), "title":"Check",
+        2 => json!({"type":"step", "id":format!("{task}-skip"), "title":declined,
                    "code":r#"computer.app("Demo").element(2).click()"#}),
         3 => {
             assert!(id.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128));
@@ -67,7 +69,9 @@ fn drive_request(task: &str, index: usize, id: &Value) -> Value {
         }
         4 => json!({"type":"pause"}),
         5 => json!({"type":"resume"}),
-        7 => json!({"type":"finish", "summary":"Checked Demo"}),
+        7 if selective => json!({"type":"step", "id":format!("{task}-ordinary"), "title":"Check",
+                                "code":r#"computer.app("Demo").element(1).click()"#}),
+        7 | 8 => json!({"type":"finish", "summary":"Checked Demo"}),
         _ => unreachable!(),
     };
     event["dir"] = json!("command");
@@ -96,14 +100,20 @@ fn exercise(drive: bool) {
         assert!(std::env::var_os(key).as_deref() == Some(home.as_os_str()));
     }
     let dictation = std::env::var_os("VAYUN_BENCH_DICTATION").is_some_and(|v| v == "1");
+    let selective = std::env::var_os("VAYUN_BENCH_SELECTIVE").is_some_and(|v| v == "1");
+    assert!(!selective || (drive && !portable));
     assert!(!dictation || !portable);
-    let settings = Settings {
+    let mut settings = Settings {
         mic_on: dictation,
         voice_source: dictation.then_some(crate::settings::VoiceSource::Dictation),
         mcp_enabled: drive,
         ..Settings::default()
     };
     assert!(settings.model.is_demo() && settings.confirm_all);
+    if selective {
+        assert!(settings.confirm_risky);
+        settings.confirm_all = false;
+    }
     assert!(!portable || (!drive && !reference));
     let agent = Agent::new(
         move || {
@@ -114,7 +124,7 @@ fn exercise(drive: bool) {
                 return launch;
             }
             assert!(reference, "forbidden process fallback");
-            let mut launch = reference_bridge();
+            let mut launch = reference_bridge(selective);
             if drive {
                 launch.env.clear();
             }
@@ -131,17 +141,29 @@ fn exercise(drive: bool) {
         agent
     } else if drive {
         agent.with_drive(move || {
+            let select = if selective {
+                crate::app::demo_drive_profile
+            } else {
+                crate::app::scripted_drive
+            };
             if reference {
                 if dictation {
-                    assert!(crate::app::scripted_drive(&settings, false, false, None).is_none());
+                    assert!(select(&settings, false, false, None).is_none());
                 }
                 return None;
             }
             let profile = crate::app::foreground_profile(settings.clone(), || false);
-            let launch = crate::app::scripted_drive(&profile, false, false, None).expect("no native Demo Drive");
+            let launch = select(&profile, false, false, None).expect("no native Demo Drive");
             assert!(crate::native_agent::selected(&launch));
             assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
-            assert_eq!(launch.args, ["--native-agent", "--fake", "--demo-drive"]);
+            if selective {
+                assert_eq!(
+                    launch.args,
+                    ["--native-agent", "--fake", "--demo-drive", "--demo-policy=risky"]
+                );
+            } else {
+                assert_eq!(launch.args, ["--native-agent", "--fake", "--demo-drive"]);
+            }
             Some(launch)
         })
     } else {
@@ -171,14 +193,14 @@ fn exercise(drive: bool) {
     marker("READY", reference);
     for n in 0..3 {
         let task = format!("a{n}");
-        let commands = if drive { 8 } else { 3 };
+        let commands = if drive { 8 + usize::from(selective) } else { 3 };
         for index in 0..commands {
             let mut line = String::new();
             input.by_ref().take(2048).read_line(&mut line).unwrap();
             assert!(line.ends_with('\n'));
             let request: Value = serde_json::from_str(&line).expect("invalid benchmark command");
             let expected = if drive {
-                drive_request(&task, index, &request["id"])
+                drive_request(&task, index, &request["id"], selective)
             } else if index == 0 {
                 json!({"dir":"command", "type":"start", "task":task, "mode":"act",
                        "text":"Export this report as a PDF"})

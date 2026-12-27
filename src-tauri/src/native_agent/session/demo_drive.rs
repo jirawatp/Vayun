@@ -9,6 +9,69 @@ const FOCUS: &str = "Not run: focus may have changed. Use observe to check where
 const UNTARGETED: &str = "No verified foreground target. Use a named app for this simulated key or text step.";
 const UNKNOWN: &str = "Not run: the previous result is uncertain. Use observe to check what happened before acting.";
 
+const REPEATED: &str = "Not run: this input was already sent. Use observe to check its effect before repeating it.";
+
+// Only a keyless, in-process Demo Drive admitted by Core can follow the
+// simulator settings. No task, step or answer can opt a worker into it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Policy {
+    Fixed,
+    All,
+    Risky,
+    Off,
+}
+
+impl Policy {
+    pub(super) fn new(launch: &Invocation) -> Self {
+        if !launch.program.as_os_str().is_empty()
+            || !launch.cwd.as_os_str().is_empty()
+            || !launch.env.is_empty()
+            || launch.args.len() != 4
+            || launch.args[..3] != ["--native-agent", "--fake", "--demo-drive"]
+        {
+            return Self::Fixed;
+        }
+        match launch.args[3].as_str() {
+            "--demo-policy=all" => Self::All,
+            "--demo-policy=risky" => Self::Risky,
+            "--demo-policy=off" => Self::Off,
+            _ => Self::Fixed,
+        }
+    }
+
+    pub(super) fn update(&mut self, msg: &Value) {
+        if *self == Self::Fixed {
+            return;
+        }
+        *self = match (msg["confirm_all"].as_bool(), msg["confirm_risky"].as_bool()) {
+            (Some(false), Some(risky)) if msg["dir"] == "command" && msg["pause_on_input"].is_boolean() => {
+                if risky {
+                    Self::Risky
+                } else {
+                    Self::Off
+                }
+            }
+            _ => Self::All,
+        };
+    }
+
+    // Individual confirmation is determined independently of the
+    // per-step hint, just like Authorizer.asks in the reference worker.
+    fn individual(self, msg: &Value, source: &str, op: &Operation) -> bool {
+        use super::super::commitment::risky_words;
+        match self {
+            Self::Fixed | Self::All => true,
+            Self::Off => false,
+            Self::Risky => {
+                op.data.get("app").is_none()
+                    || msg["title"].as_str().is_none_or(risky_words)
+                    || risky_words(&op.code)
+                    || (source != op.code && risky_words(source))
+            }
+        }
+    }
+}
+
 fn observation(action: &Value) -> bool {
     action["kind"] == READ
         && action.get("element").is_none()
@@ -45,10 +108,11 @@ struct Pending {
 #[derive(Default)]
 pub(super) struct Demo {
     pending: Option<Pending>,
-    // Only retain task-local hashes for targets whose focus or position
-    // changed. Each repeat still requires a distinct confirmation.
+    // Bound by the task's step limit. Never retain typed text to detect
+    // retries. Remember dispatches even before the policy changes.
     salt: RandomState,
     targets: HashMap<Target, Changes>,
+    sent: HashMap<u64, Target>,
     uncertain: Option<Target>,
 }
 
@@ -90,9 +154,11 @@ impl Demo {
         // A read interrupted before its reply cannot verify a target.
         if let Effect::Observation(target) = pending.effect {
             if target == Target::Desktop {
+                self.sent.clear();
                 self.targets.clear();
                 self.uncertain = None;
             } else {
+                self.sent.retain(|_, app| *app != Target::Desktop && *app != target);
                 self.targets.remove(&Target::Desktop);
                 self.targets.remove(&target);
                 if self.uncertain == Some(Target::Desktop) || self.uncertain == Some(target) {
@@ -112,7 +178,7 @@ impl Demo {
         }
     }
 
-    fn record(&mut self, action: &Value) -> Effect {
+    fn record(&mut self, action: &Value, code: &str) -> Effect {
         let target = action["app"]
             .as_str()
             .map_or(Target::Desktop, |s| Target::App(self.salt.hash_one(s.to_lowercase())));
@@ -128,6 +194,7 @@ impl Demo {
             }
             _ => {}
         }
+        self.sent.insert(self.salt.hash_one(code), target);
         Effect::Input(target)
     }
 }
@@ -167,7 +234,7 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             return self.refuse(task, Some(id), INVALID);
         };
-        let title = self.scrubber.text(field(msg, "title", 256).unwrap_or("Demo step"));
+        let title = self.scrubber.text(field(msg, "title", 180 * 4).unwrap_or("Demo step"));
         let read = matches!(data["kind"].as_str(), Some(READ | LIST));
         if !read && task.mode != "act" {
             self.preview(task, Some(id), &title);
@@ -186,7 +253,14 @@ impl<F: Fn(String)> Engine<F> {
         if read {
             return self.execute(task, op, cancelled);
         }
-        // Even a negative match still asks before every simulated input.
+        let individual = self.demo_policy.individual(msg, source, &op);
+        if !individual && demo.sent.contains_key(&demo.salt.hash_one(&op.code)) {
+            return self.refuse(task, Some(id), REPEATED);
+        }
+        let marked = self.demo_policy == Policy::Risky && msg.get("risky").is_some_and(|v| v != false);
+        if self.fake && !individual && !marked {
+            return self.execute(task, op, cancelled);
+        }
         let warning = caution(Some(msg), &op.code, false);
         let question = format!("{warning}Allow this simulated action? {}", op.title);
         self.confirmation(task, Approval::Operation(op), question)
@@ -206,7 +280,7 @@ impl<F: Fn(String)> Engine<F> {
         let text = self
             .scrubber
             .text(&format!("Demo: nothing was clicked. Would have run:\n{}", op.code));
-        let effect = demo.record(&op.data);
+        let effect = demo.record(&op.data, &op.code);
         demo.pending = Some(Pending {
             effect,
             id,

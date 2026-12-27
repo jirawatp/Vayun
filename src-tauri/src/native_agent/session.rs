@@ -4,6 +4,7 @@ mod demo_drive;
 mod follow_up;
 #[cfg(test)]
 mod private_drive_tests;
+mod review;
 mod steering;
 #[cfg(test)]
 mod visual_tests;
@@ -97,6 +98,7 @@ struct Task {
     guided: usize,
     changes: steering::Changes,
     notes: Option<Box<Value>>,
+    review: Option<Box<review::Review>>,
     seen: HashSet<String>,
     paused: bool,
     waiting: Option<Prompt>,
@@ -149,6 +151,7 @@ pub(super) struct Engine<F> {
     pub(super) key_available: fn(&str) -> bool,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
+    demo_policy: demo_drive::Policy,
     // Consume a mode only once, even on malformed follow-ups.
     follow_mode: bool,
     // A private Drive keeps its original one-app selection for its
@@ -178,6 +181,7 @@ impl<F: Fn(String)> Engine<F> {
             local_bar: None,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
+            demo_policy: demo_drive::Policy::new(&invocation),
             invocation,
             fake,
             ui_demo_confirm_all,
@@ -500,8 +504,11 @@ impl<F: Fn(String)> Engine<F> {
             );
             return;
         }
-        if kind == "input_settings" && self.ui_demo_confirm_all.is_some() {
-            self.ui_demo_confirm_all = Some(msg["confirm_all"] != false);
+        if kind == "input_settings" {
+            self.demo_policy.update(&msg);
+            if self.ui_demo_confirm_all.is_some() {
+                self.ui_demo_confirm_all = Some(msg["confirm_all"] != false);
+            }
         }
         if kind == "private_mode" {
             // Only a fresh invocation may change or release the one-app scope.
@@ -544,6 +551,13 @@ impl<F: Fn(String)> Engine<F> {
             }
             self.task = Some(task);
             return;
+        }
+        if kind == "resume" && task.paused {
+            if let Some(reason) = task.review.as_ref().and_then(|review| review.blocked(Instant::now())) {
+                self.event(&task, "paused", json!({"reason":reason,"resumable":true}));
+                self.task = Some(task);
+                return;
+            }
         }
         let keep = match kind {
             "input_settings" if (self.visual() || self.scoped_drive) && msg["pause_on_input"] == false => {
@@ -718,6 +732,7 @@ impl<F: Fn(String)> Engine<F> {
             guided: 0,
             changes: Default::default(),
             notes: notes.unwrap_or_default(),
+            review: None,
             seen: HashSet::new(),
             paused: false,
             waiting: None,
@@ -944,6 +959,15 @@ impl<F: Fn(String)> Engine<F> {
         let source = msg["code"].as_str().unwrap_or("");
         if matches!(task.route, Route::DemoDrive(_)) {
             return self.simulated_step(task, msg, id, source, cancelled);
+        }
+        if let Some(review) = &task.review {
+            // No list, image-only step, window guard or different app may
+            // clear the review. Ask for this read just like any other.
+            let Some(data) = action::decode(source).filter(|data| review.covers(data) && self.within_scope(data))
+            else {
+                return self.refuse(task, Some(id), review::LOOK);
+            };
+            return self.offer(task, Some(id.into()), Some(msg), data, cancelled);
         }
         if self.scoped_drive {
             // Only the parsed, single named app grammar. Never accept
@@ -1288,6 +1312,12 @@ impl<F: Fn(String)> Engine<F> {
             return self.interrupted_result(task, id);
         }
         if op.data["kind"] == READ && !self.fake {
+            if task.drive() && !target.is_empty() {
+                if let Some(note) = self.review_read(task, target, &content) {
+                    self.reply(id, "ran", &note, content);
+                    return true;
+                }
+            }
             task.observation = Some((target.into(), Instant::now()));
         }
         self.simple(task, "thinking");

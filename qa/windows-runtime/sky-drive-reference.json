@@ -1,0 +1,185 @@
+{
+  "variant": "reference",
+  "process_create_ms": 9.954,
+  "ready_ms": 36.5988,
+  "first_request_at_ms": 36.6027,
+  "first_request_ms": {
+    "first_response": 442.0293,
+    "first_step": 468.3013,
+    "done": 3583.5681,
+    "read_ms": [
+      1025.0828,
+      1017.2498
+    ],
+    "refusal_ms": 32.4448,
+    "pause_resume_ms": 33.0874,
+    "finish_ms": 16.098,
+    "ordinary_click_ms": 1017.5514
+  },
+  "totals": {
+    "processes": 4,
+    "threads": 17,
+    "handles": 511,
+    "cpu_ms": 671.875,
+    "private": 31891456,
+    "ws": 64262144,
+    "peak_ws_sum": 72585216,
+    "peak_commit_sum": 40792064,
+    "read_bytes": 4777861,
+    "write_bytes": 12543,
+    "driver": 0,
+    "capture_helper": 0,
+    "session_helper": 0,
+    "native_adapter": 0,
+    "python": 1,
+    "console": 2,
+    "work_ms": 9799.653
+  },
+  "cold_ms": {
+    "first_response": 478.63199999999995,
+    "first_step": 504.904,
+    "done": 3620.1708,
+    "read_ms": [
+      1025.0828,
+      1017.2498
+    ],
+    "refusal_ms": 32.4448,
+    "pause_resume_ms": 33.0874,
+    "finish_ms": 16.098,
+    "ordinary_click_ms": 1017.5514
+  },
+  "warm_ms": [
+    {
+      "first_response": 7.24,
+      "first_step": 24.6083,
+      "done": 3108.5814,
+      "read_ms": [
+        1000.6682,
+        1016.6383
+      ],
+      "refusal_ms": 32.9156,
+      "pause_resume_ms": 33.3736,
+      "finish_ms": 17.3137,
+      "ordinary_click_ms": 1000.4097
+    },
+    {
+      "first_response": 6.036,
+      "first_step": 24.2978,
+      "done": 3107.5035,
+      "read_ms": [
+        1018.2225,
+        1000.7342
+      ],
+      "refusal_ms": 31.8446,
+      "pause_resume_ms": 34.4814,
+      "finish_ms": 16.9695,
+      "ordinary_click_ms": 999.1957
+    }
+  ],
+  "warm_median_ms": {
+    "first_response": 6.638,
+    "first_step": 24.453049999999998,
+    "done": 3108.04245
+  },
+  "close_ms": 10.8918,
+  "snapshots": {
+    "cold": {
+      "processes": 4,
+      "threads": 17,
+      "handles": 511,
+      "cpu_ms": 578.125,
+      "private": 31891456,
+      "ws": 64262144,
+      "peak_ws_sum": 72585216,
+      "peak_commit_sum": 40792064,
+      "read_bytes": 4771535,
+      "write_bytes": 4205,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 2
+    },
+    "warm_1": {
+      "processes": 4,
+      "threads": 17,
+      "handles": 511,
+      "cpu_ms": 625.0,
+      "private": 31891456,
+      "ws": 64262144,
+      "peak_ws_sum": 72585216,
+      "peak_commit_sum": 40792064,
+      "read_bytes": 4774698,
+      "write_bytes": 8374,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 2
+    },
+    "warm_2": {
+      "processes": 4,
+      "threads": 17,
+      "handles": 511,
+      "cpu_ms": 671.875,
+      "private": 31891456,
+      "ws": 64262144,
+      "peak_ws_sum": 72585216,
+      "peak_commit_sum": 40792064,
+      "read_bytes": 4777861,
+      "write_bytes": 12543,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 2
+    }
+  },
+  "cpu_ms": {
+    "cold": 578.125,
+    "warm_1": 46.875,
+    "warm_2": 46.875
+  },
+  "counts": {
+    "command": {
+      "drive": 3,
+      "step": 12,
+      "answer": 3,
+      "pause": 3,
+      "resume": 3,
+      "finish": 3
+    },
+    "event": {
+      "thinking": 12,
+      "step": 9,
+      "confirm": 3,
+      "paused": 3,
+      "resumed": 3,
+      "done": 3
+    },
+    "reply": {
+      "step_result": 12
+    }
+  },
+  "leftover_processes": 0,
+  "launch_exit_code": 0,
+  "teardown": "Agent restart, job close and child wait",
+  "trace": "demo_drive_selective",
+  "verified_per_task": {
+    "mode": "act",
+    "reads": 2,
+    "declined_clicks": 1,
+    "pauses": 1,
+    "resumes": 1,
+    "summary": "Checked Demo",
+    "step_delay_ms": 1000,
+    "declined_title": "Delete",
+    "simulated_clicks_without_prompt": 1,
+    "confirm_all": false,
+    "confirm_risky": true
+  },
+  "dictation": true
+}

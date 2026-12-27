@@ -102,6 +102,81 @@ impl Fixture {
 }
 
 #[test]
+fn drive_pauses_on_verification_and_only_a_new_complete_read_of_the_same_app_clears_review() {
+    let mut f = Fixture::active("act");
+    let mut task = f.engine.task.take().unwrap();
+    task.observation = Some(("Notes".into(), Instant::now()));
+    let block = |text: &str| json!({"type":"text","text":text});
+    let note = f
+        .engine
+        .review_read(
+            &mut task,
+            "Notes",
+            &[block("1 visual Please verify you are human\n2 visual Private text")],
+        )
+        .unwrap();
+    assert!(task.paused && task.observation.is_none());
+    assert!(note.contains("Verification required") && !note.contains("Private text"));
+    f.engine.task = Some(task);
+    let trace = f.events.take();
+    assert_eq!(trace.len(), 1);
+    assert_eq!(trace[0]["type"], "paused");
+    assert!(!trace[0].to_string().contains("Private text"));
+    let read = "computer.app('Notes').read()";
+    assert_eq!(f.send(step("paused", read))[0]["outcome"], "not_run");
+    assert_eq!(f.send(json!({"type":"resume","task":"p"}))[0]["type"], "resumed");
+    for (id, code) in [
+        ("other", "computer.app('Mail').read()"),
+        ("image", "computer.app('Notes').read(view='image')"),
+        ("press", "computer.app('Notes').element(1).click()"),
+        ("partial", "computer.app('Notes').read(full=False)"),
+        ("list", "computer.list_apps()"),
+    ] {
+        let denied = f.send(step(id, code));
+        assert_eq!(denied[0]["outcome"], "not_run");
+        assert_eq!(denied[0]["note"], review::LOOK);
+    }
+    let id = f.question("retry", read);
+    f.send(deny(&id));
+    let mut task = f.engine.task.take().unwrap();
+    for response in ["Window image only", "Window 1, App: Notes; Visual: abc\nTree: full"] {
+        assert!(f.engine.review_read(&mut task, "Notes", &[block(response)]).is_some());
+        assert!(task.review.is_some() && task.observation.is_none());
+    }
+    assert!(f
+        .engine
+        .review_read(
+            &mut task,
+            "Notes",
+            &[block("Window 1, App: Notes; Visual: abc\nTree: full\n1 visual Done")]
+        )
+        .is_none());
+    assert!(task.review.is_none() && !task.paused && f.engine.desktop.is_none());
+}
+
+#[test]
+fn drive_retry_after_applies_across_settings_and_does_not_schedule_a_retry() {
+    let mut f = Fixture::active("act");
+    let mut task = f.engine.task.take().unwrap();
+    let blocked = [json!({"type":"text","text":"1 visual HTTP 429\n2 visual Retry-After: 3600"})];
+    let note = f.engine.review_read(&mut task, "Notes", &blocked).unwrap();
+    assert!(note.contains("Wait 3600 seconds"));
+    f.engine.task = Some(task);
+    f.events.take();
+    f.send(
+        json!({"dir":"command","type":"input_settings","pause_on_input":true,"confirm_all":true,"confirm_risky":true}),
+    );
+    let trace = f.send(json!({"type":"resume","task":"p"}));
+    assert_eq!(trace.len(), 1);
+    assert_eq!(trace[0]["type"], "paused");
+    assert!(trace[0]["reason"].as_str().unwrap().contains("Wait "));
+    let task = f.engine.task.as_ref().unwrap();
+    assert!(task.paused && task.waiting.is_none() && task.review.is_some());
+    assert_eq!(f.send(json!({"type":"stop","task":"p"}))[0]["type"], "stopped");
+    assert!(f.engine.task.is_none());
+}
+
+#[test]
 fn named_reads_need_a_new_local_prompt_in_every_mode() {
     for mode in ["act", "dry", "guide"] {
         let mut f = Fixture::active(mode);

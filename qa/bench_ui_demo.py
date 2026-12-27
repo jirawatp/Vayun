@@ -6,6 +6,8 @@ signal READY before Agent receives the first task. --python retains the
 standalone staged bridge baseline without a test host. Cold includes host
 creation. No cache flush or Tauri/WebView launch. Add --drive for the separate
 Demo Drive trace with two simulated reads, a refused click and pause/resume.
+With --drive --selective both workers ask about Delete, receive a refusal,
+then simulate one ordinary named click without a question after the last read.
 """
 
 import argparse
@@ -38,7 +40,9 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def command(home, variant, host, drive=False, portable=False, dictation=False):
+def command(home, variant, host, drive=False, portable=False, dictation=False, selective=False):
+    require(not selective or (drive and not portable and variant in ("reference", "rust")),
+            "--selective requires --drive and a hosted worker")
     # No inherited credentials, user profile, external commands or real driver path.
     env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
     env.update(dict.fromkeys(("TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA",
@@ -59,6 +63,8 @@ def command(home, variant, host, drive=False, portable=False, dictation=False):
     env["VAYUN_BENCH_UI_DEMO"] = variant
     if dictation:
         env["VAYUN_BENCH_DICTATION"] = "1"
+    if selective:
+        env["VAYUN_BENCH_SELECTIVE"] = "1"
     if portable:
         env["VAYUN_BENCH_PORTABLE"] = "1"
     test = "agent::demo_bench::simulated_drive" if drive else TEST
@@ -136,24 +142,27 @@ class Demo(Bridge):
 
 
 class DemoDrive(Bridge):
-    """No click is ever approved. Verify each backend's complete wire trace."""
+    """Always decline the question. Only the simulator handles the optional ordinary click."""
 
-    def __init__(self, process, variant):
+    def __init__(self, process, variant, selective=False):
         super().__init__(process)
         self.native = variant == "rust"
+        self.selective = selective
 
     async def read_demo(self, task, n):
-        step_id = f"{task}-{1 if n == 1 else 6}"
-        code = 'computer.app("Demo").read()'
+        return await self.simulated(task, n, f"{task}-{1 if n == 1 else 6}", "Looking at Demo",
+                                    'computer.app("Demo").read()')
+
+    async def simulated(self, task, n, step_id, title, code):
         start = perf_counter_ns()
-        await self.send("step", task, id=step_id, title="Looking at Demo", code=code)
-        await self.expect("step", task=task, title="Looking at Demo", n=n, dry=False)
+        await self.send("step", task, id=step_id, title=title, code=code)
+        await self.expect("step", task=task, title=title, n=n, dry=False)
         shown = perf_counter_ns()
         await self.expect("thinking", task=task)
         await self.expect("step_result", id=step_id, outcome="ran", note="", is_error=False,
                           content=[dict(type="text", text=f"Demo: nothing was clicked. Would have run:\n{code}")])
         duration = elapsed(start)
-        require(duration >= 950, "Missing simulated read delay")
+        require(duration >= 950, "Missing simulated step delay")
         return shown, duration
 
     async def run(self, index, start):
@@ -163,11 +172,13 @@ class DemoDrive(Bridge):
         first = elapsed(start)
         shown, before = await self.read_demo(task, 1)
         skip = f"{task}-skip"
+        title = "Delete" if self.selective else "Check"
+        warning = "Potentially sensitive action. " if self.selective else ""
+        question = f"{warning}Allow this simulated action? {title}" if self.native else f"{title}?"
         begun = perf_counter_ns()
-        await self.send("step", task, id=skip, title="Check", code='computer.app("Demo").element(2).click()')
-        prompt = await self.expect("confirm", task=task, step_id=skip,
-                                   question="Allow this simulated action? Check" if self.native else "Check?",
-                                   allow="Allow" if self.native else "Check")
+        await self.send("step", task, id=skip, title=title, code='computer.app("Demo").element(2).click()')
+        prompt = await self.expect("confirm", task=task, step_id=skip, question=question,
+                                   allow="Allow" if self.native else title)
         require(isinstance(prompt.get("id"), str) and 0 < len(prompt["id"]) <= 128, "Invalid question")
         await self.send("answer", task, id=prompt["id"], allow=False)
         if self.native:
@@ -185,25 +196,33 @@ class DemoDrive(Bridge):
             await self.expect("thinking", task=task)
         controls = elapsed(begun)
         _, after = await self.read_demo(task, 2)
+        extra = {}
+        if self.selective:
+            _, extra["ordinary_click_ms"] = await self.simulated(
+                task, 3, f"{task}-ordinary", "Check", 'computer.app("Demo").element(1).click()')
         begun = perf_counter_ns()
         await self.send("finish", task, summary="Checked Demo")
-        await self.expect("done", task=task, summary="Checked Demo", steps=2)
+        await self.expect("done", task=task, summary="Checked Demo", steps=3 if self.selective else 2)
         return dict(first_response=first, first_step=(shown - start) / 1_000_000, done=elapsed(start),
-                    read_ms=[before, after], refusal_ms=refusal, pause_resume_ms=controls, finish_ms=elapsed(begun))
+                    read_ms=[before, after], refusal_ms=refusal, pause_resume_ms=controls,
+                    finish_ms=elapsed(begun), **extra)
 
     def verify(self):
-        require(self.counts["command"] == dict(drive=3, step=9, answer=3, pause=3, resume=3, finish=3)
-                and self.counts["event"] == dict(thinking=15 if self.native else 9, step=6, confirm=3,
-                                                 paused=3, resumed=3, done=3)
-                and self.counts["reply"] == dict(step_result=9), "Unexpected totals in Demo Drive")
+        extra = 3 if self.selective else 0
+        require(self.counts["command"] == dict(drive=3, step=9 + extra, answer=3, pause=3, resume=3, finish=3)
+                and self.counts["event"] == dict(thinking=(15 if self.native else 9) + extra,
+                                                 step=6 + extra, confirm=3, paused=3, resumed=3, done=3)
+                and self.counts["reply"] == dict(step_result=9 + extra), "Unexpected totals in Demo Drive")
+        details = dict(declined_title="Delete", simulated_clicks_without_prompt=1,
+                       confirm_all=False, confirm_risky=True) if self.selective else {}
         return dict(mode="act", reads=2, declined_clicks=1, pauses=1, resumes=1,
-                    summary="Checked Demo", step_delay_ms=1000)
+                    summary="Checked Demo", step_delay_ms=1000, **details)
 
 
-async def exercise(process, launch, variant, drive=False):
+async def exercise(process, launch, variant, drive=False, selective=False):
     stream = Events(process.stdout, variant)
     io = SimpleNamespace(stdin=process.stdin, stdout=stream)
-    demo = DemoDrive(io, variant) if drive else Demo(io)
+    demo = DemoDrive(io, variant, selective) if drive else Demo(io)
     roots = {process.pid: None}
     timings, snapshots, cpu_ms = [], {}, {}
     host_timing = {}
@@ -264,11 +283,12 @@ async def exercise(process, launch, variant, drive=False):
                 counts=demo.counts, leftover_processes=0, launch_exit_code=process.returncode,
                 teardown={"python": "bridge stdin EOF", "reference": "Agent restart, job close and child wait",
                           "rust": "Agent restart, native mailbox close"}[variant],
-                trace="demo_drive" if drive else "ui_demo", verified_per_task=verified)
+                trace="demo_drive_selective" if selective else "demo_drive" if drive else "ui_demo",
+                verified_per_task=verified)
 
 
-async def trial(home, variant, host, drive=False, portable=False, dictation=False):
-    cwd, env, argv = command(home, variant, host, drive, portable, dictation)
+async def trial(home, variant, host, drive=False, portable=False, dictation=False, selective=False):
+    cwd, env, argv = command(home, variant, host, drive, portable, dictation, selective)
     launch = perf_counter_ns()
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -276,7 +296,7 @@ async def trial(home, variant, host, drive=False, portable=False, dictation=Fals
     created = elapsed(launch)
     try:
         async with asyncio.timeout(60):
-            report = await exercise(process, launch, variant, drive)
+            report = await exercise(process, launch, variant, drive, selective)
         return dict(process_create_ms=created, **report)
     finally:
         if process.returncode is None:
@@ -293,6 +313,7 @@ def main():
     parser.add_argument("--dictation", action="store_true", help="Explicit WebView dictation settings, no device")
     parser.add_argument("--portable", action="store_true", help="Measure the dedicated Rust portable worker")
     parser.add_argument("--drive", action="store_true", help="Use the simulated MCP Drive worker trace")
+    parser.add_argument("--selective", action="store_true", help="Use risk-based approval with --drive")
     parser.add_argument("--out", type=Path, help="New JSON report path")
     args = parser.parse_args()
     require(sys.platform == "win32", "Windows counters are required")
@@ -305,6 +326,9 @@ def main():
     if args.drive:
         require(not args.python, "--drive requires --reference or --rust")
         default = f"demo-drive-host-{variant}.json"
+    if args.selective:
+        require(args.drive, "--selective requires --drive")
+        default = "selective-" + default
     if args.dictation:
         require(not args.python and not args.portable, "Dictation needs the full app selector")
         default = "dictation-" + default
@@ -312,7 +336,8 @@ def main():
     require(path.parent.is_dir() and path.suffix.lower() == ".json" and not path.exists(),
             "Choose a new JSON report path")
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
-        result = asyncio.run(trial(Path(tmp), variant, args.reference or args.rust, args.drive, args.portable, args.dictation))
+        result = asyncio.run(trial(Path(tmp), variant, args.reference or args.rust,
+                                   args.drive, args.portable, args.dictation, args.selective))
         if args.dictation:
             result["dictation"] = True
         if args.portable:

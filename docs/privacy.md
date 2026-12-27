@@ -311,7 +311,15 @@ results and resource logs.
 The scripted Windows overlay Demo never needs a model or desktop input.
 The Windows Rust MCP Demo Drive simulator has no capture or input
 capabilities. It returns a scrubbed description of each simulated step to
-the calling client and keeps task-local target hashes in memory.
+the calling client and keeps task-local hashes of targets and simulated
+inputs in memory to prevent accidental repeats. The change to selective
+confirmation is confined to this simulator.
+
+During a native Drive read of a named app, Vayun checks already approved,
+scrubbed text for explicit verification and rate limit notices. It records
+only the requested app and a retry deadline in the task for this review.
+The pause reason uses fixed wording and an optional wait in seconds.
+There is no extra capture, model request, file or network destination.
 [Drive selection](rust-migration.md) describes the defaults and rollback.
 With both `VAYUN_NATIVE_HANDOFF=1` and `VAYUN_NATIVE_HANDOFF_PREVIEW=1`,
 eligible local Dry run and Guide tasks request planning consent and a separate
