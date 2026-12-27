@@ -5,7 +5,8 @@ use super::{bridge_dir, demo_from_env, Agent, AppHandle, Core, Invocation, Manag
 use crate::remote::{self, RemoteAction};
 use crate::settings::SettingsStore;
 use serde_json::Value;
-use std::{ffi::OsStr, path::Path};
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 /// Only one start can wait for the overlay. Retain the original request until
 /// its one-time ID is claimed. Nothing supplied by the page can upgrade Dry.
@@ -181,12 +182,51 @@ fn overlay_preview(
     Some(launch)
 }
 
-pub(super) fn defer_overlay(settings: &Settings, fake: bool) -> bool {
-    (scripted(settings, fake) || preview_profile(settings, fake, std::env::var_os("VAYUN_LOCAL_PREVIEW").as_deref()))
-        && configured() != Routing::Legacy
+// A preview opt-in must never select a worker that can send input. The
+// platform, native-agent override and task policy are gated by configured().
+fn visual_flag() -> Option<OsString> {
+    std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT")
+        .filter(|flag| flag == "1" && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref()))
 }
 
-// The direct overlay shares only the fixed four-step script. Never use an
+fn visual_launch(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsStr>) -> Option<Invocation> {
+    if !preview_profile(settings, fake, flag) || !settings.pause_on_input || settings.voice_approvals {
+        return None;
+    }
+    let mut launch = crate::native_agent::invocation(dir, settings, false, false);
+    if !crate::native_agent::supports_local(&launch) {
+        return None;
+    }
+    launch.args.push("--local-visual".into());
+    crate::native_agent::visual_model(&launch).is_some().then_some(launch)
+}
+
+// Only a new request from the local bar. Agent::dispatch keeps
+// authenticated remote starts on a different route. Reject any additional
+// context, including app notes, a previous turn or a second task identity.
+fn visual_request(command: &Value, pending_mode: Option<&str>, live_voice: bool) -> bool {
+    pending_mode.is_none() && !live_voice && crate::native_agent::visual_start(command)
+}
+
+fn defer_for(settings: &Settings, fake: bool, route: Routing, preview: Option<&OsStr>, visual: Option<&OsStr>) -> bool {
+    route != Routing::Legacy
+        && (scripted(settings, fake)
+            || preview_profile(settings, fake, preview)
+            || (settings.mode == crate::settings::OverlayMode::Act
+                && visual_launch(Path::new(""), settings, fake, visual).is_some()))
+}
+
+pub(super) fn defer_overlay(settings: &Settings, fake: bool) -> bool {
+    defer_for(
+        settings,
+        fake,
+        configured(),
+        std::env::var_os("VAYUN_LOCAL_PREVIEW").as_deref(),
+        visual_flag().as_deref(),
+    )
+}
+
+// The Demo overlay shares only the fixed four-step script. Never use an
 // overlay command or a saved model name to opt into a native planner.
 pub(crate) fn ui_demo(
     settings: &Settings,
@@ -280,10 +320,21 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     }
     let overlay = app.clone();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
+    let visual = visual_flag();
     let agent = agent.with_overlay(move |command, pending_mode| {
         let fake = demo_from_env();
-        let settings = overlay_settings(&overlay.state::<Core>(), fake);
+        let core = overlay.state::<Core>();
+        let settings = overlay_settings(&core, fake);
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
+            if command["mode"] == "act" {
+                let flag = visual.as_deref()?;
+                // GPT-Live can be requested without changing the saved voice settings.
+                if !visual_request(command, pending_mode, core.agent.duplex.requested_or_active()) {
+                    return None;
+                }
+                let dir = bridge_dir(overlay.path().resource_dir().ok());
+                return visual_launch(&dir, &settings, fake, Some(flag));
+            }
             let flag = preview.as_deref()?;
             if pending_mode.is_some() || !preview_profile(&settings, fake, Some(flag)) {
                 return None;
@@ -508,6 +559,143 @@ mod tests {
             },
         ] {
             assert!(!preview_profile(&excluded, false, flag));
+        }
+    }
+
+    #[test]
+    fn visual_act_requires_an_independent_local_opt_in_and_never_upgrades_handoff_or_preview() {
+        let dir = Path::new("absent");
+        let on = Some(OsStr::new("1"));
+        let mut command = start("act");
+        command["dir"] = json!("command");
+        command["ui"] = json!(["confirm_picture"]);
+        for model in ["ollama/qwen-vl:7b", "lmstudio/local-vl"] {
+            let mut settings = example(model);
+            let handoff = select(dir, &settings, false, Routing::Local, &command).unwrap();
+            assert!(!handoff.args.iter().any(|arg| arg == "--local-visual"));
+            settings.mcp_enabled = false;
+            assert!(overlay_preview(dir, &settings, false, on, &command).is_none());
+            let launch = visual_launch(dir, &settings, false, on).unwrap();
+            assert_eq!(launch.args, ["--native-agent", "--local-visual"]);
+            assert_eq!(launch.cwd, dir);
+            assert!(launch.program.as_os_str().is_empty());
+            assert_eq!(launch.env, settings.model.env());
+            assert!(!crate::native_agent::supports_cloud(&launch));
+            assert!(defer_for(&settings, false, Routing::Demo, None, on));
+            assert!(!defer_for(&settings, false, Routing::Legacy, None, on));
+            assert!(visual_launch(dir, &settings, true, on).is_none());
+            for off in [
+                None,
+                Some(OsStr::new("0")),
+                Some(OsStr::new("true")),
+                Some(OsStr::new("")),
+            ] {
+                assert!(visual_launch(dir, &settings, false, off).is_none());
+                assert!(!defer_for(&settings, false, Routing::Demo, None, off));
+            }
+            settings.mode = crate::settings::OverlayMode::Dry;
+            assert!(!defer_for(&settings, false, Routing::Demo, None, on));
+            assert!(defer_for(&settings, false, Routing::Demo, on, None));
+        }
+    }
+
+    #[test]
+    fn visual_act_never_relaxes_the_local_profile_for_voice_or_unsafe_input() {
+        let settings = example("ollama/qwen-vl:7b");
+        let on = Some(OsStr::new("1"));
+        let excluded = [
+            example("custom/local-vl"),
+            example("openai/local-vl"),
+            example("ollama/example:cloud"),
+            Settings {
+                pause_on_input: false,
+                ..settings.clone()
+            },
+            Settings {
+                language: crate::language::Language::Thai,
+                ..settings.clone()
+            },
+            Settings {
+                background_input: true,
+                ..settings.clone()
+            },
+            Settings {
+                private_mode: true,
+                ..settings.clone()
+            },
+            Settings {
+                early_start: true,
+                ..settings.clone()
+            },
+            Settings {
+                task_model: crate::settings::TaskModel::GeminiLive,
+                ..settings.clone()
+            },
+            Settings {
+                voice_approvals: true,
+                ..settings.clone()
+            },
+            Settings {
+                voice_on: Some(true),
+                ..settings.clone()
+            },
+            Settings {
+                mic_on: true,
+                voice_source: Some(crate::settings::VoiceSource::Dictation),
+                ..settings.clone()
+            },
+        ];
+        for blocked in excluded {
+            assert!(visual_launch(Path::new("absent"), &blocked, false, on).is_none());
+            assert!(!defer_for(&blocked, false, Routing::Demo, None, on));
+        }
+    }
+
+    #[test]
+    fn visual_act_only_takes_the_direct_bar_start_with_no_extra_context_or_live_session() {
+        let mut command = json!({"dir":"command","type":"start","task":"sample","mode":"act",
+            "text":"ตรวจบันทึก","ui":["confirm_picture"]});
+        assert!(visual_request(&command, None, false));
+        command["background"] = json!(false);
+        assert!(visual_request(&command, None, false));
+        assert!(!visual_request(&command, None, true));
+        assert!(!visual_request(&command, Some(r#"{"mode":"act"}"#), false));
+        for field in ["dir", "type", "task", "mode", "text", "ui"] {
+            let mut missing = command.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(!visual_request(&missing, None, false), "{field}");
+        }
+        for (field, value) in [
+            ("dir", json!("event")),
+            ("type", json!("drive")),
+            ("type", json!("follow_up")),
+            ("mode", json!("dry")),
+            ("mode", json!("guide")),
+            ("task", json!(" x ")),
+            ("task", json!("a\nb")),
+            ("task", json!("x".repeat(257))),
+            ("text", json!(" ")),
+            ("text", json!("ก".repeat(1366))),
+            ("text", json!("data:image/png")),
+            ("background", json!(true)),
+            ("background", json!(0)),
+            ("ui", json!([])),
+            ("ui", json!(["confirm_picture", "extra"])),
+            ("ui", json!([{"request":"other"}])),
+            ("early", json!(false)),
+            ("steer", json!(true)),
+            ("notes", json!({})),
+            ("front_app", json!("Demo")),
+            ("language", json!("th")),
+            ("request", json!("other")),
+            ("remote", json!("other")),
+            ("previous_request", json!("earlier")),
+            ("previous_summary", json!("earlier")),
+            ("model", json!("local-vl")),
+        ] {
+            let mut other = command.clone();
+            other[field] = value;
+            assert!(!visual_request(&other, None, false), "{field}");
         }
     }
 

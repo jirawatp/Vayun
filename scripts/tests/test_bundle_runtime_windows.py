@@ -13,7 +13,7 @@ from types import ModuleType
 from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-WINDOWS_ONLY = {"running_apps", "voice_models"}
+WINDOWS_OMITTED = {"running_apps", "voice_models", "x11", "gui_actor_mlx"}
 PS1 = (SCRIPTS / "bundle-runtime.ps1").read_text(encoding="utf-8")
 CHECK = (SCRIPTS / "check_runtime.py").read_text(encoding="utf-8")
 
@@ -58,7 +58,7 @@ class WindowsRuntime(unittest.TestCase):
                         runpy.run_path(str(path))
                     stale.unlink()
 
-    def test_windows_omits_only_native_entry_points_and_keeps_other_platforms_intact(self) -> None:
+    def test_windows_omits_only_native_entry_points_and_foreign_backends(self) -> None:
         root = SCRIPTS.parent
         source = root / "bridge/openskydive_bridge"
 
@@ -77,29 +77,74 @@ class WindowsRuntime(unittest.TestCase):
         self.assertFalse(any(name.endswith(".py") for name in runtime))
         expected = {wildcard: None}
         for path in source.glob("*.py"):
-            if path.stem not in WINDOWS_ONLY:
+            if path.stem not in WINDOWS_OMITTED:
                 target = f"bridge/openskydive_bridge/{path.name}"
                 expected["../" + target] = target
         self.assertEqual(windows, expected)
 
-    def test_no_shipped_bridge_module_imports_an_omitted_module(self) -> None:
+    def test_only_the_other_platforms_can_import_an_omitted_module(self) -> None:
         package = SCRIPTS.parent / "bridge/openskydive_bridge"
+        # Keep the shared sources intact. Only these lazy imports in the Linux
+        # and Apple silicon branches are allowed. Never allow a setup import.
+        allowed = {
+            ("x11", "area_stream", "x11_title", None),
+            ("x11", "desk_input", "left_down", None),
+            ("x11", "desk_input", "_linux", None),
+            ("x11", "foreground", "_x11_front", "display is None"),
+            ("x11", "frame_source", "missing", "system.startswith('linux')"),
+            ("x11", "screen_stream", "offered", "system == 'linux'"),
+            ("x11", "shell_ui", "open_check", None),
+            ("gui_actor_mlx", "locate_model", "_load", "kind == 'mlx'"),
+        }
         for path in package.glob("*.py"):
-            if path.stem in WINDOWS_ONLY:
+            if path.stem in WINDOWS_OMITTED:
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
             for node in ast.walk(tree):
-                names = []
                 if isinstance(node, ast.Import):
                     names = [item.name for item in node.names]
                 elif isinstance(node, ast.ImportFrom):
                     prefix = "openskydive_bridge." if node.level else ""
                     module = (prefix + (node.module or "")).rstrip(".")
                     names = [module, *(f"{module}.{item.name}" for item in node.names)]
-                for name in WINDOWS_ONLY:
-                    self.assertNotIn(f"openskydive_bridge.{name}", names, path.name)
+                else:
+                    continue
+                for name in WINDOWS_OMITTED:
+                    if f"openskydive_bridge.{name}" not in names:
+                        continue
+                    owner = parents[node]
+                    guard = None
+                    if isinstance(owner, ast.If) and node in owner.body:
+                        guard = ast.unparse(owner.test)
+                        owner = parents[owner]
+                    if isinstance(owner, ast.Try):  # frame_source.missing handles a failed system check
+                        owner = parents[owner]
+                    self.assertIsInstance(owner, ast.FunctionDef, path.name)
+                    self.assertIn((name, path.stem, owner.name, guard), allowed)
 
-    def test_only_a_paired_windows_runtime_rejects_the_two_checkout_modules(self) -> None:
+    def test_windows_selectors_work_without_x11_or_mlx(self) -> None:
+        # Use an isolated package name so previously imported checkout modules
+        # cannot hide a missing dependency. No OS input, capture or model load.
+        package = ModuleType("_staged_windows_bridge")
+        package.__path__ = [str(SCRIPTS.parent / "bridge/openskydive_bridge")]
+        blocked = {f"{package.__name__}.{name}": None for name in WINDOWS_OMITTED}
+        with patch.dict(sys.modules, {package.__name__: package, **blocked}):
+            desk = importlib.import_module(".desk_input", package.__name__)
+            with patch.object(desk, "_windows", return_value=object()) as reader:
+                self.assertIs(desk.desk_input("win32"), reader.return_value)
+            focus = importlib.import_module(".foreground", package.__name__)
+            self.assertIsInstance(focus.front_reader("win32", user32=object()).__self__, focus.WindowsFront)
+            stream = importlib.import_module(".screen_stream", package.__name__)
+            with patch.object(stream.os, "access", return_value=True):
+                self.assertIsNone(stream.offered("win32", helper=Path("unused")))
+            model = importlib.import_module(".locate_model", package.__name__)
+            for machine in ("x86_64", "arm64"):
+                result = model.choose({model.CHOICE: "mlx"}, system="win32", machine=machine,
+                                      installed=lambda _: self.fail("Windows must reject MLX before import"))
+                self.assertIsInstance(result, model.Unavailable)
+
+    def test_only_a_paired_windows_runtime_rejects_the_omitted_checkout_modules(self) -> None:
         package = ModuleType("openskydive_bridge")
         doctor = ModuleType("openskydive_bridge.doctor")
         doctor.runtime_problem = lambda load: "reached the agent checks"
@@ -109,13 +154,13 @@ class WindowsRuntime(unittest.TestCase):
             source = root / "openskydive_bridge"
             source.mkdir()
             package.__path__ = [str(source)]
-            for name in WINDOWS_ONLY:
+            for name in WINDOWS_OMITTED:
                 with self.subTest(name):
                     stale = source / (name + ".py")
                     stale.write_text("raise AssertionError('module imported')", encoding="utf-8")
                     importlib.invalidate_caches()
                     for platform, prefix, expected in [
-                            ("win32", root / "runtime", "Retired Python Windows setup module.*" + name),
+                            ("win32", root / "runtime", "Omitted Windows bridge module.*" + name),
                             ("win32", root / "build/runtime", "reached the agent checks"),
                             ("linux", root / "runtime", "reached the agent checks"),
                             ("darwin", root / "runtime", "reached the agent checks")]:
@@ -130,7 +175,7 @@ class WindowsRuntime(unittest.TestCase):
         self.assertIn("!macro NSIS_HOOK_POSTINSTALL", hooks)
         post = hooks.split("!macro NSIS_HOOK_POSTINSTALL", 1)[1].split("!macroend", 1)[0]
         retired = {"app_link", "remote_control", "remote_state", "mcp_forms", "mcp_plan", "mcp_server", "decision_model"}
-        expected = {rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}.py"' for name in retired | WINDOWS_ONLY}
+        expected = {rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}.py"' for name in retired | WINDOWS_OMITTED}
         rules = runpy.run_path(str(SCRIPTS / "prune_runtime.py"))
         paths = {"DLLs/" + name for name in rules["WINDOWS_TEST_EXTENSIONS"]}
         paths.update("Lib/site-packages/" + "/".join(parts) for parts in rules["WINDOWS_LINK_LIBRARIES"])
@@ -153,7 +198,7 @@ class WindowsRuntime(unittest.TestCase):
         self.assertEqual({line.strip() for line in post.splitlines() if line.strip().startswith("Delete")}, expected)
         self.assertNotIn("RMDir", post)
         stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
-        for name in WINDOWS_ONLY:
+        for name in WINDOWS_OMITTED:
             self.assertTrue((root / "bridge/openskydive_bridge" / (name + ".py")).is_file())
             self.assertIn(f"'{name}'", stage)
         for name in retired:

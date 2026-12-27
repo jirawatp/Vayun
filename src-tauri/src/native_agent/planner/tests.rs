@@ -1,4 +1,11 @@
 use super::*;
+mod local_visual;
+#[cfg(windows)]
+#[test]
+#[ignore = "offline test host for qa/bench_local_visual.py"]
+fn visual_wire_benchmark() {
+    local_visual::benchmark();
+}
 use std::sync::atomic::Ordering;
 
 fn configured(provider: &str, base: Option<&str>) -> Invocation {

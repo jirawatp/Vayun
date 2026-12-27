@@ -10,7 +10,7 @@ mod input_monitor;
 #[cfg(windows)]
 mod ocr;
 mod planner;
-pub(crate) use planner::preview_goal;
+pub(crate) use planner::{preview_goal, visual_model};
 mod session;
 #[cfg(test)]
 mod tests;
@@ -24,6 +24,28 @@ use std::sync::{mpsc, Arc};
 
 const MAX_COMMAND: usize = 256 * 1024;
 pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
+
+pub(crate) fn visual_start(command: &Value) -> bool {
+    command["dir"] == "command"
+        && command["type"] == "start"
+        && command["mode"] == "act"
+        && command["task"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.chars().any(char::is_control))
+        && command["text"].as_str().is_some_and(preview_goal)
+        && command["ui"]
+            .as_array()
+            .is_some_and(|ui| matches!(ui.as_slice(), [item] if item == "confirm_picture"))
+        && command.get("background").is_none_or(|v| v == false)
+        && command.as_object().is_some_and(|fields| {
+            fields.keys().all(|field| {
+                matches!(
+                    field.as_str(),
+                    "dir" | "type" | "task" | "mode" | "text" | "ui" | "background"
+                )
+            })
+        })
+}
 
 /// Build this configuration before any interpreter discovery, provider key
 /// lookup or voice setup. An in-process invocation has no child program.
@@ -183,11 +205,13 @@ impl AgentBackend for Backend {
         let interrupts_plan = steering && task.is_some() && self.planning_task.as_deref() == task;
         // Interrupt blocked model and driver I/O immediately. Never reset a flag
         // held by an earlier operation or let a queued answer cross a pause.
+        // The session ignores a previous task's control. Do not strand
+        // the current planner waiting for a control it will never receive.
+        // Preserve cancellation for global settings, Drive and unscoped stops.
+        let stale = matches!((self.planning_task.as_deref(), task), (Some(owner), Some(id)) if owner != id);
         if interrupts_plan
-            || matches!(
-                kind,
-                Some("stop" | "pause" | "private_mode" | "set_mode" | "input_settings")
-            )
+            || (matches!(kind, Some("stop" | "pause")) && !stale)
+            || matches!(kind, Some("private_mode" | "set_mode" | "input_settings"))
         {
             self.token.store(true, Ordering::Release);
             self.token = Arc::new(AtomicBool::new(false));
@@ -239,6 +263,31 @@ fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
                 active.cancelled.load(Ordering::Acquire),
                 kind == "start" && task == "first"
             );
+            assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
+    let (tx, rx) = mpsc::sync_channel(4);
+    let mut backend = Backend {
+        tx: Some(tx),
+        planning_task: None,
+        token: Arc::default(),
+        closed: Arc::default(),
+    };
+    for kind in ["pause", "stop"] {
+        backend
+            .send(r#"{"dir":"command","type":"start","task":"current"}"#)
+            .unwrap();
+        let active = rx.recv().unwrap();
+        for task in ["old", "current"] {
+            backend
+                .send(&serde_json::json!({"dir":"command","type":kind,"task":task}).to_string())
+                .unwrap();
+            assert_eq!(active.cancelled.load(Ordering::Acquire), task == "current");
             assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
         }
     }

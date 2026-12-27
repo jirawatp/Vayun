@@ -1,4 +1,4 @@
-"""Compare the known unpacked Windows payloads for the setup-helper migration.
+"""Compare the known unpacked Windows payloads for the bridge migration.
 
 Supply the previous application folder and the new Windows staging folder.
 Only enumerate package inputs and staged source modules. Ignore personal additions
@@ -40,21 +40,26 @@ def length(root, relative):
     return info.st_size
 
 
-def compare(before, after, runtime):
+def compare(before, after, runtime, *, before_pruned=False):
     if os.name != "nt" or not all(p.is_absolute() and p.is_dir() for p in (before, after, runtime)):
         raise ValueError("Supply absolute Windows application and staging folders")
     parent_dir.cache_clear()
     old, new, counts = Counter(), Counter(), Counter()
 
-    def measure(key, rel, retired=False):
+    def measure(key, rel):
         old[key] += length(before, rel)
-        if retired:
-            if os.path.lexists(after / rel):
-                raise ValueError("Retired resource present in staging")
-            counts["removed"] += 1
-        else:
-            new[key] += length(after, rel)
-            counts["retained"] += 1
+        new[key] += length(after, rel)
+        counts["retained"] += 1
+
+    def removed(key, rel, *, earlier=False):
+        if os.path.lexists(after / rel):
+            raise ValueError("Retired resource present in staging")
+        if earlier and before_pruned:
+            if os.path.lexists(before / rel):
+                raise ValueError("Expected a baseline with the earlier runtime pruning already applied")
+            return
+        old[key] += length(before, rel)
+        counts["removed"] += 1
 
     for filename in ("vayun.exe", "vayun-mcp.exe", "THIRD_PARTY_LICENSES.txt", "LICENSE", "NOTICE"):
         measure(filename, Path(filename))
@@ -78,12 +83,14 @@ def compare(before, after, runtime):
                     raise ValueError("Runtime size differs from package input")
                 measure(area, target)
 
+    for name in ("x11.py", "gui_actor_mlx.py"):
+        removed("openskydive_bridge", Path("bridge/openskydive_bridge") / name)
     for name in ("running_apps.py", "voice_models.py"):
-        measure("openskydive_bridge", Path("bridge/openskydive_bridge") / name, True)
+        removed("openskydive_bridge", Path("bridge/openskydive_bridge") / name, earlier=True)
     for name in sorted(WINDOWS_TEST_EXTENSIONS):
-        measure("runtime", Path("bridge/runtime/DLLs") / name, True)
+        removed("runtime", Path("bridge/runtime/DLLs") / name, earlier=True)
     for parts in sorted(WINDOWS_LINK_LIBRARIES):
-        measure("runtime", Path("bridge/runtime/Lib/site-packages").joinpath(*parts), True)
+        removed("runtime", Path("bridge/runtime/Lib/site-packages").joinpath(*parts), earlier=True)
     return dict(before_bytes=old, after_bytes=new, counts=counts, before_sum=sum(old.values()),
                 after_sum=sum(new.values()), change_bytes=sum(new.values()) - sum(old.values()))
 
@@ -91,7 +98,9 @@ def compare(before, after, runtime):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", type=Path, required=True)
+    parser.add_argument("--before-pruned", action="store_true",
+                        help="The baseline already omits the two setup modules and 13 runtime build/test files.")
     parser.add_argument("--after", type=Path, required=True)
     parser.add_argument("--runtime", type=Path, default=ROOT / "build/runtime")
     args = parser.parse_args()
-    print(json.dumps(compare(args.before, args.after, args.runtime), indent=2))
+    print(json.dumps(compare(args.before, args.after, args.runtime, before_pruned=args.before_pruned), indent=2))

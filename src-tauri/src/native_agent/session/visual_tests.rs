@@ -1,0 +1,209 @@
+//! Synthetic approval state only. Never accept a prompt or call a model or driver.
+use super::*;
+use std::cell::RefCell;
+
+const MODEL: &str = "qwen-vl:7b";
+const APP: &str = "Synthetic Notes";
+const GOAL: &str = "Check the sample status";
+type Events = RefCell<Vec<Value>>;
+
+fn launch(provider: &str) -> Invocation {
+    Invocation {
+        program: Default::default(),
+        cwd: Default::default(),
+        args: vec!["--native-agent".into(), "--local-visual".into()],
+        env: vec![
+            ("VAYUN_PROVIDER".into(), provider.into()),
+            ("VAYUN_MODEL".into(), MODEL.into()),
+        ],
+    }
+}
+
+fn engine(config: Invocation, events: &Events) -> Engine<impl Fn(String) + '_> {
+    let mut engine = Engine::new(config, move |line| {
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(event["dir"], "event");
+        assert!(matches!(
+            event["type"].as_str(),
+            Some("thinking" | "confirm" | "paused" | "resumed" | "failed" | "stopped")
+        ));
+        for field in ["content", "data", "image", "image_url", "mimeType", "step_id"] {
+            assert!(event.get(field).is_none());
+        }
+        assert!(!line.contains("iVBORw0KGgo") && !line.contains("data:image/"));
+        events.borrow_mut().push(event);
+    });
+    engine.key_available = |_| panic!("local visual tasks cannot request credentials");
+    engine.captures = Some(Arc::new(|_, _| {
+        panic!("local visual tasks cannot acquire a Drive lease")
+    }));
+    engine
+}
+
+fn token() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
+fn start() -> Value {
+    json!({"dir":"command","type":"start","task":"v","mode":"act","text":GOAL,"ui":["confirm_picture"]})
+}
+
+fn deny(id: &Value) -> Value {
+    json!({"dir":"command","type":"answer","task":"v","allow":false,"id":id})
+}
+
+fn prompt(events: &Events, mentions: &[&str]) -> Value {
+    let mut trace = events.take();
+    let event = trace.pop().unwrap();
+    assert_eq!(event["type"], "confirm");
+    assert!(!trace.iter().any(|item| item["type"] == "confirm"));
+    let question = event["question"].as_str().unwrap().to_lowercase();
+    for word in mentions {
+        assert!(question.contains(&word.to_lowercase()), "Missing {word} in {question}");
+    }
+    assert!(event["id"].as_str().unwrap().starts_with("native-visual-"));
+    event["id"].clone()
+}
+
+#[test]
+fn visual_planning_names_the_destination_and_limit_before_any_request() {
+    for provider in ["ollama", "lmstudio"] {
+        let events = Events::default();
+        let mut e = engine(launch(provider), &events);
+        e.begin(&start(), &token());
+        let id = prompt(&events, &[provider, MODEL, "image", "16"]);
+        assert!(e.watching_input(true));
+        e.accept(deny(&id), &token());
+        assert_eq!(
+            events.take().as_slice(),
+            &[json!({"dir":"event","type":"stopped","task":"v"})]
+        );
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
+}
+
+#[test]
+fn pause_and_manual_input_invalidate_the_original_visual_question() {
+    for control in ["pause", "hands_off", "input_settings"] {
+        let events = Events::default();
+        let mut e = engine(launch("ollama"), &events);
+        e.begin(&start(), &token());
+        let old = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        if control == "hands_off" {
+            e.pause_for_input();
+        } else {
+            e.accept(json!({"type":control,"task":"v"}), &token());
+        }
+        assert_eq!(events.take()[0]["type"], "paused");
+        assert!(e.task.as_ref().unwrap().waiting.is_none());
+        e.accept(json!({"type":"resume","task":"v"}), &token());
+        let fresh = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        assert_ne!(fresh, old);
+        // A stale refusal must not settle the new prompt either.
+        e.accept(deny(&old), &token());
+        assert!(events.take().is_empty());
+        e.accept(deny(&fresh), &token());
+        assert_eq!(events.take()[0]["type"], "stopped");
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
+}
+
+#[test]
+fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() {
+    for (control, terminal) in [
+        (None, "stopped"),
+        (Some(json!({"type":"stop","task":"v"})), "stopped"),
+        (Some(json!({"type":"private_mode","on":true})), "failed"),
+        (Some(json!({"type":"input_settings","pause_on_input":false})), "failed"),
+        (Some(json!({"type":"set_mode","mode":"dry"})), "failed"),
+    ] {
+        let events = Events::default();
+        let mut e = engine(launch("ollama"), &events);
+        e.begin(&start(), &token());
+        let initial = prompt(&events, &["ollama", MODEL, "image", "16"]);
+
+        // Inject a proposed read without approving the model or running Planner::next.
+        let mut task = e.task.take().unwrap();
+        assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
+        task.route = Route::Model(Box::new(Planner::new(&e.invocation, GOAL).unwrap()));
+        let read = json!({"version":1,"kind":"read","app":APP,"view":"image"});
+        assert!(e.offer(&mut task, None, None, read, &token()));
+        let id = prompt(&events, &[MODEL, APP, "image"]);
+        assert_ne!(id, initial);
+        let Approval::Operation(op) = &task.waiting.as_ref().unwrap().kind else {
+            panic!("expected an individual read");
+        };
+        assert!(op.stream.is_none() && op.id.is_none());
+        assert_eq!(op.data["app"], APP);
+        assert_eq!(op.data["view"], "image");
+        e.task = Some(task);
+        e.accept(deny(&initial), &token());
+        assert!(events.take().is_empty());
+        e.accept(control.unwrap_or_else(|| deny(&id)), &token());
+        assert_eq!(events.take().last().unwrap()["type"], terminal);
+        e.accept(deny(&id), &token());
+        assert!(events.take().is_empty());
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
+}
+
+fn rejected(config: Invocation, command: Value) {
+    let events = Events::default();
+    let mut e = engine(config, &events);
+    e.begin(&command, &token());
+    let trace = events.take();
+    assert_eq!(trace.last().unwrap()["type"], "failed");
+    assert!(!trace.iter().any(|event| event["type"] == "confirm"));
+    assert!(e.task.is_none() && e.desktop.is_none());
+}
+
+#[test]
+fn visual_opt_in_is_exclusive_to_act_start_and_the_exact_local_launch() {
+    for (key, value) in [
+        ("mode", json!("dry")),
+        ("mode", json!("guide")),
+        ("type", json!("drive")),
+        ("type", json!("follow_up")),
+        ("early", json!(true)),
+        ("ui", json!([])),
+        ("dir", json!("event")),
+        ("steer", json!(true)),
+        ("background", json!(true)),
+    ] {
+        let mut command = start();
+        command[key] = value;
+        rejected(launch("ollama"), command);
+    }
+    for flag in [
+        "--local-preview",
+        "--cloud-handoff",
+        "--local-visual",
+        "--no-pause-on-input",
+        "--restricted",
+        "--private-app",
+        "--fake",
+        "--unknown",
+    ] {
+        let mut config = launch("ollama");
+        config.args.push(flag.into());
+        rejected(config, start());
+    }
+    for provider in ["openai", "custom", ""] {
+        rejected(launch(provider), start());
+    }
+    let mut config = launch("lmstudio");
+    config.env.push((
+        crate::providers::ADDRESS_VARIABLE.into(),
+        "http://localhost:1234/v1".into(),
+    ));
+    rejected(config, start());
+    let mut config = launch("ollama");
+    config.env.push(("VAYUN_MODEL".into(), MODEL.into()));
+    rejected(config, start());
+    let mut config = launch("ollama");
+    config.env.pop();
+    rejected(config, start());
+    let mut config = launch("ollama");
+    config.env[1].1 = "not a model".into();
+    rejected(config, start());
+}

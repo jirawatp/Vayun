@@ -22,14 +22,15 @@ for module in ("mcp_server", "mcp_plan", "mcp_forms", "remote_control", "remote_
         sys.exit(f"Retired Python MCP module in the bridge package: {module}")
 
 # bundle-runtime.ps1 first checks the full source tree. The paired runtime
-# and bridge in the staged Windows app must omit the two native entry points.
+# and bridge in the staged Windows app must omit the old setup entry points
+# plus the Linux X11 and Apple silicon MLX backends.
 prefix = Path(sys.prefix)
 if sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
         Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
         for path in openskydive_bridge.__path__):
-    for module in ("running_apps", "voice_models"):
+    for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx"):
         if importlib.util.find_spec(f"openskydive_bridge.{module}") is not None:
-            sys.exit(f"Retired Python Windows setup module in the bridge package: {module}")
+            sys.exit(f"Omitted Windows bridge module found in staging: {module}")
 
 problem = runtime_problem(importlib.import_module)
 if problem:

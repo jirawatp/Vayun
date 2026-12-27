@@ -100,9 +100,7 @@ export const PICK_APP = "Pick the app to share";
 export type Picture = "none" | "pending" | "shown" | "missing";
 
 /**
- * The parts of a picture question the person must have had in the panel's visible scroll area before Allow
- * appears: the picture, the question (which holds its limits: how many clicks, for how long), and the text read
- * from the window when there is any.
+ * Parts to review in the panel before Allow appears. Some questions carry only text.
  */
 export type AskPart = "picture" | "question" | "screenText";
 
@@ -121,33 +119,35 @@ export interface ConfirmRequest {
   screenText: string[];
   /** What the assistant says it will click, in its own words. */
   target: string | null;
-  /** The parts of a picture question that have been within the panel's visible scroll area while it was open. */
+  /** The parts that have been within the panel's visible scroll area while it was open. */
   seen: AskPart[];
   /** The view the person had before this question opened the panel, to go back to once it is answered. */
   returnTo: View | null;
 }
 
-/** What of a picture question must be seen before it may be allowed. */
+/** Local visual prompts can describe a capture or action in more text than the pill can show. */
+export const needsPanelReview = (confirm: Pick<ConfirmRequest, "picture" | "id">): boolean =>
+  confirm.picture !== "none" || confirm.id.startsWith("native-visual-");
+
+/** A prompt sent with a picture must have drawn it, regardless of its id. */
+export const readyForReview = (confirm: ConfirmRequest): boolean =>
+  confirm.picture === "shown" || (confirm.picture === "none" && needsPanelReview(confirm));
+
 export function partsToSee(confirm: ConfirmRequest): AskPart[] {
-  return confirm.screenText.length > 0 ? ["picture", "question", "screenText"] : ["picture", "question"];
+  const parts: AskPart[] = confirm.picture === "none" ? ["question"] : ["picture", "question"];
+  if (confirm.screenText.length > 0) parts.push("screenText");
+  return parts;
 }
 
-/**
- * True when the open question may be allowed now: it needs no picture, or the panel is on screen with its picture
- * drawn and the picture, the question and the window's text have each been within its visible scroll area.
- */
+/** Both the answer button and keyboard shortcut wait for the same review. */
 export function canAllow(state: OverlayState): boolean {
   const confirm = state.phase === "confirm" ? state.confirm : null;
   if (confirm === null) return false;
-  if (confirm.picture === "none") return true;
+  if (!needsPanelReview(confirm)) return true;
   return (
-    confirm.picture === "shown" && state.view === "panel" && partsToSee(confirm).every((part) => confirm.seen.includes(part))
+    readyForReview(confirm) && state.view === "panel" && partsToSee(confirm).every((part) => confirm.seen.includes(part))
   );
 }
-
-/** True when the open question came with a picture: it is answered in the panel, never in the pill. */
-export const asksWithPicture = (state: OverlayState): boolean =>
-  state.confirm !== null && state.confirm.picture !== "none";
 
 /** What opens inside the panel, under the request box. */
 export type Drawer = "voice" | "history";
@@ -684,11 +684,11 @@ function pictureDrawn(state: OverlayState, id: string, picture: "shown" | "missi
   return { ...state, confirm: { ...confirm, picture } };
 }
 
-/** A part counts as seen only for the open question, while the panel shows it with its picture drawn. */
+/** Count only parts of the question currently displayed in the panel. */
 function partSeen(state: OverlayState, id: string, part: AskPart): OverlayState {
   const { confirm } = state;
-  if (confirm === null || confirm.id !== id || confirm.picture !== "shown" || !panelShowsQuestion(state)) return state;
-  if (confirm.seen.includes(part)) return state;
+  if (confirm === null || confirm.id !== id || !readyForReview(confirm) || !panelShowsQuestion(state)) return state;
+  if (confirm.seen.includes(part) || !partsToSee(confirm).includes(part)) return state;
   return { ...state, confirm: { ...confirm, seen: [...confirm.seen, part] } };
 }
 
@@ -703,7 +703,7 @@ function letGoOfPicture(state: OverlayState): OverlayState {
   return { ...state, confirm: { ...confirm, picture: confirm.picture === "shown" ? "pending" : confirm.picture, seen: [] } };
 }
 
-function confirmOf(event: Extract<AgentEvent, { type: "confirm" }>, view: View): ConfirmRequest {
+function confirmOf(event: Extract<AgentEvent, { type: "confirm" }>): Omit<ConfirmRequest, "returnTo"> {
   // Text sent but past its limits makes the question one whose parts cannot all be shown: never "no text".
   const broken =
     (event.screen_text !== undefined && !isScreenText(event.screen_text)) || (event.target !== undefined && !isTarget(event.target));
@@ -719,7 +719,6 @@ function confirmOf(event: Extract<AgentEvent, { type: "confirm" }>, view: View):
     screenText: isScreenText(event.screen_text) ? [...event.screen_text] : [],
     target: isTarget(event.target) ? event.target : null,
     seen: [],
-    returnTo: picture !== "none" && view !== "panel" ? view : null,
   };
 }
 
@@ -755,11 +754,11 @@ function reduceTaskEvent(
       return addGuide(state, mark);
     }
     case "confirm": {
-      const asked = confirmOf(event, state.view);
+      const asked = confirmOf(event);
+      const review = needsPanelReview(asked);
       // A question that follows one that opened the panel goes back to the same view.
-      const confirm = asked.picture === "none" ? asked : { ...asked, returnTo: asked.returnTo ?? state.confirm?.returnTo ?? null };
-      // A question with a picture is answered in the panel, where the picture, its text and the whole question show.
-      return { ...state, phase: "confirm", confirm, view: confirm.picture === "none" ? state.view : "panel" };
+      const returnTo = !review ? null : state.view === "panel" ? state.confirm?.returnTo ?? null : state.view;
+      return { ...state, phase: "confirm", confirm: { ...asked, returnTo }, view: review ? "panel" : state.view };
     }
     case "paused":
       return {

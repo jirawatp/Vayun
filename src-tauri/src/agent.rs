@@ -212,7 +212,11 @@ impl Agent {
                     select(&command, pending)
                 })
                 .map(|config| {
-                    if config.args.iter().any(|a| a == "--local-preview") {
+                    if config
+                        .args
+                        .iter()
+                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual"))
+                    {
                         Worker::UiLocal(config)
                     } else {
                         Worker::UiDemo(config)
@@ -813,6 +817,36 @@ mod handoff_tests {
             agent.running.lock().unwrap().as_ref().unwrap().worker,
             Worker::Handoff(_)
         ));
+    }
+
+    #[test]
+    fn visual_bar_start_waits_for_consent_and_revokes_without_a_process() {
+        let (agent, rx) = test_agent(|| panic!("unexpected worker startup"));
+        let agent = agent.with_handoff(|_| Some(demo())).with_overlay(|request, mode| {
+            assert!(crate::native_agent::visual_start(request));
+            assert!(mode.is_none());
+            Some(Invocation {
+                program: Default::default(),
+                args: vec!["--native-agent".into(), "--local-visual".into()],
+                cwd: "absent-test-runtime".into(),
+                env: vec![
+                    ("VAYUN_PROVIDER".into(), "ollama".into()),
+                    ("VAYUN_MODEL".into(), "offline-check".into()),
+                ],
+            })
+        });
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#);
+        agent.send(r#"{"dir":"command","type":"start","task":"bar","mode":"act","text":"Read Notes","ui":["confirm_picture"]}"#);
+        expect(&rx, "bar", "confirm");
+        assert!(matches!(
+            agent.running.lock().unwrap().as_ref().unwrap().worker,
+            Worker::UiLocal(_)
+        ));
+        agent.cancel_planner();
+        expect(&rx, "bar", "stopped");
+        assert!(!agent.is_busy());
+        agent.send_remote(&start("other"));
+        expect(&rx, "other", "done");
     }
 
     #[test]

@@ -171,6 +171,10 @@ names, paths, application contents, typed input or credentials.
 
 ## Windows setup and local previews
 
+The Windows package excludes the Linux X11 and Apple silicon MLX
+modules. An upgrade removes only their old bundled copies from the
+installed bridge directory. The source files remain in the checkout.
+
 The Private mode chooser reads the existing Windows driver's application
 catalogue with global input disabled. The chooser keeps only the distinct names
 of running apps, in catalogue order. It does not ask for window summaries,
@@ -194,6 +198,31 @@ It never uses the cloud switch. Private, background, voice, notes, explicit
 languages and follow-ups retain their regular task handlers. A scope or
 model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
+
+A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
+[local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
+The first prompt names the model and asks to share the goal and up to
+four recent steps, including proposed typing and captions. Each read
+asks separately to capture and send **one named foreground window**.
+A read identifies the app by name. It captures whichever window of that
+app is in front when the bar returns focus, including a different window
+of the same app if you switched while deciding. Decline if the intended
+window changed or you are unsure. A subsequent input is bound to the
+specific observed window and rechecks its pixels. Pixels may include
+private information. Review the window and destination before allowing. The latest
+PNG goes to the configured local Ollama or LM Studio service on loopback
+once. A local service can log or forward data. Use a service you trust.
+Vayun keeps the image out of planner history, task events and files.
+It sends no OCR results, API key or captured image to a hosted provider
+on this route. The proposed input needs a separate approval. Existing
+task history preferences still apply to the task itself.
+
+The [offline request check](../qa/bench_local_visual.py) reads a bundled
+setup illustration and writes sizes, timings and process counts to the
+chosen JSON output under `build/`. It never captures your screen,
+contacts a model or stores a request body. The
+[measurements](../qa/windows-runtime/visual-agent.md) include numeric
+results and resource logs.
 
 The scripted Windows overlay Demo never needs a model or desktop input.
 The Windows Rust MCP Demo Drive simulator has no capture or input

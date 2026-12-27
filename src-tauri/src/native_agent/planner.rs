@@ -1,6 +1,9 @@
-//! One task, one text model, one proposal at a time. The owning worker
+//! One task, one model, one proposal at a time. The owning worker
 //! validates each action against the driver and asks the user before execution.
 mod cloud;
+mod visual;
+use super::desktop::WindowImage;
+pub(crate) use visual::visual_model;
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -50,10 +53,16 @@ pub(super) struct Planner {
     client: Client,
     runtime: runtime::Runtime,
     destination: Destination,
+    visual: bool,
     model: String,
     conversation: Conversation,
     deadline: Instant,
     remaining: usize,
+}
+
+enum Request {
+    Json(Value),
+    LocalVisual(Vec<u8>),
 }
 
 enum Destination {
@@ -144,6 +153,10 @@ impl Planner {
         if runtime::Handle::try_current().is_ok() {
             return Err(LOCAL);
         }
+        let visual = invocation.args.iter().any(|flag| flag == "--local-visual");
+        if visual && visual_model(invocation).is_none() {
+            return Err(LOCAL);
+        }
         let (destination, model) = match cloud::route(invocation) {
             Some((route, model)) => (Destination::Cloud(route), model.to_owned()),
             None => {
@@ -164,6 +177,7 @@ impl Planner {
             client,
             runtime,
             destination,
+            visual,
             model,
             conversation,
             deadline: Instant::now() + TASK_TIME,
@@ -185,15 +199,21 @@ impl Planner {
 
     /// Never retry a failed call or run an action. An error, cancellation
     /// or final answer permanently closes this task's planning session.
-    pub(super) fn next(&mut self, feedback: Option<&str>, cancelled: &AtomicBool) -> Result<Turn, &'static str> {
-        self.next_with(feedback, cancelled, ask)
+    pub(super) fn next(
+        &mut self,
+        feedback: Option<&str>,
+        image: Option<WindowImage>,
+        cancelled: &AtomicBool,
+    ) -> Result<Turn, &'static str> {
+        self.next_with(feedback, image, cancelled, ask)
     }
 
     fn next_with(
         &mut self,
         feedback: Option<&str>,
+        image: Option<WindowImage>,
         cancelled: &AtomicBool,
-        send: impl AsyncFnOnce(&Client, &Destination, Value, &AtomicBool) -> Result<Turn, &'static str>,
+        send: impl AsyncFnOnce(&Client, &Destination, Request, &AtomicBool) -> Result<Turn, &'static str>,
     ) -> Result<Turn, &'static str> {
         let remaining = std::mem::take(&mut self.remaining);
         let budget = self.deadline.saturating_duration_since(Instant::now()).min(TURN_TIME);
@@ -203,10 +223,20 @@ impl Planner {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        let mut body = self.conversation.request(&self.model, feedback)?;
-        if let Destination::Cloud(route) = &self.destination {
-            body = route.payload(body);
-        }
+        let body = self.conversation.request(&self.model, feedback)?;
+        let body = if self.visual {
+            if !matches!(self.destination, Destination::Local(_)) {
+                return Err(LOCAL);
+            }
+            let previous = self.conversation.history.back().map(|h| &h["action"]);
+            Request::LocalVisual(visual::prepare(body, previous, image)?)
+        } else if image.is_some() {
+            return Err(READ_FIRST);
+        } else if let Destination::Cloud(route) = &self.destination {
+            Request::Json(route.payload(body))
+        } else {
+            Request::Json(body)
+        };
         let turn = self.runtime.block_on(async {
             let request = send(&self.client, &self.destination, body, cancelled);
             timeout(budget, interruptible(cancelled, request))
@@ -239,21 +269,27 @@ pub(super) async fn interruptible(
 async fn ask(
     client: &Client,
     destination: &Destination,
-    body: Value,
+    body: Request,
     cancelled: &AtomicBool,
 ) -> Result<Turn, &'static str> {
     match destination {
         Destination::Local(url) => {
-            let response = client
-                .post(url.clone())
-                .json(&body)
-                .send()
-                .await
-                .map_err(|_| UNAVAILABLE)?;
+            let request = client.post(url.clone());
+            let request = match body {
+                Request::Json(body) => request.json(&body),
+                Request::LocalVisual(wire) => request.header("Content-Type", "application/json").body(wire),
+            };
+            if interrupted(cancelled) {
+                return Err(STOPPED);
+            }
+            let response = request.send().await.map_err(|_| UNAVAILABLE)?;
             let bytes = receive(response).await?;
             decode(&bytes).ok_or(INVALID)
         }
-        Destination::Cloud(route) => route.ask(client, body, cancelled).await,
+        Destination::Cloud(route) => match body {
+            Request::Json(body) => route.ask(client, body, cancelled).await,
+            Request::LocalVisual(_) => Err(LOCAL),
+        },
     }
 }
 
@@ -383,7 +419,7 @@ impl Conversation {
             }
             _ => return Err(UNSAFE_TEXT),
         }
-        // No invocation serialization, keys, tool responses or image channels.
+        // Image data never enters the history. A visual turn attaches it only to the outgoing request.
         let input = json!({"goal":self.goal, "recent_steps":self.history});
         Ok(json!({
             "model":model, "stream":false, "temperature":0, "max_tokens":768,

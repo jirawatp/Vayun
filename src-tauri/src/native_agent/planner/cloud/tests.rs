@@ -86,37 +86,45 @@ fn response(id: &str, content: &str) -> Value {
 // Exercise the production budget, request shaping, parser and conversation
 // without opening a socket or looking up a credential.
 fn reply(planner: &mut Planner, feedback: Option<&str>, step: Value) -> Result<Turn, &'static str> {
-    planner.next_with(feedback, &AtomicBool::new(false), async move |_, target, body, _| {
-        let Destination::Cloud(route) = target else {
-            panic!("expected cloud")
-        };
-        assert_eq!(body["model"], "chosen-model");
-        assert_eq!(body["stream"], false);
-        assert!(body.get("tools").is_none());
-        let messages = body["messages"].as_array().unwrap();
-        assert_eq!(messages.last().unwrap()["role"], "user");
-        let user = parse_json(messages.last().unwrap()["content"].as_str().unwrap().as_bytes()).unwrap();
-        assert_eq!(user["goal"], "inspect A");
-        assert!(user["recent_steps"].as_array().unwrap().len() <= 4);
-        if route.provider == "anthropic" {
-            assert_eq!(messages.len(), 1);
-            assert!(body["system"].is_string());
-            assert!(body.get("response_format").is_none());
-        } else {
-            assert_eq!(messages.len(), 2);
-            assert_eq!(body["response_format"]["type"], "json_object");
-        }
-        if route.provider == "openai" {
-            assert_eq!(body["store"], false);
-            assert!(body.get("temperature").is_none());
-            assert!(body.get("max_tokens").is_none());
-            assert_eq!(body["max_completion_tokens"], 768);
-        } else {
-            assert_eq!(body["max_tokens"], 768);
-        }
-        let bytes = serde_json::to_vec(&response(route.provider, &step.to_string())).unwrap();
-        route.answer(&bytes, "unrelated")
-    })
+    planner.next_with(
+        feedback,
+        None,
+        &AtomicBool::new(false),
+        async move |_, target, body, _| {
+            let Destination::Cloud(route) = target else {
+                panic!("expected cloud")
+            };
+            let super::super::Request::Json(body) = body else {
+                panic!("cloud cannot receive visual bytes")
+            };
+            assert_eq!(body["model"], "chosen-model");
+            assert_eq!(body["stream"], false);
+            assert!(body.get("tools").is_none());
+            let messages = body["messages"].as_array().unwrap();
+            assert_eq!(messages.last().unwrap()["role"], "user");
+            let user = parse_json(messages.last().unwrap()["content"].as_str().unwrap().as_bytes()).unwrap();
+            assert_eq!(user["goal"], "inspect A");
+            assert!(user["recent_steps"].as_array().unwrap().len() <= 4);
+            if route.provider == "anthropic" {
+                assert_eq!(messages.len(), 1);
+                assert!(body["system"].is_string());
+                assert!(body.get("response_format").is_none());
+            } else {
+                assert_eq!(messages.len(), 2);
+                assert_eq!(body["response_format"]["type"], "json_object");
+            }
+            if route.provider == "openai" {
+                assert_eq!(body["store"], false);
+                assert!(body.get("temperature").is_none());
+                assert!(body.get("max_tokens").is_none());
+                assert_eq!(body["max_completion_tokens"], 768);
+            } else {
+                assert_eq!(body["max_tokens"], 768);
+            }
+            let bytes = serde_json::to_vec(&response(route.provider, &step.to_string())).unwrap();
+            route.answer(&bytes, "unrelated")
+        },
+    )
 }
 
 #[test]
@@ -200,7 +208,7 @@ fn cloud_rejects_escaped_protected_text_and_nontext_responses() {
 fn cancel_during_a_cloud_request_discards_the_answer_and_seals_the_planner() {
     let mut planner = Planner::new(&launch("openai"), "inspect A").unwrap();
     let cancelled = AtomicBool::new(false);
-    let result = planner.next_with(None, &cancelled, async |_, _, _, stop| {
+    let result = planner.next_with(None, None, &cancelled, async |_, _, _, stop| {
         stop.store(true, Ordering::Release);
         std::future::pending().await
     });

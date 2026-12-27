@@ -1,0 +1,352 @@
+"""Offline Windows request-building microbenchmark. Run one variant at a time.
+
+--reference uses Vayun's Python ChatWire (local chat brain) plus the installed
+HTTPX JSON encoder. --rust uses the local planner's ignored library test. The
+two envelopes differ. Both start with the latest synthetic read already encoded.
+This measures neither the full Jiuwen agent nor capture, inference or input.
+Each launch includes the respective test host, with no cache flush.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from time import perf_counter_ns
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build"
+FIXTURE = ROOT / "assets/appearance/setup-custom.png"
+DIGEST = "7af07c98e74f43cbfa6da1f96250cd88fdb026c540d2f9c1ee06ab4b63242d03"
+PNG = 129200
+ENCODED = ((PNG + 2) // 3) * 4
+WARM = 51
+TEST = "native_agent::planner::tests::visual_wire_benchmark"
+READY = b"VAYUN_VISUAL_READY"
+RESULT = b"VAYUN_VISUAL_RESULT "
+GOAL = "Read the active window."
+CAPTION = "Image: window 1040x1180 px"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def fixture():
+    require(not FIXTURE.is_symlink() and FIXTURE.stat().st_size == PNG, "Wrong fixture")
+    data = FIXTURE.read_bytes()
+    require(hashlib.sha256(data).hexdigest() == DIGEST, "Unexpected fixture contents")
+    return data
+
+
+def offline(event, args):
+    if event.startswith(("socket.", "subprocess.", "os.exec", "os.spawn")) or event == "os.system":
+        raise RuntimeError("Unexpected I/O in request builder")
+
+
+def reference():
+    # This path runs only in the isolated staged Python worker. No .pth, site
+    # customization, profile, key lookup, HTTP client or model endpoint.
+    require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode, "Use the harness")
+    sys.addaudithook(offline)
+    site = Path(sys.executable).parent / "Lib/site-packages"
+    sys.path[:0] = [str(ROOT / "bridge"), str(site)]
+    from openskydive_bridge import chat_wire
+    from httpx._content import encode_json
+
+    class EncodeOnly:
+        """Intercept ChatWire._ask at AsyncClient.stream, before transport."""
+        is_success = True
+
+        def __init__(self, *, trust_env, follow_redirects, timeout):
+            require(not trust_env and not follow_redirects and timeout is None, "Unexpected client options")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        def stream(self, method, url, *, json, headers):
+            require(method == "POST" and not headers, "Unexpected request metadata")
+            _, body = encode_json(json)
+            self.payload = next(iter(body))
+            return self
+
+    class OfflineWire(chat_wire.ChatWire):
+        async def _turn(self, response):
+            return response.payload  # End at serialization, with no response parsing.
+
+    chat_wire.httpx.AsyncClient = EncodeOnly
+    wire = OfflineWire({"VAYUN_API_BASE": "http://127.0.0.1:1/v1", "VAYUN_MODEL": "local-test"})
+    image = base64.b64encode(fixture()).decode("ascii")
+
+    async def prepare():
+        await wire.open("Propose one next step based only on the latest approved read.", ())
+        await wire.text(GOAL)
+        await wire.text("Notes\n" + CAPTION)
+        await wire.picture(image)
+        return await wire._ask()
+
+    def build():
+        # All stages are synchronous under EncodeOnly. No event loop or sockets.
+        work = prepare()
+        try:
+            work.send(None)
+        except StopIteration as done:
+            return done.value
+        finally:
+            work.close()
+        raise RuntimeError("Unexpected asynchronous work")
+
+    print(READY.decode(), flush=True)
+    for phase, count in (("cold", 1), ("warm", WARM)):
+        require(sys.stdin.readline(16) == phase + "\n", "Unexpected phase")
+        times = []
+        for _ in range(count):
+            start = perf_counter_ns()
+            payload = build()
+            times.append(perf_counter_ns() - start)
+            size = len(payload)
+            # Check outside the timer. Never write image data or request text.
+            require(payload.count(b"data:image/") == 1 and image.encode("ascii") in payload,
+                    "Expected exactly one approved frame")
+            del payload
+        print(RESULT.decode() + json.dumps(dict(ns=times, bytes=size, png=PNG)), flush=True)
+    require(sys.stdin.readline(16) == "quit\n", "Missing teardown")
+
+
+def command(home, rust):
+    env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+    env.update(dict.fromkeys(("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "VAYUN_HOME"), str(home)))
+    env.update(NoDefaultCurrentDirectoryInExePath="1", VAYUN_BRIDGE_DIR=str(home / "absent"))
+    if rust is None:
+        runtime = ROOT / "src-tauri/target/release/bridge/runtime"
+        exe = runtime / "python.exe"
+        require(exe.is_file() and (runtime / "Lib/site-packages/httpx/_content.py").is_file(),
+                "Expected the staged Windows interpreter with HTTPX")
+        argv = [str(exe), "-I", "-B", "-S", str(Path(__file__).resolve()), "--worker"]
+    else:
+        exe = rust.resolve(strict=True)
+        require(exe.is_file() and re.fullmatch(r"vayun_lib-[0-9a-f]+\.exe", exe.name.lower()),
+                "Expected the reviewed Windows library test executable")
+        argv = [str(exe), "--ignored", "--exact", TEST, "--nocapture", "--test-threads=1", "--format=terse"]
+    return env, argv
+
+
+def result(line, count):
+    def fields(pairs):
+        require(len(dict(pairs)) == len(pairs), "Duplicate field")
+        return dict(pairs)
+
+    require(line.startswith(RESULT) and len(line) <= 2048, "Missing or oversized result")
+    data = json.loads(line[len(RESULT):], object_pairs_hook=fields)
+    require(type(data) is dict and data.keys() == {"ns", "bytes", "png"}, "Unexpected report fields")
+    require(type(data["png"]) is int and data["png"] == PNG and type(data["bytes"]) is int
+            and ENCODED < data["bytes"] < ENCODED + 16384, "Unexpected request size")
+    ns = data["ns"]
+    require(type(ns) is list and len(ns) == count and all(type(t) is int and 0 < t < 60_000_000_000 for t in ns),
+            "Unexpected timing sample")
+    return ns, data["bytes"]
+
+
+def elapsed(start):
+    return (perf_counter_ns() - start) / 1_000_000
+
+
+class JobMismatch(Exception):
+    """Only numeric job counters may leave a failed measurement."""
+
+
+def worker_job():
+    """Keep the existing CPU and memory caps. Bound the host and optional console separately."""
+    import ctypes as ct
+    from ctypes import wintypes as win
+    from scripts import test_windows as limits
+
+    api = ct.WinDLL("kernel32", use_last_error=True)
+    query = api.QueryInformationJobObject
+    cpu, parent = limits.CpuRate(), limits.Limits()
+    hard = limits.JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | limits.JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+    if not (query(None, limits.CPU_RATE_CONTROL_INFORMATION, ct.byref(cpu), ct.sizeof(cpu), None)
+            and query(None, limits.EXTENDED_LIMIT_INFORMATION, ct.byref(parent), ct.sizeof(parent), None)
+            and cpu.flags & hard == hard and 0 < cpu.rate <= 1000
+            and parent.flags & limits.JOB_OBJECT_LIMIT_JOB_MEMORY and 0 < parent.job_memory <= 2 * 1024**3
+            and parent.flags & limits.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE):
+        limits.limit_process_tree()
+    perf = limits.Performance()
+    require(ct.WinDLL("psapi").GetPerformanceInfo(ct.byref(perf), ct.sizeof(perf)), "Memory check failed")
+    mib = perf.page / 1024**2
+    require(not limits.pressure(perf.available * mib, perf.commit * mib, perf.limit * mib), "Low memory headroom")
+
+    ptr, handle = ct.c_void_p, win.HANDLE
+    create = limits._bind(api, "CreateJobObjectW", handle, ptr, win.LPCWSTR)
+    configure = limits._bind(api, "SetInformationJobObject", win.BOOL, handle, ct.c_int, ptr, win.DWORD)
+    assign = limits._bind(api, "AssignProcessToJobObject", win.BOOL, handle, handle)
+    current = limits._bind(api, "GetCurrentProcess", handle)
+    query = limits._bind(api, "QueryInformationJobObject", win.BOOL, handle, ct.c_int, ptr, win.DWORD, ptr)
+    job = create(None, None)
+    rules = limits.Limits()
+    rules.flags = limits.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | limits.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    rules.active_process_limit = 3  # This runner, one backend, and at most its Windows console.
+    configure(job, limits.EXTENDED_LIMIT_INFORMATION, ct.byref(rules), ct.sizeof(rules))
+    assign(job, current())
+
+    def read():
+        stats = limits.Accounting()
+        query(job, 1, ct.byref(stats), ct.sizeof(stats), None)
+        return stats.total, stats.active, stats.terminated
+
+    require(read() == (1, 1, 0), "Expected only the harness")
+    return read
+
+
+async def check_job(read, console, *, finished=False):
+    import asyncio
+    # Only an observed conhost can explain a third process. Allow a short
+    # tail after process.wait(), without ever starting another process.
+    expected = 2 + console
+    for attempt in range(26):
+        total, active, terminated = read()
+        if console not in (0, 1) or total != expected or terminated:
+            break
+        if active == (1 if finished else expected):
+            return
+        if not finished or active > expected or attempt == 25:
+            break
+        await asyncio.sleep(.02)
+    raise JobMismatch(total, active, terminated, console, int(finished))
+
+
+async def exercise(process, launched, rust, sample, read_job):
+    # Accept only the expected libtest framing and numeric results. A filtered
+    # test executable can exit successfully after running zero tests.
+    for _ in range(5):
+        line = (await process.stdout.readline()).strip()
+        if line == READY:
+            break
+        require(rust and line in (b"", b"running 1 test"), "Unexpected worker greeting")
+    else:
+        raise ValueError("Missing READY")
+    ready_ms = elapsed(launched)
+    roots = {process.pid: None}
+    snapshots, timing, costs = {}, {}, {}
+    previous = 0
+    size = None
+    for phase, count in (("cold", 1), ("warm", WARM)):
+        start = perf_counter_ns()
+        process.stdin.write((phase + "\n").encode())
+        await process.stdin.drain()
+        line = await process.stdout.readline()
+        costs[phase] = elapsed(start)
+        if phase == "cold":
+            through_first = elapsed(launched)
+        timing[phase], length = result(line.strip(), count)
+        require(size in (None, length), "Request size changed on repeat")
+        size = length
+        totals, ids = sample(roots, driver_counts=True)
+        require(process.pid in ids and len(ids) == 1 + totals["console"] and totals["python"] == int(not rust)
+                and not any(totals[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
+                "Unexpected worker tree")
+        require(phase == "cold" or roots == ids, "Worker process changed")
+        await check_job(read_job, totals["console"])
+        require(totals["cpu_ms"] >= previous, "Invalid worker CPU counter")
+        snapshots[phase] = totals
+        roots.update(ids)
+        previous = totals["cpu_ms"]
+
+    start = perf_counter_ns()
+    process.stdin.write(b"quit\n")
+    await process.stdin.drain()
+    process.stdin.close()
+    passed = False
+    for _ in range(10):
+        line = await process.stdout.readline()
+        if not line:
+            break
+        require(rust, "Extra worker output")
+        if line.startswith(b"test result: ok. 1 passed; 0 failed;"):
+            require(not passed, "Multiple test summaries")
+            passed = True
+        else:
+            require(line.strip() in (b"", b"."), "Unexpected test output")
+    else:
+        raise ValueError("Excessive output")
+    require(rust == passed and await process.wait() == 0, "Worker failed")
+    await check_job(read_job, snapshots["warm"]["console"], finished=True)
+    close_ms = elapsed(start)
+    require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
+    values = sorted(timing["warm"])
+    return dict(trace="one_approved_png_to_json", png_bytes=PNG, serialized_bytes=size, ready_ms=ready_ms,
+                launch_through_first_ms=through_first, round_trip_ms=costs, close_ms=close_ms,
+                cold_ns=timing["cold"][0], warm_ns=timing["warm"], warm_median_ns=values[25], warm_p95_ns=values[48],
+                snapshots=snapshots, cpu_ms=dict(cold=snapshots["cold"]["cpu_ms"],
+                                               warm=snapshots["warm"]["cpu_ms"] - snapshots["cold"]["cpu_ms"]),
+                leftover_processes=0)
+
+
+async def trial(rust, sample):
+    import asyncio
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+        home = Path(tmp)
+        env, argv = command(home, rust)
+        read_job = worker_job()
+        launch = perf_counter_ns()
+        process = await asyncio.create_subprocess_exec(
+            *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW, limit=4096)
+        created = elapsed(launch)
+        try:
+            async with asyncio.timeout(60):
+                report = await exercise(process, launch, rust is not None, sample, read_job)
+            require(not any(home.iterdir()), "Unexpected worker files")
+            return dict(process_create_ms=created, **report)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+
+
+def main():
+    import asyncio
+    sys.path[:0] = [str(ROOT / "qa"), str(ROOT)]
+    from bench_mcp_handoff import sample
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    choice = parser.add_mutually_exclusive_group(required=True)
+    choice.add_argument("--reference", action="store_true")
+    choice.add_argument("--rust", type=Path, metavar="EXE")
+    parser.add_argument("--out", type=Path, help="New JSON report path")
+    args = parser.parse_args()
+    require(sys.platform == "win32", "Requires Windows counters")
+    variant = "reference" if args.reference else "rust"
+    BUILD.mkdir(exist_ok=True)
+    path = args.out or BUILD / f"local-visual-{variant}.json"
+    require(path.parent.is_dir() and path.suffix.lower() == ".json" and not path.exists(), "Choose a new JSON path")
+    fixture()
+    data = asyncio.run(trial(args.rust, sample))
+    with path.open("x", encoding="utf-8") as output:
+        json.dump(dict(variant=variant, **data), output, indent=2)
+        output.write("\n")
+    print(variant, "first ns", data["cold_ns"], "warm median ns", data["warm_median_ns"],
+          "warm p95 ns", data["warm_p95_ns"])
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["--worker"]:
+            reference()
+        else:
+            main()
+    except JobMismatch as error:
+        sys.exit("Unexpected job counters (total, active, terminated, console, finished) " + str(error.args))
+    except Exception:
+        # No exception text from a payload, subprocess or local profile.
+        sys.exit("Offline visual request benchmark failed.")

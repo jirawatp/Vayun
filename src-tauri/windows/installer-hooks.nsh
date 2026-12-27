@@ -13,6 +13,8 @@
   Delete "$INSTDIR\bridge\openskydive_bridge\decision_model.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\running_apps.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\voice_models.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\x11.py"
+  Delete "$INSTDIR\bridge\openskydive_bridge\gui_actor_mlx.py"
   Delete "$INSTDIR\bridge\runtime\DLLs\_ctypes_test.pyd"
   Delete "$INSTDIR\bridge\runtime\DLLs\_testbuffer.pyd"
   Delete "$INSTDIR\bridge\runtime\DLLs\_testcapi.pyd"

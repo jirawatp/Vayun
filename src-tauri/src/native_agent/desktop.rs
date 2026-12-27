@@ -22,6 +22,67 @@ use std::time::{Duration, Instant};
 type Result<T> = std::result::Result<T, &'static str>;
 type StreamApproval = Option<(std::time::Instant, Arc<AtomicBool>)>;
 
+// No Clone, Debug or serialization. A visual observation belongs to a
+// single approved local planner turn, never to a command or a tool result.
+pub(super) struct WindowImage {
+    app: String,
+    png: String,
+}
+
+impl WindowImage {
+    pub(super) fn into_png(self, expected_app: &str) -> Result<String> {
+        if self.app != expected_app {
+            return Err("The approved image belongs to another app.");
+        }
+        Ok(self.png)
+    }
+
+    // The desktop adapter has already decoded this exact base64 string
+    // and checked its dimensions against the current foreground binding.
+    #[cfg(any(windows, test))]
+    fn checked(app: &str, png: String, bytes: &[u8]) -> Result<Self> {
+        if app.trim().is_empty()
+            || png.len() > 6 * 1024 * 1024
+            || !crate::decision::valid_png(bytes)
+            || u32::from_be_bytes(bytes[16..20].try_into().unwrap()) > protocol::MAX_DIMENSION
+            || u32::from_be_bytes(bytes[20..24].try_into().unwrap()) > protocol::MAX_DIMENSION
+        {
+            return Err("The window image is unsuitable for the local model.");
+        }
+        Ok(Self {
+            app: app.to_owned(),
+            png,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(app: &str, png: String) -> Result<Self> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let bytes = STANDARD.decode(&png).map_err(|_| "Invalid test image.")?;
+        Self::checked(app, png, &bytes)
+    }
+}
+
+#[cfg(windows)]
+struct Readout {
+    label: String,
+    png: String,
+    bytes: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl Readout {
+    fn blocks(self, text_only: bool) -> Vec<Value> {
+        let text = json!({"type":"text", "text":self.label});
+        if text_only {
+            return vec![text];
+        }
+        let mut block = json!({"type":"image", "mimeType":"image/png"});
+        block["data"] = Value::String(self.png);
+        vec![text, block]
+    }
+}
+
 pub(super) struct Desktop {
     #[cfg(windows)]
     path: std::path::PathBuf,
@@ -157,6 +218,16 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
+    pub(super) fn wait_for_bar(_: &AtomicBool) -> Result<()> {
+        Err("Local visual tasks require Windows.")
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn local_image(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
+        Err("Local visual tasks require Windows.")
+    }
+
+    #[cfg(not(windows))]
     pub(super) fn perform(&mut self, _: &Value, _: StreamApproval, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
         Err("This native desktop adapter requires Windows.")
     }
@@ -283,7 +354,9 @@ impl Desktop {
             Action::List => Ok(vec![json!({"type":"text", "text":format!(
                 "Only the foreground application is available: {}", Foreground::get()?.app
             )})]),
-            Action::Read(app) => self.read(Foreground::get()?, app, action, seen, stream, cancelled),
+            Action::Read(app) => self
+                .read(Foreground::get()?, app, action, seen, stream, cancelled)
+                .map(|result| result.blocks(action["view"] == "tree")),
             Action::Write(app, input) => {
                 let previous = seen.ok_or("Input requires a fresh approved window read.")?;
                 if previous.app.as_deref() != app {
@@ -292,6 +365,50 @@ impl Desktop {
                 self.write(previous, app, input, focus, cancelled)
             }
         };
+        self.finish_request(result, cancelled)
+    }
+
+    pub(super) fn wait_for_bar(cancelled: &AtomicBool) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            check_cancel(cancelled)?;
+            super::input_monitor::before_dispatch()?;
+            if !Foreground::overlay_active() {
+                return Ok(());
+            }
+            if start.elapsed() >= Duration::from_millis(250) {
+                return Err(STALE);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // Capture from the same approved, named foreground window as Drive.
+    // Never accept encoded pixels supplied by the model, client or overlay.
+    pub(super) fn local_image(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
+        self.seen = None;
+        check_cancel(cancelled)?;
+        let Action::Read(Some(app)) = Action::parse(action)? else {
+            return Err(STALE);
+        };
+        if action["view"] != "image" || !super::input_monitor::armed() {
+            return Err(STALE);
+        }
+        super::input_monitor::before_dispatch()?;
+        let result = self
+            .read(Foreground::get()?, Some(app), action, None, None, cancelled)
+            .and_then(|Readout { label, png, bytes }| {
+                let image = WindowImage::checked(app, png, &bytes)?;
+                super::input_monitor::before_dispatch()?;
+                Ok((label, image))
+            });
+        if result.is_err() {
+            self.invalidate();
+        }
+        self.finish_request(result, cancelled)
+    }
+
+    fn finish_request<T>(&mut self, result: Result<T>, cancelled: &Arc<AtomicBool>) -> Result<T> {
         if self.driver.as_ref().is_some_and(|d| d.retired) {
             self.driver = None;
         }
@@ -311,7 +428,7 @@ impl Desktop {
         previous: Option<Observation>,
         stream: StreamApproval,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Readout> {
         let scope = stream
             .map(|(approved, revoked)| driver::CaptureScope::new(approved, revoked, &window))
             .transpose()?;
@@ -391,7 +508,6 @@ impl Desktop {
             let [left, top, w, h] = image.rect;
             format!("Foreground app {}. Window image {width} x {height}. Desktop rectangle ({left}, {top}), {w} x {h}. Use absolute desktop pixels, or read with an app name first. Read again after input.",window.app)
         };
-        drop(bytes);
         check_cancel(cancel)?;
         window.check()?;
         Image::fresh(captured)?;
@@ -403,13 +519,7 @@ impl Desktop {
             image,
             captured,
         });
-        if only_text {
-            return Ok(vec![json!({"type":"text","text":label})]);
-        }
-        // Move the encoded pixels into the result without another full clone.
-        let mut block = json!({"type":"image", "mimeType":"image/png"});
-        block["data"] = Value::String(png);
-        Ok(vec![json!({"type":"text", "text":label}), block])
+        Ok(Readout { label, png, bytes })
     }
 
     fn write(

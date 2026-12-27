@@ -221,6 +221,17 @@ fn unobscured(hwnd: HWND, [l, t, r, b]: [i32; 4]) -> Result<()> {
 }
 
 impl Foreground {
+    // A bar approval can reach the worker one event before the UI
+    // relinquishes focus. Never activate a window or wait for a third app.
+    pub(super) fn overlay_active() -> bool {
+        let mut pid = 0;
+        // SAFETY: only read the foreground owner. No handle is retained.
+        unsafe {
+            let window = GetForegroundWindow();
+            !window.is_null() && GetWindowThreadProcessId(window, &mut pid) != 0 && pid == std::process::id()
+        }
+    }
+
     pub(super) fn get() -> Result<Self> {
         let mut pid = 0;
         let mut gui = GUITHREADINFO {

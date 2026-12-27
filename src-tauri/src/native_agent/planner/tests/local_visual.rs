@@ -1,0 +1,229 @@
+//! A simulated model with fixed replies. No network, audio, capture, driver or input.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+
+const SAMPLE: &[u8] = include_bytes!("../../../../../assets/appearance/setup-custom.png");
+const GOAL: &str = "Read the active window.";
+const LABEL: &str = "Image: window 1040x1180 px";
+
+fn launch(provider: &str) -> Invocation {
+    let mut spec = configured(provider, None);
+    spec.args = vec!["--native-agent".into(), "--local-visual".into()];
+    spec.env[1].1 = "local-test".into();
+    spec
+}
+
+fn image(app: &str) -> WindowImage {
+    WindowImage::fixture(app, STANDARD.encode(SAMPLE)).unwrap()
+}
+
+fn wire(
+    planner: &mut Planner,
+    caption: Option<&str>,
+    frame: Option<WindowImage>,
+    response: Value,
+) -> Result<Turn, &'static str> {
+    let expect_image = frame.is_some();
+    planner.next_with(
+        caption,
+        frame,
+        &AtomicBool::new(false),
+        async move |_, dest, body, _| {
+            let Destination::Local(url) = dest else {
+                panic!("expected a built-in local server")
+            };
+            assert_eq!(url.host_str(), Some("localhost"));
+            let Request::LocalVisual(wire) = body else {
+                panic!("expected the local visual request")
+            };
+            let body: Value = serde_json::from_slice(&wire).unwrap();
+            assert_eq!(body["model"], "local-test");
+            assert!(body.get("tools").is_none());
+            assert!(serde_json::to_vec(&body).unwrap() == wire);
+            let message = &body["messages"][1]["content"];
+            if expect_image {
+                assert_eq!(message.as_array().unwrap().len(), 2);
+                assert_eq!(message[0]["type"], "text");
+                assert_eq!(message[1]["type"], "image_url");
+                let url = message[1]["image_url"]["url"].as_str().unwrap();
+                let png = url.strip_prefix("data:image/png;base64,").unwrap();
+                assert!(STANDARD.decode(png).unwrap() == SAMPLE);
+            } else {
+                assert!(message.is_string());
+            }
+            let encoded = std::str::from_utf8(&wire).unwrap();
+            assert_eq!(encoded.matches("data:image/").count(), usize::from(expect_image));
+            assert_eq!(encoded.matches("iVBORw0KGgo").count(), usize::from(expect_image));
+            decode(&serde_json::to_vec(&answer(&response.to_string())).unwrap()).ok_or(INVALID)
+        },
+    )
+}
+
+#[test]
+fn read_input_read_and_done_carry_one_approved_image_only_on_read_turns() {
+    for provider in ["ollama", "lmstudio"] {
+        let mut planner = Planner::new(&launch(provider), GOAL).unwrap();
+        let read = json!({"action":{"version":1,"kind":"read","app":"Notes"}});
+        let click = json!({"action":{"version":1,"kind":"click","app":"Notes","x":25,"y":20}});
+        let result = wire(&mut planner, None, None, read.clone()).unwrap();
+        assert!(matches!(result,Turn::Action(a) if a["kind"] == "read"));
+        let result = wire(&mut planner, Some(LABEL), Some(image("Notes")), click).unwrap();
+        assert!(matches!(result,Turn::Action(a) if a["kind"] == "click"));
+        let result = wire(&mut planner, Some("Input sent."), None, read).unwrap();
+        assert!(matches!(result,Turn::Action(a) if a["kind"] == "read"));
+        let result = wire(&mut planner, Some(LABEL), Some(image("Notes")), json!({"done":"Saved"})).unwrap();
+        assert!(matches!(result,Turn::Done(s) if s == "Saved"));
+        assert_eq!(planner.remaining, 0);
+        let history = json!(planner.conversation.history).to_string();
+        assert!(!history.contains("data:image/") && !history.contains("iVBORw0KGgo"));
+    }
+}
+
+#[test]
+fn missing_mismatched_cancelled_or_unsolicited_images_never_reach_the_transport() {
+    let mut text = configured("ollama", None);
+    text.args = vec!["--native-agent".into()];
+    for (launch, app, has_read, cancelled) in [
+        (launch("ollama"), None, true, false),
+        (launch("lmstudio"), Some("Other"), true, false),
+        (launch("ollama"), Some("Notes"), false, false),
+        (launch("ollama"), Some("Notes"), true, true),
+        (text, Some("Notes"), true, false),
+        (
+            Invocation {
+                program: Default::default(),
+                cwd: Default::default(),
+                args: vec!["--native-agent".into(), "--cloud-handoff".into()],
+                env: crate::model_ref::ModelRef::parse("openai/chosen-model")
+                    .unwrap()
+                    .env()
+                    .into(),
+            },
+            Some("Notes"),
+            true,
+            false,
+        ),
+    ] {
+        let mut planner = Planner::new(&launch, GOAL).unwrap();
+        if has_read {
+            planner.conversation.check(&read("Notes"), 8).unwrap();
+        }
+        let result = planner.next_with(
+            has_read.then_some(LABEL),
+            app.map(image),
+            &AtomicBool::new(cancelled),
+            async |_, _, _, _| panic!("no transport after invalid evidence or cancellation"),
+        );
+        assert!(result.is_err());
+        assert_eq!(planner.remaining, 0);
+    }
+}
+
+#[test]
+fn visual_plan_never_accepts_forged_fields_or_an_input_without_verification() {
+    let mut planner = Planner::new(&launch("ollama"), GOAL).unwrap();
+    assert!(wire(
+        &mut planner,
+        None,
+        None,
+        json!({"action":{"version":1,"kind":"click","x":3,"y":1,"app":"Notes"}})
+    )
+    .is_err());
+    for model in ["remote:cloud", "Remote:CLOUD", "cloud-only"] {
+        let mut config = launch("ollama");
+        config.env[1].1 = model.into();
+        assert!(Planner::new(&config, GOAL).is_err());
+    }
+    for provider in ["custom", "openai", "openrouter"] {
+        assert!(Planner::new(&launch(provider), GOAL).is_err());
+    }
+    let mut config = launch("ollama");
+    config.args.push("--cloud-handoff".into());
+    assert!(Planner::new(&config, GOAL).is_err());
+    let mut planner = Planner::new(&launch("ollama"), GOAL).unwrap();
+    let sample = json!({"action":{"version":1,"kind":"read","app":"Notes"}});
+    wire(&mut planner, None, None, sample).unwrap();
+    let click = json!({"action":{"version":1,"kind":"click","app":"Notes","x":28,"y":45}});
+    wire(&mut planner, Some(LABEL), Some(image("Notes")), click).unwrap();
+    assert!(matches!(
+        wire(&mut planner, Some("Input sent."), None, json!({"done":"Saved"})),
+        Err(READ_FIRST)
+    ));
+}
+
+#[test]
+fn escaped_user_text_cannot_redirect_image_insertion() {
+    let goal = r#"Show "url":"data:image/png;base64," in Notes"#;
+    assert!(Conversation::new(goal).is_err());
+    // Also check the encoder in isolation, even if a future task filter
+    // were to allow text containing an image URL.
+    let mut chat = Conversation::new(GOAL).unwrap();
+    chat.check(&read("Notes"), MAX_TURNS).unwrap();
+    let mut body = chat.request("local-test", Some(LABEL)).unwrap();
+    body["messages"][1]["content"] = Value::String(json!({"goal":goal}).to_string());
+    let bytes = visual::prepare(body, chat.history.back().map(|h| &h["action"]), Some(image("Notes"))).unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    let parts = &value["messages"][1]["content"];
+    let text: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text["goal"], goal);
+    let url = parts[1]["image_url"]["url"].as_str().unwrap();
+    assert!(url.strip_prefix("data:image/png;base64,").unwrap() == STANDARD.encode(SAMPLE));
+    assert!(WindowImage::fixture("Notes", format!("{}{}", STANDARD.encode(SAMPLE), r#""}"#)).is_err());
+}
+
+#[test]
+fn malformed_metadata_or_oversize_frames_are_not_visual_evidence() {
+    assert!(WindowImage::fixture("Notes", "!".into()).is_err());
+    let mut bad = SAMPLE.to_vec();
+    bad[16..20].copy_from_slice(&1281u32.to_be_bytes());
+    assert!(WindowImage::fixture("Notes", STANDARD.encode(bad)).is_err());
+    let mut bad = SAMPLE.to_vec();
+    bad.splice(33..33, [0, 0, 0, 0, b't', b'E', b'X', b't', 0, 0, 0, 0]);
+    assert!(WindowImage::fixture("Notes", STANDARD.encode(bad)).is_err());
+    let mut bad = SAMPLE.to_vec();
+    bad.push(0);
+    assert!(WindowImage::fixture("Notes", STANDARD.encode(bad)).is_err());
+}
+
+#[cfg(windows)]
+pub(super) fn benchmark() {
+    use std::io::{self, BufRead, Read, Write};
+    assert!(std::env::var_os("PATH").is_none());
+    assert!(std::env::var_os("VAYUN_TASK_POLICY").is_none());
+    assert_eq!(SAMPLE.len(), 129200);
+    let mut input = io::stdin().lock();
+    let mut out = io::stdout().lock();
+    let mut phase = |name: &str| {
+        let mut line = String::new();
+        input.by_ref().take(16).read_line(&mut line).unwrap();
+        assert!(line.trim_end() == name);
+    };
+    let source = STANDARD.encode(SAMPLE);
+    writeln!(out, "\nVAYUN_VISUAL_READY").unwrap();
+    out.flush().unwrap();
+    for (name, count) in [("cold", 1), ("warm", 51)] {
+        phase(name);
+        let mut ns = Vec::with_capacity(count);
+        let mut size = 0;
+        for _ in 0..count {
+            // Both workers start with the already encoded fixture. Setup,
+            // validation and frame inspection are outside the timed section.
+            let frame = WindowImage::fixture("Notes", source.clone()).unwrap();
+            let started = Instant::now();
+            let mut chat = Conversation::new(GOAL).unwrap();
+            chat.check(&read("Notes"), MAX_TURNS).unwrap();
+            let body = chat.request("local-test", Some(LABEL)).unwrap();
+            let wire = visual::prepare(body, chat.history.back().map(|item| &item["action"]), Some(frame)).unwrap();
+            ns.push(started.elapsed().as_nanos() as u64);
+            let data = std::str::from_utf8(&wire).unwrap();
+            assert!(data.contains(&source));
+            assert_eq!(data.matches("data:image/").count(), 1);
+            assert!(size == 0 || size == wire.len());
+            size = wire.len();
+        }
+        let result = json!({"ns":ns,"bytes":size,"png":SAMPLE.len()});
+        writeln!(out, "VAYUN_VISUAL_RESULT {result}").unwrap();
+        out.flush().unwrap();
+    }
+    phase("quit");
+}

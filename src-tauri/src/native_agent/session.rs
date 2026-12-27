@@ -1,6 +1,8 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
 mod demo_drive;
+#[cfg(test)]
+mod visual_tests;
 
 use super::{
     desktop::Desktop,
@@ -211,8 +213,22 @@ impl<F: Fn(String)> Engine<F> {
         self.invocation.args.iter().any(|flag| flag == "--local-preview")
     }
 
+    fn visual(&self) -> bool {
+        self.invocation.args.iter().any(|flag| flag == "--local-visual")
+    }
+
     fn consent(&mut self, task: &mut Task) -> bool {
-        let question = if self.preview_only() {
+        let question = if self.visual() {
+            let Some((provider, model)) = super::visual_model(&self.invocation) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            if self.scrubber.text(model) != model {
+                self.end(task, RESTRICTED);
+                return false;
+            }
+            format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.")
+        } else if self.preview_only() {
             "Let the local model plan from this task and short app captions? Every read requires approval. Stop at the first suggested input without sending it.".into()
         } else if let Some(provider) = self.cloud {
             let Some((_, model)) = self.invocation.env.iter().find(|(key, _)| key == "VAYUN_MODEL") else {
@@ -306,7 +322,9 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, "Could not request approval.");
             return false;
         }
-        let id = format!("native-{:032x}", u128::from_le_bytes(random));
+        // A presentation hint for the bar. The random id is still single-use.
+        let prefix = if self.visual() { "native-visual" } else { "native" };
+        let id = format!("{prefix}-{:032x}", u128::from_le_bytes(random));
         let mut fields = json!({"id":id,"question":question,"allow":"Allow"});
         if let Approval::Operation(op) = &kind {
             if self.ui_demo_confirm_all.is_some() && matches!(task.route, Route::Script { .. }) {
@@ -382,6 +400,10 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let keep = match kind {
+            "input_settings" if self.visual() && msg["pause_on_input"] == false => {
+                self.end(&mut task, RESTRICTED);
+                false
+            }
             "stop" => {
                 self.clear(&mut task, "stopped", "Stopped.");
                 self.simple(&task, "stopped");
@@ -461,7 +483,7 @@ impl<F: Fn(String)> Engine<F> {
                         match Planner::new(&self.invocation, goal) {
                             Ok(planner) => {
                                 task.route = Route::Model(Box::new(planner));
-                                self.plan(&mut task, None, cancelled)
+                                self.plan(&mut task, None, None, cancelled)
                             }
                             Err(reason) => {
                                 self.end(&mut task, reason);
@@ -539,6 +561,7 @@ impl<F: Fn(String)> Engine<F> {
         if self.private
             || !supported_mode(mode)
             || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
+            || (self.visual() && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))
             || (self.preview_only()
                 && (self.fake
                     || msg["type"] != "start"
@@ -672,11 +695,21 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    fn plan(&mut self, task: &mut Task, feedback: Option<&str>, cancelled: &Arc<AtomicBool>) -> bool {
+    fn plan(
+        &mut self,
+        task: &mut Task,
+        feedback: Option<&str>,
+        image: Option<super::desktop::WindowImage>,
+        cancelled: &Arc<AtomicBool>,
+    ) -> bool {
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        let next = planner.next(feedback, cancelled);
+        if self.visual() && !input_monitor::armed() {
+            self.end(task, INTERRUPTED);
+            return false;
+        }
+        let next = planner.next(feedback, image, cancelled);
         if interrupted(cancelled) {
             return true;
         }
@@ -891,6 +924,11 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
             }
+        } else if read && self.visual() {
+            let Some((provider, model)) = super::visual_model(&self.invocation) else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
+            };
+            format!("Capture the foreground window of {target} and send this one image to {provider}/{model} on this PC? The server may retain or forward it.")
         } else if read {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
@@ -957,6 +995,30 @@ impl<F: Fn(String)> Engine<F> {
         if interrupted(cancelled) {
             return self.refuse(task, id, INTERRUPTED);
         }
+        if self.visual() {
+            if !input_monitor::armed() || !matches!(task.route, Route::Model(_)) || task.mode != "act" {
+                return self.refuse(task, id, RESTRICTED);
+            }
+            // Only wait out our own overlay. The desktop must still verify
+            // the named foreground window and recheck all evidence for inputs.
+            if let Err(reason) = Desktop::wait_for_bar(cancelled) {
+                return self.refuse(task, id, reason);
+            }
+            if read {
+                let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+                let observed = desktop.local_image(&op.data, cancelled);
+                if interrupted(cancelled) {
+                    return self.interrupted_result(task, id);
+                }
+                let (caption, image) = match observed {
+                    Ok(result) => result,
+                    Err(reason) => return self.refuse(task, id, reason),
+                };
+                task.observation = Some((target.to_owned(), Instant::now()));
+                self.simple(task, "thinking");
+                return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
+            }
+        }
         let result = if self.fake {
             Ok(vec![
                 json!({"type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{}",op.code)}),
@@ -1010,7 +1072,9 @@ impl<F: Fn(String)> Engine<F> {
             if feedback.is_empty() {
                 feedback.push_str("Command completed. No window text returned.");
             }
-            self.plan(task, Some(&feedback), cancelled)
+            // Drop any unused image block before the next model round trip.
+            drop(content);
+            self.plan(task, Some(&feedback), None, cancelled)
         }
     }
 

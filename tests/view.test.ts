@@ -984,6 +984,48 @@ describe("a question's picture", () => {
     image?.dispatchEvent(new Event("load"));
   };
 
+  it("opens a local visual question without a picture and waits for its last line before Allow", () => {
+    const question = "Share the foreground window?\n" + "Window details ".repeat(20) + "\nLocal model only.";
+    const view = live([...working, { type: "ui/close" }, ask(undefined, { id: "native-visual-read", question })]);
+    expect(view.current().view).toBe("panel");
+    expect(text("[data-part=question]")).toBe(question);
+    expect(images()).toEqual([]);
+    sight.place({ body: [0, 300], actions: [260, 300], question: [10, 400] });
+    sight.look();
+    sight.dwell();
+    expect(buttons()).toEqual(["Skip"]);
+    expect(button("Show the rest")).toBeDefined();
+    expect(routeShortcut("allow", view.current())).toBeNull();
+    view.handle({ type: "ui/answer", allow: true });
+    expect(view.current().phase).toBe("confirm");
+    sight.place({ question: [-150, 240] });
+    sight.scroll();
+    sight.dwell();
+    expect(buttons()).toEqual(["Allow", "Skip"]);
+    expect(routeShortcut("allow", view.current())).toEqual({ type: "answer", allow: true });
+    view.handle({ type: "ui/answer", allow: true });
+    expect(view.current().view).toBe("pill");
+  });
+
+  it("requires a fresh panel review after collapsing a local visual question and never waives a missing picture", () => {
+    const view = live([...working, ask(undefined, { id: "native-visual-act" })]);
+    sight.place({ body: [0, 300], actions: [260, 300], question: [10, 120] });
+    sight.look();
+    sight.dwell();
+    expect(buttons()).toContain("Allow");
+    button("Collapse").click();
+    expect(buttons()).toEqual(["Expand", "Skip"]);
+    expect(routeShortcut("allow", view.current())).toBeNull();
+    button("Expand").click();
+    expect(buttons()).toEqual(["Skip"]);
+    view.handle(ask("", { id: "native-visual-new" }));
+    sight.look();
+    sight.dwell();
+    expect(missing()?.hidden).toBe(false);
+    expect(buttons()).toEqual(["Skip"]);
+    expect(routeShortcut("allow", view.current())).toBeNull();
+  });
+
   it("opens the panel, with the whole question, the picture and the buttons, and offers Allow only once it is shown", () => {
     const view = live([...working, ask(PNG)]);
     expect(root.querySelector("[data-part=panel]")).not.toBeNull();

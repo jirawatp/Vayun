@@ -3,12 +3,13 @@ import { HistoryDrawer, type ReadHistory } from "./historyDrawer";
 import { icon, type IconName } from "./icons";
 import { alertText, elapsed, heardWords, inSentenceCase, stepMeta } from "../core/format";
 import {
-  asksWithPicture,
   awaitsInvite,
   blocksDictation,
   canAllow,
   canRunForReal,
+  needsPanelReview,
   partsToSee,
+  readyForReview,
   type AskPart,
   guideComplete,
   HANDS_BUSY,
@@ -705,8 +706,9 @@ function phaseLine(state: OverlayState): PillLine {
     case "paused":
       return { title: pausedLine(state), meta: "", tag: "", buttons: state.resumable ? [EXPAND, RESUME, STOP] : [EXPAND, STOP] };
     case "confirm":
-      // A question with a picture is answered in the panel only: the pill can show neither it nor its allow.
-      if (asksWithPicture(state)) return { title: OPEN_TO_REVIEW, meta: "", tag: "", buttons: [EXPAND, SKIP] };
+      if (state.confirm !== null && needsPanelReview(state.confirm)) {
+        return { title: OPEN_TO_REVIEW, meta: "", tag: "", buttons: [EXPAND, SKIP] };
+      }
       return { title: state.confirm?.question ?? "", meta: "", tag: "", buttons: answerButtons(state) };
     case "undone":
       return { title: state.message, meta: "Undone", tag: "", buttons: [EXPAND, STOP] };
@@ -1391,9 +1393,7 @@ class Panel {
   }
 
   /**
-   * While Allow is withheld only because parts of a picture question have not been in view, says to scroll and
-   * offers "Show the rest"; never while Allow is offered, for a question without a picture, before the parts were
-   * first looked for, or on a page that cannot be seen.
+   * Offer "Show the rest" only after the panel has looked for the parts to review and some remain out of view.
    */
   private updateScrollHint(): void {
     const state = this.last;
@@ -1401,8 +1401,8 @@ class Panel {
     const withheld =
       state !== null &&
       confirm !== null &&
-      confirm.picture === "shown" &&
-      this.askPreview.image !== null &&
+      readyForReview(confirm) &&
+      (confirm.picture === "none" || this.askPreview.image !== null) &&
       !canAllow(state) &&
       partsToSee(confirm).some((part) => !confirm.seen.includes(part));
     // Not while every part not yet seen is in view and only waiting out SEEN_AFTER_MS: there is nothing to scroll to.
@@ -1457,7 +1457,8 @@ class Panel {
   private updateConfirmParts(state: OverlayState): void {
     const confirm = state.phase === "confirm" ? state.confirm : null;
     this.questionBlock.labelShown(confirm !== null);
-    setAttr(this.ask, "data-picture", confirm === null || confirm.picture === "none" ? null : confirm.picture);
+    // The sticky footer keeps Skip and Show the rest visible even for a long text-only review.
+    setAttr(this.ask, "data-picture", confirm !== null && needsPanelReview(confirm) ? confirm.picture : null);
     this.askPreview.update(confirmPreview(state), confirm?.id ?? "");
     setShown(this.pictureMissing, confirm?.picture === "missing");
     const lines = confirm?.screenText ?? [];
@@ -1479,14 +1480,18 @@ class Panel {
     this.watchSeen(state);
   }
 
-  /** Once its picture is drawn, watches for the parts of a picture question the person has not yet had in view. */
+  /** Watch only the requested parts. A missing picture cannot be replaced by a text-only review. */
   private watchSeen(state: OverlayState): void {
     const confirm = state.phase === "confirm" ? state.confirm : null;
-    const image = this.askPreview.image;
-    if (confirm === null || confirm.picture !== "shown" || image === null) return this.seenParts.forget();
-    const nodes: Record<AskPart, HTMLElement> = { picture: image, question: this.question, screenText: this.screenText.node };
-    const unseen = partsToSee(confirm).filter((part) => !confirm.seen.includes(part));
-    this.seenParts.watch(confirm.id, unseen.map((part) => [part, nodes[part]]));
+    if (confirm === null || !readyForReview(confirm)) return this.seenParts.forget();
+    const nodes = { picture: this.askPreview.image, question: this.question, screenText: this.screenText.node };
+    const unseen: [AskPart, HTMLElement][] = [];
+    for (const part of partsToSee(confirm)) {
+      const node = nodes[part];
+      if (node === null) return this.seenParts.forget();
+      if (!confirm.seen.includes(part)) unseen.push([part, node]);
+    }
+    this.seenParts.watch(confirm.id, unseen);
   }
 
   private updateResult(state: OverlayState, labels: KeyLabels): void {

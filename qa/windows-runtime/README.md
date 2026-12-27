@@ -1,5 +1,9 @@
 # Windows Phase 1 measurements
 
+See the [local visual request comparison](visual-agent.md) and the
+[full staged package and Demo comparison](visual-package.md) for the
+latest Windows checks. Neither experiment changes installed routing.
+
 The installed reference was built from `07b38d43`. The experiments use a
 staged copy of that interpreter and a release library test binary built with
 `src-tauri/native-release.toml`. They cover individual workers, not a clean

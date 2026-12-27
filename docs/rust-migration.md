@@ -36,7 +36,7 @@ Eligible overlay Demo tasks and follow-ups use a keyless Rust worker even
 with MCP off. They keep a roughly one-second delay per simulated operation and the
 live confirmation setting. Pausing, changing settings or stopping a task
 interrupts the timer. The separate MCP Handoff Demo retains its own timing.
-The overlay selector cannot start a real local or hosted planner.
+The scripted Demo selector cannot start a real local or hosted planner.
 
 The [packaged speech setup](../src-tauri/src/voice_setup/packaged.rs) now
 checks the worker's paths and dependencies in Rust. The Download button
@@ -58,8 +58,9 @@ explicit torch, MLX and classic selections without importing the interpreter.
 An optional backend, modified search roots, an unknown choice or missing
 package files still use the full check.
 
-Windows removes `running_apps.py` and `voice_models.py` from the
-[package resource map](../src-tauri/tauri.windows.conf.json), portable
+Windows omits the two setup modules `running_apps.py` and `voice_models.py`,
+Linux X11 (`x11.py`) and the Apple silicon MLX backend (`gui_actor_mlx.py`)
+from the [package resource map](../src-tauri/tauri.windows.conf.json), portable
 preview and upgrade directory. The Windows build checks every staged
 module against the expected list. The checkout retains the reference
 implementations for other systems, Python development environments and
@@ -95,6 +96,37 @@ steps or steering. It does not change the Act workflow or enable hosted
 planning. Ineligible requests keep their regular routes at admission.
 The command cannot set the opt-in, select a different address, or transfer
 an active task between engines. Unset the variable to restore normal routing.
+
+### Local visual Act on Windows
+
+Set `VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
+into an experimental in-process Rust path. Use a vision-capable model
+from the built-in Ollama or LM Studio profile. Start a fresh **Act**
+task from the bar with automatic language, pause on input enabled,
+no shared notes, voice approvals off and the microphone and voice
+sessions off. The bar can submit text transcribed earlier. The worker
+receives only the request text. Use the standard Windows build with
+native Drive enabled, without a task policy, backend override, early
+start, Private mode or background input. Leave the Handoff rollback
+switch unset. The option does not require MCP.
+
+Read the [privacy notes](privacy.md#windows-setup-and-local-previews)
+before enabling it. Check for the named local model and the 16-request
+limit in the first prompt. Each approved window read adds one PNG to
+one local request, up to 1,280 pixels per side and 6 MiB encoded.
+The four recent steps keep captions and action data. A new read of the
+same app must follow any input before another input or a final answer.
+The existing driver checks foreground identity, pixels and focus again
+before dispatch. An interruption revokes pending work. The planner
+allows 45 seconds per call within a four-minute budget.
+
+Follow-ups, ineligible profiles and starts with extra context keep
+their normal handlers, which can use Python. Refusal or failure after
+native admission ends the task without replay. This option is separate
+from Dry run, Guide, MCP Drive and either Handoff planner. Unset the
+variable and restart to disable it. The [offline comparison](../qa/windows-runtime/visual-agent.md)
+covers request construction only. Keep this path experimental pending
+live consent, focus and model checks and full application measurements.
 
 ### Windows foreground Drive
 
@@ -313,8 +345,8 @@ another input or a final answer. Changing providers or the active task
 key, enabling Private mode or disabling MCP cancels the cloud task. There is no automatic
 fallback to a second worker after admission.
 
-Cloud planning without the preview flag, other modes for non-Demo models,
-the panel and voice still use the previous backend. Both preview planners
+Cloud Handoff without the preview flag and unsupported Handoff modes
+still use the previous backend. Both Handoff preview planners
 ask for model consent and separate desktop approvals. Pausing revokes
 a pending proposal. Resume asks for consent again or a fresh read of
 the same app. An interruption with no safe checkpoint ends the task.
@@ -345,7 +377,8 @@ the switch to return to the standard backend. This is not enabled by an update.
   Dry and Guide preview input. Launch and app activation remain unavailable.
 - For a direct task, the [local planner](../src-tauri/src/native_agent/planner.rs)
   requests one proposal at a time from Ollama, LM Studio or a custom loopback
-  server. Feedback includes only a short caption. The planner cannot infer
+  server. Except for [visual Act](#local-visual-act-on-windows), feedback
+  includes only a short caption. The planner cannot infer
   visual targets from that caption alone. It requires an app read before and
   after input and limits each task to 16 calls, 45 seconds per call and a
   four-minute planning deadline. Private mode, task policies and voice require

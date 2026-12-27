@@ -180,7 +180,7 @@ mod tests {
     fn package_check_detects_mismatches_without_launching_an_interpreter_or_driver() {
         let tmp = fixture();
         let dir = tmp.path();
-        for name in ["running_apps.py", "voice_models.py"] {
+        for name in ["running_apps.py", "voice_models.py", "x11.py", "gui_actor_mlx.py"] {
             assert!(!dir.join("openskydive_bridge").join(name).exists());
         }
         assert_eq!(inspect(dir), Ok(()));

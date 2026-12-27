@@ -442,7 +442,10 @@ fn cover_screen(win: &Window) {
 // ---- commands -------------------------------------------------------------
 
 #[tauri::command]
-fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
+fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Core>, line: String) {
+    if window.label() != BAR {
+        return;
+    }
     // Only the core answers an area agreement, and a new instruction ends one. A task another agent asked for is
     // started by the overlay while that agent's request waits, and gets no agreement. It is that agent's task only
     // when the overlay's start names the waiting request's id, and the person's when it names none. A start that
@@ -1108,12 +1111,14 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     if settings.private_mode || !settings.keep_history {
         core.history.restrict();
     }
-    // Revoke a local preview before a changed provider or scope can use
+    // Revoke a local plan before a changed provider or scope can use
     // the previous consent. Credential revocation remains cloud-only.
     if before.model != settings.model || before.private_mode != settings.private_mode
         || before.background_input != settings.background_input || before.language != settings.language
         || before.brain() != settings.brain() || before.early_start != settings.early_start
         || before.mic_on != settings.mic_on || before.voice_on != settings.voice_on
+        || before.voice_source != settings.voice_source || before.voice_approvals != settings.voice_approvals
+        || (before.pause_on_input && !settings.pause_on_input)
     {
         core.agent.cancel_planner();
     } else if before.restarts_bridge(&settings)
