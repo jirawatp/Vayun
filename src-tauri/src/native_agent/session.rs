@@ -288,7 +288,7 @@ impl<F: Fn(String)> Engine<F> {
         {
             return Err(());
         }
-        let selected = super::app_notes::select(msg)?;
+        let selected = super::app_notes::select_local(msg)?;
         msg.as_object_mut().ok_or(())?.remove("notes");
         if let Some(selected) = &selected {
             for (app, values) in selected.as_object().ok_or(())? {
@@ -337,7 +337,14 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.")
+            // Only the bar carries a local note policy. A visual Handoff
+            // returns a summary even when questions stay on this PC.
+            let sharing = if self.local_bar.is_none() {
+                " The requesting MCP client receives the summary. With client forms it can see proposed text before approval."
+            } else {
+                ""
+            };
+            format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
         } else if self.preview_only() {
             "Let the local model plan from this task and short app captions? Every read requires approval. Stop at the first suggested input without sending it.".into()
         } else if let Some(provider) = self.cloud {
@@ -914,6 +921,34 @@ impl<F: Fn(String)> Engine<F> {
         self.planned(task, next, cancelled)
     }
 
+    // A visual input has exactly one valid successor. Prepare its
+    // proposal locally, but never capture on the input's authorization.
+    // The model has not yet seen this result or any further steering.
+    fn verify_input(&mut self, task: &mut Task, feedback: &str, target: &str, cancelled: &Arc<AtomicBool>) -> bool {
+        if !self.visual()
+            || self.private
+            || self.fake
+            || task.mode != "act"
+            || !input_monitor::armed()
+            || task.paused
+            || task.waiting.is_some()
+            || interrupted(cancelled)
+        {
+            return self.interrupted_result(task, None);
+        }
+        let Route::Model(planner) = &mut task.route else {
+            return self.refuse(task, None, RESTRICTED);
+        };
+        match planner.verification(feedback, cancelled) {
+            Ok(Turn::Action(mut data)) if data["kind"] == READ && data["app"] == target => {
+                data["view"] = json!("image");
+                self.offer(task, None, None, data, cancelled)
+            }
+            Ok(_) => self.refuse(task, None, INVALID),
+            Err(reason) => self.refuse(task, None, reason),
+        }
+    }
+
     fn planned(&mut self, task: &mut Task, next: Result<Turn, &'static str>, cancelled: &Arc<AtomicBool>) -> bool {
         if interrupted(cancelled) {
             return true;
@@ -1333,6 +1368,9 @@ impl<F: Fn(String)> Engine<F> {
             }
             // Drop any unused image block before the next model round trip.
             drop(content);
+            if self.visual() && !read {
+                return self.verify_input(task, &feedback, target, cancelled);
+            }
             self.plan(task, Some(&feedback), None, cancelled)
         }
     }

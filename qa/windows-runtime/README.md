@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [silent Demo with saved preferences](saved-demo.md),
+See [local visual Handoff, input verification and app notes](visual-handoff.md),
+[silent Demo with saved preferences](saved-demo.md),
 [selective Demo Drive and manual review](selective-drive.md),
 the [sensitive action checks](commitment.md),
 the [app notes comparison](notes.md),

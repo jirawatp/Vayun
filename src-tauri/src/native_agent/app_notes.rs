@@ -1,8 +1,11 @@
 //! Select only app notes explicitly named in this Windows bar instruction.
 //! The caller authenticates the source and validates the stripped command.
+use super::commitment::word_char;
 use crate::notes::{MAX_APPS, MAX_CHARS, MAX_NOTES};
+use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 const MAX_SELECTED_BYTES: usize = 4096;
 
@@ -24,13 +27,35 @@ fn boundary(adjacent: Option<&u8>) -> Result<bool, ()> {
     }
 }
 
-fn names(text: &str, app: &str) -> Result<bool, ()> {
+// Outside ASCII, accept only uncased letters, numbers and their marks.
+// Exclude invisible format characters and marks-only names. Python 3.12's
+// IGNORECASE then leaves the non-ASCII spelling intact, without normalization.
+fn caseless_name(app: &str) -> bool {
+    static SUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A(?:[\x20-\x7e]|[[[\pL\pM\pN]&&\p{Age=15.0}]",
+            r"--[\p{Cased}\p{Default_Ignorable_Code_Point}]])+\z"
+        ))
+        .expect("uncased app names")
+    });
+    SUPPORTED.is_match(app) && app.chars().any(|c| !c.is_ascii() && word_char(c))
+}
+
+fn names(text: &str, app: &str, unicode: bool) -> Result<bool, ()> {
     let bytes = text.as_bytes();
     let mut found = false;
     // An invalid occurrence can overlap a valid one, as in "ax-x-x"
-    // for the app "x-x". Check each start without slicing UTF-8 strings.
+    // for the app "x-x". Check each start, then both literal edges.
     for (i, candidate) in bytes.windows(app.len()).enumerate() {
         if candidate.eq_ignore_ascii_case(app.as_bytes()) {
+            if unicode {
+                let before = text.get(..i).ok_or(())?;
+                let after = text.get(i + app.len()..).ok_or(())?;
+                if !before.ends_with(word_char) && !after.starts_with(word_char) {
+                    return Ok(true);
+                }
+                continue;
+            }
             let before = boundary(i.checked_sub(1).and_then(|n| bytes.get(n)))?;
             let after = boundary(bytes.get(i + app.len()))?;
             found |= before && after;
@@ -42,6 +67,23 @@ fn names(text: &str, app: &str) -> Result<bool, ()> {
 /// Err means the command cannot use this profile. Ok(None) means every
 /// entry was checked and no notes belong to this particular instruction.
 pub(crate) fn select(command: &Value) -> Result<Option<Value>, ()> {
+    checked(command, false)
+}
+
+/// The authenticated local bar can also compare Unicode word boundaries.
+/// The fields, storage limits and selected-note budget stay identical.
+pub(crate) fn select_local(command: &Value) -> Result<Option<Value>, ()> {
+    if command["text"].as_str().is_some_and(str::is_ascii)
+        && command["notes"]
+            .as_object()
+            .is_some_and(|notes| notes.len() <= MAX_APPS && notes.keys().all(|app| app.is_ascii()))
+    {
+        return select(command);
+    }
+    checked(command, true)
+}
+
+fn checked(command: &Value, unicode: bool) -> Result<Option<Value>, ()> {
     let start = match command["type"].as_str() {
         Some("start") => true,
         Some("follow_up") => false,
@@ -71,7 +113,7 @@ pub(crate) fn select(command: &Value) -> Result<Option<Value>, ()> {
     for (app, entries) in notes {
         let list = entries.as_array().ok_or(())?;
         if app.len() > 256
-            || !app.is_ascii()
+            || !(app.is_ascii() || unicode && caseless_name(app))
             || !plain(app)
             || !seen.insert(app.to_ascii_lowercase())
             || !(1..=MAX_NOTES).contains(&list.len())
@@ -83,7 +125,7 @@ pub(crate) fn select(command: &Value) -> Result<Option<Value>, ()> {
         {
             return Err(());
         }
-        if names(text, app)? {
+        if names(text, app, unicode)? {
             selected.insert(app.clone(), entries.clone());
         }
     }
@@ -210,6 +252,96 @@ mod tests {
         command["text"] = json!("Mail and Other");
         assert!(select(&command).is_err());
     }
+
+    #[test]
+    fn local_names_are_literal_and_only_current_mentions_qualify() {
+        let mut command = start("เปิด (บันทึก) แล้วไปที่【微信】และ aPPไทย");
+        command["notes"] = json!({
+            "บันทึก":["One"], "微信":["Two"], "Appไทย":["Three"], "อื่น":["Never"]
+        });
+        let expected = json!({"บันทึก":["One"], "微信":["Two"], "Appไทย":["Three"]});
+        assert_eq!(select_local(&command), Ok(Some(expected)));
+        command["text"] = json!("ในบันทึก เปิด微信版 Appไทย_");
+        assert_eq!(select_local(&command), Ok(None));
+        command["type"] = json!("follow_up");
+        command.as_object_mut().unwrap().remove("mode");
+        command["previous_request"] = json!("บันทึก");
+        command["previous_summary"] = json!("Appไทย");
+        command["text"] = json!("ใช้ 微信");
+        assert_eq!(select_local(&command), Ok(Some(json!({"微信":["Two"]}))));
+        command["steer"] = json!(true);
+        command["text"] = json!("稍后");
+        assert_eq!(select_local(&command), Ok(None));
+    }
+
+    #[test]
+    fn python_word_edges_apply_to_the_adjacent_character_even_after_punctuation() {
+        for text in [
+            "ในMail",
+            "Mailไทย",
+            "中Mail",
+            "Mail๕",
+            "Mail²",
+            "C++ไทย",
+            "Mail中 Mail_",
+        ] {
+            assert_eq!(select_local(&start(text)), Ok(None), "{text}");
+        }
+        // Python's \w excludes combining marks and non-underscore connectors.
+        for text in [
+            "ใช้Mail",
+            "Mail\u{0301}",
+            "Mail\u{203f}",
+            "ในMail、MAIL。",
+            "Mailไทย Mail!",
+        ] {
+            assert_eq!(
+                select_local(&start(text)),
+                Ok(Some(json!({"Mail":["One","Two"]}))),
+                "{text}"
+            );
+        }
+        let mut command = start("กรุณาเปิด กกก-ก-ก");
+        command["notes"] = json!({"ก-ก":["One"]});
+        assert_eq!(select_local(&command), Ok(Some(command["notes"].clone())));
+    }
+
+    #[test]
+    fn local_admission_still_refuses_unverified_folds_and_unrelated_malformed_notes() {
+        let mut command = start("Mail และ 微信");
+        for name in [
+            "Éditeur",
+            "Книга",
+            "İ",
+            "ı",
+            "ſ",
+            "K",
+            "微信\u{200b}",
+            "\u{0e48}",
+            "แอป\u{fe0f}",
+        ] {
+            command["notes"] = json!({"Mail":["One"], (name):["Two"]});
+            assert!(select_local(&command).is_err(), "{name}");
+        }
+        for notes in [
+            json!({"Appไทย":["One"], "APPไทย":["Two"]}),
+            json!({"Mail":["One"], "微信":["data:image/png"]}),
+            json!({"Mail":["One"], "อื่น":[]}),
+            json!({"Mail":["One"], ("ก".repeat(86)):["Two"]}),
+            json!({"Mail":vec!["ก".repeat(MAX_CHARS);MAX_NOTES],"微信":vec!["ก".repeat(MAX_CHARS);MAX_NOTES]}),
+        ] {
+            command["notes"] = notes;
+            assert!(select_local(&command).is_err());
+        }
+        command["notes"] = json!({"微信":["One"]});
+        for text in ["Maİl 微信", "Maıl 微信", "ſ 微信", "K 微信"] {
+            command["text"] = json!(text);
+            assert!(select_local(&command).is_err());
+        }
+        command["text"] = json!("微信");
+        command["front_app"] = json!("微信");
+        assert!(select_local(&command).is_err());
+    }
 }
 
 #[cfg(test)]
@@ -218,7 +350,15 @@ mod comparison {
     use serde_json::json;
 
     fn fixtures() -> (Vec<Value>, Vec<Option<Value>>) {
-        let cases: Value = serde_json::from_str(include_str!("../../../qa/windows-runtime/notes-cases.json")).unwrap();
+        parse(include_str!("../../../qa/windows-runtime/notes-cases.json"))
+    }
+
+    fn unicode() -> (Vec<Value>, Vec<Option<Value>>) {
+        parse(include_str!("../../../qa/windows-runtime/notes-unicode-cases.json"))
+    }
+
+    fn parse(data: &str) -> (Vec<Value>, Vec<Option<Value>>) {
+        let cases: Value = serde_json::from_str(data).unwrap();
         let requests = cases["requests"]
             .as_array()
             .unwrap()
@@ -252,16 +392,39 @@ mod comparison {
             requests.iter().map(|c| select(c).unwrap()).collect::<Vec<_>>(),
             expected
         );
+        assert_eq!(
+            requests.iter().map(|c| select_local(c).unwrap()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    fn selection_matches_the_shared_unicode_cases() {
+        let (requests, expected) = unicode();
+        assert_eq!(requests.len(), 20);
+        assert_eq!(
+            requests.iter().map(|c| select_local(c).unwrap()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
+    #[ignore = "one release host, compare with qa/bench_note_selection.py --unicode"]
+    fn unicode_selection_benchmark() {
+        measure(unicode());
     }
 
     #[test]
     #[ignore = "one release host, compare with qa/bench_note_selection.py"]
     fn note_selection_benchmark() {
-        let (requests, expected) = fixtures();
+        measure(fixtures());
+    }
+
+    fn measure((requests, expected): (Vec<Value>, Vec<Option<Value>>)) {
         let mut elapsed = Vec::new();
         for _ in 0..31 {
             let start = std::time::Instant::now();
-            let result = requests.iter().map(|c| select(c).unwrap()).collect::<Vec<_>>();
+            let result = requests.iter().map(|c| select_local(c).unwrap()).collect::<Vec<_>>();
             elapsed.push(start.elapsed().as_nanos() as u64);
             assert_eq!(result, expected);
         }

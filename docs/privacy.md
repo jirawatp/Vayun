@@ -63,6 +63,24 @@ eligible Act tasks. Model sharing, reads and inputs each require consent.
 The flag introduces no additional network destination or stored preference.
 Cloud tasks use the existing worker by default.
 
+With the additional desktop opt-in `VAYUN_NATIVE_HANDOFF_VISUAL=1`,
+eligible Act tasks from an MCP client can use the same local window
+image path as the bar. The first question names Ollama or LM Studio and
+the model. After consent the local service gets the task goal, up to
+four recent steps including typed text and captions, and at most one
+approved foreground image per request. Local servers can retain or
+forward this information. Core removes the stored notes and foreground
+hint before the visual worker receives the task. The image is excluded
+from history and the client does not receive the PNG. The task summary
+may describe visible information and goes back to its requesting client.
+If the user enables client forms, the originating MCP client can also
+receive the approval question, including text proposed for typing,
+before the user approves the input. The initial consent describes both
+disclosures.
+The user must approve all reads, including the next read proposed locally
+to verify a successful input. The check never takes a picture by itself.
+This adds no network destination, credential or persistent file.
+
 The separate Windows flag `VAYUN_NATIVE_CLOUD_HANDOFF=1` enables a text
 planner for eligible MCP Act tasks. It checks for the main provider key on
 the worker. Each task asks for sharing consent before the first request.

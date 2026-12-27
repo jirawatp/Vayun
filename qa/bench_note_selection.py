@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import statistics
+import sys
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -15,7 +16,10 @@ def main():
     )
     reference = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(reference)
-    cases = json.loads((ROOT / "qa/windows-runtime/notes-cases.json").read_text(encoding="utf-8"))
+    if sys.argv[1:] not in ([], ["--unicode"]):
+        raise SystemExit("Usage: bench_note_selection.py [--unicode]")
+    fixture = "notes-unicode-cases.json" if sys.argv[1:] else "notes-cases.json"
+    cases = json.loads((ROOT / "qa/windows-runtime" / fixture).read_text(encoding="utf-8"))
     notes = cases["notes"]
     expected = [{name: notes[name] for name in keys} for keys in cases["expected"]]
     elapsed = []

@@ -1,0 +1,14 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T16:11:57,frost-unit,passed,10,1920,51.5,36.89,1835.5
+2026-12-27T16:13:18,frost-clippy,passed,10,1920,45.3,36.61,1228.5
+2026-12-27T16:13:54,frost-unicode-reference,passed,10,1920,0.6,0.84,50.4
+2026-12-27T16:17:48,frost-suite,passed,10,1920,199.6,167.94,1566.2
+2026-12-27T16:19:12,frost-bench,failed,10,1920,0.9,1.14,43.9
+2026-12-27T16:19:50,frost-bench-pair,passed,10,1920,2.5,2.50,124.7
+2026-12-27T16:20:30,frost-visual-py,passed,10,1920,3.4,2.11,87.4
+2026-12-27T16:21:09,frost-visual-rs,passed,10,1920,2.2,1.88,63.6
+2026-12-27T16:21:56,frost-bridge,passed,10,1920,10.4,10.08,103.5
+2026-12-27T16:22:43,frost-ui,passed,10,1920,10.7,11.16,368.6
+2026-12-27T16:23:20,frost-format,passed,10,1920,1.2,1.22,46.1
+2026-12-27T16:25:04,frost-confirm,passed,10,1920,67.5,41.41,1487.8
+2026-12-27T16:26:08,frost-recheck,passed,10,1920,27.5,20.81,960.6

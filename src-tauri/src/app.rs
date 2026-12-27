@@ -1220,7 +1220,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
         || before.voice_on != settings.voice_on
         || client_forms_enabled(&before) != client_forms_enabled(&settings)
     {
-        core.agent.cancel_cloud();
+        core.agent.cancel_handoff();
     }
     if !same_adviser(&before, &settings) {
         if let Some(hub) = core.remote.lock().unwrap().as_ref() {

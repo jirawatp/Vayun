@@ -194,6 +194,18 @@ You must approve sending the task, then approve each read and each input.
 After a pause you must review the new question. Set `VAYUN_NATIVE_HANDOFF=0`
 and relaunch to use the previous Handoff worker. Neither switch changes Drive.
 
+For the experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows),
+also set `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the desktop process. Choose
+an image-capable Ollama or LM Studio model. Keep pause on input enabled,
+voice off and the intended app in front. Review the first question for
+the **model name and window images** before accepting. Every image needs
+its own permission. Each approved image goes to the local service, which
+can store or forward it. After an input Vayun asks to read the same app
+again to check the result. The requesting client gets a summary. If you
+allow client forms, the client may also see proposed text in a question
+before you approve typing. Use Drive if you want the calling agent to
+plan the task itself.
+
 For the Rust cloud preview, set `VAYUN_NATIVE_CLOUD_HANDOFF=1` on a desktop
 build that includes it. Launch with MCP enabled and use `run_task` in Act.
 Choose a supported text model under the main task provider. The prompt

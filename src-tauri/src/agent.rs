@@ -28,6 +28,32 @@ enum Worker {
     UiLocal(Invocation),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Revoke {
+    Cloud,
+    Handoff,
+    Planners,
+    Drive,
+}
+
+impl Worker {
+    fn visual_handoff(&self) -> bool {
+        matches!(self, Self::Handoff(config) if crate::native_agent::visual_model(config).is_some())
+    }
+}
+
+// Core can attach stored app preferences to a start before it knows
+// which worker will run it. A remote visual plan has no access to them.
+// Drop only these local fields. Every other field is checked by the
+// strict visual start parser, including the supported UI contract.
+fn without_saved_context(line: &str) -> Option<String> {
+    let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+    let fields = command.as_object_mut()?;
+    fields.remove("notes");
+    fields.remove("front_app");
+    Some(command.to_string())
+}
+
 #[derive(Default)]
 struct Admission {
     task: Option<String>,
@@ -339,6 +365,18 @@ impl Agent {
                 return;
             }
         }
+        let isolated;
+        let line = if remote
+            && starts
+            && worker.visual_handoff()
+            && (command.get("notes").is_some() || command.get("front_app").is_some())
+        {
+            isolated = without_saved_context(line);
+            // Invalid encodings retain the original line for rejection.
+            isolated.as_deref().unwrap_or(line)
+        } else {
+            line
+        };
         self.tracker.lock().unwrap().sent(line);
         drop(admission);
         // Only the bridge that heard a sentence's first words gets the rest of it.
@@ -419,20 +457,25 @@ impl Agent {
     /// Revoke a native cloud task without dispatching a new command to a
     /// replacement worker. Take the same locks in the same order as dispatch.
     pub(crate) fn cancel_cloud(&self) {
-        self.cancel_worker(false, false)
+        self.cancel_worker(Revoke::Cloud)
+    }
+
+    pub(crate) fn cancel_handoff(&self) {
+        self.cancel_worker(Revoke::Handoff)
     }
 
     pub(crate) fn cancel_planner(&self) {
-        self.cancel_worker(true, false)
+        self.cancel_worker(Revoke::Planners)
     }
 
     /// A scope change must also revoke the running Drive when the old
     /// profile required a child process. Never stop an unrelated task.
     pub(crate) fn cancel_drive(&self) {
-        self.cancel_worker(false, true)
+        self.cancel_worker(Revoke::Drive)
     }
 
-    fn cancel_worker(&self, include_preview: bool, drive: bool) {
+    fn cancel_worker(&self, scope: Revoke) {
+        let drive = scope == Revoke::Drive;
         let failure = {
             let mut admission = self.admission.lock().unwrap();
             let Some(task) = admission.task.as_deref() else { return };
@@ -443,8 +486,16 @@ impl Agent {
             let Some(active) = running.as_mut() else { return };
             let cloud =
                 matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config));
-            let local_preview = matches!(&active.worker, Worker::UiLocal(_));
-            if drive != admission.drive || !(drive || cloud || (include_preview && local_preview)) {
+            let remote = active.worker.visual_handoff()
+                || matches!(&active.worker, Worker::Handoff(config)
+                    if crate::native_agent::supports_local(config) || config.args.iter().any(|arg| arg=="--local-preview"));
+            let revoke = match scope {
+                Revoke::Cloud => cloud,
+                Revoke::Handoff => cloud || remote,
+                Revoke::Planners => cloud || remote || matches!(&active.worker, Worker::UiLocal(_)),
+                Revoke::Drive => true,
+            };
+            if drive != admission.drive || !revoke {
                 return;
             }
             let mut tracker = self.tracker.lock().unwrap();
@@ -467,7 +518,7 @@ impl Agent {
             } else if cloud {
                 "The cloud task could not confirm cancellation"
             } else {
-                "The local preview could not confirm cancellation"
+                "The local planner could not confirm cancellation"
             })
         };
         if let Some(event) = failure {
@@ -928,7 +979,11 @@ mod handoff_tests {
         });
         agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#);
         agent.send(r#"{"dir":"command","type":"start","task":"bar","mode":"act","text":"Read Notes","ui":["confirm_picture"]}"#);
-        expect(&rx, "bar", "confirm");
+        expect(&rx, "bar", "thinking");
+        let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(prompt["task"], "bar");
+        assert_eq!(prompt["type"], "confirm");
+        assert!(!prompt["question"].as_str().unwrap().contains("MCP client"));
         assert!(matches!(
             agent.running.lock().unwrap().as_ref().unwrap().worker,
             Worker::UiLocal(_)
@@ -979,6 +1034,79 @@ mod handoff_tests {
         let remote = crate::notes::with_notes(&start("external"), &notes, None);
         agent.send_remote(&remote);
         expect(&rx, "external", "done");
+    }
+
+    fn handoff_visual() -> Invocation {
+        Invocation {
+            program: Default::default(),
+            cwd: "absent-test-runtime".into(),
+            args: vec!["--native-agent".into(), "--local-visual".into()],
+            env: vec![
+                ("VAYUN_PROVIDER".into(), "ollama".into()),
+                ("VAYUN_MODEL".into(), "offline-check".into()),
+            ],
+        }
+    }
+
+    #[test]
+    fn local_visual_handoff_requires_fresh_consent_and_omits_the_bars_saved_context() {
+        for scope in [Revoke::Handoff, Revoke::Planners] {
+            let (agent, rx) = test_agent(|| panic!("unexpected process"));
+            let agent = agent
+                .with_handoff(|_| Some(handoff_visual()))
+                .with_overlay(|_, _| panic!("remote cannot use the bar worker"))
+                .with_note_policy(|_| panic!("remote cannot use app preferences"))
+                .with_capture_source(Arc::new(|_, _| panic!("remote cannot lease frames")));
+            let mut notes = crate::notes::AppNotes::default();
+            notes.add("Mail", "Synthetic private preference").unwrap();
+            let start = json!({"dir":"command","type":"start","task":"remote","mode":"act","text":"Read Mail","ui":["confirm_picture"]});
+            let with_notes = crate::notes::with_notes(&start.to_string(), &notes, Some("Mail"));
+            let clean = without_saved_context(&with_notes).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&clean).unwrap(), start);
+            agent.send_remote(&with_notes);
+            expect(&rx, "remote", "thinking");
+            let prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(prompt["type"], "confirm");
+            assert!(prompt["id"].as_str().unwrap().starts_with("native-visual-"));
+            let question = prompt["question"].as_str().unwrap();
+            assert!(question.contains("ollama/offline-check") && question.contains("image"));
+            assert!(question.contains("MCP client") && question.contains("summary"));
+            assert!(question.contains("proposed text") && question.contains("before approval"));
+            assert!(!prompt.to_string().contains("Synthetic private preference"));
+            assert!(agent.running.lock().unwrap().as_ref().unwrap().worker.visual_handoff());
+            agent.cancel_cloud();
+            agent.cancel_drive();
+            assert!(agent.is_busy());
+            if scope == Revoke::Handoff {
+                agent.cancel_handoff();
+            } else {
+                agent.cancel_planner();
+            }
+            expect(&rx, "remote", "stopped");
+            assert!(!agent.is_busy());
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn a_remote_visual_worker_cannot_accept_recap_or_client_fields() {
+        for (name, value) in [
+            ("previous_summary", json!("Already done")),
+            ("language", json!("th")),
+            ("ui", json!([])),
+            ("provider", json!("custom")),
+            ("allow", json!(true)),
+            ("notes_override", json!(true)),
+        ] {
+            let (agent, rx) = test_agent(|| panic!("unexpected fallback"));
+            let agent = agent.with_handoff(|_| Some(handoff_visual()));
+            let mut command = json!({"dir":"command","type":"start","task":"restricted","mode":"act","text":"Read Mail",
+                "notes":{"Mail":["Never share this"]},"ui":["confirm_picture"]});
+            command[name] = value;
+            agent.send_remote(&command.to_string());
+            expect(&rx, "restricted", "failed");
+            assert!(!agent.is_busy());
+        }
     }
 
     #[test]

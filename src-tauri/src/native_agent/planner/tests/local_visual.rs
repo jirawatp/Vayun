@@ -33,9 +33,10 @@ fn wire(
                 panic!("expected a built-in local server")
             };
             assert_eq!(url.host_str(), Some("localhost"));
-            let Request::LocalVisual(wire) = body else {
+            let Request::LocalVisual(wire, evidence) = body else {
                 panic!("expected the local visual request")
             };
+            assert_eq!(evidence.is_some(), expect_image);
             let body: Value = serde_json::from_slice(&wire).unwrap();
             assert_eq!(body["model"], "local-test");
             assert!(body.get("tools").is_none());
@@ -54,7 +55,7 @@ fn wire(
             let encoded = std::str::from_utf8(&wire).unwrap();
             assert_eq!(encoded.matches("data:image/").count(), usize::from(expect_image));
             assert_eq!(encoded.matches("iVBORw0KGgo").count(), usize::from(expect_image));
-            decode(&serde_json::to_vec(&answer(&response.to_string())).unwrap()).ok_or(INVALID)
+            decode_local(&serde_json::to_vec(&answer(&response.to_string())).unwrap(), evidence).ok_or(INVALID)
         },
     )
 }
@@ -76,7 +77,9 @@ fn a_revised_goal_uses_one_fresh_frame_and_keeps_the_original_budget() {
         &AtomicBool::new(false),
         async |_, destination, request, _| {
             assert!(matches!(destination, Destination::Local(_)));
-            let Request::LocalVisual(bytes) = request else { panic!() };
+            let Request::LocalVisual(bytes, Some(_)) = request else {
+                panic!()
+            };
             let body: Value = serde_json::from_slice(&bytes).unwrap();
             assert!(!body["messages"][0]["content"].as_str().unwrap().contains("เปลี่ยน"));
             let content = &body["messages"][1]["content"];
@@ -117,7 +120,9 @@ fn revoked_notes_are_absent_from_the_next_call_even_after_reenabling_sharing() {
     planner.revalidate_notes(Some(&denied));
     planner.revalidate_notes(Some(&allowed));
     let result = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, request, _| {
-        let Request::LocalVisual(body) = request else { panic!() };
+        let Request::LocalVisual(body, None) = request else {
+            panic!()
+        };
         let wire = std::str::from_utf8(&body).unwrap();
         assert!(!wire.contains("app_notes") && !wire.contains("Synthetic preference"));
         Ok(Turn::Done("Done".into()))
@@ -141,7 +146,8 @@ fn preferences_are_untrusted_user_data_in_both_local_profiles() {
                 assert!(matches!(destination, Destination::Local(_)));
                 let body = match request {
                     Request::Json(value) => value,
-                    Request::LocalVisual(wire) => serde_json::from_slice(&wire).unwrap(),
+                    Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
+                    Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                 };
                 let system = body["messages"][0]["content"].as_str().unwrap();
                 assert!(system.contains(NOTE_RULES) && !system.contains("Synthetic demo preference"));
@@ -187,7 +193,8 @@ fn the_local_system_message_names_only_the_selected_response_language() {
                 assert!(matches!(dest, Destination::Local(_)));
                 let body = match request {
                     Request::Json(body) => body,
-                    Request::LocalVisual(wire) => serde_json::from_slice(&wire).unwrap(),
+                    Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
+                    Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                 };
                 let rules = body["messages"][0]["content"].as_str().unwrap();
                 assert!(rules.contains(&format!("final done message in {name}.")));
@@ -223,7 +230,8 @@ fn recap_is_separate_untrusted_text_and_cannot_satisfy_the_read_before_input() {
         let result = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, request, _| {
             let body = match request {
                 Request::Json(value) => value,
-                Request::LocalVisual(wire) => serde_json::from_slice(&wire).unwrap(),
+                Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
+                Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
             };
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 2);
@@ -262,6 +270,132 @@ fn read_input_read_and_done_carry_one_approved_image_only_on_read_turns() {
         let history = json!(planner.conversation.history).to_string();
         assert!(!history.contains("data:image/") && !history.contains("iVBORw0KGgo"));
     }
+}
+
+fn gestures() -> [Value; 2] {
+    [
+        json!({"version":1,"kind":"scroll","app":"Notes","x":1039,"y":1179,"direction":"down","pages":0.5}),
+        json!({"version":1,"kind":"drag","app":"Notes","x":0,"y":0,"end_x":1039,"end_y":1179}),
+    ]
+}
+
+#[test]
+fn gestures_require_an_approved_frame_and_a_read_after_input() {
+    let read = json!({"action":{"version":1,"kind":"read","app":"Notes"}});
+    for action in gestures() {
+        let text = json!({"action":action}).to_string();
+        let bytes = serde_json::to_vec(&answer(&text)).unwrap();
+        assert!(!valid_action(&action));
+        assert!(proposal(&text).is_none());
+        assert!(decode(&bytes).is_none());
+        assert!(decode_local(&bytes, None).is_none());
+        let mut planner = Planner::new(&launch("ollama"), GOAL).unwrap();
+        wire(&mut planner, None, None, read.clone()).unwrap();
+        let result = wire(
+            &mut planner,
+            Some(LABEL),
+            Some(image("Notes")),
+            json!({"action":action}),
+        );
+        assert!(matches!(result, Ok(Turn::Action(a)) if a == action));
+        assert_eq!(planner.remaining, MAX_TURNS - 2);
+        assert!(crate::mcp_native::action::render(&action).is_some());
+        assert!(planner.conversation.check(&Turn::Done("Done".into()), 8).is_err());
+        assert!(planner.conversation.check(&super::read("Other"), 8).is_err());
+        assert!(planner.conversation.check(&Turn::Action(action), 8).is_err());
+        wire(&mut planner, Some("Input sent."), None, read.clone()).unwrap();
+        let result = wire(
+            &mut planner,
+            Some(LABEL),
+            Some(image("Notes")),
+            json!({"done":"Checked"}),
+        );
+        assert!(matches!(result, Ok(Turn::Done(_))));
+    }
+}
+
+#[test]
+fn steering_discards_an_unexecuted_gesture_without_extending_its_budget() {
+    for action in gestures() {
+        let mut planner = Planner::new(&launch("lmstudio"), GOAL).unwrap();
+        planner.conversation.check(&read("Notes"), MAX_TURNS).unwrap();
+        wire(
+            &mut planner,
+            Some(LABEL),
+            Some(image("Notes")),
+            json!({"action":action}),
+        )
+        .unwrap();
+        let budget = (planner.remaining, planner.deadline);
+        assert!(planner.editable().is_some());
+        assert_eq!(
+            planner.reobserve().unwrap(),
+            json!({"version":1,"kind":"read","app":"Notes","view":"image"})
+        );
+        assert_eq!((planner.remaining, planner.deadline), budget);
+        assert!(planner
+            .conversation
+            .history
+            .iter()
+            .all(|step| step["action"]["kind"] == "read"));
+    }
+}
+
+#[test]
+fn gestures_use_the_png_bounds_and_app_even_if_the_caption_says_otherwise() {
+    let mut chat = Conversation::new(GOAL).unwrap();
+    chat.check(&read("Notes"), MAX_TURNS).unwrap();
+    let body = chat.request("local-test", Some("Other 4096x4096")).unwrap();
+    let (_, frame) = visual::prepare(
+        body,
+        chat.history.back().map(|step| &step["action"]),
+        Some(image("Notes")),
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    let frame = frame.unwrap();
+    let [scroll, drag] = gestures();
+    let changed = |action: &Value, key: &str, value: Value| {
+        let mut copy = action.clone();
+        copy[key] = value;
+        frame.allows_gesture(&copy)
+    };
+    for action in [&scroll, &drag] {
+        assert!(frame.allows_gesture(action));
+        for (key, value) in [
+            ("version", json!(2)),
+            ("app", json!("Other")),
+            ("app", Value::Null),
+            ("element", json!(1)),
+            ("x", json!(-1)),
+            ("x", json!(1040)),
+            ("y", json!(1180)),
+            ("y", json!(1.5)),
+            ("risky", json!(false)),
+        ] {
+            assert!(!changed(action, key, value));
+        }
+    }
+    for direction in ["up", "down", "left", "right"] {
+        assert!(changed(&scroll, "direction", json!(direction)));
+    }
+    assert!(!changed(&scroll, "direction", json!("forward")));
+    assert!(changed(&scroll, "pages", json!(10)));
+    for pages in [json!(-1), json!(0), json!(10.01), json!("1"), Value::Null] {
+        assert!(!changed(&scroll, "pages", pages));
+    }
+    let mut default_pages = scroll;
+    default_pages.as_object_mut().unwrap().remove("pages");
+    assert!(frame.allows_gesture(&default_pages));
+    assert!(!changed(&drag, "end_x", json!(1040)));
+    assert!(!changed(&drag, "end_y", json!(1180)));
+    assert!(!changed(&drag, "end_y", json!(0.2)));
+    let mut stationary = drag;
+    stationary["end_x"] = json!(0);
+    stationary["end_y"] = json!(0);
+    assert!(!frame.allows_gesture(&stationary));
 }
 
 #[test]
@@ -346,7 +480,7 @@ fn escaped_user_text_cannot_redirect_image_insertion() {
     chat.check(&read("Notes"), MAX_TURNS).unwrap();
     let mut body = chat.request("local-test", Some(LABEL)).unwrap();
     body["messages"][1]["content"] = Value::String(json!({"goal":goal}).to_string());
-    let bytes = visual::prepare(
+    let (bytes, _) = visual::prepare(
         body,
         chat.history.back().map(|h| &h["action"]),
         Some(image("Notes")),
@@ -406,7 +540,7 @@ pub(super) fn benchmark() {
             let mut chat = Conversation::new(GOAL).unwrap();
             chat.check(&read("Notes"), MAX_TURNS).unwrap();
             let body = chat.request("local-test", Some(LABEL)).unwrap();
-            let wire = visual::prepare(
+            let (wire, _) = visual::prepare(
                 body,
                 chat.history.back().map(|item| &item["action"]),
                 Some(frame),

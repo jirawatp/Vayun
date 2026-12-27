@@ -261,3 +261,45 @@ fn visual_opt_in_is_exclusive_to_act_start_and_the_exact_local_launch() {
     config.env[1].1 = "not a model".into();
     rejected(config, start());
 }
+
+#[test]
+fn completed_visual_input_requests_a_new_image_without_dispatch_or_a_model_turn() {
+    for valid in [true, false] {
+        let events = Events::default();
+        let mut e = engine(launch("ollama"), &events);
+        let monitor = input_monitor::Monitor::new(&e.invocation);
+        e.begin(start(), &token());
+        let original = prompt(&events, &[MODEL, "16"]);
+        let task = e.task.as_mut().unwrap();
+        assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
+        task.route = Route::Model(Box::new(Planner::fixture_pending_input(&e.invocation)));
+        monitor.timeout(&e);
+        assert!(input_monitor::armed());
+        let mut task = e.task.take().unwrap();
+        let ok = e.verify_input(
+            &mut task,
+            "Checked dispatch",
+            if valid { "Notes" } else { "Other" },
+            &token(),
+        );
+        assert_eq!(ok, valid);
+        assert!(e.desktop.is_none());
+        if valid {
+            let id = prompt(&events, &[MODEL, "Notes", "image"]);
+            assert_ne!(id, original);
+            assert!(task.observation.is_none());
+            let Approval::Operation(op) = &task.waiting.as_ref().unwrap().kind else {
+                panic!("must offer a read")
+            };
+            assert_eq!(op.data, json!({"version":1,"kind":"read","app":"Notes","view":"image"}));
+            assert!(op.stream.is_none());
+            e.task = Some(task);
+            e.accept(deny(&original), &token());
+            assert!(events.take().is_empty());
+            e.accept(deny(&id), &token());
+            assert_eq!(events.take().last().unwrap()["type"], "stopped");
+        } else {
+            assert_eq!(events.take().last().unwrap()["type"], "failed");
+        }
+    }
+}

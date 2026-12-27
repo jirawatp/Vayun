@@ -177,8 +177,18 @@ Read the [privacy notes](privacy.md#windows-setup-and-local-previews)
 before enabling it. Check for the named local model and the 16-request
 limit in the first prompt. Each approved window read adds one PNG to
 one local request, up to 1,280 pixels per side and 6 MiB encoded.
-The four recent steps keep captions and action data. A new read of the
-same app must follow any input before another input or a final answer.
+The four recent steps keep captions and action data. Immediately after
+each successful input Rust proposes another read of the same app.
+The user still decides whether to share a new image. The proposal uses
+one turn of the existing budget but needs no model round trip. A refused,
+cancelled or incomplete read cannot stand in for verification. The model
+must inspect the new image before continuing or declaring success.
+
+In addition to clicks and focused keys or text, a local visual model can
+suggest a scroll or drag. Both require a named app and a current approved
+image for that proposal. The worker checks the image dimensions, scroll
+direction and page count or both drag endpoints. It presents the exact
+action before dispatch. Text-only and cloud planners reject these gestures.
 The existing driver checks foreground identity, pixels and focus again
 before dispatch. An interruption revokes pending work. The planner
 allows 45 seconds per call within a four-minute budget.
@@ -219,9 +229,11 @@ apps explicitly named in the current request qualify. A prior request,
 summary or image cannot select an app. A revision replaces the old
 selection even when the new set is empty.
 
-The Windows path accepts bounded ASCII app names in plain text, including
-punctuation and spaces. It recognizes names in Thai requests with
-ASCII separators. An ambiguous word boundary, unsupported case fold,
+The Windows path accepts bounded ASCII names with punctuation and spaces,
+and names with supported uncased Unicode letters, marks and numbers
+including Thai and Chinese. It checks the immediate character on each
+side of the name with Python 3.12 word boundary rules. It does not infer
+word breaks within a sentence or normalize a name. An unsupported case fold,
 foreground override or more than 4,096 bytes of selected JSON makes
 the request ineligible. A new ineligible task keeps its existing route.
 A live native worker cannot switch to Python to accept a revision.
@@ -548,6 +560,31 @@ The first input proposal is shown as a preview and ends the task. No write
 can run in this worker, including after a change to Act. A new task must
 be admitted separately for that mode.
 
+#### Local visual Handoff on Windows
+
+For an experimental visual `run_task`, set both
+`VAYUN_NATIVE_HANDOFF=1` and `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the
+desktop process. Use an image-capable built-in Ollama or LM Studio
+profile with native Drive enabled. Choose a foreground **Act** task,
+pause on input enabled, and voice approvals disabled. No live voice
+session may be requested or running. Only Core can admit the pending
+remote request. A client or model cannot supply either opt-in, a
+different address or an image through the command. An eligible visual
+worker accepts the standard bar start with picture confirmation support.
+It discards Core's saved app notes and foreground hint. Its initial
+consent identifies the local service and model, with separate questions
+for every read and input. It receives no Drive frame lease. The new
+visual workflow uses the same checks and turn budget as the local bar.
+
+The separate bar flag `VAYUN_LOCAL_VISUAL_AGENT` cannot enable this
+route. Removing the visual Handoff flag restores the previous routing.
+Ineligible settings retain the other Handoff routes, which can use the
+interpreter. A refusal or failure within the native session ends that
+attempt without a second backend. See the [offline measurements](../qa/windows-runtime/visual-handoff.md).
+No local server or real desktop was exercised in this comparison.
+
+#### Experimental cloud Handoff
+
 An independent `VAYUN_NATIVE_CLOUD_HANDOFF=1` selects the Rust
 [cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) for
 eligible Act tasks with OpenAI, Anthropic, Google, DeepSeek or OpenRouter.
@@ -570,13 +607,13 @@ key, enabling Private mode or disabling MCP cancels the cloud task. There is no 
 fallback to a second worker after admission.
 
 Cloud Handoff without the preview flag and unsupported Handoff modes
-still use the previous backend. Both Handoff preview planners
+still use the previous backend. The local and cloud text planners
 ask for model consent and separate desktop approvals. Pausing revokes
 a pending proposal. Resume asks for consent again or a fresh read of
 the same app. An interruption with no safe checkpoint ends the task.
 An attempted change of goal during a task is declined. The user can
 review the existing task before resuming or stop and submit a new one.
-The planners see captions, so they cannot assess visual completion.
+These two text planners see captions, so they cannot assess visual completion.
 See [the local checks](../qa/status-handoff/README.md),
 [cloud preflight and startup measurements](../qa/cold-cloud/README.md)
 and [the follow-up Windows and OpenAI checks](../qa/cloud-default/README.md).
@@ -601,7 +638,8 @@ the switch to return to the standard backend. This is not enabled by an update.
   Dry and Guide preview input. Launch and app activation remain unavailable.
 - For a direct task, the [local planner](../src-tauri/src/native_agent/planner.rs)
   requests one proposal at a time from Ollama, LM Studio or a custom loopback
-  server. Except for [visual Act](#local-visual-act-on-windows), feedback
+  server. Except for [visual Act](#local-visual-act-on-windows) and
+  [local visual Handoff](#local-visual-handoff-on-windows), feedback
   includes only a short caption. The planner cannot infer
   visual targets from that caption alone. It requires an app read before and
   after input and limits each task to 16 calls, 45 seconds per call and a

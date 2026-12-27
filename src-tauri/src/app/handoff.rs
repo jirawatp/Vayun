@@ -297,6 +297,39 @@ fn visual_launch(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsSt
     crate::native_agent::visual_model(&launch).is_some().then_some(launch)
 }
 
+// Only an authenticated MCP start may use this selector. The standalone
+// bar flag, client payload and provider name cannot enable image Handoff.
+// The engine checks the exact wire fields and asks before contacting the
+// local model. A malformed request cannot be retried on the text worker.
+fn visual_handoff(
+    dir: &Path,
+    settings: &Settings,
+    route: Routing,
+    command: &Value,
+    enabled: bool,
+    live: bool,
+) -> Option<Invocation> {
+    if !enabled
+        || live
+        || !settings.mcp_enabled
+        || !matches!(
+            route,
+            Routing::Local | Routing::LocalAndCloud | Routing::LocalPreview | Routing::LocalPreviewAndCloud
+        )
+        || command["dir"] != "command"
+        || command["type"] != "start"
+        || command["mode"] != "act"
+        || has_overrides(command)
+    {
+        return None;
+    }
+    // The local user's reply preference never applies to another
+    // agent's task, matching language::for_request.
+    let mut profile = settings.clone();
+    profile.language = crate::language::for_request(true, settings.language);
+    visual_launch(dir, &profile, false, Some(OsStr::new("1")))
+}
+
 // Only a new request from the local bar. Agent::dispatch keeps
 // authenticated remote starts on a different route. Reject any additional
 // context, including app notes, a previous turn or a second task identity.
@@ -493,7 +526,7 @@ fn bar_worker(
         if !cfg!(windows) || settings.private_mode {
             return None;
         }
-        crate::native_agent::app_notes::select(command).ok()?;
+        crate::native_agent::app_notes::select_local(command).ok()?;
         stripped = crate::native_agent::app_notes::without_notes(command)?;
         &stripped
     } else {
@@ -606,6 +639,8 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         })
     });
     let handle = app.clone();
+    let visual_remote = std::env::var_os("VAYUN_NATIVE_HANDOFF_VISUAL").is_some_and(|v| v == "1")
+        && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref());
     agent.with_handoff(move |command| {
         let fake = demo_from_env();
         let core = handle.state::<Core>();
@@ -614,6 +649,18 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             return timed_handoff(&profile, fake, command);
         }
         let dir = bridge_dir(handle.path().resource_dir().ok());
+        if visual_remote && !fake && !settings.model.is_demo() {
+            if let Some(launch) = visual_handoff(
+                &dir,
+                &settings,
+                route,
+                command,
+                visual_remote,
+                core.agent.duplex.requested_or_active(),
+            ) {
+                return Some(launch);
+            }
+        }
         select(&dir, &settings, fake, route, command)
     })
 }
@@ -1586,6 +1633,99 @@ mod tests {
         let worker = timed_handoff(&forced, true, &command).unwrap();
         assert!(worker.env.is_empty() && worker.args.iter().any(|a| a == "--fake"));
         assert!(timed_handoff(&forced, false, &command).is_none());
+    }
+
+    #[test]
+    fn visual_handoff_requires_explicit_local_act_policy_and_an_isolated_profile() {
+        let dir = Path::new("empty-test-directory");
+        let mut command = start("act");
+        command["dir"] = json!("command");
+        command["ui"] = json!(["confirm_picture"]);
+        let choose =
+            |s: &Settings, route, request: &Value, flag, live| visual_handoff(dir, s, route, request, flag, live);
+        for model in ["ollama/local-test", "lmstudio/local-test"] {
+            let mut settings = example(model);
+            settings.language = crate::language::Language::Thai;
+            for route in [
+                Routing::Local,
+                Routing::LocalPreview,
+                Routing::LocalAndCloud,
+                Routing::LocalPreviewAndCloud,
+            ] {
+                let selected = choose(&settings, route, &command, true, false).unwrap();
+                assert_eq!(selected.args, ["--native-agent", "--local-visual"]);
+                assert!(crate::native_agent::visual_model(&selected).is_some());
+                assert!(!crate::native_agent::supports_cloud(&selected));
+                assert_eq!(selected.env.len(), 2);
+                assert_eq!(settings.language, crate::language::Language::Thai);
+                assert!(choose(&settings, route, &command, false, false).is_none());
+                assert!(choose(&settings, route, &command, true, true).is_none());
+            }
+            for route in [Routing::Legacy, Routing::Demo, Routing::Cloud] {
+                assert!(choose(&settings, route, &command, true, false).is_none());
+            }
+            for (key, value) in [
+                ("mode", json!("dry")),
+                ("mode", json!("guide")),
+                ("background", json!(true)),
+                ("early", json!(true)),
+                ("steer", json!(true)),
+                ("type", json!("drive")),
+                ("type", json!("follow_up")),
+            ] {
+                let mut other = command.clone();
+                other[key] = value;
+                assert!(choose(&settings, Routing::Local, &other, true, false).is_none());
+            }
+            for excluded in [
+                Settings {
+                    mcp_enabled: false,
+                    ..settings.clone()
+                },
+                Settings {
+                    private_mode: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    background_input: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    early_start: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    mic_on: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    voice_on: Some(true),
+                    ..settings.clone()
+                },
+                Settings {
+                    voice_approvals: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    pause_on_input: false,
+                    ..settings.clone()
+                },
+                Settings {
+                    task_model: crate::settings::TaskModel::GeminiLive,
+                    ..settings.clone()
+                },
+            ] {
+                assert!(choose(&excluded, Routing::Local, &command, true, false).is_none());
+            }
+        }
+        for model in [
+            "ollama/test:cloud",
+            "custom/local-test",
+            "openai/local-test",
+            "demo/scripted",
+        ] {
+            assert!(choose(&example(model), Routing::Local, &command, true, false).is_none());
+        }
     }
 
     #[test]

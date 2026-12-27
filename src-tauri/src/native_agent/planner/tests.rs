@@ -1,5 +1,6 @@
 use super::*;
 mod local_visual;
+mod verification;
 #[cfg(windows)]
 #[test]
 #[ignore = "offline test host for qa/bench_local_visual.py"]
