@@ -39,6 +39,8 @@ fn the_packaged_runtime_command_has_no_model_key_or_policy_channel() {
         assert_eq!(env["VAYUN_BACKGROUND_INPUT"], if background { "1" } else { "0" });
         assert_eq!(env["OTEL_SDK_DISABLED"], "true");
         assert_eq!(env["HF_HUB_OFFLINE"], "1");
+        assert_eq!(env["OPENBLAS_NUM_THREADS"], "1");
+        assert_eq!(env["OMP_NUM_THREADS"], "1");
         assert_eq!(env["VAYUN_LOCATE_BACKEND"], "fixture");
     }
     std::fs::create_dir(root.path().join(".venv")).unwrap();

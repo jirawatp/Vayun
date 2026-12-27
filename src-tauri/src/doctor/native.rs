@@ -206,6 +206,40 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run once with an isolated Windows bridge and VAYUN_LOCATE=off under the job guard"]
+    fn offline_packaged_imports() {
+        let dir = std::path::PathBuf::from(std::env::var_os("VAYUN_TEST_BRIDGE").expect("staged bridge"));
+        assert!(dir.is_absolute() && dir.join("runtime/python.exe").is_file());
+        assert!(!dir.join(".venv").exists());
+        assert!(!dir.join("openskydive_bridge/doctor.py").exists());
+        assert_eq!(std::env::var("VAYUN_LOCATE").as_deref(), Ok("off"));
+        let model = ModelRef::parse("ollama/offline-check").unwrap();
+        let start = std::time::Instant::now();
+        let rows = full_checks(
+            &dir,
+            false,
+            Inputs {
+                model: &model,
+                address: None,
+                key: None,
+                policy: None,
+                ping: false,
+            },
+        );
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].status, Status::Ok);
+        assert_eq!(rows[1].status, Status::Ok);
+        assert_eq!(rows[2].name, "agent_runtime");
+        assert_eq!(rows[2].status, Status::Ok);
+        assert_eq!(rows[3].name, "local_model");
+        assert_eq!(rows[3].status, Status::Warn);
+        assert!(rows[3].text.contains("turned off with VAYUN_LOCATE"));
+        assert!(super::super::json_report(&rows).1);
+        println!("full import check elapsed_ms={}", start.elapsed().as_millis());
+    }
+
     fn run(model: &str, installed: bool, asked: bool) -> (Vec<Line>, usize) {
         let model = ModelRef::parse(model).unwrap();
         let input = Inputs {

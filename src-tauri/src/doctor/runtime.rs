@@ -78,6 +78,10 @@ fn command(dir: &Path, background: bool, scope: Scope, var: impl Fn(&str) -> Opt
     cmd.env("VAYUN_BACKGROUND_INPUT", if background { "1" } else { "0" })
         .env("HF_HUB_OFFLINE", "1")
         .env("OTEL_SDK_DISABLED", "true")
+        // This process verifies imports and capabilities. Loading NumPy
+        // must not allocate a worker pool sized for the whole machine.
+        .env("OPENBLAS_NUM_THREADS", "1")
+        .env("OMP_NUM_THREADS", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

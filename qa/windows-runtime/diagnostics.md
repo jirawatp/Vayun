@@ -194,3 +194,54 @@ models, microphone, actual input, cross-platform smoke checks and clean VM
 remain outside this evidence. The resource guard, pacing requirement and
 offline test scope limit these checks. Cloud Handoff remains experimental.
 Phase 1 stays open and the original C# helpers remain in the application.
+
+## Offline command-line verification
+
+The second Cargo attempt built the debug desktop before the remaining test
+target exceeded system headroom. Its SHA-256 was
+`5073ACFFD11B2E617315E61BEE98F156425BB2B2608BCE7EF4A4EBA2D42CE477`.
+The checks used separate disposable profiles, 101 modules from the Windows
+manifest, the provider catalogue and a temporary directory junction to
+the prior runtime. No user settings were copied. Both the development home
+and the bridge path were explicitly set. The task model was the keyless
+`ollama/offline-check` fixture and `VAYUN_LOCATE=off`. Neither command
+included `--ping`.
+
+With `VAYUN_NATIVE_DOCTOR=1`, [the file check](orchid-meta.json) returned
+zero, reported the selected model and its key requirements, and warned that
+imports had not been tested. It also identified the disabled local tools.
+The clock covered startup through process exit, including Tauri's debug
+initialization. This is a functional smoke test, separate from the
+worker timings.
+
+The debug CLI's default import check initially hit the system pressure
+guard at 554.9 MiB for its job. It did not reach a verified result. The
+harness had already set `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
+The Rust command now also sets these on the diagnostic child only. Actual
+agent execution and user environment variables are unchanged. This aligns
+the worker configurations. The available numbers cannot attribute the
+stop to a library or establish a specific saving from the new limits.
+
+The added `doctor::native::tests::offline_packaged_imports` check requires
+a temporary Windows bridge containing only the manifest modules and
+provider list, with the packaged runtime in `runtime/`. Give it an
+isolated profile and environment, set `VAYUN_LOCATE=off` and point
+`VAYUN_TEST_BRIDGE` to that directory. It has no key or endpoint input
+and no ping. Run it once under the outer job, separately from the normal
+suite.
+
+```text
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib doctor::native::tests::offline_packaged_imports -- --exact --ignored --nocapture --test-threads=1
+```
+
+The temporary junction was removed after each attempt. The isolated Rust
+host was recompiled after the two thread settings changed. All 24 regular
+diagnostic tests passed again. Three opt-in tests were ignored in that
+run, including the staged import test above. A new desktop binary has
+not yet been built with the thread limits.
+
+The explicit isolated import test did not run after recompilation. Its
+preflight never had sufficient headroom in two consecutive checks. With
+system commit already over the 85% cutoff at the last check, the desktop
+release build and paired Demo run also remain pending. The installed
+desktop and its MCP clients have been left running.

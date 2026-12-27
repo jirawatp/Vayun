@@ -1,0 +1,20 @@
+{
+  "mode": "metadata",
+  "binary": "debug",
+  "exit_code": 0,
+  "healthy": true,
+  "names": [
+    "model",
+    "model_key",
+    "agent_runtime",
+    "local_model"
+  ],
+  "status": [
+    "ok",
+    "ok",
+    "warn",
+    "warn"
+  ],
+  "elapsed_ms": 2598,
+  "stderr_empty": true
+}
