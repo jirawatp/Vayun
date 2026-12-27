@@ -238,6 +238,18 @@ Private mode cannot restore a revoked permission for that task or a
 follow-up. A continuation without a matching task ID is omitted even if
 the newest unrelated task allowed history. The on-disk format is unchanged.
 
+An eligible [Windows Dry run](rust-migration.md#local-dry-run-on-windows)
+from the bar asks before sending text to the selected Ollama or LM Studio
+service on this PC. Review the provider, model, selected note count
+and any previous request and summary. The service can keep or forward
+the text. A correction or resume asks again. Stopping cannot recall a
+request already sent. If the previous worker or task changes, start
+a new request without that context. The planner receives no screenshot,
+app caption, coordinates or audio from the desktop. It shows a text
+reply or fixed step titles without performing a proposed action.
+It uses existing loopback endpoints and adds no file or credential.
+Use `VAYUN_LOCAL_PREVIEW=0` to opt out of this default worker.
+
 On Windows, `VAYUN_LOCAL_PREVIEW=1` opts eligible **overlay** Dry run and
 Guide requests into a local Rust planner. It first asks to send your task
 and short app captions to the configured Ollama or LM Studio service on
@@ -252,7 +264,7 @@ voice and ineligible follow-ups retain their regular task handlers.
 A scope or model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
 
-On Windows, either local experiment can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar)
+On Windows, local overlay planners can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar)
 when the current request names the app. Review the note count, model
 and provider before sharing. Only the selected notes go in the model's
 user message, separate from the goal. The model may quote them in its

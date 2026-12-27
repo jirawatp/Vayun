@@ -5,6 +5,16 @@ use std::sync::Mutex;
 type Events = Arc<Mutex<Vec<Value>>>;
 
 #[cfg(windows)]
+mod dry;
+
+#[cfg(windows)]
+#[test]
+#[ignore = "isolated local dry plan host for qa/bench_dry_plan.py"]
+fn dry_plan_benchmark() {
+    dry::benchmark();
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "isolated local follow-up benchmark only"]
 fn local_follow_up_benchmark() {

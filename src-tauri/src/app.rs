@@ -335,7 +335,7 @@ fn defer_dictation(agent: &Agent, settings: &Settings, fake: bool) -> bool {
     }
     let worker = Settings { mic_on: false, ..settings.clone() };
     if fake || settings.model.is_demo() {
-        handoff::defer_overlay(&worker, fake)
+        handoff::defer_overlay(&worker, fake, || false)
     } else {
         foreground_drive(&worker, false, false) || handoff::defer_text_preview(settings, fake)
     }
@@ -449,14 +449,14 @@ fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
     // Check before Agent::start constructs an invocation and looks up credentials.
     // Agent::send reads current settings and starts the bridge on first use.
     if !defer_bridge(settings, env_fake)
-        && !handoff::defer_overlay(settings, env_fake)
+        && !handoff::defer_overlay(settings, env_fake, || agent.duplex.requested_or_active())
         && !defer_dictation(agent, settings, env_fake)
         && !inactive_demo_profile(
             settings,
             env_fake,
             std::env::var_os("VAYUN_TASK_POLICY").is_some(),
             || agent.duplex.requested_or_active(),
-        ).is_some_and(|profile| handoff::defer_overlay(&profile, env_fake))
+        ).is_some_and(|profile| handoff::defer_overlay(&profile, env_fake, || false))
     {
         agent.start(|invocation| has_what_it_needs(settings, invocation));
     }

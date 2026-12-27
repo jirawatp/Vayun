@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [the standalone Windows driver](driver-split.md),
+See [text-only local Dry run](dry-plan.md),
+[the standalone Windows driver](driver-split.md),
 [Rust target and area checks](region-checks.md),
 [packaged Rust pixel comparisons](vision-library.md),
 [local visual Handoff, input verification and app notes](visual-handoff.md),

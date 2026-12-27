@@ -1,6 +1,7 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
 mod demo_drive;
+mod dry;
 mod follow_up;
 #[cfg(test)]
 mod private_drive_tests;
@@ -143,6 +144,8 @@ pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
 }
 
 pub(super) struct Engine<F> {
+    #[cfg(test)]
+    pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
     pub(super) local_bar: Option<super::NotePolicy>,
@@ -177,6 +180,8 @@ impl<F: Fn(String)> Engine<F> {
         let ui_demo_confirm_all = (fake && invocation.args.iter().any(|v| v == "--ui-demo"))
             .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
         Self {
+            #[cfg(test)]
+            dry_response: None,
             captures: None,
             local_bar: None,
             cloud: super::planner::cloud_provider(&invocation),
@@ -249,9 +254,9 @@ impl<F: Fn(String)> Engine<F> {
         if task.paused && !task.drive() {
             return true;
         }
-        // A pending question is the only safe checkpoint for model planning.
-        // Otherwise a request or input may already have been sent.
-        if task.planning() && task.waiting.is_none() {
+        // Only an unanswered question or a display-only plan with no
+        // emitted steps can be resumed. Both require fresh consent.
+        if task.planning() && task.waiting.is_none() && !(self.dry_plan() && task.steps == 0) {
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -268,7 +273,10 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn preview_only(&self) -> bool {
-        self.invocation.args.iter().any(|flag| flag == "--local-preview")
+        self.invocation
+            .args
+            .iter()
+            .any(|flag| matches!(flag.as_str(), "--local-preview" | "--local-dry"))
     }
 
     fn visual(&self) -> bool {
@@ -307,7 +315,13 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn consent(&mut self, task: &mut Task) -> bool {
-        let question = if task.changes.needs_consent() {
+        let question = if self.dry_plan() {
+            let Some(question) = self.dry_question(task) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            question
+        } else if task.changes.needs_consent() {
             let Some(question) = self.change_question(task) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -461,7 +475,8 @@ impl<F: Fn(String)> Engine<F> {
         // A presentation hint for the bar. The random id is still single-use.
         let prefix = if self.scoped_drive {
             "native-private"
-        } else if task.notes.is_some()
+        } else if self.dry_plan()
+            || task.notes.is_some()
             || task.changes.needs_consent()
             || matches!(task.route, Route::PlannerConsent(_, Some(_)))
         {
@@ -567,7 +582,9 @@ impl<F: Fn(String)> Engine<F> {
             }
         }
         let keep = match kind {
-            "input_settings" if (self.visual() || self.scoped_drive) && msg["pause_on_input"] == false => {
+            "input_settings"
+                if (self.visual() || self.scoped_drive || self.dry_plan()) && msg["pause_on_input"] == false =>
+            {
                 self.end(&mut task, RESTRICTED);
                 false
             }
@@ -578,7 +595,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             "pause" => self.pause(&mut task, "Holding…"),
             "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, msg, cancelled),
-            "resume" if task.paused && task.changes.needs_consent() => {
+            "resume" if task.paused && (task.changes.needs_consent() || self.dry_plan()) => {
                 task.paused = false;
                 self.simple(&task, "resumed");
                 self.consent(&mut task)
@@ -642,7 +659,9 @@ impl<F: Fn(String)> Engine<F> {
                     && !cancelled.load(Ordering::Acquire);
                 match prompt.kind {
                     Approval::Model
-                        if allow && task.changes.needs_consent() && matches!(task.route, Route::Model(_)) =>
+                        if allow
+                            && (task.changes.needs_consent() || self.dry_plan())
+                            && matches!(task.route, Route::Model(_)) =>
                     {
                         self.review_change(&mut task, cancelled)
                     }
@@ -654,7 +673,9 @@ impl<F: Fn(String)> Engine<F> {
                         };
                         match Planner::with_recap(&self.invocation, goal, recap.take()) {
                             Ok(mut planner) => {
-                                planner.set_notes(task.notes.take());
+                                if !self.dry_plan() {
+                                    planner.set_notes(task.notes.take());
+                                }
                                 task.route = Route::Model(Box::new(planner));
                                 self.plan(&mut task, None, None, cancelled)
                             }
@@ -757,6 +778,8 @@ impl<F: Fn(String)> Engine<F> {
             || (self.visual()
                 && (mode != "act"
                     || (!continuing && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))))
+            || (self.dry_plan()
+                && (mode != "dry" || self.dry_model().is_none() || (!continuing && !super::dry_start(msg))))
             || (self.preview_only()
                 && (self.fake
                     || (!continuing && msg["type"] != "start")
@@ -805,6 +828,13 @@ impl<F: Fn(String)> Engine<F> {
                 } else {
                     None
                 };
+                if self.dry_plan() {
+                    let Some(model) = self.dry_model() else {
+                        self.end(&mut task, RESTRICTED);
+                        return;
+                    };
+                    self.event(&task, "task_model", json!({"model":model,"brain":false}));
+                }
                 task.route = Route::PlannerConsent(clean, recap);
                 self.consent(&mut task)
             }
@@ -916,7 +946,18 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, INTERRUPTED);
             return false;
         }
+        if self.dry_plan() {
+            // A paused text request needs the same disclosure on resume.
+            // Keep the approved selection on the task and recheck it on every send.
+            planner.set_notes(task.notes.clone());
+        }
         planner.revalidate_notes(self.local_bar.as_ref());
+        #[cfg(test)]
+        if let Some(fixture) = self.dry_response {
+            assert!(feedback.is_none() && image.is_none());
+            let next = planner.dry_fixture(fixture, cancelled);
+            return self.planned(task, next, cancelled);
+        }
         let next = planner.next(feedback, image, cancelled);
         self.planned(task, next, cancelled)
     }
@@ -957,6 +998,11 @@ impl<F: Fn(String)> Engine<F> {
             self.read_changes(task);
         }
         match next {
+            Ok(Turn::DryPlan(steps)) => self.display_plan(task, steps, cancelled),
+            Ok(Turn::Done(summary)) if self.dry_plan() => {
+                self.done(task, &format!("Dry run only. No input was sent.\n{summary}"));
+                false
+            }
             Ok(Turn::Done(summary)) => {
                 self.done(task, &summary);
                 false
@@ -1112,6 +1158,9 @@ impl<F: Fn(String)> Engine<F> {
         data: Value,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
+        if self.dry_plan() {
+            return self.refuse(task, id.as_deref(), RESTRICTED);
+        }
         if !self.within_scope(&data) {
             return self.refuse(task, id.as_deref(), private_drive::REFUSAL);
         }
@@ -1228,6 +1277,9 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn execute(&mut self, task: &mut Task, op: Operation, cancelled: &Arc<AtomicBool>) -> bool {
+        if self.dry_plan() {
+            return self.refuse(task, op.id.as_deref(), RESTRICTED);
+        }
         let id = op.id.as_deref();
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");

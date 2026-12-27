@@ -133,6 +133,7 @@ impl Route {
         // Check after decoding both JSON layers, including escaped characters.
         // The action schema allows only scalar fields.
         let echo = match &turn {
+            Turn::DryPlan(_) => return Err(INVALID),
             Turn::Done(text) => text.contains(protected),
             Turn::Action(data) => data
                 .as_object()

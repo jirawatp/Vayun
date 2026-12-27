@@ -49,7 +49,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.cloud.is_some()
             || task.id != msg["task"].as_str()?
             || task.changes.count >= 8
-            || !(task.paused || task.waiting.is_some())
+            || !(task.paused || task.waiting.is_some() || (self.dry_plan() && task.steps == 0))
         {
             return None;
         }
@@ -118,6 +118,12 @@ impl<F: Fn(String)> Engine<F> {
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
+        if self.dry_plan() {
+            // A correction or resume gets one freshly approved text request.
+            // There is no observation to repeat and no operation to approve.
+            task.changes.consented();
+            return self.plan(task, None, None, cancelled);
+        }
         // Replace the discarded proposal. Even an approved correction
         // cannot send an old image or execute an earlier input.
         let read = match planner.reobserve() {

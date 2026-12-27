@@ -148,6 +148,7 @@ fn preferences_are_untrusted_user_data_in_both_local_profiles() {
                     Request::Json(value) => value,
                     Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
+                    Request::LocalDry(_) => panic!("unexpected dry plan"),
                 };
                 let system = body["messages"][0]["content"].as_str().unwrap();
                 assert!(system.contains(NOTE_RULES) && !system.contains("Synthetic demo preference"));
@@ -195,6 +196,7 @@ fn the_local_system_message_names_only_the_selected_response_language() {
                     Request::Json(body) => body,
                     Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
+                    Request::LocalDry(_) => panic!("unexpected dry plan"),
                 };
                 let rules = body["messages"][0]["content"].as_str().unwrap();
                 assert!(rules.contains(&format!("final done message in {name}.")));
@@ -232,6 +234,7 @@ fn recap_is_separate_untrusted_text_and_cannot_satisfy_the_read_before_input() {
                 Request::Json(value) => value,
                 Request::LocalVisual(wire, None) => serde_json::from_slice(&wire).unwrap(),
                 Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
+                Request::LocalDry(_) => panic!("unexpected dry plan"),
             };
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 2);

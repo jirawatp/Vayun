@@ -64,7 +64,7 @@ pub(crate) fn visual_model(launch: &Invocation) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn overlay_model<'a>(launch: &'a Invocation, flag: &str) -> Option<(&'a str, &'a str)> {
-    if !matches!(flag, "--local-visual" | "--local-preview") {
+    if !matches!(flag, "--local-visual" | "--local-preview" | "--local-dry") {
         return None;
     }
     let [(provider_var, id), (model_var, model)] = launch.env.as_slice() else {

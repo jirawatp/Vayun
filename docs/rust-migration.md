@@ -29,6 +29,25 @@ Track the remaining routes directly before removing the runtime.
 | Voice and live sessions | [Local transcription](../bridge/openskydive_bridge/local_words.py), [speech detection](../bridge/openskydive_bridge/speech_detect.py), [live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker and its dependencies. |
 | Diagnostics and distribution | [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) still check Python components. The [runtime build](../scripts/bundle-runtime.ps1) provides them. Remove the interpreter, extension modules and fallback paths together and verify a clean Windows installation without Python. |
 
+### Checking what remains
+
+1. Verify the command **and** the worker. A working Rust MCP connection
+   can still hand a task to the Python process. Check local Act and Guide,
+   background input, scoped work, unsupported actions, task policies,
+   local and hosted Handoff, voice, and follow-ups separately.
+2. For Windows speech, [streaming recognition](../bridge/openskydive_bridge/local_words.py)
+   and [voice activity detection](../bridge/openskydive_bridge/speech_detect.py)
+   both import the Python Sherpa binding. The package already contains
+   `sherpa-onnx-c-api.dll`. Check the pinned ABI, compare transcripts and
+   the timing of holds on offline audio, and verify buffer and session
+   cleanup before removing the Python binding. This still leaves realtime
+   sessions and optional vision dependencies to port.
+3. Retire the interpreter discovery and runtime checks only after replacing
+   their work. Inspect all files, loaded libraries and child processes for
+   each supported configuration on Windows without Python. Keep the
+   [Phase 1 exit criteria](#phase-1--remove-all-python) separate from the
+   [performance checks](#mandatory-gates-for-every-change-and-every-phase).
+
 ### Standalone Windows driver
 
 The [Rust client](../src-tauri/src/native_agent/desktop.rs) resolves the
@@ -186,7 +205,7 @@ Private mode, policy, early start and background input. Real Handoff planner
 selection is unchanged. The [earlier comparisons](../qa/windows-runtime/dictation.md)
 measure Demo and Drive only.
 
-The local preview below can also take text from Dictation. Pause on input
+The [single suggestion preview](#local-preview-from-the-windows-overlay) can take text from Dictation. Pause on input
 must be on, voice approvals off, and no live voice session requested or
 active. The caption-only path is limited to Dry run or Guide. The
 [visual Act experiment](#local-visual-act-on-windows) has a separate
@@ -195,6 +214,33 @@ requested modes must be Act. Each route can handle a follow-up on the
 same task and worker after explicit mode selection. The saved microphone
 setting never changes. With MCP off, an eligible profile can skip the
 Python preload for its own mode.
+
+### Local Dry run on Windows
+
+With the default native Windows build, an eligible typed **Dry run**
+from the bar now uses a [Rust planner](../src-tauri/src/native_agent/planner/dry.rs)
+without starting Python for that turn. Select the built-in Ollama or
+LM Studio profile with a local model, pause on input on, microphone
+and voice approvals off. Leave background input, private scope, live
+voice, early start, realtime brain, external policy and worker overrides
+off. MCP can be on or off. Other profiles retain their original routing.
+
+The bar names the model and asks before sharing text on loopback.
+One approved request can return a text answer or a proposed sequence
+of 1 to 16 steps. The worker validates every step before showing fixed
+titles and a count. It cannot read windows or send input. It discards
+the proposed coordinates, app names, keys and typed content. A preview
+does not establish that the task succeeded.
+
+A correction can interrupt the request before the first step is shown.
+Resuming or revising it requires fresh consent. Only requests issued count
+toward the original limit of 16 calls. See the
+[offline comparison](../qa/windows-runtime/dry-plan.md) for the
+isolated session and the checks still needed before installation.
+
+Leave `VAYUN_LOCAL_PREVIEW` unset for this default. Set it to `0` to
+disable this planner or `1` to select the existing single suggestion
+preview for Dry run and Guide. These switches act on the desktop process.
 
 ### Local preview from the Windows overlay
 
@@ -309,8 +355,9 @@ or waiting for a decision. An accepted correction replaces the pending
 prompt and clears the last observation. If paused, it stays paused.
 Review the new disclosure in the panel before allowing the local model
 to use the change. It names the destination and identifies any recap
-and recent actions. A discarded proposal can only be replaced by a
-separately approved fresh window read. Old answers cannot approve it.
+and recent actions. For visual Act or the single suggestion
+preview, replacing a discarded proposal needs a separately approved
+fresh window read. A text-only Dry run asks to send the revised text. Old answers cannot approve it.
 
 The original request plus up to eight corrections and any prior recap
 must fit in 4,096 UTF-8 bytes. A running planner keeps its original
@@ -325,8 +372,9 @@ limited to local overlay tasks. It does not change Drive or Handoff.
 After a local overlay task, the next typed request can stay in Rust.
 The bar sends `set_mode` immediately before `follow_up`. It must be
 the same task ID and the same running local worker, including response
-language, model and provider. Act needs the visual opt-in. Dry run and Guide share the
-preview opt-in. Both need the built-in local profile, pause on manual
+language, model and provider. Act needs the visual opt-in. Guide and
+single-suggestion Dry run share the preview opt-in. Text-only Dry run
+uses the default above. All need the built-in local profile, pause on manual
 input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.
 
@@ -338,8 +386,9 @@ never a successful verification. The new planner starts with empty
 action history and a fresh budget. An unsafe or malformed recap on
 this route ends the request. The program never retries it in Python.
 
-Changing worker, a new task ID after Stop or a different profile keeps
-the prior handling, which can require Python. An instruction sent
+After a text-only Dry run, a worker change, a new task ID after Stop or
+a different profile blocks replay of the recap. Start a fresh request.
+Other profiles retain their prior handling, which can require Python. An instruction sent
 while work is in progress is distinct from a subsequent request.
 A missing or invalid mode after a local turn fails before routing.
 If a mid-task instruction arrives late, the desktop reports it as not taken
@@ -705,9 +754,9 @@ the switch to return to the standard backend. This is not enabled by an update.
   directly with the packaged C# driver over protocol 6. One observation can
   authorize at most one input. A different window, changed pixels, stale
   observation, obstruction, focus change or manual input during validation
-  stops dispatch. An ambiguous result is never retried. The C# files still
-  reside inside the packaged runtime. The preview needs those files even
-  when the interpreter never starts.
+  stops dispatch. An ambiguous result is never retried. The preview uses the
+  [standalone C# helper files](#standalone-windows-driver) even when
+  the interpreter never starts.
 
 The [Windows measurements](../qa/native-agent/README.md) cover protocol and
 resource costs only. Validate focus restoration after local consent, overlay

@@ -1,6 +1,7 @@
 //! One task, one model, one proposal at a time. The owning worker
 //! validates each action against the driver and asks the user before execution.
 mod cloud;
+mod dry;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
@@ -47,6 +48,7 @@ Do not claim success without confirming evidence."#;
 
 pub(super) enum Turn {
     Action(Value),
+    DryPlan(Vec<String>),
     Done(String),
 }
 
@@ -55,6 +57,7 @@ pub(super) struct Planner {
     runtime: runtime::Runtime,
     destination: Destination,
     visual: bool,
+    dry: bool,
     model: String,
     conversation: Conversation,
     deadline: Instant,
@@ -63,6 +66,7 @@ pub(super) struct Planner {
 
 enum Request {
     Json(Value),
+    LocalDry(Value),
     LocalVisual(Vec<u8>, Option<visual::Frame>),
 }
 
@@ -155,7 +159,9 @@ impl Planner {
             return Err(LOCAL);
         }
         let visual = invocation.args.iter().any(|flag| flag == "--local-visual");
-        if visual && visual_model(invocation).is_none() {
+        let dry = invocation.args.iter().any(|flag| flag == "--local-dry");
+        if (visual && visual_model(invocation).is_none()) || (dry && overlay_model(invocation, "--local-dry").is_none())
+        {
             return Err(LOCAL);
         }
         let (destination, model) = match cloud::route(invocation) {
@@ -184,6 +190,7 @@ impl Planner {
             runtime,
             destination,
             visual,
+            dry,
             model,
             conversation,
             deadline: Instant::now() + TASK_TIME,
@@ -211,15 +218,14 @@ impl Planner {
         Ok(())
     }
 
-    // Only change a local plan at an unexecuted proposal. A cancelled
-    // request has no remaining budget and cannot be reopened here.
+    // Only change an execution plan at an unexecuted proposal. A display-only
+    // request has no actions or desktop history and needs fresh consent.
     pub(super) fn editable(&mut self) -> Option<(&mut String, Option<&Recap>)> {
         self.check_budget().ok()?;
         if !matches!(self.destination, Destination::Local(_)) {
             return None;
         }
-        let pending = self.conversation.history.back()?;
-        if !unexecuted(pending) {
+        if !self.dry && !self.conversation.history.back().is_some_and(unexecuted) {
             return None;
         }
         Some((&mut self.conversation.goal, self.conversation.previous.as_deref()))
@@ -253,8 +259,8 @@ impl Planner {
         self.conversation.reobserve()
     }
 
-    /// Never retry a failed call or run an action. An error, cancellation
-    /// or final answer permanently closes this task's planning session.
+    /// Never retry automatically or run an action. A display-only dry
+    /// request can be replaced after interruption with fresh user consent.
     pub(super) fn next(
         &mut self,
         feedback: Option<&str>,
@@ -262,6 +268,20 @@ impl Planner {
         cancelled: &AtomicBool,
     ) -> Result<Turn, &'static str> {
         self.next_with(feedback, image, cancelled, ask)
+    }
+
+    #[cfg(test)]
+    pub(super) fn dry_fixture(
+        &mut self,
+        response: fn(&Value) -> Vec<u8>,
+        cancelled: &AtomicBool,
+    ) -> Result<Turn, &'static str> {
+        self.next_with(None, None, cancelled, async |_, destination, request, _| {
+            let (Destination::Local(_), Request::LocalDry(body)) = (destination, request) else {
+                panic!("unexpected transport");
+            };
+            decode_with(&response(&body), dry::decode).ok_or(INVALID)
+        })
     }
 
     fn next_with(
@@ -277,10 +297,28 @@ impl Planner {
             return Err(LIMIT);
         }
         if interrupted(cancelled) {
+            // A dry-run pause may race with constructing the planner. Nothing
+            // was sent and a fresh approval is required before resuming.
+            if self.dry {
+                self.remaining = remaining;
+            }
             return Err(STOPPED);
         }
         let body = self.conversation.request(&self.model, feedback)?;
-        let body = if self.visual {
+        let body = if self.dry {
+            if feedback.is_some() || image.is_some() || !matches!(self.destination, Destination::Local(_)) {
+                return Err(LOCAL);
+            }
+            let mut body = body;
+            let c = &self.conversation;
+            body["messages"][0]["content"] = instructions(dry::RULES, c.previous.is_some(), c.notes.is_some(), c.reply);
+            body["max_tokens"] = json!(2048);
+            // A user correction may interrupt the one in-flight response.
+            // Keep its original deadline and charge every request, including
+            // the interrupted one. Only the UI can approve a fresh request.
+            self.remaining = remaining - 1;
+            Request::LocalDry(body)
+        } else if self.visual {
             if !matches!(self.destination, Destination::Local(_)) {
                 return Err(LOCAL);
             }
@@ -307,6 +345,15 @@ impl Planner {
                 .await
                 .map_err(|_| LIMIT)?
         })?;
+        if self.dry {
+            if matches!(turn, Turn::Action(_)) {
+                return Err(INVALID);
+            }
+            return Ok(turn);
+        }
+        if matches!(turn, Turn::DryPlan(_)) {
+            return Err(INVALID);
+        }
         self.conversation.check(&turn, remaining)?;
         if matches!(turn, Turn::Action(_)) {
             self.remaining = remaining - 1;
@@ -339,8 +386,9 @@ async fn ask(
     match destination {
         Destination::Local(url) => {
             let request = client.post(url.clone());
+            let dry = matches!(body, Request::LocalDry(_));
             let (request, frame) = match body {
-                Request::Json(body) => (request.json(&body), None),
+                Request::Json(body) | Request::LocalDry(body) => (request.json(&body), None),
                 Request::LocalVisual(wire, frame) => {
                     (request.header("Content-Type", "application/json").body(wire), frame)
                 }
@@ -350,11 +398,15 @@ async fn ask(
             }
             let response = request.send().await.map_err(|_| UNAVAILABLE)?;
             let bytes = receive(response).await?;
-            decode_local(&bytes, frame).ok_or(INVALID)
+            if dry {
+                decode_with(&bytes, dry::decode).ok_or(INVALID)
+            } else {
+                decode_local(&bytes, frame).ok_or(INVALID)
+            }
         }
         Destination::Cloud(route) => match body {
             Request::Json(body) => route.ask(client, body, cancelled).await,
-            Request::LocalVisual(..) => Err(LOCAL),
+            Request::LocalVisual(..) | Request::LocalDry(_) => Err(LOCAL),
         },
     }
 }

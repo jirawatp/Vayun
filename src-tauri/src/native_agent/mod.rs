@@ -38,9 +38,17 @@ pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn visual_start(command: &Value) -> bool {
+    overlay_start(command, "act")
+}
+
+pub(crate) fn dry_start(command: &Value) -> bool {
+    overlay_start(command, "dry")
+}
+
+fn overlay_start(command: &Value, mode: &str) -> bool {
     command["dir"] == "command"
         && command["type"] == "start"
-        && command["mode"] == "act"
+        && command["mode"] == mode
         && command["task"]
             .as_str()
             .is_some_and(|id| !id.is_empty() && id.len() <= 256 && id.trim() == id && !id.chars().any(char::is_control))
@@ -153,6 +161,13 @@ impl Backend {
         } else {
             captures
         };
+        // Check the original environment before stripping unrelated keys.
+        // A dry plan belongs exclusively to an admitted local overlay.
+        if launch.args.iter().any(|a| a == "--local-dry")
+            && (local_bar.is_none() || planner::overlay_model(launch, "--local-dry").is_none())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut config = launch.clone();
         config
             .env

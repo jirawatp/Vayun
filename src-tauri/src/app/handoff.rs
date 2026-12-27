@@ -1,6 +1,6 @@
 //! Keep authenticated MCP admission separate from direct overlay requests.
-//! The caller keeps its chosen model. Local and hosted text planning use
-//! independent opt-ins until they reach feature parity with the full agent.
+//! The caller keeps its chosen model. The local bar can plan Dry runs
+//! without an interpreter. Handoff keeps its independent opt-ins.
 use super::{bridge_dir, demo_from_env, Agent, AppHandle, Core, Invocation, Manager, Settings};
 use crate::remote::{self, RemoteAction};
 use crate::settings::SettingsStore;
@@ -139,14 +139,60 @@ fn scripted(settings: &Settings, fake: bool) -> bool {
     (fake || settings.model.is_demo()) && supported_profile(settings)
 }
 
+fn local_profile(settings: &Settings) -> bool {
+    matches!(settings.model.provider.as_str(), "ollama" | "lmstudio") && supported_profile(settings)
+}
+
+// Only an unset preview switch selects the full Dry planner. An explicit
+// 1 retains the single-suggestion worker, 0 and unknown values opt out.
+// configured() already excludes other platforms and external task policy.
+fn default_dry(route: Routing, preview: Option<&OsStr>, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    route != Routing::Legacy
+        && preview.is_none()
+        && super::native_drive_enabled(var("VAYUN_NATIVE_DRIVE").as_deref())
+        && var("VAYUN_AGENT").is_none_or(|agent| {
+            agent
+                .to_str()
+                .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "default" | "jiuwen"))
+        })
+}
+
+fn dry_launch(dir: &Path, settings: &Settings) -> Option<Invocation> {
+    if !local_profile(settings) || !settings.pause_on_input || settings.voice_approvals {
+        return None;
+    }
+    let mut launch = crate::native_agent::invocation(dir, settings, false, false);
+    launch.args.push("--local-dry".into());
+    crate::native_agent::follow_up_model(&launch)?;
+    Some(launch)
+}
+
+// A pending set_mode is the only source of a follow-up's mode. Agent
+// separately checks the task identity and the original worker and model.
+fn dry_request(command: &Value, pending: Option<&str>) -> bool {
+    let Some(pending) = pending else {
+        return crate::native_agent::dry_start(command);
+    };
+    if !plain_recap(command) {
+        return false;
+    }
+    crate::mcp_native::parse_json(pending.as_bytes()).is_some_and(|mode| {
+        mode["dir"] == "command"
+            && mode["type"] == "set_mode"
+            && mode["mode"] == "dry"
+            && mode.get("background").is_none_or(|v| v == false)
+            && mode.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "dir" | "type" | "mode" | "background"))
+            })
+    })
+}
+
 // Select a local preview independently of MCP and its hosted model switch.
 // A model id, command field, or remote request cannot opt in.
 fn preview_profile(settings: &Settings, fake: bool, flag: Option<&OsStr>) -> bool {
-    flag == Some(OsStr::new("1"))
-        && !fake
-        && matches!(settings.model.provider.as_str(), "ollama" | "lmstudio")
-        && settings.language.tag().is_none()
-        && supported_profile(settings)
+    flag == Some(OsStr::new("1")) && !fake && settings.language.tag().is_none() && local_profile(settings)
 }
 
 // Dictation supplies plain text to the local bar. Never alter the saved
@@ -376,9 +422,27 @@ fn defer_for(settings: &Settings, fake: bool, route: Routing, preview: Option<&O
                 && visual_launch(Path::new(""), settings, fake, visual).is_some()))
 }
 
-pub(super) fn defer_overlay(settings: &Settings, fake: bool) -> bool {
+fn defer_dry(settings: &Settings, enabled: bool, fake: bool, live: impl FnOnce() -> bool) -> bool {
+    enabled
+        && !fake
+        && settings.mode == crate::settings::OverlayMode::Dry
+        && dry_launch(Path::new(""), settings)
+            .and_then(|spec| crate::native_agent::reply::bind(spec, settings.language))
+            .is_some()
+        && !live()
+}
+
+pub(super) fn defer_overlay(settings: &Settings, fake: bool, live: impl FnOnce() -> bool) -> bool {
     let route = configured();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
+    if defer_dry(
+        settings,
+        default_dry(route, preview.as_deref(), |key| std::env::var_os(key)),
+        fake,
+        live,
+    ) {
+        return true;
+    }
     let visual = visual_flag();
     if settings.language.tag().is_some() && !fake && !settings.model.is_demo() {
         if settings.mic_on {
@@ -469,6 +533,7 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
 // Only the local bar supplies a Core-selected response language. Keep
 // command admission and the model choice independent of that selection.
 struct BarOptions<'a> {
+    dry: bool,
     preview: Option<&'a OsStr>,
     visual: Option<&'a OsStr>,
     live: bool,
@@ -490,7 +555,7 @@ fn dictated_act_profile(settings: Settings, live: bool) -> Option<Settings> {
 
 // Only a plain recap may use the text profile. The engine independently
 // checks length, sensitive text and fresh consent before sharing context.
-fn dictated_recap(command: &Value) -> bool {
+fn plain_recap(command: &Value) -> bool {
     command["dir"] == "command"
         && command["type"] == "follow_up"
         && command["task"]
@@ -513,7 +578,11 @@ fn bar_worker(
     directory: impl FnOnce() -> Option<std::path::PathBuf>,
 ) -> Option<Invocation> {
     use crate::native_agent::reply;
-    if flags.live || flags.fake || (flags.preview.is_none() && flags.visual.is_none()) {
+    let dry = flags.dry
+        && flags.preview.is_none()
+        && (command["mode"] == "dry" || pending.is_some())
+        && local_profile(&settings);
+    if flags.live || flags.fake || (!dry && flags.preview.is_none() && flags.visual.is_none()) {
         return None;
     }
     // This is the disposable Settings snapshot owned by this admission.
@@ -534,13 +603,15 @@ fn bar_worker(
     };
     let plain = reply::request(selected, command)?;
     let command = plain.as_ref();
-    let launch = if command["type"] == "follow_up" {
+    let launch = if dry && dry_request(command, pending) {
+        dry_launch(&directory()?, &settings)?
+    } else if command["type"] == "follow_up" {
         let mode = pending?;
         if settings.mic_on
             && flags.visual == Some(OsStr::new("1"))
             && serde_json::from_str::<Value>(mode).ok()?["mode"] == "act"
         {
-            if !dictated_recap(command) {
+            if !plain_recap(command) {
                 return None;
             }
             settings = dictated_act_profile(settings, flags.live)?;
@@ -612,6 +683,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     });
     let overlay = app.clone();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
+    let dry = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
     let visual = visual_flag();
     let agent = agent.with_overlay(move |command, pending_mode| {
         let fake = demo_from_env();
@@ -621,7 +693,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             return ui_demo(&profile, fake, command, pending_mode);
         }
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
-            if preview.is_none() && visual.is_none() {
+            if !dry && preview.is_none() && visual.is_none() {
                 return None;
             }
             bar_worker(
@@ -629,6 +701,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 command,
                 pending_mode,
                 BarOptions {
+                    dry,
                     preview: preview.as_deref(),
                     visual: visual.as_deref(),
                     live: core.agent.duplex.requested_or_active(),
@@ -681,6 +754,226 @@ mod tests {
 
     fn start(mode: &str) -> Value {
         json!({"type":"start", "mode":mode, "task":"sample", "text":"sample"})
+    }
+
+    fn dry_bar(
+        settings: &Settings,
+        msg: &Value,
+        pending: Option<&str>,
+        preview: Option<&OsStr>,
+        live: bool,
+    ) -> Option<Invocation> {
+        bar_worker(
+            settings.clone(),
+            msg,
+            pending,
+            BarOptions {
+                dry: default_dry(Routing::Demo, preview, |_| None),
+                preview,
+                visual: None,
+                live,
+                fake: false,
+            },
+            || Some("absent".into()),
+        )
+    }
+
+    #[test]
+    fn local_bar_dry_and_recap_share_the_selected_worker_without_preloading_python() {
+        use crate::language::Language;
+        use crate::settings::OverlayMode;
+        let enabled = default_dry(Routing::Demo, None, |_| None);
+        assert!(enabled);
+        for provider in ["ollama/local", "lmstudio/local"] {
+            for language in [Language::Auto, Language::Thai] {
+                let settings = Settings {
+                    mode: OverlayMode::Dry,
+                    mcp_enabled: false,
+                    language,
+                    ..example(provider)
+                };
+                assert!(defer_dry(&settings, enabled, false, || false));
+                let mut first = json!({"dir":"command","type":"start","task":"one","mode":"dry",
+                    "text":"แนะนำขั้นตอน","ui":["confirm_picture"],"background":false});
+                let mut next = json!({"dir":"command","type":"follow_up","task":"one","text":"อธิบายเพิ่ม",
+                    "ui":["confirm_picture"],"previous_request":"แนะนำขั้นตอน","previous_summary":"คำแนะนำ"});
+                if let Some(tag) = language.tag() {
+                    first["language"] = json!(tag);
+                    next["language"] = json!(tag);
+                }
+                let launch = dry_bar(&settings, &first, None, None, false).unwrap();
+                assert!(launch.program.as_os_str().is_empty());
+                assert_eq!(launch.cwd, Path::new("absent"));
+                assert_eq!(launch.env, settings.model.env());
+                if language == Language::Thai {
+                    assert_eq!(launch.args, ["--native-agent", "--local-dry", "--reply-language=th"]);
+                } else {
+                    assert_eq!(launch.args, ["--native-agent", "--local-dry"]);
+                }
+                assert!(!crate::native_agent::supports_cloud(&launch));
+                assert!(crate::native_agent::visual_model(&launch).is_none());
+                for pending in [
+                    r#"{"dir":"command","type":"set_mode","mode":"dry"}"#,
+                    r#"{"dir":"command","type":"set_mode","mode":"dry","background":false}"#,
+                ] {
+                    assert_eq!(
+                        dry_bar(&settings, &next, Some(pending), None, false).as_ref(),
+                        Some(&launch)
+                    );
+                    assert!(dry_bar(&settings, &first, Some(pending), None, false).is_none());
+                }
+                assert!(dry_bar(&settings, &next, None, None, false).is_none());
+                let mcp = Settings {
+                    mcp_enabled: true,
+                    ..settings.clone()
+                };
+                assert_eq!(dry_bar(&mcp, &first, None, None, false).as_ref(), Some(&launch));
+                assert!(select(Path::new("absent"), &mcp, false, Routing::Demo, &first).is_none());
+                if language == Language::Thai {
+                    first["language"] = json!("ja");
+                    assert!(dry_bar(&settings, &first, None, None, false).is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dry_defaults_obey_rollbacks_and_leave_the_explicit_preview_unchanged() {
+        let settings = Settings {
+            mode: crate::settings::OverlayMode::Dry,
+            ..example("ollama/local")
+        };
+        let first = json!({"dir":"command","type":"start","task":"one","mode":"dry",
+            "text":"Plan a task","ui":["confirm_picture"]});
+        assert!(!default_dry(Routing::Legacy, None, |_| None));
+        for (name, value) in [
+            ("VAYUN_NATIVE_DRIVE", "0"),
+            ("VAYUN_NATIVE_DRIVE", "unknown"),
+            ("VAYUN_AGENT", " Classic "),
+            ("VAYUN_AGENT", "unknown"),
+        ] {
+            assert!(!default_dry(Routing::Demo, None, |key| (key == name).then(|| value.into())));
+        }
+        for value in ["", "0", "unknown", "1"] {
+            let preview = Some(OsStr::new(value));
+            let enabled = default_dry(Routing::Demo, preview, |_| None);
+            assert!(!defer_dry(&settings, enabled, false, || false));
+            let selected = dry_bar(&settings, &first, None, preview, false);
+            if value == "1" {
+                assert_eq!(selected.unwrap().args, ["--native-agent", "--local-preview"]);
+            } else {
+                assert!(selected.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn default_dry_never_takes_over_other_modes_or_a_voice_session() {
+        use crate::settings::{OverlayMode, TaskModel, VoiceSource};
+        let base = Settings {
+            mode: OverlayMode::Dry,
+            ..example("ollama/local")
+        };
+        let request = json!({"dir":"command","type":"start","task":"one","mode":"dry",
+            "text":"Check Mail","ui":["confirm_picture"]});
+        assert!(!defer_dry(&base, true, true, || false));
+        assert!(!defer_dry(&base, true, false, || true));
+        assert!(dry_bar(&base, &request, None, None, true).is_none());
+        for mode in [OverlayMode::Act, OverlayMode::Background, OverlayMode::Guide] {
+            assert!(!defer_dry(&Settings { mode, ..base.clone() }, true, false, || false));
+        }
+        for other in [
+            Settings {
+                private_mode: true,
+                ..base.clone()
+            },
+            Settings {
+                mic_on: true,
+                voice_source: Some(VoiceSource::Dictation),
+                ..base.clone()
+            },
+            Settings {
+                voice_on: Some(true),
+                ..base.clone()
+            },
+            Settings {
+                voice_approvals: true,
+                ..base.clone()
+            },
+            Settings {
+                pause_on_input: false,
+                ..base.clone()
+            },
+            Settings {
+                early_start: true,
+                ..base.clone()
+            },
+            Settings {
+                background_input: true,
+                ..base.clone()
+            },
+            Settings {
+                task_model: TaskModel::GeminiLive,
+                ..base.clone()
+            },
+        ]
+        .into_iter()
+        .chain(
+            ["demo/scripted", "openai/model", "custom/test", "ollama/local:cloud"].map(|name| Settings {
+                model: example(name).model,
+                ..base.clone()
+            }),
+        ) {
+            assert!(!defer_dry(&other, true, false, || false));
+            assert!(dry_bar(&other, &request, None, None, false).is_none());
+        }
+        for (field, value) in [
+            ("mode", json!("act")),
+            ("mode", json!("guide")),
+            ("type", json!("drive")),
+            ("ui", json!(["other"])),
+            ("task", json!(" bad")),
+            ("text", json!("data:image/png")),
+            ("background", json!(true)),
+            ("early", json!(true)),
+            ("steer", json!(true)),
+            ("remote", json!("id")),
+            ("language", json!("th")),
+            ("notes", json!([])),
+            ("previous_request", json!("new")),
+        ] {
+            let mut changed = request.clone();
+            changed[field] = value;
+            assert!(dry_bar(&base, &changed, None, None, false).is_none(), "{field}");
+        }
+        let mut next = json!({"dir":"command","type":"follow_up","task":"one","text":"Explain",
+            "ui":["confirm_picture"],"previous_request":"Check Mail","previous_summary":"Plan"});
+        for pending in [
+            "invalid",
+            r#"{"type":"set_mode","mode":"dry"}"#,
+            r#"{"dir":"command","type":"set_mode","mode":"act"}"#,
+            r#"{"dir":"command","type":"set_mode","mode":"guide"}"#,
+            r#"{"dir":"command","type":"set_mode","mode":"dry","background":true}"#,
+            r#"{"dir":"command","type":"set_mode","mode":"dry","other":false}"#,
+        ] {
+            assert!(dry_bar(&base, &next, Some(pending), None, false).is_none());
+        }
+        next["steer"] = json!(true);
+        let pending = r#"{"dir":"command","type":"set_mode","mode":"dry"}"#;
+        assert!(dry_bar(&base, &next, Some(pending), None, false).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_dry_keeps_local_notes_out_of_the_invocation() {
+        let settings = example("ollama/local");
+        let mut request = json!({"dir":"command","type":"start","task":"one","mode":"dry",
+            "text":"Check Mail","ui":["confirm_picture"]});
+        let worker = dry_bar(&settings, &request, None, None, false).unwrap();
+        request["notes"] = json!({"Mail":["Use short titles"]});
+        assert_eq!(dry_bar(&settings, &request, None, None, false), Some(worker));
+        request["front_app"] = json!("Mail");
+        assert!(dry_bar(&settings, &request, None, None, false).is_none());
     }
 
     #[test]
@@ -951,6 +1244,7 @@ mod tests {
                 command,
                 pending,
                 BarOptions {
+                    dry: false,
                     preview: None,
                     visual,
                     live,
@@ -1151,6 +1445,7 @@ mod tests {
                 command,
                 None,
                 BarOptions {
+                    dry: false,
                     preview: Some(on),
                     visual: Some(on),
                     live: false,
@@ -1186,6 +1481,7 @@ mod tests {
                 command,
                 pending,
                 BarOptions {
+                    dry: false,
                     preview: preview.then_some(on),
                     visual: visual.then_some(on),
                     live,
