@@ -27,6 +27,7 @@ const EXPIRED: &str = "The observation expired. Read the foreground window again
 const INVALID: &str = "Unsupported native action. No input was sent.";
 const RESTRICTED: &str = "This mode requires the standard agent. No action was sent.";
 const INTERRUPTED: &str = "Interrupted. Check the window before continuing.";
+const NO_KEY: &str = "The selected cloud model needs an API key.";
 
 struct Operation {
     id: Option<String>,
@@ -49,7 +50,7 @@ struct Prompt {
 enum Route {
     Drive,
     Script { next: usize, completed: usize },
-    LocalConsent(String),
+    PlannerConsent(String),
     Model(Box<Planner>),
 }
 
@@ -70,8 +71,8 @@ impl Task {
         matches!(self.route, Route::Drive)
     }
 
-    fn local(&self) -> bool {
-        matches!(self.route, Route::LocalConsent(_) | Route::Model(_))
+    fn planning(&self) -> bool {
+        matches!(self.route, Route::PlannerConsent(_) | Route::Model(_))
     }
 }
 
@@ -100,6 +101,8 @@ pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
 
 pub(super) struct Engine<F> {
     invocation: Invocation,
+    cloud: Option<&'static str>,
+    pub(super) key_available: fn(&str) -> bool,
     fake: bool,
     private: bool,
     task: Option<Task>,
@@ -114,6 +117,8 @@ impl<F: Fn(String)> Engine<F> {
         let fake = invocation.args.iter().any(|v| v == "--fake");
         let private = invocation.args.iter().any(|v| v == "--private-app");
         Self {
+            cloud: super::planner::cloud_provider(&invocation),
+            key_available: super::planner::cloud_ready,
             invocation,
             fake,
             private,
@@ -163,9 +168,9 @@ impl<F: Fn(String)> Engine<F> {
         if task.paused && !task.drive() {
             return true;
         }
-        // A pending question is the only safe checkpoint for local planning.
+        // A pending question is the only safe checkpoint for model planning.
         // Otherwise a request or input may already have been sent.
-        if task.local() && task.waiting.is_none() {
+        if task.planning() && task.waiting.is_none() {
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -181,8 +186,20 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn consent(&mut self, task: &mut Task) -> bool {
-        self.confirmation(task, Approval::Model,
-            "Send this task and short text results to the configured local model? Each desktop action will require approval.".into())
+        let question = if let Some(provider) = self.cloud {
+            let Some((_, model)) = self.invocation.env.iter().find(|(key, _)| key == "VAYUN_MODEL") else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            format!(
+                "Allow {provider}/{model} to plan this task? Up to 16 paid requests may send the task, \
+                 the last four actions (including typed text) and short app captions. No screenshots or OCR. \
+                 Each desktop action needs separate approval."
+            )
+        } else {
+            "Send this task and short text results to the configured local model? Each desktop action will require approval.".into()
+        };
+        self.confirmation(task, Approval::Model, question)
     }
 
     fn pause_for_review(&mut self, task: &mut Task, reason: &str) -> bool {
@@ -236,7 +253,9 @@ impl<F: Fn(String)> Engine<F> {
 
     fn end(&mut self, task: &mut Task, reason: &str) {
         self.clear(task, "stopped", reason);
-        self.event(task, "failed", json!({"reason":reason}));
+        // The overlay requires both strings. A driver failure can occur
+        // after input, so never infer that nothing changed.
+        self.event(task, "failed", json!({"reason":reason, "detail":""}));
     }
 
     fn done(&mut self, task: &mut Task, summary: &str) {
@@ -348,7 +367,7 @@ impl<F: Fn(String)> Engine<F> {
                 }
             }
             "input_settings" | "private_mode" | "set_mode"
-                if (task.local() || (kind == "input_settings" && !task.drive()))
+                if (task.planning() || (kind == "input_settings" && !task.drive()))
                     && !self.private
                     && msg["background"] != true
                     && (kind != "set_mode" || self.mode == "act") =>
@@ -380,7 +399,7 @@ impl<F: Fn(String)> Engine<F> {
                     && !cancelled.load(Ordering::Acquire);
                 match prompt.kind {
                     Approval::Model if allow => {
-                        let Route::LocalConsent(goal) = &task.route else {
+                        let Route::PlannerConsent(goal) = &task.route else {
                             self.end(&mut task, INTERRUPTED);
                             return;
                         };
@@ -442,7 +461,7 @@ impl<F: Fn(String)> Engine<F> {
             } else if self.fake {
                 Route::Script { next: 0, completed: 0 }
             } else {
-                Route::LocalConsent(String::new())
+                Route::PlannerConsent(String::new())
             },
             steps: 0,
             guided: 0,
@@ -453,6 +472,8 @@ impl<F: Fn(String)> Engine<F> {
         };
         if self.private
             || !supported_mode(mode)
+            || (self.invocation.args.iter().any(|a| a == "--cloud-handoff")
+                && (self.cloud.is_none() || msg["type"] != "start" || mode != "act"))
             || msg["background"] == true
             || msg["early"] == true
             || msg["steer"] == true
@@ -475,8 +496,14 @@ impl<F: Fn(String)> Engine<F> {
             if clean != goal {
                 self.end(&mut task, "Remove sensitive data from the task before planning.");
                 false
+            } else if self.cloud.is_some_and(|provider| !(self.key_available)(provider)) {
+                self.end(&mut task, NO_KEY);
+                false
+            } else if interrupted(cancelled) {
+                self.simple(&task, "stopped");
+                false
             } else {
-                task.route = Route::LocalConsent(clean);
+                task.route = Route::PlannerConsent(clean);
                 self.consent(&mut task)
             }
         } else {
@@ -541,7 +568,7 @@ impl<F: Fn(String)> Engine<F> {
                 false
             }
             Ok(Turn::Action(mut data)) => {
-                // A named Drive read can include OCR. Local text planning only
+                // A named Drive read can include OCR. Text planning only
                 // has consent for a caption, never text extracted from pixels.
                 if data["kind"] == READ {
                     data["view"] = json!("image");
@@ -711,7 +738,8 @@ impl<F: Fn(String)> Engine<F> {
             };
             format!("Capture {target} and share {share} with the MCP client?")
         } else if read {
-            format!("Capture {target} for this step? Only a short text result goes to the local model.")
+            let model = self.cloud.unwrap_or("the local model");
+            format!("Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
             format!("Allow this one action on the observed window? {code}{location}")
         };

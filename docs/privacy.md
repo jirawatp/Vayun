@@ -60,7 +60,37 @@ model, real capture or input. The optional desktop flag
 `VAYUN_NATIVE_HANDOFF=1` also allows the local planner described below for
 eligible Act tasks. Model sharing, reads and inputs each require consent.
 The flag introduces no additional network destination or stored preference.
-Cloud tasks still use the selected provider through the existing worker.
+Cloud tasks use the existing worker by default.
+
+The separate Windows flag `VAYUN_NATIVE_CLOUD_HANDOFF=1` enables a text
+planner for eligible MCP Act tasks. It checks for the main provider key on
+the worker. Each task asks for sharing consent before the first request.
+The worker reads the key again for an approved turn and sends it as an
+HTTPS header to the chosen provider. It never uses the Decision Model
+key. The destinations are fixed by the built-in provider list.
+
+| Task provider | HTTPS endpoint |
+| --- | --- |
+| OpenAI | `https://api.openai.com/v1/chat/completions` |
+| Anthropic | `https://api.anthropic.com/v1/messages` |
+| Google | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` |
+| DeepSeek | `https://api.deepseek.com/chat/completions` |
+| OpenRouter | `https://openrouter.ai/api/v1/chat/completions` |
+
+Up to 16 requests may incur charges. Each includes instructions, the model,
+the goal and up to four recent actions with brief results. This can include
+typed text, keys, coordinates, app names, a window number, dimensions and
+foreground status. Captures stay local. This planner receives no image,
+OCR output or accessibility tree. It disables proxies, redirects and
+automatic retries. OpenAI requests set `store` to false. Provider policies
+still apply. Stopping cancels local work and cannot recall a request that
+has already reached a provider. Only the originating MCP connection gets
+the task summary. Other connections can still observe completion.
+
+The [offline cloud preflight](../qa/bench_cloud_handoff.py) uses a fresh
+temporary Vayun and WebView profile and a blank credential. It requires
+five rejections with zero actions. Its local JSON report contains timings,
+counts and resource measurements. It never saves the task or model output.
 
 The [offline Demo benchmark](../qa/bench_remote_demo.py) creates an
 isolated temporary app profile and WebView data. It writes timing,

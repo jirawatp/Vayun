@@ -1,5 +1,7 @@
-//! One task, one local text model, one proposal at a time. The owning worker
+//! One task, one text model, one proposal at a time. The owning worker
 //! validates each action against the driver and asks the user before execution.
+mod cloud;
+
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -18,12 +20,12 @@ const TASK_TIME: Duration = Duration::from_secs(240);
 const TURN_TIME: Duration = Duration::from_secs(45);
 const MAX_BODY: usize = 16 * 1024;
 const LOCAL: &str = "Choose Ollama, LM Studio or an HTTP loopback server and a local model in Settings.";
-const INVALID: &str = "The local model did not return one supported action or a final answer.";
-const UNAVAILABLE: &str = "The local model could not answer. Check the local server and selected model.";
-const LIMIT: &str = "The local planner reached its time or step limit.";
+const INVALID: &str = "The model did not return one supported action or a final answer.";
+const UNAVAILABLE: &str = "The model could not answer. Check the selected provider and model.";
+const LIMIT: &str = "The planner reached its time or step limit.";
 const STOPPED: &str = "The task was stopped.";
-const UNSAFE_TEXT: &str = "The local planner accepts only short text feedback and goals.";
-const READ_FIRST: &str = "The local planner must read the named app before and after each input.";
+const UNSAFE_TEXT: &str = "The planner accepts only short text feedback and goals.";
+const READ_FIRST: &str = "The planner must read the named app before and after each input.";
 
 const RULES: &str = r#"Propose one step for the user's goal. Return exactly one JSON object, no Markdown or code.
 Start with {"action":{"version":1,"kind":"read","app":"exact app name"}}. Every action must name the app.
@@ -45,11 +47,26 @@ pub(super) enum Turn {
 pub(super) struct Planner {
     client: Client,
     runtime: runtime::Runtime,
-    endpoint: Url,
+    destination: Destination,
     model: String,
     conversation: Conversation,
     deadline: Instant,
     remaining: usize,
+}
+
+enum Destination {
+    Local(Url),
+    Cloud(cloud::Route),
+}
+
+/// Only a marked, in-process invocation from the Core can use a cloud credential.
+pub(super) fn cloud_provider(launch: &Invocation) -> Option<&'static str> {
+    cloud::route(launch).map(|(route, _)| route.provider)
+}
+
+/// No credential survives the preflight. Resolve it again after approval.
+pub(super) fn cloud_ready(provider: &str) -> bool {
+    cloud::credential(provider).is_some()
 }
 
 pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'static str> {
@@ -64,7 +81,9 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
     if invocation
         .args
         .iter()
-        .any(|arg| matches!(arg.as_str(), "--fake" | "--private-app") || arg.starts_with("--private-app="))
+        .any(|arg| {
+            matches!(arg.as_str(), "--fake" | "--private-app" | "--cloud-handoff") || arg.starts_with("--private-app=")
+        })
     {
         return Err(LOCAL);
     }
@@ -118,7 +137,13 @@ impl Planner {
         if runtime::Handle::try_current().is_ok() {
             return Err(LOCAL);
         }
-        let (endpoint, model) = endpoint(invocation)?;
+        let (destination, model) = match cloud::route(invocation) {
+            Some((route, model)) => (Destination::Cloud(route), model.to_owned()),
+            None => {
+                let (url, model) = endpoint(invocation)?;
+                (Destination::Local(url), model)
+            }
+        };
         let conversation = Conversation::new(goal)?;
         let runtime = runtime::Builder::new_current_thread()
             .enable_all()
@@ -131,7 +156,7 @@ impl Planner {
         Ok(Self {
             client,
             runtime,
-            endpoint,
+            destination,
             model,
             conversation,
             deadline: Instant::now() + TASK_TIME,
@@ -154,6 +179,15 @@ impl Planner {
     /// Never retry a failed call or run an action. An error, cancellation
     /// or final answer permanently closes this task's planning session.
     pub(super) fn next(&mut self, feedback: Option<&str>, cancelled: &AtomicBool) -> Result<Turn, &'static str> {
+        self.next_with(feedback, cancelled, ask)
+    }
+
+    fn next_with(
+        &mut self,
+        feedback: Option<&str>,
+        cancelled: &AtomicBool,
+        send: impl AsyncFnOnce(&Client, &Destination, Value, &AtomicBool) -> Result<Turn, &'static str>,
+    ) -> Result<Turn, &'static str> {
         let remaining = std::mem::take(&mut self.remaining);
         let budget = self.deadline.saturating_duration_since(Instant::now()).min(TURN_TIME);
         if remaining == 0 || budget.is_zero() {
@@ -162,9 +196,12 @@ impl Planner {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        let body = self.conversation.request(&self.model, feedback)?;
+        let mut body = self.conversation.request(&self.model, feedback)?;
+        if let Destination::Cloud(route) = &self.destination {
+            body = route.payload(body);
+        }
         let turn = self.runtime.block_on(async {
-            let request = ask(&self.client, self.endpoint.clone(), body);
+            let request = send(&self.client, &self.destination, body, cancelled);
             timeout(budget, interruptible(cancelled, request))
                 .await
                 .map_err(|_| LIMIT)?
@@ -192,13 +229,23 @@ pub(super) async fn interruptible(
     Err(STOPPED)
 }
 
-async fn ask(client: &Client, endpoint: Url, body: Value) -> Result<Turn, &'static str> {
-    let mut response = client
-        .post(endpoint)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|_| UNAVAILABLE)?;
+async fn ask(
+    client: &Client,
+    destination: &Destination,
+    body: Value,
+    cancelled: &AtomicBool,
+) -> Result<Turn, &'static str> {
+    match destination {
+        Destination::Local(url) => {
+            let bytes = receive(client.post(url.clone()).json(&body)).await?;
+            decode(&bytes).ok_or(INVALID)
+        }
+        Destination::Cloud(route) => route.ask(client, body, cancelled).await,
+    }
+}
+
+async fn receive(request: reqwest::RequestBuilder) -> Result<Vec<u8>, &'static str> {
+    let mut response = request.send().await.map_err(|_| UNAVAILABLE)?;
     if !response.status().is_success() || response.content_length().is_some_and(|n| n > MAX_BODY as u64) {
         return Err(UNAVAILABLE);
     }
@@ -209,7 +256,14 @@ async fn ask(client: &Client, endpoint: Url, body: Value) -> Result<Turn, &'stat
         }
         bytes.extend_from_slice(&chunk);
     }
-    decode(&bytes).ok_or(INVALID)
+    Ok(bytes)
+}
+
+fn text_only(value: &Value) -> bool {
+    value["error"].is_null()
+        && value["refusal"].is_null()
+        && value["function_call"].is_null()
+        && (value["tool_calls"].is_null() || value["tool_calls"].as_array().is_some_and(Vec::is_empty))
 }
 
 fn decode(bytes: &[u8]) -> Option<Turn> {
@@ -218,16 +272,16 @@ fn decode(bytes: &[u8]) -> Option<Turn> {
         return None;
     };
     let message = &choice["message"];
-    if !response["error"].is_null()
-        || choice["finish_reason"] != "stop"
+    if choice["finish_reason"] != "stop"
         || message["role"] != "assistant"
-        || !message["refusal"].is_null()
-        || !message["function_call"].is_null()
-        || !(message["tool_calls"].is_null() || message["tool_calls"].as_array().is_some_and(Vec::is_empty))
+        || ![&response, choice, message].into_iter().all(text_only)
     {
         return None;
     }
-    let content = message["content"].as_str()?;
+    proposal(message["content"].as_str()?)
+}
+
+fn proposal(content: &str) -> Option<Turn> {
     if content.len() > 4096 {
         return None;
     }

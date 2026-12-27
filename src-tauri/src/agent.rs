@@ -26,6 +26,7 @@ enum Worker {
 struct Admission {
     task: Option<String>,
     pending_mode: Option<String>,
+    cloud_stop_sent: bool,
 }
 
 struct Running {
@@ -198,6 +199,7 @@ impl Agent {
         }
         let mode = if idle && (starts || kind == "follow_up") {
             admission.task = command["task"].as_str().map(str::to_owned);
+            admission.cloud_stop_sent = false;
             admission.pending_mode.take().filter(|_| kind == "follow_up")
         } else {
             None
@@ -292,6 +294,42 @@ impl Agent {
         self.tracker.lock().unwrap().is_busy()
     }
 
+    /// Revoke a native cloud task without dispatching a new command to a
+    /// replacement worker. Take the same locks in the same order as dispatch.
+    pub(crate) fn cancel_cloud(&self) {
+        let failure = {
+            let mut admission = self.admission.lock().unwrap();
+            let Some(task) = admission.task.as_deref() else { return };
+            if admission.cloud_stop_sent || !self.is_busy() {
+                return;
+            }
+            let mut running = self.running.lock().unwrap();
+            let Some(active) = running.as_mut() else { return };
+            if !matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config)) {
+                return;
+            }
+            let mut tracker = self.tracker.lock().unwrap();
+            if !tracker.is_busy() {
+                return; // Finished while waiting for a concurrent start to deliver its command.
+            }
+            // Native send interrupts the current I/O token before a nonblocking
+            // enqueue. Do not admit the next task until the worker confirms Stop.
+            let stop = serde_json::json!({"dir":"command","type":"stop","task":task});
+            if active.is_up() && active.backend.send(&stop.to_string()).is_ok() {
+                admission.cloud_stop_sent = true;
+                return;
+            }
+            // A full or disconnected queue cannot deliver a terminal event
+            // reliably. Retire the worker and suppress late callbacks from it.
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            *running = None;
+            tracker.failure("The cloud task could not confirm cancellation")
+        };
+        if let Some(event) = failure {
+            (self.sink)(event);
+        }
+    }
+
     /// Ends the bridge so that the next task uses new settings, for example a new model.
     /// A task that is running is left to finish on the bridge it started on.
     pub fn restart(&self) {
@@ -361,7 +399,13 @@ impl Agent {
                 if duplex.receive(&line, write.clone()) {
                     return;
                 }
-                tracker.lock().unwrap().received(&line);
+                {
+                    let mut tracker = tracker.lock().unwrap();
+                    if current.load(Ordering::SeqCst) != mine {
+                        return; // Retired while waiting for cancellation to release the tracker.
+                    }
+                    tracker.received(&line);
+                }
                 sink(line);
             }
         };
@@ -377,7 +421,13 @@ impl Agent {
             if duplex.stop() {
                 sink(VOICE_LOST.to_owned());
             }
-            let failure = tracker.lock().unwrap().failure("The agent stopped unexpectedly");
+            let failure = {
+                let mut tracker = tracker.lock().unwrap();
+                if current.load(Ordering::SeqCst) != mine {
+                    return;
+                }
+                tracker.failure("The agent stopped unexpectedly")
+            };
             if let Some(event) = failure {
                 sink(event);
             }
@@ -571,6 +621,86 @@ mod handoff_tests {
                 return;
             }
             assert!(matches!(event["type"].as_str(), Some("thinking" | "step")));
+        }
+    }
+
+    // Install a bounded in-memory mailbox directly. Even a routing regression
+    // must not start a planner, inspect a credential or reach a desktop here.
+    struct Mailbox(mpsc::SyncSender<Value>);
+
+    impl AgentBackend for Mailbox {
+        fn send(&mut self, line: &str) -> std::io::Result<()> {
+            self.0
+                .try_send(serde_json::from_str(line).unwrap())
+                .map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    fn cloud() -> Invocation {
+        Invocation {
+            program: Default::default(),
+            args: vec!["--native-agent".into(), "--cloud-handoff".into()],
+            cwd: "absent-test-runtime".into(),
+            env: vec![
+                ("VAYUN_PROVIDER".into(), "openai".into()),
+                ("VAYUN_MODEL".into(), "offline-check".into()),
+            ],
+        }
+    }
+
+    fn active(agent: &Agent, worker: Worker, capacity: usize) -> mpsc::Receiver<Value> {
+        let (tx, rx) = mpsc::sync_channel(capacity);
+        *agent.running.lock().unwrap() = Some(Running {
+            backend: Box::new(Mailbox(tx)),
+            worker,
+            alive: Arc::new(AtomicBool::new(true)),
+            listens: false,
+        });
+        agent.admission.lock().unwrap().task = Some("current".into());
+        agent.tracker.lock().unwrap().sent(&start("current"));
+        rx
+    }
+
+    #[test]
+    fn cloud_revocation_only_stops_the_active_cloud_task() {
+        let (agent, events) = test_agent(|| panic!("unexpected worker launch"));
+        agent.cancel_cloud();
+        for worker in [Worker::Process, Worker::Drive(cloud()), Worker::Handoff(demo())] {
+            let commands = active(&agent, worker, 1);
+            agent.cancel_cloud();
+            assert!(agent.is_busy());
+            assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
+        }
+        let commands = active(&agent, Worker::Handoff(cloud()), 1);
+        agent.cancel_cloud();
+        agent.cancel_cloud(); // Two settings can revoke the same approval.
+        assert_eq!(
+            commands.try_recv().unwrap(),
+            json!({"dir":"command","type":"stop","task":"current"})
+        );
+        assert!(agent.is_busy()); // Keep admission closed until the worker acknowledges Stop.
+        agent.tracker.lock().unwrap().received(r#"{"type":"stopped","task":"current"}"#);
+        agent.cancel_cloud();
+        assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn cloud_revocation_retires_an_unreachable_worker_and_reports_failure_once() {
+        for disconnected in [false, true] {
+            let (agent, events) = test_agent(|| panic!("unexpected worker launch"));
+            let commands = active(&agent, Worker::Handoff(cloud()), 0);
+            if disconnected {
+                drop(commands);
+            }
+            agent.cancel_cloud();
+            agent.cancel_cloud();
+            assert!(!agent.is_busy());
+            assert!(agent.running.lock().unwrap().is_none());
+            let failed = events.try_recv().unwrap();
+            assert_eq!(failed["type"], "failed");
+            assert_eq!(failed["task"], "current");
+            assert!(events.try_recv().is_err());
         }
     }
 

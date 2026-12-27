@@ -980,6 +980,17 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     let settings = settings.with_voice_consent_since(&before);
     crate::brain::check(&before, &settings, cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))?;
     core.store.save(&settings).map_err(|e| e.to_string())?;
+    // A hosted plan cannot keep using a previous provider or consent after
+    // its scope changes. Interrupt its I/O before closing pending forms.
+    if before.restarts_bridge(&settings)
+        || before.mcp_enabled != settings.mcp_enabled
+        || before.private_mode != settings.private_mode
+        || before.mic_on != settings.mic_on
+        || before.voice_on != settings.voice_on
+        || client_forms_enabled(&before) != client_forms_enabled(&settings)
+    {
+        core.agent.cancel_cloud();
+    }
     if !same_adviser(&before, &settings) {
         if let Some(hub) = core.remote.lock().unwrap().as_ref() {
             hub.checks.lock().unwrap().configure(&settings);

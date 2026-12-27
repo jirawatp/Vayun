@@ -5,6 +5,53 @@
 (`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
 ติดตั้งแอปเพื่อทดลองในเครื่องแล้ว ยังไม่มีการ merge เข้า main, เปิด PR หรือเผยแพร่ไฟล์ติดตั้ง
 
+## 27 ธันวาคม 2026 · Cold Start และ Cloud Handoff บน Windows
+
+- ติดตั้งรุ่น `14d66e4b` บนเครื่องนี้และเปิดกลับแล้ว ตัวติดตั้ง NSIS ตรวจผ่านก่อนใช้งาน
+  Windows ปฏิเสธการเปิดครั้งแรก หลังเว้นช่วงเปิดไฟล์เดิมสำเร็จ ไม่เปลี่ยนสิทธิ์หรือแอนติไวรัส
+  ตรวจตั้งค่า Vayun สไปรต์ลูมิ และค่าตั้ง Codex ด้วยแฮชแล้วไม่เปลี่ยน
+  ตรวจโมดูลที่ติดตั้ง 108 ไฟล์และไม่พบ Python MCP เดิม 7 ไฟล์
+  ไคลเอนต์ MCP ใหม่เห็นเครื่องมือ Drive ครบ 7 รายการและสถานะ idle
+  การเชื่อมต่อเก่าในแชต Codex เดิมยังขึ้น Transport closed ไม่ได้ปิด Codex ของผู้ใช้
+- [ผลทดสอบและข้อมูลดิบ](qa/cold-cloud/README.md) ผ่าน 9 งาน Demo ต่อรอบในรุ่นที่ติดตั้ง
+  ครั้งแรกที่เปิดไฟล์ใหม่ใช้ 47.70 → 46.40 วินาที รวมเวลาสร้างโปรเซสของ Windows
+  เวลาหลังสร้างโปรเซสลดจาก 19.57 เหลือ 10.14 วินาที เปิดไฟล์ที่เคยรันด้วยโปรไฟล์ใหม่
+  ใช้ 20.47 → 9.13 วินาที เก็บแถบหลักและปุ่มลัดไว้ตอนเริ่ม เลื่อน WebView ของไกด์และ
+  มาสคอตที่ปิดไว้ไปโหลดเมื่อจำเป็น รวมการวาด UI ตอนรับงานจาก MCP และใช้ค่าตั้งที่อ่านแล้ว
+  ระหว่างรอบทดสอบมีการเริ่ม Windows ใหม่ ผลมีความผันผวนและไม่ได้วัดเวลาวาดเฟรมแรก
+- หลังติดตั้งจึงพัฒนา Cloud Handoff บน Rust ในซอร์สและบิลด์แยก **ยังไม่ติดตั้งส่วนนี้**
+  ตั้ง `VAYUN_NATIVE_CLOUD_HANDOFF=1` ที่โปรเซสแอปบน Windows รุ่นที่รองรับ native-drive
+  เฉพาะ MCP `run_task` โหมด Act ที่ผ่าน [เงื่อนไข](docs/rust-migration.md#windows-mcp-handoff)
+  รองรับ OpenAI, Anthropic, Google, DeepSeek และ OpenRouter ใช้คีย์โมเดลหลัก
+  แยกจาก Decision Model ทุกครั้งที่เริ่มงานต้องยืนยันการส่งข้อความและอนุมัติทีละการกระทำ
+  ไม่ส่งภาพหรือ OCR ไปที่ตัววางแผนนี้ เปลี่ยนผู้ให้บริการหรือปิด MCP ให้ยกเลิกแผน
+  จำกัดสรุปให้เฉพาะการเชื่อมต่อเจ้าของงานและแก้ฟิลด์ detail ที่ขาดทำให้แถบค้างเมื่อคีย์ว่าง
+  งานที่ยังไม่เข้าเงื่อนไขรวมถึงโหมดอื่นของโมเดลจริงยังใช้ Python ตามเดิม
+- วัดการปฏิเสธงานเมื่อไม่มีคีย์ผ่าน MCP จริง 5 งานต่อรอบ ไม่ทดสอบด้วยคีย์จริง ไม่มีค่า API
+  ไม่มีการกดเมาส์หรือพิมพ์ เวลางานแรกลดจาก 21.98 เหลือ 2.36 วินาที มัธยฐานงานต่อเนื่อง
+  1.78 → 1.47 วินาที RAM ส่วนตัวสูงสุดที่สุ่มวัด 218.10 → 183.82 MiB จำนวน Python 1 → 0
+  ยังมีเวลาเปิดเดสก์ท็อป 11.23 → 11.83 วินาที และปิด MCP 7.71 → 583.02 มิลลิวินาที
+  ต้องตรวจซ้ำก่อนเปิดเป็นค่าเริ่มต้น ไม่ใช่การวัดความเร็วโมเดลเมื่อเรียกจริง
+
+### การตรวจรอบ Cold Start และ Cloud Handoff
+
+- จำกัด Job Object ทุกชุดต่อเนื่องทีละชุด CPU 10% หน่วยความจำ committed รวม 1,920 MiB
+  จำกัด 32 โปรเซส เว้นอย่างน้อย 31 วินาทีระหว่างเปิดแอปและตัวเปิด MCP สำหรับ benchmark
+  [บันทึกรายชุด](qa/cold-cloud/jobs.csv) รวมรอบที่ไม่ผ่านและรอบหมดเวลา 900 วินาทีก่อน Windows เริ่มใหม่
+  หน่วยความจำรวมสูงสุดของชุดที่บันทึกได้ 1,554 MiB
+- รันชุดเทียบเท่า `scripts/test.sh` สำหรับ Windows ด้วย `scripts/test_windows.py` และ guard
+  `npm run typecheck` ผ่าน และ `npm run test -- --maxWorkers=1` ผ่าน 1,347 เคสจาก 31 ไฟล์
+  `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test mcp_mode --test update --test doctor --test voice_setup --no-fail-fast -- --test-threads=1`
+  ผ่าน 686 ข้าม 6 หลังเติม detail รัน `--lib` ซ้ำผ่าน 621 ข้าม 6 และ `cargo clippy --locked --manifest-path src-tauri/Cargo.toml -- -D warnings` ผ่าน
+  `python -B -m unittest discover -s scripts/tests` รัน 224 ข้าม 39 ไม่มีข้อผิดพลาด
+  `python -B -m pytest -q -m "not live" bridge/tests` ผ่าน 5,858 ข้าม 204 ตัด live 3 ล้มเหลวตามคาด 3 คำเตือน 2,792
+- `cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test input_settings -- --ignored --test-threads=1 recognizes_synthetic_window_label windows_ocr_through_visual_plan_to_an_approved_candidate saved_switches_reach_a_single_running_drive_task`
+  ผ่านเพิ่ม 3 เคส ข้ามการทดสอบลูปแบ็กและเปรียบเทียบ interpreter ที่ต้องเริ่มโปรแกรมเพิ่ม รวมถึงเสียงจริงและ Qwen
+- รัน `scripts/build-windows-app.ps1 -WithRuntime -NativeDrive` และ `scripts/check_runtime.py`
+  เทียบด้วย `qa/bench_remote_demo.py` และ `qa/bench_cloud_handoff.py` บิลด์และตรวจตัวติดตั้ง NSIS เฉพาะรุ่น Cold Start
+  ไม่รันชุด live อุปกรณ์จริง การทดสอบต่อเนื่องระยะยาว และระบบอื่นนอก Windows
+  เนื่องจากขอบเขตเป็นการย้ายโค้ดในเครื่องนี้และไม่ใช้สิทธิ์จากแผนทดสอบเดิม
+
 ## 27 ธันวาคม 2026 · แก้การอ่านสถานะและย้าย Handoff บางส่วนไป Rust
 
 - ทดสอบสถานะผ่าน OpenAI Decisions `gpt-6-luna` เพิ่ม 2 รอบจากที่อนุญาตไม่เกิน 5 รอบ

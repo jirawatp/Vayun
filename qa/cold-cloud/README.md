@@ -111,3 +111,105 @@ the startup cost of an enabled avatar.
 | Eight warm tasks CPU, ms | 2390.63 | 1734.38 |
 | Tree CPU through last sample, ms | 5796.88 | 3515.63 |
 | MCP close, ms | 5.34 | 3.76 |
+
+## Cloud Handoff on Windows
+
+[Offline preflight](../bench_cloud_handoff.py) runs one real desktop and
+one MCP Handoff connection with a new profile. The build of 14d66e4b uses
+Python for this request. The new build has a Rust text planner. Both
+runs use `VAYUN_NATIVE_CLOUD_HANDOFF=1`, a fixed test model name for
+OpenAI, a blank environment value that shadows the credential store,
+and the same MCP launcher. No task policy, Demo override or automatic
+approval is present. A report requires exactly five distinct failures
+for a missing credential, no steps, a matching final status, the expected
+number of Python workers after each request and no remaining processes.
+
+This measures the cost of opening Handoff and rejecting a task before
+sharing data. It is not a measure of cloud inference speed, paid API
+availability, or action accuracy. Mocked provider responses cover the
+JSON request and response formats, cancellation, refusal, protected text,
+the limited action vocabulary and the required read after input.
+No live provider, screenshot, click or keyboard input was used in this
+comparison.
+
+| Metric | [Python](cloud-before.json) | [Rust first execution](cloud-fixed.json) | [Rust repeat](cloud-repeat.json) |
+| --- | ---: | ---: | ---: |
+| Windows process creation, ms | 51.29 | 28469.92 | 53.15 |
+| Desktop to endpoint, ms | 11229.89 | 39743.32 | 11828.38 |
+| After process creation to endpoint, ms | 11178.61 | 11273.41 | 11775.24 |
+| MCP launch to idle, ms | 360.33 | 457.71 | 359.53 |
+| First request, ms | 21975.17 | 2363.40 | 2356.83 |
+| Warm median, ms | 1783.47 | 1189.68 | 1471.79 |
+| Slowest of four warm requests, ms | 3570.26 | 1791.56 | 2378.89 |
+| Sampled peak private memory, MiB | 218.10 | 186.89 | 183.82 |
+| Sum of peak commit, MiB | 247.91 | 193.04 | 194.09 |
+| First request CPU, ms | 2312.50 | 328.13 | 406.25 |
+| Four warm requests CPU, ms | 796.88 | 937.50 | 703.13 |
+| Total CPU at last sample, ms | 4921.88 | 2890.63 | 2890.63 |
+| Peak Python worker count | 1.00 | 0.00 | 0.00 |
+| MCP close, ms | 7.71 | 39.02 | 583.02 |
+
+Compare the first and last columns for fresh processes of previously
+executed files. The middle column includes the first Windows launch of
+the new file. These are individual trials. Windows scheduling and file
+scanning were left in place. Peak private bytes are snapshots across
+the desktop and MCP process trees. Sums of per-process maxima can
+include peaks at different times. CPU times cover processes observable
+at the indicated snapshots. The first and warm intervals exclude the
+31-second deliberate gap between starting the desktop and the launcher.
+
+The first key check improved from 21.98 to 2.36 seconds. The median
+of the following four fell from 1.78 to 1.47 seconds. The matched Rust
+run sampled 34.28 MiB less peak private memory and removed the Python
+worker. Two wall-clock timings regressed. Desktop readiness took 0.60
+seconds longer and MCP shutdown rose from 7.71 to 583.02 milliseconds.
+On the first execution of the candidate the four warm calls used
+937.50 ms of CPU compared with 796.88 ms on the baseline. The launcher
+binary was unchanged. These samples are insufficient to attribute
+the variance or declare performance parity across all stages. Keep
+the cloud preview opt-in pending further measurements and live validation.
+
+### Reproduction
+
+Use separate staged Windows release builds with the runtime and native
+Drive. Run one probe at a time from the project root under the Windows
+Job Object limits. Use an unused output name each time and leave at least
+31 seconds between runs. The probe enforces the desktop to launcher gap.
+In a standalone invocation the repository's guard applies its own limits.
+The numbers in this report were collected under the stricter parent job.
+
+```powershell
+& bridge/.venv/Scripts/python.exe -I -B qa/bench_remote_demo.py --exe src-tauri/target/release/vayun.exe --mcp build/launcher/vayun-mcp.exe --expect-native --out build/demo-sample.json
+```
+
+For the cloud preflight use the following command with `--expect python`
+on the baseline and `--expect rust` on the candidate. The argument is an
+assertion about the implementation selected by the desktop.
+
+```powershell
+& bridge/.venv/Scripts/python.exe -I -B qa/bench_cloud_handoff.py --exe src-tauri/target/release/vayun.exe --mcp build/launcher/vayun-mcp.exe --expect rust --out build/cloud-sample.json
+```
+
+### Failed attempts and limits
+
+The [job log](jobs.csv) includes failed and stopped jobs. The first
+baseline guard compared the packaged file against a development build
+with a different NSIS marker. It stopped before launch. Redirecting the
+Windows system profile folders also failed during startup. We used the
+same isolated Vayun and WebView folders as the Demo probe. A second
+attempt exceeded the probe reader's ten seconds. The final reader waits
+up to 90 seconds for the terminal result on both backends. The app's
+admission deadline is unchanged. A trial of the initial Rust version
+returned the correct first failure but declined task two. A regression
+test reproduced the missing mandatory `detail` field in the failure
+event. The fixed worker sends an empty string when it has no further
+information. No incomplete run contributes timings to the tables.
+
+Each build, installer, benchmark and suite ran by itself with a Windows
+Job Object CPU rate cap of 10%, aggregate commit limit of 1,920 MiB and
+a 32-process limit. The earlier Rust recheck reached the guard's
+900-second timeout. Its peak was 1,274.7 MiB. A later run completed
+after Windows restarted. The counters do not identify the cause of the
+earlier loss of responsiveness. Windows denied the first launch of the
+verified installer. The same file subsequently installed successfully
+without changing antivirus or access settings.

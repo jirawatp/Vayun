@@ -205,15 +205,33 @@ be off. Set `VAYUN_NATIVE_HANDOFF` on the desktop process as follows.
 | `1` | Also use the bounded local planner below for Act with a supported loopback provider. |
 | `0` or unknown | Keep the prior Handoff worker. |
 
-Real cloud Handoff, other modes for local models, the panel and voice
-still require the previous backend by default. Supported local tasks
+An independent `VAYUN_NATIVE_CLOUD_HANDOFF=1` selects the Rust
+[cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) for
+eligible Act tasks with OpenAI, Anthropic, Google, DeepSeek or OpenRouter.
+It works with the main switch unset or set to `1`. The main rollback
+value `0` disables both previews. The desktop alone can select a hosted
+route. No custom address or API key can enter the invocation. The main
+model name remains configurable and must support the provider's text
+interface and JSON output. See [destinations and data](privacy.md#optional-rust-agent-on-windows).
+
+One worker owns the request, deadline and action history. The budget is
+16 turns, 45 seconds per turn, 240 seconds per plan and 16 KiB per reply.
+Each reply must contain one proposal or a final answer. The driver requires
+a fresh read of the named app for input. A later read is mandatory before
+another input or a final answer. Changing providers, enabling Private
+mode or disabling MCP cancels the cloud task. There is no automatic
+fallback to a second worker after admission.
+
+Cloud planning without the preview flag, other modes for non-Demo models,
+the panel and voice still use the previous backend. Both preview planners
 ask for model consent and separate desktop approvals. Pausing revokes
 a pending proposal. Resume asks for consent again or a fresh read of
 the same app. An interruption with no safe checkpoint ends the task.
 An attempted change of goal during a task is declined. The user can
 review the existing task before resuming or stop and submit a new one.
-The local planner sees captions, so it cannot assess visual completion.
-See [the paired Windows checks](../qa/status-handoff/README.md).
+The planners see captions, so they cannot assess visual completion.
+See [the local checks](../qa/status-handoff/README.md) and
+[cloud preflight and startup measurements](../qa/cold-cloud/README.md).
 
 ### Windows foreground Agent preview
 

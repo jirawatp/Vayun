@@ -70,6 +70,10 @@ pub(crate) fn supports_local(launch: &Invocation) -> bool {
         && planner::endpoint(launch).is_ok()
 }
 
+pub(crate) fn supports_cloud(launch: &Invocation) -> bool {
+    selected(launch) && planner::cloud_provider(launch).is_some()
+}
+
 struct Message {
     command: Value,
     cancelled: Arc<AtomicBool>,

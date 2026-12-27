@@ -217,7 +217,7 @@ fn remote_fields(kind: &str, own: bool) -> Option<&'static [&'static str]> {
 /// A bridge line as remote clients get it: a task event cut down to `remote_fields`, where `own` says whether a
 /// remote client started that task. Anything else (a line that is not a task event, or an event no remote
 /// client needs) is not sent (`None`).
-pub fn for_remote(line: &str, own: impl Fn(&str) -> bool) -> Option<String> {
+fn remote_event(line: &str, own: impl Fn(&str) -> bool) -> Option<Value> {
     let Ok(Value::Object(event)) = serde_json::from_str::<Value>(line) else {
         return None;
     };
@@ -233,7 +233,11 @@ pub fn for_remote(line: &str, own: impl Fn(&str) -> bool) -> Option<String> {
     let kept = remote_fields(kind, !sensitive && own(task))?;
     let sent: serde_json::Map<String, Value> =
         event.into_iter().filter(|(name, _)| kept.contains(&name.as_str())).collect();
-    Some(Value::Object(sent).to_string())
+    Some(Value::Object(sent))
+}
+
+pub fn for_remote(line: &str, own: impl Fn(&str) -> bool) -> Option<String> {
+    remote_event(line, own).map(|event| event.to_string())
 }
 
 /// The task a command line from the overlay starts or continues (`start`, `drive` or `follow_up`), if any. Words
@@ -609,17 +613,31 @@ impl RemoteHub {
         }
     }
 
-    /// Sends a line from the bridge to every client as `for_remote` makes it, and nothing when it makes none.
+    /// A completion can contain the planner's reply. Only the authenticated
+    /// socket that submitted this task gets its contents, even after reconnect.
     pub fn relay(&self, line: &str) {
         if let Some(task) = steered(line) {
             self.started(&task, false); // the person's words now steer it: it is theirs
         }
-        let sent = {
+        let event = {
             let own = self.own.lock().unwrap();
-            for_remote(line, |task| own.iter().any(|known| known == task))
+            remote_event(line, |task| own.iter().any(|known| known == task))
         };
-        if let Some(sent) = sent {
-            self.broadcast(&sent);
+        if let Some(mut event) = event {
+            let sent = event.to_string();
+            if event.get("summary").is_none() {
+                return self.broadcast(&sent);
+            }
+            let recipient = self.owner.lock().unwrap().as_ref()
+                .filter(|(task, _)| event["task"].as_str() == Some(task.as_str()))
+                .and_then(|(_, reply)| reply.0.upgrade());
+            let Some(fields) = event.as_object_mut() else { return };
+            fields.retain(|name, _| LIFECYCLE.contains(&name.as_str()));
+            let public = event.to_string();
+            self.clients.lock().unwrap().retain(|client| {
+                let own = recipient.as_ref().is_some_and(|owner| Arc::ptr_eq(owner, client));
+                client.send(if own { &sent } else { &public })
+            });
         }
     }
 
@@ -1390,6 +1408,27 @@ mod tests {
         writeln!(stream, r#"{{"token":"{token}"}}"#).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         (stream, reader)
+    }
+
+    #[test]
+    fn only_the_originating_socket_receives_the_planner_summary() {
+        let (tx, rx) = mpsc::channel();
+        let hub = RemoteHub::start("test".into(), move |_, reply| { let _ = tx.send(reply); }).unwrap();
+        let (mut client, mut reader) = connect(hub.port(), "test");
+        let (_other, mut observer) = connect(hub.port(), "test");
+        let line = |reader: &mut BufReader<TcpStream>| {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            serde_json::from_str::<Value>(line.trim()).unwrap()
+        };
+        assert_eq!(line(&mut reader)["type"], "hello");
+        assert_eq!(line(&mut observer)["type"], "hello");
+        writeln!(client, r#"{{"type":"run_task","text":"sample","mode":"act"}}"#).unwrap();
+        let owner = rx.recv_timeout(WAIT).unwrap();
+        hub.started_by("t6", Some(&owner));
+        hub.relay(r#"{"dir":"event","type":"done","task":"t6","summary":"owner only","steps":1}"#);
+        assert_eq!(line(&mut reader)["summary"], "owner only");
+        assert_eq!(line(&mut observer), serde_json::json!({"dir":"event","type":"done","task":"t6"}));
     }
 
     #[test]

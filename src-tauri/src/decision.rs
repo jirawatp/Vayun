@@ -114,7 +114,7 @@ fn endpoint_for(provider: &str, address: &str, route: &str) -> Result<Endpoint, 
     Ok(Endpoint { url, account })
 }
 
-fn valid_model(model: &str) -> bool {
+pub(crate) fn valid_model(model: &str) -> bool {
     model.len() <= 128
         && model.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && !model.contains("://")

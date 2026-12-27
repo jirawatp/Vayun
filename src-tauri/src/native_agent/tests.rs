@@ -3,6 +3,74 @@ use serde_json::json;
 use std::sync::Mutex;
 
 type Events = Arc<Mutex<Vec<Value>>>;
+
+fn hosted(available: fn(&str) -> bool) -> (session::Engine<impl Fn(String)>, Events) {
+    let events = Events::default();
+    let output = events.clone();
+    let mut engine = session::Engine::new(
+        Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            args: vec!["--native-agent".into(), "--cloud-handoff".into()],
+            env: vec![
+                ("VAYUN_PROVIDER".into(), "openai".into()),
+                ("VAYUN_MODEL".into(), "offline-check".into()),
+            ],
+        },
+        move |line| output.lock().unwrap().push(parse_json(line.as_bytes()).unwrap()),
+    );
+    engine.key_available = available;
+    (engine, events)
+}
+
+#[test]
+fn cloud_preflight_fails_closed_without_a_key_or_for_unrelated_commands() {
+    let (mut engine, events) = hosted(|provider| {
+        assert_eq!(provider, "openai");
+        false
+    });
+    let mut start = drive();
+    start["type"] = json!("start");
+    engine.accept(start.clone(), &token());
+    let output = take(&events);
+    assert_eq!(output.len(), 2);
+    assert_eq!(output[1]["type"], "failed");
+    assert_eq!(output[1]["reason"], "The selected cloud model needs an API key.");
+    // The bar drops a failed event without a string detail. That leaves
+    // the UI busy even though the MCP client has the terminal reply.
+    assert_eq!(output[1]["detail"].as_str(), Some(""));
+    engine.key_available = |_| panic!("rejected commands cannot look up credentials");
+    for (kind, mode) in [("drive", "act"), ("start", "dry"), ("start", "guide"), ("follow_up", "act")] {
+        start["type"] = json!(kind);
+        start["mode"] = json!(mode);
+        engine.accept(start.clone(), &token());
+        let output = take(&events);
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0]["type"], "failed");
+    }
+}
+
+#[test]
+fn cloud_consent_names_the_destination_and_revocation_blocks_late_answers() {
+    let (mut engine, events) = hosted(|_| true);
+    let mut start = drive();
+    start["type"] = json!("start");
+    engine.accept(start, &token());
+    let out = take(&events);
+    assert_eq!(out[1]["type"], "confirm");
+    for notice in ["openai/offline-check", "paid", "typed text", "No screenshots", "separate approval"] {
+        assert!(out[1]["question"].as_str().unwrap().contains(notice));
+    }
+    engine.accept(json!({"dir":"command","type":"pause","task":"t"}), &token());
+    engine.accept(answer(&out[1]["id"], true), &token());
+    engine.accept(json!({"dir":"command","type":"resume","task":"t"}), &token());
+    let updated = take(&events);
+    let fresh = updated.iter().find(|event| event["type"] == "confirm").unwrap();
+    assert_ne!(fresh["id"], out[1]["id"]);
+    engine.accept(answer(&fresh["id"], false), &token());
+    assert_eq!(take(&events).last().unwrap()["type"], "stopped");
+    assert!(!updated.iter().any(|event| event["type"] == "step"));
+}
 fn harness(flags: &[&str]) -> (session::Engine<impl Fn(String)>, Events) {
     let out: Events = Arc::default();
     let sink = out.clone();

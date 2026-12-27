@@ -1,6 +1,6 @@
 //! Select a worker only for an authenticated MCP run_task at admission.
-//! The caller keeps its chosen model. A local planner has a smaller action
-//! vocabulary and requires an explicit opt-in until it reaches feature parity.
+//! The caller keeps its chosen model. Local and hosted text planning use
+//! independent opt-ins until they reach feature parity with the full agent.
 use super::{bridge_dir, demo_from_env, Agent, AppHandle, Core, Invocation, Manager, Settings};
 use crate::remote::{self, RemoteAction};
 use crate::settings::SettingsStore;
@@ -72,6 +72,8 @@ enum Routing {
     Legacy,
     Demo,
     Local,
+    Cloud,
+    LocalAndCloud,
 }
 
 fn routing(value: Option<&OsStr>) -> Routing {
@@ -82,6 +84,17 @@ fn routing(value: Option<&OsStr>) -> Routing {
     }
 }
 
+fn with_cloud(route: Routing, flag: Option<&OsStr>) -> Routing {
+    if flag != Some(OsStr::new("1")) {
+        return route;
+    }
+    match route {
+        Routing::Demo => Routing::Cloud,
+        Routing::Local => Routing::LocalAndCloud,
+        other => other,
+    }
+}
+
 fn configured() -> Routing {
     if !cfg!(all(windows, feature = "native-drive"))
         || std::env::var_os("VAYUN_NATIVE_AGENT").is_some()
@@ -89,7 +102,10 @@ fn configured() -> Routing {
     {
         return Routing::Legacy;
     }
-    routing(std::env::var_os("VAYUN_NATIVE_HANDOFF").as_deref())
+    with_cloud(
+        routing(std::env::var_os("VAYUN_NATIVE_HANDOFF").as_deref()),
+        std::env::var_os("VAYUN_NATIVE_CLOUD_HANDOFF").as_deref(),
+    )
 }
 
 fn eligible(settings: &Settings) -> bool {
@@ -116,7 +132,7 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
         return None;
     }
     let demo = fake || settings.model.is_demo();
-    if !demo && (route != Routing::Local || command["mode"] != "act") {
+    if !demo && (route == Routing::Demo || command["mode"] != "act") {
         return None;
     }
     let mut launch = crate::native_agent::invocation(dir, settings, demo, false);
@@ -125,7 +141,14 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
         launch.env.clear();
         return Some(launch);
     }
-    crate::native_agent::supports_local(&launch).then_some(launch)
+    if matches!(route, Routing::Local | Routing::LocalAndCloud) && crate::native_agent::supports_local(&launch) {
+        return Some(launch);
+    }
+    if matches!(route, Routing::Cloud | Routing::LocalAndCloud) {
+        launch.args.push("--cloud-handoff".into());
+        return crate::native_agent::supports_cloud(&launch).then_some(launch);
+    }
+    None
 }
 
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
@@ -257,6 +280,42 @@ mod tests {
         }
         custom.custom_address = Some("http://127.0.0.1:8123/v1".into());
         assert!(select(dir, &custom, false, on, &start("act")).is_some());
+    }
+
+    #[test]
+    fn cloud_handoff_requires_separate_consent_and_preserves_the_selected_model() {
+        let dir = Path::new("bridge");
+        let enabled = Some(OsStr::new("1"));
+        let cloud = with_cloud(routing(None), enabled);
+        let both = with_cloud(Routing::Local, enabled);
+        assert!(with_cloud(Routing::Legacy, enabled) == Routing::Legacy);
+        assert!(with_cloud(Routing::Demo, Some(OsStr::new("true"))) == Routing::Demo);
+        let local = example("ollama/offline-check");
+        assert!(select(dir, &local, false, cloud, &start("act")).is_none());
+        assert!(select(dir, &local, false, both, &start("act")).is_some());
+        for provider in ["openai", "anthropic", "google", "deepseek", "openrouter"] {
+            let s = example(&format!("{provider}/offline-check"));
+            for route in [Routing::Legacy, Routing::Demo, Routing::Local] {
+                assert!(select(dir, &s, false, route, &start("act")).is_none());
+            }
+            for route in [cloud, both] {
+                let launch = select(dir, &s, false, route, &start("act")).unwrap();
+                assert_eq!(launch.env, s.model.env());
+                assert!(crate::native_agent::supports_cloud(&launch));
+                assert!(!crate::native_agent::supports_local(&launch));
+                for mode in ["guide", "dry"] {
+                    assert!(select(dir, &s, false, route, &start(mode)).is_none());
+                }
+                let mut private = s.clone();
+                private.private_mode = true;
+                assert!(select(dir, &private, false, route, &start("act")).is_none());
+                let fake = select(dir, &s, true, route, &start("act")).unwrap();
+                assert!(!crate::native_agent::supports_cloud(&fake) && fake.env.is_empty());
+            }
+        }
+        let mut custom = example("custom/offline-check");
+        custom.custom_address = Some("https://api.openai.com/v1".into());
+        assert!(select(dir, &custom, false, both, &start("act")).is_none());
     }
 
     #[test]

@@ -160,8 +160,18 @@ You must approve sending the task, then approve each read and each input.
 After a pause you must review the new question. Set `VAYUN_NATIVE_HANDOFF=0`
 and relaunch to use the previous Handoff worker. Neither switch changes Drive.
 
-Cloud tasks, voice, Private mode, background input and task policies keep
-their existing workers. See the [routing rules](rust-migration.md#windows-mcp-handoff)
+For the Rust cloud preview, set `VAYUN_NATIVE_CLOUD_HANDOFF=1` on a desktop
+build that includes it. Launch with MCP enabled and use `run_task` in Act.
+Choose a supported text model under the main task provider. The prompt
+names the provider and model before the first paid request. Inspect the
+proposed window and action in each follow-up question. Captions identify
+the app and size, so a planner cannot verify what the pixels say.
+Use Drive when the caller needs to see the screen and plan directly.
+
+The local preview alone never opts into the cloud preview. Remove the cloud
+flag and relaunch to restore the standard cloud worker. Voice, Private
+mode, background input and task policies keep their existing workers.
+See the [routing rules](rust-migration.md#windows-mcp-handoff)
 and [privacy details](privacy.md#optional-rust-agent-on-windows).
 
 ## Sending several checked steps with run_plan

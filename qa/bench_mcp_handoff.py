@@ -148,6 +148,7 @@ class Client:
     def __init__(self, proc):
         self.proc = proc
         self.sequence = 0
+        self.read_timeout = 10
 
     async def send(self, **fields):
         wire = json.dumps(dict(jsonrpc="2.0", **fields), separators=(",", ":")).encode() + b"\n"
@@ -155,7 +156,7 @@ class Client:
         await self.proc.stdin.drain()
 
     async def read(self):
-        line = await asyncio.wait_for(self.proc.stdout.readline(), 10)
+        line = await asyncio.wait_for(self.proc.stdout.readline(), self.read_timeout)
         if not line:
             raise RuntimeError("MCP connection closed")
         return json.loads(line)

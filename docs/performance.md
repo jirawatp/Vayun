@@ -17,6 +17,19 @@ The harness records elapsed durations only. Its normal release probe
 does not flush caches, change antivirus settings or restart the installed
 app. The quotas apply to the whole benchmark job.
 
+## Windows cloud Handoff preflight
+
+The [keyless comparison](../qa/cold-cloud/README.md#cloud-handoff-on-windows)
+uses the same release launcher, a new isolated profile per trial and one
+MCP session for five requests. The desktop must reject every request
+before a provider call or desktop operation. After the first request
+the previous backend retained one Python process. The Rust preview
+retained none in the samples. In matched runs the first rejection fell
+from 21.98 to 2.36 seconds and peak private memory from 218.10 to 183.82
+MiB. Desktop readiness and MCP shutdown took longer in that pair.
+This preview remains opt-in. Paid inference and real input were outside
+the measurement.
+
 ## Windows MCP process creation and memory
 
 The [single-client measurements](../qa/compact-drive/README.md) now separate

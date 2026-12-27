@@ -1,0 +1,191 @@
+use super::super::{cloud_provider, Destination, Planner, LIMIT, READ_FIRST};
+use super::*;
+use crate::model_ref::ModelRef;
+use std::sync::atomic::Ordering;
+
+fn launch(provider: &str) -> Invocation {
+    let model = ModelRef::parse(&format!("{provider}/chosen-model")).unwrap();
+    Invocation {
+        program: Default::default(),
+        args: vec!["--native-agent".into(), "--cloud-handoff".into()],
+        env: model.env().into(),
+        cwd: Default::default(),
+    }
+}
+
+#[test]
+fn only_the_core_can_select_a_builtin_cloud_endpoint() {
+    for (id, expected) in [
+        ("openai", "https://api.openai.com/v1/chat/completions"),
+        ("openrouter", "https://openrouter.ai/api/v1/chat/completions"),
+        (
+            "google",
+            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        ),
+        ("deepseek", "https://api.deepseek.com/chat/completions"),
+        ("anthropic", "https://api.anthropic.com/v1/messages"),
+    ] {
+        let mut spec = launch(id);
+        assert_eq!(cloud_provider(&spec), Some(id));
+        let (target, model) = route(&spec).unwrap();
+        assert_eq!(target.url.as_str(), expected);
+        assert_eq!(model, "chosen-model");
+        spec.args.insert(1, "--no-pause-on-input".into());
+        assert_eq!(cloud_provider(&spec), Some(id));
+        spec.args.pop();
+        assert_eq!(cloud_provider(&spec), None);
+    }
+    for id in ["ollama", "lmstudio", "custom", "demo"] {
+        assert!(Planner::new(&launch(id), "inspect A").is_err());
+    }
+    for flag in ["--fake", "--private-app", "--restricted", "--cloud-handoff"] {
+        let mut spec = launch("openai");
+        spec.args.insert(1, flag.into());
+        assert!(cloud_provider(&spec).is_none());
+    }
+    let mut spec = launch("openai");
+    spec.env
+        .push((providers::ADDRESS_VARIABLE.into(), "https://example.invalid".into()));
+    assert!(cloud_provider(&spec).is_none());
+    spec.env.pop();
+    spec.env[1].1 = "https://example.invalid".into();
+    assert!(cloud_provider(&spec).is_none());
+    spec.env[1] = spec.env[0].clone();
+    assert!(cloud_provider(&spec).is_none());
+}
+
+fn response(id: &str, content: &str) -> Value {
+    if id == "anthropic" {
+        json!({"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":content}]})
+    } else {
+        json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":content}}]})
+    }
+}
+
+// Exercise the production budget, request shaping, parser and conversation
+// without opening a socket or looking up a credential.
+fn reply(planner: &mut Planner, feedback: Option<&str>, step: Value) -> Result<Turn, &'static str> {
+    planner.next_with(feedback, &AtomicBool::new(false), async move |_, target, body, _| {
+        let Destination::Cloud(route) = target else {
+            panic!("expected cloud")
+        };
+        assert_eq!(body["model"], "chosen-model");
+        assert_eq!(body["stream"], false);
+        assert!(body.get("tools").is_none());
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.last().unwrap()["role"], "user");
+        let user = parse_json(messages.last().unwrap()["content"].as_str().unwrap().as_bytes()).unwrap();
+        assert_eq!(user["goal"], "inspect A");
+        assert!(user["recent_steps"].as_array().unwrap().len() <= 4);
+        if route.provider == "anthropic" {
+            assert_eq!(messages.len(), 1);
+            assert!(body["system"].is_string());
+            assert!(body.get("response_format").is_none());
+        } else {
+            assert_eq!(messages.len(), 2);
+            assert_eq!(body["response_format"]["type"], "json_object");
+        }
+        if route.provider == "openai" {
+            assert_eq!(body["store"], false);
+            assert!(body.get("temperature").is_none());
+            assert!(body.get("max_tokens").is_none());
+            assert_eq!(body["max_completion_tokens"], 768);
+        } else {
+            assert_eq!(body["max_tokens"], 768);
+        }
+        let bytes = serde_json::to_vec(&response(route.provider, &step.to_string())).unwrap();
+        route.answer(&bytes, "unrelated")
+    })
+}
+
+#[test]
+fn cloud_turns_require_an_observation_on_each_side_of_an_input() {
+    let read = json!({"action":{"version":1,"kind":"read","app":"A"}});
+    let input = json!({"action":{"version":1,"kind":"type","app":"A","text":"hello"}});
+    let done = json!({"done":"checked"});
+    for provider in ["openai", "anthropic", "google", "deepseek", "openrouter"] {
+        let mut planner = Planner::new(&launch(provider), "inspect A").unwrap();
+        assert!(matches!(reply(&mut planner, None, input.clone()), Err(READ_FIRST)));
+        assert!(matches!(reply(&mut planner, None, read.clone()), Err(LIMIT)));
+        let mut planner = Planner::new(&launch(provider), "inspect A").unwrap();
+        reply(&mut planner, None, read.clone()).unwrap();
+        reply(&mut planner, Some("caption"), input.clone()).unwrap();
+        assert!(matches!(
+            reply(&mut planner, Some("typed"), done.clone()),
+            Err(READ_FIRST)
+        ));
+        let mut planner = Planner::new(&launch(provider), "inspect A").unwrap();
+        reply(&mut planner, None, read.clone()).unwrap();
+        reply(&mut planner, Some("caption"), input.clone()).unwrap();
+        assert_eq!(planner.reobserve().unwrap()["kind"], "read");
+        reply(&mut planner, Some("fresh"), input.clone()).unwrap();
+        reply(&mut planner, Some("typed"), read.clone()).unwrap();
+        assert!(matches!(
+            reply(&mut planner, Some("caption"), done.clone()),
+            Ok(Turn::Done(_))
+        ));
+        assert!(matches!(reply(&mut planner, None, read.clone()), Err(LIMIT)));
+    }
+}
+
+#[test]
+fn cloud_rejects_escaped_protected_text_and_nontext_responses() {
+    for id in ["anthropic", "openai"] {
+        let (target, _) = route(&launch(id)).unwrap();
+        for field in ["error", "refusal", "function_call", "tool_calls"] {
+            let mut reply = response(id, r#"{"done":"finished"}"#);
+            reply[field] = json!("unexpected");
+            assert!(target
+                .answer(&serde_json::to_vec(&reply).unwrap(), "unrelated")
+                .is_err());
+            reply[field] = Value::Null;
+            if id == "anthropic" {
+                reply["content"][0][field] = json!("unexpected");
+            } else {
+                reply["choices"][0][field] = json!("unexpected");
+            }
+            assert!(target
+                .answer(&serde_json::to_vec(&reply).unwrap(), "unrelated")
+                .is_err());
+        }
+        for content in [
+            r#"{"done":"c\u0061ption"}"#,
+            r#"{"action":{"version":1,"kind":"read","app":"c\u0061ption"}}"#,
+            r#"{"action":{"version":1,"kind":"type","app":"A","text":"caption"}}"#,
+        ] {
+            let bytes = serde_json::to_vec(&response(id, content)).unwrap();
+            assert!(target.answer(&bytes, "caption").is_err());
+        }
+    }
+    let valid = response("anthropic", r#"{"done":"finished"}"#);
+    for (key, value) in [
+        ("stop_reason", json!("max_tokens")),
+        ("stop_reason", json!("refusal")),
+        ("refusal", json!(true)),
+        ("role", json!("user")),
+        ("content", json!([valid["content"][0], valid["content"][0]])),
+        (
+            "content",
+            json!([{"type":"tool_use","text":valid["content"][0]["text"]}]),
+        ),
+    ] {
+        let mut modified = valid.clone();
+        modified[key] = value;
+        assert!(anthropic(&serde_json::to_vec(&modified).unwrap()).is_none());
+    }
+}
+
+#[test]
+fn cancel_during_a_cloud_request_discards_the_answer_and_seals_the_planner() {
+    let mut planner = Planner::new(&launch("openai"), "inspect A").unwrap();
+    let cancelled = AtomicBool::new(false);
+    let result = planner.next_with(None, &cancelled, async |_, _, _, stop| {
+        stop.store(true, Ordering::Release);
+        std::future::pending().await
+    });
+    assert!(matches!(result, Err(STOPPED)));
+    assert!(matches!(
+        reply(&mut planner, None, json!({"done":"ignored"})),
+        Err(LIMIT)
+    ));
+}

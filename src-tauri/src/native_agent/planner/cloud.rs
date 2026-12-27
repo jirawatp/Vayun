@@ -1,0 +1,142 @@
+//! Cloud Handoff uses the task provider's built-in address and normal credential.
+//! Neither the socket client nor model output can override the destination.
+use super::{decode, interrupted, parse_json, proposal, receive, Turn, INVALID, STOPPED, UNAVAILABLE};
+use crate::{backend::Invocation, keys, login_env, providers};
+use reqwest::{header::HeaderValue, Client, Url};
+use serde_json::{json, Value};
+use std::sync::atomic::AtomicBool;
+
+pub(super) struct Route {
+    pub(super) provider: &'static str,
+    url: Url,
+}
+
+/// Require exactly the fields supplied by ModelRef and the Core. In particular
+/// a restricted, scripted, local, or address-overridden invocation cannot opt in.
+pub(super) fn route(launch: &Invocation) -> Option<(Route, &str)> {
+    let [(provider_var, id), (model_var, model)] = launch.env.as_slice() else {
+        return None;
+    };
+    if !launch.program.as_os_str().is_empty()
+        || !(launch.args == ["--native-agent", "--cloud-handoff"]
+            || launch.args == ["--native-agent", "--no-pause-on-input", "--cloud-handoff"])
+        || provider_var != "VAYUN_PROVIDER"
+        || model_var != "VAYUN_MODEL"
+        || !crate::decision::valid_model(model)
+    {
+        return None;
+    }
+    let provider = providers::find(id)?;
+    let suffix = match provider.id.as_str() {
+        "openai" | "openrouter" | "deepseek" | "google" => "chat/completions",
+        "anthropic" => "v1/messages",
+        _ => return None,
+    };
+    let base = provider.address.as_deref()?.strip_prefix("https://")?;
+    let url = Url::parse(&format!("https://{}/{suffix}", base.trim_end_matches('/'))).ok()?;
+    Some((
+        Route {
+            provider: &provider.id,
+            url,
+        },
+        model,
+    ))
+}
+
+pub(super) fn credential(provider: &str) -> Option<String> {
+    let variable = keys::key_variable(provider)?;
+    keys::find_key(variable, &login_env::lookup, &keys::SystemVault)
+        .filter(|s| (1..=1280).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()))
+}
+
+impl Route {
+    pub(super) fn payload(&self, mut body: Value) -> Value {
+        match self.provider {
+            "anthropic" => json!({
+                "model":body["model"], "stream":false, "max_tokens":body["max_tokens"],
+                "system":body["messages"][0]["content"], "messages":[body["messages"][1]]
+            }),
+            "openai" => {
+                let limit = body["max_tokens"].take();
+                let fields = body.as_object_mut().expect("planner request");
+                fields.remove("temperature");
+                fields.remove("max_tokens");
+                body["max_completion_tokens"] = limit;
+                body["store"] = json!(false);
+                body
+            }
+            _ => body,
+        }
+    }
+
+    pub(super) async fn ask(&self, client: &Client, body: Value, cancelled: &AtomicBool) -> Result<Turn, &'static str> {
+        // Resolve on the approved turn. Never put the credential in the
+        // invocation, client defaults, conversation, error or task events.
+        let key = credential(self.provider).ok_or(UNAVAILABLE)?;
+        if interrupted(cancelled) {
+            return Err(STOPPED);
+        }
+        let json = serde_json::to_string(&body).map_err(|_| INVALID)?;
+        if json.contains(&key) {
+            return Err(INVALID);
+        }
+        let mut request = client
+            .post(self.url.clone())
+            .header("content-type", "application/json")
+            .body(json);
+        let (header, value) = if self.provider == "anthropic" {
+            request = request.header("anthropic-version", "2023-06-01");
+            ("x-api-key", HeaderValue::from_str(&key))
+        } else {
+            ("authorization", HeaderValue::from_str(&format!("Bearer {key}")))
+        };
+        let mut value = value.map_err(|_| UNAVAILABLE)?;
+        value.set_sensitive(true);
+        let bytes = receive(request.header(header, value)).await?;
+        self.answer(&bytes, &key)
+    }
+
+    fn answer(&self, bytes: &[u8], protected: &str) -> Result<Turn, &'static str> {
+        let turn = if self.provider == "anthropic" {
+            anthropic(bytes)
+        } else {
+            decode(bytes)
+        }
+        .ok_or(INVALID)?;
+        // Check after decoding both JSON layers, including escaped characters.
+        // The action schema allows only scalar fields.
+        let echo = match &turn {
+            Turn::Done(text) => text.contains(protected),
+            Turn::Action(data) => data
+                .as_object()
+                .ok_or(INVALID)?
+                .values()
+                .filter_map(Value::as_str)
+                .any(|text| text.contains(protected)),
+        };
+        if echo {
+            return Err(INVALID);
+        }
+        Ok(turn)
+    }
+}
+
+fn anthropic(bytes: &[u8]) -> Option<Turn> {
+    let response = parse_json(bytes)?;
+    let [block] = response["content"].as_array()?.as_slice() else {
+        return None;
+    };
+    if response["type"] != "message"
+        || response["role"] != "assistant"
+        || response["stop_reason"] != "end_turn"
+        || !super::text_only(&response)
+        || !super::text_only(block)
+        || block["type"] != "text"
+    {
+        return None;
+    }
+    proposal(block["text"].as_str()?)
+}
+
+#[cfg(test)]
+mod tests;
