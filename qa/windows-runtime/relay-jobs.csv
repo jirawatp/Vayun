@@ -1,0 +1,12 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T12:05:18,relay-red,failed,10,1920,19.4,17.56,1384.6
+2026-12-27T12:08:05,relay-base,failed,10,1920,8.0,8.84,1239.3
+2026-12-27T12:08:22,relay-reference,passed,10,1920,4.2,1.38,78.6
+2026-12-27T12:09:51,relay-lib,passed,10,1920,46.0,30.80,1450.8
+2026-12-27T12:12:13,relay-host,passed,10,1920,112.9,110.30,1483.2
+2026-12-27T12:12:17,relay-rust,passed,10,1920,3.7,1.23,65.3
+2026-12-27T12:12:39,relay-mode-red,failed,10,1920,14.9,14.47,1405.3
+2026-12-27T12:14:39,relay-final,passed,10,1920,74.2,55.78,1457.9
+2026-12-27T12:14:42,relay-py,passed,10,1920,1.5,1.73,59.0
+2026-12-27T12:15:36,relay-ui,passed,10,1920,52.8,50.30,539.6
+2026-12-27T12:16:11,relay-opt-host,stopped,10,1920,20.1,19.03,1155.6

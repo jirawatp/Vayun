@@ -1,6 +1,7 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
 mod demo_drive;
+mod follow_up;
 #[cfg(test)]
 mod private_drive_tests;
 #[cfg(test)]
@@ -9,7 +10,7 @@ mod visual_tests;
 use super::{
     desktop::Desktop,
     input_monitor,
-    planner::{Planner, Turn},
+    planner::{Planner, Recap, Turn},
     private_drive,
 };
 use crate::backend::Invocation;
@@ -67,7 +68,7 @@ enum Route {
         completed: usize,
         delay: Option<(Instant, Arc<AtomicBool>)>,
     },
-    PlannerConsent(String),
+    PlannerConsent(String, Option<Box<Recap>>),
     Model(Box<Planner>),
 }
 
@@ -93,7 +94,7 @@ impl Task {
     }
 
     fn planning(&self) -> bool {
-        matches!(self.route, Route::PlannerConsent(_) | Route::Model(_))
+        matches!(self.route, Route::PlannerConsent(..) | Route::Model(_))
     }
 }
 
@@ -127,6 +128,8 @@ pub(super) struct Engine<F> {
     pub(super) key_available: fn(&str) -> bool,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
+    // Consume a mode only once, even on malformed follow-ups.
+    follow_mode: bool,
     // A private Drive keeps its original one-app selection for its
     // entire lifetime. 'private' is a separate hard revocation latch.
     scoped_drive: bool,
@@ -156,6 +159,7 @@ impl<F: Fn(String)> Engine<F> {
             invocation,
             fake,
             ui_demo_confirm_all,
+            follow_mode: false,
             scoped_drive,
             private,
             desktop: None,
@@ -164,6 +168,20 @@ impl<F: Fn(String)> Engine<F> {
             emit,
             mode: "act".into(),
         }
+    }
+
+    #[cfg(all(test, windows))]
+    pub(super) fn check_bench_recap(&self, mode: &str) {
+        let task = self.task.as_ref().unwrap();
+        let Route::PlannerConsent(goal, Some(recap)) = &task.route else {
+            panic!("expected pending recap")
+        };
+        assert!(task.mode == mode && task.observation.is_none() && self.desktop.is_none());
+        assert!(
+            goal == "What changed?"
+                && recap.request == "Check the draft."
+                && recap.summary == "The draft says \"Ready\"."
+        );
     }
 
     pub(super) fn has_driver(&self) -> bool {
@@ -232,7 +250,22 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn consent(&mut self, task: &mut Task) -> bool {
-        let question = if self.visual() {
+        let question = if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+            let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            if self.scrubber.text(model) != model {
+                self.end(task, RESTRICTED);
+                return false;
+            }
+            let detail = if self.visual() {
+                "Requests can include the four recent actions, typed text and the latest approved window image. Each read and input needs separate approval."
+            } else {
+                "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it."
+            };
+            format!("Include the previous request and summary with this follow-up to {provider}/{model} on this PC? Up to 16 requests. The local service may retain or forward data. {detail}")
+        } else if self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -339,6 +372,8 @@ impl<F: Fn(String)> Engine<F> {
         // A presentation hint for the bar. The random id is still single-use.
         let prefix = if self.scoped_drive {
             "native-private"
+        } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+            "native-recap"
         } else if self.visual() {
             "native-visual"
         } else {
@@ -367,6 +402,12 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn accept(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
         let kind = msg["type"].as_str().unwrap_or("");
+        if kind != "follow_up" {
+            self.follow_mode = kind == "set_mode"
+                && self.task.is_none()
+                && msg["dir"] == "command"
+                && msg.get("background").is_none_or(|b| b == false);
+        }
         if kind == "set_live_voice" {
             (self.emit)(
                 json!({"dir":"event","type":"live_voice","on":false,"connected":false,
@@ -497,11 +538,11 @@ impl<F: Fn(String)> Engine<F> {
                     && !cancelled.load(Ordering::Acquire);
                 match prompt.kind {
                     Approval::Model if allow => {
-                        let Route::PlannerConsent(goal) = &task.route else {
+                        let Route::PlannerConsent(goal, recap) = &mut task.route else {
                             self.end(&mut task, INTERRUPTED);
                             return;
                         };
-                        match Planner::new(&self.invocation, goal) {
+                        match Planner::with_recap(&self.invocation, goal, recap.take()) {
                             Ok(planner) => {
                                 task.route = Route::Model(Box::new(planner));
                                 self.plan(&mut task, None, None, cancelled)
@@ -548,6 +589,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn begin(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) {
+        let follow_mode = std::mem::take(&mut self.follow_mode);
         let Some(id) = field(msg, "task", 256) else { return };
         let drive = msg["type"] == "drive";
         let scripted_drive = self.invocation.args.iter().any(|v| v == "--demo-drive");
@@ -570,7 +612,7 @@ impl<F: Fn(String)> Engine<F> {
                     delay: None,
                 }
             } else {
-                Route::PlannerConsent(String::new())
+                Route::PlannerConsent(String::new(), None)
             },
             steps: 0,
             guided: 0,
@@ -579,16 +621,20 @@ impl<F: Fn(String)> Engine<F> {
             waiting: None,
             observation: None,
         };
+        let continuing = msg["type"] == "follow_up" && (self.visual() || self.preview_only());
         if self.private
             || !supported_mode(mode)
+            || (continuing && !follow_mode)
             || (self.scoped_drive && (!drive || private_drive::scope(&self.invocation).is_none()))
             || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
-            || (self.visual() && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))
+            || (self.visual()
+                && (mode != "act"
+                    || (!continuing && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))))
             || (self.preview_only()
                 && (self.fake
-                    || msg["type"] != "start"
+                    || (!continuing && msg["type"] != "start")
                     || !matches!(mode, "dry" | "guide")
-                    || super::planner::endpoint(&self.invocation).is_err()))
+                    || (!continuing && super::planner::endpoint(&self.invocation).is_err())))
             || (self.invocation.args.iter().any(|a| a == "--cloud-handoff")
                 && (self.cloud.is_none() || msg["type"] != "start" || mode != "act"))
             || msg["background"] == true
@@ -620,7 +666,19 @@ impl<F: Fn(String)> Engine<F> {
                 self.simple(&task, "stopped");
                 false
             } else {
-                task.route = Route::PlannerConsent(clean);
+                let recap = if continuing {
+                    let Some(recap) = follow_up::parse(msg, &self.scrubber) else {
+                        self.end(
+                            &mut task,
+                            "This follow-up cannot be shared. Start a new request without earlier context.",
+                        );
+                        return;
+                    };
+                    Some(recap)
+                } else {
+                    None
+                };
+                task.route = Route::PlannerConsent(clean, recap);
                 self.consent(&mut task)
             }
         } else {

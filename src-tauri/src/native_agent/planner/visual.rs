@@ -14,11 +14,18 @@ When finished or blocked return {"done":"brief, accurate outcome in the user's l
 // An invocation is built by Core. Neither a command nor a selected model
 // can supply an endpoint, credentials, provider override or another mode.
 pub(crate) fn visual_model(launch: &Invocation) -> Option<(&str, &str)> {
+    overlay_model(launch, "--local-visual")
+}
+
+pub(crate) fn overlay_model<'a>(launch: &'a Invocation, flag: &str) -> Option<(&'a str, &'a str)> {
+    if !matches!(flag, "--local-visual" | "--local-preview") {
+        return None;
+    }
     let [(provider_var, id), (model_var, model)] = launch.env.as_slice() else {
         return None;
     };
     if !launch.program.as_os_str().is_empty()
-        || launch.args != ["--native-agent", "--local-visual"]
+        || launch.args != ["--native-agent", flag]
         || provider_var != "VAYUN_PROVIDER"
         || model_var != "VAYUN_MODEL"
         || !matches!(id.as_str(), "ollama" | "lmstudio")
@@ -36,8 +43,9 @@ pub(super) fn prepare(
     mut body: Value,
     previous: Option<&Value>,
     image: Option<WindowImage>,
+    recap: bool,
 ) -> Result<Vec<u8>, &'static str> {
-    body["messages"][0]["content"] = RULES.into();
+    body["messages"][0]["content"] = super::instructions(RULES, recap);
     let approved_app = previous.filter(|p| p["kind"] == "read").and_then(|p| p["app"].as_str());
     let (app, image) = match (approved_app, image) {
         (None, None) => return serde_json::to_vec(&body).map_err(|_| LOCAL),

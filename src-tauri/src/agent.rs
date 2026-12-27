@@ -32,6 +32,7 @@ enum Worker {
 struct Admission {
     task: Option<String>,
     pending_mode: Option<String>,
+    local_overlay: bool,
     stop_sent: bool,
     drive: bool,
 }
@@ -61,6 +62,9 @@ fn turns_voice_on(command: &serde_json::Value) -> bool {
 /// The overlay sends this immediately before a follow-up, which has no mode
 /// of its own. Retain only the mode fields until the receiving worker is known.
 fn deferred_mode(command: &serde_json::Value) -> Option<String> {
+    if command["dir"] != "command" {
+        return None;
+    }
     let mode = command["mode"].as_str()?;
     if !matches!(mode, "dry" | "guide" | "act") {
         return None;
@@ -175,9 +179,43 @@ impl Agent {
             }
             return;
         }
+        // A change typed during a run can arrive after its terminal event.
+        // It must never select or start a worker, or consume a later set_mode.
+        // Let an existing voice bridge settle its pending spoken instruction.
+        if idle && kind == "follow_up" && command["steer"] == true {
+            let mut running = self.running.lock().unwrap();
+            if let Some(voice) = running.as_mut().filter(|r| r.hears() && r.worker == Worker::Process) {
+                if voice.backend.send(line).is_ok() {
+                    return;
+                }
+            }
+            drop(running);
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
+                );
+            }
+            return;
+        }
         if idle && self.handoff.is_some() && kind == "set_mode" {
-            if let Some(mode) = deferred_mode(&command) {
-                admission.pending_mode = Some(mode);
+            admission.pending_mode = deferred_mode(&command);
+            return;
+        }
+        if idle && admission.local_overlay {
+            if kind != "follow_up" {
+                admission.pending_mode = None;
+            } else if admission.pending_mode.is_none() {
+                // The process bridge defaults to Act. An old or malformed
+                // client must never promote a preview by omitting its mode.
+                drop(admission);
+                if let Some(task) = command["task"].as_str() {
+                    (self.sink)(
+                        serde_json::json!({"dir":"event","type":"failed","task":task,
+                        "reason":"Select a mode before continuing this task.","detail":"nothing changed"})
+                        .to_string(),
+                    );
+                }
                 return;
             }
         }
@@ -201,7 +239,7 @@ impl Agent {
             self.replace(opening);
         }
         let route = idle && (opening || starts || kind == "follow_up");
-        let worker = match kind {
+        let mut worker = match kind {
             "drive" if route => self.drive.as_ref().and_then(|select| select()).map(Worker::Drive),
             "start" | "follow_up" if route && !remote && command["dir"] == "command" => self
                 .overlay
@@ -231,6 +269,22 @@ impl Agent {
             _ => None,
         }
         .unwrap_or(Worker::Process);
+        // Local recap is a continuation of an eligible overlay request.
+        // A fresh worker, different model, new task or an MCP task keeps
+        // its existing routing. No data crosses from such a turn to this planner.
+        if kind == "follow_up"
+            && matches!(worker, Worker::UiLocal(_))
+            && (command["task"].as_str().is_none()
+                || other.is_some()
+                || !self
+                    .running
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|active| active.is_up() && active.worker == worker))
+        {
+            worker = Worker::Process;
+        }
         if !remote && matches!(&worker, Worker::Drive(config) if crate::native_agent::private_drive::requested(config))
         {
             drop(admission);
@@ -257,6 +311,7 @@ impl Agent {
             admission.task = command["task"].as_str().map(str::to_owned);
             admission.stop_sent = false;
             admission.drive = kind == "drive";
+            admission.local_overlay = matches!(&worker, Worker::UiLocal(_));
             admission.pending_mode.take().filter(|_| kind == "follow_up")
         } else {
             None
@@ -994,6 +1049,98 @@ mod handoff_tests {
         agent.send_remote(&start("remote"));
         expect(&rx, "remote", "done");
         assert_ne!(local, agent.generation.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn late_steering_does_not_launch_a_worker_for_a_finished_task() {
+        let (agent, events) = test_agent(|| panic!("late steering started a new process"));
+        let agent = agent
+            .with_handoff(|_| None)
+            .with_overlay(|_, _| panic!("late steering selected a worker"));
+        agent.send(r#"{"dir":"command","type":"follow_up","task":"ended","text":"change","steer":true}"#);
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(2)).unwrap(),
+            json!({"dir":"event","type":"steer","task":"ended","state":"not_taken"})
+        );
+        assert!(!agent.is_busy());
+        assert!(agent.running.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_local_overlay_worker_handles_the_next_turn_without_opening_an_interpreter() {
+        let (agent, rx) = test_agent(|| panic!("unexpected process"));
+        let agent = agent.with_handoff(|_| None).with_overlay(|command, mode| {
+            if command["type"] == "follow_up" {
+                assert_eq!(serde_json::from_str::<Value>(mode.unwrap()).unwrap()["mode"], "act");
+            }
+            Some(Invocation {
+                program: Default::default(),
+                cwd: "absent".into(),
+                args: vec!["--native-agent".into(), "--local-visual".into()],
+                env: vec![
+                    ("VAYUN_PROVIDER".into(), "ollama".into()),
+                    ("VAYUN_MODEL".into(), "offline-check".into()),
+                ],
+            })
+        });
+        agent.send(r#"{"dir":"command","type":"start","task":"bar","mode":"act","text":"Read Notes","ui":["confirm_picture"]}"#);
+        expect(&rx, "bar", "confirm");
+        let generation = agent.generation.load(Ordering::SeqCst);
+        agent.send(r#"{"dir":"command","type":"stop","task":"bar"}"#);
+        expect(&rx, "bar", "stopped");
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"act"}"#);
+        agent.send(r#"{"dir":"command","type":"follow_up","task":"bar","text":"Status?","ui":["confirm_picture"],"previous_request":"Read Notes","previous_summary":"Stopped."}"#);
+        expect(&rx, "bar", "confirm");
+        assert!(agent.is_busy());
+        assert_eq!(agent.generation.load(Ordering::SeqCst), generation);
+        agent.cancel_planner();
+        expect(&rx, "bar", "stopped");
+        assert!(!agent.is_busy());
+    }
+
+    #[test]
+    fn local_preview_follow_up_without_a_fresh_valid_mode_cannot_default_to_act() {
+        let (agent, rx) = test_agent(|| panic!("unsafe default to a new worker"));
+        let agent = agent.with_handoff(|_| None).with_overlay(|cmd, _| {
+            if cmd["type"] != "start" {
+                return None;
+            }
+            Some(Invocation {
+                program: Default::default(),
+                cwd: "absent".into(),
+                args: vec!["--native-agent".into(), "--local-preview".into()],
+                env: vec![
+                    ("VAYUN_PROVIDER".into(), "lmstudio".into()),
+                    ("VAYUN_MODEL".into(), "offline-check".into()),
+                ],
+            })
+        });
+        agent.send(&start("bar"));
+        expect(&rx, "bar", "confirm");
+        agent.send(r#"{"dir":"command","type":"stop","task":"bar"}"#);
+        expect(&rx, "bar", "stopped");
+        let follow = r#"{"dir":"command","type":"follow_up","task":"bar","text":"And now?","previous_request":"Demo","previous_summary":"Stopped","ui":["confirm_picture"]}"#;
+        agent.send(follow);
+        expect(&rx, "bar", "failed");
+        agent.restart();
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"act"}"#);
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"invalid"}"#);
+        agent.send(follow);
+        expect(&rx, "bar", "failed");
+        assert!(!agent.is_busy());
+        assert!(agent.running.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn invalid_idle_mode_revokes_the_previous_pending_selection() {
+        let (agent, _) = test_agent(|| panic!("unexpected worker"));
+        let agent = agent.with_handoff(|_| None);
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"act"}"#);
+        assert!(agent.admission.lock().unwrap().pending_mode.is_some());
+        agent.send(r#"{"dir":"event","type":"set_mode","mode":"act"}"#);
+        assert!(agent.admission.lock().unwrap().pending_mode.is_none());
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry","background":1}"#);
+        assert!(agent.admission.lock().unwrap().pending_mode.is_none());
     }
 
     #[test]

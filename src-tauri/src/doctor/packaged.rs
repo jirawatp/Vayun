@@ -138,6 +138,9 @@ pub(super) fn inspect(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Opt
             "auto" => DEFAULT_REASON,
             "mlx" => MLX_REASON,
             "torch" => TORCH_REASON,
+            // Python reports an invalid selection as Unavailable. Classic
+            // takes precedence over that reason, so its value is never shown.
+            _ if !agent => CLASSIC_REASON,
             _ => return None,
         }
     };
@@ -248,6 +251,45 @@ mod tests {
         ] {
             assert!(inspect(root.path(), |key| (key == name).then(|| value.into())).is_none());
         }
+    }
+
+    #[test]
+    fn classic_takes_precedence_over_an_unavailable_backend_without_echoing_its_value() {
+        let root = fixture();
+        // Python's choose() returns Unavailable for invalid choices. In that
+        // branch local_status.status() reports not_used before found.reason.
+        for backend in [" ", "unknown", "invalid\nselection"] {
+            let result = inspect(root.path(), |key| match key {
+                "VAYUN_AGENT" => Some(" Classic ".into()),
+                "VAYUN_LOCATE_BACKEND" => Some(backend.into()),
+                _ => None,
+            })
+            .unwrap();
+            assert!(!result.agent && !result.locate && !result.watch_and_click && result.stream.is_none());
+            assert_eq!(result.reason.as_deref(), Some(CLASSIC_REASON));
+        }
+    }
+
+    #[test]
+    fn classic_with_an_unknown_backend_still_requires_an_unmodified_package() {
+        let root = fixture();
+        let check = |arch: &str| {
+            inspect(root.path(), |key| match key {
+                "PROCESSOR_ARCHITECTURE" => Some(arch.into()),
+                "VAYUN_AGENT" => Some("classic".into()),
+                "VAYUN_LOCATE_BACKEND" => Some("unknown".into()),
+                _ => None,
+            })
+        };
+        assert!(check("ARM64").is_none());
+        for relative in [".venv", "runtime/Lib/site-packages/extra.pth", "runtime/Lib/torch.py"] {
+            let path = root.path().join(relative);
+            fs::write(&path, []).unwrap();
+            assert!(check("AMD64").is_none());
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_file(root.path().join("openskydive_bridge/local_status.py")).unwrap();
+        assert!(check("AMD64").is_none());
     }
 
     #[test]

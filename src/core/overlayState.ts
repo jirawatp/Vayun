@@ -127,7 +127,10 @@ export interface ConfirmRequest {
 
 /** Local visual prompts can describe a capture or action in more text than the pill can show. */
 export const needsPanelReview = (confirm: Pick<ConfirmRequest, "picture" | "id">): boolean =>
-  confirm.picture !== "none" || confirm.id.startsWith("native-visual-") || confirm.id.startsWith("native-private-");
+  confirm.picture !== "none" ||
+  confirm.id.startsWith("native-visual-") ||
+  confirm.id.startsWith("native-private-") ||
+  confirm.id.startsWith("native-recap-");
 
 /** A prompt sent with a picture must have drawn it, regardless of its id. */
 export const readyForReview = (confirm: ConfirmRequest): boolean =>

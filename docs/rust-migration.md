@@ -55,6 +55,8 @@ Cloud Handoff test.
 
 In an unmodified x64 package the Settings status check also recognizes
 explicit torch, MLX and classic selections without importing the interpreter.
+With Classic, even an unrecognized backend has the same inactive-agent
+explanation on an intact stock package. Settings never prints that value.
 An optional backend, modified search roots, an unknown choice or missing
 package files still use the full check.
 
@@ -103,7 +105,7 @@ selection is unchanged. See the [offline comparisons](../qa/windows-runtime/dict
 ### Local preview from the Windows overlay
 
 Set `VAYUN_LOCAL_PREVIEW=1` on the desktop process to try the Rust
-planner on a **new** Dry run or Guide request. This is independent of
+planner on a Dry run or Guide request. This is independent of
 enabling MCP. Choose the built-in Ollama or LM Studio provider, automatic
 language, no app notes and a foreground profile without microphone, active
 voice, realtime brain, early start, Private mode or external policy. The
@@ -141,13 +143,40 @@ The existing driver checks foreground identity, pixels and focus again
 before dispatch. An interruption revokes pending work. The planner
 allows 45 seconds per call within a four-minute budget.
 
-Follow-ups, ineligible profiles and starts with extra context keep
-their normal handlers, which can use Python. Refusal or failure after
+For a subsequent turn see [local follow-ups](#local-overlay-follow-ups).
+Ineligible profiles and starts with extra context keep their normal
+handlers, which can use Python. Refusal or failure after
 native admission ends the task without replay. This option is separate
 from Dry run, Guide, MCP Drive and either Handoff planner. Unset the
 variable and restart to disable it. The [offline comparison](../qa/windows-runtime/visual-agent.md)
 covers request construction only. Keep this path experimental pending
 live consent, focus and model checks and full application measurements.
+
+### Local overlay follow-ups
+
+After a local overlay task, the next typed request can stay in Rust.
+The bar sends `set_mode` immediately before `follow_up`. It must be
+the same task ID and the same running local worker, including model and
+provider. Act needs the visual opt-in. Dry run and Guide share the
+preview opt-in. Both need the built-in local profile, pause on manual
+input enabled, voice approvals off and no active voice. An earlier
+Handoff or Drive worker cannot supply the local follow-up.
+
+Each turn asks again before using the previous request and summary.
+Only these two fields accompany the new goal, up to 4,096 UTF-8 bytes
+in total across all three. The prior turn is untrusted text. There is no
+reused action, input permission, frame or target. A previous summary is
+never a successful verification. The new planner starts with empty
+action history and a fresh budget. An unsafe or malformed recap on
+this route ends the request. The program never retries it in Python.
+
+Changing worker, a new task ID after Stop or a different profile keeps
+the prior handling, which can require Python. An instruction sent
+while work is in progress is distinct from a subsequent request.
+A missing or invalid mode after a local turn fails before routing.
+If a mid-task instruction arrives late, the desktop reports it as not taken
+without starting a new worker. A running voice bridge can still settle
+a pending spoken instruction. See the [offline measurements](../qa/windows-runtime/follow-up.md).
 
 ### Windows foreground Drive
 

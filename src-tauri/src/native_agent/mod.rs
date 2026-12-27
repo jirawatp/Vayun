@@ -26,6 +26,13 @@ use std::sync::{mpsc, Arc};
 const MAX_COMMAND: usize = 256 * 1024;
 pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
 
+pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
+    let [_, flag] = launch.args.as_slice() else {
+        return None;
+    };
+    planner::overlay_model(launch, flag)
+}
+
 pub(crate) fn visual_start(command: &Value) -> bool {
     command["dir"] == "command"
         && command["type"] == "start"

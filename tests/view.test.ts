@@ -984,7 +984,7 @@ describe("a question's picture", () => {
     image?.dispatchEvent(new Event("load"));
   };
 
-  it.each(["native-visual-read", "native-private-read"])("opens %s without a picture and waits for its last line before Allow", (id) => {
+  it.each(["native-visual-read", "native-private-read", "native-recap-model"])("opens %s without a picture and waits for its last line before Allow", (id) => {
     const question = "Share the foreground window?\n" + "Window details ".repeat(20) + "\nLocal model only.";
     const view = live([...working, { type: "ui/close" }, ask(undefined, { id, question })]);
     expect(view.current().view).toBe("panel");

@@ -6,6 +6,119 @@ type Events = Arc<Mutex<Vec<Value>>>;
 
 #[cfg(windows)]
 #[test]
+#[ignore = "isolated local follow-up benchmark only"]
+fn local_follow_up_benchmark() {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::io::{BufRead, Read, Write};
+    use std::time::Instant;
+    assert!(std::env::var_os("VAYUN_BENCH_LOCAL_FOLLOW_UP").is_some_and(|v| v == "1"));
+    assert!(std::env::var_os("PATH").is_none() && std::env::var_os("VAYUN_TASK_POLICY").is_none());
+    let cwd = std::env::current_dir().unwrap();
+    for key in [
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "VAYUN_HOME",
+    ] {
+        assert!(std::env::var_os(key).is_some_and(|path| path == cwd.as_os_str()));
+    }
+    let mut reader = std::io::stdin().lock();
+    let expect = |reader: &mut std::io::StdinLock<'_>, phase: &str| {
+        let mut line = String::new();
+        reader.by_ref().take(32).read_line(&mut line).unwrap();
+        assert!(line.trim_end() == phase);
+    };
+    println!("\nVAYUN_FOLLOW_UP_READY");
+    std::io::stdout().flush().unwrap();
+    let mut seen = HashSet::new();
+    for mode in ["act", "dry", "guide"] {
+        let launch = Invocation {
+            cwd: "absent".into(),
+            program: Default::default(),
+            args: vec![
+                "--native-agent".into(),
+                if mode == "act" {
+                    "--local-visual"
+                } else {
+                    "--local-preview"
+                }
+                .into(),
+            ],
+            env: vec![
+                ("VAYUN_PROVIDER".into(), "ollama".into()),
+                ("VAYUN_MODEL".into(), "offline-check".into()),
+            ],
+        };
+        let events = RefCell::new(Vec::new());
+        let mut monitor = input_monitor::Monitor::new(&launch);
+        let mut engine = session::Engine::new(launch, |line| events.borrow_mut().push(line));
+        engine.key_available = |_| panic!("unexpected credential lookup");
+        engine.captures = Some(Arc::new(|_, _| panic!("unexpected capture")));
+        let token = Arc::new(AtomicBool::new(false));
+        let parse = |line: &str| Message {
+            command: parse_json(line.as_bytes()).unwrap(),
+            cancelled: token.clone(),
+        };
+        for (name, range) in [("cold", 0..1), ("warm", 1..31)] {
+            let phase = format!("{mode}_{name}");
+            expect(&mut reader, &phase);
+            let mut prepare = vec![];
+            let mut stop = vec![];
+            for i in range {
+                let task = format!("{mode}-{i}");
+                let select = json!({"dir":"command","type":"set_mode","mode":mode}).to_string();
+                let follow = json!({"dir":"command","type":"follow_up","task":task,"text":"What changed?",
+                    "previous_request":"Check the draft.","previous_summary":"The draft says \"Ready\".",
+                    "ui":["confirm_picture"]})
+                .to_string();
+                let end = json!({"dir":"command","type":"stop","task":task}).to_string();
+                let start = Instant::now();
+                monitor.accept(&mut engine, parse(&select));
+                monitor.accept(&mut engine, parse(&follow));
+                prepare.push(start.elapsed().as_nanos() as u64);
+                let trace = events.take();
+                assert_eq!(trace.len(), 2);
+                let first = parse_json(trace[0].as_bytes()).unwrap();
+                let event = parse_json(trace[1].as_bytes()).unwrap();
+                assert!(
+                    first["type"] == "thinking"
+                        && first["task"] == task
+                        && event["type"] == "confirm"
+                        && event["task"] == task
+                );
+                assert!(event["question"]
+                    .as_str()
+                    .unwrap()
+                    .contains("previous request and summary"));
+                assert!(seen.insert(event["id"].as_str().unwrap().to_owned()));
+                engine.check_bench_recap(mode);
+                let start = Instant::now();
+                monitor.accept(&mut engine, parse(&end));
+                stop.push(start.elapsed().as_nanos() as u64);
+                let trace = events.take();
+                assert_eq!(trace.len(), 1);
+                assert_eq!(
+                    parse_json(trace[0].as_bytes()).unwrap(),
+                    json!({"dir":"event","type":"stopped","task":task})
+                );
+            }
+            let result = json!({"phase":phase,"prepare_ns":prepare,"stop_ns":stop});
+            println!("VAYUN_FOLLOW_UP_RESULT {result}");
+            std::io::stdout().flush().unwrap();
+        }
+    }
+    expect(&mut reader, "quit");
+    assert!(reader.bytes().next().is_none());
+    println!("VAYUN_FOLLOW_UP_CLOSED");
+    std::io::stdout().flush().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
 #[ignore = "offline one-app denial host for qa/bench_private_drive.py"]
 fn private_drive_benchmark() {
     use std::io::{BufRead, Read, Write};

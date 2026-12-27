@@ -1,0 +1,403 @@
+{
+  "variant": "reference",
+  "process_create_ms": 10.3898,
+  "trace": "idle_local_follow_up",
+  "ready_ms": 1836.875,
+  "launch_through_first_trial_ms": 1837.8372,
+  "phases": {
+    "act_cold": {
+      "wall_ms": 0.9582,
+      "cpu_ms": 234.375,
+      "prepare_ns": {
+        "samples": [
+          655700
+        ],
+        "median": 655700,
+        "p95": 655700
+      },
+      "stop_ns": {
+        "samples": [
+          93800
+        ],
+        "median": 93800,
+        "p95": 93800
+      }
+    },
+    "act_warm": {
+      "wall_ms": 528.6778,
+      "cpu_ms": 15.625,
+      "prepare_ns": {
+        "samples": [
+          320400,
+          121000,
+          107600,
+          107400,
+          101200,
+          215700,
+          102300,
+          98700,
+          96400,
+          97300,
+          116700,
+          101200,
+          97800,
+          94400,
+          94000,
+          93600,
+          93500,
+          95300,
+          97400,
+          93500,
+          93000,
+          521738800,
+          240300,
+          179600,
+          159500,
+          151900,
+          143000,
+          151300,
+          135100,
+          131800
+        ],
+        "median": 104850.0,
+        "p95": 320400
+      },
+      "stop_ns": {
+        "samples": [
+          79100,
+          56400,
+          50500,
+          50500,
+          54600,
+          51300,
+          48700,
+          47000,
+          48100,
+          47300,
+          50200,
+          49800,
+          48000,
+          47600,
+          46900,
+          45700,
+          45400,
+          120400,
+          47100,
+          45800,
+          44900,
+          134100,
+          82200,
+          72800,
+          70900,
+          68100,
+          64600,
+          65500,
+          64600,
+          64200
+        ],
+        "median": 50500.0,
+        "p95": 120400
+      }
+    },
+    "dry_cold": {
+      "wall_ms": 0.6988,
+      "cpu_ms": 0.0,
+      "prepare_ns": {
+        "samples": [
+          340600
+        ],
+        "median": 340600,
+        "p95": 340600
+      },
+      "stop_ns": {
+        "samples": [
+          78000
+        ],
+        "median": 78000,
+        "p95": 78000
+      }
+    },
+    "dry_warm": {
+      "wall_ms": 11.6192,
+      "cpu_ms": 0.0,
+      "prepare_ns": {
+        "samples": [
+          344600,
+          173600,
+          292300,
+          222100,
+          196000,
+          153500,
+          127300,
+          161300,
+          169000,
+          141600,
+          133300,
+          630500,
+          184300,
+          194600,
+          155000,
+          144900,
+          164400,
+          108200,
+          120900,
+          174100,
+          351300,
+          232200,
+          308200,
+          237700,
+          386200,
+          173500,
+          153100,
+          182000,
+          177500,
+          145500
+        ],
+        "median": 173850.0,
+        "p95": 386200
+      },
+      "stop_ns": {
+        "samples": [
+          108700,
+          61000,
+          98200,
+          110100,
+          76100,
+          72000,
+          86100,
+          80400,
+          80000,
+          66400,
+          69600,
+          100100,
+          134200,
+          77700,
+          70000,
+          66100,
+          57800,
+          72500,
+          80500,
+          109000,
+          468800,
+          97900,
+          105300,
+          95800,
+          89200,
+          83200,
+          123700,
+          85400,
+          89500,
+          79600
+        ],
+        "median": 84300.0,
+        "p95": 134200
+      }
+    },
+    "guide_cold": {
+      "wall_ms": 0.6435,
+      "cpu_ms": 0.0,
+      "prepare_ns": {
+        "samples": [
+          287500
+        ],
+        "median": 287500,
+        "p95": 287500
+      },
+      "stop_ns": {
+        "samples": [
+          95900
+        ],
+        "median": 95900,
+        "p95": 95900
+      }
+    },
+    "guide_warm": {
+      "wall_ms": 529.4916,
+      "cpu_ms": 15.625,
+      "prepare_ns": {
+        "samples": [
+          322700,
+          154300,
+          140500,
+          110200,
+          118700,
+          955500,
+          168400,
+          155800,
+          192400,
+          164500,
+          155100,
+          142000,
+          149400,
+          149400,
+          172300,
+          163700,
+          157400,
+          160700,
+          167100,
+          134300,
+          99800,
+          519771800,
+          317900,
+          215400,
+          184700,
+          140200,
+          161300,
+          124300,
+          113400,
+          116300
+        ],
+        "median": 156600.0,
+        "p95": 955500
+      },
+      "stop_ns": {
+        "samples": [
+          85000,
+          58500,
+          53600,
+          49900,
+          74800,
+          98400,
+          85400,
+          80700,
+          81800,
+          76800,
+          73800,
+          78000,
+          81600,
+          76200,
+          77800,
+          79400,
+          73900,
+          79600,
+          197700,
+          51400,
+          47300,
+          161400,
+          134700,
+          91300,
+          77900,
+          78900,
+          81200,
+          80700,
+          97100,
+          51800
+        ],
+        "median": 79150.0,
+        "p95": 161400
+      }
+    }
+  },
+  "snapshots": {
+    "act_cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 259,
+      "cpu_ms": 234.375,
+      "private": 23478272,
+      "ws": 39694336,
+      "peak_ws_sum": 39694336,
+      "peak_commit_sum": 23478272,
+      "read_bytes": 3935508,
+      "write_bytes": 108,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "act_warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 259,
+      "cpu_ms": 250.0,
+      "private": 23478272,
+      "ws": 39755776,
+      "peak_ws_sum": 39755776,
+      "peak_commit_sum": 23478272,
+      "read_bytes": 3935517,
+      "write_bytes": 563,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "dry_cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 259,
+      "cpu_ms": 250.0,
+      "private": 23478272,
+      "ws": 39759872,
+      "peak_ws_sum": 39759872,
+      "peak_commit_sum": 23478272,
+      "read_bytes": 3935526,
+      "write_bytes": 648,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "dry_warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 259,
+      "cpu_ms": 250.0,
+      "private": 23478272,
+      "ws": 39768064,
+      "peak_ws_sum": 39768064,
+      "peak_commit_sum": 23478272,
+      "read_bytes": 3935535,
+      "write_bytes": 1118,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "guide_cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 259,
+      "cpu_ms": 250.0,
+      "private": 23478272,
+      "ws": 39768064,
+      "peak_ws_sum": 39768064,
+      "peak_commit_sum": 23478272,
+      "read_bytes": 3935546,
+      "write_bytes": 1205,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "guide_warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 259,
+      "cpu_ms": 265.625,
+      "private": 23478272,
+      "ws": 39776256,
+      "peak_ws_sum": 39776256,
+      "peak_commit_sum": 23478272,
+      "read_bytes": 3935557,
+      "write_bytes": 1674,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    }
+  },
+  "close_ms": 67.1957,
+  "leftover_processes": 0
+}

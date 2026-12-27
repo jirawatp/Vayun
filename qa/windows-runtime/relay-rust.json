@@ -1,0 +1,403 @@
+{
+  "variant": "rust",
+  "process_create_ms": 1701.4475,
+  "trace": "idle_local_follow_up",
+  "ready_ms": 1730.8816,
+  "launch_through_first_trial_ms": 1732.7876,
+  "phases": {
+    "act_cold": {
+      "wall_ms": 1.9006,
+      "cpu_ms": 31.25,
+      "prepare_ns": {
+        "samples": [
+          1687400
+        ],
+        "median": 1687400,
+        "p95": 1687400
+      },
+      "stop_ns": {
+        "samples": [
+          4900
+        ],
+        "median": 4900,
+        "p95": 4900
+      }
+    },
+    "act_warm": {
+      "wall_ms": 1.1038,
+      "cpu_ms": 15.625,
+      "prepare_ns": {
+        "samples": [
+          75200,
+          22200,
+          19200,
+          19700,
+          19900,
+          18900,
+          18900,
+          18500,
+          18600,
+          18400,
+          18000,
+          18500,
+          18500,
+          18500,
+          18500,
+          18000,
+          17900,
+          17900,
+          18100,
+          17900,
+          17800,
+          17800,
+          18100,
+          17900,
+          17900,
+          17800,
+          17800,
+          17800,
+          18000,
+          18000
+        ],
+        "median": 18100.0,
+        "p95": 22200
+      },
+      "stop_ns": {
+        "samples": [
+          3500,
+          2300,
+          2100,
+          2100,
+          2200,
+          1900,
+          1900,
+          4900,
+          1900,
+          2000,
+          1900,
+          2000,
+          2100,
+          2100,
+          2000,
+          1900,
+          1900,
+          1900,
+          2000,
+          1900,
+          1900,
+          1900,
+          1800,
+          2000,
+          1900,
+          1900,
+          1900,
+          2000,
+          1900,
+          1900
+        ],
+        "median": 1900.0,
+        "p95": 3500
+      }
+    },
+    "dry_cold": {
+      "wall_ms": 527.9009,
+      "cpu_ms": 0.0,
+      "prepare_ns": {
+        "samples": [
+          527637800
+        ],
+        "median": 527637800,
+        "p95": 527637800
+      },
+      "stop_ns": {
+        "samples": [
+          4800
+        ],
+        "median": 4800,
+        "p95": 4800
+      }
+    },
+    "dry_warm": {
+      "wall_ms": 1.0318,
+      "cpu_ms": 0.0,
+      "prepare_ns": {
+        "samples": [
+          77200,
+          31300,
+          19100,
+          16400,
+          15500,
+          15600,
+          15500,
+          15900,
+          16500,
+          15900,
+          15700,
+          16100,
+          16000,
+          16000,
+          15800,
+          15400,
+          15300,
+          15400,
+          15200,
+          15300,
+          15300,
+          15200,
+          15300,
+          15200,
+          15300,
+          15600,
+          15400,
+          15100,
+          15200,
+          15000
+        ],
+        "median": 15500.0,
+        "p95": 31300
+      },
+      "stop_ns": {
+        "samples": [
+          3800,
+          3600,
+          2100,
+          1900,
+          1900,
+          1900,
+          2000,
+          1900,
+          2000,
+          2000,
+          2000,
+          1900,
+          2000,
+          2100,
+          2000,
+          1800,
+          1900,
+          1900,
+          1900,
+          1800,
+          1900,
+          1900,
+          1800,
+          1900,
+          2100,
+          1900,
+          1900,
+          1800,
+          1800,
+          1800
+        ],
+        "median": 1900.0,
+        "p95": 3600
+      }
+    },
+    "guide_cold": {
+      "wall_ms": 0.7745,
+      "cpu_ms": 0.0,
+      "prepare_ns": {
+        "samples": [
+          596200
+        ],
+        "median": 596200,
+        "p95": 596200
+      },
+      "stop_ns": {
+        "samples": [
+          3400
+        ],
+        "median": 3400,
+        "p95": 3400
+      }
+    },
+    "guide_warm": {
+      "wall_ms": 0.9277,
+      "cpu_ms": 0.0,
+      "prepare_ns": {
+        "samples": [
+          57500,
+          19900,
+          16800,
+          16400,
+          15500,
+          15800,
+          15300,
+          15200,
+          15100,
+          15700,
+          15400,
+          15500,
+          15600,
+          15400,
+          15300,
+          15300,
+          15200,
+          15300,
+          15500,
+          15200,
+          15300,
+          15100,
+          15000,
+          15100,
+          15100,
+          15400,
+          15200,
+          15400,
+          15400,
+          15100
+        ],
+        "median": 15350.0,
+        "p95": 19900
+      },
+      "stop_ns": {
+        "samples": [
+          3200,
+          2100,
+          2100,
+          1900,
+          2000,
+          1900,
+          1800,
+          1800,
+          1900,
+          2000,
+          1800,
+          2000,
+          1900,
+          1900,
+          1800,
+          1800,
+          1900,
+          1900,
+          1800,
+          1900,
+          1800,
+          1800,
+          1800,
+          1900,
+          1800,
+          1800,
+          1800,
+          1900,
+          1900,
+          1800
+        ],
+        "median": 1900.0,
+        "p95": 2100
+      }
+    }
+  },
+  "snapshots": {
+    "act_cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 31.25,
+      "private": 3428352,
+      "ws": 19951616,
+      "peak_ws_sum": 20070400,
+      "peak_commit_sum": 3772416,
+      "read_bytes": 11838,
+      "write_bytes": 123,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "act_warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 46.875,
+      "private": 3751936,
+      "ws": 20008960,
+      "peak_ws_sum": 20070400,
+      "peak_commit_sum": 3772416,
+      "read_bytes": 11847,
+      "write_bytes": 524,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "dry_cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 46.875,
+      "private": 3502080,
+      "ws": 20082688,
+      "peak_ws_sum": 20402176,
+      "peak_commit_sum": 4096000,
+      "read_bytes": 11856,
+      "write_bytes": 610,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "dry_warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 46.875,
+      "private": 4075520,
+      "ws": 20082688,
+      "peak_ws_sum": 20402176,
+      "peak_commit_sum": 4096000,
+      "read_bytes": 11865,
+      "write_bytes": 1011,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "guide_cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 46.875,
+      "private": 3506176,
+      "ws": 20086784,
+      "peak_ws_sum": 20406272,
+      "peak_commit_sum": 4124672,
+      "read_bytes": 11876,
+      "write_bytes": 1096,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "guide_warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 46.875,
+      "private": 4083712,
+      "ws": 20086784,
+      "peak_ws_sum": 20406272,
+      "peak_commit_sum": 4124672,
+      "read_bytes": 11887,
+      "write_bytes": 1499,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    }
+  },
+  "close_ms": 28.0287,
+  "leftover_processes": 0
+}

@@ -227,7 +227,7 @@ loopback. It asks separately before each read. This route sends no captured
 pixels or OCR text to the planner and performs no proposed input. Trust the
 local service separately, including how it handles logs or forwards prompts.
 It never uses the cloud switch. Private, background, voice, notes, explicit
-languages and follow-ups retain their regular task handlers. A scope or
+languages and ineligible follow-ups retain their regular task handlers. A scope or
 model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
 
@@ -248,6 +248,16 @@ Vayun keeps the image out of planner history, task events and files.
 It sends no OCR results, API key or captured image to a hosted provider
 on this route. The proposed input needs a separate approval. Existing
 task history preferences still apply to the task itself.
+
+The [local overlay follow-up](rust-migration.md#local-overlay-follow-ups)
+asks again before sending the previous request and summary along with
+your new goal. This goes to the same local service. The two prior text
+fields can contain sensitive information. The new turn sends no previous
+images, action log, notes or permission. It uses the existing conversation
+recap sent by the overlay. There is no new storage or destination.
+The [offline comparison](../qa/bench_local_follow_up.py) uses fixed
+synthetic text, no approval or provider and a temporary empty profile.
+Its JSON contains timings and process counters, without conversation text.
 
 The [offline request check](../qa/bench_local_visual.py) reads a bundled
 setup illustration and writes sizes, timings and process counts to the

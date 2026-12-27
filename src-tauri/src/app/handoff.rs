@@ -208,6 +208,41 @@ fn visual_request(command: &Value, pending_mode: Option<&str>, live_voice: bool)
     pending_mode.is_none() && !live_voice && crate::native_agent::visual_start(command)
 }
 
+// A follow-up has no mode field. Only the immediately preceding set_mode
+// can supply it. Agent also requires the same task and local worker.
+fn local_follow_up(
+    dir: &Path,
+    settings: &Settings,
+    fake: bool,
+    pending: &str,
+    preview: Option<&OsStr>,
+    visual: Option<&OsStr>,
+    live: bool,
+) -> Option<Invocation> {
+    let mode = serde_json::from_str::<Value>(pending).ok()?;
+    if live
+        || mode["dir"] != "command"
+        || mode["type"] != "set_mode"
+        || has_overrides(&mode)
+        || !settings.pause_on_input
+        || settings.voice_approvals
+    {
+        return None;
+    }
+    let launch = match mode["mode"].as_str()? {
+        "act" => visual_launch(dir, settings, fake, visual)?,
+        "dry" | "guide" if preview_profile(settings, fake, preview) => {
+            let mut launch = crate::native_agent::invocation(dir, settings, false, false);
+            launch.args.push("--local-preview".into());
+            launch
+        }
+        _ => return None,
+    };
+    crate::native_agent::follow_up_model(&launch)
+        .is_some()
+        .then_some(launch)
+}
+
 fn defer_for(settings: &Settings, fake: bool, route: Routing, preview: Option<&OsStr>, visual: Option<&OsStr>) -> bool {
     route != Routing::Legacy
         && (scripted(settings, fake)
@@ -326,6 +361,22 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         let core = overlay.state::<Core>();
         let settings = overlay_settings(&core, fake);
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
+            if command["type"] == "follow_up" {
+                let pending = pending_mode?;
+                if preview.is_none() && visual.is_none() {
+                    return None;
+                }
+                let dir = bridge_dir(overlay.path().resource_dir().ok());
+                return local_follow_up(
+                    &dir,
+                    &settings,
+                    fake,
+                    pending,
+                    preview.as_deref(),
+                    visual.as_deref(),
+                    core.agent.duplex.requested_or_active(),
+                );
+            }
             if command["mode"] == "act" {
                 let flag = visual.as_deref()?;
                 // GPT-Live can be requested without changing the saved voice settings.
@@ -368,6 +419,56 @@ mod tests {
 
     fn start(mode: &str) -> Value {
         json!({"type":"start", "mode":mode, "task":"sample", "text":"sample"})
+    }
+
+    #[test]
+    fn local_recap_requires_the_selected_mode_and_an_eligible_foreground_profile() {
+        let on = Some(OsStr::new("1"));
+        let mut settings = example("ollama/test");
+        settings.pause_on_input = true;
+        settings.voice_approvals = false;
+        for mode in ["act", "dry", "guide"] {
+            let pending = json!({"dir":"command","type":"set_mode","mode":mode}).to_string();
+            let route = |settings: &Settings, pending: &str, preview: Option<&OsStr>, visual: Option<&OsStr>, live| {
+                local_follow_up(Path::new(""), settings, false, pending, preview, visual, live)
+            };
+            let selected = route(&settings, &pending, on, on, false).unwrap();
+            assert_eq!(
+                selected.args[1],
+                if mode == "act" {
+                    "--local-visual"
+                } else {
+                    "--local-preview"
+                }
+            );
+            assert!(route(&settings, &pending, on, on, true).is_none());
+            let wrong = if mode == "act" { (on, None) } else { (None, on) };
+            assert!(route(&settings, &pending, wrong.0, wrong.1, false).is_none());
+            for changed in [
+                Settings {
+                    private_mode: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    pause_on_input: false,
+                    ..settings.clone()
+                },
+                Settings {
+                    voice_approvals: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    mic_on: true,
+                    ..settings.clone()
+                },
+                example("openai/test"),
+                example("ollama/cloud-test"),
+            ] {
+                assert!(route(&changed, &pending, on, on, false).is_none());
+            }
+            let background = json!({"dir":"command","type":"set_mode","mode":mode,"background":true}).to_string();
+            assert!(route(&settings, &background, on, on, false).is_none());
+        }
     }
 
     #[test]
