@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [selective Demo Drive and manual review](selective-drive.md),
+See [silent Demo with saved preferences](saved-demo.md),
+[selective Demo Drive and manual review](selective-drive.md),
 the [sensitive action checks](commitment.md),
 the [app notes comparison](notes.md),
 the [local instruction changes and speech setup](local-changes.md),

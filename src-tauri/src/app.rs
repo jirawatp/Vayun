@@ -79,7 +79,7 @@ impl SettingsStore for AppSettings {
 }
 
 #[cfg(all(test, windows))]
-pub(crate) use handoff::ui_demo;
+pub(crate) use handoff::{timed_handoff, ui_demo};
 
 // The remote marker comes from a pending request claimed by the core. It is
 // not a field that the webview or a model can supply on an agent command.
@@ -350,14 +350,41 @@ fn private_drive_app(settings: &Settings, demo: bool, policy: bool) -> Option<&s
     settings.shared_app()
 }
 
+// The legacy simulator disables background input unconditionally and
+// never creates the live voice session that consumes early_start. Those
+// saved preferences are meaningful again as soon as the user leaves Demo.
+// Never change the persisted settings, an actual command or a live task.
+pub(crate) fn inactive_demo_profile(
+    settings: &Settings,
+    fake: bool,
+    policy: bool,
+    live: impl FnOnce() -> bool,
+) -> Option<Settings> {
+    if !cfg!(all(windows, feature = "native-drive"))
+        || policy
+        || !(fake || settings.model.is_demo())
+        || !(settings.background_input || settings.early_start)
+        || settings.private_mode
+        || settings.brain().is_some()
+        || settings.voice_on == Some(true)
+        || settings.voice_approvals
+        || settings.mic_on
+        || live()
+    {
+        return None;
+    }
+    Some(Settings { background_input: false, early_start: false, ..settings.clone() })
+}
+
 fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
     let core = app.state::<Core>();
     let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
     let demo = demo_from_env();
     let policy = std::env::var_os("VAYUN_TASK_POLICY").is_some();
     if demo || settings.model.is_demo() {
+        let simulator = inactive_demo_profile(&settings, demo, policy, || core.agent.duplex.requested_or_active());
         return demo_drive_profile(
-            &settings,
+            simulator.as_ref().unwrap_or(&settings),
             demo,
             policy,
             std::env::var_os("VAYUN_NATIVE_DEMO_DRIVE").as_deref(),
@@ -424,6 +451,12 @@ fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
     if !defer_bridge(settings, env_fake)
         && !handoff::defer_overlay(settings, env_fake)
         && !defer_dictation(agent, settings, env_fake)
+        && !inactive_demo_profile(
+            settings,
+            env_fake,
+            std::env::var_os("VAYUN_TASK_POLICY").is_some(),
+            || agent.duplex.requested_or_active(),
+        ).is_some_and(|profile| handoff::defer_overlay(&profile, env_fake))
     {
         agent.start(|invocation| has_what_it_needs(settings, invocation));
     }

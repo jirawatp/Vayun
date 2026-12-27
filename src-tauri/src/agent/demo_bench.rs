@@ -103,10 +103,14 @@ fn exercise(drive: bool) {
     let selective = std::env::var_os("VAYUN_BENCH_SELECTIVE").is_some_and(|v| v == "1");
     assert!(!selective || (drive && !portable));
     assert!(!dictation || !portable);
+    let saved = std::env::var_os("VAYUN_BENCH_SAVED_DEMO").is_some_and(|v| v == "1");
+    assert!(!saved || (!drive && !portable && !dictation));
     let mut settings = Settings {
+        background_input: saved,
+        early_start: saved,
         mic_on: dictation,
         voice_source: dictation.then_some(crate::settings::VoiceSource::Dictation),
-        mcp_enabled: drive,
+        mcp_enabled: drive || saved,
         ..Settings::default()
     };
     assert!(settings.model.is_demo() && settings.confirm_all);
@@ -128,6 +132,12 @@ fn exercise(drive: bool) {
             if drive {
                 launch.env.clear();
             }
+            if saved {
+                launch.env.extend([
+                    ("VAYUN_EARLY_START".into(), "1".into()),
+                    ("VAYUN_BACKGROUND_INPUT".into(), "0".into()),
+                ]);
+            }
             launch
         },
         Arc::new(|line| {
@@ -139,6 +149,21 @@ fn exercise(drive: bool) {
     );
     let agent = if portable {
         agent
+    } else if saved {
+        agent.with_handoff(move |command| {
+            assert!(crate::app::timed_handoff(&settings, false, command).is_none());
+            if reference {
+                return None;
+            }
+            let profile = crate::app::inactive_demo_profile(&settings, false, false, || false)
+                .expect("inactive Demo preferences");
+            let launch = crate::app::timed_handoff(&profile, false, command).expect("no timed Demo Handoff");
+            assert!(
+                crate::native_agent::selected(&launch) && launch.env.is_empty() && launch.cwd.as_os_str().is_empty()
+            );
+            assert_eq!(launch.args, ["--native-agent", "--fake", "--ui-demo", "--confirm-all"]);
+            Some(launch)
+        })
     } else if drive {
         agent.with_drive(move || {
             let select = if selective {
@@ -213,7 +238,7 @@ fn exercise(drive: bool) {
             if portable {
                 assert!(crate::portable::allowed(&expected.to_string()));
             }
-            if drive && index == 0 {
+            if (drive || saved) && index == 0 {
                 agent.send_remote(&expected.to_string());
             } else {
                 agent.send(&expected.to_string());
@@ -228,11 +253,12 @@ fn exercise(drive: bool) {
             let active = running.as_ref().expect("missing worker");
             assert!(active.is_up());
             assert!(matches!(
-                (reference, drive, portable, &active.worker),
-                (true, _, false, Worker::Process)
-                    | (false, false, true, Worker::Process)
-                    | (false, true, false, Worker::Drive(_))
-                    | (false, false, false, Worker::UiDemo(_))
+                (reference, drive, portable, saved, &active.worker),
+                (true, _, false, _, Worker::Process)
+                    | (false, false, true, false, Worker::Process)
+                    | (false, true, false, false, Worker::Drive(_))
+                    | (false, false, false, true, Worker::Handoff(_))
+                    | (false, false, false, false, Worker::UiDemo(_))
             ));
         }
     }

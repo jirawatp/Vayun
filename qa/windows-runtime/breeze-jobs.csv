@@ -1,0 +1,7 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T15:58:36,breeze-unit,passed,10,1920,36.1,23.33,1543.7
+2026-12-27T15:59:22,breeze-clippy,passed,10,1920,10.8,11.41,1008.4
+2026-12-27T16:01:55,breeze-suite,passed,10,1920,118.4,105.64,1548.3
+2026-12-27T16:02:43,breeze-demo-python,passed,10,1920,13.2,1.70,97.0
+2026-12-27T16:03:31,breeze-demo-rust,passed,10,1920,12.6,0.92,63.4
+2026-12-27T16:04:07,breeze-format,passed,10,1920,0.5,0.69,45.9

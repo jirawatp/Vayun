@@ -309,6 +309,10 @@ contacts a model or stores a request body. The
 results and resource logs.
 
 The scripted Windows overlay Demo never needs a model or desktop input.
+In a silent Demo, stored background input and early voice preferences
+can remain on disk without starting a driver or voice provider. The
+timed script receives no provider configuration, key or working directory.
+These preferences stay in effect when switching back to a real model.
 The Windows Rust MCP Demo Drive simulator has no capture or input
 capabilities. It returns a scrubbed description of each simulated step to
 the calling client and keeps task-local hashes of targets and simulated

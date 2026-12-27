@@ -40,7 +40,9 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def command(home, variant, host, drive=False, portable=False, dictation=False, selective=False):
+def command(home, variant, host, drive=False, portable=False, dictation=False, selective=False, saved=False):
+    require(not saved or (variant in ("reference", "rust") and not (drive or portable or dictation)),
+            "Saved Demo options require a hosted Handoff simulation")
     require(not selective or (drive and not portable and variant in ("reference", "rust")),
             "--selective requires --drive and a hosted worker")
     # No inherited credentials, user profile, external commands or real driver path.
@@ -65,6 +67,8 @@ def command(home, variant, host, drive=False, portable=False, dictation=False, s
         env["VAYUN_BENCH_DICTATION"] = "1"
     if selective:
         env["VAYUN_BENCH_SELECTIVE"] = "1"
+    if saved:
+        env["VAYUN_BENCH_SAVED_DEMO"] = "1"
     if portable:
         env["VAYUN_BENCH_PORTABLE"] = "1"
     test = "agent::demo_bench::simulated_drive" if drive else TEST
@@ -287,8 +291,8 @@ async def exercise(process, launch, variant, drive=False, selective=False):
                 verified_per_task=verified)
 
 
-async def trial(home, variant, host, drive=False, portable=False, dictation=False, selective=False):
-    cwd, env, argv = command(home, variant, host, drive, portable, dictation, selective)
+async def trial(home, variant, host, drive=False, portable=False, dictation=False, selective=False, saved=False):
+    cwd, env, argv = command(home, variant, host, drive, portable, dictation, selective, saved)
     launch = perf_counter_ns()
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -314,6 +318,8 @@ def main():
     parser.add_argument("--portable", action="store_true", help="Measure the dedicated Rust portable worker")
     parser.add_argument("--drive", action="store_true", help="Use the simulated MCP Drive worker trace")
     parser.add_argument("--selective", action="store_true", help="Use risk-based approval with --drive")
+    parser.add_argument("--saved-demo", action="store_true",
+                        help="Timed remote Demo with saved background input and early speech, both inactive")
     parser.add_argument("--out", type=Path, help="New JSON report path")
     args = parser.parse_args()
     require(sys.platform == "win32", "Windows counters are required")
@@ -332,12 +338,16 @@ def main():
     if args.dictation:
         require(not args.python and not args.portable, "Dictation needs the full app selector")
         default = "dictation-" + default
+    if args.saved_demo:
+        default = f"demo-handoff-saved-{variant}.json"
     path = args.out or BUILD / default
     require(path.parent.is_dir() and path.suffix.lower() == ".json" and not path.exists(),
             "Choose a new JSON report path")
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         result = asyncio.run(trial(Path(tmp), variant, args.reference or args.rust,
-                                   args.drive, args.portable, args.dictation, args.selective))
+                                   args.drive, args.portable, args.dictation, args.selective, args.saved_demo))
+        if args.saved_demo:
+            result.update(trace="timed_demo_handoff", background_input=True, early_start=True)
         if args.dictation:
             result["dictation"] = True
         if args.portable:

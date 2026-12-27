@@ -1,0 +1,163 @@
+{
+  "variant": "reference",
+  "process_create_ms": 9.3817,
+  "ready_ms": 36.0188,
+  "first_request_at_ms": 36.0222,
+  "first_request_ms": {
+    "first_response": 480.4882,
+    "first_step": 481.1833,
+    "done": 4504.9349,
+    "observed_step_ms": [
+      1004.1724,
+      999.1915,
+      986.3304,
+      999.6379
+    ]
+  },
+  "cold_ms": {
+    "first_response": 516.5104,
+    "first_step": 517.2055,
+    "done": 4540.9571000000005,
+    "observed_step_ms": [
+      1004.1724,
+      999.1915,
+      986.3304,
+      999.6379
+    ]
+  },
+  "warm_ms": [
+    {
+      "first_response": 4.8738,
+      "first_step": 5.7589,
+      "done": 4021.8581,
+      "observed_step_ms": [
+        983.5571,
+        985.6167,
+        1000.1381,
+        1014.6149
+      ]
+    },
+    {
+      "first_response": 7.8291,
+      "first_step": 8.5345,
+      "done": 3993.3677,
+      "observed_step_ms": [
+        983.2371,
+        983.9389,
+        982.4373,
+        1000.2901
+      ]
+    }
+  ],
+  "warm_median_ms": {
+    "first_response": 6.35145,
+    "first_step": 7.146699999999999,
+    "done": 4007.6129
+  },
+  "close_ms": 11.184,
+  "snapshots": {
+    "cold": {
+      "processes": 4,
+      "threads": 17,
+      "handles": 511,
+      "cpu_ms": 578.125,
+      "private": 33546240,
+      "ws": 64909312,
+      "peak_ws_sum": 71503872,
+      "peak_commit_sum": 39849984,
+      "read_bytes": 4770868,
+      "write_bytes": 2263,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 2
+    },
+    "warm_1": {
+      "processes": 4,
+      "threads": 17,
+      "handles": 511,
+      "cpu_ms": 593.75,
+      "private": 33546240,
+      "ws": 64913408,
+      "peak_ws_sum": 71507968,
+      "peak_commit_sum": 39849984,
+      "read_bytes": 4772223,
+      "write_bytes": 4490,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 2
+    },
+    "warm_2": {
+      "processes": 4,
+      "threads": 17,
+      "handles": 511,
+      "cpu_ms": 687.5,
+      "private": 33546240,
+      "ws": 64913408,
+      "peak_ws_sum": 71507968,
+      "peak_commit_sum": 39849984,
+      "read_bytes": 4773578,
+      "write_bytes": 6717,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 2
+    }
+  },
+  "cpu_ms": {
+    "cold": 578.125,
+    "warm_1": 15.625,
+    "warm_2": 93.75
+  },
+  "counts": {
+    "command": {
+      "start": 3,
+      "answer": 6
+    },
+    "event": {
+      "thinking": 15,
+      "step": 12,
+      "confirm": 6,
+      "done": 3
+    },
+    "reply": {}
+  },
+  "leftover_processes": 0,
+  "launch_exit_code": 0,
+  "teardown": "Agent restart, job close and child wait",
+  "trace": "timed_demo_handoff",
+  "verified_per_task": {
+    "mode": "act",
+    "steps": [
+      "Reading the window",
+      "Opening the File menu",
+      "Clicking Export",
+      "Checking the saved file"
+    ],
+    "questions_and_buttons": [
+      [
+        "Opening the File menu?",
+        "Opening"
+      ],
+      [
+        "Clicking Export?",
+        "Clicking"
+      ]
+    ],
+    "approval_steps": [
+      2,
+      3
+    ],
+    "summary": "Finished all 4 steps",
+    "step_delay_ms": 1000
+  },
+  "background_input": true,
+  "early_start": true
+}

@@ -550,6 +550,22 @@ fn overlay_settings(core: &Core, fake: bool) -> Settings {
     }
 }
 
+// The previously deferred profiles ran the same timed Python script on
+// either side of the bar. Keep its prompts and hold times for both routes.
+// The ordinary native Handoff still uses its own immediate script.
+fn saved_demo(settings: &Settings, fake: bool, core: &Core) -> Option<Settings> {
+    super::inactive_demo_profile(settings, fake, std::env::var_os("VAYUN_TASK_POLICY").is_some(), || {
+        core.agent.duplex.requested_or_active()
+    })
+}
+
+pub(crate) fn timed_handoff(profile: &Settings, fake: bool, command: &Value) -> Option<Invocation> {
+    if !profile.mcp_enabled || command["type"] != "start" {
+        return None;
+    }
+    ui_demo(profile, fake, command, None)
+}
+
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let route = configured();
     if route == Routing::Legacy {
@@ -568,6 +584,9 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         let fake = demo_from_env();
         let core = overlay.state::<Core>();
         let settings = overlay_settings(&core, fake);
+        if let Some(profile) = saved_demo(&settings, fake, &core) {
+            return ui_demo(&profile, fake, command, pending_mode);
+        }
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
             if preview.is_none() && visual.is_none() {
                 return None;
@@ -589,7 +608,11 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let handle = app.clone();
     agent.with_handoff(move |command| {
         let fake = demo_from_env();
-        let settings = overlay_settings(&handle.state::<Core>(), fake);
+        let core = handle.state::<Core>();
+        let settings = overlay_settings(&core, fake);
+        if let Some(profile) = saved_demo(&settings, fake, &core) {
+            return timed_handoff(&profile, fake, command);
+        }
         let dir = bridge_dir(handle.path().resource_dir().ok());
         select(&dir, &settings, fake, route, command)
     })
@@ -1404,6 +1427,165 @@ mod tests {
             other[field] = value;
             assert!(!visual_request(&other, None, false), "{field}");
         }
+    }
+
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn inactive_demo_preferences_are_local_to_the_script_and_preserve_task_admission() {
+        let mut command = start("act");
+        command["dir"] = json!("command");
+        for (background_input, early_start) in [(true, false), (false, true), (true, true)] {
+            for confirm_all in [false, true] {
+                let saved = Settings {
+                    background_input,
+                    early_start,
+                    confirm_all,
+                    ..example("demo/scripted")
+                };
+                let initial = saved.clone();
+                assert!(!defer_for(&saved, false, Routing::Demo, None, None));
+                assert!(select(Path::new(""), &saved, false, Routing::Demo, &command).is_none());
+                let worker = super::super::inactive_demo_profile(&saved, false, false, || false).unwrap();
+                assert_eq!(saved, initial);
+                assert_eq!(
+                    worker,
+                    Settings {
+                        background_input: false,
+                        early_start: false,
+                        ..initial
+                    }
+                );
+                assert!(defer_for(&worker, false, Routing::Demo, None, None));
+                assert!(!defer_for(&worker, false, Routing::Legacy, None, None));
+                let ui = ui_demo(&worker, false, &command, None).unwrap();
+                let handoff = timed_handoff(&worker, false, &command).unwrap();
+                assert_eq!(ui, handoff);
+                assert!(handoff.env.is_empty() && handoff.cwd.as_os_str().is_empty());
+                assert_eq!(handoff.args.iter().any(|a| a == "--confirm-all"), confirm_all);
+                let drive = super::super::demo_drive_profile(&worker, false, false, None).unwrap();
+                assert!(drive.env.is_empty() && drive.args.iter().any(|a| a == "--demo-drive"));
+                assert!(super::super::demo_drive_profile(&worker, false, false, Some("0".as_ref())).is_none());
+                for key in ["background", "early", "steer"] {
+                    let mut other = command.clone();
+                    other[key] = json!(true);
+                    assert!(timed_handoff(&worker, false, &other).is_none());
+                    assert!(ui_demo(&worker, false, &other, None).is_none());
+                }
+                let disabled = Settings {
+                    mcp_enabled: false,
+                    ..worker
+                };
+                assert!(timed_handoff(&disabled, false, &command).is_none());
+                assert!(super::super::demo_drive_profile(&disabled, false, false, None).is_none());
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn timed_demo_handoff_stops_during_the_first_held_step_without_booting_a_process() {
+        use crate::remote::{Asker, Waiting};
+        use std::time::{Duration, Instant};
+
+        let held = Waiting::default();
+        let now = Instant::now();
+        let id = held
+            .hold(
+                Pending {
+                    request: RemoteAction::RunTask {
+                        text: "sample".into(),
+                        mode: "act".into(),
+                    },
+                    reply: (),
+                    generation: 7,
+                },
+                now,
+            )
+            .unwrap();
+        let mut message = start("act");
+        message["dir"] = json!("command");
+        let line = message.to_string();
+        let result = claim(&line, Some(&id), &held, now, |()| panic!("rejected"));
+        assert!(matches!(result, Asker::Agent(_)));
+        assert!(!held.current(&id, now));
+
+        let (tx, rx) = std::sync::mpsc::channel::<Value>();
+        let agent = Agent::new(
+            || panic!("unexpected process"),
+            std::sync::Arc::new(move |line| tx.send(serde_json::from_str(&line).unwrap()).unwrap()),
+        )
+        .with_capture_source(std::sync::Arc::new(|_, _| panic!("unexpected capture")))
+        .with_handoff(|request| {
+            let saved = Settings {
+                background_input: true,
+                early_start: true,
+                ..example("demo/scripted")
+            };
+            let profile = super::super::inactive_demo_profile(&saved, false, false, || false).unwrap();
+            timed_handoff(&profile, false, request)
+        });
+        let next = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        agent.send_remote(&line);
+        assert_eq!(next()["type"], "thinking");
+        let event = next();
+        assert_eq!(event["type"], "step");
+        assert_eq!(event["n"], 1);
+        assert!(agent.is_busy());
+        agent.send(r#"{"dir":"command","type":"stop","task":"sample"}"#);
+        assert_eq!(next()["type"], "stopped");
+        assert!(!agent.is_busy());
+    }
+
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn saved_preferences_do_not_opt_in_other_profiles() {
+        use super::super::inactive_demo_profile;
+        let demo = Settings {
+            background_input: true,
+            early_start: true,
+            ..example("demo/scripted")
+        };
+        for excluded in [
+            Settings {
+                private_mode: true,
+                ..demo.clone()
+            },
+            Settings {
+                voice_on: Some(true),
+                ..demo.clone()
+            },
+            Settings {
+                voice_approvals: true,
+                ..demo.clone()
+            },
+            Settings {
+                mic_on: true,
+                ..demo.clone()
+            },
+            Settings {
+                task_model: crate::settings::TaskModel::GeminiLive,
+                ..demo.clone()
+            },
+        ] {
+            for forced in [true, false] {
+                assert!(inactive_demo_profile(&excluded, forced, false, || false).is_none());
+            }
+        }
+        assert!(inactive_demo_profile(&demo, false, true, || false).is_none());
+        assert!(inactive_demo_profile(&demo, false, false, || true).is_none());
+        assert!(inactive_demo_profile(&example("demo/scripted"), false, false, || false).is_none());
+        let real = Settings {
+            background_input: true,
+            early_start: true,
+            ..example("ollama/local")
+        };
+        assert!(inactive_demo_profile(&real, false, false, || false).is_none());
+        let forced = inactive_demo_profile(&real, true, false, || false).unwrap();
+        let mut command = start("act");
+        command["dir"] = json!("command");
+        let worker = timed_handoff(&forced, true, &command).unwrap();
+        assert!(worker.env.is_empty() && worker.args.iter().any(|a| a == "--fake"));
+        assert!(timed_handoff(&forced, false, &command).is_none());
     }
 
     #[test]

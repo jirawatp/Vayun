@@ -41,6 +41,17 @@ live confirmation setting. Pausing, changing settings or stopping a task
 interrupts the timer. The separate MCP Handoff Demo retains its own timing.
 The scripted Demo selector cannot start a real local or hosted planner.
 
+Background input for a real driver and early start for live speech are
+inactive in a silent Windows Demo. If either preference was saved, the
+app now uses a temporary worker profile for startup, the bar, Demo Drive
+and Demo Handoff. It keeps both preferences on disk. This applies to a
+Demo model or explicit fake mode, with no private scope, task policy,
+microphone, voice approvals, live voice session or realtime brain.
+A request for background execution, early execution or steering still
+fails the timed script selector. The newly admitted Handoff profiles use
+the timed script with its own prompts. Existing immediate Handoff profiles
+retain their original timing. See the [worker comparison](../qa/windows-runtime/saved-demo.md).
+
 The [Windows speech setup](../src-tauri/src/voice_setup/packaged.rs) now
 checks the worker's paths and dependencies in Rust. The Download button
 streams the existing pinned assets, checks size and SHA-256, and extracts
@@ -521,7 +532,9 @@ worker. No interrupted request or input is retried.
 On Windows builds with `native-drive`, leave `VAYUN_NATIVE_AGENT` and
 `VAYUN_TASK_POLICY` unset. MCP must be enabled. Private mode, background
 input, the microphone, cloud voice, early start and a realtime brain must
-be off. Set `VAYUN_NATIVE_HANDOFF` on the desktop process as follows.
+be off for a real planner. A silent timed Demo can keep the two inactive
+preferences [described above](#windows-setup-and-scripted-tasks). Set
+`VAYUN_NATIVE_HANDOFF` on the desktop process as follows.
 
 | Value | Worker selected for a new eligible task |
 | --- | --- |
