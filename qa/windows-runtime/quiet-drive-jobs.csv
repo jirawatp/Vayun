@@ -1,0 +1,7 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-28T01:31:26,quiet-baseline,passed,10,1920,114.5,113.94,1625.2
+2026-12-28T01:32:36,quiet-before,passed,10,1920,34.0,3.45,103.4
+2026-12-28T01:35:28,quiet-tests,passed,10,1920,98.3,38.97,1598.7
+2026-12-28T01:37:59,quiet-candidate,passed,10,1920,116.7,116.80,1629.0
+2026-12-28T01:39:10,quiet-after,passed,10,1920,30.6,1.58,68.0
+2026-12-28T01:39:46,quiet-verification,passed,10,1920,1.1,1.11,47.8

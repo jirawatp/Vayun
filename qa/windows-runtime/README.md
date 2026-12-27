@@ -1,6 +1,7 @@
 # Windows Phase 1 measurements
 
-See [hourly voice spending](voice-budget.md),
+See [foreground Drive with a saved early speech setting](quiet-drive.md),
+[hourly voice spending](voice-budget.md),
 [the standalone Windows speech libraries](speech-layout.md),
 [checked waits](bar-wait.md), [checked plans on the Windows bar](bar-plan.md),
 [speaking during a reply](voice-playback.md),

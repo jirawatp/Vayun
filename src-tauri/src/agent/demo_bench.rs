@@ -165,7 +165,7 @@ fn exercise(drive: bool) {
             Some(launch)
         })
     } else if drive {
-        agent.with_drive(move || {
+        agent.with_drive(move |_| {
             let select = if selective {
                 crate::app::demo_drive_profile
             } else {

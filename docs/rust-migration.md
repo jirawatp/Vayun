@@ -593,10 +593,20 @@ The optional build switch `-NativeDrive` also selects the compact release
 profile used for [the measurements](../qa/visual-drive/README.md).
 
 The app selects a worker once, when admitting an idle task. MCP must be
-enabled with a configured model. Background input, microphone,
-automatic voice startup, realtime brain, early start and external task policy
-keep their previous routes. Handoff has an independent selection rule.
-The app never replays a rejected or interrupted action through a different backend.
+enabled with a configured model. Background input, microphone, automatic
+voice startup, realtime brain and external task policy keep their previous
+routes. Handoff has an independent selection rule. The app never replays
+a rejected or interrupted action through a different backend.
+
+The [Windows Drive selector](../src-tauri/src/app.rs) now accepts a saved
+**Start while I am still speaking** preference on an ordinary foreground
+MCP task while voice is off. It checks for a pending or active voice
+request before replacing a stale worker and again during admission.
+An explicit early, steering or background command cannot opt in. This
+exception excludes Private mode, Demo, active microphones (including
+Dictation), spoken approvals and realtime planners. The saved option
+still applies when the person turns voice back on. See the
+[offline comparison](../qa/windows-runtime/quiet-drive.md).
 
 On Windows, eligible MCP sessions with the Demo model or `VAYUN_FAKE=1`
 use the Rust simulator with the current confirmation settings. Changing
@@ -783,8 +793,10 @@ Eligible Windows Drive sessions now run both observation and action handling in 
 
 With MCP enabled, [startup and settings reload](../src-tauri/src/app.rs) skip
 bridge preparation when a real model is selected and the microphone, automatic
-voice startup, realtime brain and early start are off. A cold voice-off command
-gets the existing disconnected event in Rust. A bridge that has started handles
+voice startup, realtime brain and early start are off. A Windows build
+with the native Drive selector registered can also defer startup for
+[an inactive early start preference](#windows-foreground-drive).
+A cold voice-off command gets the existing disconnected event in Rust. A bridge that has started handles
 its own teardown, including voice usage. The [task router](../src-tauri/src/agent.rs)
 starts the Python bridge on demand for work that still requires it. It changes
 workers only between tasks.

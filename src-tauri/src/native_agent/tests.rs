@@ -1190,7 +1190,7 @@ fn cold_drive_cannot_touch_the_process_backend_or_skip_point_safety() {
             let _ = tx.send(parse_json(line.as_bytes()).unwrap());
         }),
     )
-    .with_drive(|| {
+    .with_drive(|_| {
         Some(invocation(
             std::path::Path::new("absent"),
             &crate::settings::Settings {
@@ -1227,7 +1227,7 @@ fn private_drive_checks_a_fresh_task_after_an_app_change_without_opening_any_dev
             tx.send(parse_json(line.as_bytes()).unwrap()).unwrap();
         }),
     )
-    .with_drive(move || {
+    .with_drive(move |_| {
         Some(private_drive::launch(
             std::path::Path::new("absent-test-runtime"),
             *picker.lock().unwrap(),

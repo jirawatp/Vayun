@@ -111,7 +111,7 @@ pub struct Agent {
     note_policy: crate::native_agent::NotePolicy,
     captures: Option<crate::native_agent::CaptureSource>,
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
-    drive: Option<Box<dyn Fn() -> Option<Invocation> + Send + Sync>>,
+    drive: Option<Box<dyn Fn(bool) -> Option<Invocation> + Send + Sync>>,
     handoff: Option<Box<Handoff>>,
     overlay: Option<Box<OverlayRoute>>,
     admission: Mutex<Admission>,
@@ -147,9 +147,13 @@ impl Agent {
         }
     }
 
-    /// Choose the Windows foreground backend once at task admission. No
-    /// switching or replay while the current backend owns a live task.
-    pub(crate) fn with_drive(mut self, route: impl Fn() -> Option<Invocation> + Send + Sync + 'static) -> Self {
+    pub(crate) fn has_drive_selector(&self) -> bool {
+        self.drive.is_some()
+    }
+
+    /// The selector may treat saved early speech as idle only for an admitted,
+    /// ordinary MCP request. This fact cannot be supplied by a command field.
+    pub(crate) fn with_drive(mut self, route: impl Fn(bool) -> Option<Invocation> + Send + Sync + 'static) -> Self {
         self.drive = Some(Box::new(route));
         self
     }
@@ -276,12 +280,23 @@ impl Agent {
             return;
         }
         let opening = turns_voice_on(&command);
-        if idle && self.stale.swap(false, Ordering::SeqCst) {
+        let replacing = idle && self.stale.swap(false, Ordering::SeqCst);
+        // Replacing a stale worker clears pending voice state. It must
+        // not make a Drive that arrived during voice startup look silent.
+        let was_live = replacing && kind == "drive" && self.duplex.requested_or_active();
+        if replacing {
             self.replace(opening);
         }
         let route = idle && (opening || starts || kind == "follow_up");
         let mut worker = match kind {
-            "drive" if route => self.drive.as_ref().and_then(|select| select()).map(Worker::Drive),
+            "drive" if route => self.drive.as_ref().and_then(|select| {
+                let silent_mcp = remote
+                    && command["dir"] == "command"
+                    && ["early", "background", "steer"].iter().all(|key| command.get(*key).is_none_or(|v| v == false))
+                    && !was_live
+                    && !self.duplex.requested_or_active();
+                select(silent_mcp)
+            }).map(Worker::Drive),
             "start" | "follow_up" if route && !remote && command["dir"] == "command" => self
                 .overlay
                 .as_ref()
@@ -1018,7 +1033,7 @@ mod handoff_tests {
     #[test]
     fn only_an_admitted_private_drive_can_start_and_revocation_stops_it_once() {
         let (agent, rx) = test_agent(|| panic!("unexpected child process"));
-        let agent = agent.with_drive(|| {
+        let agent = agent.with_drive(|_| {
             Some(crate::native_agent::private_drive::launch(
                 std::path::Path::new("absent"),
                 "Notes",
@@ -1159,7 +1174,7 @@ mod handoff_tests {
     #[test]
     fn handoff_reuses_only_the_same_configuration_and_never_takes_over_drive() {
         let (agent, rx) = test_agent(|| panic!("unexpected process startup"));
-        let agent = agent.with_drive(|| Some(demo())).with_handoff(|command| {
+        let agent = agent.with_drive(|_| Some(demo())).with_handoff(|command| {
             assert_ne!(command["task"], "busy");
             let mut config = demo();
             if command["task"] == "changed" {

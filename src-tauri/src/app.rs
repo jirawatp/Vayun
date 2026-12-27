@@ -52,6 +52,8 @@ const ESCAPE: &str = "Escape";
 
 #[cfg(all(test, windows, feature = "native-drive"))]
 mod drive_bench;
+#[cfg(all(test, windows, feature = "native-drive"))]
+mod quiet_drive_tests;
 mod handoff;
 mod scope_epoch;
 #[cfg(all(windows, feature = "portable-demo"))]
@@ -184,12 +186,15 @@ pub(crate) fn background_input_env(windows: bool, enabled: bool) -> Option<(Stri
 /// In MCP mode the Rust server can answer discovery and status on its own.
 /// Speech and explicit preloading still need the bridge before the first task.
 fn defer_bridge(settings: &Settings, env_fake: bool) -> bool {
+    !settings.early_start && mcp_without_voice(settings, env_fake)
+}
+
+fn mcp_without_voice(settings: &Settings, env_fake: bool) -> bool {
     settings.mcp_enabled
         && !env_fake
         && !settings.model.is_demo()
         && settings.brain().is_none()
         && !settings.mic_on
-        && !settings.early_start
         && settings.voice_on != Some(true)
 }
 
@@ -378,7 +383,29 @@ pub(crate) fn inactive_demo_profile(
     Some(Settings { background_input: false, early_start: false, ..settings.clone() })
 }
 
-fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
+// Early start applies to a live spoken instruction. It is not needed to
+// drive a foreground task submitted over MCP while voice is entirely off.
+// This does not change the profile used by Handoff, Private mode or the bar.
+fn dormant_early_start(settings: &Settings, demo: bool, policy: bool) -> bool {
+    cfg!(all(windows, feature = "native-drive"))
+        && settings.early_start
+        && !settings.voice_approvals
+        && !settings.private_mode
+        && !settings.background_input
+        && !policy
+        && mcp_without_voice(settings, demo)
+}
+
+fn defer_dormant_drive(agent: &Agent, settings: &Settings, fake: bool) -> bool {
+    // The selector is registered only if the Windows build, Drive switch
+    // and native Agent override permit it. A rollback keeps its old startup.
+    settings.early_start
+        && agent.has_drive_selector()
+        && dormant_early_start(settings, fake, std::env::var_os("VAYUN_TASK_POLICY").is_some())
+        && !agent.duplex.requested_or_active()
+}
+
+fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
     let core = app.state::<Core>();
     let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
     let demo = demo_from_env();
@@ -396,16 +423,18 @@ fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
         let dir = bridge_dir(app.path().resource_dir().ok());
         return Some(crate::native_agent::private_drive::launch(&dir, name));
     }
-    foreground_launch(&settings, demo, policy, || bridge_dir(app.path().resource_dir().ok()))
+    let silent = silent_mcp && (!settings.early_start || !core.agent.duplex.requested_or_active());
+    foreground_launch(&settings, demo, policy, silent, || bridge_dir(app.path().resource_dir().ok()))
 }
 
 fn foreground_launch(
     settings: &Settings,
     demo: bool,
     policy: bool,
+    silent_mcp: bool,
     directory: impl FnOnce() -> PathBuf,
 ) -> Option<Invocation> {
-    if !foreground_drive(settings, demo, policy) {
+    if !(foreground_drive(settings, demo, policy) || (silent_mcp && dormant_early_start(settings, demo, policy))) {
         return None;
     }
     let dir = directory();
@@ -460,6 +489,7 @@ fn prepare_bridge(agent: &Agent, settings: &Settings, env_fake: bool) {
     // Check before Agent::start constructs an invocation and looks up credentials.
     // Agent::send reads current settings and starts the bridge on first use.
     if !defer_bridge(settings, env_fake)
+        && !defer_dormant_drive(agent, settings, env_fake)
         && !handoff::defer_overlay(settings, env_fake, || agent.duplex.requested_or_active())
         && !defer_dictation(agent, settings, env_fake)
         && !inactive_demo_profile(
@@ -2927,7 +2957,7 @@ pub fn run() {
                 && native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
             {
                 let drive_handle = handle.clone();
-                let agent = agent.with_drive(move || drive_invocation(&drive_handle));
+                let agent = agent.with_drive(move |silent_mcp| drive_invocation(&drive_handle, silent_mcp));
                 if std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1") {
                     let owner = handle.clone();
                     agent.with_capture_source(Arc::new(move |task, step| {
@@ -3349,7 +3379,7 @@ mod tests {
             }),
         )
         .with_capture_source(Arc::new(|_, _| panic!("no live frames in Demo")))
-        .with_drive(|| {
+        .with_drive(|_| {
             let demo = Settings { mcp_enabled: true, ..Settings::default() };
             scripted_drive(&demo, false, false, None)
         });

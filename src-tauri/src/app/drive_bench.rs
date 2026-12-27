@@ -88,8 +88,8 @@ fn quiet_drive() {
     );
     let saved = settings.clone();
     let agent = agent
-        .with_drive(move || {
-            let launch = foreground_launch(&saved, false, false, || PathBuf::from("absent"));
+        .with_drive(move |silent| {
+            let launch = foreground_launch(&saved, false, false, silent, || PathBuf::from("absent"));
             assert_eq!(launch.is_none(), reference);
             if let Some(config) = &launch {
                 assert!(crate::native_agent::selected(config) && config.env.is_empty());
