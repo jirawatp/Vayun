@@ -21,7 +21,6 @@ use crate::backend::Invocation;
 use crate::bar_spot::SpotFile;
 use crate::esc_esc::EscEsc;
 use crate::focus::{system_focus, SystemFocus};
-use crate::doctor::Options;
 use crate::hands::{self, Hands, Received};
 use crate::history::{History, HistoryEntry};
 use crate::key_hold::{self, KeyLine};
@@ -1347,9 +1346,9 @@ impl LocalModelAnswer {
     }
 }
 
-/// Whether the fast local model is on, or why not, for Settings: the `--doctor` check's line, from the bridge's
-/// own checks. Answered to this window only: MCP clients never get it. The probe starts the bridge's Python and
-/// takes several seconds, so it runs off the async threads, one at a time, and its answer is kept for a minute.
+/// Only Settings receives this answer. The standard Windows bundle can
+/// report missing local dependencies directly. A full probe may still take
+/// seconds, so check off the async threads and keep the result for a minute.
 #[tauri::command]
 async fn local_model_status(app: AppHandle) -> serde_json::Value {
     let mut last = LOCAL_MODEL_LAST.lock().await;
@@ -1360,8 +1359,7 @@ async fn local_model_status(app: AppHandle) -> serde_json::Value {
     }
     let dir = bridge_dir(app.path().resource_dir().ok());
     let line = tauri::async_runtime::spawn_blocking(move || {
-        let probe = crate::doctor::probe(&dir, &settings.model, Vec::new(), Options::default(), background);
-        crate::doctor::local_model_line(&probe, dir.join(".venv").is_dir())
+        crate::doctor::settings_local_model(&dir, &settings.model, background)
     })
     .await;
     match line {
@@ -2578,7 +2576,15 @@ pub fn run() {
                 && native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
             {
                 let drive_handle = handle.clone();
-                agent.with_drive(move || drive_invocation(&drive_handle))
+                let agent = agent.with_drive(move || drive_invocation(&drive_handle));
+                if std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1") {
+                    let owner = handle.clone();
+                    agent.with_capture_source(Arc::new(move |task, step| {
+                        owner.state::<Core>().pending_steps.lock().unwrap().get(step)?.capture_lease(task, step)
+                    }))
+                } else {
+                    agent
+                }
             } else {
                 agent
             };

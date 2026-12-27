@@ -1,0 +1,13 @@
+running 2 tests
+test doctor::settings_bench::measure_packaged_settings ... settings warm median_us=2204 p95_us=4044
+settings after first_us=3661 digest=[bf, 74, c2, 13, 1e, 93, 71, 80, 6a, 28, 31, 39, e9, a6, 53, ec, c6, 37, 7a, da, 8f, ca, d0, e5, 6c, 80, 5e, ee, 92, e, ef, 12]
+ok
+test native_agent::desktop::frame_bench::measure_local_frame_processing ... fixture cold_us=2523 bytes=129200
+uncached_snapshots median_us=8123 p95_us=11565 encoded_bytes=491572 ocr_input_bytes=368675
+cached_snapshots median_us=6099 p95_us=12262 encoded_bytes=491572 ocr_input_bytes=239475
+single_image median_us=1274 p95_us=2712 encoded_bytes=172268 ocr_input_bytes=0
+single_read median_us=1256 p95_us=2033 encoded_bytes=172268 ocr_input_bytes=0
+stream median_us=5202 p95_us=10480 encoded_bytes=172268 ocr_input_bytes=129200
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 643 filtered out; finished in 1.29s

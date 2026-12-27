@@ -1,0 +1,3 @@
+{"type":"hello","cancel_capture":true}
+{"type":"step","task":"t6","id":"s1","title":"Look","code":"computer.app('Display').read(view='image')","cancel_capture":true}
+{"type":"cancel_capture","task":"t6","id":"s1"}

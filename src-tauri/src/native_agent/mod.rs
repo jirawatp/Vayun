@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
 const MAX_COMMAND: usize = 256 * 1024;
+pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
 
 /// Build this configuration before any interpreter discovery, provider key
 /// lookup or voice setup. An in-process invocation has no child program.
@@ -92,6 +93,15 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
+        Self::start_scoped(launch, emit, on_exit, None)
+    }
+
+    pub(crate) fn start_scoped(
+        launch: &Invocation,
+        emit: impl Fn(String) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+        captures: Option<CaptureSource>,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Message>(16);
         let closed = Arc::new(AtomicBool::new(false));
         let done = closed.clone();
@@ -103,6 +113,7 @@ impl Backend {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 let mut engine = session::Engine::new(config, emit);
+                engine.captures = captures;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {

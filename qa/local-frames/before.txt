@@ -1,0 +1,8 @@
+running 2 tests
+test doctor::settings_bench::measure_packaged_settings ... settings before first_us=10013482 digest=[bf, 74, c2, 13, 1e, 93, 71, 80, 6a, 28, 31, 39, e9, a6, 53, ec, c6, 37, 7a, da, 8f, ca, d0, e5, 6c, 80, 5e, ee, 92, e, ef, 12]
+ok
+test native_agent::desktop::frame_bench::measure_local_frame_processing ... fixture cold_us=3107 bytes=129200
+snapshots median_us=8638 p95_us=9324 encoded_bytes=491572 ocr_input_bytes=368675
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 630 filtered out; finished in 10.45s

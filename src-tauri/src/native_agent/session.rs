@@ -30,6 +30,8 @@ const INTERRUPTED: &str = "Interrupted. Check the window before continuing.";
 const NO_KEY: &str = "The selected cloud model needs an API key.";
 
 struct Operation {
+    // Bound to this exact prompt. A later flag change cannot expand it.
+    stream: Option<Arc<AtomicBool>>,
     id: Option<String>,
     data: Value,
     title: String,
@@ -100,6 +102,7 @@ pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
 }
 
 pub(super) struct Engine<F> {
+    pub(super) captures: Option<super::CaptureSource>,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -117,6 +120,7 @@ impl<F: Fn(String)> Engine<F> {
         let fake = invocation.args.iter().any(|v| v == "--fake");
         let private = invocation.args.iter().any(|v| v == "--private-app");
         Self {
+            captures: None,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             invocation,
@@ -535,6 +539,7 @@ impl<F: Fn(String)> Engine<F> {
         *next += 1;
         let reads = matches!(n, 0 | 3);
         let op = Operation {
+            stream: None,
             id: None,
             data: if reads {
                 json!({"version":1,"kind":"read"})
@@ -633,6 +638,7 @@ impl<F: Fn(String)> Engine<F> {
                 return true;
             }
             let op = Operation {
+                stream: None,
                 id: Some(id.into()),
                 data,
                 title,
@@ -726,6 +732,23 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         let title = format!("Foreground window · {kind}");
+        let stream = if kind == READ
+            && task.drive()
+            && task.mode == "act"
+            && !self.fake
+            && !self.private
+            && input_monitor::armed()
+            && data["app"].as_str().is_some_and(|name| !name.trim().is_empty())
+        {
+            self.captures
+                .as_ref()
+                .and_then(|source| source(&task.id, id.as_deref()?))
+        } else {
+            None
+        };
+        if stream.as_ref().is_some_and(|revoked| revoked.load(Ordering::Acquire)) {
+            return self.refuse(task, id.as_deref(), INTERRUPTED);
+        }
         let question = if kind == LIST {
             "Share the foreground app name with the MCP client?".into()
         } else if read && task.drive() {
@@ -736,7 +759,11 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 _ => "the window image",
             };
-            format!("Capture {target} and share {share} with the MCP client?")
+            if stream.is_some() {
+                format!("Capture up to 3 local frames of {target} within 3 seconds? Share only {share} from the last frame with the MCP client.")
+            } else {
+                format!("Capture {target} and share {share} with the MCP client?")
+            }
         } else if read {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
@@ -748,14 +775,31 @@ impl<F: Fn(String)> Engine<F> {
         if question.len() > 4096 {
             return self.refuse(task, id.as_deref(), INVALID);
         }
-        self.confirmation(task, Approval::Operation(Operation { id, data, title, code }), question)
+        self.confirmation(
+            task,
+            Approval::Operation(Operation {
+                stream,
+                id,
+                data,
+                title,
+                code,
+            }),
+            question,
+        )
     }
 
     fn execute(&mut self, task: &mut Task, op: Operation, cancelled: &Arc<AtomicBool>) -> bool {
         let id = op.id.as_deref();
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
-        if interrupted(cancelled) || self.private {
+        let approved = Instant::now();
+        if interrupted(cancelled)
+            || self.private
+            || op
+                .stream
+                .as_ref()
+                .is_some_and(|flag| !input_monitor::armed() || flag.load(Ordering::Acquire))
+        {
             return self.refuse(task, id, INTERRUPTED);
         }
         if let Route::Model(planner) = &task.route {
@@ -782,10 +826,17 @@ impl<F: Fn(String)> Engine<F> {
             ])
         } else {
             let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
-            driver.perform(&op.data, cancelled)
+            driver.perform(
+                &op.data,
+                op.stream.as_ref().map(|flag| (approved, flag.clone())),
+                cancelled,
+            )
         };
         if interrupted(cancelled) {
             return self.interrupted_result(task, id);
+        }
+        if op.stream.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return self.refuse(task, id, INTERRUPTED);
         }
         let mut content = match result {
             Ok(content) => content,

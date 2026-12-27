@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+mod capture;
 mod forms;
 pub(crate) use forms::Form;
 mod status;
@@ -498,14 +499,22 @@ struct Client {
     stream: TcpStream,
     writing: Mutex<()>,
     form: Mutex<Option<forms::Pending>>,
+    captures: Option<Mutex<capture::Slot>>,
 }
 
 impl Client {
+    fn revoke_captures(&self) {
+        if let Some(slot) = &self.captures {
+            slot.lock().unwrap().close();
+        }
+    }
+
     fn send(&self, line: &str) -> bool {
         let _writing = self.writing.lock().unwrap();
         let mut stream = &self.stream;
         if write_frame(&mut stream, line).is_err() {
             // A partial frame is unusable. Wake the reader and stop accepting requests.
+            self.revoke_captures();
             let _ = stream.shutdown(Shutdown::Both);
             return false;
         }
@@ -532,7 +541,7 @@ fn write_frame(writer: &mut impl Write, line: &str) -> std::io::Result<()> {
 
 /// An outstanding reply must not keep a disconnected client's socket alive.
 #[derive(Clone)]
-pub struct Reply(Weak<Client>, Option<String>);
+pub struct Reply(Weak<Client>, Option<String>, Option<Arc<capture::Lease>>);
 
 impl Reply {
     pub fn send(&self, line: &str) {
@@ -571,12 +580,22 @@ impl RemoteHub {
         token: String,
         on_action: impl Fn(RemoteAction, Reply) + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        let captures = cfg!(windows) && std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1");
+        Self::start_with_capture(token, captures, on_action)
+    }
+
+    fn start_with_capture(
+        token: String,
+        captures: bool,
+        on_action: impl Fn(RemoteAction, Reply) + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let clients: Clients = Arc::default();
         let closed = Arc::new(AtomicBool::new(false));
         let hub = Hub {
             token,
+            captures,
             clients: clients.clone(),
             closed: closed.clone(),
             on_action: Arc::new(on_action),
@@ -654,6 +673,7 @@ impl Drop for RemoteHub {
         let mut clients = self.clients.lock().unwrap();
         self.closed.store(true, Ordering::SeqCst);
         for client in clients.drain(..) {
+            client.revoke_captures();
             let _ = client.stream.shutdown(Shutdown::Both);
         }
         drop(clients);
@@ -665,6 +685,7 @@ impl Drop for RemoteHub {
 #[derive(Clone)]
 struct Hub {
     token: String,
+    captures: bool,
     clients: Clients,
     closed: Arc<AtomicBool>,
     on_action: Arc<dyn Fn(RemoteAction, Reply) + Send + Sync>,
@@ -672,7 +693,12 @@ struct Hub {
 
 impl Hub {
     fn serve(&self, stream: TcpStream) {
-        let client = Arc::new(Client { stream, writing: Mutex::new(()), form: Mutex::default() });
+        let client = Arc::new(Client {
+            stream,
+            writing: Mutex::new(()),
+            form: Mutex::default(),
+            captures: self.captures.then(Mutex::default),
+        });
         let stream = &client.stream;
         let mut reader = BufReader::new(stream);
         if !self.logs_in(stream, &mut reader) {
@@ -684,7 +710,8 @@ impl Hub {
         let _ = stream.set_nodelay(true);
         {
             let mut clients = self.clients.lock().unwrap();
-            if self.closed.load(Ordering::SeqCst) || !client.send(HELLO) {
+            let greeting = if self.captures { capture::HELLO } else { HELLO };
+            if self.closed.load(Ordering::SeqCst) || !client.send(greeting) {
                 return;
             }
             clients.push(client.clone());
@@ -698,11 +725,23 @@ impl Hub {
                 client.receive_form(&value);
                 continue;
             }
+            if value["type"] == "cancel_capture" {
+                if let Some(slot) = &client.captures {
+                    slot.lock().unwrap().cancel(&value);
+                }
+                continue;
+            }
+            let cancellable = value["cancel_capture"] == true;
             let form = forms::call_of(&value);
             if let Some(action) = action_from(value) {
-                (self.on_action)(action, Reply(Arc::downgrade(&client), form));
+                let lease = match (&client.captures, &action) {
+                    (Some(slot), RemoteAction::Step { task, id, .. }) => slot.lock().unwrap().step(task, id, cancellable),
+                    _ => None,
+                };
+                (self.on_action)(action, Reply(Arc::downgrade(&client), form, lease));
             }
         }
+        client.revoke_captures();
         client.form.lock().unwrap().take();
         // Idle hubs may never broadcast again. Reclaim the exact connection at EOF.
         self.clients.lock().unwrap().retain(|other| !Arc::ptr_eq(other, &client));

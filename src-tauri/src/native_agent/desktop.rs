@@ -20,6 +20,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, &'static str>;
+type StreamApproval = Option<(std::time::Instant, Arc<AtomicBool>)>;
 
 pub(super) struct Desktop {
     #[cfg(windows)]
@@ -151,13 +152,17 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
-    pub(super) fn perform(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+    pub(super) fn perform(&mut self, _: &Value, _: StreamApproval, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
         Err("This native desktop adapter requires Windows.")
     }
 }
 
+#[cfg(all(test, windows))]
+mod frame_bench;
 #[cfg(any(windows, test))]
 mod protocol;
+#[cfg(any(windows, test))]
+mod stream;
 #[cfg(any(windows, test))]
 mod visual;
 #[cfg(windows)]
@@ -246,7 +251,12 @@ impl Desktop {
         self.driver.as_mut().ok_or(STALE)
     }
 
-    pub(super) fn perform(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+    pub(super) fn perform(
+        &mut self,
+        action: &Value,
+        stream: StreamApproval,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<Value>> {
         // No retry on partial/unknown dispatch. Each input consumes a read,
         // even on validation failure or cancellation.
         let seen = self.seen.take();
@@ -261,11 +271,14 @@ impl Desktop {
             action
         };
         let parsed = Action::parse(action)?;
+        if stream.is_some() && !matches!(parsed, Action::Read(Some(_))) {
+            return Err(STALE);
+        }
         let result = match parsed {
             Action::List => Ok(vec![json!({"type":"text", "text":format!(
                 "Only the foreground application is available: {}", Foreground::get()?.app
             )})]),
-            Action::Read(app) => self.read(Foreground::get()?, app, action, seen, cancelled),
+            Action::Read(app) => self.read(Foreground::get()?, app, action, seen, stream, cancelled),
             Action::Write(app, input) => {
                 let previous = seen.ok_or("Input requires a fresh approved window read.")?;
                 if previous.app.as_deref() != app {
@@ -291,16 +304,36 @@ impl Desktop {
         app: Option<&str>,
         data: &Value,
         previous: Option<Observation>,
+        stream: StreamApproval,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
+        let scope = stream
+            .map(|(approved, revoked)| driver::CaptureScope::new(approved, revoked, &window))
+            .transpose()?;
         let driver = self.connect(cancel)?;
-        let binding = driver.resolve(&window, app, cancel)?;
-        window.check()?;
-        let captured = Instant::now();
-        let (image, png) = driver.capture(&binding, cancel)?;
-        window.check()?;
-        window.check_geometry(&image)?;
-        check_cancel(cancel)?;
+        let (binding, latest) = driver.scoped(scope.clone(), |driver| {
+            let binding = driver.resolve(&window, app, cancel)?;
+            let latest = stream::sample(
+                scope.is_some(),
+                || {
+                    window.check()?;
+                    let frame = driver.capture(&binding, cancel)?;
+                    window.check()?;
+                    window.check_geometry(&frame.image)?;
+                    Ok(frame)
+                },
+                || {
+                    check_cancel(cancel)?;
+                    if let Some(scope) = &scope {
+                        scope.active()?;
+                    }
+                    super::input_monitor::before_dispatch()
+                },
+            )?;
+            Ok((binding, latest))
+        })?;
+        let captured = latest.captured;
+        let protocol::Frame { image, png, bytes } = latest.frame;
         if !self.document.as_ref().is_some_and(|last| last.same_document(&window)) {
             self.serial = self.serial.checked_add(1).ok_or(STALE)?;
             self.document = Some(window.clone());
@@ -326,8 +359,6 @@ impl Desktop {
                     .and_then(|p| p.lines);
                 let scan = cached.map_or_else(
                     || {
-                        use base64::{engine::general_purpose::STANDARD, Engine};
-                        let bytes = STANDARD.decode(&png).map_err(|_| STALE)?;
                         let size = [width, height];
                         visual::Index::new(super::ocr::lines(&bytes, size)?, size)
                     },
@@ -355,6 +386,7 @@ impl Desktop {
             let [left, top, w, h] = image.rect;
             format!("Foreground app {}. Window image {width} x {height}. Desktop rectangle ({left}, {top}), {w} x {h}. Use absolute desktop pixels, or read with an app name first. Read again after input.",window.app)
         };
+        drop(bytes);
         check_cancel(cancel)?;
         window.check()?;
         Image::fresh(captured)?;
@@ -394,7 +426,7 @@ impl Desktop {
             return Err("The window binding changed since the approved read. Read it again.");
         }
         guard.check_window()?;
-        let (image, _) = driver.capture(&target, cancel)?;
+        let image = driver.capture(&target, cancel)?.image;
         if !image.matches(&seen.image) {
             return Err("Window pixels or geometry changed since the approved read. Read it again.");
         }

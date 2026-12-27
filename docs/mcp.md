@@ -146,6 +146,29 @@ through `run_task` can take a few extra seconds. With the microphone, cloud voic
 speech or a streaming task model enabled, Vayun keeps the usual early setup for voice.
 Changing MCP during a task leaves the running bridge in place.
 
+### Local frame streaming on Windows
+
+The native Drive preview offers a short stream for a named foreground
+window. It is off by default. Start a reviewed development build with
+`VAYUN_LOCAL_FRAME_STREAM=1` in the desktop environment, enable pause
+on manual input and connect a fresh, matching MCP client. Use Act mode
+with `observe` and an explicit app name. The permission question must
+name the window, the three-frame limit and what the client receives.
+
+One approval covers up to three local captures within three seconds.
+Requests are spaced at least 250 ms apart. Two consecutive matching PNGs
+end the burst early. The client receives only the requested output from
+the last complete frame. An animated window can still be changing at
+that point. Check the expected result before acting. Every input still
+requires a new safety check and consumes its observation.
+
+The preview requires both ends of the desktop connection to support
+cancellation of an individual read. An older client, an unnamed read,
+Dry, Guide or disabled manual-input monitoring keeps the single capture.
+Remove the environment flag and relaunch to turn the preview off.
+See [privacy](privacy.md#optional-rust-agent-on-windows) and
+[the offline measurements](../qa/local-frames/README.md).
+
 ### Handing off to the Windows app
 
 On Windows, `run_task` with the Demo model can run in Rust in Act, Dry and

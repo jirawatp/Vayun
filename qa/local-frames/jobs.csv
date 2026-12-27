@@ -1,0 +1,17 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T08:50:17,lark-optin-release,passed,10,1920,224.8,179.39,1547.5
+2026-12-27T08:54:30,lark-nsis,passed,10,1920,252.2,242.23,232.4
+2026-12-27T08:55:49,lark-install,passed,10,1920,73.9,64.14,62.9
+2026-12-27T08:56:52,lark-installed,passed,10,1920,0.7,0.94,56.4
+2026-12-27T08:57:22,reed-before-compile,passed,10,1920,24.3,15.45,1297.3
+2026-12-27T08:58:05,reed-before,passed,10,1920,41.6,28.72,664.2
+2026-12-27T09:00:54,reed-after-compile,passed,10,1920,16.8,17.03,1371.0
+2026-12-27T09:01:08,reed-after,passed,10,1920,12.4,9.50,46.0
+2026-12-27T09:02:39,reed-core,passed,10,1920,89.9,44.45,1332.7
+2026-12-27T09:06:47,reed-fmt,passed,10,1920,1.0,1.16,44.4
+2026-12-27T09:09:33,reed-final-suite,passed,10,1920,147.0,81.22,1442.4
+2026-12-27T09:12:26,reed-reviewed-suite,passed,10,1920,155.4,70.86,1336.3
+2026-12-27T09:12:52,reed-extra,passed,10,1920,24.7,15.20,878.7
+2026-12-27T09:12:59,reed-after-compile,passed,10,1920,4.1,3.17,123.9
+2026-12-27T09:16:30,reed-after,passed,10,1920,16.5,13.09,46.6
+2026-12-27T09:17:07,reed-bins,passed,10,1920,24.7,15.84,872.6

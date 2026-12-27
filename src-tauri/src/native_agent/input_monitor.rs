@@ -60,6 +60,25 @@ fn arm(active: bool) {
     }
 }
 
+pub(super) fn armed() -> bool {
+    matches!(PHASE.get(), Phase::Armed(_))
+}
+
+/// The pipe writer has no thread-local monitor. Only allow it to compare
+/// the desktop's input counter with the tick approved by the worker.
+#[cfg(windows)]
+pub(super) fn observed_tick() -> Option<u32> {
+    match PHASE.get() {
+        Phase::Armed(tick) => Some(tick),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn unchanged(tick: u32) -> bool {
+    last_input() == Some(tick)
+}
+
 pub(super) fn interrupted() -> bool {
     let changed = match PHASE.get() {
         Phase::Off => false,

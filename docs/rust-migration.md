@@ -360,15 +360,21 @@ inference server and cannot predict the response time of the OpenAI Decisions
 API. The current Vayun [vision route](../src-tauri/src/remote/vision.rs) binds each image to a task and an
 observation and consumes it once. It has no equivalent persistent inference session.
 
-For a future Windows experiment, let the capture worker replace one pending local frame
-while Codex plans or an approved decision is in flight. Bind capture time, sequence,
-window identity and a settings revision to the frame. Require a frame captured after
-the last acknowledged input, discard incompatible results and wait for a verified
-postcondition before continuing. Keep at most one decision in flight. Stop collection
-on pause, loss of consent or task end. Keep Codex in charge of plans and limit the
-adviser to the supplied choices. Measure idle CPU, peak memory, frame age at action,
-bytes shared, and p95 time to a verified result. This proposal enables no new capture,
-provider traffic or persistent storage. The [upstream research setup](https://github.com/Pranjal2041/FlashCUA/blob/main/live/README.md#L128-L134)
+The [first Windows experiment](mcp.md#local-frame-streaming-on-windows)
+samples the approved window during one read. Rust owns pacing, validation,
+revocation and selection of the latest complete frame. The existing C#
+driver supplies the PNGs. The [private socket fixture](../protocol/mcp-frame.jsonl)
+negotiates cancellation support. The desktop pins each approval to the
+requesting connection, task and step. The indicator only enables cancellation.
+A separate user prompt grants access. The writer rechecks the window,
+the manual input counter, cancellation and the absolute capture deadline.
+A subsequent input must still pass an independent fresh capture check.
+The original shared-memory area helper remains in the Python agent.
+
+Capturing while Codex plans would require a separate scope and consent.
+Keep at most one decision in flight. Measure idle CPU, peak memory, frame
+age at action, bytes shared and p95 time to a verified result. The
+[upstream research setup](https://github.com/Pranjal2041/FlashCUA/blob/main/live/README.md#L128-L134)
 uses different connectivity and recording defaults.
 
 Compare snapshots and local change detection on identical sequences. Include a delayed dialog,

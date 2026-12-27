@@ -295,8 +295,27 @@ pub(super) struct Image {
     hash: [u8; 32],
 }
 
+pub(super) struct Frame {
+    pub(super) image: Image,
+    pub(super) png: String,
+    pub(super) bytes: Vec<u8>,
+}
+
 impl Image {
-    pub(super) fn decode(mut response: Value, target: &Value) -> Result<(Self, String)> {
+    #[cfg(test)]
+    pub(super) fn decode(response: Value, target: &Value) -> Result<(Self, String)> {
+        let Frame { image, png, .. } = Self::unpack(response, target)?;
+        Ok((image, png))
+    }
+
+    pub(super) fn successor_of(&self, previous: &Self) -> bool {
+        self.capture != previous.capture
+            && self.width == previous.width
+            && self.height == previous.height
+            && self.rect == previous.rect
+    }
+
+    pub(super) fn unpack(mut response: Value, target: &Value) -> Result<Frame> {
         let image = &response["image"];
         let coords = &response["coordinates"];
         if response["kind"] != "capture"
@@ -359,8 +378,8 @@ impl Image {
         }
         let mut hash = [0u8; 32];
         hash.copy_from_slice(digest(&SHA256, &decoded).as_ref());
-        Ok((
-            Self {
+        Ok(Frame {
+            image: Self {
                 capture,
                 width,
                 height,
@@ -368,7 +387,8 @@ impl Image {
                 hash,
             },
             png,
-        ))
+            bytes: decoded,
+        })
     }
 
     pub(super) fn fresh(captured: Instant) -> Result<()> {

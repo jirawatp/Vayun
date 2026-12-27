@@ -2,7 +2,7 @@
 //! raw MCP payloads, retry on timeout, or desktop-wide screenshot method.
 use super::{
     check_cancel,
-    protocol::{binding, confirmed, token, Image, INVALID, MAX_DIMENSION},
+    protocol::{binding, confirmed, token, Frame, Image, INVALID, MAX_DIMENSION},
     win32::{Foreground, Guard},
     Result,
 };
@@ -27,7 +27,54 @@ const BLOCKED: &str = "Window, focus or input state changed before dispatch. No 
 const MAX_LINE: usize = 12 * 1024 * 1024;
 const TIMEOUT_MS: u64 = 6_000;
 
+/// Lifetime of one consent. Keep the same bound through resolution, begin,
+/// capture and cleanup. The writer checks it again at the pipe boundary.
+pub(super) struct CaptureScope {
+    until: Instant,
+    revoked: Arc<AtomicBool>,
+    tick: u32,
+    window: Foreground,
+}
+
+impl CaptureScope {
+    pub(super) fn new(approved: Instant, revoked: Arc<AtomicBool>, window: &Foreground) -> Result<Arc<Self>> {
+        let scope = Arc::new(Self {
+            until: approved + super::stream::WINDOW,
+            revoked,
+            tick: super::super::input_monitor::observed_tick().ok_or(BLOCKED)?,
+            window: window.clone(),
+        });
+        scope.active()?;
+        Ok(scope)
+    }
+
+    pub(super) fn active(&self) -> Result<()> {
+        check_cancel(&self.revoked)?;
+        if Instant::now() >= self.until {
+            return Err(super::stream::TIMEOUT);
+        }
+        Ok(())
+    }
+
+    fn verify(&self) -> Result<()> {
+        self.active()?;
+        self.window.check()?;
+        if !super::super::input_monitor::unchanged(self.tick) {
+            return Err(BLOCKED);
+        }
+        self.active()
+    }
+}
+
+fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result<(u64, Instant)> {
+    let limit = start + Duration::from_millis(max_ms);
+    let deadline = until.map_or(limit, |end| end.min(limit));
+    let ms = deadline.saturating_duration_since(start).as_millis() as u64;
+    (ms > 0).then_some((ms, deadline)).ok_or(super::stream::TIMEOUT)
+}
+
 struct Packet {
+    capture: Option<Arc<CaptureScope>>,
     line: Vec<u8>,
     guard: Option<Guard>,
     cancel: Option<Arc<AtomicBool>>,
@@ -35,6 +82,7 @@ struct Packet {
 }
 
 pub(super) struct Driver {
+    scope: Option<Arc<CaptureScope>>,
     // Closing this job kills our driver and its private helpers, including on
     // a stuck pipe or worker crash. No route here launches user applications.
     _job: OwnedHandle,
@@ -56,6 +104,9 @@ fn write_loop(
         let sent = (|| {
             if let Some(guard) = packet.guard {
                 guard.check().map_err(|_| BLOCKED)?;
+            }
+            if let Some(scope) = packet.capture {
+                scope.verify()?;
             }
             if Instant::now() >= packet.deadline {
                 return Err(UNAVAILABLE);
@@ -136,6 +187,17 @@ fn driver_command(exe: &Path, dir: &Path) -> Command {
 }
 
 impl Driver {
+    pub(super) fn scoped<T>(
+        &mut self,
+        scope: Option<Arc<CaptureScope>>,
+        read: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.scope = scope;
+        let result = read(self);
+        self.scope = None;
+        result
+    }
+
     pub(super) fn start(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
         Self::connect(exe, cancelled, true)
     }
@@ -167,6 +229,7 @@ impl Driver {
         // The job, not the handle in Child, now owns driver lifetime.
         drop(child);
         let mut driver = Self {
+            scope: None,
             _job: job,
             requests,
             replies,
@@ -261,6 +324,12 @@ impl Driver {
             "execute" => 2_500,
             _ => TIMEOUT_MS,
         };
+        let capture = if method == "capture" { self.scope.clone() } else { None };
+        if let Some(scope) = &self.scope {
+            scope.active()?;
+            super::super::input_monitor::before_dispatch()?;
+        }
+        let (timeout, deadline) = request_budget(Instant::now(), timeout, self.scope.as_ref().map(|s| s.until))?;
         let mut request = json!({"version":6, "id":id, "method":method, "params":params});
         if !hello {
             request["session"] = json!(self.session);
@@ -271,10 +340,10 @@ impl Driver {
             return Err(INVALID);
         }
         line.push(b'\n');
-        let deadline = Instant::now() + Duration::from_millis(timeout);
         let mut motion = guard.as_ref().and_then(|g| g.motion);
         self.requests
             .try_send(Packet {
+                capture,
                 line,
                 guard,
                 cancel: Some(cancel.clone()),
@@ -283,6 +352,7 @@ impl Driver {
             .map_err(|_| UNAVAILABLE)?;
         let mut response = loop {
             if cancel.load(Ordering::Acquire)
+                || self.scope.as_ref().is_some_and(|s| s.revoked.load(Ordering::Acquire))
                 || Instant::now() >= deadline
                 || super::super::input_monitor::interrupted()
                 || motion.as_mut().is_some_and(|path| path.check_progress(false).is_err())
@@ -299,6 +369,7 @@ impl Driver {
                     line.push(b'\n');
                     let grace = Duration::from_millis(900);
                     let _ = self.requests.try_send(Packet {
+                        capture: None,
                         line,
                         guard: None,
                         cancel: None,
@@ -386,7 +457,7 @@ impl Driver {
         binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)
     }
 
-    pub(super) fn capture(&mut self, target: &Value, cancel: &Arc<AtomicBool>) -> Result<(Image, String)> {
+    pub(super) fn capture(&mut self, target: &Value, cancel: &Arc<AtomicBool>) -> Result<Frame> {
         let operation = self.begin(target, None, cancel)?;
         let pixels = self.call(
             "capture",
@@ -396,7 +467,7 @@ impl Driver {
             cancel,
         )?;
         self.finish(&operation, cancel)?;
-        Image::decode(pixels, target)
+        Image::unpack(pixels, target)
     }
 
     pub(super) fn dispatch(&mut self, intent: Value, mut guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
@@ -446,11 +517,26 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_begin_cannot_grant_a_capture_a_new_timeout() {
+        let start = Instant::now();
+        let until = start + Duration::from_secs(3);
+        assert_eq!(request_budget(start, 6000, Some(until)), Ok((3000, until)));
+        assert_eq!(
+            request_budget(until - Duration::from_millis(9), 6000, Some(until)),
+            Ok((9, until))
+        );
+        assert!(request_budget(until, 6000, Some(until)).is_err());
+        assert!(request_budget(until + Duration::from_secs(1), 6000, Some(until)).is_err());
+        assert_eq!(request_budget(start, 6000, None).unwrap().0, 6000);
+    }
+
+    #[test]
     fn cancellation_after_queueing_prevents_a_pipe_write() {
         let (tx, rx) = mpsc::sync_channel(1);
         let (failures, result) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let packet = Packet {
+            capture: None,
             line: b"unused\n".to_vec(),
             guard: None,
             cancel: Some(cancelled.clone()),
@@ -471,6 +557,7 @@ mod tests {
             let (tx, rx) = mpsc::sync_channel(1);
             let (failures, result) = mpsc::sync_channel(1);
             let packet = Packet {
+                capture: None,
                 line: b"request\n".to_vec(),
                 guard: None,
                 cancel: (!stop).then(|| Arc::new(AtomicBool::new(false))),

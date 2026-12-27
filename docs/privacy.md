@@ -140,6 +140,23 @@ the driver after a minute without commands. The general-purpose native
 Agent remains a development option. The default route for direct tasks,
 voice, Private mode and background work still uses the Python bridge.
 
+The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)
+uses the existing Windows driver to sample an approved foreground window
+up to three times. Only the last complete frame reaches the usual OCR
+or image output. Earlier images are dropped before requesting another.
+Their capture identifiers, geometry and fingerprints live only in the
+read operation. There is no idle stream, recording or new network
+destination. The MCP caller can receive the last image or text under
+the same sharing rules. Vision still requires separate permission.
+Stopping cannot retract an image already delivered to a client.
+
+The Windows Settings check for an optional local model reads package
+names and the shipped Python search path configuration. Unrecognized
+installations retain the full runtime probe. The offline
+[developer benchmarks](../qa/local-frames/README.md) use repository
+images and a staged runtime. They retain timings, counters and an
+output comparison digest, without capturing a user's desktop.
+
 The optional [developer benchmarks](../qa/native-agent/README.md) write
 `build/native-{python,rust}[-drive].json` and `build/driver-pipe-{python,rust}.json`.
 They contain synthetic timings, counts and process resource samples. Temporary

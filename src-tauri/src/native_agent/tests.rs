@@ -40,7 +40,12 @@ fn cloud_preflight_fails_closed_without_a_key_or_for_unrelated_commands() {
     // the UI busy even though the MCP client has the terminal reply.
     assert_eq!(output[1]["detail"].as_str(), Some(""));
     engine.key_available = |_| panic!("rejected commands cannot look up credentials");
-    for (kind, mode) in [("drive", "act"), ("start", "dry"), ("start", "guide"), ("follow_up", "act")] {
+    for (kind, mode) in [
+        ("drive", "act"),
+        ("start", "dry"),
+        ("start", "guide"),
+        ("follow_up", "act"),
+    ] {
         start["type"] = json!(kind);
         start["mode"] = json!(mode);
         engine.accept(start.clone(), &token());
@@ -58,7 +63,13 @@ fn cloud_consent_names_the_destination_and_revocation_blocks_late_answers() {
     engine.accept(start, &token());
     let out = take(&events);
     assert_eq!(out[1]["type"], "confirm");
-    for notice in ["openai/offline-check", "paid", "typed text", "No screenshots", "separate approval"] {
+    for notice in [
+        "openai/offline-check",
+        "paid",
+        "typed text",
+        "No screenshots",
+        "separate approval",
+    ] {
         assert!(out[1]["question"].as_str().unwrap().contains(notice));
     }
     engine.accept(json!({"dir":"command","type":"pause","task":"t"}), &token());
@@ -179,6 +190,87 @@ fn drive_validates_data_and_requires_a_new_observation_before_input() {
     assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
     engine.accept(step("read", "computer.read()"), &t);
     assert_eq!(take(&out)[0]["outcome"], "not_run");
+}
+
+#[test]
+fn local_stream_requires_a_named_monitored_drive_read_and_its_own_consent() {
+    for (opt_in, watch, mode, app, expected) in [
+        (true, true, "act", true, true),
+        (false, true, "act", true, false),
+        (true, false, "act", true, false),
+        (true, true, "dry", true, false),
+        (true, true, "act", false, false),
+    ] {
+        let (mut engine, out) = harness(&[]);
+        if opt_in {
+            engine.captures = Some(Arc::new(|task, step| {
+                assert_eq!((task, step), ("t", "request"));
+                Some(token())
+            }));
+        }
+        let mut spec = Invocation::bridge(std::path::Path::new("unused"), false, cfg!(windows));
+        if !watch {
+            spec.args.push("--no-pause-on-input".into());
+        }
+        let mut monitor = input_monitor::Monitor::new(&spec);
+        let t = token();
+        let mut start = drive();
+        start["mode"] = json!(mode);
+        engine.accept(start, &t);
+        take(&out);
+        let code = if app {
+            r#"computer.app("Display").read(view="image")"#
+        } else {
+            "computer.read()"
+        };
+        monitor.accept(
+            &mut engine,
+            Message {
+                command: step("request", code),
+                cancelled: t.clone(),
+            },
+        );
+        let events = take(&out);
+        let prompt = events[0]["question"].as_str().expect("expected an approval request");
+        assert_eq!(prompt.contains("3 local frames"), expected);
+        if expected {
+            assert!(prompt.contains("Display") && prompt.contains("last frame"));
+        }
+        engine.accept(answer(&events[0]["id"], false), &t);
+        assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
+        assert!(!engine.has_driver());
+    }
+}
+
+#[test]
+fn revoked_stream_consent_cannot_start_the_desktop() {
+    let (mut engine, out) = harness(&[]);
+    let revoked = token();
+    let signal = revoked.clone();
+    engine.captures = Some(Arc::new(move |_, _| Some(signal.clone())));
+    let spec = Invocation::bridge(std::path::Path::new("unused"), false, cfg!(windows));
+    let mut monitor = input_monitor::Monitor::new(&spec);
+    let t = token();
+    engine.accept(drive(), &t);
+    take(&out);
+    let mut send = |command| {
+        monitor.accept(
+            &mut engine,
+            Message {
+                command,
+                cancelled: t.clone(),
+            },
+        )
+    };
+    send(step("once", r#"computer.app("Display").read(view="both")"#));
+    let prompt = take(&out);
+    assert!(prompt[0]["question"].as_str().unwrap().contains("3 local frames"));
+    revoked.store(true, Ordering::Release);
+    send(answer(&prompt[0]["id"], true));
+    let events = take(&out);
+    assert_eq!(events.last().unwrap()["outcome"], "not_run");
+    assert!(!events.iter().any(|v| v["type"] == "step"));
+    assert!(!engine.has_driver());
 }
 
 #[test]

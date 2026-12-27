@@ -168,6 +168,7 @@ fn endpoint(data: &mut [u8; 4097]) -> Option<Endpoint<'_>> {
 pub(super) struct Link {
     socket: Arc<TcpStream>,
     pub(super) generation: u64,
+    pub(super) cancel_capture: bool,
 }
 
 // Keep a single OS socket. Shutdown on the owning Link still wakes a blocked reader.
@@ -233,9 +234,10 @@ impl Link {
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
         let socket = socket.or_else(prepare).ok_or(UNAVAILABLE)?;
         timed!(TCP, socket.connect_timeout(&addr.into(), remaining(deadline)?)).map_err(|_| UNAVAILABLE)?;
-        let link = Self {
+        let mut link = Self {
             socket: Arc::new(socket.into()),
             generation,
+            cancel_capture: false,
         };
         let socket = link.socket.as_ref();
         socket
@@ -248,7 +250,7 @@ impl Link {
         timed!(LOGIN, write(socket, &Login { token: &ep.token })).map_err(|_| UNAVAILABLE)?;
         drop(ep);
         let mut reader = BufReader::new(Reader(link.socket.clone()));
-        timed!(
+        link.cancel_capture = timed!(
             HELLO,
             read_hello(&mut reader, || {
                 socket
@@ -268,13 +270,13 @@ impl Link {
     }
 }
 
-fn check_hello(line: &[u8]) -> Result<(), &'static str> {
+fn check_hello(line: &[u8]) -> Result<bool, &'static str> {
     if line.strip_suffix(b"\n") == Some(crate::remote::HELLO.as_bytes()) {
-        return Ok(());
+        return Ok(false);
     }
     let super::rpc::Frame(hello) = serde_json::from_slice(line).map_err(|_| REFUSED)?;
     (hello.get("dir").is_none() && hello["type"] == "hello")
-        .then_some(())
+        .then_some(hello["cancel_capture"] == true)
         .ok_or(REFUSED)
 }
 
@@ -283,7 +285,7 @@ fn check_hello(line: &[u8]) -> Result<(), &'static str> {
 fn read_hello(
     reader: &mut impl BufRead,
     mut arm: impl FnMut() -> Result<(), &'static str>,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let mut pending = Vec::new();
     loop {
         arm()?;
@@ -300,9 +302,9 @@ fn read_hello(
                 pending.extend_from_slice(&bytes[..end]);
                 &pending
             };
-            timed!(HELLO_JSON, check_hello(whole))?;
+            let cancel_capture = timed!(HELLO_JSON, check_hello(whole))?;
             reader.consume(end);
-            return Ok(());
+            return Ok(cancel_capture);
         }
         pending.extend_from_slice(bytes);
         reader.consume(end);
@@ -338,6 +340,7 @@ mod tests {
         server.link = Some(Link {
             socket: socket.clone(),
             generation: 1,
+            cancel_capture: false,
         });
         let dispatch = Dispatcher::new(server);
         assert!(dispatch.send(Input::Eof).is_err());
@@ -346,6 +349,49 @@ mod tests {
         assert!(dispatch.state.lock().unwrap().server.link.is_none());
         assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
         assert!(dispatch.send(Input::Client(b"{}")).is_err());
+    }
+
+    #[test]
+    fn capture_cancellation_uses_the_outstanding_step_only_on_capable_links() {
+        use super::super::{drive::Request, scrub::Scrubber, Server};
+        use serde_json::{json, Value};
+        for enabled in [false, true] {
+            for expired in [false, true] {
+                let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+                let socket = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+                let (mut peer, _) = listener.accept().unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let (open, _requests) = std::sync::mpsc::sync_channel(1);
+                let mut server = Server::new(open, Vec::new(), Scrubber::fixture());
+                server.link = Some(Link { socket, generation: 1, cancel_capture: enabled });
+                server.state.accepted("t6");
+                server.drive.accept("t6", "act");
+                server.app(json!({"dir":"event","type":"thinking","task":"t6"})).unwrap();
+                server.drive_call(&json!(7), Request::Observe("Display".into())).unwrap();
+                server.cancel(&json!(8)).unwrap();
+                if expired {
+                    server.expire_drive(server.drive.deadline().unwrap()).unwrap();
+                } else {
+                    server.cancel(&json!(7)).unwrap();
+                }
+                server.cancel(&json!(7)).unwrap();
+                drop(server);
+
+                let mut wire = String::new();
+                peer.read_to_string(&mut wire).unwrap();
+                let mut frames = wire.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+                let step = frames.next().unwrap();
+                assert_eq!(step["type"], "step");
+                assert_eq!(step.get("cancel_capture").map(|v| v == true), enabled.then_some(true));
+                if enabled {
+                    let cancel = include_str!("../../../protocol/mcp-frame.jsonl").lines().nth(2).unwrap();
+                    let mut expected: Value = serde_json::from_str(cancel).unwrap();
+                    expected["id"] = step["id"].clone();
+                    assert_eq!(frames.next(), Some(expected));
+                }
+                assert_eq!(frames.next(), None);
+            }
+        }
     }
 
     #[test]
@@ -384,7 +430,12 @@ mod tests {
         ] {
             assert_eq!(check_hello(format!("{invalid}\n").as_bytes()), Err(REFUSED));
         }
-        assert_eq!(check_hello(format!("{}\n", crate::remote::HELLO).as_bytes()), Ok(()));
+        assert_eq!(check_hello(format!("{}\n", crate::remote::HELLO).as_bytes()), Ok(false));
+        let enabled = include_str!("../../../protocol/mcp-frame.jsonl").lines().next().unwrap();
+        let line = format!("{enabled}\n");
+        let mut reader = BufReader::with_capacity(2, line.as_bytes());
+        assert_eq!(read_hello(&mut reader, || Ok(())), Ok(true));
+        assert_eq!(check_hello(br#"{"type":"hello","cancel_capture":"true"}"#), Ok(false));
     }
 
     #[test]

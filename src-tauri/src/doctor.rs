@@ -2,6 +2,10 @@
 //! The bridge's Python reports on the runtime, the model settings and the ping; this module reads the rest.
 
 use std::ffi::OsString;
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod packaged;
+#[cfg(all(windows, target_arch = "x86_64", test))]
+mod settings_bench;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -299,6 +303,17 @@ fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
     }
 }
 
+/// Settings asks about one optional model. Keep the full runtime check
+/// for the doctor and for installations where the answer depends on Python.
+pub(crate) fn settings_local_model(bridge_dir: &Path, model: &ModelRef, background: bool) -> Line {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Some(found) = packaged::inspect(bridge_dir, |key| std::env::var_os(key)) {
+        return render_local_model(&found, false);
+    }
+    let result = probe(bridge_dir, model, Vec::new(), Options::default(), background);
+    local_model_line(&result, bridge_dir.join(".venv").is_dir())
+}
+
 /// The local model: optional, so it is never "missing"; off is a warning with the way to turn it on.
 pub fn local_model_line(probe: &Result<Probe, String>, checkout: bool) -> Line {
     let Some(found) = probe.as_ref().ok().and_then(|p| p.local_model.as_ref()) else {
@@ -309,6 +324,10 @@ pub fn local_model_line(probe: &Result<Probe, String>, checkout: bool) -> Line {
             None,
         );
     };
+    render_local_model(found, checkout)
+}
+
+fn render_local_model(found: &LocalModel, checkout: bool) -> Line {
     let reason = found.reason.as_deref().unwrap_or("no reason given");
     // The bridge's reasons name a checkout's commands (bridge/.venv, scripts/…), which an installed app has not.
     let checkout_only = !checkout && (reason.contains("bridge/.venv") || reason.contains("scripts/"));

@@ -4,6 +4,14 @@
 
 ## Windows desktop startup
 
+See the [packaged Settings and frame tests](../qa/local-frames/README.md)
+for the cost of asking whether the optional local model is available,
+and a separate comparison of three validated window packets. Settings
+can report missing optional dependencies on the standard Windows x64
+package in Rust. A custom runtime, optional backend or ambiguous package
+layout falls back to the full Python probe. The one-minute cache, CLI
+doctor and explicit model ping are unchanged.
+
 Windows creates the bar and native edge strips before advertising MCP.
 It also creates the mascot at startup when it is enabled. A disabled
 mascot waits until the user enables it, and the full-screen guide waits

@@ -1,0 +1,221 @@
+//! The shipped Windows x64 interpreter omits the optional GUI-Actor
+//! backend. Settings can answer that one question from the package layout.
+//! The full doctor still imports the runtime and owns all health checks.
+use super::LocalModel;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+
+// Markers from doctor.py and computer_use.paths. A damaged or nonstandard
+// bundle should get the bridge's own explanation, never a guessed answer.
+const FILES: &[&str] = &[
+    "openskydive_bridge/doctor.py",
+    "openskydive_bridge/local_status.py",
+    "openskydive_bridge/locate_model.py",
+    "runtime/python.exe",
+    "runtime/python312.dll",
+    "runtime/Lib/site.py",
+];
+const PACKAGES: &[&str] = &[
+    "numpy/__init__.py",
+    "PIL/__init__.py",
+    "computer_use/paths.py",
+    "computer_use_agent/__init__.py",
+    "computer_use_mcp/__init__.py",
+    "computer_use_native_tools/native.py",
+    "openjiuwen/core/common/logging/log_config.py",
+    "openjiuwen/harness/__init__.py",
+    "anthropic/__init__.py",
+    "httpcore/__init__.py",
+    "trafilatura/__init__.py",
+    "computer_use/_resources/backend.json",
+    "computer_use/_resources/manifest.json",
+];
+const DRIVER: &[&str] = &[
+    "computer-use-driver.exe",
+    "computer-use-capture.exe",
+    "computer-use-child-session.exe",
+    "Interop.NativeUIA.dll",
+];
+const DEFAULT_REASON: &str = "no local model backend: MLX needs Apple silicon, not win32/AMD64; \
+    PyTorch is not installed (torch, torchvision, transformers, safetensors missing)";
+
+// The only .pth file in the packaged runtime. Never evaluate it. A new
+// import root, including a local-model add-on, needs real Python discovery.
+fn stock_paths(site: &Path) -> Option<()> {
+    let mut text = String::new();
+    fs::File::open(site.join("pywin32.pth"))
+        .ok()?
+        .take(4097)
+        .read_to_string(&mut text)
+        .ok()?;
+    let paths = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'));
+    (text.len() <= 4096 && paths.eq(["win32", r"win32\lib", "pythonwin", "import pywin32_bootstrap"])).then_some(())
+}
+
+fn stock(dir: &Path) -> Option<()> {
+    let runtime = dir.join("runtime");
+    let lib = runtime.join("Lib");
+    let site = lib.join("site-packages");
+    let driver = site.join("computer_use/_resources/os_adapter/windows/.build");
+    if !dir.is_absolute()
+        || dir.join(".venv").try_exists().ok()?
+        || site
+            .join("computer_use/_resources/backend-status.json")
+            .try_exists()
+            .ok()?
+        || FILES.iter().any(|p| !dir.join(p).is_file())
+        || PACKAGES.iter().any(|p| !site.join(p).is_file())
+        || DRIVER.iter().any(|p| !driver.join(p).is_file())
+    {
+        return None;
+    }
+    stock_paths(&site)?;
+    // Match Python's -B -s -E -m launch. Look only at the import roots,
+    // including extension modules and namespace packages. Never walk weights.
+    let roots = [
+        dir.to_owned(),
+        runtime.join("DLLs"),
+        runtime,
+        lib,
+        site.clone(),
+        site.join("win32"),
+        site.join("win32/lib"),
+        site.join("pythonwin"),
+    ];
+    for root in roots {
+        if root == site.join("pythonwin") && !root.try_exists().ok()? {
+            continue;
+        }
+        for entry in fs::read_dir(&root).ok()? {
+            let name = entry.ok()?.file_name().to_str()?.to_ascii_lowercase();
+            let stem = name.split('.').next()?;
+            if matches!(
+                stem,
+                "torch" | "torchvision" | "transformers" | "safetensors" | "sitecustomize" | "usercustomize"
+            ) || (name.ends_with(".pth") && !(root == site && name == "pywin32.pth"))
+                || name.ends_with("._pth")
+                || matches!(name.as_str(), "pyvenv.cfg" | "python312.zip")
+            {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+pub(super) fn inspect(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<LocalModel> {
+    let option = |key| Some(var(key).unwrap_or_default().to_str()?.trim().to_ascii_lowercase());
+    // An explicitly whitespace-only backend is invalid in Python.
+    let choice = var("VAYUN_LOCATE_BACKEND").unwrap_or_default();
+    if !matches!(option("VAYUN_AGENT")?.as_str(), "" | "default" | "jiuwen")
+        || (!choice.is_empty() && !choice.to_str()?.trim().eq_ignore_ascii_case("auto"))
+        || !matches!(option("PROCESSOR_ARCHITEW6432")?.as_str(), "" | "amd64")
+        || !matches!(option("PROCESSOR_ARCHITECTURE")?.as_str(), "" | "amd64")
+    {
+        return None;
+    }
+    // locate_model.choose checks the off switch before package discovery.
+    // Neither early return depends on GPU state, input settings or weights.
+    let reason = match option("VAYUN_LOCATE")?.as_str() {
+        "off" | "0" | "false" | "no" => "turned off with VAYUN_LOCATE",
+        "" => DEFAULT_REASON,
+        _ => return None,
+    };
+    stock(dir)?;
+    Some(LocalModel {
+        agent: true,
+        locate: false,
+        watch_and_click: false,
+        reason: Some(reason.to_owned()),
+        stream: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let site = dir.join("runtime/Lib/site-packages");
+        let driver = site.join("computer_use/_resources/os_adapter/windows/.build");
+        for (base, names) in [(dir, FILES), (site.as_path(), PACKAGES), (driver.as_path(), DRIVER)] {
+            for name in names {
+                let file = base.join(name);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, []).unwrap();
+            }
+        }
+        fs::create_dir_all(dir.join("runtime/DLLs")).unwrap();
+        fs::create_dir_all(site.join("win32/lib")).unwrap();
+        fs::write(
+            site.join("pywin32.pth"),
+            "# paths\r\nwin32\r\nwin32\\lib\r\npythonwin\r\nimport pywin32_bootstrap\r\n",
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn packaged_status_reports_only_known_off_states() {
+        let root = fixture();
+        let status = inspect(root.path(), |_| None).unwrap();
+        assert!(status.agent && !status.locate && !status.watch_and_click && status.stream.is_none());
+        assert_eq!(status.reason.as_deref(), Some(DEFAULT_REASON));
+        for flag in [" OFF ", "0", "No", "false"] {
+            let status = inspect(root.path(), |key| (key == "VAYUN_LOCATE").then(|| flag.into())).unwrap();
+            assert_eq!(status.reason.as_deref(), Some("turned off with VAYUN_LOCATE"));
+        }
+    }
+
+    #[test]
+    fn custom_selection_and_other_architectures_require_the_full_probe() {
+        let root = fixture();
+        for (name, value) in [
+            ("VAYUN_AGENT", "classic"),
+            ("VAYUN_LOCATE_BACKEND", "torch"),
+            ("VAYUN_LOCATE_BACKEND", " "),
+            ("PROCESSOR_ARCHITEW6432", "ARM64"),
+        ] {
+            assert!(inspect(root.path(), |key| (key == name).then(|| value.into())).is_none());
+        }
+    }
+
+    #[test]
+    fn a_damaged_runtime_or_an_optional_backend_requires_the_full_probe() {
+        let root = fixture();
+        let dir = root.path();
+        let site = dir.join("runtime/Lib/site-packages");
+        for path in [
+            dir.join(".venv"),
+            dir.join("torch"),
+            dir.join("runtime/python312._pth"),
+            dir.join("runtime/Lib/sitecustomize.py"),
+            site.join("transformers"),
+            site.join("torchvision.cp312-win_amd64.pyd"),
+            site.join("safetensors.py"),
+            site.join("addon.pth"),
+            site.join("computer_use/_resources/backend-status.json"),
+        ] {
+            fs::write(&path, []).unwrap();
+            assert!(inspect(dir, |_| None).is_none());
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_file(site.join("numpy/__init__.py")).unwrap();
+        assert!(inspect(dir, |_| None).is_none());
+    }
+
+    #[test]
+    fn changes_to_the_known_search_paths_require_the_full_probe() {
+        let root = fixture();
+        let pth = root.path().join("runtime/Lib/site-packages/pywin32.pth");
+        fs::write(pth, "win32\nwin32\\lib\npythonwin\nimport pywin32_bootstrap\nextra\n").unwrap();
+        assert!(inspect(root.path(), |_| None).is_none());
+    }
+}

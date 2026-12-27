@@ -66,6 +66,7 @@ fn deferred_mode(command: &serde_json::Value) -> Option<String> {
 }
 
 pub struct Agent {
+    captures: Option<crate::native_agent::CaptureSource>,
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
     drive: Option<Box<dyn Fn() -> Option<Invocation> + Send + Sync>>,
     handoff: Option<Box<Handoff>>,
@@ -86,6 +87,7 @@ impl Agent {
     pub fn new(invocation: impl Fn() -> Invocation + Send + Sync + 'static, sink: Sink) -> Self {
         Self {
             invocation: Box::new(invocation),
+            captures: None,
             drive: None,
             handoff: None,
             admission: Mutex::default(),
@@ -103,6 +105,11 @@ impl Agent {
     /// switching or replay while the current backend owns a live task.
     pub(crate) fn with_drive(mut self, route: impl Fn() -> Option<Invocation> + Send + Sync + 'static) -> Self {
         self.drive = Some(Box::new(route));
+        self
+    }
+
+    pub(crate) fn with_capture_source(mut self, source: crate::native_agent::CaptureSource) -> Self {
+        self.captures = Some(source);
         self
     }
 
@@ -437,7 +444,8 @@ impl Agent {
             }
         };
         let backend: Box<dyn AgentBackend> = if crate::native_agent::selected(invocation) {
-            Box::new(crate::native_agent::Backend::start(invocation, on_line, on_exit)?)
+            let captures = matches!(worker, Worker::Drive(_)).then(|| self.captures.clone()).flatten();
+            Box::new(crate::native_agent::Backend::start_scoped(invocation, on_line, on_exit, captures)?)
         } else {
             Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
         };

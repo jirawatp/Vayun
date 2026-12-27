@@ -104,6 +104,8 @@ struct StepCommand<'a> {
     risky: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     form_call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancel_capture: Option<bool>,
 }
 
 struct Pending {
@@ -401,6 +403,7 @@ impl<W: Write> Server<W> {
             code: &code,
             risky: risk,
             form_call,
+            cancel_capture: self.link.as_ref().filter(|link| link.cancel_capture).map(|_| true),
         })?;
         Ok(())
     }
@@ -563,8 +566,20 @@ impl<W: Write> Server<W> {
         self.emit(content(&p.call, status, blocks))
     }
 
+    // Remove the pending call first. A failed write disconnects the link and
+    // may complete a pending call recursively. Never stop or resend a task.
+    fn revoke_capture(&mut self, step: Option<&str>) -> io::Result<()> {
+        if let (Some(task), Some(id)) = (self.drive.owner.as_deref(), step) {
+            if self.link.as_ref().is_some_and(|link| link.cancel_capture) {
+                self.send(&json!({"type":"cancel_capture","task":task,"id":id}))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn cancel_drive(&mut self) -> io::Result<()> {
-        self.drive.pending = None;
+        let step = self.drive.pending.take().and_then(|p| p.step);
+        self.revoke_capture(step.as_deref())?;
         self.drive.uncertain = true;
         let outputs = self.forms.clear();
         self.outputs(outputs)
@@ -593,6 +608,9 @@ impl<W: Write> Server<W> {
             }
             content(&p.call, status, vec![])
         };
+        if outcome == "no_answer" {
+            self.revoke_capture(p.step.as_deref())?;
+        }
         self.cancel_drive()?;
         self.emit(answer)
     }
