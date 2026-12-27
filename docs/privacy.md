@@ -65,9 +65,11 @@ Cloud tasks use the existing worker by default.
 The separate Windows flag `VAYUN_NATIVE_CLOUD_HANDOFF=1` enables a text
 planner for eligible MCP Act tasks. It checks for the main provider key on
 the worker. Each task asks for sharing consent before the first request.
-The worker reads the key again for an approved turn and sends it as an
-HTTPS header to the chosen provider. It never uses the Decision Model
-key. The destinations are fixed by the built-in provider list.
+The worker reads the task credential again for an approved turn and sends
+it as an HTTPS header to the chosen provider. The application never
+looks up the Decision Model key for Handoff. Changing the active task
+key in Settings cancels the cloud task. The destinations are fixed by
+the built-in provider list.
 
 | Task provider | HTTPS endpoint |
 | --- | --- |
@@ -91,6 +93,21 @@ The [offline cloud preflight](../qa/bench_cloud_handoff.py) uses a fresh
 temporary Vayun and WebView profile and a blank credential. It requires
 five rejections with zero actions. Its local JSON report contains timings,
 counts and resource measurements. It never saves the task or model output.
+On Windows it also measures the time from stdin closure to process exit
+and from exit to the client's completion notification. It stores durations
+only. It does not save process handles, process IDs or absolute exit times.
+
+The separate [live OpenAI check](../qa/check_cloud_handoff_openai.py)
+requires explicit authorization, an OpenAI task credential and the
+`--live-openai` flag. It sends one fixed text-only connectivity question
+and the planner's instructions. It accepts one matching permission form
+for that request and declines every other form. The temporary desktop
+profile points at an empty driver directory. The check requires zero
+desktop steps and matching replies from Handoff and task status. The
+report contains timings, verification flags, counts and, on failure,
+a fixed error category. It omits credentials, messages and provider
+error bodies. The request can incur an API charge. Running the ordinary
+test suites never runs it.
 
 The [offline Demo benchmark](../qa/bench_remote_demo.py) creates an
 isolated temporary app profile and WebView data. It writes timing,

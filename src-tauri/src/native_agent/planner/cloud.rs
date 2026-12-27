@@ -6,6 +6,20 @@ use reqwest::{header::HeaderValue, Client, Url};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
 
+// Only fixed messages can cross the task boundary. Provider errors and
+// reqwest diagnostics can contain request details, including credentials.
+fn rejection(status: u16) -> &'static str {
+    match status {
+        400 | 422 => "The cloud provider rejected the request format for this model.",
+        401 => "The cloud provider rejected the task key.",
+        403 | 404 => "The selected cloud model is unavailable to this account.",
+        408 | 504 => "The cloud request timed out.",
+        429 => "The cloud provider reported a rate or quota limit.",
+        500..=599 => "The cloud provider reported a server error.",
+        _ => UNAVAILABLE,
+    }
+}
+
 pub(super) struct Route {
     pub(super) provider: &'static str,
     url: Url,
@@ -92,7 +106,19 @@ impl Route {
         };
         let mut value = value.map_err(|_| UNAVAILABLE)?;
         value.set_sensitive(true);
-        let bytes = receive(request.header(header, value)).await?;
+        let response = request.header(header, value).send().await.map_err(|error| {
+            if error.is_timeout() {
+                "The cloud request timed out."
+            } else if error.is_connect() {
+                "Could not connect securely to the cloud provider."
+            } else {
+                UNAVAILABLE
+            }
+        })?;
+        if !response.status().is_success() {
+            return Err(rejection(response.status().as_u16()));
+        }
+        let bytes = receive(response).await?;
         self.answer(&bytes, &key)
     }
 

@@ -18,6 +18,7 @@ from time import perf_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_remote_demo import ProbeFailure, environment, guard, headroom, launch, ms, require, snapshot
+from cloud_close import measure as measure_close
 
 
 WARM = 4
@@ -33,7 +34,13 @@ SETTINGS = dict(model=dict(provider="openai", model="offline-check"), mode="act"
                 shortcuts={"toggle": "Ctrl+Alt+Shift+F10"})
 
 
-def isolated(folder, bridge):
+def profile(default_cloud):
+    if default_cloud:
+        return dict(SETTINGS, model=dict(provider="openai", model="gpt-5.4-mini"))
+    return SETTINGS
+
+
+def isolated(folder, bridge, *, default_cloud=False):
     # Start from the allowlist, never the caller's credentials. Nonempty ASCII
     # whitespace shadows the vault in login_env::lookup. Both planners reject
     # the trimmed empty value before any request or driver connection.
@@ -41,16 +48,20 @@ def isolated(folder, bridge):
     # Keep Windows' system folders available for WebView2. The probe helper
     # already isolates Vayun, the MCP rendezvous and the browser profile.
     env.update(TEMP=str(folder), TMP=str(folder))
-    env.update(VAYUN_NATIVE_CLOUD_HANDOFF="1", VAYUN_BRIDGE_DIR=str(bridge), OPENAI_API_KEY=" ",
+    env.update(VAYUN_BRIDGE_DIR=str(bridge), OPENAI_API_KEY=" ",
                OTEL_SDK_DISABLED="true", HF_HUB_OFFLINE="1", PYTHONDONTWRITEBYTECODE="1")
-    (folder / "settings.json").write_text(json.dumps(SETTINGS), encoding="utf-8")
+    if not default_cloud:
+        env["VAYUN_NATIVE_CLOUD_HANDOFF"] = "1"
+    (folder / "settings.json").write_text(json.dumps(profile(default_cloud)), encoding="utf-8")
     return env
 
 
-def check_profile(folder, env):
+def check_profile(folder, env, *, default_cloud=False):
     saved = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
-    require(all(saved.get(k) == v for k, v in SETTINGS.items())
-            and env.get("OPENAI_API_KEY") == " " and env["VAYUN_NATIVE_CLOUD_HANDOFF"] == "1"
+    routing = ("VAYUN_NATIVE_CLOUD_HANDOFF" not in env if default_cloud
+               else env.get("VAYUN_NATIVE_CLOUD_HANDOFF") == "1")
+    require(all(saved.get(k) == v for k, v in profile(default_cloud).items())
+            and env.get("OPENAI_API_KEY") == " " and routing
             and env["VAYUN_HOME"] == str(folder) and env["VAYUN_MCP_FILE"] == str(folder / "mcp.json")
             and env["WEBVIEW2_USER_DATA_FOLDER"] == str(folder / "webview")
             and not {"VAYUN_FAKE", "VAYUN_TASK_POLICY", "VAYUN_NATIVE_AGENT", "VAYUN_NATIVE_HANDOFF"} & env.keys(),
@@ -86,11 +97,11 @@ async def rejected(client, expect, seen):
     return task, elapsed
 
 
-async def trial(folder, exe, mcp, expect):
-    env = isolated(folder, exe.parent / "bridge")
+async def trial(folder, exe, mcp, expect, *, default_cloud=False):
+    env = isolated(folder, exe.parent / "bridge", default_cloud=default_cloud)
     endpoint = folder / "mcp.json"
     require(not endpoint.exists(), "Expected a fresh profile")
-    check_profile(folder, env)
+    check_profile(folder, env, default_cloud=default_cloud)
     headroom()
     start = perf_counter()
     desktop = await asyncio.create_subprocess_exec(
@@ -113,7 +124,7 @@ async def trial(folder, exe, mcp, expect):
             await asyncio.sleep(min(remaining, 4))
             headroom()
             require(desktop.returncode is None, "Desktop closed before MCP startup")
-        check_profile(folder, env)
+        check_profile(folder, env, default_cloud=default_cloud)
         snapshots["desktop"] = await snapshot(roots)
         require(snapshots["desktop"]["native_adapter"] == 1 and snapshots["desktop"]["python"] == 0,
                 "Expected one desktop without a preloaded worker")
@@ -133,7 +144,7 @@ async def trial(folder, exe, mcp, expect):
         warm, seen = [], set()
         for n in range(1 + WARM):
             headroom()
-            check_profile(folder, env)
+            check_profile(folder, env, default_cloud=default_cloud)
             require(desktop.returncode is None and client.proc.returncode is None and endpoint.is_file(),
                     "Desktop or MCP disconnected")
             task, duration = await rejected(client, expect, seen)
@@ -148,9 +159,7 @@ async def trial(folder, exe, mcp, expect):
         final = await client.call("task_status")
         require(final == dict(task=task, phase="failed", steps=[], failure=FAILURE[expect]),
                 "Final Handoff status did not confirm the missing credential")
-        start = perf_counter()
-        await client.close()
-        close_ms = ms(start)
+        close_ms, close_parts = await measure_close(client.proc, roots[client.proc.pid])
     finally:
         try:
             if client is not None:
@@ -165,6 +174,7 @@ async def trial(folder, exe, mcp, expect):
 
     last = snapshots[f"warm_{WARM}"]
     return dict(suite="handoff-cloud-missing-key", backend_selection=expect, launch_gap_ms=spacing,
+                default_cloud=default_cloud, model=profile(default_cloud)["model"], mcp_close_parts_ms=close_parts,
                 cold_ms=cold, warm_ms=dict(samples=warm, median=median(warm), p95=max(warm)),
                 mcp_close_ms=close_ms, rejected_missing_key=len(seen), steps_per_task=0, leftover_processes=0,
                 peak_python_processes=max(s["python"] for s in snapshots.values()),
@@ -181,6 +191,8 @@ def main():
     for flag in ("--exe", "--mcp", "--out"):
         parser.add_argument(flag, type=Path, required=True)
     parser.add_argument("--expect", choices=tuple(FAILURE), required=True)
+    parser.add_argument("--default-cloud", action="store_true",
+                        help="Test OpenAI gpt-5.4-mini with a blank key and no Cloud Handoff routing override")
     args = parser.parse_args()
     require(sys.platform == "win32" and __debug__, "Requires Windows and Python assertions")
     require("VAYUN_TASK_POLICY" not in os.environ, "Task policy is unsupported by this probe")
@@ -194,7 +206,7 @@ def main():
             "Choose an unused JSON report path")
     guard()
     with tempfile.TemporaryDirectory(prefix="vayun-keyless-") as tmp:
-        result = asyncio.run(trial(Path(tmp), exe, mcp, args.expect))
+        result = asyncio.run(trial(Path(tmp), exe, mcp, args.expect, default_cloud=args.default_cloud))
     with args.out.open("x", encoding="utf-8") as report:
         json.dump(result, report, indent=2)
         report.write("\n")

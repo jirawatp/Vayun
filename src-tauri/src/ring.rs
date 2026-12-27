@@ -7,7 +7,7 @@ use serde::Deserialize;
 /// How thick each strip is, in logical pixels.
 pub const RING_PX: f64 = 6.0;
 
-/// The size, in logical pixels, each strip's window is built at on Linux. Built at GTK's default of 800 by 600 and
+/// The initial size of a hidden strip on Windows and Linux. Built at GTK's default of 800 by 600 and
 /// placed before it shrinks, the window manager keeps it on screen, so the right and bottom strips land inside the
 /// screen's edge; built smaller than any strip, a strip only grows to its place. (It must also be resizable there:
 /// GTK never shrinks a window that is not below its own minimum, 200 pixels for an empty one.)

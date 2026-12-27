@@ -14,6 +14,26 @@ fn launch(provider: &str) -> Invocation {
 }
 
 #[test]
+fn cloud_failures_expose_only_static_categories() {
+    assert_eq!(rejection(401), "The cloud provider rejected the task key.");
+    assert_eq!(rejection(404), rejection(403));
+    assert_ne!(rejection(429), rejection(401));
+    assert_ne!(rejection(504), rejection(500));
+    assert_eq!(rejection(301), UNAVAILABLE);
+}
+
+#[test]
+fn remote_handshake_has_a_separate_budget_inside_the_turn() {
+    use super::super::{connection_budget, TURN_TIME};
+    use std::time::Duration;
+    let local = Destination::Local(Url::parse("http://localhost:11434").unwrap());
+    let cloud = Destination::Cloud(route(&launch("openai")).unwrap().0);
+    assert_eq!(connection_budget(&local), Duration::from_secs(3));
+    assert!(connection_budget(&cloud) >= Duration::from_secs(10));
+    assert!(connection_budget(&cloud) < TURN_TIME);
+}
+
+#[test]
 fn only_the_core_can_select_a_builtin_cloud_endpoint() {
     for (id, expected) in [
         ("openai", "https://api.openai.com/v1/chat/completions"),

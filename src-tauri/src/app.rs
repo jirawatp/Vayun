@@ -823,9 +823,16 @@ fn forward_state(app: AppHandle, window: WebviewWindow, state: Option<serde_json
             move_mascot(&mascot, &core, MascotMove::NewFrame);
         }
     }
-    let frame = core.overlay_frame.lock().unwrap().clone();
-    let _ = app.emit_to(INK, "overlay-state", &frame);
-    let _ = app.emit_to(MASCOT, "overlay-state", &frame);
+    // Missing WebViews replay the cached frame when they subscribe. Skip
+    // the clone and Tauri serialization while neither auxiliary is in use.
+    let ink = app.get_webview_window(INK);
+    let mascot = app.get_webview_window(MASCOT);
+    if ink.is_some() || mascot.is_some() {
+        let frame = core.overlay_frame.lock().unwrap().clone();
+        for target in [ink, mascot].into_iter().flatten() {
+            let _ = app.emit_to(target.label(), "overlay-state", &frame);
+        }
+    }
 }
 
 /// The overlay's marks: the edge ring while the agent acts, and the full-screen ink only while a guide shows a mark.
@@ -1015,7 +1022,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     }
     apply_look(&app, &before, &settings);
     if before.mcp_enabled != settings.mcp_enabled {
-        set_remote(&app, settings.mcp_enabled);
+        set_remote(&app, &settings);
     }
     nudge_update_check(&core, &before, &settings);
     if before.shortcuts != settings.shortcuts {
@@ -1155,6 +1162,7 @@ async fn recheck_keys(app: AppHandle) -> Result<(), String> {
     .await
     .map_err(|error| error.to_string())?;
     if changed {
+        app.state::<Core>().agent.cancel_cloud();
         app.state::<Core>().agent.restart();
         start_bridge(&app);
     }
@@ -1170,6 +1178,10 @@ async fn brain_status() -> BTreeMap<&'static str, crate::brain::Status> {
 
 #[tauri::command]
 fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key: String) -> Result<(), String> {
+    // A new credential must never carry over a previous plan's consent.
+    if key_variable(&core.store.load().model.provider) == Some(variable.as_str()) && !key.trim().is_empty() {
+        core.agent.cancel_cloud();
+    }
     keys::store_key(&SystemVault, &variable, &key)?;
     core.agent.restart();
     start_bridge(&app);
@@ -1543,6 +1555,9 @@ fn build_ink(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn build_mascot(app: &AppHandle) -> tauri::Result<()> {
+    if app.try_state::<MascotMenu>().is_none() {
+        build_mascot_menu(app)?;
+    }
     WebviewWindowBuilder::new(app, MASCOT, WebviewUrl::App("index.html?view=mascot".into()))
         .title("Vayun mascot")
         .transparent(true)
@@ -1667,7 +1682,10 @@ fn build_overlay_windows(app: &AppHandle, show_mascot: bool) -> tauri::Result<()
     if mascot {
         build_mascot(app)?;
     }
-    build_mascot_menu(app)?;
+    Ok(())
+}
+
+fn build_ring(app: &AppHandle) -> tauri::Result<()> {
     for side in ring::SIDES {
         let strip = tauri::window::WindowBuilder::new(app, side)
             .title("Vayun ring")
@@ -1684,8 +1702,12 @@ fn build_overlay_windows(app: &AppHandle, show_mascot: bool) -> tauri::Result<()
             .visible(false);
         // On Linux a strip that is not resizable stays at least 200 pixels thick (GTK), and one built at the default
         // 800 by 600 is pushed inside the screen's edge when placed (ring::BUILT_PX).
+        // Windows also needs only a placeholder until the first mark.
+        // Avoid allocating four full default-sized layered surfaces.
+        #[cfg(any(windows, target_os = "linux"))]
+        let strip = strip.inner_size(ring::BUILT_PX, ring::BUILT_PX);
         #[cfg(target_os = "linux")]
-        let strip = strip.inner_size(ring::BUILT_PX, ring::BUILT_PX).resizable(true);
+        let strip = strip.resizable(true);
         let strip = strip.build()?;
         above_the_dock(&strip);
         keep_click_through(&strip);
@@ -2223,7 +2245,7 @@ fn check_status(app: AppHandle, check: remote::DecisionCheck, reply: Reply, tick
 }
 
 /// Opens or closes the door for other agents. The token changes every time it opens.
-fn set_remote(app: &AppHandle, on: bool) {
+fn set_remote(app: &AppHandle, settings: &Settings) {
     let core = app.state::<Core>();
     let mut remote = core.remote.lock().unwrap();
     if let Some(hub) = remote.take() {
@@ -2237,7 +2259,7 @@ fn set_remote(app: &AppHandle, on: bool) {
         inbox.generation()
     };
     let _ = std::fs::remove_file(&core.mcp_file);
-    if !on || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
+    if !settings.mcp_enabled || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
         return;
     }
     let token = remote::new_token();
@@ -2351,7 +2373,7 @@ fn set_remote(app: &AppHandle, on: bool) {
     });
     match hub {
         Ok(hub) => {
-            hub.checks.lock().unwrap().configure(&core.store.load());
+            hub.checks.lock().unwrap().configure(settings);
             if remote::write_connection_file(&core.mcp_file, hub.port(), &token).is_ok() {
                 *remote = Some(hub);
             }
@@ -2362,8 +2384,10 @@ fn set_remote(app: &AppHandle, on: bool) {
 
 fn bind_shortcuts(app: &AppHandle, settings: &Settings) {
     let registry = app.global_shortcut();
-    let _ = registry.unregister_all();
     let core = app.state::<Core>();
+    if !core.bound.lock().unwrap().is_empty() {
+        let _ = registry.unregister_all();
+    }
     let mut bound = core.bound.lock().unwrap();
     bound.clear();
     let resolved = shortcuts::resolve(Platform::current(), &settings.shortcuts);
@@ -2429,6 +2453,36 @@ fn check_setup_if_asked(context: &tauri::Context) {
     ));
 }
 
+// An MCP client can immediately send its next task upon receiving a
+// terminal frame. Order the bar's cleanup ahead of that request on the
+// same UI queue. Keep socket writes off the UI thread and register a
+// confirmation with the client before asking the bar to present it.
+fn deliver_event(kind: &str, line: String, relay: impl FnOnce(&str), overlay: impl FnOnce(String)) {
+    if matches!(kind, "done" | "failed" | "stopped") {
+        overlay(line.clone());
+        relay(&line);
+    } else {
+        relay(&line);
+        overlay(line);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn finish_reaches_the_ui_queue_before_a_client_can_start_the_next_task() {
+    use std::cell::RefCell;
+    for kind in ["failed", "done", "stopped", "confirm", "thinking"] {
+        let order = RefCell::new(Vec::new());
+        deliver_event(kind, kind.into(), |_| order.borrow_mut().push("client"), |_| order.borrow_mut().push("ui"));
+        let expected = if matches!(kind, "failed" | "done" | "stopped") {
+            ["ui", "client"]
+        } else {
+            ["client", "ui"]
+        };
+        assert_eq!(order.into_inner(), expected, "{kind}");
+    }
+}
+
 pub fn run() {
     // A stdio client never needs a WebView, the desktop resources or the Python bridge.
     let line: Vec<_> = std::env::args_os().skip(1).collect();
@@ -2488,30 +2542,33 @@ pub fn run() {
                 if handle_key_line(&sink_handle, &line) {
                     return;
                 }
-                if let Some(hub) = sink_handle.state::<Core>().remote.lock().unwrap().as_ref() {
-                    if matches!(frame.kind.as_str(), "paused" | "stopped" | "failed" | "done") {
-                        hub.checks.lock().unwrap().clear();
-                    }
-                    if frame.ends_question() {
-                        hub.cancel_form();
-                    }
-                    // Cut down to what remote clients may learn; see remote::for_remote.
-                    hub.relay(&line);
-                }
-                if hands::concerns(&line) {
-                    // The bar takes clicks again before the overlay shows what ended the agreement. Both this and
-                    // a direct emit go through the event loop's one queue, so the order of lines is kept.
-                    let shown = sink_handle.clone();
-                    on_main_with_hands(&sink_handle, move |hands, host| {
-                        if hands.received(&line, now_ms(), host) == Received::Forward
-                            && !(frame.kind == "confirm" && show_question(&shown, &line))
-                        {
-                            let _ = shown.emit_to(BAR, "agent-event", line);
+                let relay = |line: &str| {
+                    if let Some(hub) = sink_handle.state::<Core>().remote.lock().unwrap().as_ref() {
+                        if matches!(frame.kind.as_str(), "paused" | "stopped" | "failed" | "done") {
+                            hub.checks.lock().unwrap().clear();
                         }
-                    });
-                    return;
-                }
-                let _ = sink_handle.emit_to(BAR, "agent-event", line);
+                        if frame.ends_question() {
+                            hub.cancel_form();
+                        }
+                        hub.relay(line);
+                    }
+                };
+                let confirm = frame.kind == "confirm";
+                deliver_event(&frame.kind, line, relay, |line| {
+                    if hands::concerns(&line) {
+                        // Restore click handling before showing the event.
+                        let shown = sink_handle.clone();
+                        on_main_with_hands(&sink_handle, move |hands, host| {
+                            if hands.received(&line, now_ms(), host) == Received::Forward
+                                && !(confirm && show_question(&shown, &line))
+                            {
+                                let _ = shown.emit_to(BAR, "agent-event", line);
+                            }
+                        });
+                    } else {
+                        let _ = sink_handle.emit_to(BAR, "agent-event", line);
+                    }
+                });
             });
             let invocation_handle = handle.clone();
             let invocation = move || bridge_invocation(&invocation_handle);
@@ -2588,10 +2645,19 @@ pub fn run() {
                 marks: Mutex::new(Marks::default()),
             });
             let settings = handle.state::<Core>().store.load();
-            build_overlay_windows(&handle, settings.show_mascot)?;
+            // Finish native window creation before WebView2 starts loading
+            // the bar. Avoid competing with its renderer for the startup CPU
+            // budget. The connection file still requires all safety UI.
+            if !cfg!(windows) {
+                build_overlay_windows(&handle, settings.show_mascot)?;
+            }
+            build_ring(&handle)?;
             build_tray(&handle)?;
             bind_shortcuts(&handle, &settings);
-            set_remote(&handle, settings.mcp_enabled);
+            if cfg!(windows) {
+                build_overlay_windows(&handle, settings.show_mascot)?;
+            }
+            set_remote(&handle, &settings);
             let watcher = handle.clone();
             std::thread::spawn(move || watch_updates(watcher, nudges));
             place_mascot(&handle);

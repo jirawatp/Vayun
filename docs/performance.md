@@ -17,6 +17,15 @@ The harness records elapsed durations only. Its normal release probe
 does not flush caches, change antivirus settings or restart the installed
 app. The quotas apply to the whole benchmark job.
 
+The [follow-up on Windows](../qa/cloud-default/README.md) runs the same
+five checks and records the Windows process exit timestamp separately
+from the time at which the caller returns. After the first launch, three
+fresh desktop processes reached the endpoint in a median of 10.39 seconds.
+The median time from closing stdin through waiting and checking stderr
+was 4.99 ms. One client still took 577.32 ms, of which 575.90 ms elapsed
+after the process had exited. These medians describe this host and CPU
+limit. A newly built executable can take much longer on first launch.
+
 ## Windows cloud Handoff preflight
 
 The [keyless comparison](../qa/cold-cloud/README.md#cloud-handoff-on-windows)
@@ -27,8 +36,7 @@ the previous backend retained one Python process. The Rust preview
 retained none in the samples. In matched runs the first rejection fell
 from 21.98 to 2.36 seconds and peak private memory from 218.10 to 183.82
 MiB. Desktop readiness and MCP shutdown took longer in that pair.
-This preview remains opt-in. Paid inference and real input were outside
-the measurement.
+The original preflight excluded paid inference and real input.
 
 ## Windows MCP process creation and memory
 
