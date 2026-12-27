@@ -26,6 +26,7 @@ import { isPreviewDataUrl, type OverlayMode, type VoiceState } from "../core/pro
 import { micIntent } from "../core/shortcutRouter";
 import { NO_KEY_LABELS, type KeyLabels } from "../core/shortcuts";
 import { MODES, modeInfo } from "./modes";
+import { DEMO_MODES, demoInputError } from "./portableBar";
 import { CLOUD_SOURCES } from "./voiceChecklist";
 import { makerOf, VoiceDrawer, voiceActive } from "./voiceDrawer";
 import { VOICE_UNAVAILABLE, type VoiceInfo } from "./voice";
@@ -733,11 +734,13 @@ function markOutcome(node: Element, state: OverlayState): void {
   setAttr(node, "data-fresh", ended && state.fresh ? "true" : null);
 }
 
-function resultButtons(state: OverlayState): ButtonSpec[] {
+function resultButtons(state: OverlayState, portable: boolean): ButtonSpec[] {
   if (state.phase === "failed") return [RETRY, DISMISS];
-  if (canRunForReal(state)) return [RUN_FOR_REAL, DISMISS];
+  if (!portable && canRunForReal(state)) return [RUN_FOR_REAL, DISMISS];
   return ENDED.includes(state.phase) ? [DISMISS] : [];
 }
+
+const demoBadge = (): HTMLElement => el("span", { class: "demo-badge", "data-part": "offline-demo" }, ["Offline demo"]);
 
 /** One steady line at a fixed width: it is built once and only its words change. */
 class Pill {
@@ -750,8 +753,8 @@ class Pill {
   private readonly buttons: ButtonRow;
   private readonly cloud: HTMLElement;
 
-  constructor(emit: Emit) {
-    this.cloud = cloudBadge();
+  constructor(emit: Emit, private readonly portable: boolean) {
+    this.cloud = portable ? demoBadge() : cloudBadge();
     this.cloud.setAttribute("role", "status");
     this.dot = el("span", { class: "dot" });
     this.title = el("span", { class: "title", "data-part": "title" });
@@ -766,7 +769,7 @@ class Pill {
   /** The pill never has the keyboard, so it shows only the keys that work from any app. */
   update(state: OverlayState, labels: KeyLabels): void {
     const line = withSharing(pillLine(state), state);
-    updatePillBadge(this.cloud, state);
+    if (!this.portable) updatePillBadge(this.cloud, state);
     // Words change several times a second: a screen reader hears the badge, not every word back.
     setAttr(this.node, "aria-live", wordsSaid(state) === "" ? null : "off");
     setAttr(this.dot, "data-tone", TONES[state.phase]);
@@ -880,8 +883,8 @@ class Panel {
   private readonly sound: HTMLButtonElement;
   private readonly historyButton: HTMLButtonElement;
   private readonly voiceButton: HTMLButtonElement;
-  private readonly voiceDrawer: VoiceDrawer;
-  private readonly historyDrawer: HistoryDrawer;
+  private readonly voiceDrawer: VoiceDrawer | null;
+  private readonly historyDrawer: HistoryDrawer | null;
   private readonly cloudStatus: HTMLElement;
   private readonly cloudNote: HTMLElement;
   private readonly cloudOff: HTMLButtonElement;
@@ -947,6 +950,7 @@ class Panel {
     private readonly voice: VoiceInfo,
     readHistory: ReadHistory,
     private readonly seeing: Seeing,
+    private readonly portable: boolean,
   ) {
     this.dot = el("span", { class: "dot" });
     this.status = el("span", { class: "status", "data-part": "status" });
@@ -961,16 +965,26 @@ class Panel {
     const head = el("div", { class: "panel-head" }, [
       this.dot,
       this.status,
-      this.badge,
-      this.sound,
+      ...(portable ? [demoBadge(), el("span", { class: "demo-note" }, ["Every request simulates the same file export."])] : [this.badge, this.sound]),
       el("span", { class: "gap" }),
-      this.historyButton,
-      headButton({ label: "Settings", intent: { type: "openPane", pane: "models" }, key: "settings" }),
+      ...(portable ? [] : [
+        this.historyButton,
+        headButton({ label: "Settings", intent: { type: "openPane", pane: "models" }, key: "settings" }),
+      ]),
       headButton({ label: "Collapse", intent: { type: "close" }, icon: "collapse", key: "toggle" }),
     ]);
 
     this.input = el("textarea", { class: "field", rows: "1", "aria-label": "What to do", "data-part": "input", autocomplete: "off", spellcheck: "false" });
+    const submit = (): void => {
+      if (portable) {
+        if (this.input.disabled) return;
+        this.input.setCustomValidity(demoInputError(this.input.value));
+        if (!this.input.reportValidity()) return;
+      }
+      emit({ type: "submit", text: this.input.value });
+    };
     this.input.addEventListener("input", () => {
+      if (portable) this.input.setCustomValidity("");
       emit({ type: "typed", text: this.input.value });
       this.fitInput();
     });
@@ -979,7 +993,7 @@ class Panel {
       const composing = event.isComposing || event.keyCode === 229;
       if (event.key === "Enter" && !event.shiftKey && !composing) {
         event.preventDefault();
-        emit({ type: "submit", text: this.input.value });
+        submit();
       }
       if (event.key === "Escape") emit({ type: "close" });
     });
@@ -988,10 +1002,10 @@ class Panel {
     this.hinted.push([this.mic, "mic"]);
     this.voiceNote = el("p", { class: "voice-note", "data-part": "voice-note", role: "status" });
     this.steerNote = el("p", { class: "voice-note", "data-part": "steer-note", role: "status" });
-    this.voiceDrawer = new VoiceDrawer(emit, voice);
+    this.voiceDrawer = portable ? null : new VoiceDrawer(emit, voice);
     this.voiceButton = el("button", { type: "button", class: "btn voice-button" }, ["Voice", icon("expand")]);
     this.voiceButton.addEventListener("click", () => emit({ type: "toggleDrawer", drawer: "voice" }));
-    this.historyDrawer = new HistoryDrawer(readHistory, (text) => {
+    this.historyDrawer = portable ? null : new HistoryDrawer(readHistory, (text) => {
       emit({ type: "reuse", text });
       this.focus();
     });
@@ -1004,8 +1018,8 @@ class Panel {
     cancelNext.addEventListener("click", () => emit({ type: "cancelVoiceQueue" }));
     this.cloudNext = el("p", { class: "cloud-note cloud-next", "data-part": "cloud-next" }, [this.cloudNextText, cancelNext]);
     this.run = el("button", { type: "button", class: "btn primary run", "data-part": "run" }, ["Run"]);
-    this.run.addEventListener("click", () => emit({ type: "submit", text: this.input.value }));
-    const segments = MODES.map(({ mode, label, hint, more, key }) => {
+    this.run.addEventListener("click", submit);
+    const segments = (portable ? DEMO_MODES : MODES).map(({ mode, label, hint, more, key }) => {
       const button = el("button", { type: "button", class: "segment", title: more === undefined ? hint : `${hint} ${more}` }, [label]);
       button.addEventListener("click", () => emit({ type: "setMode", mode }));
       this.modes.set(mode, button);
@@ -1079,15 +1093,17 @@ class Panel {
       this.input,
       el("div", { class: "tools" }, [
         el("div", { class: "modes", role: "group", "aria-label": "Mode" }, segments),
-        el("div", { class: "tools-end" }, [this.mic, this.voiceButton, this.run]),
+        el("div", { class: "tools-end" }, portable ? [this.run] : [this.mic, this.voiceButton, this.run]),
       ]),
       this.modeHint,
-      this.cloudStatus,
-      this.cloudNext,
-      this.voiceNote,
-      this.steerNote,
-      this.voiceDrawer.node,
-      this.historyDrawer.node,
+      ...(this.voiceDrawer && this.historyDrawer ? [
+        this.cloudStatus,
+        this.cloudNext,
+        this.voiceNote,
+        this.steerNote,
+        this.voiceDrawer.node,
+        this.historyDrawer.node,
+      ] : []),
       body,
     ]);
   }
@@ -1099,8 +1115,10 @@ class Panel {
     for (const [button, key] of this.hinted) setHint(button, button === this.mic && !this.voice.available ? "" : labels[key]);
     this.last = state;
     this.updateInput(state, labels);
-    this.updateCloudStatus(state);
-    this.updateDrawers(state);
+    if (!this.portable) {
+      this.updateCloudStatus(state);
+      this.updateDrawers(state);
+    }
     this.updateTurns(state);
     this.updateNow(state, labels);
   }
@@ -1132,7 +1150,7 @@ class Panel {
   }
 
   resetCloudPermissions(): void {
-    this.voiceDrawer.reset();
+    this.voiceDrawer?.reset();
   }
 
   private updateModes(state: OverlayState, steers: boolean): void {
@@ -1140,7 +1158,8 @@ class Panel {
       setAttr(button, "aria-pressed", String(mode === state.mode));
       button.disabled = isRunning(state.phase);
     }
-    const { hint, run } = modeInfo(state.mode);
+    const demo = this.portable && DEMO_MODES.find(({ mode }) => mode === state.mode);
+    const { hint, run } = demo || modeInfo(state.mode);
     setText(this.modeHint, hint);
     setText(this.run, steers ? "Change" : run);
   }
@@ -1152,8 +1171,8 @@ class Panel {
       button.disabled = asking;
     }
     setAttr(this.voiceButton, "data-on", String(state.liveVoice.on));
-    this.voiceDrawer.update(state);
-    this.historyDrawer.update(state.drawer === "history", isRunning(state.phase));
+    this.voiceDrawer?.update(state);
+    this.historyDrawer?.update(state.drawer === "history", isRunning(state.phase));
   }
 
   /** Stays in sight whichever drawer is open: where speech goes, and one click to stop it. */
@@ -1178,20 +1197,24 @@ class Panel {
 
   private updateInput(state: OverlayState, labels: KeyLabels): void {
     const takes = takesRequest(state.phase);
-    const steers = takesSteering(state);
-    this.updateSteering(state);
-    const cloud = blocksDictation(state.liveVoice);
-    const voice = this.voice.available && !cloud;
-    setAttr(this.input, "placeholder", cloud ? cloudPlaceholder(state) : placeholder(state, voice, this.dictates(state)));
+    const steers = !this.portable && takesSteering(state);
     const typing = takes || steers;
     if (this.input.disabled === typing) this.input.disabled = !typing;
     if (this.run.disabled === typing) this.run.disabled = !typing;
     this.updateModes(state, steers);
+    if (this.input.value !== state.draft) this.setInput(state.draft);
+    if (this.portable) {
+      setAttr(this.input, "placeholder", takes ? "Try “Export my report”" : "Demo in progress");
+      return;
+    }
+    this.updateSteering(state);
+    const cloud = blocksDictation(state.liveVoice);
+    const voice = this.voice.available && !cloud;
+    setAttr(this.input, "placeholder", cloud ? cloudPlaceholder(state) : placeholder(state, voice, this.dictates(state)));
     this.updateMic(state, cloud);
     const note = voiceLine(state, this.voice, labels);
     setText(this.voiceNote, note);
     setShown(this.voiceNote, note !== "");
-    if (this.input.value !== state.draft) this.setInput(state.draft);
   }
 
   private pressMic(emit: Emit): void {
@@ -1473,7 +1496,7 @@ class Panel {
     setText(this.answer, finished ? state.message : "");
     setText(this.detail, state.phase === "failed" ? state.detail : "");
     setShown(this.detail, state.phase === "failed" && state.detail !== "");
-    this.resultButtons.update(resultButtons(state), labels);
+    this.resultButtons.update(resultButtons(state, this.portable), labels);
   }
 }
 
@@ -1489,6 +1512,7 @@ export function createView(
   voice: boolean | VoiceInfo,
   readHistory: ReadHistory,
   seeing: Seeing = PAGE_SEEING,
+  portable = false,
 ): Show {
   const info: VoiceInfo = typeof voice === "boolean" ? { available: voice } : voice;
   let pill: Pill | null = null;
@@ -1506,12 +1530,12 @@ export function createView(
       return;
     }
     if (state.phase === "prompt" || state.view === "panel") {
-      panel ??= new Panel(emit, info, readHistory, seeing);
+      panel ??= new Panel(emit, info, readHistory, seeing, portable);
       if (root.firstChild !== panel.node) root.replaceChildren(panel.node);
       panel.update(state, keys());
       if (state.focused && !focused) panel.focus();
     } else {
-      pill ??= new Pill(emit);
+      pill ??= new Pill(emit, portable);
       if (root.firstChild !== pill.node) root.replaceChildren(pill.node);
       pill.update(state, keys());
       panel?.dropPreview();

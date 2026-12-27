@@ -29,6 +29,7 @@ export function previewShortcuts(): ShortcutSource {
 /** The overlay as the panel keys need it. `Controller` is one. */
 export interface KeyTarget {
   readonly current: OverlayState;
+  accepts?(intent: Intent): boolean;
   handle(intent: Intent): void;
 }
 
@@ -59,7 +60,7 @@ export class PanelKeys {
   press(event: KeyPress & Pick<KeyboardEvent, "preventDefault">, target: KeyTarget): void {
     const keys = keysOf(event);
     const intent = keys === null ? null : routeKey(keys, this.bindings, target.current);
-    if (intent === null) return;
+    if (intent === null || target.accepts?.(intent) === false) return;
     event.preventDefault();
     target.handle(intent);
   }

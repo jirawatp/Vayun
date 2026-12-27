@@ -76,6 +76,7 @@ fn drive_request(task: &str, index: usize, id: &Value) -> Value {
 }
 
 fn exercise(drive: bool) {
+    let portable = std::env::var_os("VAYUN_BENCH_PORTABLE").is_some_and(|v| v == "1");
     let reference = match std::env::var("VAYUN_BENCH_UI_DEMO").as_deref() {
         Ok("rust") => false,
         Ok("reference") => true,
@@ -99,8 +100,15 @@ fn exercise(drive: bool) {
         ..Settings::default()
     };
     assert!(settings.model.is_demo() && settings.confirm_all);
+    assert!(!portable || (!drive && !reference));
     let agent = Agent::new(
         move || {
+            if portable {
+                let launch = crate::portable::invocation();
+                assert!(crate::native_agent::selected(&launch));
+                assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
+                return launch;
+            }
             assert!(reference, "forbidden process fallback");
             let mut launch = reference_bridge();
             if drive {
@@ -115,7 +123,9 @@ fn exercise(drive: bool) {
             out.flush().unwrap();
         }),
     );
-    let agent = if drive {
+    let agent = if portable {
+        agent
+    } else if drive {
         agent.with_drive(move || {
             if reference {
                 return None;
@@ -166,6 +176,9 @@ fn exercise(drive: bool) {
                 json!({"dir":"command", "type":"answer", "task":task, "id":id, "allow":true})
             };
             assert!(request == expected, "unexpected benchmark command");
+            if portable {
+                assert!(crate::portable::allowed(&expected.to_string()));
+            }
             if drive && index == 0 {
                 agent.send_remote(&expected.to_string());
             } else {
@@ -181,8 +194,11 @@ fn exercise(drive: bool) {
             let active = running.as_ref().expect("missing worker");
             assert!(active.is_up());
             assert!(matches!(
-                (reference, drive, &active.worker),
-                (true, _, Worker::Process) | (false, true, Worker::Drive(_)) | (false, false, Worker::UiDemo(_))
+                (reference, drive, portable, &active.worker),
+                (true, _, false, Worker::Process)
+                    | (false, false, true, Worker::Process)
+                    | (false, true, false, Worker::Drive(_))
+                    | (false, false, false, Worker::UiDemo(_))
             ));
         }
     }

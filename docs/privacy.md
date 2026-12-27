@@ -339,10 +339,12 @@ Closing the job ends associated processes. This cannot prevent a process from re
 network connections or reaching the desktop. Neither the job nor Private mode provides an OS sandbox.
 Use a disposable VM with synthetic files, no shared clipboard and blocked egress when testing untrusted tasks.
 
-The [Windows scripted preview](building.md#windows-demo-preview) omits the desktop driver and
-third-party Python packages. Its launcher forces Demo and disables the MCP listener, history and
-automatic update polling. The overlay still has the ordinary settings and system integration controls.
-Leave them at their defaults. The launcher does not block network connections or isolate the webview.
+The [Windows scripted preview](building.md#windows-demo-preview) runs a fixed, simulated export
+in Rust. Opening the executable directly uses the same restricted entry point as the launcher.
+It ships without Python or desktop helpers. Its overlay has no settings writes, credential
+commands, history storage, microphone, model connection, real desktop actions, update watcher
+or MCP listener. Use made-up requests only. WebView2 is still a system component and the
+preview does not apply an OS network sandbox.
 
 Treat instructions inside web pages, screenshots and documents as untrusted data. Check the application,
 recipient, amount and exact operation before authorizing a send, transfer, purchase, deletion or settings
@@ -459,8 +461,11 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 
 ## Files Vayun keeps on your computer
 
-`VAYUN_HOME` redirects the configuration and data files below. The Windows preview launcher
-selects `%LOCALAPPDATA%\Vayun-Demo` for them. Running the executable directly skips this override.
+In the full app, `VAYUN_HOME` redirects the configuration and data files below.
+The separate Windows Rust Demo ignores that override and uses in-memory defaults.
+WebView2 data and the movable bar and mascot positions (`bar-spot.json` and
+`mascot-spot.json`) use the separate `%LOCALAPPDATA%\com.jirawatp.vayun.demo` profile.
+An older preview's `%LOCALAPPDATA%\Vayun-Demo` settings are left alone.
 The WebView stores the voice sound preference (`vayun.voiceSound`) in `localStorage`. If you change
 the language of the Settings window, it stores only `en` or `th` under `vayun.settings.language`.
 This choice is separate from the language for tasks and speech. `VAYUN_HOME` leaves both WebView

@@ -42,34 +42,34 @@ that includes it. Add `-Install` to run it silently for the current user.
 
 ## Windows Demo preview
 
-For an offline scripted export, build the ordinary release executable first. The preview
-uses the same Windows overlay, but ships a separate Python runtime with its standard
-library only. No provider package, screen stream helper or desktop driver is bundled.
-The script requires an unused destination and a clean uv-managed CPython 3.12 installation.
+The separate Windows x64 Demo uses the existing overlay and a Rust worker
+that only simulates an export. It needs WebView2. Python is a packaging and
+QA tool on the build machine. It is absent from the preview folder. Start
+from an unused output directory and a reviewed checkout with the Windows
+toolchain and frontend dependencies installed.
 
 ```powershell
-npm ci
-scripts\build-windows-app.ps1
+scripts\build-windows-demo.ps1
 $python = uv python find --managed-python 3.12
-& $python -B -I scripts/build_windows_demo.py build/Vayun-Demo
-$env:VAYUN_DEMO_DIR = (Resolve-Path build/Vayun-Demo).Path
-cargo test --locked --manifest-path src-tauri/Cargo.toml --test portable_demo -- --ignored
+& $python -B -I scripts/build_windows_demo.py build/Vayun-Demo-Rust
+& $python -B -I qa/check_windows_demo.py build/Vayun-Demo-Rust
 ```
 
-Both packaging paths use Rust path remapping and reject an executable that still contains
-the current home or checkout directory. The full build also checks the driver's Rust
-accessibility reader. These checks cover literal paths in the two binaries.
-Review the remaining files separately before sharing a package.
+The packager checks the executable's build marker, local source paths,
+notices and six expected files. A marker cannot authenticate a binary.
+After reviewing the local release build, add `--run` to the final command for
+one offline `--check-demo` run. It requires byte equality with the local
+build. A Windows job limits it to the checker and one Demo process. It checks
+the synthetic confirmations, skipped steps, a stale answer and stop. It never
+opens a window. The old ignored `portable_demo` Rust integration test is
+for archived CPython previews only.
 
-Keep the directory together. After reviewing the build, use `Start-Vayun-Demo.cmd`.
-The launcher selects the bundled bridge, forces Demo and separates the settings. Open
-the bar from the tray or press Ctrl+Shift+Space. Enter a made-up task. The same export
-plays each time. Denying both questions skips both clicks and leaves two simulated reads.
-Approving both produces four simulated steps. Press Esc twice to stop a running task.
-
-Use synthetic text only. Leave voice, external services and credentials unconfigured.
-The overlay still contains normal settings and helper controls. Driver and provider
-features are unavailable in this preview. See the [privacy limits](privacy.md#first-launch-and-boundaries).
+Keep the directory together. Open `vayun.exe` or `Start-Vayun-Demo.cmd`.
+Use the tray or Ctrl+Shift+Space and enter a made-up request. If another app
+owns both opening shortcuts, the Demo opens its panel when the view is ready. The **Offline
+demo** badge identifies the simulation. Approving both questions plays
+four simulated steps. Skipping both leaves the two simulated reads. Press
+Esc twice to stop. See the [privacy limits](privacy.md#first-launch-and-boundaries).
 
 ## Linux .deb
 

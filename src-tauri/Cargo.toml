@@ -16,7 +16,14 @@ name = "vayun-mcp"
 path = "src/mcp_main.rs"
 required-features = ["mcp-launcher"]
 
+# Separate, local-only entry point. Never toggle this through app settings.
+[[bin]]
+name = "vayun-demo"
+path = "src/portable_main.rs"
+required-features = ["portable-demo"]
+
 [features]
+portable-demo = []
 default = ["native-drive"]
 mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.

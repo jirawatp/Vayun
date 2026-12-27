@@ -51,6 +51,32 @@ const WELCOME: &str = "welcome";
 const ESCAPE: &str = "Escape";
 
 mod handoff;
+#[cfg(all(windows, feature = "portable-demo"))]
+pub(crate) mod demo_window;
+
+// A dedicated demo has no settings file, even when launched next to a full install.
+struct AppSettings(Option<FileStore>);
+
+impl AppSettings {
+    fn writable(&self) -> std::io::Result<&FileStore> {
+        self.0.as_ref().ok_or_else(|| std::io::ErrorKind::PermissionDenied.into())
+    }
+
+    fn mark_setup_seen(&self) -> std::io::Result<()> {
+        self.writable()?.mark_setup_seen()
+    }
+}
+
+impl SettingsStore for AppSettings {
+    fn load(&self) -> Settings {
+        self.0.as_ref().map(SettingsStore::load).unwrap_or_default()
+    }
+
+    fn save(&self, settings: &Settings) -> std::io::Result<()> {
+        self.writable()?.save(settings)
+    }
+}
+
 #[cfg(all(test, windows))]
 pub(crate) use handoff::ui_demo;
 
@@ -74,7 +100,7 @@ struct Core {
     mascot_away: Mutex<MascotAway>,
     /// The area agreement, while the bar lets the agent's clicks through. Used on the main thread only.
     hands: Mutex<Hands>,
-    store: FileStore,
+    store: AppSettings,
     history: History,
     notes: NotesFile,
     focus: Mutex<SystemFocus>,
@@ -1707,7 +1733,12 @@ fn cold_start_only_preloads_visible_windows_on_windows() {
 }
 
 fn build_overlay_windows(app: &AppHandle, show_mascot: bool) -> tauri::Result<()> {
-    let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App("index.html?view=bar".into()))
+    let page = if app.state::<Core>().store.0.is_none() {
+        "index.html?view=bar&portable=1"
+    } else {
+        "index.html?view=bar"
+    };
+    let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App(page.into()))
         .on_page_load(|bar, page| {
             if matches!(page.event(), tauri::webview::PageLoadEvent::Started) {
                 bar.state::<Core>().bar_inbox.lock().unwrap().page_loading();
@@ -2543,6 +2574,69 @@ fn finish_reaches_the_ui_queue_before_a_client_can_start_the_next_task() {
     }
 }
 
+fn manage_core(
+    app: &AppHandle,
+    agent: Arc<Agent>,
+    commands: mpsc::Sender<Queued>,
+    config: &std::path::Path,
+    data: &std::path::Path,
+    store: Option<FileStore>,
+    mcp_file: PathBuf,
+) -> mpsc::Receiver<()> {
+    let spot_file = SpotFile::new(config.join("bar-spot.json"));
+    let mascot_spot_file = SpotFile::new(config.join("mascot-spot.json"));
+    let (nudge, nudges) = mpsc::channel::<()>();
+    app.manage(Core {
+        agent,
+        commands: Mutex::new(commands),
+        escape_on: AtomicBool::new(false),
+        agent_keys: AtomicBool::new(false),
+        hands_esc: AtomicBool::new(false),
+        mascot_away: Mutex::default(),
+        hands: Mutex::new(Hands::new()),
+        store: AppSettings(store),
+        history: History::new(data.join("history.jsonl")),
+        notes: NotesFile::new(data.join("app-notes.json")),
+        focus: Mutex::new(system_focus()),
+        esc: Mutex::new(EscEsc::new()),
+        bound: Mutex::new(HashMap::new()),
+        remote: Mutex::new(None),
+        pending_remote: remote::Waiting::default(),
+        bar_inbox: Mutex::new(BarInbox::default()),
+        pending_steps: Mutex::new(HashMap::new()),
+        placed: Mutex::new(None),
+        spot: Mutex::new(saved_spot(&spot_file)),
+        drag_from: Mutex::new(None),
+        spot_file,
+        mascot_spot: Mutex::new(saved_spot(&mascot_spot_file)),
+        mascot_drag_from: Mutex::new(None),
+        mascot_spot_file,
+        mascot_sheet_file: config.join("mascot-spritesheet.png"),
+        overlay_frame: Mutex::default(),
+        update: Mutex::new(None),
+        update_nudge: nudge,
+        mcp_file,
+        ink_pending: AtomicBool::new(false),
+        mascot_pending: AtomicBool::new(false),
+        marks: Mutex::new(Marks::default()),
+    });
+    nudges
+}
+
+fn shortcut_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(|app, shortcut, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            let action = app.state::<Core>().bound.lock().unwrap().get(&shortcut.id()).cloned();
+            if let Some(action) = action {
+                shortcut_fired(app, &action);
+            }
+        })
+        .build()
+}
+
 pub fn run() {
     // A stdio client never needs a WebView, the desktop resources or the Python bridge.
     let line: Vec<_> = std::env::args_os().skip(1).collect();
@@ -2554,20 +2648,8 @@ pub fn run() {
     }
     let context = tauri::generate_context!();
     check_setup_if_asked(&context);
-    let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, shortcut, event| {
-            if event.state() != ShortcutState::Pressed {
-                return;
-            }
-            let action = app.state::<Core>().bound.lock().unwrap().get(&shortcut.id()).cloned();
-            if let Some(action) = action {
-                shortcut_fired(app, &action);
-            }
-        })
-        .build();
-
     tauri::Builder::default()
-        .plugin(shortcut_plugin)
+        .plugin(shortcut_plugin())
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -2670,48 +2752,11 @@ pub fn run() {
                     }
                 }
             });
-            let spot_file = SpotFile::new(config.join("bar-spot.json"));
-            let mascot_spot_file = SpotFile::new(config.join("mascot-spot.json"));
-            let (nudge, nudges) = mpsc::channel::<()>();
             app.manage(crate::voice::Voice::default());
             let store = FileStore::new(config.join("settings.json"));
             store.move_work_in_background();
-            app.manage(Core {
-                agent,
-                commands: Mutex::new(commands),
-                escape_on: AtomicBool::new(false),
-                agent_keys: AtomicBool::new(false),
-                hands_esc: AtomicBool::new(false),
-                mascot_away: Mutex::default(),
-                hands: Mutex::new(Hands::new()),
-                store,
-                history: History::new(data.join("history.jsonl")),
-                notes: NotesFile::new(data.join("app-notes.json")),
-                focus: Mutex::new(system_focus()),
-                esc: Mutex::new(EscEsc::new()),
-                bound: Mutex::new(HashMap::new()),
-                remote: Mutex::new(None),
-                pending_remote: remote::Waiting::default(),
-                bar_inbox: Mutex::new(BarInbox::default()),
-                pending_steps: Mutex::new(HashMap::new()),
-                placed: Mutex::new(None),
-                spot: Mutex::new(saved_spot(&spot_file)),
-                drag_from: Mutex::new(None),
-                spot_file,
-                mascot_spot: Mutex::new(saved_spot(&mascot_spot_file)),
-                mascot_drag_from: Mutex::new(None),
-                mascot_spot_file,
-                mascot_sheet_file: config.join("mascot-spritesheet.png"),
-                overlay_frame: Mutex::default(),
-                update: Mutex::new(None),
-                update_nudge: nudge,
-                mcp_file: std::env::var_os("VAYUN_MCP_FILE")
-                    .map(PathBuf::from)
-                    .unwrap_or(data.join("mcp.json")),
-                ink_pending: AtomicBool::new(false),
-                mascot_pending: AtomicBool::new(false),
-                marks: Mutex::new(Marks::default()),
-            });
+            let mcp_file = std::env::var_os("VAYUN_MCP_FILE").map(PathBuf::from).unwrap_or(data.join("mcp.json"));
+            let nudges = manage_core(&handle, agent, commands, &config, &data, Some(store), mcp_file);
             let settings = handle.state::<Core>().store.load();
             // Finish native window creation before WebView2 starts loading
             // the bar. Avoid competing with its renderer for the startup CPU

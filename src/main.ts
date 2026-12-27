@@ -10,7 +10,7 @@ import { FakeTransport } from "./transport/fakeTransport";
 import { tauriVoiceKeeper, tauriVoiceSetup } from "./transport/tauriVoiceSetup";
 import { inTauri, listenJson, tauriShell } from "./transport/tauriShell";
 import { TauriTransport } from "./transport/tauriTransport";
-import { Controller, type VoiceKeeper } from "./ui/controller";
+import { Controller, type ControllerDeps, type VoiceKeeper } from "./ui/controller";
 import { createInkView } from "./ui/inkView";
 import { createMascotView } from "./ui/mascotView";
 import { createWelcomeView, type Permissions, type StreamingApi } from "./welcome/welcomeView";
@@ -19,7 +19,8 @@ import { attachBarDrag } from "./ui/barDrag";
 import { createBarSizer } from "./ui/barSizer";
 import { createShellSync, type ForwardedState } from "./ui/shellSync";
 import { PanelKeys, previewShortcuts, shellShortcuts, type ShortcutSource } from "./ui/panelKeys";
-import { createView } from "./ui/view";
+import { demoAllows, isPortableBar } from "./ui/portableBar";
+import { createView, type Emit } from "./ui/view";
 import { speechLocale, speechSourceFor, VoiceLink, WebSpeechSource } from "./ui/voice";
 import type { VoiceSetupApi } from "./ui/voiceChecklist";
 import { loadVoiceSound, saveVoiceSound } from "./ui/voiceSound";
@@ -56,7 +57,8 @@ async function startBar(): Promise<void> {
     tauri ? tauriShell.invoke("get_settings") as Promise<Settings> : null,
     shortcutSource(),
   ]);
-  const transport = tauri && params.get("fake") !== "1" ? new TauriTransport(tauriShell) : new FakeTransport();
+  const portable = isPortableBar(params, settings);
+  const transport = tauri && (portable || params.get("fake") !== "1") ? new TauriTransport(tauriShell) : new FakeTransport();
   let appearance = settings?.appearance ?? "pill";
   // The popover hangs from the tray icon; a bar at the top can be dragged.
   const movable = (): boolean => appearance !== "popover";
@@ -65,18 +67,22 @@ async function startBar(): Promise<void> {
   const keys = await PanelKeys.load(shortcuts, settings?.showShortcutHints);
   const sync = tauri ? createShellSync(tauriShell) : () => {};
   let controller: Controller | null = null;
+  const dispatch: Emit = (intent) => {
+    if (controller && (!portable || demoAllows(intent, controller.current.phase))) controller.handle(intent);
+  };
   const platform = tauri ? shortcuts.platform : "";
   document.documentElement.dataset["platform"] = platform;
   // "My language" in Settings, read again when Settings change: listening starts in the language picked then.
   let language = settings?.language;
   const locale = (): string => speechLocale(language, navigator.language);
-  const speech = await speechSourceFor(platform, tauri ? tauriShell : null, locale);
+  // Windows dictation can use the WebView microphone even without native voice support.
+  const speech = portable ? null : await speechSourceFor(platform, tauri ? tauriShell : null, locale);
   let voice: VoiceLink | null = null;
   const show = createView(
     root,
-    (intent) => controller?.handle(intent),
+    dispatch,
     () => keys.labels(),
-    {
+    speech === null ? false : {
       get available() {
         return speech.available;
       },
@@ -94,11 +100,13 @@ async function startBar(): Promise<void> {
       setup: voiceSetupOn(platform),
     },
     readHistory,
+    undefined,
+    portable,
   );
   const redraw = (): void => {
     if (controller !== null) show(controller.current);
   };
-  voice = new VoiceLink(speech, {
+  if (speech !== null) voice = new VoiceLink(speech, {
     heard: (text) => controller?.hear(text),
     submit: (text) => controller?.handle({ type: "submit", text }),
     held: redraw,
@@ -106,15 +114,14 @@ async function startBar(): Promise<void> {
   });
   const render = (state: OverlayState): void => {
     // First, so the panel says what dictation does now.
-    voice.update(state);
+    voice?.update(state);
     show(state);
     sync(state);
   };
-  controller = new Controller({
-    transport,
-    render,
-    clock: () => Date.now(),
-    newTaskId,
+  const services: Omit<ControllerDeps, "transport" | "render" | "clock" | "newTaskId"> = portable ? {
+    openPane: () => {},
+    preferences: { defaultView: settings?.defaultView ?? "pill" },
+  } : {
     openPane: (pane) => void tauriShell.invoke("open_settings", { pane }),
     declineRemote: (request) => void tauriShell.invoke("remote_declined", { request }),
     voiceOnOpen: () => voiceOnOpen(platform),
@@ -122,9 +129,10 @@ async function startBar(): Promise<void> {
     preferences: { ...preferencesIn(settings), voiceSound: loadVoiceSound(localStorage) },
     keepMode: modeKeeperOn(tauri),
     saveVoiceSound: (on) => saveVoiceSound(localStorage, on),
-  });
+  };
+  controller = new Controller({ transport, render, clock: () => Date.now(), newTaskId, ...services });
   const active = controller;
-  if (tauri) {
+  if (tauri && speech !== null) {
     listenJson<Settings>("settings-changed", (next) => {
       appearance = next.appearance;
       if (next.language !== language) {
@@ -141,21 +149,34 @@ async function startBar(): Promise<void> {
     });
   }
   // Panel keys reach this window only while it has the keyboard; the global ones come as "shortcut" events.
-  window.addEventListener("keydown", (event) => keys.press(event, active));
+  const keyTarget = portable ? {
+    get current() { return active.current; },
+    accepts: (intent: Parameters<Emit>[0]) => demoAllows(intent, active.current.phase),
+    handle: dispatch,
+  } : active;
+  window.addEventListener("keydown", (event) => keys.press(event, keyTarget));
 
   if (tauri) {
-    // Other agents' requests wait in the app until this listens (a bar never shown may not have run yet, on Linux).
-    void listenJson<RemoteRequest>("remote", (request) => active.handleRemote(request))
-      .then(() => tauriShell.invoke("bar_listening"))
-      // Held requests then stay in the app and are never sent (none older than 5 s is): their clients stop waiting
-      // on their own, and nothing starts late.
-      .catch(() => console.error("Vayun could not listen for other agents."));
-    tauriShell.listen("shortcut", (action) => {
+    const onShortcut = (action: string): void => {
       const intent = routeShortcut(action, active.current);
       // A click in the mascot window may have taken focus from an already-open panel.
       if (action === "review" && intent?.type === "open" && active.current.focused) void tauriShell.invoke("take_focus");
-      if (intent !== null) active.handle(intent);
-    });
+      if (intent !== null) dispatch(intent);
+    };
+    if (portable) {
+      // Wait for the shortcut listener before the demo can open the bar. No remote inbox.
+      void listenJson<string>("shortcut", onShortcut)
+        .then(() => tauriShell.invoke("bar_listening"))
+        .catch(() => console.error("Vayun could not start the offline demo bar."));
+    } else {
+      // Other agents' requests wait in the app until this listens (a bar never shown may not have run yet, on Linux).
+      void listenJson<RemoteRequest>("remote", (request) => active.handleRemote(request))
+        .then(() => tauriShell.invoke("bar_listening"))
+        // Held requests then stay in the app and are never sent (none older than 5 s is): their clients stop waiting
+        // on their own, and nothing starts late.
+        .catch(() => console.error("Vayun could not listen for other agents."));
+      tauriShell.listen("shortcut", onShortcut);
+    }
     attachBarDrag(root, tauriShell, movable, (run) => requestAnimationFrame(run));
     // A long answer may use most of the screen before the panel scrolls.
     const bodyMax = Math.max(320, Math.round(screen.availHeight - 300));

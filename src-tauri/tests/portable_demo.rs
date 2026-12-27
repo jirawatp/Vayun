@@ -1,4 +1,5 @@
-//! Exercise the Windows pipes and job with only the packaged, scripted Python runtime.
+//! Historical compatibility check for an archived Python preview. The new
+//! Rust preview is exercised by portable::tests and qa/check_windows_demo.py.
 #![cfg(windows)]
 
 use serde_json::{json, Value};
@@ -8,9 +9,9 @@ use std::time::Duration;
 use vayun_lib::backend::{AgentBackend, Invocation, ProcessBackend};
 
 #[test]
-#[ignore = "requires a local scripted preview built by scripts/build_windows_demo.py"]
+#[ignore = "requires an archived pre-Rust Windows Demo in VAYUN_LEGACY_DEMO_DIR"]
 fn scripted_export_through_windows_backend() {
-    let directory = PathBuf::from(std::env::var_os("VAYUN_DEMO_DIR").expect("set VAYUN_DEMO_DIR"));
+    let directory = PathBuf::from(std::env::var_os("VAYUN_LEGACY_DEMO_DIR").expect("set VAYUN_LEGACY_DEMO_DIR"));
     assert!(directory.is_absolute());
     assert!(directory.join("Start-Vayun-Demo.cmd").is_file());
     let bridge = directory.join("bridge");

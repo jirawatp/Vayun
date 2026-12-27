@@ -1,109 +1,136 @@
-"""Make a portable preview from a built Vayun executable and a clean uv-managed CPython 3.12."""
+"""Package the dedicated Windows x64 Rust demo. Python is only a build tool."""
 
 import argparse
+from mmap import ACCESS_READ, mmap
 import os
 from pathlib import Path
 import shutil
+from struct import unpack_from
 import subprocess
 import sys
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from . import check_windows_paths
+else:
+    # The documented isolated (-I) invocation omits the script directory.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import check_windows_paths
+
+
+MARKER = b"VAYUN_PORTABLE_RUST_DEMO_V1"
+FILES = {"vayun.exe", "Start-Vayun-Demo.cmd", "README.txt", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"}
 LAUNCHER = r'''@echo off
 setlocal DisableDelayedExpansion
-if not defined LOCALAPPDATA exit /b 1
-set "VAYUN_HOME=%LOCALAPPDATA%\Vayun-Demo"
-set "VAYUN_BRIDGE_DIR=%~dp0bridge"
-set "VAYUN_FAKE=1"
-set "VAYUN_TASK_POLICY=demo-only"
-set "VAYUN_MCP_FILE="
-set "VAYUN_RECORDING="
-if exist "%VAYUN_BRIDGE_DIR%\.venv" exit /b 1
-if not exist "%VAYUN_BRIDGE_DIR%\runtime\python.exe" exit /b 1
-if not exist "%VAYUN_BRIDGE_DIR%\openskydive_bridge\__main__.py" exit /b 1
-start "" /d "%~dp0bridge" "%~dp0vayun.exe"
+start "" /d "%~dp0" "%~dp0vayun.exe"
 '''
 INSTRUCTIONS = '''Vayun | วายุน
 
-แตก ZIP ทั้งโฟลเดอร์ แล้วเปิด Start-Vayun-Demo.cmd
+แตก ZIP ทั้งโฟลเดอร์ แล้วเปิด vayun.exe หรือ Start-Vayun-Demo.cmd
 กด Ctrl+Shift+Space หรือเปิด Vayun จากไอคอนในถาดระบบ
 พิมพ์ข้อความสมมติ เช่น “ส่งออกรายงานตัวอย่าง” เพื่อเล่นตัวอย่างเดิมทุกครั้ง
-ลองอนุมัติหรือปฏิเสธทีละขั้น กด Esc สองครั้งเพื่อหยุดงาน
-โปรดใช้ข้อมูลจำลองเท่านั้น คงโหมด Demo ไว้ และไม่ตั้งค่าบัญชี ไมโครโฟน หรือบริการอื่น
-ค่าตั้งของตัวอย่างอยู่ที่ %LOCALAPPDATA%\\Vayun-Demo
+ลองอนุมัติหรือปฏิเสธการคลิกจำลองทีละขั้น กด Esc สองครั้งเพื่อหยุดงาน
+ถ้าอนุมัติทั้งสองครั้งจะเห็น 4 ขั้น ถ้าปฏิเสธทั้งสองครั้งจะเห็น 2 ขั้น
+ใช้เฉพาะข้อมูลสมมติ รุ่นนี้ไม่ต้องติดตั้ง Python หรือใส่ API key
 
-Extract the whole archive and use Start-Vayun-Demo.cmd. Use synthetic text only.
-Leave Demo selected. Keep voice and external services off. Do not add credentials.
-The export is simulated. The bridge has no desktop driver or model dependencies.
-The application still includes normal settings and network features. This is a local,
-unsigned development preview. It does not isolate files or network access.
-'''
-GUARD = '''"""Entry point of the scripted preview only."""
-import sys
-
-if "--fake" not in sys.argv[1:] or any(arg.startswith("--no") for arg in sys.argv[1:]):
-    sys.exit("This preview runs only Demo with confirmation enabled.")
-sys.argv.append("--confirm-all")
-
+Extract the whole archive and open vayun.exe or Start-Vayun-Demo.cmd.
+Press Ctrl+Shift+Space or open Vayun from the system tray. Enter a made-up
+task to play the same simulated export. Approve both simulated clicks for
+four steps or skip both for two. Press Esc twice to stop a running demo.
+Use synthetic text only. No Python installation or API key is required.
+This Windows x64 development preview uses WebView2. It is unsigned.
 '''
 
 
-def build(destination: Path) -> None:
-    if sys.platform != "win32" or sys.version_info[:2] != (3, 12) or sys.prefix != sys.base_prefix:
-        raise SystemExit("Use a clean, uv-managed CPython 3.12 on Windows, outside a virtual environment.")
-    base = Path(sys.base_prefix)
-    release = ROOT / "src-tauri/target/release"
-    if not (release / "vayun.exe").is_file():
-        raise SystemExit("Build the Windows release executable first.")
-    subprocess.run([sys.executable, "-I", "-B", "scripts/check_windows_paths.py", release / "vayun.exe"],
-                   cwd=ROOT, check=True)
-    destination.mkdir(parents=True, exist_ok=False)
-    (destination / "Start-Vayun-Demo.cmd").write_text(LAUNCHER, encoding="ascii", newline="\r\n")
-    (destination / "README.txt").write_text(INSTRUCTIONS, encoding="utf-8-sig")
-    for name in ("LICENSE", "NOTICE"):
-        shutil.copy2(ROOT / name, destination)
-    shutil.copy2(release / "vayun.exe", destination)
-    runtime = destination / "bridge/runtime"
-    runtime.mkdir(parents=True)
-    for name in ("python.exe", "python3.dll", "python312.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"):
-        shutil.copy2(base / name, runtime)
-    # No site packages, home directory, local checkout or PYTHONPATH on sys.path.
-    (runtime / "python312._pth").write_text("Lib\nDLLs\n..\n", encoding="ascii")
-    exclude = shutil.ignore_patterns("site-packages", "__pycache__", "*.pyc", "test", "tests", "idlelib",
-                                     "ensurepip", "tkinter", "turtledemo", "venv", "_tkinter.pyd", "tcl*.dll", "tk*.dll")
-    for folder in ("DLLs", "Lib"):
-        shutil.copytree(base / folder, runtime / folder, ignore=exclude)
-    module = destination / "bridge/openskydive_bridge"
-    module.mkdir()
-    source = ROOT / "bridge/openskydive_bridge"
-    for path in [*source.glob("*.py"), source / "providers.json"]:
-        if path.name in {"running_apps.py", "voice_models.py"}:
+def _has_marker(data: mmap) -> bool:
+    """Accept the build tag only in mapped read-only data, never in an appended overlay."""
+    if data[:2] != b"MZ" or len(data) < 64:
+        return False
+    pe, = unpack_from("<I", data, 60)
+    if pe < 64 or pe + 24 > len(data) or data[pe:pe+4] != b"PE\0\0":
+        return False
+    machine, sections, header_size, flags = unpack_from("<HH12xHH", data, pe + 4)
+    optional = pe + 24
+    table = optional + header_size
+    if (machine != 0x8664 or flags & 0x2002 != 2 or not 1 <= sections <= 96
+            or header_size < 112 or table + 40 * sections > len(data)
+            or data[optional:optional+2] != b"\x0b\x02"):
+        return False
+    image_size, headers = unpack_from("<II", data, optional + 56)
+    if not table + sections * 40 <= headers <= len(data):
+        return False
+    for section in range(table, table + 40 * sections, 40):
+        virtual, address, size, offset, kind = unpack_from("<IIII12xI", data, section + 8)
+        # Initialized, readable data only. Exclude writable or executable sections.
+        if kind & 0xE0000040 != 0x40000040:
             continue
-        if path.name == "__main__.py":
-            (module / path.name).write_text(GUARD + path.read_text(encoding="utf-8"), encoding="utf-8")
-        else:
-            shutil.copy2(path, module / path.name)
+        if offset < headers or offset + size > len(data) or address < headers or address + virtual > image_size:
+            continue
+        end = offset + min(virtual, size)
+        found = data.find(MARKER, offset, end)
+        if found >= 0 and not data[found + len(MARKER):found + len(MARKER) + 1].isdigit():
+            return True
+    return False
+
+
+def check_demo(executable: Path) -> None:
+    """Detect accidental packaging of another binary. This is not signature verification."""
+    if executable.is_file() and executable.stat().st_size:
+        with executable.open("rb") as source, mmap(source.fileno(), 0, access=ACCESS_READ) as data:
+            if _has_marker(data):
+                return
+    raise ValueError("Expected a Windows x64 executable built with VAYUN_PORTABLE_RUST_DEMO_V1.")
+
+
+def _notices(output: Path) -> None:
     subprocess.run([
-        sys.executable, "-I", "-B", "scripts/third_party_licenses.py", "--out", destination / "THIRD_PARTY_LICENSES.txt",
+        sys.executable, "-I", "-B", "scripts/third_party_licenses.py", "--out", output,
         "--standard-texts", "scripts/license-texts", "--overrides", "scripts/license-overrides.json",
         "--adapted", "scripts/adapted-code.json", "--cargo-manifest", "src-tauri/Cargo.toml",
         "--rust-target", "x86_64-pc-windows-msvc", "--node-root", ".", "--no-python",
     ], cwd=ROOT, check=True)
-    env = {name: os.environ[name] for name in ("SystemRoot", "WINDIR", "PATH")}
-    python = runtime / "python.exe"
-    subprocess.run([python, "-B", "-c", "import importlib.util as u; "
-                    "assert not any(u.find_spec(n) for n in ('computer_use','openjiuwen','PIL','orjson','filelock'))"],
-                   cwd=module.parent, env=env, check=True)
-    for arguments in ([], ["--fake", "--no-confirm"], ["--fake", "--no"]):
-        denied = subprocess.run([python, "-B", "-s", "-E", "-m", "openskydive_bridge", *arguments],
-                                cwd=module.parent, capture_output=True, env=env, timeout=10)
-        if denied.returncode == 0 or b"only Demo" not in denied.stderr:
-            raise RuntimeError("Expected the portable bridge to enforce Demo and confirmation")
-    subprocess.run([sys.executable, "-I", "-B", "qa/check_windows_demo.py", str(module.parent)], cwd=ROOT, check=True)
+
+
+def build(destination: Path) -> None:
+    if sys.platform != "win32":
+        raise SystemExit("Build this preview on Windows.")
+    release = ROOT / "src-tauri/target/release"
+    source = release / "vayun-demo.exe"
+    ordinary = release / "vayun.exe"
+    if (not source.is_file() or source.is_symlink()
+            or (ordinary.is_file() and source.samefile(ordinary))):
+        raise SystemExit("Build the dedicated Windows release binary vayun-demo.exe first.")
+    destination = destination.absolute()
+    if os.path.lexists(destination):
+        raise FileExistsError("Choose an unused destination for the portable demo.")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Check the actual copy. Publish only when the notices and all checks succeed.
+    with tempfile.TemporaryDirectory(prefix=".vayun-demo-", dir=destination.parent) as temp:
+        stage = Path(temp) / "preview"
+        stage.mkdir()
+        executable = stage / "vayun.exe"
+        shutil.copyfile(source, executable)
+        check_demo(executable)
+        check_windows_paths.check(executable)
+        (stage / "Start-Vayun-Demo.cmd").write_text(LAUNCHER, encoding="ascii", newline="\r\n")
+        (stage / "README.txt").write_text(INSTRUCTIONS, encoding="utf-8-sig", newline="\r\n")
+        for name in ("LICENSE", "NOTICE"):
+            shutil.copyfile(ROOT / name, stage / name)
+        _notices(stage / "THIRD_PARTY_LICENSES.txt")
+        entries = list(stage.iterdir())
+        if ({p.name for p in entries} != FILES
+                or any(p.is_symlink() or not p.is_file() or not p.stat().st_size for p in entries)):
+            raise ValueError("The portable demo contains unexpected or incomplete files.")
+        stage.rename(destination)
     print(f"Scripted preview ready in {destination}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="New folder for the preview")
-    build(parser.parse_args().destination.resolve())
+    try:
+        build(parser.parse_args().destination)
+    except (FileExistsError, ValueError) as error:
+        raise SystemExit(str(error)) from None

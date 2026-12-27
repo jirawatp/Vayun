@@ -1,5 +1,5 @@
 # Build the Windows executable with anonymous Rust source locations.
-# The installer also stages its runtime. Demo provides its own standard-library runtime.
+# The installer also stages its runtime. The portable Demo has a separate entry point.
 param([switch]$WithRuntime, [switch]$NativeDrive)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot

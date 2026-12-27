@@ -143,6 +143,17 @@ body {
   color: var(--blue);
 }
 
+.demo-badge {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--blue);
+  color: #10243c;
+  font-size: 12px;
+  font-weight: 650;
+}
+.demo-note { font-size: 13px; line-height: 1.35; }
+
 .btn {
   font: inherit;
   font-size: 13px;

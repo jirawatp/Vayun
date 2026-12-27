@@ -1,0 +1,13 @@
+local_time,suite,state,cpu_cap_percent,job_limit_mib,elapsed_s,job_cpu_s,job_peak_mib
+2026-12-27T10:46:28,wisp-host,passed,10,1920,92.6,91.64,1487.8
+2026-12-27T10:47:29,wisp-before,passed,10,1920,14.8,2.16,93.8
+2026-12-27T10:48:30,wisp-small,passed,10,1920,55.0,44.36,1542.4
+2026-12-27T10:48:51,wisp-after,passed,10,1920,13.1,1.41,59.4
+2026-12-27T10:49:59,wisp-ui,passed,10,1920,50.4,45.33,507.7
+2026-12-27T10:53:09,wisp-release,passed,10,1920,162.1,158.91,1562.4
+2026-12-27T10:53:17,wisp-package,passed,10,1920,2.9,3.45,158.7
+2026-12-27T10:53:33,wisp-check,passed,10,1920,8.5,1.47,60.4
+2026-12-27T10:54:15,wisp-rust,failed,10,1920,27.5,16.09,944.6
+2026-12-27T10:58:49,wisp-final,passed,10,1920,259.7,224.62,1566.8
+2026-12-27T10:58:57,wisp-shortcut-red,failed,10,1920,2.9,3.59,391.6
+2026-12-27T11:03:40,wisp-keys,passed,10,1920,244.3,213.53,1570.4

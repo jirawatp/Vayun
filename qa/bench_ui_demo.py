@@ -38,7 +38,7 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def command(home, variant, host, drive=False):
+def command(home, variant, host, drive=False, portable=False):
     # No inherited credentials, user profile, external commands or real driver path.
     env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
     env.update(dict.fromkeys(("TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA",
@@ -57,6 +57,8 @@ def command(home, variant, host, drive=False):
     require(exe.is_file() and re.fullmatch(r"vayun_lib-[0-9a-f]+\.exe", exe.name.lower()),
             "Expected the compiled vayun_lib Windows test executable")
     env["VAYUN_BENCH_UI_DEMO"] = variant
+    if portable:
+        env["VAYUN_BENCH_PORTABLE"] = "1"
     test = "agent::demo_bench::simulated_drive" if drive else TEST
     return home, env, [str(exe), "--ignored", "--exact", test, "--nocapture",
                        "--test-threads=1", "--format=terse"]
@@ -263,8 +265,8 @@ async def exercise(process, launch, variant, drive=False):
                 trace="demo_drive" if drive else "ui_demo", verified_per_task=verified)
 
 
-async def trial(home, variant, host, drive=False):
-    cwd, env, argv = command(home, variant, host, drive)
+async def trial(home, variant, host, drive=False, portable=False):
+    cwd, env, argv = command(home, variant, host, drive, portable)
     launch = perf_counter_ns()
     process = await asyncio.create_subprocess_exec(
         *argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -286,6 +288,7 @@ def main():
     choice.add_argument("--python", action="store_true")
     choice.add_argument("--reference", type=Path, metavar="EXE")
     choice.add_argument("--rust", type=Path, metavar="EXE")
+    parser.add_argument("--portable", action="store_true", help="Measure the dedicated Rust portable worker")
     parser.add_argument("--drive", action="store_true", help="Use the simulated MCP Drive worker trace")
     parser.add_argument("--out", type=Path, help="New JSON report path")
     args = parser.parse_args()
@@ -293,6 +296,9 @@ def main():
     variant = "python" if args.python else "reference" if args.reference else "rust"
     BUILD.mkdir(exist_ok=True)
     default = "ui-demo-python.json" if args.python else f"ui-demo-host-{variant}.json"
+    if args.portable:
+        require(args.rust and not args.drive, "--portable requires --rust and a bar task")
+        default = "portable-demo-host-rust.json"
     if args.drive:
         require(not args.python, "--drive requires --reference or --rust")
         default = f"demo-drive-host-{variant}.json"
@@ -300,7 +306,9 @@ def main():
     require(path.parent.is_dir() and path.suffix.lower() == ".json" and not path.exists(),
             "Choose a new JSON report path")
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
-        result = asyncio.run(trial(Path(tmp), variant, args.reference or args.rust, args.drive))
+        result = asyncio.run(trial(Path(tmp), variant, args.reference or args.rust, args.drive, args.portable))
+        if args.portable:
+            result["portable"] = True
     with path.open("x", encoding="utf8") as output:
         json.dump(dict(variant=variant, **result), output, indent=2)
         output.write("\n")

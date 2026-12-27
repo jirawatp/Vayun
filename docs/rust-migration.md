@@ -13,6 +13,15 @@ See the [Windows measurements](../qa/compact-drive/README.md).
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Do not begin the next removal until the previous stage passes every release gate.
 
+### Windows portable Demo
+
+The [standalone preview](building.md#windows-demo-preview) has a separate entry point and
+a restricted Tauri command table. Its in-process Rust worker simulates the same export.
+No Python, C# desktop helper or model is needed in this folder. A separate
+[worker comparison](../qa/windows-runtime/portable.md) covers the first request and
+two warm tasks on the same test host. It does not qualify the full desktop installer.
+The full application retains the other Python routes and both C# helper groups.
+
 ### Windows setup and scripted tasks
 
 On Windows, the [Private mode app chooser](../src-tauri/src/running_apps/windows.rs)

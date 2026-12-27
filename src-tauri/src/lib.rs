@@ -10,6 +10,10 @@ macro_rules! diagnostic {
 
 pub mod agent;
 mod app;
+#[cfg(any(test, all(windows, feature = "portable-demo")))]
+mod portable;
+#[cfg(all(windows, feature = "portable-demo"))]
+pub use app::demo_window::run as run_portable;
 mod decision;
 pub mod backend;
 pub mod bar_spot;
