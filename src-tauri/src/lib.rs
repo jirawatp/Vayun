@@ -43,6 +43,8 @@ pub mod ring;
 pub mod running_apps;
 pub mod settings;
 pub mod shortcuts;
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod task_policy;
 pub mod tracker;
 pub mod update;
 pub mod voice;

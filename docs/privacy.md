@@ -169,6 +169,49 @@ executable digest, timings, task counts and aggregate process counters.
 The published samples include filtered job statistics without computer
 names, paths, application contents, typed input or credentials.
 
+## Windows setup and local previews
+
+The Private mode chooser reads the existing Windows driver's application
+catalogue with global input disabled. The chooser keeps only the distinct names
+of running apps, in catalogue order. It does not ask for window summaries,
+screenshots or input. Choosing an app keeps the existing one-app policy.
+
+The desktop remembers the last eight task IDs and whether history was
+permitted when each started. Those IDs stay in memory. Enabling Private
+mode or turning history off revokes any pending history write. The overlay
+also suppresses the record for a task started in Private mode. Ending
+Private mode cannot restore a revoked permission for that task or a
+follow-up. A continuation without a matching task ID is omitted even if
+the newest unrelated task allowed history. The on-disk format is unchanged.
+
+The scripted Windows overlay Demo never needs a model or desktop input.
+The optional `VAYUN_NATIVE_DEMO_DRIVE=1` simulator has no capture or input
+capabilities. It returns a scrubbed description of each simulated step to
+the calling client and keeps task-local target hashes in memory.
+With both `VAYUN_NATIVE_HANDOFF=1` and `VAYUN_NATIVE_HANDOFF_PREVIEW=1`,
+eligible local Dry run and Guide tasks request planning consent and a separate
+approval for each read. Only the task and short text results go to the
+configured loopback model. The first input suggestion ends the preview.
+The app never types the proposed text or echoes it in the preview.
+
+The optional `VAYUN_NATIVE_DOCTOR=1` package check reads the installed files
+and driver manifests. Only an explicit `--ping` requests a model response
+from the configured provider. The check does not store keys or response bodies.
+
+When the user chooses Download, packaged Windows speech setup fetches the
+existing pinned assets from GitHub over HTTPS. Redirects may go to
+`release-assets.githubusercontent.com` or `objects.githubusercontent.com`.
+The app checks the size and SHA-256 before extraction. It uses the existing
+`~/.cache/vayun/voice/download.lock` and temporary `fetching-rs-*` folders
+under the same directory. An incomplete model moved aside during repair
+is kept under `preserved-fetching-rs-*`. Configured overrides are read-only.
+No audio, credentials or desktop content are sent during setup.
+
+The [Windows runtime checks](../qa/windows-runtime/README.md) use generated
+application names and a fixed Demo task. Reports under `build/` and
+`qa/windows-runtime/` contain synthetic timings and aggregate process counters.
+The checks use a disposable profile and do not enumerate the user's windows.
+
 ## Windows upgrades
 
 The [installer](../src-tauri/windows/installer-hooks.nsh) removes retired

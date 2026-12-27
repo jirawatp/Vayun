@@ -245,14 +245,19 @@ pub fn for_remote(line: &str, own: impl Fn(&str) -> bool) -> Option<String> {
 /// typed while the task runs (a `follow_up` with `"steer": true`) take it up only once the agent took them: the
 /// bridge's `steer` event, `taken` (`RemoteHub::relay`).
 pub fn task_taken_up(line: &str) -> Option<String> {
+    task_admission(line).map(|(id, _)| id)
+}
+
+pub(crate) fn task_admission(line: &str) -> Option<(String, bool)> {
     let value: Value = serde_json::from_str(line).ok()?;
-    if !["start", "drive", "follow_up"].contains(&value.get("type")?.as_str()?) {
+    let kind = value.get("type")?.as_str()?;
+    if !["start", "drive", "follow_up"].contains(&kind) {
         return None;
     }
     if value.get("steer").and_then(Value::as_bool) == Some(true) {
         return None;
     }
-    value.get("task")?.as_str().map(str::to_string)
+    Some((value.get("task")?.as_str()?.to_owned(), kind == "follow_up"))
 }
 
 /// The task of a bridge line saying the agent took the person's new words for it (`steer`, `taken`).

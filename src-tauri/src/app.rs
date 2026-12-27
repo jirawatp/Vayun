@@ -51,6 +51,8 @@ const WELCOME: &str = "welcome";
 const ESCAPE: &str = "Escape";
 
 mod handoff;
+#[cfg(all(test, windows))]
+pub(crate) use handoff::ui_demo;
 
 // The remote marker comes from a pending request claimed by the core. It is
 // not a field that the webview or a model can supply on an agent command.
@@ -203,9 +205,50 @@ fn foreground_drive(settings: &Settings, demo: bool, policy: bool) -> bool {
     defer_bridge(settings, demo) && !settings.private_mode && !settings.background_input && !policy
 }
 
+// This route deliberately asks before every simulated input, including when
+// Confirm All is off. Keep it independent from both foreground and UI Demo.
+fn scripted_drive(
+    settings: &Settings,
+    fake: bool,
+    policy: bool,
+    enabled: Option<&std::ffi::OsStr>,
+) -> Option<Invocation> {
+    if !cfg!(all(windows, feature = "native-drive"))
+        || enabled != Some(std::ffi::OsStr::new("1"))
+        || !settings.mcp_enabled
+        || !(fake || settings.model.is_demo())
+        || policy
+        || settings.private_mode
+        || settings.background_input
+        || settings.early_start
+        || settings.mic_on
+        || settings.voice_on == Some(true)
+        || settings.brain().is_some()
+    {
+        return None;
+    }
+    // No provider settings, runtime directory, capture helper or driver path.
+    Some(Invocation {
+        program: Default::default(),
+        args: vec!["--native-agent".into(), "--fake".into(), "--demo-drive".into()],
+        cwd: Default::default(),
+        env: Vec::new(),
+    })
+}
+
 fn drive_invocation(app: &AppHandle) -> Option<Invocation> {
     let settings = app.state::<Core>().store.load();
-    if !foreground_drive(&settings, demo_from_env(), std::env::var_os("VAYUN_TASK_POLICY").is_some()) {
+    let demo = demo_from_env();
+    let policy = std::env::var_os("VAYUN_TASK_POLICY").is_some();
+    if demo || settings.model.is_demo() {
+        return scripted_drive(
+            &settings,
+            demo,
+            policy,
+            std::env::var_os("VAYUN_NATIVE_DEMO_DRIVE").as_deref(),
+        );
+    }
+    if !foreground_drive(&settings, demo, policy) {
         return None;
     }
     let dir = bridge_dir(app.path().resource_dir().ok());
@@ -331,7 +374,8 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     // started by the overlay while that agent's request waits, and gets no agreement. It is that agent's task only
     // when the overlay's start names the waiting request's id, and the person's when it names none. A start that
     // names a request no longer waited for is neither: it is not made, and the overlay hears so.
-    if !voice_line_allowed(&line, core.store.load().private_mode) {
+    let admission = core.store.load();
+    if !voice_line_allowed(&line, admission.private_mode) {
         diagnostic!("Vayun: dropped a restricted command from the overlay's page");
         return;
     }
@@ -364,7 +408,7 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
     };
     // A task another agent started is followed in full by remote clients; one the person started or continued
     // here is theirs, and remote clients learn only where it stands.
-    if let Some(task) = remote::task_taken_up(&command.line) {
+    if let Some((task, follow_up)) = remote::task_admission(&command.line) {
         let remote = core.remote.lock().unwrap();
         if let Some((_, pending)) = &command.remote {
             if remote.is_none() || core.bar_inbox.lock().unwrap().generation() != pending.generation {
@@ -377,6 +421,8 @@ fn send_command(app: AppHandle, core: tauri::State<'_, Core>, line: String) {
         if let Some(hub) = remote.as_ref() {
             hub.started_by(&task, command.remote.as_ref().map(|(_, pending)| &pending.reply));
         }
+        drop(remote);
+        core.history.begin(task, admission.private_mode || !admission.keep_history, follow_up);
     } else if let Some(hub) = core.remote.lock().unwrap().as_ref() {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&command.line) {
             if matches!(value["type"].as_str(), Some("stop" | "pause" | "follow_up" | "answer")) {
@@ -986,6 +1032,9 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     let settings = settings.with_voice_consent_since(&before);
     crate::brain::check(&before, &settings, cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))?;
     core.store.save(&settings).map_err(|e| e.to_string())?;
+    if settings.private_mode || !settings.keep_history {
+        core.history.restrict();
+    }
     // A hosted plan cannot keep using a previous provider or consent after
     // its scope changes. Interrupt its I/O before closing pending forms.
     if before.restarts_bridge(&settings)
@@ -1058,6 +1107,7 @@ fn platform() -> &'static str {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct NewEntry {
+    task: String,
     request: String,
     mode: String,
     outcome: String,
@@ -1073,6 +1123,7 @@ fn record_history(core: tauri::State<'_, Core>, entry: NewEntry) {
     if !settings.keep_history || settings.private_mode || std::env::var_os("VAYUN_TASK_POLICY").is_some() {
         return;
     }
+    let task = entry.task;
     let entry = HistoryEntry {
         at_ms: now_ms(),
         request: entry.request,
@@ -1082,7 +1133,7 @@ fn record_history(core: tauri::State<'_, Core>, entry: NewEntry) {
         steps: entry.steps,
         duration_ms: entry.duration_ms,
     };
-    let _ = core.history.append(&entry);
+    let _ = core.history.record(&task, &entry);
 }
 
 #[tauri::command]
@@ -1249,7 +1300,7 @@ async fn voice_in_use(app: AppHandle) -> VoiceSource {
     voice_setup::in_use(&app.state::<Core>().store.load())
 }
 
-/// The cloud voice to turn on as the person opens the bar, if any. It may start the bridge's Python (`voice_models`).
+/// The cloud voice to turn on as the person opens the bar, if any. Check local speech model status outside the async runtime.
 #[tauri::command]
 async fn voice_on_open(app: AppHandle) -> Result<Option<VoiceSource>, String> {
     let dir = bridge_dir(app.path().resource_dir().ok());
@@ -1295,7 +1346,7 @@ fn keep_voice_pictures(
     keep_settings(app, core, settings)
 }
 
-/// Which speech models are missing. It starts the bridge's Python, so it runs off the async threads.
+/// Which speech models are missing. Check the model files off the async threads.
 #[tauri::command]
 async fn voice_models(app: AppHandle) -> Result<voice_setup::Models, String> {
     let dir = bridge_dir(app.path().resource_dir().ok());
@@ -1397,7 +1448,10 @@ fn set_start_at_login(app: AppHandle, on: bool) -> Result<(), String> {
 /// Async: listing starts the helper, which takes a moment.
 #[tauri::command]
 async fn list_running_apps(app: AppHandle) -> Result<Vec<String>, String> {
-    running_apps::list(&bridge_dir(app.path().resource_dir().ok()))
+    let dir = bridge_dir(app.path().resource_dir().ok());
+    tauri::async_runtime::spawn_blocking(move || running_apps::list(&dir))
+        .await
+        .map_err(|_| "Could not query running applications.".to_owned())?
 }
 
 /// Async: the check starts the helper, which takes a moment.
@@ -2906,6 +2960,72 @@ mod tests {
         for value in ["0", "", "off", "unknown"] {
             assert!(!native_drive_enabled(Some(value.as_ref())));
         }
+    }
+
+    #[test]
+    fn scripted_drive_has_a_separate_opt_in_and_no_real_target() {
+        let demo = Settings { mcp_enabled: true, ..Settings::default() };
+        let real = Settings { mcp_enabled: true, ..configured_model() };
+        let enabled = Some(std::ffi::OsStr::new("1"));
+        assert!(!foreground_drive(&demo, false, false));
+        assert!(scripted_drive(&real, false, false, enabled).is_none());
+        assert!(scripted_drive(&demo, false, true, enabled).is_none());
+        for flag in [None, Some("0"), Some(""), Some("true")] {
+            assert!(scripted_drive(&demo, false, false, flag.map(std::ffi::OsStr::new)).is_none());
+        }
+        for excluded in [
+            Settings { mcp_enabled: false, ..demo.clone() },
+            Settings { private_mode: true, ..demo.clone() },
+            Settings { mic_on: true, ..demo.clone() },
+            Settings { voice_on: Some(true), ..demo.clone() },
+            Settings { early_start: true, ..demo.clone() },
+            Settings { background_input: true, ..demo.clone() },
+            Settings { task_model: crate::settings::TaskModel::GeminiLive, ..demo.clone() },
+            Settings { task_model: crate::settings::TaskModel::QwenOmni, ..demo.clone() },
+        ] {
+            assert!(scripted_drive(&excluded, true, false, enabled).is_none());
+        }
+        for (settings, forced) in [(demo, false), (real, true)] {
+            let selected = scripted_drive(&settings, forced, false, enabled);
+            if !cfg!(all(windows, feature = "native-drive")) {
+                assert!(selected.is_none());
+                continue;
+            }
+            let launch = selected.unwrap();
+            assert!(crate::native_agent::selected(&launch));
+            assert_eq!(launch.args, ["--native-agent", "--fake", "--demo-drive"]);
+            assert!(launch.cwd.as_os_str().is_empty() && launch.env.is_empty());
+            assert!(!crate::native_agent::supports_local(&launch));
+            assert!(!crate::native_agent::supports_cloud(&launch));
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-drive"))]
+    #[test]
+    fn scripted_drive_mcp_admission_cannot_start_a_process_or_lease_a_frame() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let agent = Agent::new(
+            || panic!("Demo Drive must not start Python"),
+            Arc::new(move |line| {
+                let _ = tx.send(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+            }),
+        )
+        .with_capture_source(Arc::new(|_, _| panic!("no live frames in Demo")))
+        .with_drive(|| {
+            let demo = Settings { mcp_enabled: true, ..Settings::default() };
+            scripted_drive(&demo, false, false, Some("1".as_ref()))
+        });
+        let recv = || rx.recv_timeout(std::time::Duration::from_secs(4)).unwrap();
+        agent.send_remote(r#"{"dir":"command","type":"drive","task":"demo","text":"test","mode":"act"}"#);
+        assert_eq!(recv()["type"], "thinking");
+        agent.send(r#"{"dir":"command","type":"step","task":"demo","title":"Check","id":"s","code":"computer.app(\"Demo\").element(2).click()"}"#);
+        let prompt = recv();
+        assert_eq!(prompt["type"], "confirm");
+        assert_eq!(prompt["step_id"], "s");
+        agent.send(r#"{"dir":"command","type":"stop","task":"demo"}"#);
+        assert_eq!(recv()["outcome"], "stopped");
+        assert_eq!(recv()["type"], "stopped");
+        assert!(!agent.is_busy());
     }
 
     #[test]

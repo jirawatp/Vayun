@@ -13,16 +13,35 @@ See the [Windows measurements](../qa/compact-drive/README.md).
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Do not begin the next removal until the previous stage passes every release gate.
 
-### Windows voice model status
+### Windows setup and scripted tasks
 
-The [packaged voice check](../src-tauri/src/voice_setup/packaged.rs) reads
-file metadata in the normal Windows runtime and local model directories.
-Opening the bar or voice settings no longer requires starting Python just to
-calculate the missing download size in that layout. Source checkouts,
-nonstandard packages, missing dependencies and relative overrides retain
-the interpreter probe. The bridge owns downloads and inference. The
-existing microphone, credential and settings checks still run, including
-the second check before resuming a previously enabled voice.
+On Windows, the [Private mode app chooser](../src-tauri/src/running_apps/windows.rs)
+uses a dedicated protocol 6 session with input disabled. The driver returns
+the application directory. Only running names reach Settings, in the original
+order. A request in progress or a repeat within five seconds cannot start
+another driver. This changes app selection only. Private tasks still run
+through the existing single-app policy.
+
+Eligible overlay Demo tasks and follow-ups use a keyless Rust worker even
+with MCP off. They keep a roughly one-second delay per simulated operation and the
+live confirmation setting. Pausing, changing settings or stopping a task
+interrupts the timer. The separate MCP Handoff Demo retains its own timing.
+The overlay selector cannot start a real local or hosted planner.
+
+The [packaged speech setup](../src-tauri/src/voice_setup/packaged.rs) now
+checks the worker's paths and dependencies in Rust. The Download button
+streams the existing pinned assets, checks size and SHA-256, and extracts
+bounded regular files into a temporary folder. See [cache handling](privacy.md#windows-setup-and-local-previews).
+Source checkouts and other platforms retain the original setup. Speech
+inference, the microphone, voice sessions and the other remaining worker
+features still require the interpreter.
+
+Set `VAYUN_NATIVE_DOCTOR=1` for the Windows x64 package to check the
+provider catalogue, model settings and driver files against the packaged
+manifests. The report marks runtime imports as unverified. Unset the flag
+for the full Python import check. As before, only an explicit `--ping`
+can contact a model from this diagnostic. No diagnostic is a live
+Cloud Handoff test.
 
 ### Windows foreground Drive
 
@@ -36,7 +55,14 @@ profile used for [the measurements](../qa/visual-drive/README.md).
 The app selects a worker once, when admitting an idle task. MCP must be
 enabled with a configured model. Private scope, background input, microphone,
 automatic voice startup, realtime brain, early start, external task policy,
-and Demo Drive keep their previous routes. Handoff has an independent
+and Demo Drive keep their previous routes by default. For a simulated MCP
+client test, `VAYUN_NATIVE_DEMO_DRIVE=1` enables the Windows Rust simulator
+only when the profile is Demo or `VAYUN_FAKE=1` and the other exclusions
+are absent. It has no driver path, provider environment or capture lease.
+It requests confirmation for every simulated input, even when Confirm All
+is off, and refuses untargeted key and typing steps. The Python simulator
+still owns the default until that behavior and the timing are verified.
+Handoff has an independent
 selection rule. The app never replays a rejected or interrupted action
 through a different backend.
 
@@ -204,6 +230,12 @@ be off. Set `VAYUN_NATIVE_HANDOFF` on the desktop process as follows.
 | Unset | Rust runs Demo in Dry, Guide and Act without preloading Python. |
 | `1` | Also use the bounded local planner below for Act with a supported loopback provider. |
 | `0` or unknown | Keep the prior Handoff worker. |
+
+With `VAYUN_NATIVE_HANDOFF=1`, setting `VAYUN_NATIVE_HANDOFF_PREVIEW=1`
+also enables a single suggestion in Dry run and Guide with a loopback model.
+The first input proposal is shown as a preview and ends the task. No write
+can run in this worker, including after a change to Act. A new task must
+be admitted separately for that mode.
 
 An independent `VAYUN_NATIVE_CLOUD_HANDOFF=1` selects the Rust
 [cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) for

@@ -1,5 +1,5 @@
 //! What cloud voice needs before it can be turned on: a key for the picked provider and two local speech models.
-//! The bridge still owns downloads. Standard Windows bundles check local status in Rust.
+//! The packaged Windows app checks and downloads the models without starting an interpreter.
 
 #[cfg(windows)]
 mod packaged;
@@ -18,7 +18,8 @@ use crate::settings::{Settings, VoiceSource};
 use crate::update::hide_console;
 
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
-pub const NO_ANSWER: &str = "The agent's runtime did not answer. Reinstall Vayun, or run scripts/start.sh in a checkout.";
+pub const NO_ANSWER: &str =
+    "The agent's runtime did not answer. Reinstall Vayun, or run scripts/start.sh in a checkout.";
 
 /// The variables a provider needs. Qwen's say which workspace to reach as well.
 fn needs(source: VoiceSource) -> &'static [&'static str] {
@@ -51,7 +52,9 @@ pub fn on_open(
     vault: &dyn KeyVault,
     models: impl FnOnce() -> Result<Models, String>,
 ) -> Result<Option<VoiceSource>, String> {
-    let Some(source) = starting(&settings(), shell, vault) else { return Ok(None) };
+    let Some(source) = starting(&settings(), shell, vault) else {
+        return Ok(None);
+    };
     let Models { missing_bytes, problem } = models()?;
     let still = starting(&settings(), shell, vault) == Some(source);
     Ok((missing_bytes == 0 && problem.is_none() && still).then_some(source))
@@ -98,8 +101,11 @@ pub fn key(
     shell: &dyn Fn(&str) -> Option<String>,
     vault: &dyn KeyVault,
 ) -> VoiceKey {
-    let missing: Vec<&'static str> =
-        needs(source).iter().copied().filter(|name| keys::find_key(name, shell, vault).is_none()).collect();
+    let missing: Vec<&'static str> = needs(source)
+        .iter()
+        .copied()
+        .filter(|name| keys::find_key(name, shell, vault).is_none())
+        .collect();
     let task_key = key_variable(&settings.model.provider);
     let given = in_use(settings) == source || needs(source).iter().all(|name| task_key == Some(name));
     let (state, variables) = match (missing.is_empty(), given) {
@@ -107,7 +113,11 @@ pub fn key(
         (true, true) => (KeyState::Ready, needs(source).to_vec()),
         (true, false) => (KeyState::Found, needs(source).to_vec()),
     };
-    VoiceKey { state, variables, demo: settings.model.is_demo() }
+    VoiceKey {
+        state,
+        variables,
+        demo: settings.model.is_demo(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,12 +128,11 @@ pub struct Models {
     pub problem: Option<String>,
 }
 
-/// Use local metadata when the packaged layout is known. Keep the original
-/// probe for custom interpreters, relative overrides and other platforms.
+/// Installed Windows builds use the same folders and overrides as the speech worker.
 pub fn models(bridge_dir: &Path) -> Result<Models, String> {
     #[cfg(windows)]
-    if let Some(models) = packaged::inspect(bridge_dir, |key| std::env::var_os(key)) {
-        return Ok(models);
+    if !bridge_dir.join(".venv").is_dir() {
+        return packaged::inspect(bridge_dir, |key| std::env::var_os(key)).ok_or_else(|| NO_ANSWER.into());
     }
     let output = login_env::output_within(command(bridge_dir, false), MODELS_TIMEOUT).ok_or(NO_ANSWER)?;
     output
@@ -150,6 +159,11 @@ enum Said {
 
 /// Fetches the missing models, and returns once they are in place or with why they are not.
 pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(), String> {
+    #[cfg(windows)]
+    if !bridge_dir.join(".venv").is_dir() {
+        return packaged::download(bridge_dir, on_progress)
+            .map_err(|error| format!("Couldn't download the models: {error}"));
+    }
     let mut child = command(bridge_dir, true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -162,7 +176,9 @@ pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(),
         output,
         |line| match serde_json::from_str(&line) {
             Ok(Said::Progress(progress)) => on_progress(progress),
-            Ok(Said::Failed { error }) => *ended.lock().unwrap() = Err(format!("Couldn't download the models: {error}")),
+            Ok(Said::Failed { error }) => {
+                *ended.lock().unwrap() = Err(format!("Couldn't download the models: {error}"))
+            }
             Ok(Said::Finished { ok: true }) => *ended.lock().unwrap() = Ok(()),
             Ok(Said::Finished { ok: false }) | Err(_) => {}
         },

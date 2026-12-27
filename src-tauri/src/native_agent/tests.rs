@@ -111,6 +111,240 @@ fn token() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(false))
 }
 
+fn overlay_start(mode: &str) -> Value {
+    json!({"dir":"command","type":"start","task":"t","mode":mode,"text":"demo"})
+}
+
+fn after_demo_step() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(2)
+}
+
+#[test]
+fn scripted_drive_never_captures_and_echoes_the_validated_demo_read_only_after_delay() {
+    let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+    engine.captures = Some(Arc::new(|_, _| panic!("a demo must never acquire a frame")));
+    engine.key_available = |_| panic!("a demo must never ask for a credential");
+    let before = std::time::Instant::now();
+    engine.accept(drive(), &token());
+    let code = r#"computer.app("Demo").read()"#;
+    engine.accept(step("read", code), &token());
+    let events = take(&out);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["type"], "thinking");
+    assert_eq!(events[1]["type"], "step");
+    assert_eq!(events[1]["title"], "Check");
+    assert_eq!(events[1]["n"], 1);
+    assert!(!engine.watching_input(false));
+    assert!(engine.demo_timeout().is_some());
+    engine.advance_demo(before);
+    assert!(take(&out).is_empty());
+    engine.accept(step("overlap", "computer.read()"), &token());
+    assert_eq!(take(&out)[0]["outcome"], "not_run");
+    engine.advance_demo(after_demo_step());
+    let done = take(&out);
+    assert_eq!(done.len(), 2);
+    assert_eq!(done[0]["type"], "thinking");
+    assert_eq!(done[1]["id"], "read");
+    assert_eq!(done[1]["outcome"], "ran");
+    assert_eq!(
+        done[1]["content"],
+        json!([{
+            "type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{code}")
+        }])
+    );
+    assert!(engine.demo_timeout().is_none());
+    engine.accept(step("bad", "computer.read(); computer.read()"), &token());
+    assert_eq!(take(&out)[0]["outcome"], "not_run");
+    engine.accept(json!({"type":"finish","task":"t","summary":"Demo finished"}), &token());
+    let end = take(&out);
+    assert_eq!(end[0]["type"], "done");
+    assert_eq!(end[0]["steps"], 1);
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn scripted_drive_binds_approval_to_one_step_and_cancels_the_matching_timer() {
+    let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+    engine.accept(drive(), &token());
+    let click = r#"computer.app("Demo").element(1).click()"#;
+    engine.accept(step("one", click), &token());
+    let old = take(&out).pop().unwrap();
+    assert_eq!(old["type"], "confirm");
+    assert_eq!(old["step_id"], "one");
+    engine.accept(json!({"type":"input_settings","confirm_all":false}), &token());
+    assert_eq!(take(&out)[0]["outcome"], "not_run");
+    engine.accept(step("two", click), &token());
+    let fresh = take(&out).pop().unwrap();
+    assert_eq!(fresh["type"], "confirm");
+    assert_ne!(fresh["id"], old["id"]);
+    engine.accept(answer(&old["id"], true), &token());
+    assert!(take(&out).is_empty());
+    let owner = token();
+    engine.accept(answer(&fresh["id"], true), &owner);
+    assert_eq!(take(&out)[0]["type"], "step");
+    owner.store(true, Ordering::Release);
+    engine.advance_demo(after_demo_step());
+    assert!(take(&out).is_empty());
+    engine.accept(json!({"type":"stop","task":"t"}), &token());
+    let stopped = take(&out);
+    assert_eq!(stopped[0]["outcome"], "stopped");
+    assert_eq!(stopped[0]["id"], "two");
+    assert_eq!(stopped[1]["type"], "stopped");
+    engine.advance_demo(after_demo_step());
+    assert!(take(&out).is_empty());
+    assert!(engine.demo_timeout().is_none() && !engine.has_driver());
+}
+
+#[test]
+fn scripted_drive_rechecks_focus_after_a_completed_observation_of_the_same_target() {
+    let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+    engine.accept(drive(), &token());
+    engine.accept(step("click", r#"computer.app("Demo").element(1).click()"#), &token());
+    let prompt = take(&out).pop().unwrap();
+    engine.accept(answer(&prompt["id"], true), &token());
+    engine.advance_demo(after_demo_step());
+    assert_eq!(take(&out).last().unwrap()["outcome"], "ran");
+    let keys = r#"computer.app("Demo").type_text("Test")"#;
+    let read = r#"computer.app("Demo").read()"#;
+    engine.accept(step("elsewhere", r#"computer.app("Other").read()"#), &token());
+    engine.advance_demo(after_demo_step());
+    take(&out);
+    engine.accept(step("k1", keys), &token());
+    assert_eq!(take(&out)[0]["outcome"], "not_run");
+    engine.accept(step("aborted", read), &token());
+    engine.accept(json!({"type":"pause","task":"t"}), &token());
+    assert_eq!(take(&out)[1]["outcome"], "not_run");
+    engine.accept(json!({"type":"resume","task":"t"}), &token());
+    engine.accept(step("k2", keys), &token());
+    assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
+    engine.accept(step("full", read), &token());
+    engine.advance_demo(after_demo_step());
+    engine.accept(step("k3", keys), &token());
+    let fresh = take(&out).pop().unwrap();
+    assert_eq!(fresh["type"], "confirm");
+    assert_eq!(fresh["step_id"], "k3");
+    engine.accept(answer(&fresh["id"], false), &token());
+    assert_eq!(take(&out).last().unwrap()["outcome"], "not_run");
+    assert!(engine.demo_timeout().is_none() && !engine.has_driver());
+}
+
+#[test]
+fn scripted_drive_preserves_dry_and_guide_and_rejects_invalid_profiles() {
+    for (mode, event) in [("dry", "step"), ("guide", "guide")] {
+        let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+        let mut start = drive();
+        start["mode"] = json!(mode);
+        engine.accept(start, &token());
+        engine.accept(step("click", r#"computer.app("Demo").element(2).click()"#), &token());
+        let events = take(&out);
+        assert_eq!(events[1]["type"], event);
+        assert_eq!(events.last().unwrap()["outcome"], "not_run");
+        assert!(engine.demo_timeout().is_none() && !engine.has_driver());
+    }
+    for args in [
+        vec!["--demo-drive"],
+        vec!["--fake", "--demo-drive", "--private-app"],
+        vec!["--fake", "--demo-drive", "--restricted"],
+        vec!["--fake", "--demo-drive", "--ui-demo"],
+    ] {
+        let (mut engine, out) = harness(&args);
+        engine.accept(drive(), &token());
+        assert_eq!(take(&out)[0]["type"], "failed");
+        assert!(!engine.has_driver());
+    }
+    let (mut engine, out) = harness(&["--fake", "--demo-drive"]);
+    engine.accept(overlay_start("act"), &token());
+    assert_eq!(take(&out)[0]["type"], "failed");
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn overlay_demo_waits_without_a_driver_and_stop_clears_the_deadline() {
+    let (mut engine, out) = harness(&["--fake", "--ui-demo", "--confirm-all"]);
+    let monitor = input_monitor::Monitor::new(&Invocation::bridge(std::path::Path::new(""), true, cfg!(windows)));
+    let before = std::time::Instant::now();
+    engine.accept(overlay_start("act"), &token());
+    assert_eq!(take(&out).last().unwrap()["title"], "Reading the window");
+    assert!(monitor.timeout(&engine).is_some());
+    engine.advance_demo(before);
+    assert!(take(&out).is_empty());
+    engine.accept(json!({"dir":"command","type":"pause","task":"t"}), &token());
+    assert_eq!(take(&out).last().unwrap()["type"], "paused");
+    assert!(monitor.timeout(&engine).is_none());
+    engine.advance_demo(after_demo_step());
+    assert!(take(&out).is_empty());
+    engine.accept(json!({"dir":"command","type":"resume","task":"t"}), &token());
+    let prompt = take(&out).pop().unwrap();
+    assert_eq!(prompt["type"], "confirm");
+    engine.accept(answer(&prompt["id"], true), &token());
+    assert_eq!(take(&out).last().unwrap()["title"], "Opening the File menu");
+    assert!(monitor.timeout(&engine).is_some());
+    engine.accept(json!({"dir":"command","type":"stop","task":"t"}), &token());
+    assert_eq!(take(&out).last().unwrap()["type"], "stopped");
+    assert!(monitor.timeout(&engine).is_none());
+    engine.advance_demo(after_demo_step());
+    assert!(take(&out).is_empty());
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn overlay_demo_uses_the_live_confirmation_setting_after_review() {
+    let (mut engine, out) = harness(&["--fake", "--ui-demo"]);
+    engine.accept(overlay_start("act"), &token());
+    engine.accept(
+        json!({"dir":"command","type":"input_settings","confirm_all":true}),
+        &token(),
+    );
+    assert_eq!(take(&out).last().unwrap()["type"], "paused");
+    engine.accept(json!({"dir":"command","type":"resume","task":"t"}), &token());
+    let prompt = take(&out).pop().unwrap();
+    assert_eq!(prompt["type"], "confirm");
+    engine.accept(
+        json!({"dir":"command","type":"input_settings","confirm_all":false}),
+        &token(),
+    );
+    assert!(take(&out).iter().any(|e| e["type"] == "paused"));
+    engine.accept(answer(&prompt["id"], true), &token());
+    assert!(take(&out).is_empty());
+    engine.accept(json!({"dir":"command","type":"resume","task":"t"}), &token());
+    assert_eq!(take(&out).last().unwrap()["title"], "Opening the File menu");
+    engine.advance_demo(after_demo_step());
+    assert_eq!(take(&out).last().unwrap()["title"], "Clicking Export");
+    assert!(!engine.has_driver());
+}
+
+#[test]
+fn overlay_demo_ignores_a_stale_stop_and_matches_the_script_in_each_mode() {
+    for (mode, steps, guides) in [("act", 4, 0), ("dry", 4, 0), ("guide", 2, 2)] {
+        let (mut engine, out) = harness(&["--fake", "--ui-demo"]);
+        let t = token();
+        engine.accept(overlay_start(mode), &t);
+        t.store(true, Ordering::Release);
+        engine.advance_demo(after_demo_step());
+        assert_eq!(out.lock().unwrap().len(), 2);
+        engine.accept(json!({"dir":"command","type":"stop","task":"old"}), &token());
+        for _ in 0..4 {
+            engine.advance_demo(after_demo_step());
+        }
+        let events = take(&out);
+        let end = events.last().unwrap();
+        assert_eq!(end["type"], "done");
+        assert_eq!(end["steps"], steps);
+        assert_eq!(
+            end["summary"],
+            if mode == "act" {
+                "Finished all 4 steps"
+            } else {
+                "Finished 2 of 4 steps"
+            }
+        );
+        assert_eq!(events.iter().filter(|e| e["type"] == "guide").count(), guides);
+        assert!(!events.iter().any(|e| e["type"] == "confirm"));
+        assert!(engine.demo_timeout().is_none());
+        assert!(!engine.has_driver());
+    }
+}
+
 #[test]
 fn local_demo_counts_completed_reads_separately_from_the_steps_shown() {
     // Matches bridge/tests/test_session.py for dry runs and guided input.

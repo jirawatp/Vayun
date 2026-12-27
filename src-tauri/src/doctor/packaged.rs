@@ -1,6 +1,7 @@
 //! The shipped Windows x64 interpreter omits the optional GUI-Actor
 //! backend. Settings can answer that one question from the package layout.
-//! The full doctor still imports the runtime and owns all health checks.
+//! The regular doctor still imports the runtime. Its optional native file
+//! check reuses these paths and makes no claims about runtime imports.
 use super::LocalModel;
 use std::ffi::OsString;
 use std::fs;
@@ -9,7 +10,7 @@ use std::path::Path;
 
 // Markers from doctor.py and computer_use.paths. A damaged or nonstandard
 // bundle should get the bridge's own explanation, never a guessed answer.
-const FILES: &[&str] = &[
+pub(super) const FILES: &[&str] = &[
     "openskydive_bridge/doctor.py",
     "openskydive_bridge/local_status.py",
     "openskydive_bridge/locate_model.py",
@@ -17,7 +18,7 @@ const FILES: &[&str] = &[
     "runtime/python312.dll",
     "runtime/Lib/site.py",
 ];
-const PACKAGES: &[&str] = &[
+pub(super) const PACKAGES: &[&str] = &[
     "numpy/__init__.py",
     "PIL/__init__.py",
     "computer_use/paths.py",
@@ -32,7 +33,7 @@ const PACKAGES: &[&str] = &[
     "computer_use/_resources/backend.json",
     "computer_use/_resources/manifest.json",
 ];
-const DRIVER: &[&str] = &[
+pub(super) const DRIVER: &[&str] = &[
     "computer-use-driver.exe",
     "computer-use-capture.exe",
     "computer-use-child-session.exe",

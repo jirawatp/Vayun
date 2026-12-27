@@ -1,6 +1,9 @@
 //! Owns the bridge process: starts it when the app opens or on the first command, restarts it after it dies,
 //! and reports a task the dead process left unfinished.
 
+#[cfg(all(test, windows))]
+mod demo_bench;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,6 +15,7 @@ pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 const VOICE_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Voice stopped with the agent. Turn Cloud voice on again."}"#;
 pub type ExitHook = Arc<dyn Fn() + Send + Sync>;
 type Handoff = dyn Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync;
+type UiDemo = dyn Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync;
 
 /// Never reuse a Drive worker for Handoff. A native worker owns its launch
 /// configuration, including its model and address. Do not retain process keys.
@@ -20,6 +24,7 @@ enum Worker {
     Process,
     Drive(Invocation),
     Handoff(Invocation),
+    UiDemo(Invocation),
 }
 
 #[derive(Default)]
@@ -70,6 +75,7 @@ pub struct Agent {
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
     drive: Option<Box<dyn Fn() -> Option<Invocation> + Send + Sync>>,
     handoff: Option<Box<Handoff>>,
+    ui_demo: Option<Box<UiDemo>>,
     admission: Mutex<Admission>,
     sink: Sink,
     tracker: Arc<Mutex<TaskTracker>>,
@@ -90,6 +96,7 @@ impl Agent {
             captures: None,
             drive: None,
             handoff: None,
+            ui_demo: None,
             admission: Mutex::default(),
             sink,
             tracker: Arc::new(Mutex::new(TaskTracker::default())),
@@ -110,6 +117,14 @@ impl Agent {
 
     pub(crate) fn with_capture_source(mut self, source: crate::native_agent::CaptureSource) -> Self {
         self.captures = Some(source);
+        self
+    }
+
+    pub(crate) fn with_ui_demo(
+        mut self,
+        route: impl Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync + 'static,
+    ) -> Self {
+        self.ui_demo = Some(Box::new(route));
         self
     }
 
@@ -186,6 +201,11 @@ impl Agent {
         let route = idle && (opening || starts || kind == "follow_up");
         let worker = match kind {
             "drive" if route => self.drive.as_ref().and_then(|select| select()).map(Worker::Drive),
+            "start" | "follow_up" if route && !remote && command["dir"] == "command" => self
+                .ui_demo
+                .as_ref()
+                .and_then(|select| select(&command, admission.pending_mode.as_deref()))
+                .map(Worker::UiDemo),
             "start" if route && remote && command["dir"] == "command" => self
                 .handoff
                 .as_ref()
@@ -382,7 +402,7 @@ impl Agent {
                 fallback = process();
                 &fallback
             }
-            Worker::Drive(config) | Worker::Handoff(config) => config,
+            Worker::Drive(config) | Worker::Handoff(config) | Worker::UiDemo(config) => config,
         };
         let alive = Arc::new(AtomicBool::new(true));
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -444,8 +464,19 @@ impl Agent {
             }
         };
         let backend: Box<dyn AgentBackend> = if crate::native_agent::selected(invocation) {
-            let captures = matches!(worker, Worker::Drive(_)).then(|| self.captures.clone()).flatten();
-            Box::new(crate::native_agent::Backend::start_scoped(invocation, on_line, on_exit, captures)?)
+            let captures = if matches!(worker, Worker::Drive(_))
+                && !invocation
+                    .args
+                    .iter()
+                    .any(|arg| arg == "--fake" || arg == "--demo-drive")
+            {
+                self.captures.clone()
+            } else {
+                None
+            };
+            Box::new(crate::native_agent::Backend::start_scoped(
+                invocation, on_line, on_exit, captures,
+            )?)
         } else {
             Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
         };
@@ -687,7 +718,11 @@ mod handoff_tests {
             json!({"dir":"command","type":"stop","task":"current"})
         );
         assert!(agent.is_busy()); // Keep admission closed until the worker acknowledges Stop.
-        agent.tracker.lock().unwrap().received(r#"{"type":"stopped","task":"current"}"#);
+        agent
+            .tracker
+            .lock()
+            .unwrap()
+            .received(r#"{"type":"stopped","task":"current"}"#);
         agent.cancel_cloud();
         assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
         assert!(events.try_recv().is_err());
@@ -778,6 +813,39 @@ mod handoff_tests {
         expect(&rx, "last", "done");
         assert!(!agent.is_busy());
         assert_ne!(agent.generation.load(Ordering::SeqCst), drive);
+    }
+
+    #[test]
+    fn overlay_demo_and_remote_tasks_never_share_a_worker_or_boot_a_process() {
+        let (agent, rx) = test_agent(|| panic!("unexpected process startup"));
+        let agent = agent
+            .with_handoff(|command| {
+                assert_eq!(command["task"], "remote");
+                Some(demo())
+            })
+            .with_ui_demo(|command, mode| {
+                assert_eq!(command["task"], "overlay");
+                if command["type"] == "follow_up" {
+                    assert_eq!(serde_json::from_str::<Value>(mode.unwrap()).unwrap()["mode"], "dry");
+                }
+                let mut launch = demo();
+                launch.args.push("--ui-demo".into());
+                Some(launch)
+            });
+        agent.send(&start("overlay"));
+        expect(&rx, "overlay", "step");
+        let local = agent.generation.load(Ordering::SeqCst);
+        agent.send(r#"{"dir":"command","type":"stop","task":"overlay"}"#);
+        expect(&rx, "overlay", "stopped");
+        agent.send(r#"{"dir":"command","type":"set_mode","mode":"dry"}"#);
+        agent.send(r#"{"dir":"command","type":"follow_up","task":"overlay","text":"again"}"#);
+        expect(&rx, "overlay", "step");
+        assert_eq!(local, agent.generation.load(Ordering::SeqCst));
+        agent.send(r#"{"dir":"command","type":"stop","task":"overlay"}"#);
+        expect(&rx, "overlay", "stopped");
+        agent.send_remote(&start("remote"));
+        expect(&rx, "remote", "done");
+        assert_ne!(local, agent.generation.load(Ordering::SeqCst));
     }
 
     #[test]

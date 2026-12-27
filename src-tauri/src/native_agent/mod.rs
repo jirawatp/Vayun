@@ -1,5 +1,7 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
 mod desktop;
+#[cfg(windows)]
+pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
 pub(crate) use desktop::synthetic_observation;
 #[cfg(all(windows, test))]

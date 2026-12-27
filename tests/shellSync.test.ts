@@ -87,7 +87,7 @@ describe("createShellSync", () => {
     sync(reduce(running, { type: "done", task: "t1", summary: "ok", steps: 0 }));
     expect(shell.calls).toContainEqual([
       "record_history",
-      { entry: { request: "Export", mode: "act", outcome: "done", summary: "ok", steps: 0, durationMs: 5_000 } },
+      { entry: { task: "t1", request: "Export", mode: "act", outcome: "done", summary: "ok", steps: 0, durationMs: 5_000 } },
     ]);
   });
 

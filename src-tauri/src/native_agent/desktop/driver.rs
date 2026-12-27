@@ -82,6 +82,7 @@ struct Packet {
 }
 
 pub(super) struct Driver {
+    until: Option<Instant>,
     scope: Option<Arc<CaptureScope>>,
     // Closing this job kills our driver and its private helpers, including on
     // a stuck pipe or worker crash. No route here launches user applications.
@@ -203,6 +204,15 @@ impl Driver {
     }
 
     pub(super) fn connect(exe: &Path, cancelled: &Arc<AtomicBool>, allow_input: bool) -> Result<Self> {
+        Self::connect_until(exe, cancelled, allow_input, None)
+    }
+
+    fn connect_until(
+        exe: &Path,
+        cancelled: &Arc<AtomicBool>,
+        allow_input: bool,
+        until: Option<Instant>,
+    ) -> Result<Self> {
         let dir = exe.parent().ok_or(UNAVAILABLE)?;
         if !exe.is_absolute() || !exe.is_file() || !dir.join("computer-use-capture.exe").is_file() {
             return Err("The packaged Windows driver or its window capture helper is missing.");
@@ -229,6 +239,7 @@ impl Driver {
         // The job, not the handle in Child, now owns driver lifetime.
         drop(child);
         let mut driver = Self {
+            until,
             scope: None,
             _job: job,
             requests,
@@ -266,6 +277,25 @@ impl Driver {
         Ok(driver)
     }
 
+    /// Dedicated, short-lived read session used only for the Private mode picker.
+    /// Unlike a Drive command it has no input capability, target or capture.
+    pub(super) fn running_applications(exe: &Path) -> Result<(String, Value)> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let until = Instant::now() + crate::running_apps::TIMEOUT;
+        let mut driver = Self::connect_until(exe, &cancelled, false, Some(until))?;
+        let target = json!({"session": driver.session, "instance":null, "rootWindow":null,
+            "surface":null, "node":null, "capture":null});
+        let operation = driver.begin(&target, None, &cancelled)?;
+        let reply = driver.call(
+            "inspect",
+            json!({"operation":operation, "target":target, "query":{"kind":"applications"}}),
+            None,
+            &cancelled,
+        )?;
+        driver.finish(&operation, &cancelled)?;
+        Ok((driver.session, reply))
+    }
+
     pub(super) fn empty_read(&mut self, cancel: &Arc<AtomicBool>) -> Result<()> {
         let target = json!({"session": self.session, "instance":null, "rootWindow":null,
             "surface":null, "node":null, "capture":null});
@@ -280,6 +310,7 @@ impl Driver {
             "hello" => "Windows driver handshake failed.",
             "begin" if params["mode"] == "write" => "The driver rejected preparation of the approved input.",
             "begin" => "The driver could not open the requested window read.",
+            "inspect" if self.until.is_some() => "The driver could not read the application list.",
             "inspect" if params["query"]["kind"] == "applications" => "The driver rejected the exact title lookup.",
             "inspect" => "The driver rejected the window catalogue query.",
             "capture" => "The driver could not capture the approved foreground window.",
@@ -321,6 +352,7 @@ impl Driver {
         let timeout = match method {
             "hello" => 10_000,
             "finish" => 1_000,
+            "inspect" if self.until.is_some() => 20_000,
             "execute" => 2_500,
             _ => TIMEOUT_MS,
         };
@@ -329,7 +361,8 @@ impl Driver {
             scope.active()?;
             super::super::input_monitor::before_dispatch()?;
         }
-        let (timeout, deadline) = request_budget(Instant::now(), timeout, self.scope.as_ref().map(|s| s.until))?;
+        let limit = self.scope.as_ref().map(|s| s.until).or(self.until);
+        let (timeout, deadline) = request_budget(Instant::now(), timeout, limit)?;
         let mut request = json!({"version":6, "id":id, "method":method, "params":params});
         if !hello {
             request["session"] = json!(self.session);

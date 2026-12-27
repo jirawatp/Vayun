@@ -1,11 +1,15 @@
 //! `Vayun --doctor [--ping] [--json]` says what the agent needs, what is missing and how to fix it.
-//! The bridge's Python reports on the runtime, the model settings and the ping; this module reads the rest.
+//! By default the bridge checks all imports. The Windows package also offers
+//! an explicit native file and model check that does not run an interpreter.
 
-use std::ffi::OsString;
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
+mod native;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 mod packaged;
 #[cfg(all(windows, target_arch = "x86_64", test))]
 mod settings_bench;
+
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -164,12 +168,22 @@ pub struct Line {
 }
 
 fn line(name: &'static str, status: Status, text: String, fix: Option<String>) -> Line {
-    Line { name, status, text, fix }
+    Line {
+        name,
+        status,
+        text,
+        fix,
+    }
 }
 
 fn permission(name: &'static str, label: &str, granted: bool, pane: &str, which: Permission) -> Line {
     if granted {
-        return line(name, Status::Ok, format!("{label}: on for the agent's helper, {HELPER_APP}"), None);
+        return line(
+            name,
+            Status::Ok,
+            format!("{label}: on for the agent's helper, {HELPER_APP}"),
+            None,
+        );
     }
     let reset: Vec<String> = tcc_services(which)
         .iter()
@@ -181,7 +195,12 @@ fn permission(name: &'static str, label: &str, granted: bool, pane: &str, which:
          another copy of {HELPER_APP}: run `{}`, then turn it on again.",
         reset.join(" && ")
     );
-    line(name, Status::Missing, format!("{label}: off for the agent's helper, {HELPER_APP}"), Some(fix))
+    line(
+        name,
+        Status::Missing,
+        format!("{label}: off for the agent's helper, {HELPER_APP}"),
+        Some(fix),
+    )
 }
 
 fn desktop_lines(desktop: &Desktop) -> Vec<Line> {
@@ -238,23 +257,41 @@ fn model_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
 
 fn key_line(provider: &str, key: Option<(&str, Option<KeySource>)>) -> Line {
     match key {
-        None => line("model_key", Status::Ok, format!("Model key: {provider} needs none"), None),
-        Some((variable, Some(KeySource::Environment))) => {
-            line("model_key", Status::Ok, format!("Model key: {variable} found in the environment"), None)
-        }
-        Some((variable, Some(KeySource::Keychain))) => {
-            line("model_key", Status::Ok, format!("Model key: {variable} found in the keychain"), None)
-        }
-        Some((variable, None)) if required_variable(provider) != Some(variable) => {
-            line("model_key", Status::Ok, format!("Model key: {variable} not set, and {provider} works without one"), None)
-        }
+        None => line(
+            "model_key",
+            Status::Ok,
+            format!("Model key: {provider} needs none"),
+            None,
+        ),
+        Some((variable, Some(KeySource::Environment))) => line(
+            "model_key",
+            Status::Ok,
+            format!("Model key: {variable} found in the environment"),
+            None,
+        ),
+        Some((variable, Some(KeySource::Keychain))) => line(
+            "model_key",
+            Status::Ok,
+            format!("Model key: {variable} found in the keychain"),
+            None,
+        ),
+        Some((variable, None)) if required_variable(provider) != Some(variable) => line(
+            "model_key",
+            Status::Ok,
+            format!("Model key: {variable} not set, and {provider} works without one"),
+            None,
+        ),
         Some((variable, None)) => line(
             "model_key",
             Status::Missing,
             format!("Model key: {variable} not found in the keychain or the environment"),
             Some(format!(
                 "Paste a key in the {} {SETUP_ITEM}, or set the {variable} environment variable.",
-                if cfg!(target_os = "macos") { "menu bar's" } else { "tray menu's" }
+                if cfg!(target_os = "macos") {
+                    "menu bar's"
+                } else {
+                    "tray menu's"
+                }
             )),
         ),
     }
@@ -271,14 +308,24 @@ fn runtime_line(probe: &Result<Probe, String>, checkout: bool) -> Line {
         "Reinstall Vayun from the latest release."
     };
     match problem {
-        Some(problem) => line("agent_runtime", Status::Missing, format!("Agent runtime: {problem}"), Some(fix.into())),
+        Some(problem) => line(
+            "agent_runtime",
+            Status::Missing,
+            format!("Agent runtime: {problem}"),
+            Some(fix.into()),
+        ),
         None => line("agent_runtime", Status::Ok, "Agent runtime: ready".into(), None),
     }
 }
 
 fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
     if model.is_demo() {
-        return line("model_reply", Status::Ok, "Model reply: not tried; Demo runs no model".into(), None);
+        return line(
+            "model_reply",
+            Status::Ok,
+            "Model reply: not tried; Demo runs no model".into(),
+            None,
+        );
     }
     match probe.as_ref().map(|p| p.ping.as_ref()) {
         Err(_) => line(
@@ -293,7 +340,12 @@ fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
             "Model reply: not tried until the model and its key are set".into(),
             None,
         ),
-        Ok(Some(ping)) if ping.ok => line("model_reply", Status::Ok, format!("Model reply: {model} answered"), None),
+        Ok(Some(ping)) if ping.ok => line(
+            "model_reply",
+            Status::Ok,
+            format!("Model reply: {model} answered"),
+            None,
+        ),
         Ok(Some(ping)) => line(
             "model_reply",
             Status::Missing,
@@ -331,18 +383,31 @@ fn render_local_model(found: &LocalModel, checkout: bool) -> Line {
     let reason = found.reason.as_deref().unwrap_or("no reason given");
     // The bridge's reasons name a checkout's commands (bridge/.venv, scripts/…), which an installed app has not.
     let checkout_only = !checkout && (reason.contains("bridge/.venv") || reason.contains("scripts/"));
-    let guide = if checkout { LOCAL_MODEL_CHECKOUT } else { LOCAL_MODEL_INSTALLED };
+    let guide = if checkout {
+        LOCAL_MODEL_CHECKOUT
+    } else {
+        LOCAL_MODEL_INSTALLED
+    };
     let fix = Some(if checkout_only {
         format!("The command above is for a checkout. For the installed app, see {guide}")
     } else {
         format!("To turn on the fast local model, see {guide}")
     });
     if !found.agent {
-        return line("local_model", Status::Warn, format!("Fast local model: not used: {reason}."), fix);
+        return line(
+            "local_model",
+            Status::Warn,
+            format!("Fast local model: not used: {reason}."),
+            fix,
+        );
     }
     match (found.locate, found.watch_and_click) {
         (true, true) => {
-            let stream = found.stream.as_deref().map(|effect| format!("; {effect}")).unwrap_or_default();
+            let stream = found
+                .stream
+                .as_deref()
+                .map(|effect| format!("; {effect}"))
+                .unwrap_or_default();
             line(
                 "local_model",
                 Status::Ok,
@@ -356,7 +421,12 @@ fn render_local_model(found: &LocalModel, checkout: bool) -> Line {
             format!("Fast local model: locate is on; watch_and_click is off: {reason}."),
             fix,
         ),
-        _ => line("local_model", Status::Warn, format!("Fast local model: off: {reason}."), fix),
+        _ => line(
+            "local_model",
+            Status::Warn,
+            format!("Fast local model: off: {reason}."),
+            fix,
+        ),
     }
 }
 
@@ -431,7 +501,11 @@ fn desktop(bridge_dir: &Path) -> Desktop {
     } else {
         let var = |name: &str| std::env::var(name).ok();
         let (session, wayland, display) = (var("XDG_SESSION_TYPE"), var("WAYLAND_DISPLAY"), var("DISPLAY"));
-        Desktop::Linux(linux_session(session.as_deref(), wayland.as_deref(), display.as_deref()))
+        Desktop::Linux(linux_session(
+            session.as_deref(),
+            wayland.as_deref(),
+            display.as_deref(),
+        ))
     }
 }
 
@@ -483,6 +557,24 @@ pub fn check(
 ) -> i32 {
     let variable = key_variable(&model.provider);
     let found = variable.and_then(|name| keys::locate_key(name, &login_env::lookup, &SystemVault));
+    #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+    if cfg!(all(windows, target_arch = "x86_64"))
+        && native::selected(bridge_dir, std::env::var_os("VAYUN_NATIVE_DOCTOR").as_deref())
+    {
+        // A non-Unicode policy is invalid, never equivalent to an absent policy.
+        let policy = std::env::var_os("VAYUN_TASK_POLICY");
+        let input = native::Inputs {
+            model,
+            address: address
+                .as_ref()
+                .filter(|(name, _)| name == crate::providers::ADDRESS_VARIABLE)
+                .map(|(_, value)| value.as_str()),
+            key: found.as_ref().map(|(key, source)| (key.as_str(), *source)),
+            policy: policy.as_ref().map(|raw| raw.to_str().unwrap_or_default()),
+            ping: asked.ping,
+        };
+        return print_checks(&native::checks(bridge_dir, input), asked);
+    }
     let facts = Facts {
         desktop: desktop(bridge_dir),
         model: model.clone(),
@@ -502,8 +594,15 @@ pub fn check(
         ping_asked: asked.ping,
         checkout: bridge_dir.join(".venv").is_dir(),
     };
-    let checks = lines(&facts);
-    let (text, healthy) = if asked.json { json_report(&checks) } else { report(&checks, asked.ping) };
+    print_checks(&lines(&facts), asked)
+}
+
+fn print_checks(checks: &[Line], asked: Options) -> i32 {
+    let (text, healthy) = if asked.json {
+        json_report(checks)
+    } else {
+        report(checks, asked.ping)
+    };
     print!("{text}");
     if healthy {
         0

@@ -1,0 +1,255 @@
+//! Optional Windows package check. No subprocess, package imports, microphone,
+//! screen access or secret-bearing diagnostics. Network use requires --ping.
+mod package;
+mod ping;
+
+use super::{
+    key_line, line, local_model_line, model_line, ping_line, runtime_line, KeySource, Line, LocalModel, ModelRef, Ping,
+    Probe, Status,
+};
+use crate::providers;
+use std::ffi::OsStr;
+use std::path::Path;
+
+const VERIFY: &str = "Run --doctor without VAYUN_NATIVE_DOCTOR to check runtime imports.";
+const INVALID_MODEL: &str = "Choose a valid provider and model in Settings → Models.";
+const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or set VAYUN_API_BASE.";
+const BAD_ADDRESS: &str = "Check the custom model server address. Use HTTPS outside this computer.";
+
+pub(super) fn selected(dir: &Path, value: Option<&OsStr>) -> bool {
+    value == Some(OsStr::new("1")) && !dir.join(".venv").is_dir()
+}
+
+// Credentials are borrowed for a single explicit ping. Never derive Debug
+// or Serialize for this type or include a URL from Settings in a report.
+pub(super) struct Inputs<'a> {
+    pub model: &'a ModelRef,
+    pub address: Option<&'a str>,
+    pub key: Option<(&'a str, KeySource)>,
+    pub policy: Option<&'a str>,
+    pub ping: bool,
+}
+
+pub(super) fn checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
+    let files = package::inspect(dir).map(|()| super::packaged::inspect(dir, |name| std::env::var_os(name)));
+    evaluate(input, files, ping::send)
+}
+
+// A misplaced credential can pass model syntax even with no configured
+// key. Reject its prefix at any component boundary before printing or
+// sending the model. This check does not load other providers' secrets.
+fn credential_like(model: &str) -> bool {
+    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:sk-|(?:api)?(?:key|token|secret):)").expect("credential prefix")
+    });
+    PREFIX.is_match(model)
+}
+
+fn evaluate(
+    input: Inputs<'_>,
+    files: Result<Option<LocalModel>, &'static str>,
+    send: impl FnOnce(&ping::Target<'_>) -> Ping,
+) -> Vec<Line> {
+    let key = input.key.and_then(|(secret, source)| {
+        let trimmed = secret.trim();
+        (!trimmed.is_empty()).then_some((trimmed, source))
+    });
+    let secret = key.map(|(k, _)| k);
+    let mut model = input.model.clone();
+    let valid = (model.is_demo() || providers::find(&model.provider).is_some())
+        && crate::decision::valid_model(&model.model)
+        && !credential_like(&model.model)
+        && !secret.is_some_and(|value| model.model.contains(value));
+    if !valid {
+        // The CLI is commonly pasted into issue reports. Never print an
+        // unvalidated provider, model, supplied address or provider error.
+        model.provider = "unknown".into();
+        model.model = "unknown".into();
+    }
+    let variable = super::key_variable(&model.provider);
+    let source = variable.map(|name| (name, key.map(|(_, from)| from)));
+    let mut probe = Probe {
+        runtime: files.as_ref().err().map(|why| (*why).to_owned()),
+        local_model: files.ok().flatten(),
+        model: None,
+        ping: None,
+    };
+    if !valid {
+        probe.model = Some(INVALID_MODEL.into());
+    } else if !model.is_demo() {
+        match ping::target(&model, input.address, secret, input.policy) {
+            Ok(Some(target)) if input.ping && probe.runtime.is_none() => probe.ping = Some(send(&target)),
+            Err(why) => probe.model = Some(why.into()),
+            _ => {}
+        }
+    }
+    let missing = probe.runtime.is_some();
+    let local_unknown = !missing && probe.local_model.is_none();
+    let result = Ok(probe);
+    let runtime = if missing {
+        runtime_line(&result, false)
+    } else {
+        // A static file inventory cannot prove Python modules load. Never
+        // report the doctor import check as passed, even for a stock package.
+        line(
+            "agent_runtime",
+            Status::Warn,
+            "Agent runtime: package files and driver manifest checked. Python imports were not tested.".into(),
+            Some(VERIFY.into()),
+        )
+    };
+    let local = if local_unknown {
+        line(
+            "local_model",
+            Status::Warn,
+            "Fast local model: this configuration needs the full runtime check.".into(),
+            Some(VERIFY.into()),
+        )
+    } else {
+        local_model_line(&result, false)
+    };
+    let mut checks = vec![
+        model_line(&model, &result),
+        key_line(&model.provider, source),
+        runtime,
+        local,
+    ];
+    if input.ping {
+        checks.push(if missing && !model.is_demo() {
+            line(
+                "model_reply",
+                Status::Warn,
+                "Model reply: not tried until the package is repaired".into(),
+                None,
+            )
+        } else {
+            ping_line(&model, &result)
+        });
+    }
+    checks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    #[ignore = "offline staged Windows package, under the job guard"]
+    fn measure_package_doctor() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bridge");
+        let model = ModelRef::parse("ollama/offline-check").unwrap();
+        let inspect = || {
+            checks(
+                &dir,
+                Inputs {
+                    model: &model,
+                    address: None,
+                    key: None,
+                    policy: None,
+                    ping: false,
+                },
+            )
+        };
+        let mut samples = Vec::new();
+        for _ in 0..12 {
+            let start = std::time::Instant::now();
+            let result = inspect();
+            samples.push(start.elapsed().as_micros());
+            assert_eq!(result.len(), 4);
+            assert_eq!(result[2].name, "agent_runtime");
+            assert_eq!(
+                result[2].status,
+                Status::Warn,
+                "stock package must match both driver manifests"
+            );
+            assert!(result[2].text.contains("imports were not tested"));
+        }
+        let cold = samples.remove(0);
+        samples.sort_unstable();
+        println!(
+            "package metadata and hashes first_us={cold} warm_median_us={} worst_us={}",
+            samples[5], samples[10]
+        );
+    }
+
+    fn run(model: &str, installed: bool, asked: bool) -> (Vec<Line>, usize) {
+        let model = ModelRef::parse(model).unwrap();
+        let input = Inputs {
+            model: &model,
+            address: None,
+            key: None,
+            policy: None,
+            ping: asked,
+        };
+        let files = if installed { Ok(None) } else { Err("Package missing") };
+        let mut calls = 0;
+        let lines = evaluate(input, files, |_| {
+            calls += 1;
+            Ping {
+                ok: true,
+                reason: String::new(),
+            }
+        });
+        (lines, calls)
+    }
+
+    #[test]
+    fn packaged_native_check_requires_opt_in_and_excludes_checkouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        for value in [None, Some("0"), Some("yes"), Some("")] {
+            assert!(!selected(tmp.path(), value.map(OsStr::new)));
+        }
+        assert!(selected(tmp.path(), Some(OsStr::new("1"))));
+        std::fs::create_dir(tmp.path().join(".venv")).unwrap();
+        assert!(!selected(tmp.path(), Some(OsStr::new("1"))));
+    }
+
+    #[test]
+    fn native_report_preserves_names_and_distinguishes_files_from_imports() {
+        let (lines, calls) = run("ollama/offline-check", true, false);
+        assert_eq!(calls, 0);
+        let names: Vec<_> = lines.iter().map(|item| item.name).collect();
+        assert_eq!(names, ["model", "model_key", "agent_runtime", "local_model"]);
+        assert_eq!(lines[2].status, Status::Warn);
+        assert!(lines[2].text.contains("imports were not tested"));
+        assert!(super::super::json_report(&lines).1);
+        assert!(super::super::report(&lines, false).1);
+    }
+
+    #[test]
+    fn credential_prefixes_never_reach_reports_or_ping_even_without_a_configured_key() {
+        // Prefixes only. Ollama would normally be reachable without a key.
+        for label in ["sk-", "org/sk-", "local:SK-", "api_key:", "token:", "secret:"] {
+            assert!(crate::decision::valid_model(label));
+            let (lines, sent) = run(&format!("ollama/{label}"), true, true);
+            assert_eq!(sent, 0);
+            assert_eq!(lines[0].status, Status::Missing);
+            assert!(lines[0].text.contains("unknown/unknown"));
+            for (report, healthy) in [super::super::report(&lines, true), super::super::json_report(&lines)] {
+                assert!(!healthy);
+                assert!(!report.contains(label));
+            }
+        }
+        let (lines, sent) = run("ollama/task-model:latest", true, true);
+        assert_eq!(sent, 1);
+        assert_eq!(lines[0].status, Status::Ok);
+    }
+
+    #[test]
+    fn a_ping_needs_an_explicit_request_a_working_package_and_a_configured_model() {
+        for (model, installed, healthy, calls) in [
+            ("demo/scripted", true, true, 0),
+            ("ollama/local", true, true, 1),
+            ("lmstudio/local", false, false, 0),
+            ("openai/offline-check", true, false, 0),
+            ("custom/local", true, false, 0),
+        ] {
+            let (lines, sent) = run(model, installed, true);
+            assert_eq!(calls, sent);
+            assert_eq!(lines.last().unwrap().name, "model_reply");
+            assert_eq!(super::super::report(&lines, true).1, healthy);
+            assert_eq!(super::super::json_report(&lines).1, healthy);
+        }
+    }
+}

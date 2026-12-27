@@ -1,57 +1,91 @@
-//! Local file checks for the standard Windows bundle. The download and
-//! non-standard interpreters still own their setup and error reporting.
-use super::Models;
+//! The packaged speech worker and this setup code share model paths and a
+//! cross-process cache lock. Status only reads metadata. The explicit Download
+//! command fetches missing files and never writes to a configured override.
+mod download;
+
+use super::{Models, Progress, NO_ANSWER};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 // Mirror the release in voice_models.py, local_words.py and speech_detect.py.
-// The manual comparison below exercises the actual packaged Python as well.
 const ASR: &str = "sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05";
 const ASR_BYTES: u64 = 134_370_008;
 const VAD_BYTES: u64 = 643_854;
 const VAD: &str = "silero_vad.onnx";
+const VARIABLES: [&str; 2] = ["VAYUN_VOICE_MODEL", "VAYUN_VAD_MODEL"];
 
-fn path(value: Option<OsString>, default: PathBuf) -> Option<(PathBuf, bool)> {
-    let Some(value) = value.filter(|v| !v.is_empty()) else {
-        return Some((default, false));
-    };
-    let configured = PathBuf::from(value);
-    configured.is_absolute().then_some((configured, true))
+struct Layout {
+    profile: PathBuf,
+    // Relative overrides are relative to the speech worker's working directory.
+    overrides: [Option<PathBuf>; 2],
+    packages: Option<String>,
+}
+
+impl Layout {
+    fn new(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+        let site = dir.join("runtime/Lib/site-packages");
+        if dir.join(".venv").is_dir() || !dir.join("runtime/python.exe").is_file() {
+            return None;
+        }
+        let profile = match var("USERPROFILE").filter(|v| !v.is_empty()) {
+            Some(home) => PathBuf::from(home),
+            None => {
+                let mut home = var("HOMEDRIVE").unwrap_or_default();
+                home.push(var("HOMEPATH")?);
+                PathBuf::from(home)
+            }
+        };
+        if !profile.is_absolute() || profile.components().any(|c| c == Component::ParentDir) {
+            return None;
+        }
+        let missing: Vec<_> = ["sherpa_onnx", "numpy", "websockets"]
+            .into_iter()
+            .filter(|name| !site.join(name).join("__init__.py").is_file())
+            .collect();
+        let packages = (!missing.is_empty()).then(|| {
+            format!(
+                "Python packages are not installed: {}. See docs/live-voice.md.",
+                missing.join(", ")
+            )
+        });
+        let overrides = VARIABLES.map(|name| var(name).filter(|v| !v.is_empty()).map(|v| dir.join(v)));
+        Some(Self {
+            profile,
+            overrides,
+            packages,
+        })
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.profile.join(".cache/vayun/voice")
+    }
+
+    fn missing(&self) -> [bool; 2] {
+        let model = self.overrides[0].clone().unwrap_or_else(|| self.folder().join(ASR));
+        let vad = self.overrides[1].clone().unwrap_or_else(|| self.folder().join(VAD));
+        [!model.join("tokens.txt").is_file(), !vad.is_file()]
+    }
+
+    fn status(&self) -> Models {
+        let missing = self.missing();
+        let problem = (0..2)
+            .find(|&i| self.overrides[i].is_some() && missing[i])
+            .map(|i| format!("{} is set, but there is no speech model at its path.", VARIABLES[i]))
+            .or_else(|| self.packages.clone());
+        Models {
+            missing_bytes: u64::from(missing[0]) * ASR_BYTES + u64::from(missing[1]) * VAD_BYTES,
+            problem,
+        }
+    }
 }
 
 pub(super) fn inspect(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Models> {
-    let runtime = dir.join("runtime");
-    if dir.join(".venv").is_dir() || !runtime.join("python.exe").is_file() {
-        return None;
-    }
-    // Let Python explain a missing dependency or a custom environment. No
-    // credentials, audio devices, downloads or package imports on this path.
-    let site = runtime.join("Lib/site-packages");
-    for name in ["certifi", "sherpa_onnx", "numpy", "websockets"] {
-        if !site.join(name).join("__init__.py").is_file() {
-            return None;
-        }
-    }
-    let profile = PathBuf::from(var("USERPROFILE")?);
-    if !profile.is_absolute() {
-        return None;
-    }
-    let base = profile.join(".cache/vayun/voice");
-    let (model, explicit_model) = path(var("VAYUN_VOICE_MODEL"), base.join(ASR))?;
-    let (vad, explicit_vad) = path(var("VAYUN_VAD_MODEL"), base.join(VAD))?;
-    let asr_missing = !model.join("tokens.txt").is_file();
-    let vad_missing = !vad.is_file();
-    let problem = if explicit_model && asr_missing {
-        Some("VAYUN_VOICE_MODEL")
-    } else if explicit_vad && vad_missing {
-        Some("VAYUN_VAD_MODEL")
-    } else {
-        None
-    };
-    Some(Models {
-        missing_bytes: u64::from(asr_missing) * ASR_BYTES + u64::from(vad_missing) * VAD_BYTES,
-        problem: problem.map(|name| format!("{name} is set, but there is no speech model at its path.")),
-    })
+    Some(Layout::new(dir, var)?.status())
+}
+
+pub(super) fn download(dir: &Path, progress: impl Fn(Progress)) -> Result<(), String> {
+    let layout = Layout::new(dir, |key| std::env::var_os(key)).ok_or(NO_ANSWER)?;
+    download::run(&layout, progress)
 }
 
 #[cfg(test)]
@@ -128,17 +162,30 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_layouts_delegate_to_the_interpreter() {
+    fn checkout_and_missing_profiles_are_distinct_from_a_broken_bundle() {
         let root = fixture();
         let dir = root.path();
         let vars = |key: &str| (key == "USERPROFILE").then(|| dir.into());
         assert!(inspect(dir, |_| None).is_none());
-        assert!(inspect(dir, |k| vars(k).or_else(|| Some("relative".into()))).is_none());
+        let relative = inspect(dir, |k| vars(k).or_else(|| Some("relative".into()))).unwrap();
+        assert!(relative.problem.unwrap().starts_with("VAYUN_VOICE_MODEL "));
+        fs::create_dir(dir.join("relative")).unwrap();
+        fs::write(dir.join("relative/tokens.txt"), []).unwrap();
+        let models = inspect(dir, |k| match k {
+            "VAYUN_VOICE_MODEL" => Some("relative".into()),
+            _ => vars(k),
+        })
+        .unwrap();
+        assert_eq!(models.missing_bytes, VAD_BYTES);
+        assert_eq!(models.problem, None);
         fs::create_dir(dir.join(".venv")).unwrap();
         assert!(inspect(dir, vars).is_none());
         fs::remove_dir(dir.join(".venv")).unwrap();
         fs::remove_file(dir.join("runtime/Lib/site-packages/numpy/__init__.py")).unwrap();
-        assert!(inspect(dir, vars).is_none());
+        assert_eq!(
+            inspect(dir, vars).unwrap().problem.as_deref(),
+            Some("Python packages are not installed: numpy. See docs/live-voice.md.")
+        );
     }
 
     #[test]

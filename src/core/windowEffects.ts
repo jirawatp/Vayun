@@ -3,6 +3,8 @@ import { adoptedRequest, isRunning } from "./overlayState";
 import type { OverlayMode } from "./protocol";
 
 export interface HistoryRecord {
+  /** Used by the desktop to check the task's original scope. Never stored in the history file. */
+  task: string;
   request: string;
   mode: OverlayMode;
   outcome: "done" | "failed" | "stopped";
@@ -30,10 +32,10 @@ function outcomeOf(prev: OverlayState, next: OverlayState): HistoryRecord["outco
 
 function record(prev: OverlayState, next: OverlayState): WindowEffect[] {
   const outcome = outcomeOf(prev, next);
-  if (outcome === null) return [];
+  if (outcome === null || prev.task === null || prev.shared !== null || prev.sharing.kind !== "all") return [];
   const summary = outcome === "stopped" ? "" : next.message;
   // The running state holds the elapsed time: stopping a task forgets it in the next state.
-  const entry = { request: adoptedRequest(prev), mode: prev.mode, outcome, summary, steps: prev.steps.length, durationMs: Math.max(0, Math.round(prev.elapsedMs)) };
+  const entry = { task: prev.task, request: adoptedRequest(prev), mode: prev.mode, outcome, summary, steps: prev.steps.length, durationMs: Math.max(0, Math.round(prev.elapsedMs)) };
   return [{ type: "record", entry }];
 }
 

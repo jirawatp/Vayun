@@ -3,12 +3,16 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::backend::python;
-use crate::login_env::run_with_timeout;
+#[cfg(any(not(windows), test))]
+use crate::{backend::python, login_env::run_with_timeout};
+
+#[cfg(windows)]
+mod windows;
 
 /// Listing starts the computer-use helper, which takes a few seconds.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
+#[cfg(any(not(windows), test))]
 /// Runs `openskydive_bridge.running_apps` from the bridge folder, which needs no working directory.
 const LISTER: &str =
     "import sys; sys.path.insert(0, sys.argv[1]); from openskydive_bridge.running_apps import main; main()";
@@ -23,9 +27,13 @@ pub fn parse(output: &str) -> Option<Vec<String>> {
 }
 
 pub fn list(bridge_dir: &Path) -> Result<Vec<String>, String> {
+    #[cfg(windows)]
+    return windows::list(bridge_dir);
+    #[cfg(not(windows))]
     list_with(bridge_dir, LISTER)
 }
 
+#[cfg(any(not(windows), test))]
 fn list_with(bridge_dir: &Path, script: &str) -> Result<Vec<String>, String> {
     let python = python(bridge_dir, cfg!(windows));
     let dir = bridge_dir.to_string_lossy();

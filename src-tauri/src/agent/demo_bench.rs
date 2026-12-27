@@ -1,0 +1,140 @@
+//! Ignored Windows-only endpoint for qa/bench_ui_demo.py.
+//! Both variants use Agent::send in the same test host, without an app or
+//! saved settings. Only the reference may launch the staged fake bridge.
+use super::{Agent, Worker};
+use crate::backend::Invocation;
+use crate::settings::Settings;
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Read, Write};
+use std::path::Path;
+use std::sync::{atomic::Ordering, Arc};
+
+fn reference_bridge() -> Invocation {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest.join("target/release/bridge");
+    assert!(dir.is_absolute() && !dir.join(".venv").exists());
+    let staged = manifest
+        .canonicalize()
+        .unwrap()
+        .join("target")
+        .join("release")
+        .join("bridge");
+    for file in ["runtime/python.exe", "openskydive_bridge/__main__.py"] {
+        let path = dir.join(file);
+        assert!(path.is_file() && path.canonicalize().unwrap() == staged.join(file));
+    }
+    let mut launch = Invocation::bridge(&dir, true, true);
+    assert!(launch.program == dir.join("runtime/python.exe") && launch.cwd == dir);
+    assert_eq!(launch.args, ["-B", "-s", "-E", "-m", "openskydive_bridge", "--fake"]);
+    launch
+        .args
+        .extend(["--step-delay", "1", "--confirm-all"].map(str::to_owned));
+    launch.env = vec![
+        ("VAYUN_PROVIDER".into(), "demo".into()),
+        ("VAYUN_BAR".into(), "1".into()),
+    ];
+    launch
+}
+
+fn marker(state: &str, reference: bool) {
+    let mut out = io::stdout().lock();
+    writeln!(out, "\nVAYUN_DEMO_{state} {}", u8::from(reference)).unwrap();
+    out.flush().unwrap();
+}
+
+#[test]
+#[ignore = "run through qa/bench_ui_demo.py with a fresh process under the Windows limiter"]
+fn direct_ui_demo() {
+    let reference = match std::env::var("VAYUN_BENCH_UI_DEMO").as_deref() {
+        Ok("rust") => false,
+        Ok("reference") => true,
+        _ => panic!("expected a guarded UI demo benchmark"),
+    };
+    assert!(std::env::var_os("PATH").is_none() && std::env::var_os("VAYUN_TASK_POLICY").is_none());
+    let home = std::env::current_dir().unwrap();
+    for key in [
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "VAYUN_HOME",
+    ] {
+        assert!(std::env::var_os(key).as_deref() == Some(home.as_os_str()));
+    }
+    let settings = Settings::default();
+    assert!(settings.model.is_demo() && settings.confirm_all);
+    let agent = Agent::new(
+        move || {
+            assert!(reference, "forbidden process fallback");
+            reference_bridge()
+        },
+        Arc::new(|line| {
+            // Start a new line even if libtest has just printed a test name.
+            let mut out = io::stdout().lock();
+            writeln!(out, "\nVAYUN_DEMO_EVENT {line}").unwrap();
+            out.flush().unwrap();
+        }),
+    )
+    .with_ui_demo(move |command, mode| {
+        if reference {
+            return None;
+        }
+        let launch = crate::app::ui_demo(&settings, false, command, mode).expect("demo was not admitted");
+        assert!(crate::native_agent::selected(&launch) && launch.env.is_empty());
+        for marker in ["--fake", "--ui-demo", "--confirm-all"] {
+            assert!(launch.args.iter().any(|arg| arg == marker));
+        }
+        Some(launch)
+    });
+
+    // Only accept one cold and two warm copies of the fixed, synthetic task.
+    // No caller-supplied settings, model, input, target or code.
+    let mut input = io::stdin().lock();
+    let mut worker = None;
+    // At this point the host exists but neither backend has started.
+    assert!(agent.running.lock().unwrap().is_none());
+    marker("READY", reference);
+    for n in 0..3 {
+        let task = format!("a{n}");
+        for index in 0..3 {
+            let mut line = String::new();
+            input.by_ref().take(2048).read_line(&mut line).unwrap();
+            assert!(line.ends_with('\n'));
+            let request: Value = serde_json::from_str(&line).expect("invalid benchmark command");
+            let expected = if index == 0 {
+                json!({"dir":"command", "type":"start", "task":task, "mode":"act",
+                       "text":"Export this report as a PDF"})
+            } else {
+                let id = request["id"].as_str().expect("missing approval id");
+                assert!(!id.is_empty() && id.len() <= 128);
+                json!({"dir":"command", "type":"answer", "task":task, "id":id, "allow":true})
+            };
+            assert!(request == expected, "unexpected benchmark command");
+            agent.send(&expected.to_string());
+            let generation = agent.generation.load(Ordering::SeqCst);
+            assert_eq!(
+                *worker.get_or_insert(generation),
+                generation,
+                "demo worker was replaced"
+            );
+            let running = agent.running.lock().unwrap();
+            let active = running.as_ref().expect("missing worker");
+            assert!(active.is_up());
+            assert!(matches!(
+                (reference, &active.worker),
+                (true, Worker::Process) | (false, Worker::UiDemo(_))
+            ));
+        }
+    }
+    let mut extra = [0; 1];
+    assert_eq!(input.read(&mut extra).unwrap(), 0);
+    assert!(!agent.is_busy());
+    assert!(agent.running.lock().unwrap().as_ref().is_some_and(|r| r.is_up()));
+    // Use production teardown. ProcessBackend drops the confined Windows
+    // job and waits for its child before returning from restart.
+    agent.restart();
+    assert!(agent.running.lock().unwrap().is_none());
+    marker("CLOSED", reference);
+}

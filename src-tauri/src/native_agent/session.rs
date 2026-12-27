@@ -1,5 +1,7 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
+mod demo_drive;
+
 use super::{
     desktop::Desktop,
     input_monitor,
@@ -19,6 +21,9 @@ const SCRIPT: [&str; 4] = [
     "Clicking Export",
     "Checking the saved file",
 ];
+// A one-second overlay beat includes the render turn after the step event.
+// Leave one frame for that turn. Only the fixed, input-free UI demo uses it.
+const UI_DEMO_HOLD: Duration = Duration::from_millis(984);
 const READ: &str = "read";
 const LIST: &str = "list_apps";
 const LIMIT: usize = 4096;
@@ -51,7 +56,12 @@ struct Prompt {
 
 enum Route {
     Drive,
-    Script { next: usize, completed: usize },
+    DemoDrive(Box<demo_drive::Demo>),
+    Script {
+        next: usize,
+        completed: usize,
+        delay: Option<(Instant, Arc<AtomicBool>)>,
+    },
     PlannerConsent(String),
     Model(Box<Planner>),
 }
@@ -70,7 +80,11 @@ struct Task {
 
 impl Task {
     fn drive(&self) -> bool {
-        matches!(self.route, Route::Drive)
+        matches!(self.route, Route::Drive | Route::DemoDrive(_))
+    }
+
+    fn simulating(&self) -> bool {
+        matches!(&self.route, Route::DemoDrive(demo) if demo.busy())
     }
 
     fn planning(&self) -> bool {
@@ -107,6 +121,7 @@ pub(super) struct Engine<F> {
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
     fake: bool,
+    ui_demo_confirm_all: Option<bool>,
     private: bool,
     task: Option<Task>,
     desktop: Option<Desktop>,
@@ -119,12 +134,15 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn new(invocation: Invocation, emit: F) -> Self {
         let fake = invocation.args.iter().any(|v| v == "--fake");
         let private = invocation.args.iter().any(|v| v == "--private-app");
+        let ui_demo_confirm_all = (fake && invocation.args.iter().any(|v| v == "--ui-demo"))
+            .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
         Self {
             captures: None,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             invocation,
             fake,
+            ui_demo_confirm_all,
             private,
             desktop: None,
             task: None,
@@ -149,10 +167,9 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn watching_input(&self, answering: bool) -> bool {
         !self.fake
             && !self.private
-            && self
-                .task
-                .as_ref()
-                .is_some_and(|task| task.mode == "act" && !task.paused && (answering || task.waiting.is_none()))
+            && self.task.as_ref().is_some_and(|task| {
+                (task.mode == "act" || self.preview_only()) && !task.paused && (answering || task.waiting.is_none())
+            })
     }
 
     pub(super) fn pause_for_input(&mut self) {
@@ -178,7 +195,8 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, INTERRUPTED);
             return false;
         }
-        if let Route::Script { next, .. } = &mut task.route {
+        if let Route::Script { next, delay, .. } = &mut task.route {
+            *delay = None;
             if task.waiting.is_some() {
                 *next = next.saturating_sub(1);
             }
@@ -189,8 +207,14 @@ impl<F: Fn(String)> Engine<F> {
         true
     }
 
+    fn preview_only(&self) -> bool {
+        self.invocation.args.iter().any(|flag| flag == "--local-preview")
+    }
+
     fn consent(&mut self, task: &mut Task) -> bool {
-        let question = if let Some(provider) = self.cloud {
+        let question = if self.preview_only() {
+            "Let the local model plan from this task and short app captions? Every read requires approval. Stop at the first suggested input without sending it.".into()
+        } else if let Some(provider) = self.cloud {
             let Some((_, model)) = self.invocation.env.iter().find(|(key, _)| key == "VAYUN_MODEL") else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -245,6 +269,11 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
+        if let Route::DemoDrive(demo) = &mut task.route {
+            if let Some(id) = demo.abort() {
+                self.reply(Some(&id), outcome, note, vec![]);
+            }
+        }
         if let Some(Prompt {
             kind: Approval::Operation(op),
             ..
@@ -280,6 +309,11 @@ impl<F: Fn(String)> Engine<F> {
         let id = format!("native-{:032x}", u128::from_le_bytes(random));
         let mut fields = json!({"id":id,"question":question,"allow":"Allow"});
         if let Approval::Operation(op) = &kind {
+            if self.ui_demo_confirm_all.is_some() && matches!(task.route, Route::Script { .. }) {
+                // The overlay uses the exact title and verb of the fixed demo script.
+                fields["question"] = json!(format!("{}?", op.title));
+                fields["allow"] = json!(op.title.split_whitespace().next().unwrap_or("Allow"));
+            }
             if let Some(step) = &op.id {
                 fields["step_id"] = json!(step);
             }
@@ -303,6 +337,9 @@ impl<F: Fn(String)> Engine<F> {
             );
             return;
         }
+        if kind == "input_settings" && self.ui_demo_confirm_all.is_some() {
+            self.ui_demo_confirm_all = Some(msg["confirm_all"] != false);
+        }
         if kind == "private_mode" {
             self.private = msg["on"] != false;
         }
@@ -319,6 +356,20 @@ impl<F: Fn(String)> Engine<F> {
         };
         let global = matches!(kind, "private_mode" | "input_settings" | "set_mode");
         if !global && msg["task"] != task.id {
+            // The backend rotates the cancellation token before checking
+            // ownership. A stale stop must not strand a different UI demo.
+            if matches!(kind, "pause" | "stop") {
+                if let Route::DemoDrive(demo) = &mut task.route {
+                    demo.rebind(cancelled);
+                }
+                if let Route::Script {
+                    delay: Some((_, owner)),
+                    ..
+                } = &mut task.route
+                {
+                    *owner = cancelled.clone();
+                }
+            }
             if kind == "step" {
                 self.reply(
                     field(&msg, "id", 256),
@@ -374,7 +425,7 @@ impl<F: Fn(String)> Engine<F> {
                 if (task.planning() || (kind == "input_settings" && !task.drive()))
                     && !self.private
                     && msg["background"] != true
-                    && (kind != "set_mode" || self.mode == "act") =>
+                    && (kind != "set_mode" || (self.mode == "act" && !self.preview_only())) =>
             {
                 self.pause_for_review(&mut task, "Settings changed. Resume to review the next step.")
             }
@@ -434,6 +485,10 @@ impl<F: Fn(String)> Engine<F> {
                 }
             }
             "step" => self.step(&mut task, &msg, cancelled),
+            "finish" if task.simulating() => {
+                self.end(&mut task, INTERRUPTED);
+                false
+            }
             "finish" if task.drive() && task.waiting.is_none() && !task.paused => {
                 self.done(&mut task, msg["summary"].as_str().unwrap_or(""));
                 false
@@ -452,6 +507,7 @@ impl<F: Fn(String)> Engine<F> {
     fn begin(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) {
         let Some(id) = field(msg, "task", 256) else { return };
         let drive = msg["type"] == "drive";
+        let scripted_drive = self.invocation.args.iter().any(|v| v == "--demo-drive");
         let mode = if msg["type"] == "follow_up" {
             self.mode.as_str()
         } else {
@@ -460,10 +516,16 @@ impl<F: Fn(String)> Engine<F> {
         let mut task = Task {
             id: id.into(),
             mode: mode.into(),
-            route: if drive {
+            route: if scripted_drive {
+                Route::DemoDrive(Box::default())
+            } else if drive {
                 Route::Drive
             } else if self.fake {
-                Route::Script { next: 0, completed: 0 }
+                Route::Script {
+                    next: 0,
+                    completed: 0,
+                    delay: None,
+                }
             } else {
                 Route::PlannerConsent(String::new())
             },
@@ -476,6 +538,12 @@ impl<F: Fn(String)> Engine<F> {
         };
         if self.private
             || !supported_mode(mode)
+            || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
+            || (self.preview_only()
+                && (self.fake
+                    || msg["type"] != "start"
+                    || !matches!(mode, "dry" | "guide")
+                    || super::planner::endpoint(&self.invocation).is_err()))
             || (self.invocation.args.iter().any(|a| a == "--cloud-handoff")
                 && (self.cloud.is_none() || msg["type"] != "start" || mode != "act"))
             || msg["background"] == true
@@ -492,7 +560,7 @@ impl<F: Fn(String)> Engine<F> {
             true
         } else if self.fake {
             self.script(&mut task, cancelled)
-        } else if task.mode != "act" {
+        } else if task.mode != "act" && !self.preview_only() {
             self.end(&mut task, RESTRICTED);
             false
         } else if let Some(goal) = msg["text"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 8192) {
@@ -519,11 +587,54 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    // The overlay shows each simulated operation for one second. Use the
+    // existing mailbox timeout, so controls never wait behind a sleeping step.
+    pub(super) fn demo_timeout(&self) -> Option<Duration> {
+        if let Route::DemoDrive(demo) = &self.task.as_ref()?.route {
+            return demo.timeout();
+        }
+        let Route::Script {
+            delay: Some((deadline, _)),
+            ..
+        } = &self.task.as_ref()?.route
+        else {
+            return None;
+        };
+        Some(deadline.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn advance_demo(&mut self, now: Instant) {
+        let Some(task) = self.task.as_mut() else { return };
+        if let Route::DemoDrive(demo) = &mut task.route {
+            if let Some((id, text)) = demo.result(now) {
+                self.simple(self.task.as_ref().unwrap(), "thinking");
+                self.reply(Some(&id), "ran", "", vec![json!({"type":"text","text":text})]);
+            }
+            return;
+        }
+        let Route::Script { delay, .. } = &mut task.route else {
+            return;
+        };
+        let Some((deadline, cancelled)) = delay.as_ref() else {
+            return;
+        };
+        // A control already queued in the mailbox owns the next transition.
+        if now < *deadline || task.paused || cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        let (_, cancelled) = delay.take().unwrap();
+        let mut task = self.task.take().unwrap();
+        self.simple(&task, "thinking");
+        if self.script(&mut task, &cancelled) {
+            self.task = Some(task);
+        }
+    }
+
     fn script(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         if cancelled.load(Ordering::Acquire) {
             return true;
         }
-        let Route::Script { next, completed } = &mut task.route else {
+        let Route::Script { next, completed, .. } = &mut task.route else {
             return false;
         };
         let n = *next;
@@ -549,7 +660,9 @@ impl<F: Fn(String)> Engine<F> {
             title: SCRIPT[n].into(),
             code: String::new(),
         };
-        if reads {
+        // Only the overlay's fixed, simulated menu and Export steps can
+        // skip confirmation. MCP Demo still asks for both as before.
+        if reads || (task.mode == "act" && self.ui_demo_confirm_all == Some(false)) {
             self.execute(task, op, cancelled)
         } else if task.mode != "act" {
             self.preview(task, None, SCRIPT[n]);
@@ -589,7 +702,7 @@ impl<F: Fn(String)> Engine<F> {
 
     fn step(&mut self, task: &mut Task, msg: &Value, cancelled: &Arc<AtomicBool>) -> bool {
         let Some(id) = field(msg, "id", 256) else { return true };
-        if !task.drive() || task.paused || task.waiting.is_some() || interrupted(cancelled) {
+        if !task.drive() || task.simulating() || task.paused || task.waiting.is_some() || interrupted(cancelled) {
             self.reply(
                 Some(id),
                 "not_run",
@@ -603,6 +716,9 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         let source = msg["code"].as_str().unwrap_or("");
+        if matches!(task.route, Route::DemoDrive(_)) {
+            return self.simulated_step(task, msg, id, source, cancelled);
+        }
         if !self.fake && msg["risky"] == false {
             if let Some(app) = plan_window(source) {
                 if !Self::fresh(task, &app) {
@@ -711,7 +827,10 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, id.as_deref(), INVALID);
         }
         let read = matches!(kind, READ | LIST);
-        if !read && task.mode == "act" && !Self::fresh(task, data["app"].as_str().unwrap_or("")) {
+        if !read
+            && (task.mode == "act" || self.preview_only())
+            && !Self::fresh(task, data["app"].as_str().unwrap_or(""))
+        {
             return self.refuse(task, id.as_deref(), EXPIRED);
         }
         let location = if data.get("element").is_some() {
@@ -726,6 +845,14 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, id.as_deref(), INTERRUPTED);
         }
         let target = data["app"].as_str().unwrap_or("foreground window");
+        if !read && self.preview_only() {
+            // Never send fabricated success feedback or ask to approve a write.
+            // Keep proposed keystrokes and typed content out of the event stream.
+            let label = format!("Suggested {kind} in {target}");
+            self.preview(task, None, &label);
+            self.done(task, &format!("{label}. No input was sent."));
+            return false;
+        }
         if !read && task.mode != "act" {
             let title = self.scrubber.text(preview_title.unwrap_or(kind));
             self.preview(task, id.as_deref(), &format!("{title}{location}"));
@@ -807,7 +934,7 @@ impl<F: Fn(String)> Engine<F> {
                 return self.refuse(task, id, reason);
             }
         }
-        if !self.fake && !read && (task.mode != "act" || !Self::fresh(task, target)) {
+        if !self.fake && !read && (self.preview_only() || task.mode != "act" || !Self::fresh(task, target)) {
             return self.refuse(task, id, EXPIRED);
         }
         task.observation = None;
@@ -817,6 +944,16 @@ impl<F: Fn(String)> Engine<F> {
             "step",
             json!({"title":op.title,"n":task.steps,"dry":!read && task.mode!="act"}),
         );
+        if matches!(task.route, Route::DemoDrive(_)) {
+            return self.simulate(task, op, cancelled);
+        }
+        // A UI Demo step only paints the overlay. Once visible it counts
+        // as shown, even if the user immediately presses Pause or Stop.
+        if let (Some(_), Route::Script { completed, delay, .. }) = (self.ui_demo_confirm_all, &mut task.route) {
+            *completed += 1;
+            *delay = Some((Instant::now() + UI_DEMO_HOLD, cancelled.clone()));
+            return true;
+        }
         if interrupted(cancelled) {
             return self.refuse(task, id, INTERRUPTED);
         }
@@ -893,4 +1030,73 @@ impl<F: Fn(String)> Engine<F> {
 
 fn supported_mode(mode: &str) -> bool {
     matches!(mode, "act" | "dry" | "guide")
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn config() -> Invocation {
+        Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            args: vec!["--native-agent".into(), "--local-preview".into()],
+            env: vec![
+                ("VAYUN_PROVIDER".into(), "ollama".into()),
+                ("VAYUN_MODEL".into(), "offline-check".into()),
+            ],
+        }
+    }
+
+    fn start(mode: &str) -> Value {
+        json!({"dir":"command", "type":"start","task":"t","text":"check","mode":mode})
+    }
+
+    #[test]
+    fn preview_rejects_act_and_cannot_change_modes_or_reuse_consent() {
+        let c = Arc::new(AtomicBool::new(false));
+        for mode in ["dry", "guide"] {
+            let events = RefCell::new(Vec::new());
+            let mut e = Engine::new(config(), |s| {
+                events.borrow_mut().push(serde_json::from_str::<Value>(&s).unwrap())
+            });
+            e.accept(start("act"), &c);
+            assert_eq!(events.take()[0]["type"], "failed");
+            e.accept(start(mode), &c);
+            let question = events.take().pop().unwrap();
+            assert_eq!(question["type"], "confirm");
+            assert!(e.watching_input(true));
+            e.accept(json!({"type":"set_mode", "mode":"act"}), &c);
+            assert_eq!(events.take().last().unwrap()["type"], "failed");
+            e.accept(json!({"type":"answer","task":"t","allow":true,"id":question["id"]}), &c);
+            assert!(events.take().is_empty());
+            assert!(e.task.is_none() && !e.has_driver());
+        }
+    }
+
+    #[test]
+    fn preview_stops_at_the_first_write_without_claiming_a_result_or_echoing_text() {
+        let c = Arc::new(AtomicBool::new(false));
+        for (mode, shown) in [("guide", "guide"), ("dry", "step")] {
+            let events = RefCell::new(Vec::new());
+            let mut e = Engine::new(config(), |s| {
+                events.borrow_mut().push(serde_json::from_str::<Value>(&s).unwrap())
+            });
+            e.accept(start(mode), &c);
+            events.take();
+            let mut task = e.task.take().unwrap();
+            task.waiting = None;
+            task.observation = Some(("Notes".to_owned(), Instant::now()));
+            let input = action::decode("computer.app('Notes').type_text('synthetic words')").unwrap();
+            assert!(!e.offer(&mut task, None, None, input, &c));
+            let trace = events.take();
+            assert_eq!(trace.len(), 2);
+            assert_eq!(trace[0]["type"], shown);
+            assert_eq!(trace[1]["type"], "done");
+            assert!(trace[1]["summary"].as_str().unwrap().contains("No input was sent"));
+            assert!(!json!(trace).to_string().contains("synthetic words"));
+            assert!(!e.has_driver());
+        }
+    }
 }

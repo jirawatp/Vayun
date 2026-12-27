@@ -1,0 +1,145 @@
+{
+  "variant": "python",
+  "process_create_ms": 10.7724,
+  "cold_ms": {
+    "first_response": 511.0648,
+    "first_step": 511.9185,
+    "done": 4491.2155,
+    "observed_step_ms": [
+      981.6765,
+      981.4177,
+      983.97,
+      1000.6517
+    ]
+  },
+  "warm_ms": [
+    {
+      "first_response": 3.6341,
+      "first_step": 4.3516,
+      "done": 3988.7555,
+      "observed_step_ms": [
+        984.3257,
+        983.5079,
+        983.7288,
+        997.8949
+      ]
+    },
+    {
+      "first_response": 4.0056,
+      "first_step": 4.6186,
+      "done": 3988.8617,
+      "observed_step_ms": [
+        982.9551,
+        983.365,
+        983.2379,
+        998.8289
+      ]
+    }
+  ],
+  "warm_median_ms": {
+    "first_response": 3.81985,
+    "first_step": 4.4851,
+    "done": 3988.8086000000003
+  },
+  "close_ms": 45.3993,
+  "snapshots": {
+    "cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 268,
+      "cpu_ms": 437.5,
+      "private": 29020160,
+      "ws": 45293568,
+      "peak_ws_sum": 53235712,
+      "peak_commit_sum": 37257216,
+      "read_bytes": 4700807,
+      "write_bytes": 889,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "warm_1": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 268,
+      "cpu_ms": 437.5,
+      "private": 29020160,
+      "ws": 45293568,
+      "peak_ws_sum": 53235712,
+      "peak_commit_sum": 37257216,
+      "read_bytes": 4701040,
+      "write_bytes": 1778,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "warm_2": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 268,
+      "cpu_ms": 484.375,
+      "private": 29020160,
+      "ws": 45293568,
+      "peak_ws_sum": 53235712,
+      "peak_commit_sum": 37257216,
+      "read_bytes": 4701273,
+      "write_bytes": 2667,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    }
+  },
+  "cpu_ms": {
+    "cold": 437.5,
+    "warm_1": 0.0,
+    "warm_2": 46.875
+  },
+  "counts": {
+    "command": {
+      "start": 3,
+      "answer": 6
+    },
+    "event": {
+      "thinking": 15,
+      "step": 12,
+      "confirm": 6,
+      "done": 3
+    },
+    "reply": {}
+  },
+  "leftover_processes": 0,
+  "verified_per_task": {
+    "mode": "act",
+    "steps": [
+      "Reading the window",
+      "Opening the File menu",
+      "Clicking Export",
+      "Checking the saved file"
+    ],
+    "questions_and_buttons": [
+      [
+        "Opening the File menu?",
+        "Opening"
+      ],
+      [
+        "Clicking Export?",
+        "Clicking"
+      ]
+    ],
+    "approval_steps": [
+      2,
+      3
+    ],
+    "summary": "Finished all 4 steps",
+    "step_delay_ms": 1000
+  }
+}

@@ -37,6 +37,11 @@ pub(super) struct Desktop {
     serial: u64,
 }
 
+#[cfg(windows)]
+pub(crate) fn running_applications(bridge: &Path) -> Result<(String, Value)> {
+    Driver::running_applications(&Desktop::new(bridge).path)
+}
+
 impl Desktop {
     pub(super) fn new(bridge: &Path) -> Self {
         #[cfg(not(windows))]

@@ -74,6 +74,8 @@ enum Routing {
     Local,
     Cloud,
     LocalAndCloud,
+    LocalPreview,
+    LocalPreviewAndCloud,
 }
 
 fn routing(value: Option<&OsStr>) -> Routing {
@@ -91,7 +93,15 @@ fn with_cloud(route: Routing, flag: Option<&OsStr>) -> Routing {
     match route {
         Routing::Demo => Routing::Cloud,
         Routing::Local => Routing::LocalAndCloud,
+        Routing::LocalPreview => Routing::LocalPreviewAndCloud,
         other => other,
+    }
+}
+
+fn with_preview(route: Routing, flag: Option<&OsStr>) -> Routing {
+    match (route, flag) {
+        (Routing::Local, Some(v)) if v == "1" => Routing::LocalPreview,
+        _ => route,
     }
 }
 
@@ -103,14 +113,16 @@ fn configured() -> Routing {
         return Routing::Legacy;
     }
     with_cloud(
-        routing(std::env::var_os("VAYUN_NATIVE_HANDOFF").as_deref()),
+        with_preview(
+            routing(std::env::var_os("VAYUN_NATIVE_HANDOFF").as_deref()),
+            std::env::var_os("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(),
+        ),
         std::env::var_os("VAYUN_NATIVE_CLOUD_HANDOFF").as_deref(),
     )
 }
 
-fn eligible(settings: &Settings) -> bool {
-    settings.mcp_enabled
-        && !settings.private_mode
+fn supported_profile(settings: &Settings) -> bool {
+    !settings.private_mode
         && !settings.background_input
         && settings.brain().is_none()
         && !settings.early_start
@@ -118,8 +130,50 @@ fn eligible(settings: &Settings) -> bool {
         && settings.voice_on != Some(true)
 }
 
+fn eligible(settings: &Settings) -> bool {
+    settings.mcp_enabled && supported_profile(settings)
+}
+
+fn scripted(settings: &Settings, fake: bool) -> bool {
+    (fake || settings.model.is_demo()) && supported_profile(settings)
+}
+
 pub(super) fn defer_demo(settings: &Settings, fake: bool) -> bool {
-    (fake || settings.model.is_demo()) && configured() != Routing::Legacy && eligible(settings)
+    scripted(settings, fake) && configured() != Routing::Legacy
+}
+
+// The direct overlay shares only the fixed four-step script. Never use an
+// overlay command or a saved model name to opt into a native planner.
+pub(crate) fn ui_demo(
+    settings: &Settings,
+    fake: bool,
+    command: &Value,
+    pending_mode: Option<&str>,
+) -> Option<Invocation> {
+    if !scripted(settings, fake) || command["dir"] != "command" || has_overrides(command) {
+        return None;
+    }
+    let follow_up;
+    let request = match command["type"].as_str()? {
+        "start" => command,
+        "follow_up" => {
+            // The overlay sends set_mode just before each follow-up. Ignore
+            // any mode carried on the follow-up itself, as the engine does.
+            follow_up = serde_json::from_str::<Value>(pending_mode?).ok()?;
+            &follow_up
+        }
+        _ => return None,
+    };
+    if !matches!(request["mode"].as_str(), Some("act" | "dry" | "guide")) || has_overrides(request) {
+        return None;
+    }
+    let mut launch = crate::native_agent::invocation(Path::new(""), settings, true, false);
+    launch.env.clear();
+    launch.args.push("--ui-demo".into());
+    if settings.confirm_all {
+        launch.args.push("--confirm-all".into());
+    }
+    Some(launch)
 }
 
 fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: &Value) -> Option<Invocation> {
@@ -132,7 +186,8 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
         return None;
     }
     let demo = fake || settings.model.is_demo();
-    if !demo && (route == Routing::Demo || command["mode"] != "act") {
+    let preview = matches!(route, Routing::LocalPreview | Routing::LocalPreviewAndCloud);
+    if !demo && (route == Routing::Demo || (command["mode"] != "act" && !preview)) {
         return None;
     }
     let mut launch = crate::native_agent::invocation(dir, settings, demo, false);
@@ -141,10 +196,22 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
         launch.env.clear();
         return Some(launch);
     }
-    if matches!(route, Routing::Local | Routing::LocalAndCloud) && crate::native_agent::supports_local(&launch) {
+    if preview && command["mode"] != "act" {
+        if !crate::native_agent::supports_local(&launch) {
+            return None;
+        }
+        launch.args.push("--local-preview".into());
         return Some(launch);
     }
-    if matches!(route, Routing::Cloud | Routing::LocalAndCloud) {
+    if (preview || matches!(route, Routing::Local | Routing::LocalAndCloud))
+        && crate::native_agent::supports_local(&launch)
+    {
+        return Some(launch);
+    }
+    if matches!(
+        route,
+        Routing::Cloud | Routing::LocalAndCloud | Routing::LocalPreviewAndCloud
+    ) {
         launch.args.push("--cloud-handoff".into());
         return crate::native_agent::supports_cloud(&launch).then_some(launch);
     }
@@ -156,6 +223,11 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     if route == Routing::Legacy {
         return agent;
     }
+    let overlay = app.clone();
+    let agent = agent.with_ui_demo(move |command, pending_mode| {
+        let settings = overlay.state::<Core>().store.load();
+        ui_demo(&settings, demo_from_env(), command, pending_mode)
+    });
     let handle = app.clone();
     agent.with_handoff(move |command| {
         let settings = handle.state::<Core>().store.load();
@@ -235,6 +307,65 @@ mod tests {
     }
 
     #[test]
+    fn direct_demo_is_scripted_even_without_mcp_and_cannot_select_a_real_planner() {
+        let settings = Settings::default();
+        let mut command = start("act");
+        command["dir"] = json!("command");
+        let selected = ui_demo(&settings, false, &command, None).unwrap();
+        assert!(crate::native_agent::selected(&selected));
+        assert!(!crate::native_agent::supports_local(&selected));
+        assert!(!crate::native_agent::supports_cloud(&selected));
+        assert!(selected.env.is_empty());
+        for marker in ["--fake", "--ui-demo", "--confirm-all"] {
+            assert!(selected.args.iter().any(|arg| arg == marker));
+        }
+        assert!(select(Path::new(""), &settings, false, Routing::Demo, &command).is_none());
+
+        let real = example("openai/never-contact");
+        assert!(ui_demo(&real, false, &command, None).is_none());
+        assert!(ui_demo(&real, true, &command, None).unwrap().env.is_empty());
+        for key in ["background", "early", "steer"] {
+            let mut other = command.clone();
+            other[key] = json!(true);
+            assert!(ui_demo(&settings, false, &other, None).is_none());
+        }
+        for other in [
+            Settings {
+                private_mode: true,
+                ..settings.clone()
+            },
+            Settings {
+                background_input: true,
+                ..settings.clone()
+            },
+            Settings {
+                early_start: true,
+                ..settings.clone()
+            },
+            Settings {
+                voice_on: Some(true),
+                ..settings.clone()
+            },
+            Settings {
+                mic_on: true,
+                ..settings.clone()
+            },
+            Settings {
+                task_model: crate::settings::TaskModel::GeminiLive,
+                ..settings.clone()
+            },
+        ] {
+            assert!(ui_demo(&other, false, &command, None).is_none());
+        }
+        command["type"] = json!("drive");
+        assert!(ui_demo(&settings, false, &command, None).is_none());
+        command["type"] = json!("follow_up");
+        assert!(ui_demo(&settings, false, &command, None).is_none());
+        assert!(ui_demo(&settings, false, &command, Some(r#"{"mode":"act","background":true}"#)).is_none());
+        assert!(ui_demo(&settings, false, &command, Some(r#"{"mode":"guide"}"#)).is_some());
+    }
+
+    #[test]
     fn handoff_demo_is_keyless_and_has_an_independent_rollback() {
         let settings = example("demo/scripted");
         let dir = Path::new("bridge");
@@ -250,6 +381,29 @@ mod tests {
         let launch = select(dir, &example("openrouter/example"), true, Routing::Demo, &start("dry")).unwrap();
         assert!(launch.env.is_empty());
         assert!(launch.args.iter().any(|a| a == "--fake"));
+    }
+
+    #[test]
+    fn preview_is_opt_in_and_never_sends_dry_or_guide_to_a_hosted_model() {
+        let dir = Path::new("unused");
+        let on = Some("1".as_ref());
+        assert!(matches!(with_preview(routing(None), on), Routing::Demo));
+        assert!(matches!(with_preview(routing(on), None), Routing::Local));
+        let route = with_preview(routing(on), on);
+        for on in [route, with_cloud(route, Some("1".as_ref()))] {
+            for mode in ["dry", "guide"] {
+                let mut local = example("ollama/example");
+                let cmd = start(mode);
+                let launch = select(dir, &local, false, on, &cmd).unwrap();
+                assert!(launch.args.iter().any(|s| s == "--local-preview"));
+                assert!(!launch.args.iter().any(|s| s == "--cloud-handoff"));
+                assert!(select(dir, &example("openai/example"), false, on, &cmd).is_none());
+                local.private_mode = true;
+                assert!(select(dir, &local, false, on, &cmd).is_none());
+            }
+            let normal = select(dir, &example("lmstudio/example"), false, on, &start("act")).unwrap();
+            assert!(!normal.args.iter().any(|s| s == "--local-preview"));
+        }
     }
 
     #[test]
