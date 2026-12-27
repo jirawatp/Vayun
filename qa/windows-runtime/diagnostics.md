@@ -240,8 +240,11 @@ diagnostic tests passed again. Three opt-in tests were ignored in that
 run, including the staged import test above. A new desktop binary has
 not yet been built with the thread limits.
 
-The explicit isolated import test did not run after recompilation. Its
-preflight never had sufficient headroom in two consecutive checks. With
-system commit already over the 85% cutoff at the last check, the desktop
-release build and paired Demo run also remain pending. The installed
-desktop and its MCP clients have been left running.
+Once system commit fell, the explicit isolated import test passed against
+all 101 staged manifest modules and the existing packaged interpreter.
+The isolated Rust test host ran the real import probe. Its four checks
+finished in 10,379 ms, with 10,427 ms elapsed for the process and a
+314.0 MiB peak for the [outer job](orchid-jobs.csv). The test used no
+model or ping and left stderr empty. This result covers the diagnostic
+module. It does not verify a full desktop CLI launch or quantify the
+effect of the thread limits on total desktop memory.
