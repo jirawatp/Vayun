@@ -6,7 +6,7 @@ use super::UNAVAILABLE;
 use regex::Regex;
 use std::sync::LazyLock;
 
-const TOO_LARGE: &str = "The model request was too large (HTTP 413). Start a new task for the remaining steps or choose a provider that accepts larger requests in Settings → Models.";
+pub(super) const TOO_LARGE: &str = "The model request was too large (HTTP 413). Start a new task for the remaining steps or choose a provider that accepts larger requests in Settings → Models.";
 const NO_CREDIT: &str = "Your model account is out of credits.";
 const KEY_REFUSED: &str = "The model key was refused. Paste a new one from the tray icon: Setup and keys…";
 const BUSY: &str = "The model is busy right now. Try again in a moment.";

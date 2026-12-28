@@ -1,6 +1,7 @@
 node_modules/
 dist/
 src-tauri/target/
+native/*/target/
 src-tauri/gen/
 .venv/
 __pycache__/

@@ -1,8 +1,9 @@
-//! One approved text proposal of Gemini Live, in a session of its own.
+//! One approved proposal of Gemini Live, in a session of its own.
 //!
 //! Its replies are speech, never text. So the answer comes as the one argument
 //! of a function that does nothing here. Speech is dropped unheard, and a reply
-//! without that call is refused. No microphone, picture or tool result is sent.
+//! without that call is refused. No microphone or tool result is sent, and no
+//! picture but the one that the request brings.
 use super::*;
 use crate::realtime::{
     connection::{parse_message, Service, MAX_FRAME as MAX_SPEECH},
@@ -122,7 +123,7 @@ pub(super) fn exchange(
         return Err(CAPPED);
     }
     window.check()?;
-    let (body, expect) = body.text()?;
+    let (body, expect, picture) = pictures::realtime(body, window.stop)?;
     let instructions = body["messages"][0]["content"].as_str().ok_or(INVALID)?;
     let text = body["messages"][1]["content"].as_str().ok_or(INVALID)?;
     if body["model"] != MODEL || socket.endpoint().service() != Service::Gemini {
@@ -147,11 +148,14 @@ pub(super) fn exchange(
             return Err(UNAVAILABLE);
         }
         // The task leaves this PC only now. It goes as one typed turn, the way live_gemini.py says a text.
-        for input in [
-            json!({"activityStart":{}}),
-            json!({"text":text}),
-            json!({"activityEnd":{}}),
-        ] {
+        let shown = picture.as_ref().map(|picture| {
+            // Every PNG starts with the same bytes, and base64 shows them.
+            let png = picture.starts_with("iVBORw0KGgo");
+            let mime = if png { "image/png" } else { "image/jpeg" };
+            json!({"video":{"data":picture,"mimeType":mime}})
+        });
+        let inputs = [json!({"activityStart":{}}), json!({"text":text})];
+        for input in inputs.into_iter().chain(shown).chain([json!({"activityEnd":{}})]) {
             let sent = window
                 .check()
                 .and_then(|()| send(&mut link, &json!({"realtimeInput":input}).to_string()));

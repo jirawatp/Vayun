@@ -1,9 +1,12 @@
-//! One approved, text-only proposal of Qwen Omni or Gemini Live. Open a fresh
-//! session for each turn so the server sees at most the history described on the
-//! card. It cannot acquire a microphone, image lease, tools or a desktop driver.
+//! One approved proposal of Qwen Omni or Gemini Live, from text and at most the
+//! one picture that the request brings. Open a fresh session for each turn so the
+//! server sees at most the history described on the card. It cannot acquire a
+//! microphone, tools or a desktop driver, and it cannot take a picture itself.
 mod gemini;
 
-use super::{cloud, interrupted, Duration, Instant, Invocation, Request, Turn, INVALID, STOPPED, UNAVAILABLE};
+use super::{
+    cloud, interrupted, pictures, Duration, Instant, Invocation, Request, Turn, INVALID, STOPPED, UNAVAILABLE,
+};
 use crate::realtime::voice::gemini as live;
 use crate::realtime::{
     brain::{Provider, Region, QWEN_MODEL},
@@ -43,7 +46,7 @@ pub(super) fn selected(launch: &Invocation) -> Option<Brain> {
     let [(p, provider), (m, name)] = launch.env.as_slice() else {
         return None;
     };
-    if hosted::worker(launch)?.origin != hosted::Origin::Realtime || p != "VAYUN_PROVIDER" || m != "VAYUN_MODEL" {
+    if !hosted::worker(launch)?.origin.realtime() || p != "VAYUN_PROVIDER" || m != "VAYUN_MODEL" {
         return None;
     }
     [Brain::QwenOmni, Brain::GeminiLive]
@@ -152,7 +155,7 @@ fn exchange(
         return Err(CAPPED);
     }
     window.check()?;
-    let (body, expect) = body.text()?;
+    let (body, expect, picture) = pictures::realtime(body, window.stop)?;
     let messages = &body["messages"];
     let instructions = messages[0]["content"].as_str().ok_or(INVALID)?;
     let text = messages[1]["content"].as_str().ok_or(INVALID)?;
@@ -163,7 +166,8 @@ fn exchange(
         return Err(cloud::KEY_IN_TASK);
     }
     let mut options = Options::new(Cancel::default());
-    options.limits.max_frame = MAX_FRAME;
+    // The same bound holds for what is sent. The picture has a limit of its own.
+    options.limits.max_frame = MAX_FRAME + picture.as_ref().map_or(0, String::len);
     options.limits.poll = Duration::from_millis(100);
     let mut link = BrainConnection::open(
         Bound(window, socket),
@@ -173,7 +177,11 @@ fn exchange(
         options,
     )
     .map_err(|_| UNAVAILABLE)?;
-    let result = link.text(text).and_then(|_| link.ask(budget));
+    // As live_brain.py: the words, then the picture they are about.
+    let result = link
+        .text(text)
+        .and_then(|_| picture.map_or(Ok(()), |picture| link.picture(&picture)))
+        .and_then(|_| link.ask(budget));
     link.stop();
     window.check()?;
     let reply = result.map_err(|_| UNAVAILABLE)?;
@@ -225,11 +233,11 @@ mod tests {
         sent: &RefCell<Vec<String>>,
     ) -> Result<Turn, &'static str> {
         let body = Conversation::new("inspect A")?.request(QWEN_MODEL, None)?;
-        simulate(body, content, budget, revoke, sent)
+        simulate(Request::Json(body), content, budget, revoke, sent)
     }
 
     fn simulate(
-        body: serde_json::Value,
+        body: Request,
         content: &str,
         budget: &mut Budget,
         revoke: bool,
@@ -255,7 +263,7 @@ mod tests {
             ]
             .into(),
         };
-        exchange(Request::Json(body), window, region, socket, budget, "protected phrase")
+        exchange(body, window, region, socket, budget, "protected phrase")
     }
 
     #[test]
@@ -278,7 +286,13 @@ mod tests {
         let mut planner = Planner::with_recap(&config, "Check again", Some(Box::new(recap))).unwrap();
         let body = planner.conversation.request(QWEN_MODEL, None).unwrap();
         let sent = RefCell::new(Vec::new());
-        let result = simulate(body, r#"{"done":"Checked"}"#, &mut Budget::new(1.0), false, &sent);
+        let result = simulate(
+            Request::Json(body),
+            r#"{"done":"Checked"}"#,
+            &mut Budget::new(1.0),
+            false,
+            &sent,
+        );
         assert!(matches!(result, Ok(Turn::Done(_))));
         let wires = sent.borrow();
         assert_eq!(wires.len(), 3);
@@ -306,6 +320,57 @@ mod tests {
         assert!(sent.borrow()[1].contains("inspect A"));
         assert!(matches!(exercise(answer, &mut budget, false, &sent), Err(CAPPED)));
         assert_eq!(sent.borrow().len(), 3);
+    }
+
+    #[test]
+    fn an_approved_picture_goes_with_the_words_it_is_about_and_points_come_back_as_pixels() {
+        use crate::native_agent::{
+            fake_model::{busy, window},
+            planner::pictures::tests::{after_read, realtime_planner},
+        };
+        use serde_json::Value;
+        // The larger one fills the limit of the server, far more than a message of words may have.
+        for png in [window([1280, 800]), busy([1280, 800])] {
+            let mut planner = realtime_planner(Brain::QwenOmni);
+            let request = after_read(&mut planner, png.clone());
+            let sent = RefCell::new(Vec::new());
+            let point = r#"{"action":{"version":1,"kind":"click","app":"Notes","x":1000,"y":500}}"#;
+            let answer = simulate(request, point, &mut Budget::new(1.0), false, &sent);
+            assert!(matches!(answer, Ok(Turn::Action(click)) if click["x"] == 1279 && click["y"] == 400));
+            let sent: Vec<Value> = sent
+                .borrow()
+                .iter()
+                .map(|wire| serde_json::from_str(wire).unwrap())
+                .collect();
+            let kinds: Vec<_> = sent.iter().map(|wire| wire["type"].as_str().unwrap()).collect();
+            assert_eq!(
+                kinds,
+                [
+                    "session.update",
+                    "conversation.item.create",
+                    "input_audio_buffer.append",
+                    "input_image_buffer.append",
+                    "input_audio_buffer.commit",
+                    "response.create"
+                ]
+            );
+            let image = sent[3]["image"].as_str().unwrap();
+            assert!(image.len() <= 200_000);
+            assert!(image == png || (png.len() > 200_000 && image.starts_with("/9j/")));
+            assert!(sent[0].to_string().contains("integers from 0 to 1000"));
+            for (at, wire) in sent.iter().enumerate() {
+                assert_eq!(wire.to_string().contains(image), at == 3);
+            }
+        }
+        // A task that stops during the setup sends neither the words nor the picture.
+        let mut planner = realtime_planner(Brain::QwenOmni);
+        let request = after_read(&mut planner, window([90, 60]));
+        let sent = RefCell::new(Vec::new());
+        assert_eq!(
+            simulate(request, "", &mut Budget::new(1.0), true, &sent).err(),
+            Some(STOPPED)
+        );
+        assert_eq!(sent.borrow().len(), 1);
     }
 
     #[test]

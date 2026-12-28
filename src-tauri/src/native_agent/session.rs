@@ -14,6 +14,7 @@ mod hold;
 mod hosted;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
+mod pictures;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
@@ -176,7 +177,7 @@ struct Task {
     mode: String,
     steps: usize,
     guided: usize,
-    background_edit_used: bool,
+    background_edits: usize,
     changes: steering::Changes,
     notes: Option<Box<Value>>,
     review: Option<Box<review::Review>>,
@@ -212,7 +213,7 @@ impl Task {
             route,
             steps: 0,
             guided: 0,
-            background_edit_used: false,
+            background_edits: 0,
             changes: Default::default(),
             notes,
             review: None,
@@ -303,6 +304,8 @@ pub(super) struct Engine<F> {
     pub(super) locator_watch: bool,
     #[cfg(test)]
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    scripted: Option<super::planner::scripted::Scripted>,
     // Only the worker of the app has someone to ask about Esc and the bar.
     pub(super) aside: Option<super::aside::Aside>,
     #[cfg(test)]
@@ -384,6 +387,8 @@ impl<F: Fn(String)> Engine<F> {
             locator_watch: false,
             #[cfg(test)]
             dry_response: None,
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            scripted: None,
             aside: None,
             #[cfg(test)]
             window_answer: None,
@@ -521,9 +526,7 @@ impl<F: Fn(String)> Engine<F> {
             && if self.background_handoff {
                 self.local_bar.is_none() && background_drive::valid_handoff(&self.invocation)
             } else {
-                self.local_bar.is_some()
-                    && background_drive::bar(&self.invocation)
-                    && super::visual_model(&self.invocation).is_some()
+                self.local_bar.is_some() && background_drive::valid_bar(&self.invocation)
             }
     }
 
@@ -534,41 +537,59 @@ impl<F: Fn(String)> Engine<F> {
             .or_else(|| super::private_bar::scope(&self.invocation))
     }
 
-    /// A confined caption-only task comes from the bar or from an MCP
-    /// request, by its own constructor. It is never both or neither.
+    /// A confined task comes from the bar or from an MCP request, by its own
+    /// constructor or its own marker. It is never both or neither.
     fn confined_origin(&self) -> bool {
-        self.local_bar.is_some() != self.text_handoff
+        let handed_over = self.text_handoff
+            || self.dry_handoff
+            || self.background_handoff
+            || self.background_read
+            || self.hosted_worker().is_some_and(|worker| worker.origin.remote());
+        self.local_bar.is_some() != handed_over
+    }
+
+    /// The modes in which a worker may hold one app apart from its arguments.
+    /// A hosted worker's own mode is compared with the request elsewhere.
+    fn confined_mode(&self, mode: &str) -> bool {
+        match mode {
+            "act" => self.text_act() || self.text_handoff || self.background_planner() || self.cloud.is_some(),
+            "guide" => !self.text_act() && !self.background_planner(),
+            "dry" => self.dry_plan(),
+            _ => false,
+        }
     }
 
     fn private_bar(&self) -> bool {
         super::private_bar::requested(&self.invocation)
     }
 
+    /// A model on this PC sees each approved window. Pictures for any other model have rules of their own.
     fn visual(&self) -> bool {
-        self.invocation.args.iter().any(|flag| {
-            matches!(
-                flag.as_str(),
-                "--local-visual"
-                    | background_drive::BAR
-                    | background_drive::GESTURE_BAR
-                    | background_drive::EDITOR_BAR
-                    | background_drive::MULTI_EDITOR_BAR
-                    | background_drive::HANDOFF
-                    | background_drive::HANDOFF_EDITOR
-                    | background_drive::HANDOFF_MULTI_EDITOR
-                    | "--private-visual"
-            )
-        })
+        self.cloud.is_none()
+            && self.invocation.args.iter().any(|flag| {
+                matches!(
+                    flag.as_str(),
+                    "--local-visual"
+                        | background_drive::BAR
+                        | background_drive::GESTURE_BAR
+                        | background_drive::EDITOR_BAR
+                        | background_drive::MULTI_EDITOR_BAR
+                        | background_drive::HANDOFF
+                        | background_drive::HANDOFF_EDITOR
+                        | background_drive::HANDOFF_MULTI_EDITOR
+                        | "--private-visual"
+                )
+            })
     }
 
     /// The person approved the step in the overlay, which may still have the focus. A hosted MCP task asks there too.
     fn waits_for_bar(&self, task: &Task) -> bool {
-        (self.watched(task) && !self.background_planner()) || self.cloud.is_some()
+        !self.background_planner() && (self.watched(task) || self.cloud.is_some())
     }
 
     /// Workers that take no step unless the person's own input is watched.
     fn watched(&self, task: &Task) -> bool {
-        self.local_guide(task) || self.text_handoff || self.visual() || self.cloud_bar() || self.text_act()
+        self.local_guide(task) || self.text_handoff || self.shows(task) || self.cloud_bar() || self.text_act()
     }
 
     fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, &'static str> {
@@ -580,6 +601,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.classic
             || self.private
             || self.one_app.is_some()
+            || self.background_planner()
             || self.fake
             || (super::follow_up_model(&self.invocation).is_none() && !self.cloud_bar())
         {
@@ -789,11 +811,16 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             question
         };
-        // The usual question of a background task states all the rest.
-        let question = if self.background_planner() && matches!(task.route, Route::PlannerConsent(_, Some(_))) {
-            format!("Include the previous request and summary with this follow-up. {question}")
-        } else {
+        // The usual question of a background task states all the rest. A hosted model has one of its own.
+        let question = if self.cloud.is_some() || !self.background_planner() || task.changes.needs_consent() {
             question
+        } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+            format!(
+                "Include the previous request and summary with this follow-up. {question}{}",
+                self.only_app()
+            )
+        } else {
+            format!("{question}{}", self.only_app())
         };
         let question = if self.classic {
             format!("Classic mode. {question}")
@@ -924,6 +951,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.policy_image()
             || self.visual_handoff
             || self.cloud_bar()
+            || self.hosted_pictures(task)
             || self.background_planner()
             || self.private_bar()
             || self.one_app.is_some()
@@ -1283,7 +1311,8 @@ impl<F: Fn(String)> Engine<F> {
         // Consume the previous turn even on malformed or interrupted requests.
         let first = self.seat.is_new();
         let earlier = if self.local_bar.is_some() {
-            self.seat.take(&self.invocation, &message)
+            // Not for a Private or background task, whatever is still kept.
+            self.seat.take(&self.invocation, &message).filter(|_| self.converses())
         } else {
             None
         };
@@ -1388,13 +1417,10 @@ impl<F: Fn(String)> Engine<F> {
                     || self.captures.is_some()
                     || !super::classic::start(&self.invocation, msg)))
             || (self.one_app.is_some()
-                && (!match mode {
-                    "act" => self.text_act() || self.text_handoff,
-                    "guide" => !self.text_act(),
-                    _ => false,
-                } || !self.confined_origin()
+                && (!(self.confined_mode(mode) || (drive && self.background_read))
+                    || !self.confined_origin()
                     || self.captures.is_some()
-                    || self.dry_handoff
+                    || (self.dry_handoff && mode != "dry")
                     || task.notes.is_some()
                     || self.private_scope().is_none_or(|app| self.scrubber.text(app) != app)))
             || (self.private_bar()
@@ -1446,6 +1472,11 @@ impl<F: Fn(String)> Engine<F> {
             self.end(&mut task, reason);
             return;
         }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.background_planner() && self.cloud.is_some() && !super::planner::takes_pictures(&self.invocation) {
+            self.end(&mut task, super::planner::NEEDS_PICTURES);
+            return;
+        }
         self.mode = task.mode.clone();
         self.simple(&task, "thinking");
         self.tell_voice(&task, &msg["text"]);
@@ -1489,9 +1520,7 @@ impl<F: Fn(String)> Engine<F> {
                         self.end(&mut task, RESTRICTED);
                         return;
                     };
-                    let brain = self
-                        .hosted_worker()
-                        .is_some_and(|worker| worker.origin == super::hosted::Origin::Realtime);
+                    let brain = self.hosted_worker().is_some_and(|worker| worker.origin.realtime());
                     self.event(&task, "task_model", json!({"model":model,"brain":brain}));
                 }
                 task.earlier = earlier.filter(|_| recap.is_some()).map(Box::new);
@@ -1625,10 +1654,11 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, INTERRUPTED);
             return false;
         }
+        let shows = self.shows(task);
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        if (self.visual() || self.text_act() || self.cloud_bar()) && !input_monitor::armed() {
+        if (shows || self.text_act() || self.cloud_bar()) && !input_monitor::armed() {
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -1650,7 +1680,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         #[cfg(test)]
         if let Some(fixture) = self.dry_response {
-            if self.text_handoff || self.one_app.is_some() {
+            if self.text_handoff || (self.one_app.is_some() && !self.dry_plan()) {
                 let next = planner.text_handoff_fixture(feedback, fixture, cancelled);
                 return self.planned(task, next, cancelled);
             }
@@ -1666,6 +1696,11 @@ impl<F: Fn(String)> Engine<F> {
         if let Some(image) = image.as_ref().filter(|_| self.controls.wants_shot()) {
             self.controls.show(image.for_voice());
         }
+        #[cfg(all(test, windows, feature = "native-runtime"))]
+        if let Some(model) = &mut self.scripted {
+            let next = planner.next_scripted(feedback, image, model, cancelled);
+            return self.planned(task, next, cancelled);
+        }
         let next = planner.next(feedback, image, cancelled);
         self.planned(task, next, cancelled)
     }
@@ -1674,7 +1709,7 @@ impl<F: Fn(String)> Engine<F> {
     // proposal locally, but never capture on the input's authorization.
     // The model has not yet seen this result or any further steering.
     fn verify_input(&mut self, task: &mut Task, feedback: &str, target: &str, cancelled: &Arc<AtomicBool>) -> bool {
-        if !self.visual()
+        if !self.shows(task)
             || self.private
             || self.fake
             || task.mode != "act"
@@ -1799,7 +1834,9 @@ impl<F: Fn(String)> Engine<F> {
         }
         if self.background_read {
             let Some(data) = action::decode(source).filter(|a| self.within_scope(a)) else {
-                let reason = if background_drive::directed(&self.invocation) {
+                let reason = if self.one_app.is_some() {
+                    private_drive::REFUSAL
+                } else if background_drive::directed(&self.invocation) {
                     background_drive::DIRECTED_REFUSAL
                 } else {
                     background_drive::REFUSAL
@@ -1846,7 +1883,8 @@ impl<F: Fn(String)> Engine<F> {
     /// worker keeps no window to answer from, and no plan could act in it.
     fn may_confirm_window(&self, app: &str) -> bool {
         if self.background_read {
-            return !self.private && background_drive::directed(&self.invocation);
+            let own = self.one_app.as_deref().is_none_or(|only| only == app);
+            return own && !self.private && background_drive::directed(&self.invocation);
         }
         !self.scoped_drive || (!self.private && private_drive::scope(&self.invocation) == Some(app))
     }
@@ -1955,17 +1993,40 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    fn background_scope(&self, action: &Value) -> bool {
+        self.background_origin()
+            && action["app"].as_str().is_some_and(private_drive::valid_name)
+            && action.get("element").is_none()
+            && ((background_drive::allows(action) && action["view"] == "image")
+                || background_drive::planner_input(&self.invocation, action))
+    }
+
+    /// The same name as in the question about the model, with the address of a server of the person's own.
+    fn model_name(&self) -> Option<String> {
+        match self.cloud {
+            None => Some("the local model".into()),
+            Some(_) => self.recipient().map(|to| to.name),
+        }
+    }
+
     fn within_scope(&self, action: &Value) -> bool {
+        if let Some(app) = self.one_app.as_deref().filter(|_| self.background_read) {
+            return !self.private
+                && self.confined_origin()
+                && background_drive::permits(&self.invocation, action)
+                && private_drive::allowed(app, action);
+        }
         if let Some(app) = &self.one_app {
-            // A read is captured here and only its caption goes to the model.
-            // Any other view could bring text of the window along. An input
-            // has none, and outside Act it is only shown, never sent.
+            // A read takes the picture of its window. The model gets that or
+            // only the caption. Any other view could bring text along. An
+            // input has none, and outside Act it is only shown, never sent.
             let view = (action["kind"] == READ).then_some("image");
             return !self.private
                 && self.confined_origin()
                 && self.captures.is_none()
                 && action.get("view").map(Value::as_str) == view.map(Some)
                 && ["element", "full"].iter().all(|key| action.get(*key).is_none())
+                && (!self.background_planner() || self.background_scope(action))
                 && private_drive::allowed(app, action);
         }
         if self.private_bar() {
@@ -1975,11 +2036,7 @@ impl<F: Fn(String)> Engine<F> {
                 && super::private_bar::allowed(&self.invocation, action);
         }
         if self.background_planner() {
-            return self.background_origin()
-                && action["app"].as_str().is_some_and(private_drive::valid_name)
-                && action.get("element").is_none()
-                && ((background_drive::allows(action) && action["view"] == "image")
-                    || background_drive::planner_input(&self.invocation, action));
+            return self.background_scope(action);
         }
         if self.background_read {
             return !self.private && background_drive::permits(&self.invocation, action);
@@ -2131,15 +2188,21 @@ impl<F: Fn(String)> Engine<F> {
             && background_drive::planner_editor(&self.invocation)
             && Desktop::supports_editor(&data)
         {
-            format!("{CAUTION}Let the local model make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result by image.")
+            let Some(who) = self.model_name() else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
+            };
+            format!("{CAUTION}Let {who} make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result by image.")
         } else if directed && !read && background_drive::editor(&self.invocation) && Desktop::supports_editor(&data) {
             format!("{CAUTION}Allow this edit in the background window of {target}? {code}{location}. Selected text may change. Check the same focused text box and window locally before and after sending. Vayun will not switch focus or use the clipboard. Report dispatch status and whether the image changed to the MCP client. An interrupted edit may be partial.")
         } else if directed && !read {
             let warning = caution(step, &code, sensitive_label);
             let recipient = if self.background_planner() {
-                "local model"
+                self.model_name()
             } else {
-                "MCP client"
+                Some("the MCP client".into())
+            };
+            let Some(recipient) = recipient else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
             };
             let gesture = match kind {
                 "click" => "one left click",
@@ -2149,7 +2212,12 @@ impl<F: Fn(String)> Engine<F> {
                 "drag" => "one drag with a temporary takeover panel",
                 _ => return self.refuse(task, id.as_deref(), INVALID),
             };
-            format!("{warning}Allow {gesture} in the background window of {target}? {code}{location}. The driver may send a local pointer position. Check this window locally before and after the gesture. Share the dispatch status with the {recipient}.")
+            format!("{warning}Allow {gesture} in the background window of {target}? {code}{location}. The driver may send a local pointer position. Check this window locally before and after the gesture. Share the dispatch status with {recipient}.")
+        } else if read && self.hosted_pictures(task) {
+            let Some(prompt) = self.picture_question(target) else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
+            };
+            prompt
         } else if read && self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -2160,7 +2228,7 @@ impl<F: Fn(String)> Engine<F> {
                 "foreground"
             };
             let extra = if background_drive::planner_editor(&self.invocation) {
-                " The image can show typed text. Check locally for an already focused, unmasked text box and its position. This read cannot send input."
+                pictures::EDITOR_READ
             } else {
                 ""
             };
@@ -2171,13 +2239,15 @@ impl<F: Fn(String)> Engine<F> {
             };
             format!("Capture the foreground window of {target} locally for this MCP task? Send only a short caption to {provider}/{model} on this PC. No image or OCR is shared.")
         } else if read {
-            // The same name as in the question about the model, with the address of a server of the person's own.
-            let model = match (self.cloud, self.recipient()) {
-                (None, _) => "the local model".into(),
-                (_, Some(to)) => to.name,
-                _ => return self.refuse(task, id.as_deref(), RESTRICTED),
+            let Some(model) = self.model_name() else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
             };
-            format!("Capture {target} for this step? Only a short text result goes to {model}.")
+            let none = if self.refused_pictures(task) {
+                format!("{} ", pictures::NONE_TAKEN)
+            } else {
+                String::new()
+            };
+            format!("{none}Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
             let (sensitive_point, unknown) = Desktop::at_point(self.desktop.as_ref(), &data);
             let (risky, notes) = reach::details(&data);
@@ -2213,7 +2283,9 @@ impl<F: Fn(String)> Engine<F> {
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
         let approved = Instant::now();
-        if (self.background_planner() || self.private_bar() || self.one_app.is_some())
+        // Drive in a background window has the check after this one.
+        let one_app = self.one_app.is_some() && !self.background_read;
+        if (self.background_planner() || self.private_bar() || one_app)
             && (task.drive() || task.checking_plan() || op.stream.is_some() || !self.within_scope(&op.data))
         {
             return self.refuse(task, id, RESTRICTED);
@@ -2249,13 +2321,15 @@ impl<F: Fn(String)> Engine<F> {
         if !self.fake && !read && !free && !Self::fresh(task, target) {
             return self.not_sent(task, id, EXPIRED, cancelled);
         }
-        // Enforce the background planner's one-edit promise again at the
+        // Enforce the number of edits that the question named again at the
         // dispatch boundary. A failed or interrupted edit may be partial.
         if background_drive::planner_editor(&self.invocation)
             && matches!(op.data["kind"].as_str(), Some("type" | "key"))
-            && std::mem::replace(&mut task.background_edit_used, true)
         {
-            return self.refuse(task, id, RESTRICTED);
+            task.background_edits += 1;
+            if task.background_edits > background_drive::edits(&self.invocation) {
+                return self.refuse(task, id, RESTRICTED);
+            }
         }
         task.observation = None;
         task.steps += 1;
@@ -2302,7 +2376,7 @@ impl<F: Fn(String)> Engine<F> {
                 return keep;
             }
         }
-        if self.visual() {
+        if self.shows(task) {
             if task.checking_plan() {
                 if !self.bar_plans(task) || id.is_some() || op.stream.is_some() {
                     return self.refuse(task, id, RESTRICTED);
@@ -2325,6 +2399,8 @@ impl<F: Fn(String)> Engine<F> {
                         return self.refuse(task, id, RESTRICTED);
                     };
                     desktop.background_image(&op.data, profile, cancelled)
+                } else if let Some(app) = &self.one_app {
+                    desktop.private_image(app, &op.data, cancelled)
                 } else {
                     desktop.local_image(&op.data, cancelled)
                 };
@@ -2461,7 +2537,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             // Drop any unused image block before the next model round trip.
             drop(content);
-            if self.visual() && !read && !self.left_window(&op.data) {
+            if self.shows(task) && !read && !self.left_window(&op.data) {
                 return self.verify_input(task, &feedback, target, cancelled);
             }
             self.plan(task, Some(&feedback), None, cancelled)

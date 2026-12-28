@@ -11,6 +11,8 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod fake_model;
 pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
@@ -75,7 +77,7 @@ pub(crate) fn recap_model(launch: &Invocation) -> Option<(&str, &str)> {
 // Keep hosted recap selection separate from local model privileges (steering,
 // notes, visual previews and retries). The worker verifies the prior turn.
 pub(super) fn hosted_follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
-    if hosted::worker(launch)?.origin == hosted::Origin::Handoff || !supports_cloud(launch) {
+    if hosted::worker(launch)?.origin.remote() || !supports_cloud(launch) {
         return None;
     }
     // Checked just now: a provider, a model and, for the person's own server, its address.
@@ -245,6 +247,16 @@ pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
     std::borrow::Cow::Owned(plain)
 }
 
+/// What kind of worker this is, without the person's switch and the app picked in Private mode. To look at only: a
+/// worker that started from it could use every app.
+pub(crate) fn kind_of(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
+    let plain = profile(launch);
+    match private_bar::picked(&plain) {
+        Some((kind, _)) => std::borrow::Cow::Owned(kind),
+        None => plain,
+    }
+}
+
 /// Only select an in-process local task if the planner would accept this
 /// exact destination. No client, credential lookup or network probe here.
 pub(crate) fn supports_local(launch: &Invocation) -> bool {
@@ -308,7 +320,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        if !dry_handoff_config(&profile(launch)) {
+        if !dry_handoff_config(&kind_of(launch)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::DryHandoff)
@@ -329,7 +341,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let origin = if background_drive::handoff(&profile(launch)) {
+        let origin = if background_drive::handoff(&kind_of(launch)) {
             WorkerOrigin::BackgroundHandoff
         } else {
             WorkerOrigin::VisualHandoff
@@ -347,7 +359,16 @@ impl Backend {
     ) -> io::Result<Self> {
         let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
         let plain = profile(launch);
-        let launch = plain.as_ref();
+        // From here on the picked app is no argument. The session holds it, and only a new worker changes it.
+        let picked = private_bar::picked(&plain);
+        if picked.is_none() && private_bar::app_requested(&plain) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let (launch, picked) = match picked {
+            Some((kind, app)) => (std::borrow::Cow::Owned(kind), Some(app)),
+            None => (plain, None),
+        };
+        let launch = launch.as_ref();
         let text_handoff = origin == WorkerOrigin::TextHandoff;
         if text_handoff_requested(launch) != text_handoff
             || (text_handoff && (local_bar.is_some() || captures.is_some() || !text_handoff_profile(launch)))
@@ -399,7 +420,7 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         if background_drive::bar(launch)
-            && (local_bar.is_none() || dry_handoff || captures.is_some() || visual_model(launch).is_none())
+            && (local_bar.is_none() || dry_handoff || captures.is_some() || !background_drive::valid_bar(launch))
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -445,7 +466,7 @@ impl Backend {
         controls.connect(tx.clone());
         let shared = controls.clone();
         let mut config = classic.or(handoff).unwrap_or_else(|| original.clone());
-        let mut one_app = None;
+        let mut one_app = picked;
         if let Some((local, app)) = private_bar::plain(&config) {
             (config, one_app) = (local, Some(app));
         } else if text_handoff {

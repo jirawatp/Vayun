@@ -78,6 +78,8 @@ class CiJobsTest(unittest.TestCase):
             "bridge/openskydive_bridge/providers.json": bridge_code | OVERLAY | CORE,
             "bridge/openskydive_bridge/languages.py": bridge_code | CORE,
             "bridge/tests/test_gate.py": BRIDGE,
+            "bridge/tests/fake_app.py": BRIDGE | {"core"},
+            "qa/phase_rules.py": {"core"},
             "bridge/tests/mcp_reference/remote_control.py": BRIDGE | APP,
             "bridge/tests/jiuwen_stand_ins.py": BRIDGE | {"linux-remote-start"},
             "bridge/tests/test_background_input.py": BRIDGE | {"driver-patches"},

@@ -44,8 +44,9 @@ pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, se
             let (keys, notes) = super::reach::details(data);
             let warning = caution(None, code, sensitive || risky || keys);
             let reason = planner.pending_reason();
+            let plan = if planner.elsewhere() { "checked" } else { "local" };
             Some(format!(
-                "{warning}{reason}Allow this one action in the local plan on the observed window? {code}{location}{notes}"
+                "{warning}{reason}Allow this one action in the {plan} plan on the observed window? {code}{location}{notes}"
             ))
         }
         _ => None,
@@ -108,19 +109,24 @@ impl<F: Fn(String)> Engine<F> {
                     Route::Model(planner) => !planner.has_recap(),
                     _ => false,
                 }
+        } else if self.one_app.is_some() || self.background_planner() {
+            // A plan is checked on the front window, and no plan is offered for one picked app.
+            false
+        } else if self.cloud.is_some() && self.local_bar.is_none() {
+            // An MCP task with a hosted model. Its question allows no notes and no earlier request.
+            !self.dry_handoff && task.notes.is_none()
         } else {
             self.local_bar.is_some()
         };
         cfg!(windows)
             && authorized
-            && self.visual()
+            && self.shows(task)
             && !self.background_planner()
             && !self.private_bar()
             && !self.classic
             && !self.private
             && !self.fake
             && !self.scoped_drive
-            && self.cloud.is_none()
             && task.mode == "act"
             && !task.paused
     }

@@ -14,7 +14,7 @@ impl<F: Fn(String)> Engine<F> {
         if self.dry_handoff {
             self.local_bar.is_none() && self.captures.is_none() && super::super::dry_handoff_config(&self.invocation)
         } else if let Some(worker) = self.hosted_worker() {
-            let remote = worker.origin == crate::native_agent::hosted::Origin::Handoff;
+            let remote = worker.origin.remote();
             self.cloud.is_some() && self.captures.is_none() && remote == self.local_bar.is_none()
         } else {
             self.local_bar.is_some()
@@ -46,7 +46,8 @@ impl<F: Fn(String)> Engine<F> {
                 .changes
                 .client("MCP can see the step titles and the requesting client receives the answer or summary.");
             return Some(format!(
-                "Send this MCP request to {model} on this PC for one dry run? The service may retain or forward the text. {client} No desktop access or input."
+                "Send this MCP request to {model} on this PC for one dry run? The service may retain or forward the text. {client} No desktop access or input.{}",
+                self.only_app()
             ));
         }
         let request = if task.changes.needs_consent() {
@@ -60,7 +61,8 @@ impl<F: Fn(String)> Engine<F> {
             ""
         };
         Some(format!(
-            "Send this {request}{previous} to {model} on this PC for one dry run? The local service may retain or forward the text. No desktop access or input. Only the proposed steps or a text answer will be shown."
+            "Send this {request}{previous} to {model} on this PC for one dry run? The local service may retain or forward the text. No desktop access or input. Only the proposed steps or a text answer will be shown.{}",
+            self.only_app()
         ))
     }
 

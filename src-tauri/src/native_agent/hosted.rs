@@ -1,11 +1,14 @@
 //! The arguments of a worker whose model runs elsewhere. Only the Core writes
 //! them, before the worker starts. A page, an MCP client or a model answer
 //! can neither pick a mode here nor change one that was picked.
+use super::background_drive;
 use crate::{backend::Invocation, language::Language};
 
 /// Guide shows steps and Dry previews them. Neither can send input, and Dry cannot read.
 pub(crate) const GUIDE: &str = "--hosted-guide";
 pub(crate) const DRY: &str = "--hosted-dry";
+/// Each approved read sends a picture of its window. The question about the model says so first.
+pub(crate) const PICTURES: &str = "--hosted-pictures";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -13,8 +16,24 @@ pub(crate) enum Origin {
     Bar,
     /// The person's bar, with a realtime model.
     Realtime,
-    /// An approved MCP task.
+    /// An approved MCP task, with a chat model.
     Handoff,
+    /// An approved MCP task, with a realtime model.
+    RealtimeHandoff,
+}
+
+/// An approved MCP task for a realtime model. The bar's realtime worker never runs one.
+pub(crate) const REALTIME_HANDOFF: &str = "--realtime-handoff";
+
+impl Origin {
+    /// Another agent asked for the task. Nothing typed or saved at the bar goes with it.
+    pub(crate) fn remote(self) -> bool {
+        matches!(self, Self::Handoff | Self::RealtimeHandoff)
+    }
+
+    pub(crate) fn realtime(self) -> bool {
+        matches!(self, Self::Realtime | Self::RealtimeHandoff)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +74,9 @@ impl Mode {
 pub(crate) struct Worker {
     pub(crate) origin: Origin,
     pub(crate) mode: Mode,
+    pub(crate) pictures: bool,
+    /// The planner's profile in one background window, if it works in one.
+    pub(crate) background: Option<&'static str>,
     /// The person's saved language. An MCP task never carries it.
     pub(crate) language: Language,
 }
@@ -67,7 +89,11 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
     }
     if let Some((first, tail)) = rest.split_first() {
         // Only the remote route ran without input pauses.
-        if first == "--no-pause-on-input" && tail.first().is_some_and(|flag| flag == "--cloud-handoff") {
+        if first == "--no-pause-on-input"
+            && tail
+                .first()
+                .is_some_and(|flag| flag == "--cloud-handoff" || flag == REALTIME_HANDOFF)
+        {
             rest = tail;
         }
     }
@@ -76,6 +102,7 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         "--cloud-handoff" => Origin::Handoff,
         "--cloud-bar" if cfg!(all(windows, feature = "native-runtime")) => Origin::Bar,
         "--realtime-bar" if cfg!(all(windows, feature = "native-runtime")) => Origin::Realtime,
+        REALTIME_HANDOFF if cfg!(all(windows, feature = "native-runtime")) => Origin::RealtimeHandoff,
         _ => return None,
     };
     let mode = match rest.split_first() {
@@ -89,12 +116,49 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         }
         _ => Mode::Act,
     };
+    let pictures = rest.first().is_some_and(|flag| flag == PICTURES);
+    if pictures {
+        // Dry reads nothing. Only the final build can make the pictures.
+        if mode == Mode::Dry || !cfg!(all(windows, feature = "native-runtime")) {
+            return None;
+        }
+        rest = &rest[1..];
+    }
+    let background = rest
+        .first()
+        .and_then(|flag| background_drive::hosted(flag, origin.remote()));
+    if background.is_some() {
+        // A covered window has no caption that says enough. Without a picture there is nothing to act on.
+        if mode != Mode::Act || !pictures {
+            return None;
+        }
+        rest = &rest[1..];
+    }
     let language = match rest {
         [] => Language::Auto,
-        [tag] if origin != Origin::Handoff => super::reply::tagged(tag)?,
+        [tag] if !origin.remote() => super::reply::tagged(tag)?,
         _ => return None,
     };
-    Some(Worker { origin, mode, language })
+    Some(Worker {
+        origin,
+        mode,
+        pictures,
+        background,
+        language,
+    })
+}
+
+/// The worker that Core picked, with pictures as in the bridge, where every task model gets them. What the
+/// launcher set can only turn them off. Any other kind of worker is left alone.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_pictures(mut launch: Invocation, set: Option<bool>) -> Invocation {
+    let plain = super::kind_of(&launch);
+    if set == Some(false) || worker(&plain).is_none_or(|worker| worker.pictures || worker.mode == Mode::Dry) {
+        return launch;
+    }
+    let tail = launch.args.iter().rposition(|arg| arg.starts_with("--reply-language="));
+    launch.args.insert(tail.unwrap_or(launch.args.len()), PICTURES.into());
+    launch
 }
 
 const BAD_ADDRESS: &str = "--refuse=address";
@@ -114,6 +178,15 @@ pub(crate) fn refused(launch: &Invocation) -> Option<&'static str> {
 /// Whether the worker's own arguments, not a command, make it a Dry worker.
 pub(crate) fn dry(launch: &Invocation) -> bool {
     worker(launch).is_some_and(|worker| worker.mode == Mode::Dry)
+}
+
+/// The same hosted worker in one background window, with pictures. None for a worker that cannot act.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn in_background(launch: Invocation, flag: &'static str) -> Option<Invocation> {
+    let mut launch = with_pictures(launch, None);
+    let at = launch.args.iter().position(|arg| arg == PICTURES)?;
+    launch.args.insert(at + 1, flag.into());
+    worker(&launch)?.background.map(|_| launch)
 }
 
 /// The one model of each realtime brain. Any other name in a worker's arguments is refused.
@@ -145,6 +218,8 @@ mod tests {
             Some(Worker {
                 origin: Origin::Handoff,
                 mode,
+                pictures: false,
+                background: None,
                 language: Language::Auto,
             })
         };
@@ -172,6 +247,11 @@ mod tests {
             &[base, "--cloud-bar", "--reply-language=auto"],
             &[base, "--cloud-bar", "--cloud-handoff"],
             &[base, "--local-dry"],
+            &[base, PICTURES],
+            &[base, "--cloud-handoff", DRY, PICTURES],
+            &[base, "--cloud-handoff", PICTURES, GUIDE],
+            &[base, "--cloud-handoff", PICTURES, PICTURES],
+            &[base, "--cloud-bar", "--reply-language=th", PICTURES],
         ] {
             assert_eq!(read(bad), None, "{bad:?}");
         }
@@ -184,5 +264,119 @@ mod tests {
         assert!(worker(&spawned).is_none());
         spawned.program = Default::default();
         assert!(worker(&spawned).is_some() && !dry(&spawned));
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn a_window_profile_comes_with_act_pictures_and_the_origin_it_is_for() {
+        use background_drive::{BAR, EDITOR_BAR, GESTURE_BAR, HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR};
+        let base = "--native-agent";
+        for (marker, origin, own, other) in [
+            ("--cloud-bar", Origin::Bar, [BAR, GESTURE_BAR, EDITOR_BAR], HANDOFF),
+            (
+                "--realtime-bar",
+                Origin::Realtime,
+                [BAR, GESTURE_BAR, EDITOR_BAR],
+                HANDOFF,
+            ),
+            (
+                "--cloud-handoff",
+                Origin::Handoff,
+                [HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR],
+                BAR,
+            ),
+            (
+                REALTIME_HANDOFF,
+                Origin::RealtimeHandoff,
+                [HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR],
+                BAR,
+            ),
+        ] {
+            let kept = [base, "--no-pause-on-input", marker, PICTURES];
+            assert_eq!(read(&kept).is_some(), origin.remote());
+            for flag in own {
+                let found = read(&[base, marker, PICTURES, flag]).unwrap();
+                assert_eq!(
+                    (found.origin, found.mode, found.background),
+                    (origin, Mode::Act, Some(flag))
+                );
+                let worded = read(&[base, marker, PICTURES, flag, "--reply-language=th"]);
+                assert_eq!(worded.is_some(), !origin.remote());
+                for bad in [
+                    &[base, marker, flag][..],
+                    &[base, marker, flag, PICTURES],
+                    &[base, marker, GUIDE, PICTURES, flag],
+                    &[base, marker, DRY, flag],
+                    &[base, marker, PICTURES, flag, flag],
+                    &[base, marker, PICTURES, other],
+                    &[base, marker, PICTURES, "--background-read"],
+                    &[base, flag, marker, PICTURES],
+                    &[base, marker, "--cloud-handoff", PICTURES, flag],
+                ] {
+                    assert_eq!(read(bad), None, "{bad:?}");
+                }
+                let launch = |args: &[&str]| Invocation {
+                    program: Default::default(),
+                    cwd: Default::default(),
+                    env: Vec::new(),
+                    args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                };
+                // Put there once, behind the pictures, and only for a worker that can act.
+                let picked = in_background(launch(&[base, marker]), flag).unwrap();
+                assert_eq!(picked.args, [base, marker, PICTURES, flag]);
+                assert_eq!(in_background(launch(&[base, marker]), other), None);
+                assert_eq!(in_background(picked, flag), None);
+                for mode in [GUIDE, DRY] {
+                    assert_eq!(in_background(launch(&[base, marker, mode]), flag), None);
+                }
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn pictures_are_on_for_a_worker_that_reads_and_the_launcher_can_only_turn_them_off() {
+        let launch = |args: &[&str]| Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            env: Vec::new(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        };
+        let base = "--native-agent";
+        for (args, shown) in [
+            (&[base, "--cloud-bar"][..], &[base, "--cloud-bar", PICTURES][..]),
+            (
+                &[base, "--realtime-bar", GUIDE, "--reply-language=th"],
+                &[base, "--realtime-bar", GUIDE, PICTURES, "--reply-language=th"],
+            ),
+            (
+                &[base, "--cloud-handoff", GUIDE],
+                &[base, "--cloud-handoff", GUIDE, PICTURES],
+            ),
+        ] {
+            assert!(!read(args).unwrap().pictures);
+            for set in [None, Some(true)] {
+                let picked = with_pictures(launch(args), set);
+                assert_eq!(picked.args, shown);
+                assert_eq!(
+                    read(shown),
+                    Some(Worker {
+                        pictures: true,
+                        ..read(args).unwrap()
+                    })
+                );
+                assert_eq!(with_pictures(picked, set).args, shown, "once is enough");
+            }
+            assert_eq!(with_pictures(launch(args), Some(false)).args, args);
+        }
+        for other in [
+            &[base, "--cloud-bar", DRY][..],
+            &[base, "--local-visual"],
+            &[base, "--private-visual", "Notes"],
+            &[base, "--restricted", BAD_ADDRESS],
+            &[base, "--fake"],
+        ] {
+            assert_eq!(with_pictures(launch(other), None).args, other);
+        }
     }
 }

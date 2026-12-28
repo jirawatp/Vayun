@@ -40,6 +40,7 @@ texts! {
     HANDOFF_PICTURES_OFF = "VAYUN_NATIVE_HANDOFF_VISUAL is 0, so tasks from other agents get no pictures, which background work needs. Remove it, then restart Vayun.";
     HANDOFF_BACKGROUND = "VAYUN_NATIVE_HANDOFF_BACKGROUND is not gestures, editor or multi-editor, which turns off background tasks from other agents. Correct or remove it, then restart Vayun.";
     HANDOFF_CLOUD_OFF = only_one!("VAYUN_NATIVE_CLOUD_HANDOFF", "cloud models for tasks from other agents");
+    HOSTED_PICTURES_OFF = only_one!("VAYUN_HOSTED_PICTURES", "pictures for models that run elsewhere, which background work needs");
 
     // A single confined task.
     POLICY_BAR = "VAYUN_TASK_POLICY allows one task from the bar only. Remove it and restart Vayun to take tasks from other agents.";
@@ -50,21 +51,16 @@ texts! {
     // The model.
     LOCAL_MODEL = "The saved local model cannot be used. Choose an Ollama or LM Studio model that runs on this PC in Settings → Models.";
     CLOUD_MODEL = "The saved model cannot run tasks in this build. Choose another one in Settings → Models.";
-    REALTIME_BACKGROUND = "Qwen Omni and Streaming cannot work in a background window. Choose Act, or another task model in Settings → Models.";
-    REALTIME_HANDOFF = "Qwen Omni and Streaming cannot take tasks from other agents. Choose another task model in Settings → Models.";
 
     // The settings and the mode.
     NO_PRIVATE_APP = "Private mode is on and no app is picked. Pick one in Settings → Privacy and safety.";
     PRIVATE_APP = "The app picked for Private mode has a name this build cannot use. Pick it again in Settings → Privacy and safety.";
-    PRIVATE_MODEL = "Private mode works only with a local Ollama or LM Studio model. Choose one in Settings → Models, or turn Private mode off.";
-    PRIVATE_BACKGROUND = "Private mode cannot act in the background. Choose Act and turn off “Send input directly to controls”, or turn Private mode off.";
-    NEEDS_PICTURES = "Background tasks need a local model that accepts images, such as qwen3-vl or gemma3. Choose one in Settings → Models. If yours accepts images, set VAYUN_LOCAL_VISUAL_AGENT to 1 and restart Vayun.";
-    BACKGROUND_MODEL = "Background tasks need a local Ollama or LM Studio model that accepts images. Choose one in Settings → Models, or choose Act.";
-    DIRECT_INPUT = "“Send input directly to controls” is on, and this model can only use the real mouse and keyboard. Turn the setting off, or choose a local model that accepts images.";
+    NEEDS_PICTURES = "Background tasks need a model that accepts images, such as qwen3-vl or gemma3 on this PC. Choose one in Settings → Models. If yours accepts images, set VAYUN_LOCAL_VISUAL_AGENT to 1 and restart Vayun.";
+    DIRECT_INPUT = "“Send input directly to controls” is on, and without images this model can only use the real mouse and keyboard. Turn the setting off, or choose a model that accepts images.";
     MCP_OFF = "Tasks from other agents are off. Turn on “Let other agents use Vayun (MCP)” in Settings first.";
     CLASSIC = "Classic takes only new requests from the bar. Remove VAYUN_AGENT and restart Vayun for other tasks.";
     CLASSIC_PROFILE = "Classic needs a local Ollama or LM Studio model, and works without Private mode, Background mode and other launcher variables. Check them, or remove VAYUN_AGENT and restart Vayun.";
-    HANDOFF_NEEDS_PICTURES = "A background task from another agent needs a local model that accepts images, such as qwen3-vl or gemma3. Choose one in Settings → Models. If yours accepts images, set VAYUN_NATIVE_HANDOFF_VISUAL to 1 and restart Vayun.";
+    HANDOFF_NEEDS_PICTURES = "A background task from another agent needs a model that accepts images, such as qwen3-vl or gemma3 on this PC. Choose one in Settings → Models. If yours accepts images, set VAYUN_NATIVE_HANDOFF_VISUAL to 1 and restart Vayun.";
 
     // Cloud voice.
     VOICE_PRIVATE = "Cloud voice is off in Private mode.";

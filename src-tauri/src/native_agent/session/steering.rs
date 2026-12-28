@@ -192,6 +192,7 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             ""
         };
+        let app = self.only_app();
         if self.direct_hosted() {
             let question = self.hosted_question(task)?;
             return Some(format!("The requests already made count. {question}"));
@@ -206,10 +207,6 @@ impl<F: Fn(String)> Engine<F> {
             "Recent actions can include typed text and short app captions. No screenshots or OCR. Each read and input needs separate approval."
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
-        };
-        let app = match &self.one_app {
-            Some(app) => format!(" Only the selected Private app “{app}” is used, and its name goes along."),
-            None => String::new(),
         };
         Some(format!("Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{name} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies.{app} {detail}"))
     }

@@ -50,6 +50,13 @@ impl Script {
         Ok((text.into(), image))
     }
 
+    #[cfg(windows)]
+    /// Notes that the next read or input is for one window that may be covered.
+    pub(super) fn background(&mut self) -> &mut Self {
+        self.calls.push("background".into());
+        self
+    }
+
     fn step(&mut self, kind: &str, app: &str) -> Result<Reach> {
         self.calls.push(format!("{kind} {app}"));
         self.steps.pop_front().expect("an unexpected step")

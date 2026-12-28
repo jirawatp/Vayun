@@ -77,7 +77,7 @@ fn profiles() -> Vec<Profile> {
     if !FINAL {
         return all;
     }
-    let one = &["Only the selected Private app “Notes” is used, and its name goes along"][..];
+    let one = &["only the selected app “Notes” is used, and its name goes along"][..];
     let kept = &["keep it to the selected Private app “Notes”"][..];
     let behind = &["even if covered", "needs separate approval"][..];
     all.extend([
