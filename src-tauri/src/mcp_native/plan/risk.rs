@@ -191,12 +191,13 @@ pub(super) fn of(step: &Step, past: &Past, seen: &Observation) -> Option<Risk> {
 
 /// Whether a recognised line may belong to a password field. A picture has no roles, so
 /// its caption or its dots must do. PIN is written in capitals: "Pin to Start" is not one.
+/// Its ends are told from English letters only, as other languages write on without a space.
 pub(super) fn names_a_secret(line: &str) -> bool {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)pass[ -]?(?:word|code|phrase)|passwort|kennwort|wachtwoord|mot de passe|contrase[nñ]a|\bsenha\b",
             r"|парол|密码|密碼|口令|パスワード|暗証番号|비밀번호|암호|รหัสผ่าน|รหัสลับ|पासवर्ड",
-            r"|\b(?:otp|cvv|cvc)\b|(?-i:\bPIN\b)|[•●∙⦁]{3}|\*{4}"
+            r"|(?-u:\b)(?:otp|cvv|cvc)(?-u:\b)|(?-u:\b)(?-i:PIN)(?-u:\b)|[•●∙⦁]{3}|\*{4}"
         ))
         .unwrap()
     });
@@ -384,6 +385,10 @@ mod tests {
             "पासवर्ड",
             "PIN",
             "OTP",
+            "请输入PIN码",
+            "PINコード",
+            "ใส่รหัสOTPที่ได้รับ",
+            "CVV번호",
             "●●●●",
             "****",
         ] {
@@ -392,6 +397,8 @@ mod tests {
         for line in [
             "Name",
             "Pin to Start",
+            "PINE TREE",
+            "Hotplate",
             "Passport",
             "Compass",
             "Senhas-feira",
