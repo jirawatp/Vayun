@@ -11,7 +11,7 @@ use crate::model::Step;
 use crate::output::{Field, Output, Send};
 use crate::session::Session;
 use crate::strings;
-use crate::turn::{tenth, Picture, Turn};
+use crate::turn::{tenth, Turn};
 use crate::words;
 
 /// A sentence longer than this ends here, so a loud room cannot keep one open.
@@ -334,6 +334,7 @@ impl Session {
             .take()
             .filter(|b| (self.pending.contains(b) || self.after_open.contains(b)) && self.turns.get(*b).spoken);
         self.overlap.checking = 0;
+        self.turns.at(n).forget_sound();
         self.mark("live_speech_cancel", vec![("turn", Field::Count(n.into()))]);
         let owed = self.owed_pause.take();
         let waits = |&t: &u32| self.turns.get(t).task_epoch == self.epoch && !self.handled(t);
@@ -411,8 +412,6 @@ impl Session {
             });
             self.owed_pause = undecided.or(self.owed_pause);
             let turn = self.turns.at(n);
-            turn.picture = Picture::None;
-            turn.buffer = Vec::new();
             (turn.spoken, turn.handled) = (true, true);
             self.end_turn(w, strings::HELD_LOCALLY, None);
             return true;
@@ -441,6 +440,7 @@ impl Session {
         let link = self.link;
         let turn = self.turns.at(n);
         turn.spoken = true;
+        turn.forget_sound();
         if link.is_some() && turn.link == link {
             self.pending.push_back(n);
             self.tell_task(w);
@@ -453,6 +453,7 @@ impl Session {
     /// person is told, and a running task is owed a pause.
     pub(crate) fn lost_before_link(&mut self, w: &mut World<'_>, n: u32) {
         self.mark("live_lost_before_link", vec![("turn", Field::Count(n.into()))]);
+        self.turns.at(n).forget_sound();
         self.begin(w, vec![Step::DropEarly(n)]);
         if self.turns.get(n).task_epoch == self.epoch && w.hands.running() {
             self.keep_spoken_over(w, n);

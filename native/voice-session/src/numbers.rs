@@ -8,7 +8,7 @@ use crate::event::Event;
 use crate::hands::World;
 use crate::model::{Done, Step};
 use crate::output::Field;
-use crate::session::{Flow, Session, Unchecked, Vague, Wait};
+use crate::session::{Deferred, Flow, Session, Unchecked, Vague, Wait};
 use crate::strings::{self, by_script};
 use crate::words;
 
@@ -21,10 +21,18 @@ impl Session {
             .is_some_and(|asked| n > asked.n && asked.epoch == epoch)
     }
 
-    /// These words are the person's yes to a number read back. Only a cloud transcript confirms it: one recognizer
-    /// alone does not confirm what one recognizer heard.
+    /// These words are the person's yes to a number read back, and not the app's own voice. Only a cloud transcript
+    /// confirms it: one recognizer alone does not confirm what one recognizer heard.
     pub(crate) fn confirms(&self, n: u32, heard: &str) -> bool {
-        self.answers_check(n) && words::is_yes(heard)
+        self.answers_check(n) && words::is_yes(heard) && !self.echo(n)
+    }
+
+    /// The task was paused for a number, which is settled now. It goes on, unless the person said more meanwhile: that
+    /// sentence decides, or they say continue.
+    pub(crate) fn number_settled(&mut self, w: &mut World<'_>, n: u32) {
+        if self.turn.is_none_or(|now| now == n) && !self.stop_after(n) {
+            w.hands.resume();
+        }
     }
 
     /// The request whose number was read back, when this sentence says it otherwise.
@@ -141,7 +149,12 @@ impl Session {
     pub(crate) fn confirm(&mut self, w: &mut World<'_>, n: u32, heard: String, flow: &mut Flow) -> Option<Wait> {
         let Unchecked { name, words, .. } = self.unchecked.take()?;
         self.turns.at(n).confirmed = true;
-        let (done, wait) = self.apply(w, name, &words, &words);
+        let (done, wait) = if self.stop_after(n) {
+            self.alert(format!("{}: \u{201c}{words}\u{201d}", strings::STOPPED_AFTER));
+            (Some(Done::new(false, strings::STOPPED_AFTER, false)), None)
+        } else {
+            self.apply(w, name, &words, &words)
+        };
         flow.steps.push(Step::Confirmed {
             n,
             heard,
@@ -161,7 +174,10 @@ impl Session {
         words: String,
         done: Done,
     ) {
-        let Done { done, note, submit } = done;
+        let Done { done, mut note, submit } = done;
+        if name == START_TASK && done && note != strings::QUEUED && self.turn.is_some_and(|now| now != n) {
+            note = strings::WAITS_FOR_NEXT.to_owned(); // they are saying more, and it may be "stop"
+        }
         self.turns.at(n).note(name, done);
         let fields = vec![
             ("turn", Field::Count(n.into())),
@@ -178,9 +194,12 @@ impl Session {
         });
         if name == STEER && done {
             self.retry_after = 0;
-            w.hands.resume();
+            self.number_settled(w, n);
         } else if name == START_TASK && done {
-            if note == strings::QUEUED {
+            if note == strings::WAITS_FOR_NEXT {
+                let epoch = self.epoch;
+                self.deferred.push(Deferred { n, epoch, words, heard });
+            } else if note == strings::QUEUED {
                 self.queued.push(words);
                 self.behind_start |= !w.hands.running();
                 self.say_queue();

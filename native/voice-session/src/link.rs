@@ -16,12 +16,19 @@ const RECONNECT_MAX_S: f64 = 30.0;
 const STEADY_S: f64 = 10.0;
 /// Characters of a result or a question that are read out.
 const SAID_MOST: usize = 600;
+/// Characters of the question on screen, or of the progress line, that the model is told.
+const TOLD_MOST: usize = 4000;
+/// Bytes of earlier words that a new connection is told. The newest go first.
+const SUMMARY_BYTES: usize = 16 * 1024;
+/// A connection that neither opened nor failed by now is given up. The transport's own waits end well before.
+const OPEN_WAIT_S: f64 = 40.0;
 /// Microphone and playback stay small enough to stop at once: 0.2 s of 24 kHz PCM16.
 const PLAYED_BYTES: usize = 9600;
 
 /// A connection being opened.
 pub(crate) struct Connecting {
     pub id: ConnId,
+    since: f64,
     /// Its settings carry the person's language, so a refusal may be about that.
     hinted: bool,
     /// The one try without it, after a refusal.
@@ -99,6 +106,7 @@ impl Session {
         let task = self.profile.task.then(|| self.task_view(w));
         self.connecting = Some(Connecting {
             id,
+            since: self.now,
             hinted: language.is_some() && self.profile.language_at_setup,
             unhinted,
             task: task.clone(),
@@ -110,6 +118,18 @@ impl Session {
             language,
             task,
         }));
+    }
+
+    /// Nobody said what became of the connection being opened: a sentence that waits for it holds the task, and that must
+    /// end. True when it was given up.
+    pub(crate) fn opening_over(&mut self, w: &mut World<'_>) -> bool {
+        let now = self.now;
+        let Some(opening) = self.connecting.take_if(|c| now - c.since >= OPEN_WAIT_S) else {
+            return false;
+        };
+        self.push(Output::Close(opening.id));
+        self.opened(w, opening, Err(Unreached::Failed));
+        true
     }
 
     fn opened(&mut self, w: &mut World<'_>, opening: Connecting, result: Result<(), Unreached>) {
@@ -167,7 +187,14 @@ impl Session {
         if !self.lines.is_empty() {
             summary.push_str("\nThe user said earlier:");
         }
-        for line in &self.lines {
+        let mut room = SUMMARY_BYTES;
+        let fits = |line: &&String| {
+            let fits = line.len() <= room;
+            room -= line.len().min(room);
+            fits
+        };
+        let newest: Vec<&String> = self.lines.iter().rev().take_while(fits).collect();
+        for line in newest.into_iter().rev() {
             summary.push('\n');
             summary.push_str(line);
         }
@@ -246,7 +273,7 @@ impl Session {
 
     fn task_view(&self, w: &World<'_>) -> TaskView {
         let words = |text: String| {
-            let text = w.text.scrub(&text);
+            let text: String = w.text.scrub(&text).chars().take(TOLD_MOST).collect();
             (!text.trim().is_empty()).then_some(text)
         };
         let question = if self.answers { w.hands.question() } else { None };
@@ -255,7 +282,8 @@ impl Session {
             // Told of a pause by the person's hands too, or it takes "continue" for something unclear.
             paused: w.hands.paused_by_user(),
             asked: self.vague.as_ref().is_some_and(|v| v.epoch == self.epoch),
-            question: question.and_then(|q| words(q.words)),
+            // Without its words the model still has to know that a question is open, or it takes a yes for something else.
+            question: question.map(|q| words(q.words).unwrap_or_else(|| strings::QUESTION_UNSHOWN.to_owned())),
             card: w.hands.asking(),
             progress: words(w.hands.progress()),
         }

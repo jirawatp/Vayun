@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::local::LocalVoice;
-use crate::strings::INPUT_STOPPED;
+use crate::strings::{HELD_NOT_CAUGHT, INPUT_STOPPED, NOT_OFFERED, SAY_AGAIN};
 use crate::words::hold;
 
 #[test]
@@ -157,10 +157,15 @@ fn a_sentence_said_while_no_task_runs_is_only_offered() {
 
 #[test]
 fn a_command_a_path_or_a_task_since_the_first_word_offers_nothing() {
-    for words in ["stop", "/handoff", "open http://example", "", "  "] {
+    for words in ["stop", "", "  "] {
         let mut l = Local::on(false);
         l.utter(words);
         assert!(l.out.is_empty(), "{words}");
+    }
+    for words in ["/handoff", "open http://example"] {
+        let mut l = Local::on(false);
+        l.utter(words);
+        assert_eq!(l.events(), [&Event::Alert(NOT_OFFERED.into())], "{words}: said, never offered");
     }
     let mut l = Local::on(false);
     l.begin("Open Calculator");
@@ -198,6 +203,29 @@ fn a_failure_holds_the_task_and_turns_voice_off() {
         l.ear = Recognizer::default();
         l.utter("Open Calculator");
         assert_eq!(l.out.len(), 1, "off is off");
+    }
+}
+
+#[test]
+fn lost_microphone_blocks_pause_the_task_and_offer_none_of_the_sentence() {
+    for running in [true, false] {
+        let mut l = Local::on(running);
+        l.begin("Open Calculator");
+        let mut meter = Meter::default();
+        let mut w = World {
+            now: l.now,
+            hands: &mut l.app,
+            ledger: &mut meter,
+            text: &Checks,
+        };
+        l.voice.fell_behind(&mut w);
+        l.out.extend(l.voice.drain());
+        l.mic(&[], true);
+        l.mic(&[Edge::End], false);
+        let told = if running { HELD_NOT_CAUGHT } else { SAY_AGAIN };
+        assert_eq!(l.events(), [&Event::Alert(told.into())]);
+        assert_eq!(l.app.held, if running { Held::Voice } else { Held::No });
+        assert!(l.voice.is_on());
     }
 }
 

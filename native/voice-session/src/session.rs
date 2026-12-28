@@ -31,8 +31,10 @@ const OVER_WAIT_S: f64 = 10.0;
 pub(crate) const START_WAIT_S: f64 = 10.0;
 /// Speech shown on the bar while it is said.
 const HEARING_SHOWN: usize = 80;
-/// Model events in line at most. More than a reply of 30 s in small pieces; past it the connection is closed.
+/// Model events in line at most, and their bytes of sound and text. More than a reply of 30 s in small pieces; past it
+/// the connection is closed.
 const MAX_INBOX: usize = 4096;
+const MAX_INBOX_BYTES: usize = 8 * 1024 * 1024;
 /// Sentences looked back at. The model keeps far fewer waiting.
 const TURNS_KEPT: u32 = 32;
 
@@ -383,6 +385,9 @@ impl Session {
         let was = std::mem::replace(&mut self.ear, if ready { EarState::Ready } else { EarState::Missing });
         self.mark("live_spotter", vec![("ready", Field::Flag(ready))]);
         if self.on && !ready {
+            if self.turn.is_some_and(|n| self.turns.get(n).withheld) {
+                w.hands.pause(); // nothing here heard it: it may be "stop"
+            }
             self.go_off(w, strings::NO_COMMAND_MODEL, "bridge");
         } else if self.on && was == EarState::Loading {
             self.say_state("");
@@ -402,13 +407,15 @@ impl Session {
     pub(crate) fn go_off(&mut self, w: &mut World<'_>, reason: &str, why: &'static str) {
         self.on = false;
         self.deferred.clear();
-        self.hold_start = None;
         self.waiting = None;
-        self.after_open.clear();
         (self.listening, self.behind) = (false, false);
         self.mark("live_turned_off", vec![("why", Field::Code(why))]);
-        let unfinished = self.turn.take();
+        let unfinished = std::mem::take(&mut self.after_open).into_iter().chain(self.turn.take());
+        // What the person said goes with the switch: nothing said later answers it or goes on from it. A "stop" to a task
+        // on its way (`hold_start`) still counts.
         self.lines.clear();
+        self.app_said.clear();
+        (self.unchecked, self.vague, self.started_by, self.last_end) = (None, None, None, None);
         self.drop_queue();
         if self.steering() && w.hands.running() {
             w.hands.pause(); // a change still on its way: never on with the old plan
@@ -419,7 +426,8 @@ impl Session {
             self.out.push(Output::Close(connecting.id));
         }
         self.close(w);
-        if let Some(n) = unfinished {
+        for n in unfinished {
+            self.turns.at(n).forget_sound();
             self.begin(w, vec![Step::DropEarly(n)]);
         }
         self.say_state(reason);
@@ -554,7 +562,9 @@ impl Session {
     /// The model's events of a connection, in the order it gave them.
     pub fn model(&mut self, w: &mut World<'_>, id: ConnId, event: LiveEvent) {
         self.at(w);
-        if self.link == Some(id) && self.inbox.len() >= MAX_INBOX {
+        let waiting: usize = self.inbox.iter().map(|(_, event)| bytes(event)).sum();
+        let full = self.inbox.len() >= MAX_INBOX || waiting + bytes(&event) > MAX_INBOX_BYTES;
+        if self.link == Some(id) && full {
             // Closed first: what waits is then only billed.
             self.mark("live_inbox_full", Vec::new());
             self.close(w);
@@ -698,7 +708,7 @@ impl Session {
                     continue;
                 }
             }
-            if self.reply_over(w) || self.keep_connected(w) {
+            if self.opening_over(w) || self.reply_over(w) || self.keep_connected(w) {
                 continue;
             }
             break;
@@ -782,6 +792,15 @@ impl Session {
     /// It runs the person's words.
     pub(crate) fn takes_text(name: &str) -> bool {
         name == START_TASK || name == STEER
+    }
+}
+
+/// How much of an event is outside data.
+fn bytes(event: &LiveEvent) -> usize {
+    match event {
+        LiveEvent::Audio(data) => data.len(),
+        LiveEvent::Said(text) | LiveEvent::Heard { text, .. } => text.len(),
+        _ => 0,
     }
 }
 

@@ -29,7 +29,10 @@ impl Session {
     /// The picture that [`Output::TakePicture`] asked for, or None when there is none: that never fails a sentence.
     pub fn picture(&mut self, w: &mut World<'_>, sentence: u32, jpeg: Option<Vec<u8>>) {
         self.at(w);
-        if let Picture::Asked { task } = self.turns.get(sentence).picture {
+        let turn = self.turns.get(sentence);
+        let open = self.turn == Some(sentence) && !turn.spoken;
+        if let (Picture::Asked { task }, true) = (&turn.picture, open) {
+            let task = *task;
             self.turns.at(sentence).picture = match jpeg {
                 Some(jpeg) if !jpeg.is_empty() && jpeg.len() <= MAX_JPEG => Picture::Here { task, jpeg },
                 _ => Picture::None,
@@ -44,6 +47,7 @@ impl Session {
         let link = self.link;
         let turn = self.turns.at(n);
         let open = !turn.local && !turn.withheld && !turn.spoken && self.turn == Some(n);
+        let same_task = turn.task_epoch == self.epoch;
         if !open || link.is_none() || turn.link != link || !matches!(turn.picture, Picture::Here { .. }) {
             return;
         }
@@ -51,9 +55,9 @@ impl Session {
             return;
         };
         // The switch it was taken under must still allow it: the whole screen never goes as the task's window, nor the
-        // task's window once the task ended.
+        // task's window once the task ended, also when another one began.
         let allowed = if task {
-            w.hands.may_show()
+            same_task && w.hands.may_show()
         } else {
             w.hands.may_show_idle()
         };

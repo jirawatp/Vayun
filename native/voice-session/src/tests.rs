@@ -15,6 +15,7 @@ mod decide;
 mod early;
 mod echo;
 mod events;
+mod gaps;
 mod interrupt;
 mod join;
 mod live;

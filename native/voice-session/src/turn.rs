@@ -165,15 +165,23 @@ impl Turn {
         }
     }
 
+    /// Nothing more of it is sent: its sound and its picture go.
+    pub fn forget_sound(&mut self) {
+        (self.buffer, self.picture) = (Vec::new(), Picture::None);
+    }
+
     /// The task its first words started goes on: it has the whole sentence, or waits for a yes.
     pub fn settled(&self) -> bool {
         self.handed || self.checking
     }
 
+    /// A transcript that does not fit counts as not heard: a part of it must not run without what takes it back.
     pub fn hear(&mut self, text: &str, one_hearing: bool) {
         self.heard_bytes += text.len() + 1;
         if self.heard_bytes <= MAX_HEARD {
             self.heard.push(text.to_owned());
+        } else {
+            self.heard.clear();
         }
         self.one_hearing = one_hearing;
     }

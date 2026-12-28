@@ -88,8 +88,22 @@ impl Session {
                 self.block_continue(n);
             }
         }
+        if self.turn.is_none() && !w.hands.running() {
+            // A command kept on this computer came after it, so no end of its own says that it is lost.
+            self.tell_silence(n);
+        }
         self.end_turn(w, strings::UNDELIVERED_EN, None);
         true
+    }
+
+    /// Never silence for words the person said: a request that got no reply is said to be lost, once.
+    fn tell_silence(&mut self, n: u32) {
+        let turn = self.turns.at(n);
+        let words = !turn.heard.is_empty() || !words::blank(&turn.local_words);
+        if words && turn.intents.is_empty() && !turn.loss_told {
+            turn.loss_told = true;
+            self.alert(strings::SAY_AGAIN);
+        }
     }
 
     /// The sentence in progress ended. `from`: the connection whose reply ended it.
@@ -98,10 +112,11 @@ impl Session {
             return;
         };
         self.turn = None;
-        let turn = self.turns.get(n);
+        let turn = self.turns.at(n);
+        turn.forget_sound();
         match self.pending.back() {
             // This local sentence has no wait of its own. The reply before it still needs one.
-            Some(&last) if turn.local && turn.unfinished_before => {
+            Some(&last) if turn.local => {
                 if self.waiting.is_none() {
                     self.wait_for_reply(last);
                 }
@@ -176,10 +191,12 @@ impl Session {
             }
         }
         self.drop_questions_before(n);
+        // The hold of a newer sentence is that one's to let go: it may have begun while this one's change was on its way.
+        let free = self.turn.is_none_or(|newer| !self.turns.get(newer).held);
         let turn = self.turns.get(n);
         if !current {
-            // Said during a task that has ended: it holds nothing now. The hold of a newer sentence stays.
-            if self.turn.is_none_or(|newer| !self.turns.get(newer).held) {
+            // Said during a task that has ended: it holds nothing now.
+            if free {
                 w.hands.release_soft_hold();
             }
         } else if let Some(lost) = self.lost_while_paused(w, n) {
@@ -195,7 +212,7 @@ impl Session {
             } else if (!self.handled(n) || self.owed_pause.is_some()) && w.hands.pause() {
                 let owed = self.owed_pause.filter(|_| self.handled(n));
                 self.undelivered(owed.unwrap_or(n), n);
-            } else {
+            } else if free {
                 w.hands.release_soft_hold();
             }
         }

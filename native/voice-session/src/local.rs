@@ -59,6 +59,20 @@ impl LocalVoice {
         }
     }
 
+    /// Microphone blocks were lost because this thread was late. A "stop" may be in them, so the task is paused, and the
+    /// sentence being said is offered to nobody. Voice stays on.
+    pub fn fell_behind(&mut self, w: &mut World<'_>) {
+        if !self.on {
+            return;
+        }
+        let open = std::mem::take(&mut self.listening);
+        if w.hands.pause() {
+            self.alert(strings::HELD_NOT_CAUGHT);
+        } else if open && self.dictates && !w.hands.running() {
+            self.alert(strings::SAY_AGAIN);
+        }
+    }
+
     pub fn mic(&mut self, w: &mut World<'_>, ear: &mut dyn Ear, block: &Block<'_>) {
         if !self.on {
             return;
@@ -102,7 +116,12 @@ impl LocalVoice {
         let said = said.trim();
         self.words(w, said);
         let idle = !self.over_task && !w.hands.running();
-        if self.dictates && idle && !words::hold(said) && may_offer(said, w.text) {
+        if !self.dictates || !idle || words::blank(said) || words::hold(said) {
+            return Ok(());
+        }
+        if !may_offer(said, w.text) {
+            self.alert(strings::NOT_OFFERED); // a link, a path or a secret: never taken over, and never without a word
+        } else {
             // `heard` stays empty: the bar never runs such a request by itself.
             self.out.push(Output::Event(Event::Request {
                 text: said.to_owned(),

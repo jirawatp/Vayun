@@ -387,7 +387,7 @@ impl Session {
         if name == STEER && done.done && n > self.retry_after {
             self.retry_after = 0;
             if act.corrects {
-                w.hands.resume(); // the task was paused for the number
+                self.number_settled(w, n);
             }
         }
         if name == START_TASK && done.done && done.note.is_empty() && self.deferred.iter().any(|d| d.n < n) {
