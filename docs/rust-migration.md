@@ -1033,6 +1033,9 @@ receipt. In such a task that part is accepted when the driver saw input of the
 person. Input to the whole desktop, the window coming forward, or an unknown
 end of the step still end the task.
 
+Guide and Dry run send no input, so hands never pause them either, whoever
+started them. A look at a window still needs that window in its place.
+
 ### Local overlay follow-ups
 
 After a local overlay task, the next typed request can stay in Rust.

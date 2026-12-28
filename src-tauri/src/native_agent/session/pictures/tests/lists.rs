@@ -10,7 +10,7 @@ use crate::native_agent::{
 };
 
 pub(super) const LOCAL: &str = "ollama/llama3.2";
-const CHAT: &str = "openai/offline-check";
+pub(super) const CHAT: &str = "openai/offline-check";
 pub(super) const FORM: &str = "Controls\n1 button \"Save\" [20,20,80,30]\n2 text field \"Title\" [20,60,150,24], focused\n3 button \"Delete all\" [20,90,80,30]";
 pub(super) const LATER: &str = "Controls\n7 button \"Save\" [20,20,80,30], disabled";
 const NAMED: &str = "the names, values and places of its controls";

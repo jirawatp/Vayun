@@ -494,7 +494,7 @@ impl<F: Fn(String)> Engine<F> {
 
     /// The person's hands do not pause this task (`_hands_pause` in session.py).
     pub(super) fn hands_free(&self) -> bool {
-        self.task.as_ref().is_some_and(|task| task.apart)
+        self.task.as_ref().is_some_and(|task| task.apart || task.mode != "act")
     }
 
     fn preview_only(&self) -> bool {

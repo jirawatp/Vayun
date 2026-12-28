@@ -2,7 +2,11 @@
 //! pause nothing: `_hands_pause` in session.py, and the cases of
 //! bridge/tests/test_show_app.py.
 use super::{lists::*, *};
-use crate::native_agent::background_drive::{BAR, EDITOR_BAR, GESTURE_BAR, MULTI_EDITOR_BAR};
+use crate::native_agent::{
+    background_drive::{BAR, EDITOR_BAR, GESTURE_BAR, MULTI_EDITOR_BAR},
+    hosted::{CONTROLS, DRY},
+    TEXT_HANDOFF,
+};
 
 const WHY: &str = "You use this window, or it changed since the read. Read again. No input was sent.";
 
@@ -146,4 +150,42 @@ fn a_person_who_stays_in_that_window_ends_the_task_with_the_reason() {
     assert_eq!(all.last().unwrap()["type"], "failed", "{all:?}");
     assert_eq!(all.last().unwrap()["reason"], WHY);
     assert_eq!(case.calls().iter().filter(|call| *call == "click").count(), 4);
+}
+
+/// In a guide the person does the steps, and a dry run does none. The case
+/// `test_a_dry_run_never_pauses_since_it_clicks_nothing` of the bridge.
+#[test]
+fn hands_never_pause_a_guide_or_a_dry_run() {
+    let guide = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+    let plan = json!({"plan":[{"version":1,"kind":"key","app":"Notes","text":"tab"}]});
+    for (args, model, mode) in [
+        (&["--local-preview"][..], LOCAL, "guide"),
+        (&[TEXT_HANDOFF], LOCAL, "guide"),
+        (&["--cloud-bar", GUIDE, CONTROLS], CHAT, "guide"),
+        (&["--cloud-handoff", GUIDE, CONTROLS], CHAT, "guide"),
+        (&["--local-dry"], LOCAL, "dry"),
+        (&["--cloud-bar", DRY], CHAT, "dry"),
+        (&["--cloud-handoff", DRY], CHAT, "dry"),
+    ] {
+        let (answers, acts) = match mode {
+            "guide" => (vec![read_notes(), guide.clone()], vec![Ok(FORM)]),
+            _ => (vec![plan.clone()], Vec::new()),
+        };
+        let mut case = case(args, model, None, answers, acts);
+        case.engine.lists &= mode == "guide";
+        busy(&mut case);
+        let first = case.send(json!({"type":"start","text":"Save the note","mode":mode,"ui":["confirm_picture"]}));
+        // While it works nothing looks at the hands four times a second.
+        assert_eq!(first.last().unwrap()["type"], "confirm", "{args:?} {first:?}");
+        let question = case.engine.task.as_mut().unwrap().waiting.take();
+        assert_eq!(case.monitor.timeout(&case.engine), None, "{args:?}");
+        assert!(input_monitor::armed(), "{args:?}: a look still has its counter");
+        case.engine.task.as_mut().unwrap().waiting = question;
+        let all = agree(&mut case, first);
+        assert_eq!(count(&all, "paused"), 0, "{args:?} {all:?}");
+        assert!(
+            count(&all, "guide") == 2 || all.last().unwrap()["type"] == "done",
+            "{args:?} {all:?}"
+        );
+    }
 }
