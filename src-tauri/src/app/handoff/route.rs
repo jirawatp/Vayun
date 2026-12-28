@@ -173,6 +173,8 @@ impl Ask<'_> {
         if let Some(reason) = native_agent::hosted::refused(&launch) {
             return Err(reason);
         }
+        // The question about a hosted model says that pictures go there.
+        let launch = native_agent::hosted::with_pictures(launch, self.switch("VAYUN_HOSTED_PICTURES"));
         Ok(paced(launch, self.saved))
     }
 

@@ -113,6 +113,19 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
     })
 }
 
+/// The worker that Core picked, with pictures as in the bridge, where every task model gets them. What the
+/// launcher set can only turn them off. Any other kind of worker is left alone.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_pictures(mut launch: Invocation, set: Option<bool>) -> Invocation {
+    let plain = super::profile(&launch);
+    if set == Some(false) || worker(&plain).is_none_or(|worker| worker.pictures || worker.mode == Mode::Dry) {
+        return launch;
+    }
+    let tail = launch.args.iter().rposition(|arg| arg.starts_with("--reply-language="));
+    launch.args.insert(tail.unwrap_or(launch.args.len()), PICTURES.into());
+    launch
+}
+
 const BAD_ADDRESS: &str = "--refuse=address";
 
 /// A server of the person's own whose address cannot be used. This worker only says so and ends.
@@ -206,5 +219,52 @@ mod tests {
         assert!(worker(&spawned).is_none());
         spawned.program = Default::default();
         assert!(worker(&spawned).is_some() && !dry(&spawned));
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn pictures_are_on_for_a_worker_that_reads_and_the_launcher_can_only_turn_them_off() {
+        let launch = |args: &[&str]| Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            env: Vec::new(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        };
+        let base = "--native-agent";
+        for (args, shown) in [
+            (&[base, "--cloud-bar"][..], &[base, "--cloud-bar", PICTURES][..]),
+            (
+                &[base, "--realtime-bar", GUIDE, "--reply-language=th"],
+                &[base, "--realtime-bar", GUIDE, PICTURES, "--reply-language=th"],
+            ),
+            (
+                &[base, "--cloud-handoff", GUIDE],
+                &[base, "--cloud-handoff", GUIDE, PICTURES],
+            ),
+        ] {
+            assert!(!read(args).unwrap().pictures);
+            for set in [None, Some(true)] {
+                let picked = with_pictures(launch(args), set);
+                assert_eq!(picked.args, shown);
+                assert_eq!(
+                    read(shown),
+                    Some(Worker {
+                        pictures: true,
+                        ..read(args).unwrap()
+                    })
+                );
+                assert_eq!(with_pictures(picked, set).args, shown, "once is enough");
+            }
+            assert_eq!(with_pictures(launch(args), Some(false)).args, args);
+        }
+        for other in [
+            &[base, "--cloud-bar", DRY][..],
+            &[base, "--local-visual"],
+            &[base, "--private-visual", "Notes"],
+            &[base, "--restricted", BAD_ADDRESS],
+            &[base, "--fake"],
+        ] {
+            assert_eq!(with_pictures(launch(other), None).args, other);
+        }
     }
 }

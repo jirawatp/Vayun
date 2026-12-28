@@ -2,6 +2,19 @@
 
 # The local model (`locate`, `watch_and_click`)
 
+## Which task models see the window in the native Windows build
+
+A task model on this PC and one that runs elsewhere both get the picture of a window you approved,
+each after its own question:
+
+- **Ollama or LM Studio** gets it on this PC only, for a model that is known to accept images.
+  `VAYUN_LOCAL_VISUAL_AGENT` changes that for these models, and for no other.
+- **A hosted model, a server of your own, Qwen Omni or Streaming** gets it over the network, or
+  on this PC if your server runs here. `VAYUN_HOSTED_PICTURES=0` keeps it to short captions.
+  See [what goes there](privacy.md#window-pictures-for-hosted-models).
+
+The search below is another thing. Its model runs inside Vayun and sends no picture anywhere.
+
 ## Read-only search in the native Windows build
 
 In the isolated `native-runtime` development build, a typed request such as

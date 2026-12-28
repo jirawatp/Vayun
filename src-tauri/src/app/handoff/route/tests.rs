@@ -159,8 +159,53 @@ fn a_hosted_task_ignores_idle_voice_and_keeps_its_provider() {
             &[("VAYUN_LOCAL_PREVIEW", "1")],
         ] {
             let launch = pick(bar, &settings, &start("act"), None, vars).unwrap();
-            assert_eq!(launch.args, ["--native-agent", "--cloud-bar"]);
+            assert_eq!(launch.args, ["--native-agent", "--cloud-bar", "--hosted-pictures"]);
             assert_eq!(launch.env, settings.model.env());
+        }
+    }
+}
+
+#[test]
+fn a_hosted_model_gets_window_pictures_unless_the_launcher_turns_them_off() {
+    const NAME: &str = "VAYUN_HOSTED_PICTURES";
+    let live = |task_model| Settings {
+        task_model,
+        ..saved("openai/offline-check")
+    };
+    let mut cases: Vec<(Pick, Settings)> = vec![(bar, live(TaskModel::GeminiLive)), (bar, live(TaskModel::QwenOmni))];
+    for model in [
+        "openai/offline-check",
+        "openrouter/offline-check",
+        "google/offline-check",
+        "deepseek/offline-check",
+        "anthropic/offline-check",
+    ] {
+        cases.extend([(bar as Pick, saved(model)), (handoff, saved(model))]);
+    }
+    for (take, settings) in cases {
+        for (mode, sees) in [("act", true), ("guide", true), ("dry", false)] {
+            let marked = |vars: &[(&str, &str)]| {
+                let args = args(pick(take, &settings, &start(mode), None, vars));
+                args.iter().filter(|arg| *arg == "--hosted-pictures").count()
+            };
+            // The saved model decides. No variable is needed, and 1 changes nothing.
+            assert_eq!(marked(&[]), usize::from(sees), "{mode}");
+            assert_eq!(marked(&[(NAME, "1")]), usize::from(sees), "{mode}");
+            for off in ["0", "", "true"] {
+                assert_eq!(marked(&[(NAME, off)]), 0, "{mode} {off}");
+            }
+        }
+    }
+    // It adds nothing to a model on this PC, nor to a task in Private mode.
+    let private = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..saved("ollama/qwen3-vl:4b")
+    };
+    for settings in [saved("ollama/qwen3-vl:4b"), private] {
+        for take in [bar as Pick, handoff] {
+            let chosen = args(pick(take, &settings, &start("act"), None, &[(NAME, "1")]));
+            assert!(!chosen.is_empty() && chosen.iter().all(|arg| arg != "--hosted-pictures"));
         }
     }
 }
@@ -768,13 +813,16 @@ fn another_agents_task_names_what_keeps_it_out() {
     );
     let hosted = saved("openai/offline-check");
     let launch = pick(handoff, &hosted, &act, None, &[]).unwrap();
-    assert_eq!(launch.args, ["--native-agent", "--cloud-handoff"]);
+    assert_eq!(launch.args, ["--native-agent", "--cloud-handoff", "--hosted-pictures"]);
     assert_eq!(launch.env, hosted.model.env());
-    for (mode, flag) in [("guide", "--hosted-guide"), ("dry", "--hosted-dry")] {
+    for (mode, flags) in [
+        ("guide", &["--hosted-guide", "--hosted-pictures"][..]),
+        ("dry", &["--hosted-dry"]),
+    ] {
         let shown = start(mode);
         assert_eq!(
             args(pick(handoff, &hosted, &shown, None, &[])),
-            ["--cloud-handoff", flag]
+            [&["--cloud-handoff"], flags].concat()
         );
         assert_eq!(
             pick(handoff, &hosted, &shown, None, &[("VAYUN_NATIVE_HANDOFF_PREVIEW", "0")]).err(),

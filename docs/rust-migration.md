@@ -177,7 +177,10 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
 - **Pictures.** A local model gets pictures for Act when its name is on a
   [short list](../src-tauri/src/app/handoff/sight.rs) of models that accept images. For other
   names set `VAYUN_LOCAL_VISUAL_AGENT=1`, or `0` for captions only.
-  `VAYUN_NATIVE_HANDOFF_VISUAL` does the same for MCP Handoff.
+  `VAYUN_NATIVE_HANDOFF_VISUAL` does the same for MCP Handoff. A hosted or Custom model, Qwen Omni
+  and Streaming get pictures for Act and Guide, as in Python, unless `VAYUN_HOSTED_PICTURES` is
+  set to something else than `1`. See
+  [pictures for hosted models](#pictures-for-hosted-models-on-windows).
 - **Voice settings.** A saved voice, microphone, spoken approval or early start
   has no say while no conversation is on. If one is on, a bar task or MCP Drive
   that has a worker ends it first and then runs. An MCP Handoff to a local
@@ -1582,10 +1585,38 @@ still counts, and Resume asks before another one. A single look, a search
 with captured pixels and an edit of a background text box that were under
 way end the task, because their one permission is used up.
 A changed goal needs its own approval, as described above.
-These two text planners see captions, so they cannot assess visual completion.
+The local text planner sees captions, so it cannot assess visual completion. The hosted one sees
+the approved window, as described next.
 See [the local checks](../qa/status-handoff/README.md),
 [cloud preflight and startup measurements](../qa/cold-cloud/README.md)
 and [the follow-up Windows and OpenAI checks](../qa/cloud-default/README.md).
+
+#### Pictures for hosted models on Windows
+
+In a `native-runtime` build the
+[picture route](../src-tauri/src/native_agent/planner/pictures.rs) gives a hosted planner what the
+[local visual planner](#local-visual-act-on-windows) has: the picture of the window that was just
+approved, click, scroll and drag at points of it, [checked plans](#checked-plans-on-the-windows-bar), and a
+new read after each input. The desktop still checks each point against the same window.
+
+| Task model | Form of the picture | Points in the answer |
+| --- | --- | --- |
+| OpenAI, OpenRouter, Google, DeepSeek, Custom | `image_url` part with a data URL | pixels of the picture |
+| Anthropic | `image` block with base64 | pixels of the picture |
+| Qwen Omni | `input_image_buffer.append` on 0.2 s of silence, after the text | 0 to 1000 in each direction |
+| Streaming (Gemini Live) | `realtimeInput.video`, after the text of the same turn | 0 to 1000 in each direction |
+
+The sizes follow `screenshot_budget.py` and `live_brain.py`. A chat model gets as many pixels as the
+driver took, so its points need no conversion. Points on the grid become pixels with the rounding of
+Python, and one outside of the grid ends the task.
+
+Python has no list of models that accept images. It sends the picture to all of them, and a refusal ends
+the task. Vayun does the same here, with one difference: when a server says that the model takes no
+pictures, the same turn goes on once with captions, and Vayun remembers that model until it
+restarts. A refusal in other words ends the task with a fixed reason and is not repeated.
+
+The tests use a server on the same PC and prepared answers. No hosted provider, real window or
+input was used. See [what is sent](privacy.md#window-pictures-for-hosted-models).
 
 ### Windows foreground Agent preview
 

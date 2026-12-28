@@ -113,14 +113,15 @@ after the local approval. WinHTTP connects over TLS directly to
 for the configured Beijing or Singapore workspace. Vayun resolves
 `DASHSCOPE_API_KEY` for this destination. What each mode sends is the
 same as for a [hosted task model](#hosted-task-models-in-the-native-windows-build).
-Each request uses a separate connection.
-Screenshots, OCR, voice and MCP are excluded. A fresh task
+Each request uses a separate connection. The [window pictures](#window-pictures-for-hosted-models)
+of the reads you approve go there too. OCR text, voice and MCP are excluded. A fresh task
 does not include earlier requests.
 
 With **Streaming** as the task model and no voice on, a typed request in Act, Guide or Dry
 run goes the same way to Google's Gemini Live, after the same approval. WinHTTP
 connects over TLS to the Gemini Live address below. `GEMINI_API_KEY`
-goes in the `x-goog-api-key` header only. Google gets the same text as a hosted task model would, and
+goes in the `x-goog-api-key` header only. Google gets the same text and
+[window pictures](#window-pictures-for-hosted-models) as a hosted task model would, and
 one function through which it returns the answer. Vayun drops what the model says aloud without playing
 or keeping it. Only `gemini-4-live` is used, because its price is known. If
 `VAYUN_LIVE_MODEL` names another model, the task stops before the key is read. Both
@@ -215,16 +216,17 @@ names the provider and model, how the request travels, and what may be sent:
 
 | Mode | What the approval allows | On the desktop |
 | --- | --- | --- |
-| Act | Up to 40 requests. Each can hold the task, the last 12 actions with typed text and coordinates, and short app captions, at most 16 KiB of history. | Each read and each input has its own approval. |
-| Guide | Up to two requests with the task and one short app caption. | One read, with its own approval. No input. |
+| Act | Up to 40 requests. Each can hold the task, the last 12 actions with typed text and coordinates, and short app captions, at most 16 KiB of history, and one picture of the window you approved last. | Each read and each input has its own approval. |
+| Guide | Up to three requests with the task, one short app caption and one picture of the window you approved. | One read, with its own approval. No input. |
 | Dry run | One request with the text of the task. | Nothing is read and nothing is sent. |
 
-No mode sends a screenshot or OCR text. The instructions and the chosen reply
+No mode sends OCR text or the whole screen. The instructions and the chosen reply
 language go with each request. `VAYUN_MAX_TOKENS` limits a reply, and on
 OpenRouter `VAYUN_REASONING` and `VAYUN_HOSTS` are sent as the effort and the
 hosts to try first. Vayun drops the model's thinking without showing or
-keeping it. It never repeats a request by itself, because the first one may
-have been billed. When a request fails, Vayun shows one of its own sentences,
+keeping it. It does not repeat a request by itself, because the first one may
+have been billed. The one exception is a server that refuses the picture, see
+below. When a request fails, Vayun shows one of its own sentences,
 never the provider's text. The time a question waits for you does not count
 toward the task's 15 minutes.
 
@@ -236,6 +238,35 @@ fixed address below. An answer that contains the key anywhere is dropped, and a
 task that contains it is not sent. A key shorter than eight characters, such as
 the word a server on this PC may want, is not looked for. The
 Decision Model key is never used for a task.
+
+#### Window pictures for hosted models
+
+As in the Python worker, a hosted model sees the window it works in. This is on for Act and
+Guide with every hosted model, a server of your own, Qwen Omni and Streaming, from the bar and,
+except for the last two, for an approved MCP task. The first question names the provider and model and says that
+a picture of each window you approve goes there. Then each read asks again, with the name
+of the app and of the provider. Nothing is captured before that second yes.
+
+- **What goes.** One picture of the one named window in front, at most 1280 pixels a side, with the
+  next request only. It shows whatever is in that window, also private text. No picture stays in
+  the history of the task, in an event or in a file, and the MCP client never gets it.
+- **How large.** A picture of up to 768 KiB goes unchanged as PNG. A larger one goes as a JPEG with as
+  many pixels. A request has at most 1 MiB. Qwen Omni and Gemini Live get at most 200,000
+  characters of picture data, and `VAYUN_BRAIN_PICTURE_MAX` can set a smaller longest side for them.
+- **If the server refuses it.** After "request too large" (HTTP 413) Vayun sends the same request once more with a
+  smaller JPEG of the same window. If the model takes no pictures, Vayun sends it
+  once more without the picture, and that model gets captions only until Vayun restarts. The
+  questions say so. Vayun keeps the provider, model and address of such a model in memory only.
+  There is one such repeat for a request at most, and it counts toward the 40.
+- **Checked plans.** The model can propose a [checked plan](rust-migration.md#checked-plans-on-the-windows-bar)
+  for the window it saw. The text and pixels that Vayun reads to check it stay on this PC.
+- **When none goes.** Dry run, Private mode, background windows, task policies and MCP Drive never use
+  this. Pause, Stop, your own input, and a changed model, key or Private setting drop a picture
+  that was not sent yet, and stop one that is on its way.
+
+`VAYUN_HOSTED_PICTURES=0` in the shell that starts Vayun turns the pictures off. The model then gets short
+captions, and the question says "No screenshots or OCR". The variable cannot turn anything on.
+This adds no destination, permission, key or file.
 
 **A server of your own** gets the requests at the exact address from
 **Settings → Models**, or from `VAYUN_API_BASE` in your shell. The question

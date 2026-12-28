@@ -264,10 +264,13 @@ in Vayun. Windows behind other apps may be visible in approved images.
 The native Windows build uses a hosted or custom task model for `run_task` in Act,
 Guide and Dry run. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns that off. In the
 compatibility build set the flag to `1` first. Launch with MCP enabled.
-Choose a supported text model under the main task provider. The prompt
+Choose a supported model under the main task provider. The prompt
 names the provider and model before the first paid request. Inspect the
-proposed window and action in each follow-up question. Captions identify
-the app and size, so a planner cannot verify what the pixels say.
+proposed window and action in each follow-up question. In the native build, Act and
+Guide send that model
+[a picture of each window you approve](privacy.md#window-pictures-for-hosted-models),
+unless the desktop process has `VAYUN_HOSTED_PICTURES=0`. The client never gets the picture. In the
+compatibility build captions identify the app and size, so a planner cannot verify what the pixels say.
 Use Drive when the caller needs to see the screen and plan directly.
 
 The local preview alone never opts into the cloud preview. Voice, Private
