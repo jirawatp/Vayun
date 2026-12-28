@@ -29,8 +29,9 @@ The build without `native-runtime` still uses the C# driver.
 ## How it runs
 
 - The app starts its own program file again, in a job object, with two
-  pipes and without its environment. The mode is chosen before the app
-  reads a setting or a key. A second argument, or a start by hand, ends
+  pipes. Of the environment it passes on only seven names of folders, such
+  as `SystemRoot` and `TEMP`. The mode is chosen before the app reads a
+  setting or a key. A second argument, or a start by hand, ends
   it with code 2.
 - The two sides speak the same protocol 6 as before, one JSON object per
   line. The driver has no settings, files, keys, network or log. It shows
@@ -161,13 +162,13 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target with `native-runtime` | Passed |
 | Clippy, Windows GNU target without it, and Linux | Passed |
-| Application library under Wine | 1,534 passed, 24 ignored |
-| Application library on Linux | 1,161 passed, 7 ignored |
+| Application library under Wine | 1,535 passed, 24 ignored |
+| Application library on Linux | 1,162 passed, 7 ignored |
 | The end-to-end tests above, six more runs in two loops at once | All passed |
 | Script tests | 361 run, 7 skipped, none failed |
 
 Every test name of [round 17](migration-17.md) remains with the same
-result under Wine; 313 names are new since then, not all of them for the driver.
+result under Wine; 314 names are new since then, not all of them for the driver.
 
 ## What needs real Windows
 
