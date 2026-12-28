@@ -195,7 +195,7 @@ fn an_open_question_survives_a_sentence_and_voice_learns_no_more_than_allowed() 
     check.voice.may_hear_questions(true);
     assert!(check.voice.open_question().unwrap().text.is_some());
     check.engine.private = true;
-    check.engine.controls.answered();
+    check.engine.controls.answered("q", true);
     let mut task = check.engine.task.take().unwrap();
     assert!(check
         .engine

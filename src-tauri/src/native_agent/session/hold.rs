@@ -518,8 +518,8 @@ impl<F: Fn(String)> Engine<F> {
 
     /// A yes that falls into a hold opens nothing. The same question comes
     /// again, with a new id, once the hold ends. A no is always a no.
-    pub(super) fn yes_is_void(&mut self, allow: bool) -> bool {
-        !self.controls.answered() && allow
+    pub(super) fn yes_is_void(&mut self, id: &str, allow: bool) -> bool {
+        !self.controls.answered(id, allow) && allow
     }
 }
 

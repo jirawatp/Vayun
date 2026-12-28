@@ -8,6 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+mod voice;
+#[cfg(test)]
+#[allow(unused_imports)] // For the tests of the voice side.
+pub(crate) use voice::Fixture;
+#[allow(unused_imports)] // For the voice side.
+pub(crate) use voice::{Shot, TaskNote, VoiceFeed};
+
 type Token = Arc<AtomicBool>;
 
 /// An internal wake. It has no "dir", so no command from the page is one.
@@ -83,6 +90,8 @@ struct Hold {
 struct Arbiter {
     running: bool,
     stopped: bool,
+    /// Voice has not said yet whether the task that just began may go on.
+    gated: bool,
     hold: Option<Hold>,
     /// Counts full holds and stops, as arbiter.py does. A hold that ended
     /// before the session looked has still cut the work begun before it.
@@ -91,11 +100,11 @@ struct Arbiter {
 
 impl Arbiter {
     fn begin(&mut self) {
-        (self.running, self.stopped, self.hold) = (true, false, None);
+        (self.running, self.stopped, self.gated, self.hold) = (true, false, false, None);
     }
 
     fn free(&self) -> bool {
-        self.hold.is_none() && !self.stopped
+        self.hold.is_none() && !self.stopped && !self.gated
     }
 
     fn stop(&mut self) -> bool {
@@ -163,6 +172,21 @@ struct State {
     /// The stop takes the task back: voice began it on half a sentence.
     withdrawn: bool,
     requests: VecDeque<Request>,
+    line: voice::Line,
+}
+
+impl State {
+    // Nothing of the task before stays, only the conversation.
+    fn turn_to(&mut self, task: Option<&str>) {
+        self.drop_question();
+        self.arbiter = Arbiter::default();
+        self.task = task.map(str::to_owned);
+        self.withdrawn = false;
+        self.line.next_task();
+        if task.is_some() {
+            self.arbiter.begin();
+        }
+    }
 }
 
 /// What the session thread follows after every command.
@@ -231,6 +255,9 @@ impl Controls {
         let mut state = self.state();
         state.arbiter.stop();
         state.requests.clear();
+        let feed = state.line.close();
+        drop(state);
+        drop(feed);
     }
 
     /// Cut the work under way. Everything sent later gets a new flag.
@@ -247,17 +274,12 @@ impl Controls {
         let mut state = self.state();
         if state.task.as_deref() != task {
             // Read before the old state goes: the first question is already open.
-            let asked = state.asked.take();
-            state.arbiter = Arbiter::default();
-            state.task = task.map(str::to_owned);
-            state.withdrawn = false;
-            if task.is_some() {
-                state.arbiter.begin();
-            }
+            let asked = state.asked.take_if(|asked| question == Some(asked.id.as_str()));
+            state.turn_to(task);
             state.asked = asked;
         }
         if state.asked.as_ref().map(|asked| asked.id.as_str()) != question {
-            state.asked = None;
+            state.drop_question();
         }
         // A resume the session has not seen yet is still in the queue.
         if paused && state.arbiter.hold.is_none() && state.requests.is_empty() {
@@ -295,7 +317,7 @@ impl Controls {
     /// The session pauses the task, for the person or for a notice.
     pub(super) fn hold(&self, by: Holder) -> u64 {
         let mut state = self.state();
-        state.asked = None;
+        state.drop_question();
         state.arbiter.pause(by, false, Instant::now());
         state.arbiter.epoch
     }
@@ -303,7 +325,9 @@ impl Controls {
     /// The person's own Resume lets go of every hold up to this one.
     pub(super) fn resume(&self) -> u64 {
         let mut state = self.state();
-        state.arbiter.resume(Release::Button);
+        if state.arbiter.resume(Release::Button) {
+            state.tell_resumed();
+        }
         state.arbiter.epoch
     }
 
@@ -315,6 +339,8 @@ impl Controls {
         if !state.arbiter.free() {
             return false;
         }
+        state.drop_question();
+        state.tell_asked(id, text);
         state.asked = Some(Asked {
             id: id.to_owned(),
             kind,
@@ -325,10 +351,12 @@ impl Controls {
 
     /// An answer was taken. False voids a yes that fell into a hold: the
     /// person is asked again once the hold ends.
-    pub(super) fn answered(&self) -> bool {
+    pub(super) fn answered(&self, id: &str, allow: bool) -> bool {
         let mut state = self.state();
+        let free = state.arbiter.free();
         state.asked = None;
-        state.arbiter.free()
+        state.tell_answered(id, allow && free);
+        free
     }
 
     pub(super) fn next_request(&self) -> Option<Request> {
@@ -369,19 +397,21 @@ impl Controls {
 #[derive(Clone)]
 pub(crate) struct TaskControl {
     controls: Arc<Controls>,
+    /// The conversation it was given to. None for this process itself.
+    number: Option<u64>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 impl TaskControl {
     pub(super) fn new(controls: Arc<Controls>) -> Self {
-        Self { controls }
+        Self { controls, number: None }
     }
 
     /// The person began to speak: admit no new step, cut nothing under way.
     /// False when there is nothing to hold, or while voice may answer the
     /// question on screen, where the task already waits.
     pub(crate) fn soft_hold(&self) -> bool {
-        self.controls.apply(false, |state, task| {
+        self.apply(false, |state, task| {
             let asking = state.asked.is_some();
             let held = !(asking && state.answers) && state.arbiter.pause(Holder::VoiceSoft, asking, Instant::now());
             held.then_some(Request::Follow { task })
@@ -390,7 +420,7 @@ impl TaskControl {
 
     /// The sentence asked for no pause. Ends only the hold of speaking.
     pub(crate) fn release_soft_hold(&self) -> bool {
-        self.controls.apply(false, |state, task| {
+        self.apply(false, |state, task| {
             state.arbiter.let_go_of_speaking().then_some(Request::Follow { task })
         })
     }
@@ -400,7 +430,7 @@ impl TaskControl {
         if by == Holder::VoiceSoft {
             return self.soft_hold();
         }
-        self.controls.apply(true, |state, task| {
+        self.apply(true, |state, task| {
             let asking = state.asked.is_some();
             let held = state.arbiter.pause(by, asking, Instant::now());
             held.then_some(Request::Follow { task })
@@ -413,7 +443,7 @@ impl TaskControl {
     pub(crate) fn resume(&self, by: Holder, sentence_started: Instant) -> bool {
         // Only the person's own Resume, through the backend, is the button.
         by.voice()
-            && self.controls.apply(false, |state, task| {
+            && self.apply(false, |state, task| {
                 let gone = !state.review && state.arbiter.resume(Release::Sentence(sentence_started));
                 let epoch = state.arbiter.epoch;
                 gone.then_some(Request::Resume { task, epoch })
@@ -422,7 +452,7 @@ impl TaskControl {
 
     // Nothing new is admitted from here on, also when the wake is late.
     fn end(&self, withdrawn: bool) -> bool {
-        self.controls.apply(true, |state, task| {
+        self.apply(true, |state, task| {
             let ends = state.arbiter.running && !state.arbiter.stopped && state.arbiter.stop();
             state.withdrawn |= ends && withdrawn;
             ends.then_some(Request::Follow { task })
@@ -446,8 +476,7 @@ impl TaskControl {
         }
         let (taken, answer) = mpsc::sync_channel(1);
         let text = text.trim().to_owned();
-        self.controls
-            .apply(false, |_, task| Some(Request::Steer { task, text, taken }))
+        self.apply(false, |_, task| Some(Request::Steer { task, text, taken }))
             .then_some(answer)
     }
 
@@ -458,12 +487,12 @@ impl TaskControl {
     }
 
     pub(crate) fn running(&self) -> bool {
-        let state = self.controls.state();
-        state.arbiter.running && !state.arbiter.stopped
+        self.view(|state| (state.arbiter.running && !state.arbiter.stopped).then_some(()))
+            .is_some()
     }
 
     pub(crate) fn holder(&self) -> Option<Holder> {
-        self.controls.state().arbiter.hold.map(|hold| hold.by)
+        self.view(|state| state.arbiter.hold.map(|hold| hold.by))
     }
 
     /// The hold while the person speaks is no pause.
@@ -480,14 +509,15 @@ impl TaskControl {
     }
 
     pub(crate) fn open_question(&self) -> Option<Question> {
-        let state = self.controls.state();
-        if !state.arbiter.running || state.arbiter.stopped {
-            return None;
-        }
-        state.asked.as_ref().map(|asked| Question {
-            id: asked.id.clone(),
-            kind: asked.kind,
-            text: asked.text.clone().filter(|_| state.words),
+        self.view(|state| {
+            if !state.arbiter.running || state.arbiter.stopped {
+                return None;
+            }
+            state.asked.as_ref().map(|asked| Question {
+                id: asked.id.clone(),
+                kind: asked.kind,
+                text: asked.text.clone().filter(|_| state.words),
+            })
         })
     }
 }

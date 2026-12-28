@@ -169,7 +169,7 @@ fn a_question_and_a_sentence_never_both_start_first() {
     assert!(!voice.soft_hold(), "voice may answer the question that waits");
     voice.may_hear_questions(true);
     assert_eq!(voice.open_question().unwrap().text.as_deref(), Some("Click Delete?"));
-    assert!(controls.answered() && voice.open_question().is_none());
+    assert!(controls.answered("q", true) && voice.open_question().is_none());
     assert!(voice.soft_hold());
     assert!(!controls.ask("r", QuestionKind::Read, None));
     assert!(voice.release_soft_hold());
@@ -181,7 +181,7 @@ fn a_question_and_a_sentence_never_both_start_first() {
     );
     // Without the switch to answer, speaking voids a yes given meanwhile.
     voice.may_answer(false);
-    assert!(voice.soft_hold() && !controls.answered());
+    assert!(voice.soft_hold() && !controls.answered("q", true));
 }
 
 #[test]

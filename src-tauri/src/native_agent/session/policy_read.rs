@@ -64,7 +64,8 @@ impl<F: Fn(String)> Engine<F> {
         if let Some(keep) = self.once_waits(task, msg, cancelled) {
             return keep;
         }
-        if msg["type"] == "answer" && self.yes_is_void(msg["allow"] == true) {
+        let id = msg["id"].as_str().unwrap_or_default();
+        if msg["type"] == "answer" && self.yes_is_void(id, msg["allow"] == true) {
             if let Some(prompt) = task.waiting.take() {
                 return self.held_back(task, hold::Deferred::Ask(prompt));
             }

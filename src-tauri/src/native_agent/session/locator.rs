@@ -198,7 +198,7 @@ impl<F: Fn(String)> Engine<F> {
             self.task = Some(task);
             return;
         }
-        if self.yes_is_void(msg["allow"] == true) {
+        if self.yes_is_void(msg["id"].as_str().unwrap_or_default(), msg["allow"] == true) {
             if let Some(prompt) = task.waiting.take() {
                 self.held_back(&mut task, hold::Deferred::Ask(prompt));
                 self.task = Some(task);

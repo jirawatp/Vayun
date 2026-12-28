@@ -24,7 +24,7 @@ pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(test), allow(dead_code))]
 mod gate;
-mod holds;
+pub(crate) mod holds;
 mod input_monitor;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod locator;
