@@ -116,6 +116,16 @@ same as for a [hosted task model](#hosted-task-models-in-the-native-windows-buil
 Each request uses a separate connection.
 Screenshots, OCR, voice and MCP are excluded. A fresh task
 does not include earlier requests.
+
+With **Streaming** as the task model and no voice on, a typed request in Act, Guide or Dry
+run goes the same way to Google's Gemini Live, after the same approval. WinHTTP
+connects over TLS to the Gemini Live address below. `GEMINI_API_KEY`
+goes in the `x-goog-api-key` header only. Google gets the same text as a hosted task model would, and
+one function through which it returns the answer. Vayun drops what the model says aloud without playing
+or keeping it. Only `gemini-4-live` is used, because its price is known. If
+`VAYUN_LIVE_MODEL` names another model, the task stops before the key is read. Both
+realtime task models count toward one limit for as long as Vayun runs, `VAYUN_BRAIN_CAP_USD` or US$3.
+Private mode uses neither.
 Every desktop read and input still needs separate approval.
 
 On Windows x64 the native OpenAI voice worker connects to

@@ -187,7 +187,7 @@ pub(super) fn recipient(launch: &Invocation) -> Option<Recipient> {
     #[cfg(all(windows, feature = "native-runtime"))]
     if let Some(brain) = realtime::selected(launch) {
         return Some(Recipient {
-            name: format!("{}/{}", brain.id(), realtime::model(brain)),
+            name: realtime::name(brain),
             metered: true,
             reach: cloud::Reach::Secure,
         });
@@ -380,7 +380,7 @@ impl Planner {
             #[cfg(all(windows, feature = "native-runtime"))]
             None if realtime::selected(invocation).is_some() => {
                 let brain = realtime::selected(invocation).ok_or(LOCAL)?;
-                (Destination::Realtime(brain), realtime::model(brain).into())
+                (Destination::Realtime(brain), super::hosted::brain_model(brain).into())
             }
             None => {
                 let (url, model) = endpoint(invocation)?;

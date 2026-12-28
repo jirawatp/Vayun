@@ -143,6 +143,15 @@ pub(crate) fn dry(launch: &Invocation) -> bool {
     worker(launch).is_some_and(|worker| worker.mode == Mode::Dry)
 }
 
+/// The one model of each realtime brain. Any other name in a worker's arguments is refused.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn brain_model(brain: crate::brain::Brain) -> &'static str {
+    match brain {
+        crate::brain::Brain::QwenOmni => crate::realtime::brain::QWEN_MODEL,
+        crate::brain::Brain::GeminiLive => crate::realtime::voice::gemini::MODEL,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

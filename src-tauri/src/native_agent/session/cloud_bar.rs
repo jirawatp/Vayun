@@ -201,16 +201,29 @@ mod tests {
     #[cfg(all(windows, feature = "native-runtime"))]
     #[test]
     fn realtime_bar_rechecks_approval_and_rejects_every_nonlocal_origin() {
-        let mut worker = launch();
-        worker.args[1] = "--realtime-bar".into();
-        worker.env[0].1 = crate::brain::Brain::QwenOmni.id().into();
-        worker.env[1].1 = crate::realtime::brain::QWEN_MODEL.into();
-        assert!(admitted(&worker, true, false, false));
-        assert!(!admitted(&worker, false, false, false));
-        assert!(!admitted(&worker, true, true, false));
-        assert!(!admitted(&worker, true, false, true));
-        let name = format!("{}/{}", worker.env[0].1, worker.env[1].1);
-        refusal(worker, &name);
+        use crate::brain::Brain;
+        for (brain, name) in [
+            (Brain::QwenOmni, "qwen-omni/qwen3.8-omni-flash-realtime"),
+            (Brain::GeminiLive, "gemini-live/gemini-4-live at Google"),
+        ] {
+            let mut worker = launch();
+            worker.args[1] = "--realtime-bar".into();
+            worker.env[0].1 = brain.id().into();
+            worker.env[1].1 = native_agent::hosted::brain_model(brain).into();
+            assert!(admitted(&worker, true, false, false));
+            assert!(!admitted(&worker, false, false, false));
+            assert!(!admitted(&worker, true, true, false));
+            assert!(!admitted(&worker, true, false, true));
+            // A brain never runs under the name of the other one's model.
+            let mut swapped = worker.clone();
+            swapped.env[1].1 = native_agent::hosted::brain_model(match brain {
+                Brain::QwenOmni => Brain::GeminiLive,
+                Brain::GeminiLive => Brain::QwenOmni,
+            })
+            .into();
+            assert!(!admitted(&swapped, true, false, false));
+            refusal(worker, name);
+        }
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]

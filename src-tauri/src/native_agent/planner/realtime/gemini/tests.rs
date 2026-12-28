@@ -1,0 +1,216 @@
+//! A server of prepared messages. No socket, key or microphone.
+use super::*;
+use crate::native_agent::planner::Conversation;
+use std::{cell::RefCell, collections::VecDeque, sync::atomic::Ordering};
+
+struct Fake<'a> {
+    endpoint: Endpoint,
+    received: VecDeque<String>,
+    sent: &'a RefCell<Vec<String>>,
+    /// The task stops as this many messages are left.
+    stop_at: Option<(usize, &'a AtomicBool)>,
+}
+
+impl Transport for Fake<'_> {
+    fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    fn send(&mut self, text: &str, _: Instant) -> Result<(), TransportFault> {
+        self.sent.borrow_mut().push(text.into());
+        Ok(())
+    }
+
+    fn recv(&mut self, _: Instant) -> Result<Option<String>, TransportFault> {
+        if let Some((_, stop)) = self.stop_at.filter(|(left, _)| *left == self.received.len()) {
+            stop.store(true, Ordering::Release);
+        }
+        self.received.pop_front().map(Some).ok_or(TransportFault::Closed)
+    }
+
+    fn close(&mut self) {
+        self.received.clear();
+    }
+}
+
+const READY: &str = r#"{"setupComplete":{}}"#;
+const DONE: &str = r#"{"serverContent":{"turnComplete":true}}"#;
+const BILL: &str =
+    r#"{"usageMetadata":{"promptTokenCount":1000,"promptTokensDetails":[{"modality":"TEXT","tokenCount":1000}]}}"#;
+
+fn call(args: Value) -> String {
+    json!({"toolCall":{"functionCalls":[{"id":"c","name":ANSWER,"args":args}]}}).to_string()
+}
+
+fn said(text: &str) -> String {
+    call(json!({"json":text}))
+}
+
+struct Run {
+    result: Result<Turn, &'static str>,
+    sent: Vec<Value>,
+}
+
+fn run(messages: &[&str], budget: &mut Budget, stop_at: Option<usize>) -> Run {
+    let body = Conversation::new("inspect A").unwrap().request(MODEL, None).unwrap();
+    with(Request::Json(body), Endpoint::gemini(), messages, budget, stop_at)
+}
+
+fn with(body: Request, endpoint: Endpoint, messages: &[&str], budget: &mut Budget, stop_at: Option<usize>) -> Run {
+    let (stop, sent) = (AtomicBool::new(false), RefCell::default());
+    let window = Window {
+        stop: &stop,
+        until: Instant::now() + Duration::from_secs(5),
+    };
+    let socket = Fake {
+        endpoint,
+        received: messages.iter().map(|text| (*text).into()).collect(),
+        sent: &sent,
+        stop_at: stop_at.map(|left| (left, &stop)),
+    };
+    let result = exchange(body, window, socket, budget, "protected phrase");
+    let sent = sent
+        .into_inner()
+        .iter()
+        .map(|wire| serde_json::from_str(wire).unwrap())
+        .collect();
+    Run { result, sent }
+}
+
+#[test]
+fn the_answer_is_the_argument_of_one_call_and_the_task_goes_out_after_the_setup() {
+    let mut budget = Budget::new(1.0);
+    let speech = r#"{"serverContent":{"modelTurn":{"parts":[{"text":"{\"done\":\"spoken\"}"}]}}}"#;
+    let action = said(r#"{"action":{"version":1,"kind":"read","app":"A"}}"#);
+    let Run { result, sent } = run(&[READY, speech, &action, BILL, DONE], &mut budget, None);
+    assert!(matches!(result, Ok(Turn::Action(read)) if read["kind"] == "read" && read["app"] == "A"));
+    assert_eq!(budget.spent(), 0.00075);
+    assert_eq!(sent.len(), 4);
+    let setup = &sent[0]["setup"];
+    assert_eq!(setup["model"], "models/gemini-4-live");
+    let rules = setup["systemInstruction"]["parts"][0]["text"].as_str().unwrap();
+    assert!(rules.ends_with(CALL) && !rules.contains("inspect A"));
+    assert_eq!(setup["tools"][0]["functionDeclarations"].as_array().unwrap().len(), 1);
+    assert!(sent[1]["realtimeInput"]["activityStart"].is_object());
+    let input: Value = serde_json::from_str(sent[2]["realtimeInput"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(input, json!({"goal":"inspect A","recent_steps":[]}));
+    assert!(sent[3]["realtimeInput"]["activityEnd"].is_object());
+    // Nothing but text went out, and the key is in no message.
+    let all = json!(sent).to_string();
+    assert!(!all.contains("audio\"") && !all.contains("video") && !all.contains("protected phrase"));
+}
+
+#[test]
+fn guide_and_dry_answers_use_the_same_decoders_as_other_hosted_models() {
+    let body = |goal: &str| Conversation::new(goal).unwrap().request(MODEL, None).unwrap();
+    let mut budget = Budget::new(1.0);
+    let plan = said(r#"{"plan":[{"version":1,"kind":"read","app":"A"},{"version":1,"kind":"read","app":"B"}]}"#);
+    let steps = said(r#"{"app":"A","guide":[{"kind":"click","target":"File"},{"kind":"review"}]}"#);
+    let dry = with(
+        Request::Dry(body("Plan it")),
+        Endpoint::gemini(),
+        &[READY, &plan, DONE],
+        &mut budget,
+        None,
+    );
+    let guide = with(
+        Request::Guide(body("Show me"), Some("A".into())),
+        Endpoint::gemini(),
+        &[READY, &steps, DONE],
+        &mut budget,
+        None,
+    );
+    let read = with(
+        Request::Dry(body("Plan it")),
+        Endpoint::gemini(),
+        &[
+            READY,
+            &said(r#"{"action":{"version":1,"kind":"read","app":"A"}}"#),
+            DONE,
+        ],
+        &mut budget,
+        None,
+    );
+    assert!(read.result.is_err(), "a dry run cannot ask for the desktop");
+    let shown = [dry.result, guide.result].map(|result| match result {
+        Ok(Turn::DryPlan(steps) | Turn::GuidePlan(steps)) => steps.len(),
+        _ => 0,
+    });
+    assert_eq!(shown, [2, 2]);
+}
+
+#[test]
+fn speech_other_calls_and_unsafe_answers_are_refused_and_still_billed() {
+    let other = json!({"toolCall":{"functionCalls":[{"id":"c","name":"shell","args":{"json":"{}"}}]}}).to_string();
+    let good = said(r#"{"done":"ok"}"#);
+    let two = json!({"toolCall":{"functionCalls":[
+        {"id":"a","name":ANSWER,"args":{"json":"{\"done\":\"ok\"}"}},
+        {"id":"b","name":ANSWER,"args":{"json":"{\"done\":\"ok\"}"}}]}})
+    .to_string();
+    let large = said(&format!(r#"{{"done":"{}"}}"#, "x".repeat(MAX_FRAME)));
+    let secret = said(r#"{"done":"protected\u0020phrase"}"#);
+    for reply in [
+        vec![r#"{"serverContent":{"outputTranscription":{"text":"{\"done\":\"spoken\"}"}}}"#],
+        vec![&other],
+        vec![&two],
+        vec![&good, &good],
+        vec![&large],
+        vec![&secret],
+        vec![&call(json!({"json":"{\"done\":\"ok\"}","more":1}))],
+        vec![&call(json!({"json":{"done":"ok"}}))],
+        vec![&call(json!(null))],
+        vec![&said(r#"{"done":"one","done":"two"}"#)],
+        vec![&said(r#"{"action":{"version":1,"kind":"shell","app":"A"}}"#)],
+        vec![&good, r#"{"toolCallCancellation":{"ids":["c"]}}"#],
+        vec![&good, r#"{"serverContent":{"interrupted":true}}"#],
+        vec!["not json"],
+    ] {
+        let mut budget = Budget::new(1.0);
+        let messages: Vec<&str> = [READY].into_iter().chain(reply.iter().copied()).chain([DONE]).collect();
+        let run = run(&messages, &mut budget, None);
+        assert!(matches!(run.result, Err(INVALID)), "{reply:?}");
+        assert_eq!(budget.spent(), UNREPORTED_USD, "{reply:?}");
+    }
+    let mut budget = Budget::new(1.0);
+    assert!(matches!(
+        run(&[READY, r#"{"error":{"message":"protected"}}"#], &mut budget, None).result,
+        Err(UNAVAILABLE)
+    ));
+    // A server that closes after the call but before its bill gives no answer: it may have ended badly.
+    assert!(run(&[READY, &good], &mut budget, None).result.is_err());
+}
+
+#[test]
+fn a_refused_setup_or_a_stop_before_it_discloses_nothing_and_costs_nothing() {
+    for (messages, stop_at) in [
+        (vec![r#"{"error":{"code":1007}}"#], None),
+        (vec![], None),
+        (vec![r#"{"unknown":1}"#; SETUP_MESSAGES + 1], None),
+        (vec![READY, DONE], Some(2)),
+        (vec![READY, DONE], Some(1)),
+    ] {
+        let mut budget = Budget::new(1.0);
+        let run = run(&messages, &mut budget, stop_at);
+        assert!(run.result.is_err());
+        if stop_at != Some(1) {
+            assert_eq!(run.sent.len(), 1);
+            assert_eq!(budget.spent(), 0.0);
+            assert!(!json!(run.sent).to_string().contains("inspect A"));
+        } else {
+            // Stopped while it waited for the reply. The request may be billed, so it counts.
+            assert_eq!(budget.spent(), UNREPORTED_USD);
+        }
+    }
+    // The cap, another service and another model are refused before anything is sent.
+    let good = said(r#"{"done":"ok"}"#);
+    let refused = run(&[READY, &good, DONE], &mut Budget::new(0.0), None);
+    assert!(matches!(refused.result, Err(CAPPED)) && refused.sent.is_empty());
+    let body = |model| Request::Json(Conversation::new("inspect A").unwrap().request(model, None).unwrap());
+    for (body, endpoint) in [
+        (body(MODEL), Endpoint::openai()),
+        (body(QWEN_MODEL), Endpoint::gemini()),
+    ] {
+        let refused = with(body, endpoint, &[READY, &good, DONE], &mut Budget::new(1.0), None);
+        assert!(matches!(refused.result, Err(INVALID)) && refused.sent.is_empty());
+    }
+}

@@ -1,11 +1,7 @@
-//! Only an explicit Qwen task-model selection can start this worker.
+//! Only an explicit choice of Qwen Omni or Streaming as the task model can start this worker.
 //! Never borrow a saved chat, voice or decision-model credential.
 use super::{Invocation, Path, Settings, Value};
-use crate::{
-    brain::Brain,
-    native_agent::{self, reply},
-    realtime::brain::QWEN_MODEL,
-};
+use crate::native_agent::{self, hosted::brain_model, reply};
 
 pub(super) fn select(
     dir: &Path,
@@ -15,10 +11,11 @@ pub(super) fn select(
     fake: bool,
     live: bool,
 ) -> Option<Invocation> {
+    // None in Private mode.
+    let brain = settings.brain()?;
     if fake
         || live
         || settings.model.is_demo()
-        || settings.brain() != Some(Brain::QwenOmni)
         || !settings.pause_on_input
         || settings.private_mode
         || settings.background_input
@@ -35,8 +32,8 @@ pub(super) fn select(
         cwd: dir.to_owned(),
         args: vec!["--native-agent".into(), "--realtime-bar".into()],
         env: vec![
-            ("VAYUN_PROVIDER".into(), Brain::QwenOmni.id().into()),
-            ("VAYUN_MODEL".into(), QWEN_MODEL.into()),
+            ("VAYUN_PROVIDER".into(), brain.id().into()),
+            ("VAYUN_MODEL".into(), brain_model(brain).into()),
         ],
     };
     launch.args.extend(mode.flag().map(str::to_owned));
@@ -108,7 +105,6 @@ mod tests {
             "interrupt",
             "approval",
             "early",
-            "gemini",
             "chat",
             "demo",
         ] {
@@ -121,7 +117,6 @@ mod tests {
                 "interrupt" => s.pause_on_input = false,
                 "approval" => s.voice_approvals = true,
                 "early" => s.early_start = true,
-                "gemini" => s.task_model = TaskModel::GeminiLive,
                 "chat" => s.task_model = TaskModel::Configured,
                 _ => s.model = ModelRef::parse("demo/scripted").unwrap(),
             }
@@ -147,5 +142,53 @@ mod tests {
         settings.mode = OverlayMode::Act;
         settings.language = Language::Auto;
         assert!(choose(&settings, &command).is_none());
+    }
+
+    #[test]
+    fn streaming_runs_a_typed_request_and_no_mcp_task_or_private_one() {
+        let mut settings = Settings {
+            task_model: TaskModel::GeminiLive,
+            model: ModelRef::parse("openai/chosen").unwrap(),
+            ..Settings::default()
+        };
+        let choose = |s: &Settings, msg: &Value| select(Path::new(""), s, msg, None, false, false);
+        for (mode, name, flags) in [
+            (OverlayMode::Act, "act", &["--native-agent", "--realtime-bar"][..]),
+            (
+                OverlayMode::Guide,
+                "guide",
+                &["--native-agent", "--realtime-bar", "--hosted-guide"],
+            ),
+            (
+                OverlayMode::Dry,
+                "dry",
+                &["--native-agent", "--realtime-bar", "--hosted-dry"],
+            ),
+        ] {
+            settings.mode = mode;
+            let command = json!({"dir":"command","type":"start","mode":name,"task":"t","text":"Check A",
+                "ui":["confirm_picture"]});
+            let worker = choose(&settings, &command).unwrap();
+            assert_eq!(worker.args, flags);
+            // The configured chat model and its key have no part in it.
+            assert_eq!(
+                worker.env,
+                [
+                    ("VAYUN_PROVIDER".to_owned(), "gemini-live".to_owned()),
+                    ("VAYUN_MODEL".to_owned(), "gemini-4-live".to_owned())
+                ]
+            );
+            assert!(native_agent::supports_cloud(&worker));
+            for change in [
+                (|s| s.private_mode = true) as fn(&mut Settings),
+                |s| s.voice_on = Some(true),
+                |s| s.early_start = true,
+                |s| s.background_input = true,
+            ] {
+                let mut other = settings.clone();
+                change(&mut other);
+                assert!(choose(&other, &command).is_none());
+            }
+        }
     }
 }

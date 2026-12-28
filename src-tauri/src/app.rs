@@ -1556,7 +1556,10 @@ async fn brain_status() -> BTreeMap<&'static str, crate::brain::Status> {
 #[tauri::command]
 fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key: String) -> Result<(), String> {
     // A new credential must never carry over a previous plan's consent.
-    if key_variable(&core.store.load().model.provider) == Some(variable.as_str()) && !key.trim().is_empty() {
+    let settings = core.store.load();
+    let used = key_variable(&settings.model.provider) == Some(variable.as_str())
+        || settings.brain().is_some_and(|brain| brain.needs().contains(&variable.as_str()));
+    if used && !key.trim().is_empty() {
         core.agent.cancel_cloud();
     }
     keys::store_key(&SystemVault, &variable, &key)?;

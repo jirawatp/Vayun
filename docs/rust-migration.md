@@ -326,9 +326,18 @@ Each worker checks cancellation again before using a result.
   [planner limits](../src-tauri/src/native_agent/planner/limits.rs).
   This uses the ordinary JSON action parser, read checks, input monitor
   and separate per-action approval. There are no provider tools.
-  The app shares one reported-usage budget across Qwen tasks until exit
+  The app shares one reported-usage budget across Qwen and Gemini Live tasks until exit
   (`VAYUN_BRAIN_CAP_USD`, default USD 3). An in-flight reply can overshoot
-  that limit, and an interrupted reply may lack a usage report.
+  that limit, and an interrupted reply may lack a usage report. A Gemini Live reply
+  without a report counts as USD 0.05.
+- **Streaming** takes the same typed requests through [Gemini Live](../src-tauri/src/native_agent/planner/realtime/gemini.rs)
+  when no voice is on. That model replies with speech only. So it returns its JSON as the argument of one declared
+  function, which runs nothing, and speech without that call is refused. This wire has run against prepared
+  messages only, never against Google.
+- `VAYUN_BRAIN=qwen4-local` (`chat_wire.py`) has no Rust route of its own. The app sets that variable itself, from
+  Settings, and never to this value, so only a bridge started by hand can use it. Its job, a model on this PC that sees
+  the window, is that of the [local visual planner](#local-visual-act-on-windows), with Ollama or
+  LM Studio. A custom server on this PC gets the text planner until custom servers can take pictures.
 
 - [Voice](../native/realtime/src/voice.rs) handles
   manual speech turns, 16 to 24 kHz conversion, one optional picture
