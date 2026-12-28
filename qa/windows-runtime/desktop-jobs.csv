@@ -1,0 +1,4 @@
+local_time,suite,state,elapsed_s,job_processes,job_cpu_s,job_peak_mib,free_mib,commit_mib,limit_mib,system_processes,system_threads,system_handles
+2026-12-28T07:49:13,win-credits,passed,2.7,1,2.52,145.8,30091,24863,58237,375,5919,188499
+2026-12-28T07:52:54,win-desktop,passed,187.7,2,181.55,1630.7,29417,25269,58237,372,5932,189057
+2026-12-28T07:54:35,win-payload,passed,67.0,1,23.33,327.0,29194,25728,58237,373,5952,188242

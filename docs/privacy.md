@@ -546,7 +546,9 @@ model downloads and user settings in place. It uses no network connection.
 
 The Windows build omits three dependencies of the unused Milvus store.
 The development migration retained matching generated copies and a hash
-inventory under `build/deps-archive-20261228`. Offline import checks use
+inventory under `build/deps-archive-20261228`. The previous development
+binary and its bundled notices were backed up under
+`build/background/desktop-original`. Offline import checks use
 a temporary profile and dummy driver connection. Only synthetic results
 and timing data go to `build/background`. No installed files, user
 databases or saved tasks are moved.

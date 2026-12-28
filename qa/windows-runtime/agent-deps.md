@@ -71,14 +71,44 @@ app. No installation or default agent switch was made.
 
 ## Installed baseline
 
-The [unpacked file inventory](agent-deps-size.json) covered known bridge
-files, the bundled runtime, native speech, vision and driver files.
-Across **all** changes since the installed `07b38d43` build, these files
-fell from 513,444,569 to 444,581,522 bytes (65.67 MiB less).
+### Desktop rebuilt at d5a88c85
+
+The [final desktop inventory](desktop-size.json) supersedes the intermediate
+size comparison. The known unpacked files totaled **444,642,201 bytes**
+against 513,444,569 bytes installed, down 68,802,368 bytes (65.62 MiB,
+13.40%). The desktop executable itself grew from 13,570,560 to
+14,238,720 bytes. The runtime and other bundled files account for the
+net reduction. This measures disk space only. It does not establish a
+reduction in working memory.
+
+[Job receipts](desktop-jobs.csv) show the release build peaked at
+1,630.7 MiB of job commit under the same hard cap. The generated third-party
+credits cover 276 Rust packages, two npm packages and 108 Python
+distributions. The 98 Python files are first-party source modules, a
+different count. The existing generated app and license file were backed
+up under `build/background/desktop-original`.
+
+`scripts/build-windows-app.ps1 -WithRuntime -NativeDrive` completed the
+TypeScript check, Vite build, release compilation, native helper checks
+and Windows binary path audit without bundling an installer. All 98
+staged sources and the speech DLL matched their tested inputs. The license
+file matched the regenerated notices. The new desktop SHA-256 is
+`92905E7DA89DF69E0D97B33351EA918481484F4D868704819BFFB50530A6E759`.
+The inventory and packaged runtime checks were repeated on this build.
+No installation, desktop launch or live model call was performed.
+
+### Intermediate inventory
+
+The [intermediate inventory](agent-deps-size.json) covered known bridge
+files, the bundled runtime, native speech, vision and driver files,
+both application executables and legal notices. At this point the staged
+desktop binary and legal notices still came from an earlier build.
+The measured files fell from 513,444,569 bytes on installed `07b38d43`
+to 444,581,522 bytes in that intermediate staging folder (65.67 MiB less).
 The three omitted dependencies account for 48.25 MiB of that total.
 The installed application still has 108 first-party Python files, and
-the candidate has 98. No app or installer executable is included in
-this size claim.
+the candidate has 98. This is an unpacked file comparison, excluding
+the compressed installer.
 
 The initial inventory invocation rejected relative paths. The check with
 absolute paths passed using `python -I -B qa/compare_windows_runtime.py
