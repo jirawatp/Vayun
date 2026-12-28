@@ -40,7 +40,8 @@ const readHistory = async (): Promise<HistoryItem[]> =>
   inTauri() ? ((await tauriShell.invoke("list_history")) as HistoryItem[]) : fakeHistory(Date.now());
 
 /** Cloud voice has no audio device on Linux yet (until it is checked on real hardware), nor in the browser preview. */
-const voiceSetupOn = (platform: string): VoiceSetupApi | null => (["", "linux"].includes(platform) ? null : tauriVoiceSetup);
+const voiceSetupOn = (platform: string): VoiceSetupApi | null =>
+  ["", "linux"].includes(platform) ? null : { ...tauriVoiceSetup, windows: platform === "windows" };
 
 const voiceOnOpen = async (platform: string): Promise<VoiceProvider | null> =>
   voiceSetupOn(platform) === null ? null : ((await tauriShell.invoke("voice_on_open")) as VoiceProvider | null);

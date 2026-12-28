@@ -37,6 +37,7 @@ impl<F: Fn(String)> Engine<F> {
         if now < until {
             return;
         }
+        self.controls.drop_question();
         let mut task = self.task.take().unwrap();
         if task.drive() {
             // A Drive approval belongs to one pending step. Discard its

@@ -106,8 +106,9 @@ fn text_handoff_denies_other_origins_extra_fields_and_replayed_authority() {
         if change["type"] == "answer" {
             change["id"] = prompt["id"].clone();
         }
-        // The switches for input grant nothing. The task waits, unanswered.
-        let kept = change["type"] == "input_settings";
+        // The switches for input grant nothing, and neither does a change that
+        // is not the bar's own form. The task waits, unanswered.
+        let kept = matches!(change["type"].as_str(), Some("input_settings" | "follow_up"));
         e.accept(change, &flag);
         assert_eq!(
             events.take().last().unwrap()["type"],

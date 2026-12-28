@@ -36,6 +36,8 @@ mod directory;
 mod elements;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod graphics;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod hosted;
 mod input;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod observer;

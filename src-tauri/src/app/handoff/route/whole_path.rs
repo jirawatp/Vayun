@@ -62,6 +62,7 @@ fn agent(saved: &Settings) -> (Agent, mpsc::Receiver<String>) {
             command,
             pending,
             fake: false,
+            voiced: false,
             var: &|_| None,
         };
         super::choose(&ask, pick)

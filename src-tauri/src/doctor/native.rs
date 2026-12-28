@@ -20,6 +20,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 const VERIFY: &str = "Run --doctor without VAYUN_NATIVE_DOCTOR to check runtime imports.";
+const CLOUD_VOICE: &str = "Cloud voice: keys and speech models were not checked. It needs two models on this computer, the speech detector and the recognizer of spoken commands. Voice setup in Settings downloads both.";
 const INVALID_MODEL: &str = "Choose a valid provider and model in Settings → Models.";
 const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or set VAYUN_API_BASE.";
 const BAD_ADDRESS: &str = "Check the custom model server address. Use HTTPS outside this computer.";
@@ -137,12 +138,28 @@ fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::Os
 }
 
 pub(super) fn local_capability() -> Line {
-    line(
-        "local_model",
-        Status::Warn,
-        "Fast local model: /locate requires local setup. /locate-click and /watch_and_click require separate opt-ins and approval.".into(),
-        None,
-    )
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let on = crate::native_agent::locator::switches();
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let on = [false; 3];
+    capability(on)
+}
+
+/// Says what the launcher switched on: the search, its one click and repeated
+/// clicks. It stays a warning, because nothing here looks for the files.
+fn capability([search, click, repeat]: [bool; 3]) -> Line {
+    let text = if !search {
+        "off. /locate and the assistant's locate tool need VAYUN_NATIVE_LOCATOR=1 and the model's files.".into()
+    } else {
+        let state = |on: bool| if on { "on" } else { "off" };
+        format!(
+            "locate is switched on, /locate-click is {}, watch_and_click is {}. \
+             The model's files are checked when a search starts, and every search and click is asked first.",
+            state(click),
+            state(repeat)
+        )
+    };
+    line("local_model", Status::Warn, format!("Fast local model: {text}"), None)
 }
 
 enum Evidence {
@@ -270,12 +287,12 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         local,
     ];
     if native {
-        checks.push(line(
-            "cloud_voice",
-            Status::Warn,
-            crate::voice_setup::CLOUD_UNAVAILABLE.into(),
-            None,
-        ));
+        let voice = if crate::voice_setup::cloud_available(crate::settings::VoiceSource::OpenAi) {
+            CLOUD_VOICE
+        } else {
+            crate::voice_setup::CLOUD_UNAVAILABLE
+        };
+        checks.push(line("cloud_voice", Status::Warn, voice.into(), None));
     }
     if let Some(problem) = problem {
         checks.push(problem);
@@ -434,6 +451,32 @@ mod tests {
             }
         });
         (lines, calls)
+    }
+
+    #[test]
+    fn the_local_model_line_names_what_is_switched_on_and_never_claims_that_it_works() {
+        for (on, words) in [
+            ([false; 3], &["off.", "VAYUN_NATIVE_LOCATOR=1"][..]),
+            (
+                [true, false, false],
+                &[
+                    "locate is switched on",
+                    "/locate-click is off",
+                    "watch_and_click is off",
+                ],
+            ),
+            ([true, true, false], &["/locate-click is on", "watch_and_click is off"]),
+            (
+                [true, false, true],
+                &["/locate-click is off", "watch_and_click is on", "asked first"],
+            ),
+        ] {
+            let row = capability(on);
+            assert!(row.status == Status::Warn && row.name == "local_model" && row.fix.is_none());
+            for word in words {
+                assert!(row.text.contains(word), "{on:?} {word} {}", row.text);
+            }
+        }
     }
 
     #[test]

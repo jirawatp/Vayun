@@ -6,6 +6,12 @@
 
 /** What the overlay turned cloud voice off for: its switch, the overlay closing, Private mode, going away, or no connection. */
 export type VoiceOffWhy = "switch" | "overlay_closed" | "private" | "closing" | "not_connected";
+/**
+ * Why the overlay did not do what voice asked: `look`, the question must be read in the panel first; `busy`, a change
+ * is still on its way; `gone`, that question or task is no longer there to answer or change; `off`, voice may not do
+ * this now (its Settings switch is off, or Private mode).
+ */
+export type VoiceRefusal = "look" | "busy" | "gone" | "off";
 
 /** The agent's mode, as the bridge takes it. */
 export type Mode = "act" | "dry" | "guide";
@@ -173,6 +179,9 @@ export type AgentCommand =
   | { type: "set_live_voice"; on: false; why: VoiceOffWhy }
   /** Drops the request cloud voice queued to start when the task ends. */
   | { type: "voice_queue_cancel" }
+  /** The overlay did not do what a `voice_answer` or `voice_steer` asked, so that voice can say why at once. */
+  | { type: "voice_refused"; task: string; what: "answer"; id: string; why: VoiceRefusal }
+  | { type: "voice_refused"; task: string; what: "steer"; why: Exclude<VoiceRefusal, "look"> }
   /** The speaker button: off, Cloud voice still listens and says things on screen only. */
   | { type: "voice_sound"; on: boolean }
   | ({

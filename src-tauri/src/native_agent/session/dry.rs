@@ -39,11 +39,14 @@ impl<F: Fn(String)> Engine<F> {
             _ => return None,
         };
         if self.dry_handoff {
-            if recap || task.notes.is_some() || task.changes.needs_consent() {
+            if recap || task.notes.is_some() {
                 return None;
             }
+            let client = task
+                .changes
+                .client("MCP can see the step titles and the requesting client receives the answer or summary.");
             return Some(format!(
-                "Send this MCP request to {model} on this PC for one dry run? The service may retain or forward the text. MCP can see the step titles and the requesting client receives the answer or summary. No desktop access or input.{}",
+                "Send this MCP request to {model} on this PC for one dry run? The service may retain or forward the text. {client} No desktop access or input.{}",
                 self.only_app()
             ));
         }

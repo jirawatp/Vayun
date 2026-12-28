@@ -5,6 +5,7 @@ import { decisionPicker } from "../src/settings/decisionPicker";
 import { thai } from "../src/settings/settingsCopy";
 import type { AppNotes, BrainId, BrainStatus, HistoryItem, KeyStatus, LocalModelStatus, Settings, SettingsApi, UpdateStatus } from "../src/settings/api";
 import { createSettingsView, type SettingsView } from "../src/settings/settingsView";
+import { FULL_REACH, TALK_ONLY, type VoiceReach } from "../src/ui/voiceReach";
 
 new Date(0).toLocaleString(); // The first call loads the locale's data: on a slow Windows runner that is longer than a test may take.
 
@@ -98,6 +99,13 @@ class FakeApi implements SettingsApi {
   async brainStatus() {
     if (this.brains instanceof Error) throw this.brains;
     return structuredClone(this.brains);
+  }
+  /** Asked on Windows only, with the saved voice. */
+  reach: () => Promise<VoiceReach> = async () => TALK_ONLY;
+  reachAsked: (string | null)[] = [];
+  voiceReach(source: Settings["voiceSource"]) {
+    this.reachAsked.push(source);
+    return this.reach();
   }
   update: UpdateStatus = { current: "0.1.0", available: null };
   opened = 0;
@@ -736,6 +744,20 @@ describe("how tasks run", () => {
       await open("models");
       expect(note()).toContain(said);
     }
+    expect(note()).toContain("one session for both");
+  });
+
+  it("promises no voice for Streaming on Windows before the app can do it, and one session for both never", async () => {
+    api.os = "windows";
+    api.settings = { ...api.settings, taskModel: "gemini-live", voiceSource: "gemini" };
+    await open("models");
+    expect(note()).toBe("Type a task now.");
+    api.reach = async () => ({ tasks: true, early: false });
+    await open("models");
+    expect(note()).toContain("For voice, turn on Gemini");
+    api.settings = { ...api.settings, voiceSource: "openai" };
+    await open("models");
+    expect(note()).toBe("Your voice goes to OpenAI and your tasks to Google.");
   });
 
   it("is not offered on Linux, whose package cannot connect to it, and asks for no key there", async () => {
@@ -1237,6 +1259,7 @@ describe("privacy and safety", () => {
     expect(voice.checked).toBe(true);
     expect(root.textContent).toContain("“Okay” and “好的” leave the question open");
     expect(root.textContent).toContain("Voice can mishear you and cannot identify speakers");
+    expect(root.textContent).toContain("A question with a picture or a longer text must be read in the panel first");
     change(voice, false);
     await flush();
     expect(api.saved.at(-1)).toMatchObject({ voiceApprovals: false });
@@ -1255,6 +1278,88 @@ describe("privacy and safety", () => {
     change(byLabel("Start while I am still speaking (experimental)"), false);
     await flush();
     expect(api.saved.at(-1)).toEqual(DEFAULTS);
+  });
+
+  describe("what may be done by voice, on Windows", () => {
+    const APPROVE = "Approve confirmations by voice";
+    const EARLY = "Start while I am still speaking (experimental)";
+    const row = (label: string): HTMLElement => byLabel(label).closest("label") as HTMLElement;
+    const heading = (): boolean => !(row(APPROVE).closest("section") as HTMLElement).hidden;
+    const shown = (): string[] => [APPROVE, EARLY].filter((label) => !row(label).hidden && heading());
+    beforeEach(() => {
+      api.os = "windows";
+      api.settings = { ...DEFAULTS, voiceApprovals: false, voiceSource: "qwen" };
+    });
+
+    it("offers neither switch, nor their heading, where nothing is promised or the app cannot say", async () => {
+      await open("privacy");
+      expect(shown()).toEqual([]);
+      expect(heading()).toBe(false);
+      expect(api.reachAsked).toEqual(["qwen"]);
+      api.reach = async () => { throw new Error("no answer"); };
+      await open("privacy");
+      expect(shown()).toEqual([]);
+    });
+
+    it("shows the rest of the page while the answer is out", async () => {
+      let answer: (reach: VoiceReach) => void = () => {};
+      api.reach = () => new Promise((done) => (answer = done));
+      await open("privacy");
+      expect(byLabel<HTMLInputElement>("Ask before every click or keystroke").disabled).toBe(false);
+      expect(shown()).toEqual([]);
+      answer({ tasks: true, early: false });
+      await flush();
+      expect(shown()).toEqual([APPROVE]);
+      expect(row(APPROVE).textContent).toContain("must be read in the panel first");
+    });
+
+    it("offers both once the build can do both", async () => {
+      api.reach = async () => FULL_REACH;
+      await open("privacy");
+      expect(shown()).toEqual([APPROVE, EARLY]);
+      expect(row(EARLY).textContent).toContain("half-heard");
+    });
+
+    it("keeps the warning of early starting where it is on and the app has not said that it does nothing", async () => {
+      api.settings = { ...api.settings, earlyStart: true };
+      api.reach = async () => ({ tasks: true, early: false });
+      await open("privacy");
+      expect(shown()).toEqual([APPROVE, EARLY]);
+      expect(row(EARLY).textContent).toContain("half-heard");
+    });
+
+    it("keeps one that is on, says that it does nothing, and lets it be turned off", async () => {
+      api.settings = { ...api.settings, voiceApprovals: true };
+      await open("privacy");
+      expect(shown()).toEqual([APPROVE]);
+      expect(row(APPROVE).textContent).toContain("Cloud voice cannot do this on this computer now");
+      expect(row(APPROVE).textContent).not.toContain("to approve");
+      change(byLabel(APPROVE), false);
+      await flush();
+      expect(api.saved.at(-1)).toMatchObject({ voiceApprovals: false });
+    });
+  });
+
+  it.each(["mac", "linux"] as const)("offers what may be done by voice on %s without asking the app", async (platform) => {
+    api.os = platform;
+    await open("privacy");
+    expect(byLabel("Approve confirmations by voice").closest("label")?.hidden).toBe(false);
+    expect(byLabel("Start while I am still speaking (experimental)").closest("label")?.hidden).toBe(false);
+    await view.show("models");
+    expect(api.reachAsked).toEqual([]);
+  });
+
+  it("says in Thai what must be read before a spoken yes", async () => {
+    localStorage.setItem("vayun.settings.language", "th");
+    try {
+      await open("privacy");
+      expect(text()).toContain("คำถามที่มีภาพหรือข้อความยาวต้องอ่านในแผงก่อน");
+      api.os = "windows";
+      await open("privacy");
+      expect(byLabel("ยืนยันด้วยเสียง").closest("label")?.textContent).toContain("ตอนนี้เสียงบนคลาวด์ยังทำแบบนี้ในเครื่องนี้ไม่ได้");
+    } finally {
+      localStorage.removeItem("vayun.settings.language");
+    }
   });
 
   it("lets Windows users opt into background input independently of pausing for their own input", async () => {

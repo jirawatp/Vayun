@@ -106,7 +106,7 @@ fn unscaled(size: [u32; 2]) -> [u32; 2] {
 
 /// What the numbers of a point count, for a window's picture as the driver took it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Points {
+pub(super) enum Points {
     Pixels,
     /// Realtime models point on a grid of 0 to 1000, as in live_brain.py.
     Grid([u32; 2]),
@@ -116,7 +116,7 @@ enum Points {
 
 impl Points {
     /// The window picture's pixel. None outside the picture: the model then meant something else.
-    fn there(self, at: u64, axis: usize) -> Option<u64> {
+    pub(super) fn there(self, at: u64, axis: usize) -> Option<u64> {
         match self {
             Self::Pixels => Some(at),
             Self::Grid(size) => (at <= 1000).then(|| pixel(at, size[axis])),
@@ -178,6 +178,35 @@ impl Sight {
     /// The pixels of the picture that goes with the next request.
     pub(super) fn size(&self) -> Option<[u32; 2]> {
         self.size
+    }
+
+    /// How this model counts the points of a window's picture, and the size it gets it in.
+    fn points(&self, source: [u32; 2]) -> (Points, [u32; 2]) {
+        let sent = if self.anthropic { unscaled(source) } else { source };
+        if self.grid {
+            (Points::Grid(source), sent)
+        } else if sent != source {
+            (Points::Scaled(Map { source, sent }), sent)
+        } else {
+            (Points::Pixels, sent)
+        }
+    }
+
+    /// A point of the window's picture in the words of an answer to this model.
+    pub(super) fn place(&self, at: [i32; 2], source: [u32; 2]) -> String {
+        let (points, [w, h]) = if self.on {
+            self.points(source)
+        } else {
+            (Points::Pixels, source)
+        };
+        let back = |axis: usize| points.back(u64::try_from(at[axis]).ok()?, axis);
+        let (Some(x), Some(y)) = (back(0), back(1)) else {
+            return "a point that cannot be told".into();
+        };
+        match points {
+            Points::Grid(_) => format!("({x}, {y}) on the 0 to 1000 grid of the app's latest picture"),
+            _ => format!("({x}, {y}) in the app's latest picture ({w}x{h} px)"),
+        }
     }
 
     /// After a 413 in an earlier turn.
@@ -501,13 +530,14 @@ impl Planner {
         let read = last
             .map(|step| &step["action"])
             .filter(|action| action["kind"] == "read");
-        let shown = match (read.and_then(|action| action["app"].as_str()), image) {
+        let mut shown = match (read.and_then(|action| action["app"].as_str()), image) {
             (None, None) => None,
             (Some(app), Some(image)) => {
                 let png = image.into_png(app)?;
                 let mut frame = visual::Frame::from_png(app, &png)?;
                 if guided.is_none() && !self.background && c.private_app.is_none() {
                     frame.capacity = self.batch_capacity(remaining);
+                    frame.tools = self.tools;
                 }
                 Some((png, frame))
             }
@@ -526,13 +556,10 @@ impl Planner {
         }
         let (mut points, mut fit) = (Points::Pixels, Fit::Same);
         if let Some((_, frame)) = &shown {
-            let source = frame.size();
-            let sent = if self.sight.anthropic { unscaled(source) } else { source };
-            if self.sight.grid {
-                points = Points::Grid(source);
-            } else if sent != source {
+            let sent;
+            (points, sent) = self.sight.points(frame.size());
+            if let Points::Scaled(_) = points {
                 fit = Fit::Longest(sent[0].max(sent[1]));
-                points = Points::Scaled(Map { source, sent });
             }
             if guided.is_none() && !self.sight.grid {
                 // The caption names the size of the window's picture, or none.
@@ -544,6 +571,10 @@ impl Planner {
         }
         if let Some((_, frame)) = shown.as_ref().filter(|(_, frame)| frame.capacity != 0) {
             rules = format!("{rules}\n{}", batch::rules(frame.capacity));
+        }
+        if let Some((_, frame)) = &mut shown {
+            frame.points = points;
+            rules.push_str(&frame.tools.rules());
         }
         let mut body = captions.clone();
         let system = match body.get_mut("system") {

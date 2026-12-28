@@ -9,6 +9,9 @@ pub(crate) const GUIDE: &str = "--hosted-guide";
 pub(crate) const DRY: &str = "--hosted-dry";
 /// Each approved read sends a picture of its window. The question about the model says so first.
 pub(crate) const PICTURES: &str = "--hosted-pictures";
+/// The model may propose the local search and repeated clicks of `locator`.
+/// Always the last one, and only for the person's own task in front.
+pub(crate) const TOOLS: &str = "--bar-locator";
 /// In its place for a model that takes none: each approved read sends the names, values and places of the window's
 /// controls. The same question says so.
 pub(crate) const CONTROLS: &str = "--hosted-controls";
@@ -82,6 +85,7 @@ pub(crate) struct Worker {
     pub(crate) controls: bool,
     /// The planner's profile in one background window, if it works in one.
     pub(crate) background: Option<&'static str>,
+    pub(crate) tools: bool,
     /// The person's saved language. An MCP task never carries it.
     pub(crate) language: Language,
 }
@@ -140,6 +144,13 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         }
         rest = &rest[1..];
     }
+    let tools = rest.last().is_some_and(|flag| flag == TOOLS);
+    if tools {
+        if origin.remote() || mode != Mode::Act || !pictures || background.is_some() {
+            return None;
+        }
+        rest = &rest[..rest.len() - 1];
+    }
     let language = match rest {
         [] => Language::Auto,
         [tag] if !origin.remote() => super::reply::tagged(tag)?,
@@ -151,8 +162,20 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         pictures,
         controls,
         background,
+        tools,
         language,
     })
+}
+
+/// Marks a worker that may use them, and leaves every other one alone.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_tools(mut launch: Invocation) -> Invocation {
+    launch.args.push(TOOLS.into());
+    // In Private mode the picked app is still among the arguments, and that is no such worker.
+    if worker(&super::profile(&launch)).is_none() {
+        launch.args.pop();
+    }
+    launch
 }
 
 /// The worker that Core picked, with pictures as in the bridge, where every task model gets them. What the
@@ -244,6 +267,7 @@ mod tests {
                 pictures: false,
                 controls: false,
                 background: None,
+                tools: false,
                 language: Language::Auto,
             })
         };
@@ -276,6 +300,15 @@ mod tests {
             &[base, "--cloud-handoff", PICTURES, GUIDE],
             &[base, "--cloud-handoff", PICTURES, PICTURES],
             &[base, "--cloud-bar", "--reply-language=th", PICTURES],
+            &[base, "--cloud-bar", TOOLS],
+            &[base, "--cloud-bar", TOOLS, PICTURES],
+            &[base, "--cloud-bar", PICTURES, TOOLS, TOOLS],
+            &[base, "--cloud-bar", PICTURES, TOOLS, "--reply-language=th"],
+            &[base, "--cloud-bar", GUIDE, PICTURES, TOOLS],
+            &[base, "--cloud-bar", DRY, TOOLS],
+            &[base, "--cloud-bar", PICTURES, background_drive::BAR, TOOLS],
+            &[base, "--cloud-handoff", PICTURES, TOOLS],
+            &[base, REALTIME_HANDOFF, PICTURES, TOOLS],
             &[base, CONTROLS],
             &[base, "--cloud-handoff", DRY, CONTROLS],
             &[base, "--cloud-handoff", CONTROLS, GUIDE],
@@ -365,6 +398,47 @@ mod tests {
                     assert_eq!(in_background(launch(&[base, marker, mode]), flag), None);
                 }
             }
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn only_the_persons_own_task_in_front_gets_the_local_tools() {
+        let base = "--native-agent";
+        let launch = |args: &[&str]| Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            env: Vec::new(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        };
+        for marker in ["--cloud-bar", "--realtime-bar"] {
+            for args in [
+                &[base, marker, PICTURES][..],
+                &[base, marker, PICTURES, "--reply-language=th"],
+                &[base, super::super::KEEP_ON, marker, PICTURES],
+            ] {
+                let marked = with_tools(launch(args));
+                assert_eq!(
+                    marked.args.split_last(),
+                    Some((&TOOLS.to_owned(), launch(args).args.as_slice()))
+                );
+                let found = worker(&super::super::profile(&marked)).unwrap();
+                assert!(found.tools && found.pictures && found.mode == Mode::Act);
+                assert_eq!(with_tools(marked.clone()).args, marked.args, "once is enough");
+            }
+        }
+        for args in [
+            &[base, "--cloud-bar"][..],
+            &[base, "--cloud-bar", GUIDE, PICTURES],
+            &[base, "--cloud-bar", DRY],
+            &[base, "--cloud-bar", PICTURES, background_drive::GESTURE_BAR],
+            &[base, "--cloud-bar", super::super::private_bar::APP, "Notes", PICTURES],
+            &[base, "--cloud-handoff", PICTURES],
+            &[base, REALTIME_HANDOFF, PICTURES],
+            &[base, "--local-act"],
+            &[base, "--fake"],
+        ] {
+            assert_eq!(with_tools(launch(args)).args, args);
         }
     }
 

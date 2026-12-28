@@ -67,6 +67,7 @@ enum Revoke {
 }
 
 /// These planners work for another program, which may not end a conversation.
+/// Only one that cannot control their task is in the way.
 fn silent_handoff(worker: &Worker) -> Option<&'static str> {
     if worker.checked_handoff() || worker.background_handoff() {
         Some("Stop voice before requesting a visual handoff.")
@@ -123,6 +124,25 @@ impl Worker {
 
     fn hosted_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if crate::native_agent::supports_cloud(&kind_of(config)))
+    }
+
+    /// A change of the running task without what this worker refused at the
+    /// start. Core cannot tell who runs the task when it adds notes or the
+    /// reply language. None: the line may go as it is.
+    fn change(&self, line: &str) -> Option<String> {
+        let refused: &[&str] = match self {
+            Self::Handoff(_) => &["notes", "front_app", "language"],
+            Self::UiLocal(config) if {
+                let config = profile(config);
+                crate::native_agent::follow_up_model(&config).is_none() && !crate::native_agent::supports_cloud(&config)
+            } => &["notes", "front_app"],
+            _ => return None,
+        };
+        let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+        let fields = command.as_object_mut()?;
+        let had = fields.len();
+        fields.retain(|key, _| !refused.contains(&key.as_str()));
+        (fields.len() < had).then(|| command.to_string())
     }
 }
 
@@ -257,12 +277,10 @@ pub struct Agent {
     tracker: Arc<Mutex<TaskTracker>>,
     running: Arc<Mutex<Option<Running>>>,
     pub(crate) duplex: Arc<crate::voice::duplex::Duplex>,
+    /// Cloud voice, or pause words without it. A task worker has nothing to
+    /// do with the microphone.
     #[cfg(all(windows, feature = "native-runtime"))]
     voice: voice_slot::Slot,
-    /// Set while the microphone listens for a running task's own pause words,
-    /// the only time a task worker has anything to do with it.
-    #[cfg(all(windows, feature = "native-runtime"))]
-    pause_words: Arc<AtomicBool>,
     /// Which bridge process is the current one; lines and exits from a replaced one are ignored.
     generation: Arc<AtomicU64>,
     /// Set when the bridge must be replaced once the task it is running is over.
@@ -287,8 +305,6 @@ impl Agent {
             duplex: Arc::default(),
             #[cfg(all(windows, feature = "native-runtime"))]
             voice: voice_slot::Slot::default(),
-            #[cfg(all(windows, feature = "native-runtime"))]
-            pause_words: Arc::default(),
             generation: Arc::new(AtomicU64::new(0)),
             stale: AtomicBool::new(false),
             exit_hook: Arc::new(Mutex::new(None)),
@@ -395,6 +411,18 @@ impl Agent {
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"Another task is running","detail":"nothing changed"})
                     .to_string(),
+                );
+            }
+            return;
+        }
+        // Only the person at this computer changes a task that runs.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if remote && kind == "follow_up" && command["steer"] == true {
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                // Not to voice, which would take it for the person's own.
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
                 );
             }
             return;
@@ -520,7 +548,7 @@ impl Agent {
         let replacing = idle && self.stale.swap(false, Ordering::SeqCst);
         // Replacing a stale worker clears pending voice state. It must
         // not make a Drive or Dry request during voice startup look silent.
-        let was_live = replacing && self.duplex.requested_or_active();
+        let was_live = replacing && self.deaf_voice();
         if replacing {
             self.replace(opening);
         }
@@ -532,7 +560,7 @@ impl Agent {
                     && ["early", "background", "steer"]
                         .iter()
                         .all(|key| command.get(*key).is_none_or(|v| v == false));
-                let live = was_live || self.duplex.requested_or_active();
+                let live = was_live || self.deaf_voice();
                 select(DriveCall { plain, live }).map(Worker::Drive)
             }),
             "start" | "follow_up" if route && !remote && command["dir"] == "command" => {
@@ -809,6 +837,9 @@ impl Agent {
             isolated = without_saved_context(line);
             // Invalid encodings retain the original line for rejection.
             isolated.as_deref().unwrap_or(line)
+        } else if !idle && kind == "follow_up" && command["steer"] == true {
+            isolated = running.as_ref().and_then(|active| active.worker.change(line));
+            isolated.as_deref().unwrap_or(line)
         } else {
             line
         };
@@ -1022,20 +1053,22 @@ impl Agent {
         } else {
             self.duplex.stop()
         };
-        // A conversation has its own slot. Only pause words end with the task.
+        // A conversation has its own slot and goes on with the next worker.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let lost = !opening && self.pause_words.swap(false, Ordering::SeqCst) && self.duplex.stop();
+        let (_, lost) = (opening, false);
         if lost {
             (self.sink)(VOICE_LOST.to_owned());
         }
         self.stale.store(false, Ordering::SeqCst);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.voice.seat.lock().unwrap().no_worker();
         *self.running.lock().unwrap() = None;
     }
 
     /// What the Agent itself says of a task goes where the worker's lines go.
     fn report(&self, event: String) {
         #[cfg(all(windows, feature = "native-runtime"))]
-        self.voice.tee()(&event);
+        self.voice.tee(true)(&event);
         (self.sink)(event);
     }
 
@@ -1067,6 +1100,23 @@ impl Agent {
         }
     }
 
+    /// Voice that is on or starting and cannot hear "stop" for a task.
+    fn deaf_voice(&self) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.voice.controls_tasks() {
+            return false;
+        }
+        self.duplex.requested_or_active()
+    }
+
+    /// The conversation gets the worker before the worker gets its first line,
+    /// so no task can begin unseen.
+    fn seated(&self, backend: crate::native_agent::Backend) -> Box<dyn AgentBackend> {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.voice.seat.lock().unwrap().worker(backend.control());
+        Box::new(backend)
+    }
+
     fn spawn(&self, worker: Worker, process: impl FnOnce() -> Invocation) -> std::io::Result<Running> {
         let fallback;
         let invocation = match &worker {
@@ -1082,8 +1132,13 @@ impl Agent {
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let current = self.generation.clone();
         let (sink, tracker) = (self.sink.clone(), self.tracker.clone());
+        // The microphone writes to the bridge that opened it. Without the
+        // bridge only the voice slot has one.
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let running = Arc::downgrade(&self.running);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let generation = current.clone();
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let write: crate::voice::duplex::SendLine = Arc::new(move |line| {
             if let Some(running) = running.upgrade() {
                 let mut slot = running.lock().unwrap();
@@ -1094,20 +1149,18 @@ impl Agent {
                 }
             }
         });
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee());
+        let tee = self.voice.tee(false);
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
-                #[cfg(all(windows, feature = "native-runtime"))]
-                let listens = pause_words.load(Ordering::SeqCst);
                 #[cfg(not(all(windows, feature = "native-runtime")))]
-                let listens = true;
-                if listens && duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
+                if duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
                     return;
                 }
                 #[cfg(all(windows, feature = "native-runtime"))]
-                if !listens && voice_slot::is_audio(&line) {
+                if voice_slot::is_audio(&line) {
                     return; // Neither the conversation's microphone nor its speaker.
                 }
                 {
@@ -1125,19 +1178,17 @@ impl Agent {
         let (sink, tracker, flag) = (self.sink.clone(), self.tracker.clone(), alive.clone());
         let current = self.generation.clone();
         let hook = self.exit_hook.clone();
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee());
+        let tee = self.voice.tee(false);
         let on_exit = move || {
             flag.store(false, Ordering::SeqCst);
             if current.load(Ordering::SeqCst) != mine {
                 return;
             }
-            #[cfg(all(windows, feature = "native-runtime"))]
-            let listens = pause_words.swap(false, Ordering::SeqCst);
             #[cfg(not(all(windows, feature = "native-runtime")))]
-            let listens = true;
-            if listens && duplex.stop() {
+            if duplex.stop() {
                 sink(VOICE_LOST.to_owned());
             }
             let failure = {
@@ -1168,24 +1219,24 @@ impl Agent {
             // No other origin can use this marker, and none falls back.
             if !worker.text_handoff()
                 || !crate::native_agent::text_handoff_profile(&plain)
-                || self.duplex.requested_or_active()
+                || self.deaf_voice()
             {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
-            Box::new(crate::native_agent::Backend::start_text_handoff(
+            self.seated(crate::native_agent::Backend::start_text_handoff(
                 invocation, on_line, on_exit,
             )?)
         } else if crate::native_agent::handoff_plan_requested(invocation)
             || crate::native_agent::background_drive::handoff(&plain)
         {
-            if !(worker.checked_handoff() || worker.background_handoff()) || self.duplex.requested_or_active() {
+            if !(worker.checked_handoff() || worker.background_handoff()) || self.deaf_voice() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
-            Box::new(crate::native_agent::Backend::start_visual_handoff(
+            self.seated(crate::native_agent::Backend::start_visual_handoff(
                 invocation, on_line, on_exit,
             )?)
         } else if worker.dry_handoff() {
-            Box::new(crate::native_agent::Backend::start_dry_handoff(
+            self.seated(crate::native_agent::Backend::start_dry_handoff(
                 invocation, on_line, on_exit,
             )?)
         } else if crate::native_agent::selected(invocation) {
@@ -1199,7 +1250,7 @@ impl Agent {
             } else {
                 None
             };
-            Box::new(crate::native_agent::Backend::start_scoped(
+            self.seated(crate::native_agent::Backend::start_scoped(
                 invocation,
                 on_line,
                 on_exit,
@@ -1381,6 +1432,8 @@ fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
 
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod handoff_tests {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    mod changes;
     #[cfg(all(windows, feature = "native-drive"))]
     mod text;
 
@@ -1478,7 +1531,7 @@ mod handoff_tests {
             assert!(provider == bar::Provider::OpenAi && picked.args == config.args);
             let (tx, rx) = mpsc::sync_channel(3);
             opened.lock().unwrap().send(rx).unwrap();
-            Ok(voice_slot::Opened { backend: Box::new(Mailbox(tx)), controls_tasks: false, listener: None })
+            Ok(voice_slot::Opened { backend: Box::new(Mailbox(tx)), controls_tasks: false, feed: None })
         });
         agent.send(on);
         agent.duplex.request();

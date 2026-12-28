@@ -2,6 +2,7 @@ import type { VoiceKey, VoiceModels, VoiceSetupApi, VoiceSource } from "../src/u
 
 /** A computer with a Gemini key in its shell, no Qwen workspace and no speech models. */
 export class FakeVoiceSetup implements VoiceSetupApi {
+  windows?: boolean;
   source: VoiceSource = "dictation";
   keys: Record<string, VoiceKey> = {
     gemini: { state: "found", variables: ["GEMINI_API_KEY"], demo: false },

@@ -2,18 +2,19 @@
 //! own code on this side, a real second process, and a window of a third
 //! program that says what it got.
 //!
-//! Only on the virtual display of Wine, because the input is real and would
-//! go to a person's desktop anywhere else. Wine takes no pictures of windows,
-//! so the driver paints them here (`desktop_driver/capture/painted.rs`). The
-//! rest is the code that ships. That it works in Wine does not prove that it
-//! works in Windows.
+//! Only on the virtual display of Wine and on a hosted runner with Windows
+//! (`testbed::real_input`), because the input is real and would go to a
+//! person's desktop anywhere else. Wine takes no pictures of windows, so the
+//! driver paints them there (`desktop_driver/capture/painted.rs`). The rest is
+//! the code that ships. That it works in Wine does not prove that it works in
+//! Windows.
 use super::super::{
     super::input_monitor,
     protocol::{Dispatch, Input},
     Desktop, DirectedProfile, WindowImage,
 };
 use super::*;
-use crate::desktop_driver::testbed::{wine, Alone, Program, AT, SIZE};
+use crate::desktop_driver::testbed::{on_the_way, pixel, real_input, wine, Alone, Program, AT, SIZE};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use windows_sys::Win32::{
     Foundation::{POINT, WAIT_OBJECT_0, WAIT_TIMEOUT},
@@ -68,14 +69,14 @@ struct Scene {
 
 impl Scene {
     fn open(covered: bool) -> Option<Self> {
-        wine().then(|| {
+        real_input().then(|| {
             let alone = Alone::wait();
             // Wine counts a window that appears under the pointer as input. The
             // shield of a drag is one.
             // SAFETY: plain values.
             unsafe { SetCursorPos(5, 5) };
             let mut app = Program::named("app");
-            app.ask("picture 7");
+            assert_eq!(app.ask("picture 7"), "1");
             let mut scene = Self {
                 desktop: Desktop::new(Path::new("not used")),
                 cancel: Arc::default(),
@@ -224,10 +225,14 @@ fn process(pid: u32, right: u32) -> Option<OwnedHandle> {
 }
 
 /// Whether this process of ours is gone, or goes within a second.
-fn ended(pid: u32) -> bool {
+pub(in crate::native_agent::desktop) fn ended(pid: u32) -> bool {
     // SAFETY: an open handle and a time.
     process(pid, PROCESS_SYNCHRONIZE)
         .is_none_or(|process| unsafe { WaitForSingleObject(process.as_raw_handle(), 1000) } != WAIT_TIMEOUT)
+}
+
+pub(in crate::native_agent::desktop) fn pid(driver: &Driver) -> u32 {
+    driver.process.id()
 }
 
 /// The programs this process started. The system adds a console host, because
@@ -292,7 +297,10 @@ fn the_window_in_front_gets_every_kind_of_approved_input() {
     let lines = scene.send(&drag);
     assert_eq!(lines[0], "0x201 0x1 60,50 10");
     assert_eq!(lines.last().unwrap(), "0x202 0x0 300,200 00");
-    assert!(lines.contains(&"0x200 0x1 180,125 10".into()), "{lines:?}");
+    on_the_way(&lines, HELD, [[60, 50], [300, 200]]);
+    if wine() {
+        assert!(lines.contains(&"0x200 0x1 180,125 10".into()), "{lines:?}");
+    }
     assert_eq!(count(&lines, UP), 1);
 
     let characters = |lines: Vec<String>| -> Vec<String> {
@@ -354,11 +362,16 @@ fn a_changed_window_gets_nothing() {
     }
 }
 
-/// The size of a picture that is meant for a model.
+/// The size of a picture that is meant for a model. It shows the window as it
+/// is: every pixel in its place and nothing of the pointer or another window.
 fn size(image: WindowImage, app: &str) -> [u32; 2] {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let png = STANDARD.decode(image.into_png(app).unwrap()).unwrap();
-    crate::native_agent::locator::decode(&png).unwrap().1
+    let (pixels, size) = crate::native_agent::locator::decode(&png).unwrap();
+    let mut shown = pixels.as_chunks().0.iter().enumerate();
+    let wrong = shown.find(|(at, shown)| **shown != pixel(*at as u32 % size[0], *at as u32 / size[0], 7));
+    assert_eq!(wrong, None);
+    size
 }
 
 #[test]

@@ -106,6 +106,23 @@ impl Duplex {
         self.requested.store(true, Ordering::Release);
     }
 
+    /// Every later request gets a device that hears and plays nothing.
+    #[cfg(all(
+        test,
+        windows,
+        feature = "native-runtime",
+        any(feature = "qa-agent", not(feature = "qa-shell"))
+    ))]
+    pub(crate) fn be_silent(&self) {
+        let silent: Device = |_, _, _, stopped, _| {
+            while !stopped.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok(())
+        };
+        *self.test_device.lock().unwrap() = Some(silent);
+    }
+
     pub fn stop(&self) -> bool {
         let pending = self.requested.swap(false, Ordering::AcqRel);
         self.stop_device() || pending

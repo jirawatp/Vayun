@@ -468,6 +468,29 @@ mod with_a_driver_process {
         assert!(!driver.retired);
     }
 
+    /// The app in the folder of a person whose name has other letters, and a
+    /// program with such a name too. No code page may come in between.
+    #[test]
+    fn other_letters_in_a_folder_a_program_and_a_title_arrive_whole() {
+        super::super::super::super::input_monitor::arm_for_test();
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("ผู้ใช้ 用户 Zoë");
+        if let Err(error) = std::fs::create_dir(&folder) {
+            assert!(crate::desktop_driver::testbed::wine(), "{error}");
+            println!("SKIPPED: this Wine has no other letters in file names, start it with a UTF-8 locale");
+            return;
+        }
+        let exe = folder.join("笔记 สมุด.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let window = TestWindow::open_from(exe.clone(), "未命名 – ฉบับร่าง");
+        assert_eq!(window.app, "笔记 สมุด");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut driver = Driver::connect_until(&exe, &cancel, Access::Background, None).unwrap();
+        let (found, process) = resolve(&mut driver, &window.app, &cancel);
+        assert_eq!(process, window.app);
+        assert_eq!(found.title, "未命名 – ฉบับร่าง");
+    }
+
     #[test]
     fn two_windows_of_one_program_are_ambiguous() {
         let mut window = TestWindow::open("Entwurf 3");

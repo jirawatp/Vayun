@@ -7,7 +7,8 @@
 //!   answer fails the connect. Cookies and automatic Windows authentication are off, so no local credential is sent.
 //! * The key is sent only in the upgrade's `Authorization` header, or Gemini's `x-goog-api-key`, never in an address,
 //!   and the header buffer is overwritten after.
-//! * WinHTTP uses per-operation timeouts. Messages must be bounded, strict UTF-8 text. Only Gemini may send that text
+//! * WinHTTP uses per-operation timeouts until the upgrade. After it nothing ends a quiet connection but WinHTTP's own
+//!   keep-alive, and [`Transport::close`] cancels a receive that the server leaves waiting. Messages must be bounded, strict UTF-8 text. Only Gemini may send that text
 //!   in binary messages, as it does.
 //! * Faults are kinds only: no system error, response text or key is kept or logged. Nothing is retried.
 //!
@@ -15,6 +16,8 @@
 //! one receive outstanding at once on a WebSocket handle.
 #![cfg(windows)]
 
+#[cfg(test)]
+mod quiet;
 mod words;
 
 use std::ffi::c_void;
@@ -25,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketCompleteUpgrade,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose, WinHttpWebSocketCompleteUpgrade,
     WinHttpWebSocketQueryCloseStatus, WinHttpWebSocketReceive, WinHttpWebSocketSend, WinHttpWebSocketShutdown,
     WINHTTP_ACCESS_TYPE_NO_PROXY as ACCESS_TYPE_NO_PROXY,
     WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH as AUTOLOGON_SECURITY_LEVEL_HIGH,
@@ -35,8 +38,8 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_OPTION_DISABLE_FEATURE as OPTION_DISABLE_FEATURE, WINHTTP_OPTION_REDIRECT_POLICY as OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_NEVER as REDIRECT_POLICY_NEVER,
     WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET as OPTION_UPGRADE_TO_WEB_SOCKET,
-    WINHTTP_QUERY_FLAG_NUMBER as QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE as QUERY_STATUS_CODE,
-    WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE as BINARY_FRAGMENT,
+    WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT as OPTION_CLOSE_TIMEOUT, WINHTTP_QUERY_FLAG_NUMBER as QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE as QUERY_STATUS_CODE, WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE as BINARY_FRAGMENT,
     WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE as BINARY_MESSAGE, WINHTTP_WEB_SOCKET_BUFFER_TYPE,
     WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE as CLOSE, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS,
     WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE as UTF8_FRAGMENT,
@@ -55,6 +58,8 @@ const HTTPS_PORT: u16 = 443;
 const NORMAL_CLOSURE: u16 = WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS as u16;
 /// Whole messages waiting for the owner at most; the reader waits when it is full.
 const QUEUE: usize = 8;
+/// How long the server may take to answer the end of a connection, before the receive that waits for it is cancelled.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 // Shutdown is cooperative in synchronous WinHTTP. A slow peer must not
 // let someone create an unlimited number of outstanding receiver threads.
@@ -81,8 +86,25 @@ struct Timeouts {
     pub resolve: Duration,
     pub connect: Duration,
     pub send: Duration,
-    /// Receive timeout during the HTTP upgrade.
+    /// Receive timeout during the HTTP upgrade, and only then: a person can be quiet for longer.
     pub receive: Duration,
+}
+
+impl Timeouts {
+    /// `handle`: a session or a request. A `receive` of 0 never ends.
+    fn set(&self, handle: &Handle, receive: i32) -> bool {
+        // SAFETY: an open handle; plain integers.
+        let ok = unsafe {
+            WinHttpSetTimeouts(
+                handle.0,
+                millis(self.resolve),
+                millis(self.connect),
+                millis(self.send),
+                receive,
+            )
+        };
+        ok != 0
+    }
 }
 
 fn millis(d: Duration) -> i32 {
@@ -135,8 +157,8 @@ struct Socket {
 }
 
 // SAFETY: WinHTTP handles may be used from any thread. The reader thread only receives and the owner only sends
-// (behind `&mut self`) or shuts down, which WinHTTP allows at the same time on one WebSocket handle. The handles are
-// closed only when the last reference drops.
+// (behind `&mut self`) or shuts down, which WinHTTP allows at the same time on one WebSocket handle, as it does the
+// close after that, which cancels the receive. The handles are closed only when the last reference drops.
 unsafe impl Send for Socket {}
 // SAFETY: as above; no Rust-side state is shared but the handle values.
 unsafe impl Sync for Socket {}
@@ -159,7 +181,7 @@ impl std::fmt::Debug for WinHttpSocket {
     }
 }
 
-/// Create a text/audio voice connection from trusted, local consent only.
+/// Create a voice connection from trusted, local consent only.
 /// The caller supplies a credential resolver for OpenAI after its approval
 /// and Private-mode checks. A command cannot choose a URL or a key source.
 pub fn open_voice(
@@ -190,6 +212,15 @@ fn voice_deadline(consent: Consent, budget: &Budget, options: &Options) -> Resul
     Ok(Instant::now() + options.limits.setup_timeout.min(Duration::from_secs(15)))
 }
 
+/// A picture goes only with a task, idle or running, whose picture it is. The connection asks the same, but only after the
+/// key was read and the service reached.
+fn needs_task(consent: Consent, setup: &Setup) -> Result<(), ConnFault> {
+    if consent.screen && setup.task.is_none() {
+        return Err(ConnFault::Voice(Fault::AudioOnly));
+    }
+    Ok(())
+}
+
 // The selected account is fixed for the life of this worker. The resolver
 // checks the workspace before accessing its key, also on reconnect.
 pub(super) fn open_qwen_voice(
@@ -199,9 +230,7 @@ pub(super) fn open_qwen_voice(
     options: Options,
     resolve: impl FnOnce() -> Option<(Endpoint, Credential)>,
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
-    if consent.screen {
-        return Err(ConnFault::Voice(Fault::NoConsent));
-    }
+    needs_task(consent, &setup)?;
     let deadline = voice_deadline(consent, &budget, &options)?;
     let (endpoint, key) = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
     if !matches!(endpoint.service(), super::realtime::connection::Service::Qwen(_)) {
@@ -212,7 +241,7 @@ pub(super) fn open_qwen_voice(
     VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options)
 }
 
-/// Gemini Live, audio only and always the one model whose prices are known. `model` is what the person's environment
+/// Gemini Live, always the one model whose prices are known. `model` is what the person's environment
 /// names, if anything: another one is refused before a key is read, a socket opened or a word sent.
 pub(super) fn open_gemini_voice(
     model: Option<&str>,
@@ -222,9 +251,7 @@ pub(super) fn open_gemini_voice(
     options: Options,
     resolve: impl FnOnce() -> Option<Credential>,
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
-    if consent.screen {
-        return Err(ConnFault::Voice(Fault::AudioOnly));
-    }
+    needs_task(consent, &setup)?;
     if gemini::model(model).is_none() {
         return Err(ConnFault::Voice(Fault::UnpricedModel));
     }
@@ -236,7 +263,7 @@ pub(super) fn open_gemini_voice(
     VoiceConnection::open_gemini(socket, consent, setup, budget, options)
 }
 
-/// GPT Realtime through OpenRouter, audio only. The same key then has each sentence written down, by [`words`].
+/// GPT Realtime through OpenRouter. The same key then has each sentence written down, by [`words`].
 pub(super) fn open_openrouter_voice(
     consent: Consent,
     setup: Setup,
@@ -244,9 +271,7 @@ pub(super) fn open_openrouter_voice(
     options: Options,
     resolve: impl FnOnce() -> Option<Credential>,
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
-    if consent.screen {
-        return Err(ConnFault::Voice(Fault::AudioOnly));
-    }
+    needs_task(consent, &setup)?;
     let deadline = voice_deadline(consent, &budget, &options)?;
     let key = Arc::new(resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?);
     let socket = connect(&Endpoint::openrouter(), &key, deadline, &|| {
@@ -272,9 +297,34 @@ fn key_header(service: Service, credential: &Credential) -> Vec<u16> {
     header
 }
 
+/// Where a socket goes. Only a test makes one that is not the endpoint's own host over TLS.
+struct Place<'a> {
+    host: &'a str,
+    port: u16,
+    flags: u32,
+    /// The longest wait for the answer to the upgrade.
+    answer: Duration,
+}
+
 /// Opens the WebSocket to `endpoint` with the key the app authorized for it. Call only after the person's consent
 /// and the app's gate; nothing here reads settings or keys.
 pub(crate) fn connect(
+    endpoint: &Endpoint,
+    credential: &Credential,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<WinHttpSocket, TransportFault> {
+    let place = Place {
+        host: endpoint.host(),
+        port: HTTPS_PORT,
+        flags: FLAG_SECURE,
+        answer: Duration::from_secs(8),
+    };
+    connect_to(&place, endpoint, credential, deadline, cancelled)
+}
+
+fn connect_to(
+    place: &Place,
     endpoint: &Endpoint,
     credential: &Credential,
     deadline: Instant,
@@ -296,33 +346,23 @@ pub(crate) fn connect(
         resolve: left.min(Duration::from_secs(3)),
         connect: left.min(Duration::from_secs(4)),
         send: left.min(Duration::from_secs(3)),
-        receive: left.min(Duration::from_secs(8)),
+        receive: left.min(place.answer),
     };
     let agent = wide("Vayun");
-    let host = wide(endpoint.host());
+    let host = wide(place.host);
     let path = wide(endpoint.path());
     let verb = wide("GET");
 
     // SAFETY: the agent string is NUL-terminated and outlives the call. This is a direct connection.
     let session = Handle::new(unsafe { WinHttpOpen(agent.as_ptr(), ACCESS_TYPE_NO_PROXY, null(), null(), 0) })?;
     session.set_u32(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)?;
-    // SAFETY: an open session handle; plain integers.
-    let ok = unsafe {
-        WinHttpSetTimeouts(
-            session.0,
-            millis(timeouts.resolve),
-            millis(timeouts.connect),
-            millis(timeouts.send),
-            millis(timeouts.receive),
-        )
-    };
-    if ok == 0 {
+    if !timeouts.set(&session, millis(timeouts.receive)) {
         return Err(TransportFault::Failed);
     }
     // SAFETY: an open session handle and a NUL-terminated host that outlives the call.
-    let connection = Handle::new(unsafe { WinHttpConnect(session.0, host.as_ptr(), HTTPS_PORT, 0) })?;
+    let connection = Handle::new(unsafe { WinHttpConnect(session.0, host.as_ptr(), place.port, 0) })?;
     // SAFETY: an open connect handle; verb and path are NUL-terminated and outlive the call; null version, referrer
-    // and accept types select the defaults. FLAG_SECURE makes it TLS with the system's checks.
+    // and accept types select the defaults. FLAG_SECURE, which `connect` asks for, makes it TLS with the system's checks.
     let request = Handle::new(unsafe {
         WinHttpOpenRequest(
             connection.0,
@@ -331,7 +371,7 @@ pub(crate) fn connect(
             null(),
             null(),
             null(),
-            FLAG_SECURE,
+            place.flags,
         )
     })?;
     request.set_u32(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)?;
@@ -384,8 +424,14 @@ pub(crate) fn connect(
         300..=399 => return Err(TransportFault::Redirected),
         _ => return Err(TransportFault::Refused),
     }
+    // The WebSocket is made from the request. Windows does not document whether a receive on it still ends after the
+    // request's timeout, and a conversation is quiet for minutes. Without the timeout WinHTTP's keep-alive, each 30 s,
+    // finds a dead network, and `close` ends a receive.
+    timeouts.set(&request, 0);
     // SAFETY: an open request handle answered with 101; the context is unused.
     let socket = Handle::new(unsafe { WinHttpWebSocketCompleteUpgrade(request.0, 0) })?;
+    // Without it the default of 10 s holds.
+    let _ = socket.set_u32(OPTION_CLOSE_TIMEOUT, millis(CLOSE_WAIT) as u32);
     drop(request); // the WebSocket handle no longer needs it
 
     let socket = Arc::new(Socket {
@@ -588,18 +634,28 @@ impl Transport for WinHttpSocket {
         }
     }
 
-    /// Sends the close frame; the reader ends on the server's close or its receive timeout, and the handles close
-    /// with the last reference.
+    /// Sends the close frame. The reader ends on the server's own, or when WinHTTP cancels its receive after
+    /// [`CLOSE_WAIT`], which nobody waits for here. The handles close with the last reference.
     fn close(&mut self) {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
         self.stopping.store(true, Ordering::Release);
         self.messages.take(); // release a reader blocked in a full channel
-                              // SAFETY: the WebSocket handle is open while `self.socket` lives; no reason buffer is given.
+
+        // SAFETY: the WebSocket handle is open while `self.socket` lives; no reason buffer is given.
         unsafe {
             WinHttpWebSocketShutdown(self.socket.socket.0, NORMAL_CLOSURE, null(), 0);
         }
+        // A shutdown leaves the receive waiting, and with it the reader, the handles and one of the few slots.
+        let socket = self.socket.clone();
+        let _ = std::thread::Builder::new()
+            .name("vayun-realtime-end".into())
+            .spawn(move || {
+                // SAFETY: the WebSocket handle is open while `socket` lives. A close after a shutdown, during a receive,
+                // is what WinHTTP documents for a caller that does not wait for the server's close itself.
+                unsafe { WinHttpWebSocketClose(socket.socket.0, NORMAL_CLOSURE, null(), 0) };
+            });
     }
 }
 
@@ -648,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn qwen_never_checks_the_workspace_without_audio_only_consent_and_a_budget() {
+    fn qwen_never_checks_the_workspace_without_consent_a_task_for_a_picture_and_a_budget() {
         use super::super::realtime::connection::Cancel;
         for (cloud_voice, screen, cap, stopped) in [
             (false, false, 1.0, false),
@@ -677,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn gemini_never_looks_up_a_key_for_another_model_a_shared_screen_or_a_closed_gate() {
+    fn gemini_never_looks_up_a_key_for_another_model_a_picture_of_no_task_or_a_closed_gate() {
         use super::super::realtime::connection::Cancel;
         for (model, cloud_voice, screen, cap, stopped) in [
             (Some("another-model"), true, false, 1.0, false),
@@ -706,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_never_looks_up_a_key_for_a_shared_screen_or_a_closed_gate() {
+    fn openrouter_never_looks_up_a_key_for_a_picture_of_no_task_or_a_closed_gate() {
         use super::super::realtime::connection::Cancel;
         for (cloud_voice, screen, cap, stopped) in [
             (false, false, 1.0, false),
@@ -731,8 +787,52 @@ mod tests {
             assert_eq!(
                 matches!(opened, Err(ConnFault::Voice(Fault::AudioOnly))),
                 screen,
-                "a shared screen is refused as such"
+                "a picture without a task is refused as such"
             );
+        }
+    }
+
+    #[test]
+    fn a_shared_screen_with_a_task_reaches_the_key_only_past_consent_budget_and_cancel() {
+        use super::super::realtime::{connection::Cancel, rules::TaskView};
+        use std::cell::Cell;
+        for (cloud_voice, cap, stopped, asks) in [
+            (true, 1.0, false, true),
+            (false, 1.0, false, false),
+            (true, 0.0, false, false),
+            (true, 1.0, true, false),
+        ] {
+            let consent = Consent {
+                cloud_voice,
+                screen: true,
+            };
+            let setup = || Setup {
+                instructions: String::new(),
+                tools: vec![],
+                language_prompt: None,
+                task: Some(TaskView::default()),
+            };
+            let options = || {
+                let options = Options::new(Cancel::default());
+                if stopped {
+                    options.cancel.cancel();
+                }
+                options
+            };
+            let asked = Cell::new(0);
+            // No key is found, so nothing connects here.
+            let key = || {
+                asked.set(asked.get() + 1);
+                None
+            };
+            assert!(open_gemini_voice(None, consent, setup(), Budget::new(cap), options(), key).is_err());
+            assert!(open_openrouter_voice(consent, setup(), Budget::new(cap), options(), key).is_err());
+            let route = || {
+                asked.set(asked.get() + 1);
+                None
+            };
+            assert!(open_qwen_voice(consent, setup(), Budget::new(cap), options(), route).is_err());
+            assert_eq!(asked.get(), if asks { 3 } else { 0 });
         }
     }
 
@@ -780,6 +880,7 @@ mod tests {
 
     #[test]
     fn reader_limit_applies_until_handles_are_released() {
+        let _alone = quiet::alone();
         let slots = [Slot::take().unwrap(), Slot::take().unwrap(), Slot::take().unwrap()];
         assert!(Slot::take().is_err());
         drop(slots);

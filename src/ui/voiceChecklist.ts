@@ -1,6 +1,7 @@
 import type { VoiceProvider } from "../core/protocol";
 import { PROVIDER_LIST } from "../core/providers";
 import { el, setText } from "./dom";
+import { reachOf, type VoiceReach } from "./voiceReach";
 
 /** Mirrors `VoiceSource` in src-tauri/src/settings.rs. */
 export type VoiceSource = "dictation" | "gemini" | "openai" | "openrouter" | "qwen";
@@ -11,8 +12,8 @@ export interface VoiceKey {
   state: "ready" | "found" | "missing";
   variables: string[];
   demo: boolean;
-  /** Present only when this build supports audio without pictures or spoken approvals. */
-  audioOnlyBlocked?: boolean;
+  /** Sent by a Windows build that can begin a task before the sentence ends. */
+  earlyStart?: boolean;
 }
 
 /** Mirrors `Models` in src-tauri/src/voice_setup.rs. */
@@ -24,6 +25,8 @@ export interface VoiceModels {
 
 /** What setting up cloud voice needs from the core. Every call rejects with a message a person can read. */
 export interface VoiceSetupApi {
+  /** Set on Windows, where a build may have no cloud voice: the boxes wait for its answer (`voiceReach.ts`). */
+  windows?: boolean;
   /** The selected voice, or dictation if none was selected. */
   chosen(): Promise<VoiceSource>;
   key(source: VoiceSource): Promise<VoiceKey>;
@@ -54,7 +57,7 @@ export const CLOUD_SOURCES: Record<VoiceProvider, CloudSource> = {
   gemini: { id: "gemini", label: "Gemini", note: "", maker: "Gemini", keyName: "Gemini", billing: "Left on, it listens whenever you open the bar. Billed to your Gemini key. Speak over a reply to interrupt." },
   openai: { id: "openai", label: "GPT Realtime", note: "", maker: "OpenAI", keyName: "OpenAI", billing: "Left on, it listens whenever you open the bar. Billed to your OpenAI key. Speak over a reply to interrupt." },
   openrouter: { id: "openrouter", label: "OpenRouter", note: "GPT Realtime", maker: "OpenRouter and OpenAI", keyName: "OpenRouter", billing: "Left on, it listens whenever you open the bar. Each sentence goes to OpenRouter and OpenAI for conversation and again for transcription. Both are billed to your OpenRouter key." },
-  qwen: { id: "qwen", label: "Qwen", note: "Voice only", maker: "Qwen", keyName: "DashScope", billing: "Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt. Silent screen tasks are unavailable." },
+  qwen: { id: "qwen", label: "Qwen", note: "", maker: "Qwen", keyName: "DashScope", billing: "Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt." },
   "gpt-live": { id: "gpt-live", label: "GPT-Live-1.2", note: "Preview", maker: "OpenAI", keyName: "OpenAI", billing: "Billed by time, up to 60 seconds per session. $0.05/min for audio or $0.07/min with video." },
 };
 
@@ -84,7 +87,6 @@ export class VoiceChecklist {
   private source: CloudSource | null = null;
   private key: Checked<VoiceKey> = null;
   private models: Checked<VoiceModels> = null;
-  private audioConflict: boolean | null = null;
   private keyCheck = 0;
   private modelCheck = 0;
   /** How much of the download is done, from 0 to 100, or null when none goes on. */
@@ -109,7 +111,6 @@ export class VoiceChecklist {
     this.source = source !== null && keptSource(source) !== null ? source : null;
     this.key = null;
     this.models = null;
-    this.audioConflict = null;
     this.keyCheck++;
     this.modelCheck++;
     if (this.percent === null) this.modelsItem.replaceChildren();
@@ -120,17 +121,9 @@ export class VoiceChecklist {
     if (this.percent === null) void this.checkModels();
   }
 
-  /** Keep the selected provider's controls live without polling the keychain. */
-  updateAudioOptions(conflict: boolean): void {
-    // Do not clear a saved restriction on an initial draw with default controls.
-    if ((this.audioConflict ?? false) === conflict) return;
-    this.audioConflict = conflict;
-    if (known(this.key)?.audioOnlyBlocked !== undefined) this.drawTitle(false);
-  }
-
-  private get blocked(): boolean {
-    const saved = known(this.key)?.audioOnlyBlocked;
-    return saved !== undefined && (this.audioConflict ?? saved);
+  /** What the voice shown can do, as far as the app has said. */
+  get reach(): VoiceReach {
+    return reachOf(known(this.key), this.api.windows === true);
   }
 
   /** `false` once one thing is known to be missing, `null` while a check is out or failed. */
@@ -142,7 +135,7 @@ export class VoiceChecklist {
   /** Whether the key, and whether the models, are still to be set up; `null` where that is not known. */
   private gaps(): (boolean | null)[] {
     const [key, models] = [known(this.key), known(this.models)];
-    return [key && (key.state !== "ready" || key.demo), models && (models.missingBytes !== 0 || models.problem !== null), this.blocked];
+    return [key && (key.state !== "ready" || key.demo), models && (models.missingBytes !== 0 || models.problem !== null)];
   }
 
   private async checkKey(): Promise<void> {
@@ -166,13 +159,12 @@ export class VoiceChecklist {
     this.drawModels();
   }
 
-  private drawTitle(notify = true): void {
+  private drawTitle(): void {
     const left = this.gaps().filter((gap) => gap === true).length;
-    setText(this.title, this.blocked ? "This voice supports audio only. Clear both screen options and turn off “Approve confirmations by voice” in Settings."
-      : this.key === null || this.models === null ? "Checking what cloud voice needs"
+    setText(this.title, this.key === null || this.models === null ? "Checking what cloud voice needs"
       : left > 0 ? `Cloud voice is off. ${left} ${left === 1 ? "thing" : "things"} left to set up`
       : this.ready === null ? "Couldn't check all that cloud voice needs" : "Cloud voice is ready");
-    if (notify) this.changed();
+    this.changed();
   }
 
   private drawKey(error: string): void {

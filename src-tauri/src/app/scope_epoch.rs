@@ -14,9 +14,22 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
         || before.sees_pixels_only() != after.sees_pixels_only()
 }
 
+// Without the bridge a conversation has a worker of its own. No task is chosen
+// by these settings, so a change of them ends the conversation and no task.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn apart_from_voice(before: &Settings, after: &Settings) -> Settings {
+    Settings {
+        voice_on: before.voice_on, voice_source: before.voice_source,
+        voice_approvals: before.voice_approvals, early_start: before.early_start,
+        ..after.clone()
+    }
+}
+
 // The same conditions fence an unclaimed request and revoke an admitted
 // worker. A change followed by a quick switch back still expires the claim.
 pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let after = &apart_from_voice(before, after);
     before.model != after.model || before.private_mode != after.private_mode
         // The consent named this server. A new address is a new recipient, and gets no key by an old approval.
         || (after.model.provider == "custom" && before.custom_address != after.custom_address)
@@ -30,6 +43,8 @@ pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
 }
 
 pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let after = &apart_from_voice(before, after);
     planner_changed(before, after) || before.restarts_bridge(after)
         || before.mcp_enabled != after.mcp_enabled
         || super::client_forms_enabled(before) != super::client_forms_enabled(after)
@@ -241,6 +256,7 @@ mod tests {
         assert!(!handoff_changed(&saved, &saved));
         for other in [
             Settings { model: crate::model_ref::ModelRef::parse("lmstudio/second").unwrap(), ..saved.clone() },
+            #[cfg(not(all(windows, feature = "native-runtime")))]
             Settings { voice_approvals: !saved.voice_approvals, ..saved.clone() },
             Settings { mic_on: !saved.mic_on, ..saved.clone() },
             Settings { mcp_approvals: !saved.mcp_approvals, ..saved.clone() },
@@ -256,6 +272,35 @@ mod tests {
             }
             assert!(!scope.admit(queued, || panic!("stale request")));
             assert!(scope.admit(scope.revision(), || {}));
+        }
+    }
+
+    // The conversation ends with them, see `voice_changed`. The task goes on.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn voice_settings_end_no_task_and_everything_else_still_does() {
+        use crate::settings::{TaskModel, VoiceSource};
+        let saved = Settings {
+            model: crate::model_ref::ModelRef::parse("ollama/first").unwrap(),
+            mcp_enabled: true, voice_on: Some(true), voice_source: Some(VoiceSource::OpenAi), ..Settings::default()
+        };
+        for other in [
+            Settings { voice_on: Some(false), ..saved.clone() },
+            Settings { voice_source: Some(VoiceSource::Gemini), ..saved.clone() },
+            Settings { voice_approvals: !saved.voice_approvals, ..saved.clone() },
+            Settings { early_start: !saved.early_start, ..saved.clone() },
+        ] {
+            assert!(!planner_changed(&saved, &other) && !handoff_changed(&saved, &other));
+            assert!(voice_changed(&saved, &other) || other.early_start != saved.early_start);
+            // A voice setting saved together with another one hides nothing.
+            for (both, plans) in [
+                (Settings { mic_on: !saved.mic_on, ..other.clone() }, true),
+                (Settings { task_model: TaskModel::GeminiLive, ..other.clone() }, true),
+                (Settings { confirm_all: !saved.confirm_all, ..other.clone() }, false),
+            ] {
+                assert_eq!(planner_changed(&saved, &both), plans);
+                assert!(handoff_changed(&saved, &both));
+            }
         }
     }
 

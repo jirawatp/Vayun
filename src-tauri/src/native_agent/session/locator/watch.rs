@@ -1,13 +1,48 @@
 //! The terminal watch owns a single driver, approval and verified model.
 //! Nothing from the captured window returns to the planner or to the prompt.
+//! With a region the question is the one of `area`, with its picture.
 use super::*;
-use crate::native_agent::desktop::Watch;
+use crate::native_agent::desktop::{Refused, Watch};
 use std::time::Duration;
 
 pub(in crate::native_agent::session) enum Step {
     Process(Request),
     Capture(Request),
     Repeat(Request, Watch, Box<local::Search>),
+    Area(Request, Box<area::Agreement>),
+}
+
+/// Why repeated clicks on one control ended.
+pub(super) enum Halt {
+    Clicks,
+    Time,
+    /// A stop, a pause or the person's own hands.
+    Cut,
+    Changed,
+}
+
+pub(super) struct Run<'a> {
+    pub(super) request: &'a Request,
+    pub(super) limits: local::WatchLimits,
+    pub(super) until: Instant,
+}
+
+pub(super) fn repeat_question(request: &Request, limits: local::WatchLimits, candidate: &Watch) -> String {
+    let scope = if candidate.text().is_some() {
+        "this control with matching text and appearance"
+    } else {
+        "this control with matching appearance"
+    };
+    format!(
+        "Allow repeated local image and text reads of the same foreground window, \
+        pointer movement and up to {} left clicks within {} seconds on “{}” in {}? Only {}. \
+        The match can be wrong. Stop or take control to cancel.",
+        limits.clicks,
+        limits.seconds,
+        request.description,
+        candidate.label(),
+        scope
+    )
 }
 
 impl<F: Fn(String)> Engine<F> {
@@ -44,38 +79,83 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn ready_to_watch(&self, cancel: &AtomicBool, until: Instant) -> bool {
-        self.watching_allowed() && !interrupted(cancel) && input_monitor::armed() && Instant::now() < until
+        (self.watching_allowed() || self.tools_here())
+            && !interrupted(cancel)
+            && input_monitor::armed()
+            && Instant::now() < until
     }
 
-    fn watch_focus(&self, cancel: &Arc<AtomicBool>, until: Instant) -> Result<(), &'static str> {
-        #[cfg(test)]
-        if self.locator_fixture.is_some() {
-            return self.ready_to_watch(cancel, until).then_some(()).ok_or(INTERRUPTED);
-        }
-        Desktop::wait_for_bar(cancel)?;
+    pub(super) fn watch_focus(&self, cancel: &Arc<AtomicBool>, until: Instant) -> Result<(), &'static str> {
+        self.bar_gone(cancel)?;
         self.ready_to_watch(cancel, until).then_some(()).ok_or(INTERRUPTED)
     }
 
-    fn acquire_watch(
+    pub(super) fn acquire_watch(
         &self,
         request: &Request,
-        limits: local::WatchLimits,
         search: &mut local::Search,
         cancel: &Arc<AtomicBool>,
         until: Instant,
     ) -> Result<Watch, &'static str> {
         self.watch_focus(cancel, until)?;
         #[cfg(test)]
-        if self.locator_fixture.is_some() {
+        if self.locator_fixture.is_some() || self.tool_fixture.is_some() {
             return Ok(Watch::fixture(&request.app));
         }
-        Desktop::with_door(&self.invocation.cwd, Door::Closed).watch_candidate(
-            &request.app,
-            limits.region,
-            cancel,
-            until,
-            |image| search.position(request, image, cancel, until),
-        )
+        Desktop::with_door(&self.invocation.cwd, Door::Closed).watch_candidate(&request.app, cancel, until, |image| {
+            search.position(request, image, cancel, until)
+        })
+    }
+
+    /// One yes covers the clicks up to its limits, and nothing after an end.
+    pub(super) fn repeat(
+        &self,
+        task: &Task,
+        run: Run,
+        mut candidate: Watch,
+        mut search: Box<local::Search>,
+        cancel: &Arc<AtomicBool>,
+    ) -> (u32, Halt) {
+        let Run { request, limits, until } = run;
+        let until = until.min(Instant::now() + Duration::from_secs(u64::from(limits.seconds)));
+        let mut clicks = 0;
+        let ready = self.watch_focus(cancel, until);
+        if ready.and_then(|()| candidate.approve(limits.clicks, until)).is_err() {
+            return (clicks, Halt::Cut);
+        }
+        while clicks < limits.clicks {
+            if Instant::now() >= until {
+                return (clicks, Halt::Time);
+            }
+            if !self.ready_to_watch(cancel, until) {
+                return (clicks, Halt::Cut);
+            }
+            // Only while this click is under way does the bar let it pass.
+            let Ok(aside) = self.borrow(task, &json!({"kind":"click"}), cancel) else {
+                return (clicks, Halt::Cut);
+            };
+            let clicked = candidate.click(cancel, until, |image| search.position(request, image, cancel, until));
+            drop(aside);
+            if clicked.is_err() {
+                return (clicks, Halt::Changed);
+            }
+            clicks += 1;
+            if clicks < limits.clicks {
+                let next = until.min(Instant::now() + Duration::from_millis(200));
+                // The person may speak between two clicks. The time
+                // limit goes on, so the wait is bounded by it.
+                while Instant::now() < next || (!self.controls.free() && Instant::now() < until) {
+                    if interrupted(cancel) || !input_monitor::armed() {
+                        return (clicks, Halt::Cut);
+                    }
+                    std::thread::sleep(
+                        next.saturating_duration_since(Instant::now())
+                            .clamp(Duration::from_millis(1), Duration::from_millis(20)),
+                    );
+                }
+            }
+        }
+        (clicks, Halt::Clicks)
     }
 
     pub(super) fn watch_command(
@@ -105,95 +185,77 @@ impl<F: Fn(String)> Engine<F> {
                     return;
                 };
                 let mut search = Box::<local::Search>::default();
-                let candidate = match self.acquire_watch(&request, limits, &mut search, cancel, deadline) {
-                    Ok(candidate) => candidate,
-                    Err(reason) => {
-                        self.end(&mut task, reason);
-                        return;
+                if let Some(region) = limits.region {
+                    let offer = self
+                        .watch_focus(cancel, deadline)
+                        .map_err(Refused::Task)
+                        .and_then(|()| self.area_agreement(&request, limits, region, search, cancel, deadline));
+                    match offer {
+                        Ok(mut agreement) => {
+                            let question = std::mem::take(&mut agreement.question);
+                            (Step::Area(request, Box::new(agreement)), question, deadline)
+                        }
+                        Err(refused) => {
+                            let reason = match refused {
+                                Refused::Task(reason) => reason.to_owned(),
+                                Refused::Answer(answer) => answer,
+                            };
+                            self.end(&mut task, &reason);
+                            return;
+                        }
                     }
-                };
-                let scope = match limits.region {
-                    Some(area) => format!("changing matches inside image region {area:?}"),
-                    None if candidate.text().is_some() => "this control with matching text and appearance".into(),
-                    None => "this control with matching appearance".into(),
-                };
-                let question = format!(
-                    "Allow repeated local image and text reads of the same foreground window, \
-                    pointer movement and up to {} left clicks within {} seconds on “{}” in {}? Only {}. \
-                    The match can be wrong. Stop or take control to cancel.",
-                    limits.clicks,
-                    limits.seconds,
-                    request.description,
-                    candidate.label(),
-                    scope
-                );
-                (Step::Repeat(request, candidate, search), question, deadline)
+                } else {
+                    let candidate = match self.acquire_watch(&request, &mut search, cancel, deadline) {
+                        Ok(candidate) => candidate,
+                        Err(reason) => {
+                            self.end(&mut task, reason);
+                            return;
+                        }
+                    };
+                    let question = repeat_question(&request, limits, &candidate);
+                    (Step::Repeat(request, candidate, search), question, deadline)
+                }
             }
-            Step::Repeat(request, mut candidate, mut search) => {
+            Step::Repeat(request, candidate, search) => {
                 let Some(limits) = request.watch else {
                     self.end(&mut task, RESTRICTED);
                     return;
                 };
-                let until = deadline.min(Instant::now() + Duration::from_secs(u64::from(limits.seconds)));
-                if self
-                    .watch_focus(cancel, until)
-                    .and_then(|()| candidate.approve(limits.clicks, until))
-                    .is_err()
-                {
-                    self.end(&mut task, INTERRUPTED);
-                    return;
-                }
-                while task.steps < limits.clicks as usize {
-                    if Instant::now() >= until {
-                        break;
-                    }
-                    if !self.ready_to_watch(cancel, until) {
-                        self.end(&mut task, INTERRUPTED);
-                        return;
-                    }
-                    // Only while this click is under way does the bar let it pass.
-                    let Ok(aside) = self.borrow(&task, &json!({"kind":"click"}), cancel) else {
-                        self.end(&mut task, INTERRUPTED);
-                        return;
-                    };
-                    let clicked =
-                        candidate.click(cancel, until, |image| search.position(&request, image, cancel, until));
-                    drop(aside);
-                    if clicked.is_err() {
+                let run = Run {
+                    request: &request,
+                    limits,
+                    until: deadline,
+                };
+                let (clicks, halt) = self.repeat(&task, run, candidate, search, cancel);
+                task.steps = clicks as usize;
+                match halt {
+                    Halt::Changed => {
                         let reason = format!(
-                            "Stopped after {} confirmed clicks. A match or dispatch could not be verified. \
-                            Check the window before continuing. No retry.",
-                            task.steps
+                            "Stopped after {clicks} confirmed clicks. A match or dispatch could not be verified. \
+                            Check the window before continuing. No retry."
                         );
                         self.end(&mut task, &reason);
-                        return;
                     }
-                    task.steps += 1;
-                    if task.steps < limits.clicks as usize {
-                        let next = until.min(Instant::now() + Duration::from_millis(200));
-                        // The person may speak between two clicks. The time
-                        // limit goes on, so the wait is bounded by it.
-                        while Instant::now() < next || (!self.controls.free() && Instant::now() < until) {
-                            if interrupted(cancel) || !input_monitor::armed() {
-                                self.end(&mut task, INTERRUPTED);
-                                return;
-                            }
-                            std::thread::sleep(
-                                next.saturating_duration_since(Instant::now())
-                                    .clamp(Duration::from_millis(1), Duration::from_millis(20)),
-                            );
-                        }
+                    Halt::Clicks | Halt::Time if clicks > 0 && input_monitor::armed() && !interrupted(cancel) => {
+                        let summary =
+                            format!("Dispatched {clicks} left clicks. Check the window to verify the effect.");
+                        self.done(&mut task, &summary);
                     }
+                    _ => self.end(&mut task, INTERRUPTED),
                 }
-                drop(candidate);
-                if interrupted(cancel) || !input_monitor::armed() || task.steps == 0 {
-                    self.end(&mut task, INTERRUPTED);
+                return;
+            }
+            Step::Area(request, agreement) => {
+                let Some(limits) = request.watch else {
+                    self.end(&mut task, RESTRICTED);
+                    return;
+                };
+                let ran = self.run_area(&task, &request.description, limits, *agreement, cancel);
+                task.steps = ran.clicks as usize;
+                if ran.complete && !interrupted(cancel) {
+                    self.done(&mut task, &ran.answer);
                 } else {
-                    let summary = format!(
-                        "Dispatched {} left clicks. Check the window to verify the effect.",
-                        task.steps
-                    );
-                    self.done(&mut task, &summary);
+                    self.end(&mut task, &ran.answer);
                 }
                 return;
             }

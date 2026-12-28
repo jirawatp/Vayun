@@ -19,6 +19,7 @@ import type { AgentTransport } from "../transport/transport";
 import type { Intent, Pane, PanelIntent } from "../core/intent";
 import { routeRemote, type RemoteRequest } from "../core/remoteRouter";
 import { routeShortcut } from "../core/shortcutRouter";
+import { aboutQuestion, answerRefusal, steerRefusal, unreadAlert } from "../core/voiceRefusal";
 import { reasonOf } from "./voiceChecklist";
 
 const TICK_MS = 1000;
@@ -28,6 +29,8 @@ export const NOTICE_MS = 4000;
 export const VOICE_ALERT_MS = 4000;
 /** How long a voice that started with the bar may take to connect before dictation gets the microphone back. */
 export const VOICE_CONNECT_MS = 10_000;
+/** How long the voice switch waits for the picture boxes to be saved. Later, the core compares what it has. */
+export const PICTURES_SAVE_MS = 3000;
 /** Said when a spoken request finds words in the box: they are the person's, and stay. */
 export const DRAFT_KEPT = "Run or clear the text in the box, then say it again";
 
@@ -54,6 +57,14 @@ export interface ControllerDeps {
   /** Saves the mode the person picked, for the next start. */
   keepMode?: ((mode: OverlayMode) => Promise<void>) | undefined;
   preferences?: Preferences;
+}
+
+type VoiceSwitch = Extract<Intent, { type: "toggleLiveVoice" }>;
+
+/** An alert about a question goes with it: the next line on the pill is about something else. */
+function withoutStaleAlert(before: OverlayState, next: OverlayState): OverlayState {
+  if (!aboutQuestion(next.voiceAlert) || before.confirm === null || next.confirm?.id === before.confirm.id) return next;
+  return reduce(next, { type: "ui/voiceAlertExpired", text: next.voiceAlert });
 }
 
 /** What a follow-up tells the agent about the task before it: the last turn kept. */
@@ -83,6 +94,10 @@ export class Controller {
   private readonly unsubscribe: () => void;
   private readonly ticker: ReturnType<typeof setInterval>;
   private voiceAlertTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The saves of the picture boxes still on their way. */
+  private savingPictures: Promise<void> | null = null;
+  /** The switch turned on that waits for them. Nothing has been sent for it yet. */
+  private waitingSwitch: VoiceSwitch | null = null;
 
   constructor(private readonly deps: ControllerDeps) {
     this.state = initialState(deps.preferences ?? {});
@@ -219,8 +234,14 @@ export class Controller {
     }, VOICE_ALERT_MS);
   }
 
+  /** Shows what voice could not do, for its usual time. */
+  private alertVoice(text: string): void {
+    this.apply({ type: "voice_alert", text });
+    if (this.state.voiceAlert === text) this.expireVoiceAlert(text);
+  }
+
   private apply(input: OverlayInput, render = true): void {
-    const next = reduce(this.state, input);
+    const next = withoutStaleAlert(this.state, reduce(this.state, input));
     if (next === this.state) return;
     if (next.task !== this.state.task || !isRunning(next.phase)) this.clientQuestion = null;
     // A stopped task's notice closes the overlay for voice as going idle does: it shows no listening.
@@ -317,7 +338,7 @@ export class Controller {
   }
 
   /** The person's own switch, which is kept, but not for the GPT-Live preview; a voice that started with the bar changes nothing kept. */
-  private switchVoice(intent: Extract<Intent, { type: "toggleLiveVoice" }>): void {
+  private switchVoice(intent: VoiceSwitch): void {
     const { on, opening: before = on ? this.state.liveVoice.provider : undefined } = this.state.liveVoice;
     this.toggleLiveVoice(intent);
     const { opening } = this.state.liveVoice;
@@ -327,7 +348,13 @@ export class Controller {
 
   private keepPictures(provider: VoiceEar, pictures: VoicePictures): void {
     this.apply({ type: "ui/keepPictures", provider, pictures });
-    this.saved(this.deps.keepVoice?.pictures(provider, pictures));
+    const saving = this.deps.keepVoice?.pictures(provider, pictures);
+    this.saved(saving);
+    if (saving === undefined) return;
+    const all: Promise<void> = Promise.allSettled([this.savingPictures, saving]).then(() => {
+      if (this.savingPictures === all) this.savingPictures = null;
+    });
+    this.savingPictures = all;
   }
 
   private saved(done: Promise<void> | undefined): void {
@@ -338,10 +365,12 @@ export class Controller {
   private closeVoice(why: VoiceOffWhy): void {
     this.stopConnectTimer();
     if (!this.state.liveVoice.opening && !this.state.liveVoice.on) return;
+    const unsent = this.waitingSwitch !== null;
+    this.waitingSwitch = null;
     if (this.state.liveVoice.opening) this.apply({ type: "ui/openingVoice", provider: null });
     // Keep rejecting delayed actions until the person explicitly switches on again.
     this.closingVoice = true;
-    this.deps.transport.send({ type: "set_live_voice", on: false, why });
+    if (!unsent) this.deps.transport.send({ type: "set_live_voice", on: false, why });
   }
 
   /**
@@ -392,7 +421,8 @@ export class Controller {
    * Turning cloud voice on is for the person alone, with its switch or by opening the bar: never in Private mode, and
    * never while a task runs, when the agent's own clicks could reach the switch. Turning it off works at any time.
    */
-  private toggleLiveVoice({ provider, continuous, screen, screenIdle }: Extract<Intent, { type: "toggleLiveVoice" }>): void {
+  private toggleLiveVoice(intent: VoiceSwitch): void {
+    const { provider, continuous } = intent;
     if (this.state.liveVoice.opening || this.state.liveVoice.on) {
       this.voiceDeclined = true;
       this.barVoice = null;
@@ -404,6 +434,23 @@ export class Controller {
     this.voiceDeclined = false;
     this.barVoice = null;
     this.apply({ type: "ui/openingVoice", provider: provider ?? "gemini" });
+    if (this.savingPictures === null) return this.sendSwitch(intent);
+    // A picture box ticked just before is still being saved. The core compares the two, and a later save would end the
+    // conversation it began.
+    this.waitingSwitch = intent;
+    const go = (): void => {
+      clearTimeout(late);
+      if (this.waitingSwitch !== intent) return;
+      // A task sent meanwhile: voice is never turned on while one runs.
+      if (this.state.sharing.kind !== "all" || isRunning(this.state.phase)) return this.closeVoice("closing");
+      this.waitingSwitch = null;
+      this.sendSwitch(intent);
+    };
+    const late = setTimeout(go, PICTURES_SAVE_MS);
+    void this.savingPictures.then(go);
+  }
+
+  private sendSwitch({ provider, screen, screenIdle }: VoiceSwitch): void {
     const pictures = isVoiceEar(provider) || provider === "gpt-live";
     this.deps.transport.send({
       type: "set_live_voice",
@@ -421,6 +468,8 @@ export class Controller {
     this.apply({ type: "ui/toggleVoiceSound" });
     const { voiceSound, liveVoice } = this.state;
     this.deps.saveVoiceSound?.(voiceSound);
+    // A switch that still waits takes the sound along when it goes.
+    if (this.waitingSwitch !== null) return;
     if (liveVoice.on || liveVoice.opening) this.deps.transport.send({ type: "voice_sound", on: voiceSound });
   }
 
@@ -442,31 +491,37 @@ export class Controller {
     if (submit || early || this.closingVoice || !liveVoice.on || !liveVoice.connected || sharing.kind !== "all") return;
     const words = text.trim();
     if (isRunning(phase) || hands !== null || words === "" || draft.trim() === words) return;
-    if (draft.trim() !== "") {
-      this.apply({ type: "voice_alert", text: DRAFT_KEPT });
-      if (this.state.voiceAlert === DRAFT_KEPT) this.expireVoiceAlert(DRAFT_KEPT);
-      return;
-    }
+    if (draft.trim() !== "") return this.alertVoice(DRAFT_KEPT);
     this.apply({ type: "ui/open" });
     this.apply({ type: "ui/draft", text: words });
   }
 
-  /** A change said aloud while the task runs: the same path as typed words, so one at a time, kept with the task. */
+  /**
+   * A change said aloud while the task runs: the same path as typed words, so one at a time, kept with the task. When it
+   * does not go, voice hears why at once.
+   */
   private spokenSteer(task: string, text: string): void {
-    if (this.closingVoice || !this.state.liveVoice.on || this.state.sharing.kind !== "all" || this.state.task !== task) return;
-    if (takesSteering(this.state) && text.trim() !== "") this.steer(text.trim());
+    if (this.closingVoice || !this.state.liveVoice.on) return;
+    const words = text.trim();
+    const why = steerRefusal(this.state, task, words);
+    if (why === null) this.steer(words);
+    else this.deps.transport.send({ type: "voice_refused", task, what: "steer", why });
   }
 
   /**
    * A yes or no said aloud to the open question, with "Approve confirmations by voice" on: the same path as its
-   * buttons, so the same checks (its picture on screen, no new instruction on its way), and only for that question.
+   * buttons, so the same checks (its picture on screen, no new instruction on its way), and only for that question. When
+   * it does not count, voice hears why at once, and a question still to be read is put in front of the person.
    */
   private spokenAnswer(task: string, id: string, allow: boolean): void {
     const { provider } = this.state.liveVoice;
     if (this.closingVoice || !this.state.liveVoice.on || !isVoiceEar(provider)) return;
-    if (!this.state.voiceApprovals || this.state.sharing.kind !== "all") return;
-    if (this.state.task !== task || this.state.confirm?.id !== id) return;
-    this.answer(allow);
+    const why = answerRefusal(this.state, task, id, allow);
+    if (why === null) return this.answer(allow);
+    this.deps.transport.send({ type: "voice_refused", task, what: "answer", id, why });
+    if (why !== "look") return;
+    this.apply({ type: "ui/review" });
+    this.alertVoice(unreadAlert(this.state));
   }
 
   private stop(): void {

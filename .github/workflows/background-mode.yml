@@ -1,7 +1,8 @@
 # Background mode on a real Linux desktop: qa/live/background.py with scripted steps, no model, no key.
 # It also runs on drafts, which is where a change to Background mode is tried out.
 # macOS is not here: its hosted runners cannot grant the driver Accessibility and Screen Recording. Run it on a Mac by hand.
-# Windows is not here either: this check drives the Python bridge, which the Windows app does not have.
+# Windows is not here either: this check drives the Python bridge, which the Windows app does not have. See
+# windows-desktop.yml.
 name: background-mode
 
 on:

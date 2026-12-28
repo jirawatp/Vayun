@@ -1,5 +1,5 @@
 //! One approved run, one foreground process, one window and one driver.
-//! Only the requested region may move the match. Each dispatch consumes a
+//! The match may not move: `area` has the mode for that. Each dispatch consumes a
 //! fresh inference and a second pixel-identical capture at the pipe boundary.
 use super::{
     active, check_cancel, input_monitor, Desktop, Driver, Frame, Guard, Image, Live, Result, WindowImage, STALE,
@@ -10,13 +10,13 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
     time::{Duration, Instant},
 };
-use vayun_vision::{control, locator::MIN_REGION, watch::Reference, Rect, Rgb};
+use vayun_vision::{control, watch::Reference, Rgb};
 
 const MAX_CLICKS: u32 = 1_000;
 const MAX_DURATION: Duration = Duration::from_secs(120);
 const MAX_AGE: Duration = Duration::from_secs(1);
 const GAP: Duration = Duration::from_millis(200);
-const CHANGED: &str = "The approved control, its surroundings or the target region could not be verified.";
+const CHANGED: &str = "The approved control or its surroundings could not be verified.";
 const CLOSED: &str = "The approved click run is unavailable or has reached its limit.";
 
 pub(in crate::native_agent) struct Watch {
@@ -35,7 +35,6 @@ enum Source {
 struct Run {
     live: Live,
     app: String,
-    region: Option<Rect>,
     cancel: Arc<AtomicBool>,
     reference: Reference,
     ids: BTreeSet<String>,
@@ -51,7 +50,7 @@ struct Sample {
     scale: f64,
 }
 
-fn in_scope(size: [u32; 2], scale: f64, region: Option<Rect>, [x, y]: [i32; 2]) -> bool {
+fn in_scope(size: [u32; 2], scale: f64, [x, y]: [i32; 2]) -> bool {
     let [w, h] = size.map(|n| n as i32);
     if !(0..w).contains(&x) || !(0..h).contains(&y) {
         return false;
@@ -59,21 +58,7 @@ fn in_scope(size: [u32; 2], scale: f64, region: Option<Rect>, [x, y]: [i32; 2]) 
     let Some(buttons) = control::buttons_corner([w, h], scale, "win32") else {
         return false;
     };
-    let target = region.unwrap_or([x, y, x + 1, y + 1]);
-    if control::touches(target, Some(buttons)) {
-        return false;
-    }
-    region.is_none_or(|[l, t, r, b]| {
-        l >= 0
-            && t >= 0
-            && r <= w
-            && b <= h
-            && (l..r).contains(&x)
-            && (t..b).contains(&y)
-            && r - l >= MIN_REGION as i32
-            && b - t >= MIN_REGION as i32
-            && 5 * i64::from(r - l) * i64::from(b - t) <= 3 * i64::from(w) * i64::from(h)
-    })
+    !control::touches([x, y, x + 1, y + 1], Some(buttons))
 }
 
 impl Sample {
@@ -81,7 +66,6 @@ impl Sample {
         image: &Image,
         pixels: WindowImage,
         bytes: Vec<u8>,
-        region: Option<Rect>,
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
         infer: impl FnOnce(WindowImage) -> Result<[i32; 2]>,
@@ -90,14 +74,11 @@ impl Sample {
         let size = [image.width, image.height];
         let [_, _, width, height] = image.rect;
         let scale = (f64::from(width) / f64::from(size[0])).min(f64::from(height) / f64::from(size[1]));
-        if region.is_some_and(|[x, y, ..]| !in_scope(size, scale, region, [x, y])) {
-            return Err(CHANGED);
-        }
         let lines = ocr::lines(&bytes, size)?;
         active(cancel, deadline)?;
         let position = infer(pixels)?;
         active(cancel, deadline)?;
-        if !in_scope(size, scale, region, position) {
+        if !in_scope(size, scale, position) {
             return Err(CHANGED);
         }
         let (rgb, decoded) = locator::decode(&bytes).ok_or(CHANGED)?;
@@ -122,22 +103,20 @@ impl Desktop {
     pub(in crate::native_agent) fn watch_candidate(
         self,
         app: &str,
-        region: Option<Rect>,
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
         infer: impl FnOnce(WindowImage) -> Result<[i32; 2]>,
     ) -> Result<Watch> {
         let (live, pixels, bytes) = Live::open(self, app, cancel, deadline, Driver::start_watch)?;
-        let sample = Sample::observe(&live.image, pixels, bytes, region, cancel, deadline, infer)?;
+        let sample = Sample::observe(&live.image, pixels, bytes, cancel, deadline, infer)?;
         let reference =
-            Reference::new(sample.frame()?, sample.position, region, &sample.lines, sample.scale).ok_or(CHANGED)?;
+            Reference::new(sample.frame()?, sample.position, None, &sample.lines, sample.scale).ok_or(CHANGED)?;
         let [x, y] = sample.position;
         let [dx, dy] = live.image.physical(sample.position, true)?;
         active(cancel, deadline)?;
         live.window.check()?;
         let run = Run {
             app: app.into(),
-            region,
             cancel: cancel.clone(),
             reference,
             ids: BTreeSet::from([live.image.capture_id().to_owned()]),
@@ -172,7 +151,7 @@ impl Run {
             return Err(STALE);
         }
         let pixels = WindowImage::checked(&self.app, png, &bytes)?;
-        let sample = Sample::observe(&image, pixels, bytes, self.region, cancel, deadline, infer)?;
+        let sample = Sample::observe(&image, pixels, bytes, cancel, deadline, infer)?;
         let position = sample.position;
         if !self.reference.matches(sample.frame()?, position, &sample.lines) {
             return Err(CHANGED);
@@ -277,29 +256,13 @@ mod tests {
     }
 
     #[test]
-    fn watch_edges_are_in_full_image_pixels_and_exclude_the_system_corner() {
-        let inside = |region, point| in_scope([800, 600], 1.0, region, point);
-        let area = Some([80, 90, 192, 202]);
-        assert!(inside(area, [80, 90]) && inside(area, [191, 201]));
-        for point in [[79, 90], [80, 89], [192, 90], [80, 202]] {
-            assert!(!inside(area, point));
+    fn a_control_is_inside_the_picture_and_not_in_the_system_corner() {
+        let inside = |point| in_scope([800, 600], 1.0, point);
+        assert!(inside([0, 0]) && inside([799, 599]) && inside([519, 63]));
+        for point in [[520, 63], [800, 200], [-1, 200], [200, 600], [i32::MAX, i32::MAX]] {
+            assert!(!inside(point));
         }
-        for invalid in [
-            [-1, 20, 400, 210],
-            [0, 100, 111, 300],
-            [0, 100, 200, 211],
-            [0, 100, 800, 600],
-            [0, 100, 801, 212],
-            [0, 100, 300, i32::MAX],
-            [400, 20, 521, 210],
-        ] {
-            assert!(!inside(Some(invalid), [invalid[0].max(0), 120]));
-        }
-        assert!(inside(None, [519, 63]));
-        assert!(!inside(None, [520, 63]));
-        assert!(in_scope([800, 600], 2.0, None, [520, 63]));
-        assert!(!inside(None, [800, 200]));
-        assert!(!inside(None, [i32::MAX, i32::MAX]));
+        assert!(in_scope([800, 600], 2.0, [520, 63]));
     }
 
     #[test]

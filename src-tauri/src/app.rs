@@ -2487,11 +2487,27 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 diagnostic!("Vayun: {error}");
             }
         }
-        "quit" => app.exit(0),
+        "quit" => quit(app),
         _ => {}
     })
     .build(app)?;
     Ok(())
+}
+
+/// Voice and the task end first, so that what a conversation cost is booked. Not on this thread: whatever hangs there,
+/// the app is gone a moment later.
+fn quit(app: &AppHandle) {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    {
+        let (ended, end) = std::sync::mpsc::sync_channel::<()>(1);
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            handle.state::<Core>().agent.end_voice_at_exit();
+            drop(ended);
+        });
+        let _ = end.recv_timeout(std::time::Duration::from_millis(1500));
+    }
+    app.exit(0);
 }
 
 /// Keeps what the last check found and shows it in the tray menu.

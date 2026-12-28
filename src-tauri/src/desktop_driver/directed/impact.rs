@@ -242,3 +242,65 @@ impl Impact {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{super::fake::Fake, *};
+
+    const TARGET: Hwnd = Hwnd(1);
+    const NEIGHBOUR: Hwnd = Hwnd(2);
+    const OTHER: Hwnd = Hwnd(3);
+    const HIDDEN: Hwnd = Hwnd(4);
+    const OURS: Hwnd = Hwnd(5);
+    const OUTSIDE: Hwnd = Hwnd(6);
+    const PLACE: [i32; 4] = [100, 100, 300, 200];
+
+    /// From front to back.
+    fn stack(windows: &[Hwnd]) -> Fake {
+        let fake = Fake::new();
+        for window in windows.iter().rev() {
+            fake.window(*window, 7, PLACE);
+            fake.change(*window, |known| match *window {
+                HIDDEN => known.visible = false,
+                OURS => known.pid = std::process::id(),
+                OUTSIDE => known.rect.right = -10,
+                _ => {}
+            });
+        }
+        fake
+    }
+
+    /// TargetOrder in IntentTests.cs.
+    #[test]
+    fn the_window_above_is_the_first_one_a_person_can_see() {
+        let cases: [(&[Hwnd], Option<Hwnd>); 6] = [
+            (&[OTHER, NEIGHBOUR, TARGET], Some(NEIGHBOUR)),
+            (&[NEIGHBOUR, HIDDEN, OURS, TARGET], Some(NEIGHBOUR)),
+            (&[NEIGHBOUR, HIDDEN, OURS, OUTSIDE, TARGET], Some(NEIGHBOUR)),
+            (&[NEIGHBOUR, OTHER, HIDDEN, TARGET], Some(OTHER)),
+            // On top is an answer too, and another one than not knowing.
+            (&[HIDDEN, TARGET, OTHER], None),
+            (&[TARGET], None),
+        ];
+        for (windows, wanted) in cases {
+            assert_eq!(above(&stack(windows), TARGET), Some(wanted), "{windows:?}");
+        }
+        assert_eq!(above(&stack(&[NEIGHBOUR]), TARGET), None, "the target ended");
+    }
+
+    #[test]
+    fn a_window_that_moves_during_the_walk_costs_one_more_walk() {
+        let fake = stack(&[OTHER, TARGET, OURS]);
+        fake.state().crossing = vec![(TARGET, OURS)];
+        assert_eq!(above(&fake, TARGET), Some(Some(OTHER)));
+        // Again and again: then nobody knows.
+        fake.state().crossing = vec![(TARGET, OURS); 5];
+        assert_eq!(above(&fake, TARGET), None);
+        assert_eq!(fake.state().crossing.len(), 3, "two walks");
+        // A neighbour that ended is not asked a second time.
+        let fake = stack(&[OTHER, TARGET]);
+        fake.state().crossing = vec![(TARGET, Hwnd(9)); 2];
+        assert_eq!(above(&fake, TARGET), None);
+        assert_eq!(fake.state().crossing.len(), 1);
+    }
+}

@@ -17,9 +17,9 @@ use windows_sys::{
     Win32::Foundation::HWND,
     Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, GetDesktopWindow, GetForegroundWindow, PeekMessageW,
-        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, MSG, PM_REMOVE,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
-        WS_EX_NOACTIVATE, WS_POPUP,
+        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, HWND_TOPMOST, MSG,
+        PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+        WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_POPUP,
     },
 };
 
@@ -56,8 +56,8 @@ fn parent() -> Option<i32> {
 }
 
 /// Obeys one line at a time: `title X`, `front X`, `reopen X`, `add X`,
-/// `move X,Y`, `hide X`, `protect X` or `close X`. Answers with the number of its window. Ends
-/// with its input.
+/// `move X,Y`, `top X,Y`, `hide X`, `protect X` or `close X`. Answers with the number of its
+/// window. Ends with its input.
 fn window() -> Option<i32> {
     let (lines, commands) = mpsc::channel();
     std::thread::spawn(move || {
@@ -113,6 +113,9 @@ fn window() -> Option<i32> {
                         let same = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
                         let (x, y) = place.unwrap_or((-3990, -4000));
                         SetWindowPos(shown, std::ptr::null_mut(), x, y, 0, 0, same);
+                    } else if verb == "top" {
+                        let (x, y) = place.unwrap_or_default();
+                        SetWindowPos(shown, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                     } else if verb == "hide" {
                         ShowWindow(shown, SW_HIDE);
                     } else if verb == "protect" {
@@ -156,6 +159,11 @@ impl TestWindow {
         Self::start(exe, true, "open", title)
     }
 
+    /// The same from a program file that the test put somewhere itself.
+    pub(crate) fn open_from(exe: PathBuf, title: &str) -> Self {
+        Self::start(exe, false, "open", title)
+    }
+
     /// Queries need to know which program is in front. A bare test display
     /// has none, so make one there. A desktop in use is left alone.
     pub(crate) fn front() -> Option<Self> {
@@ -193,8 +201,9 @@ impl TestWindow {
     }
 
     /// `title` changes the title, `reopen` replaces the window by another one
-    /// and `add` opens one more. `move` takes two numbers. `hide`,
-    /// `protect` and `close` ignore the title.
+    /// and `add` opens one more. `move` takes two numbers, and so does `top`,
+    /// which also puts it over all others. `hide`, `protect` and `close` ignore
+    /// the title.
     pub(crate) fn tell(&mut self, verb: &str, title: &str) {
         let input = self.child.stdin.as_mut().unwrap();
         writeln!(input, "{verb} {title}").unwrap();
@@ -215,13 +224,13 @@ impl Drop for TestWindow {
 }
 
 /// A driver process without the client, for what the client never does.
-struct Raw {
+pub(in crate::desktop_driver) struct Raw {
     child: Child,
     replies: Receiver<Value>,
 }
 
 impl Raw {
-    fn start(mode: &str) -> Self {
+    pub(in crate::desktop_driver) fn start(mode: &str) -> Self {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .arg(mode)
             .creation_flags(0x0800_0000)
@@ -244,9 +253,17 @@ impl Raw {
         writeln!(self.child.stdin.as_mut().unwrap(), "{frame}").unwrap();
     }
 
-    fn hello(&mut self) -> Value {
+    pub(in crate::desktop_driver) fn hello(&mut self) -> Value {
         self.send(&json!({"version": 6, "id": 0, "method": "hello", "params": {"globalInputAllowed": false}}));
         self.replies.recv_timeout(LONG).expect("a hello")
+    }
+
+    /// One request of an open session and its whole reply.
+    pub(in crate::desktop_driver) fn call(&mut self, session: &Value, id: u32, method: &str, params: &Value) -> Value {
+        let frame = json!({"version": 6, "session": session, "id": id, "method": method, "params": params,
+            "timeoutMs": 10_000});
+        self.send(&frame);
+        self.replies.recv_timeout(LONG).expect("a reply")
     }
 
     /// The pipe only ends when the driver process has ended.

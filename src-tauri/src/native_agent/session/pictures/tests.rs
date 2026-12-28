@@ -5,12 +5,17 @@ use crate::{
     native_agent::{
         desktop::{self, Reach},
         fake_model::{says, serve, Sent},
-        holds::TaskControl,
+        holds::{TaskControl, TaskNote, VoiceFeed},
         hosted::{GUIDE, PICTURES},
         planner, Message,
     },
 };
-use std::{cell::RefCell, rc::Rc, thread::JoinHandle};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::mpsc::{sync_channel, Receiver},
+    thread::JoinHandle,
+};
 
 const BEHIND: &str = "The named app is not the window in front.";
 const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
@@ -19,6 +24,7 @@ type Script = Vec<Result<&'static str, &'static str>>;
 
 mod lists;
 mod scoped;
+mod tools;
 
 struct Case {
     engine: Engine<Box<dyn Fn(String)>>,
@@ -97,6 +103,22 @@ impl Case {
     fn start(&mut self, mode: &str) -> (Value, String) {
         let start = json!({"type":"start","text":"Save the note","mode":mode,"ui":["confirm_picture"]});
         asked(&self.send(start))
+    }
+
+    /// A conversation that may see the task, as with "Show the task's window".
+    fn listen(&mut self) -> (TaskControl, (Receiver<TaskNote>, Receiver<Message>)) {
+        let ((tx, notes), (requests, mailbox)) = (sync_channel(64), sync_channel(64));
+        self.engine.controls.connect(requests);
+        TaskControl::new(self.engine.controls.clone()).attach(VoiceFeed {
+            send: Arc::new(move |note| tx.try_send(note).is_ok()),
+            ready: Arc::new(AtomicBool::new(true)),
+            answers: false,
+            words: true,
+        });
+        let Ok(TaskNote::Worker(voice)) = notes.try_recv() else {
+            panic!("the worker comes first")
+        };
+        (voice, (notes, mailbox))
     }
 
     fn yes(&mut self, ask: &Value) -> Vec<Value> {
@@ -235,9 +257,7 @@ fn a_picture_that_waits_for_the_persons_voice_is_dropped_by_its_age_and_by_a_sto
     let mut task = case.engine.task.take().unwrap();
     task.waiting = None;
     task.observation = Some(("Notes".into(), Instant::now()));
-    let (tx, _mailbox) = mpsc::sync_channel(16);
-    case.engine.controls.connect(tx);
-    let voice = TaskControl::new(case.engine.controls.clone());
+    let (voice, _queues) = case.listen();
     assert!(voice.soft_hold());
     let image = desktop::WindowImage::fixture("Notes", crate::native_agent::fake_model::window([90, 60])).unwrap();
     let token = Arc::new(AtomicBool::new(false));
@@ -263,6 +283,32 @@ fn a_picture_that_waits_for_the_persons_voice_is_dropped_by_its_age_and_by_a_sto
     case.send(json!({"type":"stop"}));
     assert!(case.engine.task.is_none());
     assert_eq!(case.sent(), [false]);
+}
+
+#[test]
+fn voice_sees_the_picture_that_a_hosted_model_was_given_and_no_other() {
+    for (flags, one_app, seen) in [
+        (vec!["--cloud-bar", PICTURES], None, true),
+        (vec!["--cloud-handoff", PICTURES], None, true),
+        (vec!["--cloud-bar", PICTURES], Some("Notes"), false),
+        (vec!["--cloud-bar"], None, false),
+    ] {
+        let mut case = Case::new(
+            &flags,
+            "custom/sees-all",
+            // The click is only proposed: a task that ends takes its picture along.
+            vec![act("read"), act("click")],
+            vec![Ok("Notes, first")],
+        );
+        case.engine.one_app = one_app.map(Into::into);
+        let (first, _) = case.start("act");
+        let (voice, _queues) = case.listen();
+        let (read, _) = asked(&case.yes(&first));
+        assert!(voice.shot().is_none(), "{flags:?}: the picture has no yes yet");
+        case.yes(&read);
+        assert_eq!(voice.shot().is_some(), seen, "{flags:?} {one_app:?}");
+        assert!(!case.sent()[0], "the first request has no picture");
+    }
 }
 
 #[test]

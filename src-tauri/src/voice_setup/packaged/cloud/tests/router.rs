@@ -1,5 +1,4 @@
 use super::*;
-use crate::settings::VoicePictures;
 
 const SOURCE: VoiceSource = VoiceSource::OpenRouter;
 
@@ -41,7 +40,6 @@ fn openrouter_voice_requires_its_own_key_even_when_openai_is_ready() {
     );
     let status = key(SOURCE, &profile, &configured, &Empty).unwrap();
     assert_eq!(status.state, KeyState::Ready);
-    assert_eq!(status.audio_only_blocked, Some(false));
     assert_eq!(
         check_open(|| profile.clone(), &configured, &Empty, ready),
         Ok(Some(SOURCE))
@@ -51,27 +49,13 @@ fn openrouter_voice_requires_its_own_key_even_when_openai_is_ready() {
 #[test]
 fn openrouter_refuses_a_changed_provider_or_permission_before_audio() {
     let initial = selected(SOURCE);
-    for change in 0..7 {
+    for change in 0..4 {
         let mut after = initial.clone();
         match change {
             0 => after.voice_source = Some(VoiceSource::OpenAi),
             1 => after.private_mode = true,
             2 => after.voice_on = Some(false),
-            3 => after.voice_approvals = true,
-            4 => after.model = ModelRef::demo(),
-            _ => {
-                after.voice_pictures.insert(
-                    SOURCE,
-                    VoicePictures {
-                        task: change == 5,
-                        idle: change == 6,
-                    },
-                );
-                assert_eq!(
-                    key(SOURCE, &after, &configured, &Empty).unwrap().audio_only_blocked,
-                    Some(true)
-                );
-            }
+            _ => after.model = ModelRef::demo(),
         }
         if change != 0 {
             assert_eq!(

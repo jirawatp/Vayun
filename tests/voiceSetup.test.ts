@@ -60,7 +60,7 @@ describe("the checklist", () => {
     expect(api.downloads).toBe(0);
   });
 
-  it.each(["gemini", "openai", "openrouter", "qwen"] as const)("checks and downloads only the detector for the %s preview before choosing that voice", async (source) => {
+  it.each(["gemini", "openai", "openrouter", "qwen"] as const)("names only the detector for the %s preview where nothing else is missing", async (source) => {
     api.missing = { missingBytes: 643_854, problem: null };
     if (source === "openrouter") api.keys.openrouter = { state: "found", variables: ["OPENROUTER_API_KEY"], demo: false };
     list.show(CLOUD_SOURCES[source]);
@@ -179,16 +179,6 @@ describe("the checklist", () => {
     await settle();
     expect([list.ready, api.source]).toEqual([true, "qwen"]);
     expect(api.stored).toEqual([]);
-  });
-
-  it("explains an audio-only restriction even with a ready key and detector", async () => {
-    api.keys.qwen = { state: "ready", variables: [], demo: false, audioOnlyBlocked: true };
-    api.missing = { missingBytes: 0, problem: null };
-    list.show(CLOUD_SOURCES.qwen);
-    await settle();
-    expect(list.ready).toBe(false);
-    expect(text("strong")).toContain("audio only");
-    expect(text("strong")).toContain("Approve confirmations by voice");
   });
 
   it("discards a stale Qwen key result after switching away and back", async () => {
@@ -321,27 +311,15 @@ describe("the Voice drawer", () => {
     expect(api.asked.length).toBeGreaterThan(before);
   });
 
-  it.each(["gemini", "qwen", "openai", "openrouter"] as const)("keeps %s selectable and blocks only starting until audio-only choices are restored", async (id) => {
+  it.each(["gemini", "qwen", "openai", "openrouter"] as const)("turns %s on with the pictures it was given, and approvals by voice", async (id) => {
     api.missing = { missingBytes: 0, problem: null };
-    api.keys[id] = { state: "found", variables: [], demo: false, audioOnlyBlocked: true };
-    const shown = { ...opened, voicePictures: { [id]: { task: true, idle: false } } };
-    drawer.update(shown);
+    api.keys[id] = { state: "ready", variables: [], demo: false };
+    drawer.update({ ...opened, voiceApprovals: true, voicePictures: { [id]: { task: true, idle: false } } });
     source(id).click();
     await settle();
-    expect(button("Turn on cloud voice").disabled).toBe(true);
-    expect(checklist().textContent).toContain("audio only");
-    button("Use this key").click();
-    await settle();
-    expect(api.source).toBe(id);
-    const reads = api.asked.length;
-    drawer.update({ ...opened, voiceApprovals: true });
-    expect(button("Turn on cloud voice").disabled).toBe(true);
-    drawer.update({ ...opened, voicePictures: { [id]: { task: false, idle: true } } });
-    expect(button("Turn on cloud voice").disabled).toBe(true);
-    drawer.update(opened);
     expect(button("Turn on cloud voice").disabled).toBe(false);
-    expect(api.asked.length).toBe(reads);
-    expect(intents).toEqual([]);
+    button("Turn on cloud voice").click();
+    expect(intents).toEqual([{ type: "toggleLiveVoice", provider: id, screen: true, screenIdle: false }]);
   });
 
   it("does not put the kept voice over one picked before the answer came, or after", async () => {

@@ -54,6 +54,7 @@ use windows_sys::Win32::{
 pub(super) const CHANGED: &str = "Foreground window identity, focus or geometry changed during the operation.";
 const BUSY: &str = "Manual input detected or input state unavailable. Read the foreground window again.";
 const OBSCURED: &str = super::NO_FRONT;
+pub(super) const HIGHER: &str = "A higher window overlaps the foreground window. Uncover it before reading.";
 const ACCESS: &str = "Input cannot verify the target's Windows integrity level or the target is elevated.";
 const FOCUS: &str = "Focus the requested native control and read it again before keyboard input.";
 const MOVEMENT_UNKNOWN: &str = "Pointer movement could not be confirmed. Inspect the window before continuing.";
@@ -253,7 +254,7 @@ fn unobscured(hwnd: HWND, [l, t, r, b]: [i32; 4]) -> Result<()> {
         }
         let [x, y, right, bottom] = bounds(above)?;
         if x < r && y < b && right > l && bottom > t && uncloaked(above)? {
-            return Err("A higher window overlaps the foreground window. Uncover it before reading.");
+            return Err(HIGHER);
         }
     }
     Err(OBSCURED)
@@ -334,6 +335,12 @@ impl Foreground {
 
     pub(super) fn identity(&self) -> (usize, u32) {
         (self.hwnd, self.pid)
+    }
+
+    /// The window as the compositor draws it: left, top, right, bottom.
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn drawn(&self) -> [i32; 4] {
+        self.frame
     }
 
     // Typed text can change the title, for example to mark an unsaved file.
@@ -548,7 +555,7 @@ pub(super) fn responsive(window: &Foreground) -> bool {
     }
 }
 
-fn cursor() -> Result<[i32; 2]> {
+pub(super) fn cursor() -> Result<[i32; 2]> {
     let mut p = POINT::default();
     // SAFETY: GetPhysicalCursorPos writes one caller-owned point.
     if unsafe { GetPhysicalCursorPos(&mut p) } == 0 {
@@ -683,6 +690,8 @@ pub(super) struct Guard {
     focus_target: Option<[i32; 2]>,
     typing: bool,
     pub(super) motion: Option<Motion>,
+    /// Only a click of an agreed run has it: too late to be sent after this.
+    before: Option<Instant>,
 }
 
 impl Guard {
@@ -708,8 +717,28 @@ impl Guard {
             focus_target: None,
             typing: false,
             motion: None,
+            before: None,
         };
         guard.check_window()?;
+        Ok(guard)
+    }
+
+    /// The guard for the next click of a run that `arm` began. There is no
+    /// quiet time: the last input must be the run's own click before it, whose
+    /// counter is `tick`. `window` was looked at just now.
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn next_click(window: Foreground, tick: u32, point: [i32; 2], before: Instant) -> Result<Self> {
+        let guard = Self {
+            window,
+            captured: Instant::now(),
+            tick,
+            point: Some(point),
+            focus_target: None,
+            typing: false,
+            motion: None,
+            before: Some(before),
+        };
+        guard.check()?;
         Ok(guard)
     }
 
@@ -783,6 +812,9 @@ impl Guard {
     pub(super) fn check_window(&self) -> Result<()> {
         self.window.check()?;
         Image::fresh(self.captured)?;
+        if self.before.is_some_and(|before| Instant::now() >= before) {
+            return Err(STALE);
+        }
         if input_tick()? != self.tick {
             return Err(BUSY);
         }

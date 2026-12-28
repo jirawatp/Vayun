@@ -222,6 +222,15 @@ pub(super) fn after_dispatch(success: bool) {
     }
 }
 
+/// The counter moved once more with our own click, which the caller has
+/// checked. Only for the counter that this click left, never after an interruption.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn echo(left: u32, now: u32) {
+    if matches!(PHASE.get(), Phase::Armed(tick) if tick == left) {
+        PHASE.set(Phase::Armed(now));
+    }
+}
+
 /// What the person did since the last look at their hands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Act {
@@ -311,6 +320,7 @@ impl Monitor {
         self.activity_timeout(engine)
             .into_iter()
             .chain(engine.approval_timeout())
+            .chain(engine.gate_timeout())
             .min()
     }
 
@@ -345,6 +355,7 @@ impl Monitor {
         let now = Instant::now();
         let adrift = engine.adrift();
         engine.expire_approval(now);
+        engine.advance_gate(now);
         engine.advance_plan(now);
         engine.advance_demo(now);
         engine.advance_walk(now);
@@ -364,9 +375,11 @@ impl Monitor {
         // Ignore the press that answered a prompt. Resume watching before
         // the answer is executed. A queued resume cannot clear a new pause.
         self.watch(engine, kind == "answer");
-        if kind == "resume" && engine.holds(&message.command["task"]) {
+        let task = &message.command["task"];
+        if (kind == "resume" && engine.holds(task)) || (kind == "pause" && engine.runs(task)) {
             // The press for Resume is no touch either. Like for a pause of the
-            // person's own, watching starts again from here.
+            // person's own, watching starts again from here. The press for
+            // Pause stays the button's: spoken words may undo only a touch.
             arm(false);
         }
         if interrupted() {
@@ -430,6 +443,22 @@ mod tests {
         INPUT.set(Some(u32::MAX));
         POSITION.set(Some([1, 2]));
         arm(true);
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn an_echo_moves_only_the_counter_it_was_checked_against() {
+        reset();
+        let left = observed_tick().unwrap();
+        INPUT.set(Some(7));
+        echo(left.wrapping_sub(1), 7);
+        assert_eq!(observed_tick(), Some(left));
+        echo(left, 7);
+        assert!(observed_tick() == Some(7) && !interrupted());
+        INPUT.set(Some(8));
+        assert!(interrupted());
+        echo(7, 8);
+        assert!(interrupted(), "a touch that was seen stays one");
     }
 
     #[test]
@@ -854,6 +883,8 @@ mod tests {
         }
         arm(false);
     }
+
+    mod cases;
 
     #[test]
     fn with_the_pause_off_a_touch_moves_the_counter_but_a_step_still_compares_it() {

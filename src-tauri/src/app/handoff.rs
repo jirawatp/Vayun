@@ -799,12 +799,14 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         pending: Option<&str>,
         pick: impl FnOnce(&route::Ask<'_>) -> crate::agent::Route,
     ) -> crate::agent::Route {
+        let core = app.state::<Core>();
         let ask = route::Ask {
             dir: &bridge_dir(app.path().resource_dir().ok()),
-            saved: &app.state::<Core>().store.load(),
+            saved: &core.store.load(),
             command,
             pending,
             fake: demo_from_env(),
+            voiced: core.agent.voiced(),
             var: &|name| std::env::var_os(name),
         };
         route::choose(&ask, pick)
@@ -849,6 +851,7 @@ pub(super) fn locator_refusal(dir: &Path, saved: &Settings, command: &Value) -> 
         command,
         pending: None,
         fake: demo_from_env(),
+        voiced: false,
         var: &|name| std::env::var_os(name),
     })
     .err()

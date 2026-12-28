@@ -1,13 +1,18 @@
 //! Local image searches. Single and repeated clicks have independent
-//! opt-ins and their own approval states. Neither returns to the planner.
+//! opt-ins and their own approval states. Typed ones have no planner. Those
+//! of `tool` were proposed by one, which gets the answer.
+mod area;
 mod click;
 mod continuation;
+mod tool;
 mod watch;
 use super::*;
 use crate::native_agent::{
     holds::QuestionKind,
     locator::{self as local, Request},
 };
+#[cfg(test)]
+pub(super) use {area::Agreement, tool::Fixture as ToolFixture};
 
 pub(super) enum Stage {
     Continue(Box<continuation::Step>),
@@ -15,6 +20,7 @@ pub(super) enum Stage {
     Capture(Request),
     Single(click::Step),
     Watch(Box<watch::Step>),
+    Tool(Box<tool::Step>),
 }
 
 impl Stage {
@@ -25,6 +31,21 @@ impl Stage {
             Self::Single(step) => matches!(step, click::Step::Process(_) | click::Step::Capture(_)),
             Self::Watch(step) => matches!(**step, watch::Step::Process(_) | watch::Step::Capture(_)),
             Self::Continue(step) => step.untouched(),
+            // Its task is paused and resumed as any other with a planner.
+            Self::Tool(_) => false,
+        }
+    }
+
+    /// What the question about an area has besides its words.
+    pub(super) fn show(&self, fields: &mut Value) {
+        match self {
+            Self::Watch(step) => {
+                if let watch::Step::Area(_, agreement) = &**step {
+                    agreement.show(fields);
+                }
+            }
+            Self::Tool(step) => step.show(fields),
+            _ => {}
         }
     }
 
@@ -32,6 +53,7 @@ impl Stage {
         match self {
             Self::Process(_) => QuestionKind::Share,
             Self::Capture(_) => QuestionKind::Read,
+            Self::Tool(step) => step.about(),
             _ => QuestionKind::Input,
         }
     }
@@ -131,6 +153,7 @@ impl<F: Fn(String)> Engine<F> {
         self.desktop = None;
         self.mode = "act".into();
         self.simple(&task, "thinking");
+        self.tell_voice(&task, &msg["text"]);
         if request.watch.is_some() {
             if self.begin_watch(&mut task, request) {
                 self.task = Some(task);
@@ -159,6 +182,27 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    /// The question of this route ends then, also when its answer is on the way.
+    fn yes_until(task: &Task, issued: Instant) -> Instant {
+        let deadline = issued.checked_add(expiry::LIFETIME).unwrap_or(issued);
+        match task.route {
+            Route::Locator(Some(cap)) => deadline.min(cap),
+            _ => deadline,
+        }
+    }
+
+    fn exact_yes(&self, msg: &Value, task: &Task, prompt: &Prompt) -> bool {
+        let Approval::Locator(stage) = &prompt.kind else {
+            return false;
+        };
+        msg["dir"] == "command"
+            && msg["allow"] == true
+            && msg.as_object().is_some_and(|obj| obj.len() == 5)
+            && matches!(stage, Stage::Single(_)) == self.locator_click
+            && (!self.locator_watch || matches!(stage, Stage::Watch(_)))
+            && Instant::now() < Self::yes_until(task, prompt.issued)
+    }
+
     // Only an exact response to the current prompt can advance this route.
     // No pause/resume, task replacement, steering, device or settings changes.
     pub(super) fn locator_command(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) {
@@ -182,7 +226,7 @@ impl<F: Fn(String)> Engine<F> {
                 ),
                 "step" => self.reply(field(msg, "id", 256), "no_task", "No active Drive task.", vec![]),
                 "follow_up" if msg["steer"] == true => {
-                    self.event(&task, "steer", json!({"state":"not_taken"}));
+                    self.steered(&task, &msg["text"], false);
                 }
                 _ => {}
             }
@@ -198,7 +242,11 @@ impl<F: Fn(String)> Engine<F> {
             self.task = Some(task);
             return;
         }
-        if self.yes_is_void(msg["allow"] == true) {
+        let counts = task
+            .waiting
+            .as_ref()
+            .is_some_and(|prompt| self.exact_yes(msg, &task, prompt));
+        if self.yes_is_void(msg["id"].as_str().unwrap_or_default(), msg["allow"] == true, counts) {
             if let Some(prompt) = task.waiting.take() {
                 self.held_back(&mut task, hold::Deferred::Ask(prompt));
                 self.task = Some(task);
@@ -214,18 +262,8 @@ impl<F: Fn(String)> Engine<F> {
             self.end(&mut task, INTERRUPTED);
             return;
         };
-        let deadline = issued.checked_add(expiry::LIFETIME).unwrap_or(issued);
-        let deadline = match task.route {
-            Route::Locator(Some(cap)) => deadline.min(cap),
-            _ => deadline,
-        };
-        if msg["dir"] != "command"
-            || msg["allow"] != true
-            || msg.as_object().is_none_or(|obj| obj.len() != 5)
-            || matches!(stage, Stage::Single(_)) != self.locator_click
-            || (self.locator_watch && !matches!(stage, Stage::Watch(_)))
-            || Instant::now() >= deadline
-        {
+        let deadline = Self::yes_until(&task, issued);
+        if !counts || Instant::now() >= deadline {
             self.simple(&task, "stopped");
             return;
         }
@@ -233,6 +271,8 @@ impl<F: Fn(String)> Engine<F> {
         match stage {
             Stage::Continue(step) => self.continue_search(task, *step, issued, deadline, cancelled),
             Stage::Watch(step) => self.watch_command(task, *step, issued, deadline, cancelled),
+            // Never asked by a task without a planner.
+            Stage::Tool(_) => self.end(&mut task, INTERRUPTED),
             Stage::Single(step) => self.click_command(task, step, issued, deadline, cancelled),
             Stage::Process(request) => {
                 let question = format!(
@@ -369,7 +409,7 @@ mod tests {
         }
 
         fn voice(&self) -> crate::native_agent::holds::TaskControl {
-            let (tx, _) = mpsc::sync_channel(1);
+            let (tx, _) = std::sync::mpsc::sync_channel(1);
             self.engine.controls.connect(tx);
             crate::native_agent::holds::TaskControl::new(self.engine.controls.clone())
         }

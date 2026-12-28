@@ -26,6 +26,7 @@ fn pick(route: Pick, saved: &Settings, command: &Value, vars: &[(&str, &str)]) -
             command,
             pending: None,
             fake: false,
+            voiced: false,
             var: &|name| {
                 let found = vars.iter().find(|(key, _)| *key == name);
                 found.map(|(_, value)| OsString::from(*value))

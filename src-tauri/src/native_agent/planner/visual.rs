@@ -54,6 +54,30 @@ pub(super) struct Frame {
     width: u32,
     height: u32,
     pub(super) capacity: usize,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) tools: super::tools::Offer,
+    /// How the model counts points, if not in the window picture's pixels.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) points: super::pictures::Points,
+}
+
+/// What an answer to a picture may be besides one step.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Extra {
+    pub(super) capacity: usize,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) tools: super::tools::Offer,
+}
+
+impl Extra {
+    fn rules(self) -> String {
+        let plan = (self.capacity != 0).then(|| format!("\n{}", super::batch::rules(self.capacity)));
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let plan = plan.unwrap_or_default() + &self.tools.rules();
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let plan = plan.unwrap_or_default();
+        plan
+    }
 }
 
 impl Frame {
@@ -67,6 +91,10 @@ impl Frame {
         Ok(Self {
             app: app.to_owned(),
             capacity: 0,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            tools: Default::default(),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            points: super::pictures::Points::Pixels,
             width: u32::from_be_bytes(header[16..20].try_into().unwrap()),
             height: u32::from_be_bytes(header[20..24].try_into().unwrap()),
         })
@@ -74,6 +102,11 @@ impl Frame {
 
     pub(super) fn size(&self) -> [u32; 2] {
         [self.width, self.height]
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn there(&self, at: u64, axis: usize) -> Option<u64> {
+        self.points.there(at, axis)
     }
 
     pub(super) fn allows_gesture(&self, action: &Value) -> bool {
@@ -154,10 +187,10 @@ pub(super) fn prepare(
     recap: bool,
     notes: bool,
     reply: Option<&'static str>,
-    capacity: usize,
+    extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     body["messages"][0]["content"] = super::instructions(RULES, recap, notes, reply);
-    prepare_image(body, previous, image, capacity)
+    prepare_image(body, previous, image, extra)
 }
 
 fn named(action: &Value) -> bool {
@@ -184,7 +217,7 @@ pub(super) fn prepare_private(
     }
     let rules = format!("{RULES}{}", super::PRIVATE);
     body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
-    prepare_image(body, previous, image, 0)
+    prepare_image(body, previous, image, Extra::default())
 }
 
 pub(super) fn prepare_background(
@@ -205,7 +238,7 @@ pub(super) fn prepare_background(
         rules.to_mut().push_str(super::PRIVATE);
     }
     body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
-    prepare_image(body, previous, image, 0)
+    prepare_image(body, previous, image, Extra::default())
 }
 
 pub(super) fn background_rules(
@@ -300,7 +333,7 @@ fn prepare_image(
     mut body: Value,
     previous: Option<&Value>,
     image: Option<WindowImage>,
-    capacity: usize,
+    extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     let approved_app = previous.filter(|p| p["kind"] == "read").and_then(|p| p["app"].as_str());
     let (app, image) = match (approved_app, image) {
@@ -310,14 +343,15 @@ fn prepare_image(
     };
     let png = image.into_png(app)?;
     let mut frame = Frame::from_png(app, &png)?;
-    if capacity != 0 {
-        frame.capacity = capacity;
+    let rules = extra.rules();
+    if !rules.is_empty() {
+        frame.capacity = extra.capacity;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        {
+            frame.tools = extra.tools;
+        }
         let prompt = &mut body["messages"][0]["content"];
-        *prompt = Value::String(format!(
-            "{}\n{}",
-            prompt.as_str().ok_or(LOCAL)?,
-            super::batch::rules(capacity)
-        ));
+        *prompt = Value::String(format!("{}{rules}", prompt.as_str().ok_or(LOCAL)?));
     }
     let text = body["messages"][1]["content"].take();
     let mut parts = json!([{"type":"text"},{"type":"image_url","image_url":{"url":"data:image/png;base64,"}}]);

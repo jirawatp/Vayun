@@ -1,5 +1,4 @@
 use super::*;
-use crate::settings::VoicePictures;
 use vayun_realtime::voice::gemini as live;
 
 const SOURCE: VoiceSource = VoiceSource::Gemini;
@@ -46,7 +45,6 @@ fn gemini_needs_its_own_voice_credential_and_explicit_selection() {
     assert_eq!(key(SOURCE, &other, &configured, &Empty).unwrap().state, KeyState::Found);
     let status = key(SOURCE, &profile, &configured, &Empty).unwrap();
     assert_eq!(status.state, KeyState::Ready);
-    assert_eq!(status.audio_only_blocked, Some(false));
     assert_eq!(
         check_open(|| profile.clone(), &configured, &Empty, ready),
         Ok(Some(SOURCE))
@@ -64,10 +62,6 @@ fn gemini_needs_its_own_voice_credential_and_explicit_selection() {
         },
         Settings {
             voice_on: None,
-            ..profile.clone()
-        },
-        Settings {
-            voice_approvals: true,
             ..profile.clone()
         },
         Settings {
@@ -112,31 +106,15 @@ fn unpriced_gemini_voice_is_refused_before_key_lookup_and_rechecked_before_openi
 }
 
 #[test]
-fn gemini_stays_audio_only_when_voice_options_change_during_the_detector_check() {
+fn gemini_does_not_start_when_the_settings_change_during_the_model_check() {
     let original = selected(SOURCE);
-    for change in 0..7 {
+    for change in 0..4 {
         let mut other = original.clone();
         match change {
             0 => other.voice_source = Some(VoiceSource::Qwen),
             1 => other.voice_source = Some(VoiceSource::OpenAi),
             2 => other.private_mode = true,
-            3 => other.voice_approvals = true,
-            4 => other.voice_on = Some(false),
-            _ => {
-                other.voice_pictures.insert(
-                    SOURCE,
-                    VoicePictures {
-                        task: change == 5,
-                        idle: change == 6,
-                    },
-                );
-                let status = key(SOURCE, &other, &configured, &Empty).unwrap();
-                assert_eq!(status.audio_only_blocked, Some(true));
-                assert_eq!(
-                    check_open(|| other.clone(), &|_| panic!(), &Empty, || panic!()),
-                    Ok(None)
-                );
-            }
+            _ => other.voice_on = Some(false),
         }
         let saved = Cell::new(false);
         let settings = || if saved.get() { other.clone() } else { original.clone() };

@@ -1,9 +1,10 @@
-"""Measure the Windows bridge and staged C# driver, using only empty read transactions.
+"""Measure the Windows driver behind its pipe, using only empty read transactions.
 
 Run --python and --rust EXE separately, paced by the caller under the Windows
-resource limiter. Each adapter launches the driver once. The Windows driver
-can start a second process from its own executable. This measures
-startup and protocol overhead, never inspection, capture or input.
+resource limiter. Each adapter launches the driver once. The driver is
+vayun.exe itself in the native build. In a build with a staged C# driver, which
+--python needs, it can start a second process from its own executable. This
+measures startup and protocol overhead, never inspection, capture or input.
 """
 
 import asyncio
@@ -70,14 +71,22 @@ async def sdk_probe():
         raise RuntimeError("Unexpected SDK process count")
 
 
+def own_driver(exe):
+    """Whether the program is its own driver, as the native build is. Older builds have the C# driver beside them."""
+    return not (exe.parent / "bridge/windows-driver").exists()
+
+
 def standalone(home, exe):
-    """Copy just the reviewed executable and the six fixed driver files."""
-    if exe.resolve(strict=True) != RELEASE / "vayun.exe":
+    """Copy just the reviewed executable, and the six fixed files of a C# driver."""
+    alone = own_driver(exe)
+    if exe.name != "vayun.exe" or not alone and exe.resolve(strict=True) != RELEASE / "vayun.exe":
         raise ValueError("A staged Vayun executable is required")
     folder = home / "standalone"
     folder.mkdir()
     target = folder / "vayun.exe"
     shutil.copyfile(exe, target)
+    if alone:
+        return target
     base = RELEASE / "bridge/windows-driver"
     for path in [base / "backend.json", base / "manifest.json",
                  *(DRIVER.parent / name for name in ("computer-use-driver.exe", "computer-use-child-session.exe",
@@ -97,12 +106,12 @@ def command(home, rust, isolated=False):
     env.update(dict.fromkeys(("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA",
                               "VAYUN_HOME", "PATH"), str(home)))
     env.update(OTEL_SDK_DISABLED="true", NoDefaultCurrentDirectoryInExePath="1")
-    if not DRIVER.is_file():
-        raise FileNotFoundError("Missing staged Windows driver")
     if rust is None:
+        if not DRIVER.is_file():
+            raise FileNotFoundError("Missing staged Windows driver")
         return [str(PYTHON.resolve(strict=True)), "-I", "-B", str(Path(__file__).resolve()), "--sdk-probe"], env
     exe = rust.resolve(strict=True)
-    if not (exe.parent / DRIVER.relative_to(RELEASE)).samefile(DRIVER):
+    if not own_driver(exe) and not (exe.parent / DRIVER.relative_to(RELEASE)).samefile(DRIVER):
         raise ValueError("The adapters must share the staged driver")
     if isolated:
         exe = standalone(home, exe)

@@ -5,14 +5,15 @@ use super::{labels, Line, Rect, Rgb};
 const MAX_LINES: usize = 256;
 const MAX_TEXT: usize = 32 * 1024;
 
-pub(super) struct Word {
+pub struct Word {
     pub(super) text: String,
     kind: String,
     rect: Rect,
 }
 
 impl Word {
-    pub(super) fn read(frame: Rgb<'_>, lines: &[(String, [u32; 4])]) -> Option<Vec<Self>> {
+    /// `None` when a line cannot be trusted. It must never pass as no text.
+    pub fn read(frame: Rgb<'_>, lines: &[(String, [u32; 4])]) -> Option<Vec<Self>> {
         if lines.len() > MAX_LINES {
             return None;
         }
@@ -62,11 +63,12 @@ pub(super) fn lines(words: &[Word]) -> Vec<Line<'_>> {
     words.iter().map(Word::line).collect()
 }
 
-pub(super) fn boxes(words: &[Word]) -> Vec<Rect> {
+/// In the order of the lines given to `Word::read`.
+pub fn boxes(words: &[Word]) -> Vec<Rect> {
     words.iter().map(|w| w.rect).collect()
 }
 
-pub(super) fn in_area(words: &[Word], area: Rect) -> Vec<labels::Label<'_>> {
+pub fn in_area(words: &[Word], area: Rect) -> Vec<labels::Label<'_>> {
     words
         .iter()
         .filter(|w| labels::inside(w.rect, area))

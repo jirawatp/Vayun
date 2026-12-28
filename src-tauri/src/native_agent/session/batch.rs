@@ -99,10 +99,6 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn bar_plans(&self, task: &Task) -> bool {
         let authorized = if self.visual_handoff {
-            #[cfg(all(windows, feature = "native-runtime"))]
-            if self.voice.active() {
-                return false;
-            }
             self.local_bar.is_none()
                 && self.captures.is_none()
                 && !self.dry_handoff
@@ -118,10 +114,6 @@ impl<F: Fn(String)> Engine<F> {
             false
         } else if self.cloud.is_some() && self.local_bar.is_none() {
             // An MCP task with a hosted model. Its question allows no notes and no earlier request.
-            #[cfg(all(windows, feature = "native-runtime"))]
-            if self.voice.active() {
-                return false;
-            }
             !self.dry_handoff && task.notes.is_none()
         } else {
             self.local_bar.is_some()

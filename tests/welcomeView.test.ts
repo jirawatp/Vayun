@@ -499,6 +499,7 @@ describe("Streaming on the voice step", () => {
 
   it("needs the Gemini key, says what Google gets, and keeps voice and tasks together", async () => {
     await open();
+    expect(root.textContent).not.toContain("hears you and acts"); // voice and tasks have a session each
     await pick("streaming");
     expect(voice.asked).toEqual(["gemini"]);
     expect(root.textContent).toContain("window text and screenshots");
@@ -555,6 +556,32 @@ describe("the voice step", () => {
     expect(root.textContent).not.toContain("speech recognition");
     await click("Save and continue");
     expect([voice.source, title()]).toEqual(["dictation", "You're set"]);
+  });
+
+  it("offers cloud voice on a Mac for changing a task, without looking for a key first", async () => {
+    await start();
+    expect(root.textContent).toContain("Cloud voice (preview)Change a task while it runs. The provider bills you.");
+    expect(voice.asked).toEqual([]);
+  });
+
+  it("offers cloud voice on Windows for talking, until the app says it can do more", async () => {
+    api.platform = () => "windows";
+    voice.windows = true;
+    voice.broken = true;
+    const about = (): string => root.querySelector("input[value=cloud]")?.closest("label")?.textContent ?? "";
+    await start();
+    await click("Not now");
+    expect(about()).toBe("Cloud voice (preview)Talk with a cloud model in the bar. The provider bills you.");
+    voice.broken = false;
+    voice.keys["gemini"] = { state: "missing", variables: ["GEMINI_API_KEY"], demo: false };
+    const answer = voice.holdKey();
+    await start();
+    await click("Not now");
+    expect(about()).toContain("Talk with a cloud model");
+    answer();
+    await flush();
+    expect(about()).toBe("Cloud voice (preview)Change a task while it runs. The provider bills you.");
+    expect(voice.source).toBe("dictation"); // asking chose nothing
   });
 
   it("keeps a cloud voice once its key and models are there", async () => {

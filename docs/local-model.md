@@ -3,8 +3,8 @@
 # The local model (`locate`, `watch_and_click`)
 
 The Windows app and the other systems use different programs for this. The sections before
-[Compatibility runtime](#compatibility-runtime) are about the
-Windows app: a Rust implementation on the CPU, off by default. That section and the rest are about the Python
+[Compatibility runtime](#compatibility-runtime) are about the Windows app: a Rust implementation on the CPU, off by
+default, with both tools and both modes. That section and the rest are about the Python
 bridge that the macOS and Linux apps use.
 
 ## Which task models see the window in the Windows app
@@ -127,7 +127,54 @@ on the first turn for a literal instruction such as
 `คลิก "Save" ซ้ำใน "Notes" ไม่เกิน 2 ครั้ง ภายใน 10 วินาที`.
 The app, target and limits must match. Only the direct command can
 supply a region. Planning ends before the three approvals. MCP,
-voice, follow-ups and remote models cannot open this route.
+voice, follow-ups and remote models cannot open this route. The model
+can propose the same as [a tool in the middle of a task](#the-tools-in-the-middle-of-a-task-in-the-native-windows-build).
+
+**With a region this is the area mode.** It clicks blocks without text that look like the first one, in the same colour
+and about the same size, wherever they show inside the area. The rules are those of the
+[area mode](#the-two-modes) below, written again in Rust:
+
+- The area takes at least 112 px each way, at most 60% of the window and at most 90% of its width or height, and
+  stays clear of the window's own buttons in the upper right corner.
+- The last question shows a picture of the area with its outline and the first target, and the words that
+  were read inside it. Without that picture there is no question. Allow needs the panel, so that you see it.
+- After your yes the overlay steps aside, shows only the pill and holds Esc as the stop key. If it does not say so
+  within a second, nothing is clicked.
+- No click goes out more than 0.6 s after its picture was taken, and clicks are at least 0.1 s apart.
+- It ends when you touch the mouse or keyboard, with Esc, when another app comes in front, when the window, its title,
+  its size, the part around the area or the words inside the area change, when something covers the area, after 3 s or 15
+  pictures without a target, after 3 clicks in a row that changed nothing, and at your limits. The task then says why.
+- Its pictures come from a second process of `vayun.exe` that keeps the newest frame of the window in memory. It starts
+  after your yes, ends with the run, and has no environment settings of yours. Without it Vayun asks the driver
+  for each picture, as the Python bridge did.
+- The local model points at the first target. A single block of that colour in the area needs no model after that.
+  With several, the model has to choose, which takes far too long on the CPU: the run then ends with "the pictures were
+  too old to click on".
+
+### The tools in the middle of a task in the native Windows build
+
+With `VAYUN_NATIVE_LOCATOR=1` and the pinned files, the task model can also propose `locate` while a task runs, and with
+`VAYUN_NATIVE_WATCH_AND_CLICK=1` also `watch_and_click` in both modes. The model that hears of them is the one of
+the bar, here or hosted, in Act mode, when it gets pictures of the window in front.
+It may name only the app of the picture it just saw. The answer goes back to it, and the task goes on.
+
+| Question | What it covers |
+| --- | --- |
+| Search | Names the task model, the target, the app and the region. GUI-Actor on this PC may look for it |
+| Capture | One picture of the window in front for the search. It stays on this PC |
+| `locate`: send the answer | Shows the exact text that would go to the task model: the point, the score and the text at that place |
+| `watch_and_click`: the run | The agreement of the command above. It adds that the task model is told how many clicks were sent and why they ended |
+
+The answer has a point as this model counts points, how sure the search is, and what text is there. A
+search that found nothing says so and has no question of its own, since it holds nothing from the window.
+Neither says anything about other windows. Then the task model asks to see the app again, with its usual question.
+"No" to any of these questions ends the task, as with any other step. A pause or your own input
+during the run ends the run. After **Resume** the task model hears what was sent, and the run is not repeated.
+
+The tools are not offered in Private mode, for a Background task, with **Send input directly to controls**, in Guide, Dry
+run or Demo, with the classic agent, under a task policy, to MCP clients, and for a task that voice started
+or that runs with the microphone on. The Python bridge did offer them to a voice task. It also had no opt-in: both came with the files and
+a backend, but `watch_and_click` never with a model on the CPU.
 
 ## Compatibility runtime
 
@@ -533,7 +580,8 @@ the window and the point from the click's own code:
   window the driver shows scaled down, each click read the driver's picture (0.2–0.6 s), which mostly
   stopped the area mode as too slow. It gave no "screen unchanged" signal, so a still page was read from the
   driver too. That program was written in C#. It is no longer built or shipped, and the bridge in a Windows checkout has
-  none. The Windows app has its own bounded [repeated clicks](#repeated-clicks-in-the-native-windows-build).
+  none. The Windows app has a new one in Rust, a second mode of `vayun.exe`, for its own
+  [repeated clicks](#repeated-clicks-in-the-native-windows-build). It has run under Wine only.
 - **Linux: only with RapidOCR**, under X11 only (no Wayland). Run on one Linux desktop with a GPU (an NVIDIA
   GB10 under Xvfb and openbox, not a desktop someone sits at): see "The area mode's checks on Linux" below.
   RapidOCR reads a scaled picture, so small text may be missed where macOS Vision reads it, and it adds its
@@ -554,7 +602,7 @@ the window and the point from the click's own code:
 | Platform | Control mode | Area mode |
 | --- | --- | --- |
 | macOS | On | On |
-| Windows | Not in the app since it holds no Python: see [Repeated clicks in the native Windows build](#repeated-clicks-in-the-native-windows-build) | The same. The earlier Python version ran it on one machine (Windows Server 2025, NVIDIA A100) |
+| Windows | With two opt-ins, in Rust: see [Repeated clicks in the native Windows build](#repeated-clicks-in-the-native-windows-build). Not run on a real machine yet | The same. The earlier Python version ran it on one machine (Windows Server 2025, NVIDIA A100) |
 | Linux (X11) | On with the `local-ocr` extra | Offered with the `local-ocr` extra, the app in front and the input by kind; run on one GPU machine under Xvfb, with the screen stream |
 
 ### The screen stream (macOS)

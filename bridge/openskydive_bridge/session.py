@@ -213,6 +213,7 @@ class Session:
             "voice_pcm": self._voice_pcm,
             "voice_device_failed": self._device_failed,
             "voice_queue_cancel": self._voice_queue_cancel,
+            "voice_refused": self._voice_refused,
             "voice_sound": self._voice_sound,
             "private_mode": self._private_mode,
             "input_settings": self._input_settings,
@@ -502,6 +503,10 @@ class Session:
     async def _voice_queue_cancel(self, command: Command) -> None:
         if self.live is not None:
             self.live.cancel_queue()
+
+    async def _voice_refused(self, command: Command) -> None:
+        """The overlay did not do what voice asked. Nothing to do: a spoken change or answer that was not sent on
+        counts as not done after its wait (``VOICE_STEER_WAIT_S``, ``VOICE_ANSWER_WAIT_S``)."""
 
     async def _voice_sound(self, command: Command) -> None:
         if self.live is not None:

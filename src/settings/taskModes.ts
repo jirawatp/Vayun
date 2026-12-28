@@ -4,12 +4,13 @@ import { PROVIDER_LIST, type ProviderInfo } from "../core/providers";
 import type { Platform } from "../core/shortcuts";
 import { el, setShown, setText } from "../ui/dom";
 import { CLOUD_SOURCES } from "../ui/voiceChecklist";
+import { FULL_REACH, TALK_ONLY, type VoiceReach } from "../ui/voiceReach";
 import type { BrainId, BrainStatus, Settings, SettingsApi, TaskModel } from "./api";
 import { english, type SettingsCopy } from "./settingsCopy";
 
 export interface TaskModesDeps {
   t?: SettingsCopy;
-  api: Pick<SettingsApi, "brainStatus" | "storeKey" | "platform">;
+  api: Pick<SettingsApi, "brainStatus" | "storeKey" | "platform" | "voiceReach">;
   settings: () => Settings;
   /** Saves the pick, and says why when it could not; false then. */
   pick: (taskModel: TaskModel) => Promise<boolean>;
@@ -80,7 +81,7 @@ const asksForKey = ({ missing }: BrainStatus, settings: Settings, platform: Plat
   platform !== "linux" && !settings.privateMode && missing.length > 0;
 
 /** What the person has to know beside the pick: that Demo ignores it, or how to talk to Streaming. */
-function noteFor(settings: Settings, t: SettingsCopy): string {
+function noteFor(settings: Settings, reach: VoiceReach, platform: Platform, t: SettingsCopy): string {
   if (isDemoModel(settings.model)) return t(
     "Demo is on, so a scripted task plays in any mode.",
     "เปิดโหมดสาธิตอยู่ ทุกตัวเลือกจะแสดงงานตัวอย่างเดียวกัน",
@@ -90,12 +91,17 @@ function noteFor(settings: Settings, t: SettingsCopy): string {
     case null:
     case "gemini":
     case "dictation":
+      if (!reach.tasks) return t("Type a task now.", "พิมพ์สั่งงานได้ทันที");
       return t(
         "Type a task now. For voice, turn on Gemini under Voice in the panel.",
         "พิมพ์สั่งงานได้ทันที หากต้องการพูด ให้เปิด Gemini ในเมนู Voice ของแผง Vayun",
       );
     default: {
       const maker = CLOUD_SOURCES[settings.voiceSource].maker;
+      // On Windows voice and tasks have a session each, also with Gemini.
+      if (platform === "windows") {
+        return t(`Your voice goes to ${maker} and your tasks to Google.`, `ส่งเสียงไปยัง ${maker} และส่งงานไปยัง Google`);
+      }
       return t(
         `Your voice goes to ${maker} and your tasks to Google. Select Gemini under Voice to use one session for both.`,
         `ส่งเสียงไปยัง ${maker} และส่งงานไปยัง Google เลือก Gemini ในเมนู Voice เพื่อใช้ทั้งสองอย่างในเซสชันเดียว`,
@@ -160,8 +166,15 @@ export async function createTaskModes({ api, settings, pick, t = english }: Task
   const platform = api.platform();
   const unchecked = el("p", { class: "alert", role: "alert" });
   let brains: Brains = { "qwen-omni": NOT_CHECKED, "gemini-live": NOT_CHECKED };
+  let reach = platform === "windows" ? TALK_ONLY : FULL_REACH;
+
+  const askVoice = async (): Promise<void> => {
+    reach = await api.voiceReach(settings().voiceSource).catch(() => TALK_ONLY);
+    sync();
+  };
 
   const refresh = async (): Promise<void> => {
+    if (platform === "windows") void askVoice();
     try {
       brains = await api.brainStatus();
       setText(unchecked, "");
@@ -203,7 +216,7 @@ export async function createTaskModes({ api, settings, pick, t = english }: Task
     syncBrain("qwen-omni", qwen, now);
     if (inUse === "qwen-omni") other.open = true;
     setShown(keyField, asksForKey(brains["gemini-live"], now, platform));
-    setText(note, noteFor(now, t));
+    setText(note, noteFor(now, reach, platform, t));
   };
 
   const picked = async (value: TaskModel): Promise<void> => {
