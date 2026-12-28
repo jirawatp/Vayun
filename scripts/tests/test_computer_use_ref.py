@@ -11,7 +11,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 REF_FILE = SCRIPTS / "computer-use.ref"
-USERS = ("setup-agent.sh", "setup-agent.ps1", "bundle-runtime.sh", "bundle-runtime.ps1")
+USERS = ("setup-agent.sh", "bundle-runtime.sh")
 
 
 def ref_values(path: Path = REF_FILE) -> dict[str, str]:

@@ -44,7 +44,6 @@ def test_a_driver_without_the_patches_is_refused_with_what_to_do(monkeypatch, tm
     assert CLEANUP in str(failed.value)
     assert PRIVACY in str(failed.value)
     assert "scripts/setup-agent.sh" in str(failed.value)
-    assert "setup-agent.ps1" in str(failed.value)
 
 
 @pytest.mark.parametrize("text", ["", "REVISION = 5\n", "REVISION = 6\n", "# REVISION = 7\n"])

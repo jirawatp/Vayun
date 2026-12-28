@@ -23,7 +23,7 @@ _LOG = logging.getLogger(__name__)
 
 UNPATCHED = ("The computer-use driver installed here does not have Vayun's patches "
              "(scripts/computer-use-patches), so watch_and_click clicks without its quick options, more slowly. "
-             "Run the setup again (scripts\\setup-agent.ps1 on Windows).")
+             "Run the setup again (scripts/setup-agent.sh).")
 
 
 def background_input(env: Mapping[str, str] | None = None, system: str | None = None) -> bool:

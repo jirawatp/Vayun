@@ -44,7 +44,7 @@ class WindowsRunner(unittest.TestCase):
         for mode in ("handoff", "drive", "decision"):
             self.assertNotIn(mode, test_windows.suites())
             build, sample = test_windows.native_commands(mode)
-            self.assertEqual(build[-2:], ["scripts/build-windows-app.ps1", "-WithRuntime"])
+            self.assertEqual(build[-2:], ["-File", "scripts/build-windows-app.ps1"])
             self.assertEqual(sample, next(test_windows.release_sample_commands(mode)))
         test, lint, build, sample = test_windows.native_commands("decision", launcher=True)
         self.assertEqual(test[:2], ["cargo", "test"])
