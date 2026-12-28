@@ -113,6 +113,40 @@ class PrivateDrive(unittest.IsolatedAsyncioTestCase):
 
 
 class BackgroundDrive(unittest.IsolatedAsyncioTestCase):
+    async def test_early_counter_change_stops_and_identifies_the_observation_before_any_request(self):
+        worker = child(True, case=BACKGROUND)
+        with self.assertRaises(bench.JobMismatch) as failed:
+            await measure(worker, True, case=BACKGROUND, pipe_only=True, spawned=(2, 2, 0), readings=[(4, 2, 0)])
+        worker.stdin.write.assert_not_called()
+        self.assertEqual(failed.exception.phase, "ready")
+        self.assertEqual(failed.exception.args, (4, 2, 0, 0, 0))
+
+    async def test_aborted_trial_yields_only_a_failed_diagnostic_and_does_not_launch_a_replacement(self):
+        worker = child(True, case=BACKGROUND)
+        worker.returncode = None
+        worker.kill = Mock(side_effect=lambda: setattr(worker, "returncode", 1))
+        read = Mock(side_effect=[(2, 2, 0), (4, 2, 0), (4, 1, 0)])
+        read.notifications.return_value = {"other_paired": 2}
+        with (tempfile.TemporaryDirectory() as folder, patch.object(bench, "BUILD", Path(folder)),
+              patch.object(bench, "command", return_value=({}, ["fixture"])),
+              patch.object(bench, "worker_job", return_value=read),
+              patch.object(bench.subprocess, "DETACHED_PROCESS", 8, create=True),
+              patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=worker) as create):
+            result = await bench.trial(Path("fixture"), None, BACKGROUND, pipe_only=True)
+        create.assert_awaited_once()
+        worker.stdin.write.assert_not_called()
+        worker.kill.assert_called_once()
+        worker.wait.assert_awaited_once()
+        read.close.assert_called_once()
+        self.assertEqual(result["aborted_at"], "ready")
+        self.assertEqual(result["process_check"], "failed")
+        self.assertEqual(result["job_at_spawn"], (2, 2, 0))
+        self.assertEqual(result["job_after_stop"], (4, 1, 0))
+        self.assertNotIn("warm_denial_ms", result)
+        self.assertNotIn("leftover_processes", result)
+        with self.assertRaises(SystemExit):
+            bench.reject_failed_report(result)
+
     async def test_pipe_only_retains_excess_start_diagnosis_but_never_passes_it(self):
         for case in (BACKGROUND, bench.PRIVATE):
             extra = (4, 2, 0)

@@ -179,7 +179,11 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE, *, pip
         first = await line(stream)
     require(first == case.ready, "Missing worker greeting")
     ready = elapsed(launch)
-    job_at_ready = audit.ready(spawned)
+    try:
+        job_at_ready = audit.ready(spawned)
+    except JobMismatch as error:
+        error.phase = "ready"
+        raise
     snapshots, roots = {}, {process.pid: None}
     sequence = iter(commands(case))
 
@@ -199,7 +203,11 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE, *, pip
                 and not any(totals[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
                 "Unexpected worker tree")
         require(phase == "cold" or roots == ids, "Worker changed")
-        await audit.check(phase, totals["console"])
+        try:
+            await audit.check(phase, totals["console"])
+        except JobMismatch as error:
+            error.phase = phase
+            raise
         roots.update(ids)
         snapshots[phase] = totals
 
@@ -235,7 +243,11 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE, *, pip
     drained = perf_counter_ns()
     require(await process.wait() == 0, "Unexpected worker exit")
     exited = perf_counter_ns()
-    await audit.check("closed", snapshots["warm"]["console"])
+    try:
+        await audit.check("closed", snapshots["warm"]["console"])
+    except JobMismatch as error:
+        error.phase = "closed"
+        raise
     audited = perf_counter_ns()
     # Preserve the full wall-clock interval. These sequential spans include
     # any scheduling delay before the consumer can observe each boundary.
@@ -268,9 +280,22 @@ async def trial(rust, sample, case=PRIVATE, *, pipe_only=False):
             created = elapsed(launch)
             try:
                 spawned = read_job()
-                async with asyncio.timeout(60):
-                    report = await exercise(process, launch, rust is not None, sample, read_job, case,
-                                            pipe_only=pipe_only, spawned=spawned)
+                try:
+                    async with asyncio.timeout(60):
+                        report = await exercise(process, launch, rust is not None, sample, read_job, case,
+                                                pipe_only=pipe_only, spawned=spawned)
+                except JobMismatch as error:
+                    # Stop immediately. Preserve only numeric evidence. No
+                    # incomplete trace can supply latency or throughput data.
+                    phase = error.phase
+                    total, active, terminated, console, finished = error.args
+                    report = dict(trace=case.trace, process_check="failed", aborted_at=phase,
+                                  unexpected_launches={phase: dict(total=total, active=active,
+                                      terminated=terminated, console=console, finished=finished)})
+                    if process.returncode is None:
+                        process.kill()
+                        await process.wait()
+                    report["job_after_stop"] = read_job()
                 require(not any(home.iterdir()), "Unexpected worker files")
                 return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned,
                             notifications=read_job.notifications(process.pid), **report)
