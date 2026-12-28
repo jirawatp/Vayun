@@ -2261,7 +2261,7 @@ impl<F: Fn(String)> Engine<F> {
         } else if let Some(prompt) = self.reach_question(task, &data) {
             prompt
         } else if read && task.drive() {
-            let share = reach::shared(&data);
+            let share = reach::shared(&data, self.door);
             if background_drive::editor(&self.invocation) && data["view"] != "tree" {
                 format!("Capture one window of {target} even if covered? Share {share} with the MCP client. Locally check whether an enabled text box already has focus, its position and whether it masks passwords. No input will be sent.")
             } else if self.background_read {

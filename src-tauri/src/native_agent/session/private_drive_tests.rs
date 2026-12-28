@@ -348,6 +348,15 @@ fn a_question_for_a_covered_control_names_the_effect_and_no_pointer() {
 #[test]
 fn a_read_of_text_names_the_controls_that_can_be_in_it() {
     for (view, named) in [("tree", true), ("both", true), ("image", false)] {
+        // Nobody asks for the controls with "Visible pixels only", so the question does not name them.
+        let mut f = Fixture::new(launch());
+        f.engine.door = Door::Closed;
+        f.send(drive("act"));
+        let trace = f.send(step("r", &format!("computer.app('Notes').read(view='{view}')")));
+        let question = trace.last().unwrap()["question"].as_str().unwrap().to_owned();
+        assert!(!question.contains("controls"), "{question}");
+        assert_eq!(question.contains("text recognized locally"), named, "{question}");
+
         let mut f = Fixture::new(launch());
         f.send(drive("act"));
         let full = if view == "tree" { ", full=True" } else { "" };

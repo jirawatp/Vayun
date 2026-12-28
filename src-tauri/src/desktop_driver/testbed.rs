@@ -12,7 +12,7 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
     ptr::{null, null_mut},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc, Mutex,
     },
     time::Duration,
@@ -31,7 +31,7 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, PeekMessageW, PostQuitMessage,
                 RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW, ShowWindow,
                 TranslateMessage, CS_DBLCLKS, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
+                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_GETOBJECT, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
                 WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_CHILD,
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
@@ -104,6 +104,8 @@ extern "C" fn early() {
 }
 
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// How often any program asked this window for its accessibility object.
+static ASKED: AtomicU32 = AtomicU32::new(0);
 /// Whether the window takes the mouse with a press, as a button does. Wine
 /// moves the mouse when a window gives it back, and that counts as input.
 static HOLDS: AtomicBool = AtomicBool::new(false);
@@ -112,6 +114,9 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
     let (x, y) = (lparam as i16, (lparam >> 16) as i16);
     // SAFETY: calls with plain values about the window that got the message.
     unsafe {
+        if message == WM_GETOBJECT {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+        }
         let line = if message == WM_CANCELMODE || (WM_MOUSEMOVE..=WM_MOUSEHWHEEL).contains(&message) {
             let held = [1, 2].map(|key| u8::from(GetKeyState(key) < 0));
             Some(format!(
@@ -207,6 +212,7 @@ fn obey(window: HWND, line: &str) -> String {
         match verb {
             "seen" => return std::mem::take(&mut *SEEN.lock().unwrap()).join(";"),
             "capture" => return GetCapture().addr().to_string(),
+            "asked" => return ASKED.load(Ordering::Relaxed).to_string(),
             "front" => {
                 SetForegroundWindow(window);
                 SetFocus(window);
@@ -315,8 +321,8 @@ impl Program {
         line.trim().to_owned()
     }
 
-    /// `seen` gives everything it got since the last time and `capture` says who
-    /// holds its mouse. `front`, `hold`, `title X`, `move X,Y`, `picture N` and
+    /// `seen` gives everything it got since the last time, `capture` says who
+    /// holds its mouse and `asked` how often it was asked for its accessibility object. `front`, `hold`, `title X`, `move X,Y`, `picture N` and
     /// `elements N` do that.
     pub(crate) fn ask(&mut self, what: &str) -> String {
         writeln!(self.child.stdin.as_mut().unwrap(), "{what}").unwrap();

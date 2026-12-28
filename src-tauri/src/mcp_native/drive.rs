@@ -198,6 +198,10 @@ fn settings_path() -> Option<std::path::PathBuf> {
 }
 
 fn settings_bytes() -> Option<Vec<u8>> {
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    if let Some(saved) = super::whole_client::saved() {
+        return Some(saved);
+    }
     // The environment is fixed at process start. Never cache the file or its contents.
     static PATH: std::sync::LazyLock<Option<std::path::PathBuf>> = std::sync::LazyLock::new(settings_path);
     let file = match std::fs::File::open(PATH.as_ref()?) {

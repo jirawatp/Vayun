@@ -296,6 +296,10 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
         return Err(LOCAL);
     }
     url.set_path(&format!("{}/chat/completions", url.path().trim_end_matches('/')));
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    if let Some(port) = super::fake_model::PORT.get().filter(|_| provider == "ollama") {
+        url.set_port(Some(port)).map_err(|()| LOCAL)?;
+    }
     Ok((url, model.to_owned()))
 }
 

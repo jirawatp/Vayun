@@ -20,7 +20,7 @@ pub(crate) use desktop::read_capture;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) use desktop::region;
 #[cfg(all(test, windows, feature = "native-runtime"))]
-mod fake_model;
+pub(crate) mod fake_model;
 pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
@@ -40,6 +40,8 @@ mod input_monitor;
 pub(crate) mod locator;
 #[cfg(windows)]
 mod ocr;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(crate) use ocr::painted;
 mod planner;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 mod policy;
@@ -566,7 +568,15 @@ impl Backend {
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
         let aside = aside::Signal::default();
         let signal = aside.clone();
+        #[cfg(test)]
+        let watched = crate::accessibility::record::watched();
+        #[cfg(all(test, windows, feature = "native-runtime"))]
+        let port = fake_model::PORT.get();
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
+            #[cfg(test)]
+            crate::accessibility::record::join(watched);
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            fake_model::PORT.set(port);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 monitor.pause_on_input(pausing);

@@ -742,3 +742,5 @@ mod end_to_end;
 mod pixels;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod whole_path;

@@ -1,19 +1,37 @@
 //! Only in tests: writes down every accessibility call and lets none of them
-//! happen. It covers the thread that armed it and every driver process of
-//! this program, so a test holds `testbed::Alone` meanwhile.
+//! happen. It covers the thread that armed it, the task workers that this
+//! thread starts, and every driver process of this program. So a test holds
+//! `testbed::Alone` meanwhile.
 use super::Call;
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+use std::{
+    cell::RefCell,
+    marker::PhantomData,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+type Calls = Arc<Mutex<Vec<Call>>>;
 
 thread_local! {
-    static CALLS: RefCell<Option<Vec<Call>>> = const { RefCell::new(None) };
+    static CALLS: RefCell<Option<Calls>> = const { RefCell::new(None) };
 }
 
 /// `true`: a test wrote the call down instead.
 pub(super) fn took(call: Call) -> bool {
-    let here = CALLS.with_borrow_mut(|calls| calls.as_mut().map(|calls| calls.push(call)).is_some());
+    let list = CALLS.with_borrow(Clone::clone);
+    let here = list.map(|calls| calls.lock().unwrap().push(call)).is_some();
     #[cfg(all(windows, feature = "native-runtime"))]
     let here = here || driver::took(call);
     here
+}
+
+/// What a new worker of this thread takes along with `join`.
+pub(crate) fn watched() -> Option<Calls> {
+    CALLS.with_borrow(Clone::clone)
+}
+
+pub(crate) fn join(calls: Option<Calls>) {
+    CALLS.set(calls);
 }
 
 pub(crate) struct Recorder {
@@ -25,7 +43,7 @@ pub(crate) struct Recorder {
 
 impl Recorder {
     pub(crate) fn arm() -> Self {
-        CALLS.set(Some(Vec::new()));
+        CALLS.set(Some(Calls::default()));
         Self {
             #[cfg(all(windows, feature = "native-runtime"))]
             drivers: driver::Counters::new(),
@@ -37,7 +55,7 @@ impl Recorder {
     /// its driver.
     pub(crate) fn calls(&self) -> Vec<Call> {
         #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(unused_mut))]
-        let mut calls = CALLS.with_borrow_mut(|calls| calls.as_mut().map(std::mem::take).unwrap_or_default());
+        let mut calls = watched().map_or(Vec::new(), |calls| std::mem::take(&mut *calls.lock().unwrap()));
         #[cfg(all(windows, feature = "native-runtime"))]
         calls.extend(self.drivers.take());
         calls

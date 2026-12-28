@@ -23,6 +23,8 @@ mod rpc;
 pub(crate) mod scrub;
 mod state;
 mod transport;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(crate) mod whole_client;
 
 use forms::{Forms, Output};
 use rpc::{error, fail, ok, result, Tool};

@@ -224,6 +224,16 @@ pub(super) fn connector(tx: Sender, drive: bool, requests: Receiver<u64>) -> io:
 }
 
 impl Link {
+    /// A connection that is already open and logged in.
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    pub(super) fn over(socket: TcpStream) -> Self {
+        Self {
+            socket: Arc::new(socket),
+            generation: 1,
+            cancel_capture: false,
+        }
+    }
+
     fn open(
         generation: u64,
         socket: Option<Socket>,

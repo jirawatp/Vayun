@@ -200,7 +200,7 @@ impl<F: Fn(String)> Engine<F> {
     // The same words as in the question for the read itself.
     fn sharing(&self, task: &Task, read: &Value) -> Option<String> {
         Some(if task.drive() {
-            format!("share {} with {CLIENT}", shared(read))
+            format!("share {} with {CLIENT}", shared(read, self.door))
         } else if self.gives_lists() {
             self.list_sharing()?
         } else if self.hosted_pictures(task) {
@@ -474,9 +474,9 @@ impl<F: Fn(String)> Engine<F> {
 mod tests;
 
 /// The parts of a read that a client receives.
-pub(super) fn shared(read: &Value) -> &'static str {
-    // Only the driver in this program can list the controls of a window.
-    if cfg!(all(windows, feature = "native-runtime")) && read.get("app").is_some() {
+pub(super) fn shared(read: &Value, door: Door) -> &'static str {
+    // Only the driver in this program can list the controls of a window, and only where it may ask for them.
+    if cfg!(all(windows, feature = "native-runtime")) && !door.closed() && read.get("app").is_some() {
         return match read["view"].as_str() {
             Some("tree") => {
                 "the names, states and text of its controls, or else text recognized locally from the window image,"

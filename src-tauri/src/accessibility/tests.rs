@@ -47,11 +47,13 @@ const NAMES: [&str; 22] = [
 
 /// The files that may name them, and which. The first two hold every call,
 /// behind a `Pass`. `pair.rs` sends one message to a covered window only.
-const KNOWN: [(&str, &[&str]); 4] = [
+const KNOWN: [(&str, &[&str]); 5] = [
     ("desktop_driver/elements/uia.rs", &["UIAutomation"]),
     ("native_agent/desktop/win32.rs", &["UIAutomation"]),
     ("desktop_driver/directed/pair.rs", &["WM_GETOBJECT"]),
     ("desktop_driver/directed/system.rs", &["WM_GETOBJECT"]),
+    // The window of a test counts how often it is asked.
+    ("desktop_driver/testbed.rs", &["WM_GETOBJECT"]),
 ];
 
 fn sources(folder: &Path, root: &Path, found: &mut BTreeMap<String, String>) {
