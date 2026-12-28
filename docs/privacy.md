@@ -114,7 +114,7 @@ for the configured Beijing or Singapore workspace. Vayun resolves
 `DASHSCOPE_API_KEY` for this destination. What each mode sends is the
 same as for a [hosted task model](#hosted-task-models-in-the-native-windows-build).
 Each request uses a separate connection.
-Screenshots, OCR, voice, notes and MCP are excluded. A fresh task
+Screenshots, OCR, voice and MCP are excluded. A fresh task
 does not include earlier requests.
 Every desktop read and input still needs separate approval.
 
@@ -665,16 +665,20 @@ voice and ineligible follow-ups retain their regular task handlers.
 A scope or model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
 
-On Windows, local overlay planners can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar)
-when the current request names the app. Review the note count, model
-and provider before sharing. Only the selected notes go in the model's
+On Windows, a request typed in the bar can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar),
+with a local, hosted or custom task model. They are the notes of an app that the
+request names and of the app that was in front of the bar. To find the latter,
+Vayun reads the description or file name of that window's program on this PC. It
+uses this only to choose the notes, and sends, logs and keeps none of it. The
+question says how many notes go with each request, and to which provider and
+model. Only the selected notes go in the model's
 user message, separate from the goal. The model may quote them in its
 response. Switching off sharing or removing a selected note drops the
 selection before the next model request. It cannot recall an earlier
-request. The local provider may retain data or forward it. This uses
-the existing notes file and the same local endpoints. No new file,
-credential or permission is needed. MCP, Private mode and Cloud Handoff
-do not use this selector.
+request. The provider may retain data or forward it. This uses
+the existing notes file and the endpoints of the chosen model. No new file,
+credential or permission is needed. MCP tasks, Private mode, Background tasks
+and the Classic agent get no notes, and **Never send notes** applies to every model.
 
 Some Windows Rust input questions include a warning about a possibly
 sensitive action. The check runs locally on the proposed input and
@@ -1089,7 +1093,7 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 - **The setup check** (`--doctor`) sends nothing to a model unless you add `--ping`. It then sends the selected provider
   one short fixed request with your key ([setup check](setup-check.md)).
 - **Notes for one app** stay on your computer, in `app-notes.json`. An app's notes go to the model provider with a
-  request that names the app or, on macOS, when that app was in front as you last opened the bar. In Private mode the shared app's notes go
+  request that names the app or, on macOS and Windows, when that app was in front as you last opened the bar. In Private mode the shared app's notes go
   with every request, and no other notes are sent. **Settings → Notes for one app → Never send notes**
   stops all of them.
 

@@ -524,13 +524,15 @@ impl<F: Fn(String)> Engine<F> {
             || self.classic
             || self.private
             || self.fake
-            || self.cloud.is_some()
-            || super::follow_up_model(&self.invocation).is_none()
+            || (super::follow_up_model(&self.invocation).is_none() && !self.cloud_bar())
         {
             return Err(());
         }
         let selected = super::app_notes::select_local(msg)?;
-        msg.as_object_mut().ok_or(())?.remove("notes");
+        // The app in front only chose among the notes. It goes no further.
+        let fields = msg.as_object_mut().ok_or(())?;
+        fields.remove("notes");
+        fields.remove("front_app");
         if let Some(selected) = &selected {
             for (app, values) in selected.as_object().ok_or(())? {
                 if self.scrubber.text(app) != *app {
@@ -709,7 +711,7 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             }
             let count = hosted::note_count(notes);
-            format!("Include {count} saved app note(s) for apps named in this request with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
+            format!("Include {count} saved app note(s) for apps named in this request or in front with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
         } else {
             question
         };

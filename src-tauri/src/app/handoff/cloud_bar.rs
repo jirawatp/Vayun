@@ -273,6 +273,13 @@ mod tests {
             altered[field] = json!(true);
             assert!(choose(&profile, &altered).is_none());
         }
+        // Notes from Core are checked and stay out of the arguments. A front app without them is unknown.
+        let mut noted = request.clone();
+        noted["notes"] = json!({"Notes":["private"]});
+        noted["front_app"] = json!("Notes");
+        assert_eq!(choose(&profile, &noted), choose(&profile, &request));
+        noted["notes"] = json!({"Notes":["two\nlines"]});
+        assert!(choose(&profile, &noted).is_none());
         let mut tagged = request.clone();
         tagged["language"] = json!("th");
         assert!(choose(&profile, &tagged).is_none());

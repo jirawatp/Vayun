@@ -64,7 +64,10 @@ fn only_a_hosted_bar_turn_can_send_a_recap_and_it_never_inherits_input_or_notes(
         ))
     });
     assert!(matches!(result, Err(READ_FIRST)));
-    let mut plan = Planner::with_recap(&launch, "Continue", recap()).unwrap();
+    // Notes are for the bar's own request, approved again. A remote task has none to send.
+    let mut remote = launch.clone();
+    remote.args[1] = "--cloud-handoff".into();
+    let mut plan = Planner::new(&remote, "Continue").unwrap();
     plan.set_notes(Some(Box::new(json!({"Notes":["private"]}))));
     assert!(matches!(
         plan.next_with(None, None, &stop, async |_, _, _, _| panic!(

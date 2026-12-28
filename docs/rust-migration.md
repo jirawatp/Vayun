@@ -799,21 +799,22 @@ for the isolated session comparison and limitations.
 
 ### App notes on the Windows bar
 
-The local preview and visual Act workers can now use the
+The workers of the bar, with a local, hosted or custom model, use the
 [app notes selector](../src-tauri/src/native_agent/app_notes.rs).
-Core supplies the notes from local storage. The bar cannot supply
-saved preferences or name a foreground app for this purpose. Only
-apps explicitly named in the current request qualify. A prior request,
-summary or image cannot select an app. A revision replaces the old
+Core supplies the notes from local storage and the name of the app that
+was in front. The page cannot supply either. The app in front and
+apps named in the current request qualify. A prior request, summary
+or image cannot select an app. A revision replaces the old
 selection even when the new set is empty.
 
-The Windows path accepts bounded ASCII names with punctuation and spaces,
-and names with supported uncased Unicode letters, marks and numbers
-including Thai and Chinese. It checks the immediate character on each
+The Windows path compares names in any script without regard to case. It
+checks the immediate character on each
 side of the name with Python 3.12 word boundary rules. It does not infer
-word breaks within a sentence or normalize a name. An unsupported case fold,
-foreground override or more than 4,096 bytes of selected JSON makes
-the request ineligible. A new ineligible task keeps its existing route.
+word breaks within a sentence or normalize a name. A letter that only looks
+like an ASCII one, such as a dotless i, does not match it. A damaged entry
+or more than 16 KiB of selected JSON makes the request ineligible. The app in
+front of a Store window has no name here, so its notes need the name in the request.
+A new ineligible task keeps its existing route.
 A live native worker cannot switch to Python to accept a revision.
 
 A nonempty selection requires full-panel review. Rust names the local

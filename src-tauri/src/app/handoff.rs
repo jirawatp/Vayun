@@ -1292,8 +1292,11 @@ mod tests {
             "text":"Check Mail","ui":["confirm_picture"]});
         let worker = dry_bar(&settings, &request, None, None, false).unwrap();
         request["notes"] = json!({"Mail":["Use short titles"]});
-        assert_eq!(dry_bar(&settings, &request, None, None, false), Some(worker));
+        assert_eq!(dry_bar(&settings, &request, None, None, false).as_ref(), Some(&worker));
+        // The app in front may only come with the notes. Neither reaches the worker's arguments.
         request["front_app"] = json!("Mail");
+        assert_eq!(dry_bar(&settings, &request, None, None, false), Some(worker));
+        request.as_object_mut().unwrap().remove("notes");
         assert!(dry_bar(&settings, &request, None, None, false).is_none());
     }
 
@@ -1782,9 +1785,12 @@ mod tests {
                 "text":"Read Mail","ui":["confirm_picture"],"notes":{"Mail":["Use short titles"]}});
             let launch = choose(settings.clone(), &msg).unwrap();
             msg["text"] = json!("Read Calendar");
-            assert_eq!(choose(settings.clone(), &msg), Some(launch));
+            assert_eq!(choose(settings.clone(), &msg).as_ref(), Some(&launch));
             msg["front_app"] = json!("Mail");
-            assert!(choose(settings.clone(), &msg).is_none());
+            assert_eq!(choose(settings.clone(), &msg), Some(launch));
+            let mut alone = msg.clone();
+            alone.as_object_mut().unwrap().remove("notes");
+            assert!(choose(settings.clone(), &alone).is_none());
             msg.as_object_mut().unwrap().remove("front_app");
             settings.private_mode = true;
             assert!(choose(settings, &msg).is_none());

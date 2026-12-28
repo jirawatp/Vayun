@@ -79,6 +79,8 @@ pub(super) struct Planner {
     background_gestures: bool,
     background_editor: visual::Editor,
     guide: bool,
+    /// An MCP task with a hosted model. The person's notes never go with it.
+    remote: bool,
     hosted_recap: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     lookup: bool,
@@ -409,6 +411,8 @@ impl Planner {
             background_gestures,
             background_editor,
             guide: false,
+            remote: super::hosted::worker(invocation)
+                .is_some_and(|worker| worker.origin == super::hosted::Origin::Handoff),
             hosted_recap: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             lookup: false,
@@ -510,6 +514,11 @@ impl Planner {
         }
     }
 
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    pub(super) fn has_notes(&self) -> bool {
+        self.conversation.notes.is_some()
+    }
+
     pub(super) fn has_recap(&self) -> bool {
         self.conversation.previous.is_some()
     }
@@ -594,7 +603,7 @@ impl Planner {
         }
         let restricted = self.background || self.conversation.private_app.is_some();
         let hosted = !matches!(self.destination, Destination::Local(_));
-        if ((restricted || hosted) && self.conversation.notes.is_some())
+        if ((restricted || self.remote) && self.conversation.notes.is_some())
             || ((restricted || (hosted && !self.hosted_recap)) && self.conversation.previous.is_some())
         {
             return Err(UNSAFE_TEXT);

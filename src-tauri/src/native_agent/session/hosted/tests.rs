@@ -312,3 +312,66 @@ fn a_guide_asks_before_its_read_and_shows_steps_only_for_a_fresh_one() {
         assert!(!e.has_driver());
     }
 }
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn approved_notes_name_their_number_and_recipient_and_are_checked_again_before_each_request() {
+    for (mode, realtime) in [Mode::Act, Mode::Guide, Mode::Dry]
+        .into_iter()
+        .flat_map(|mode| [(mode, false), (mode, true)])
+    {
+        let events = Events::default();
+        let config = if realtime {
+            let mut config = launch("--realtime-bar", mode, "openai/chosen", None);
+            config.env[0].1 = crate::brain::Brain::QwenOmni.id().into();
+            config.env[1].1 = crate::realtime::brain::QWEN_MODEL.into();
+            config
+        } else {
+            launch("--cloud-bar", mode, "openai/chosen", None)
+        };
+        let name = format!("{}/{}", config.env[0].1, config.env[1].1);
+        let mut e = engine(config, &events);
+        let allowed = Arc::new(AtomicBool::new(true));
+        let policy = allowed.clone();
+        e.local_bar = Some(Arc::new(move |_| policy.load(Ordering::Acquire)));
+        let mut message = start(mode);
+        message["notes"] = json!({"Notes":["private one","private two"],"Mail":["private three"],"Chat":["unused"]});
+        message["front_app"] = json!("mail");
+        e.accept(message.clone(), &token());
+        let ask = asked(&events);
+        let question = ask["question"].as_str().unwrap();
+        assert!(question.starts_with("Include 3 saved app note(s)"), "{question}");
+        assert!(question.contains("or in front") && question.contains(&format!("each request to {name}")));
+        // The person sees a number. No note and no app name is in the event.
+        for hidden in ["private one", "unused", "Mail", "mail"] {
+            assert!(!ask.to_string().contains(hidden));
+        }
+        let task = e.task.take().unwrap();
+        assert_eq!(
+            task.notes.as_deref(),
+            Some(&json!({"Notes":["private one","private two"],"Mail":["private three"]}))
+        );
+        // The choice is read before every request. Turning it off in between drops the notes at once.
+        let mut planner = Planner::new(&e.invocation, "Export from Notes").unwrap();
+        planner.set_notes(task.notes);
+        for (on, left) in [(true, true), (false, false), (true, false)] {
+            allowed.store(on, Ordering::Release);
+            planner.revalidate_notes(e.local_bar.as_ref());
+            assert_eq!(planner.has_notes(), left);
+        }
+        for (field, value) in [
+            ("notes", json!({"Notes":["a\nb"]})),
+            ("notes", json!([])),
+            ("front_app", json!(7)),
+        ] {
+            let mut bad = message.clone();
+            bad[field] = value;
+            e.accept(bad, &token());
+            assert_eq!(events.take().last().unwrap()["type"], "failed");
+        }
+        e.private = true;
+        e.accept(message, &token());
+        assert_eq!(events.take().last().unwrap()["type"], "failed");
+        assert!(e.task.is_none() && !e.has_driver());
+    }
+}

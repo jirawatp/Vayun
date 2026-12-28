@@ -72,7 +72,7 @@ impl<F: Fn(String)> Engine<F> {
             Some(notes) => {
                 let count = note_count(notes);
                 format!(
-                    "Include {count} saved app note(s) for the apps named here or in front in each request to {name}. "
+                    "Include {count} saved app note(s) for apps named in this request or in front in each request to {name}. "
                 )
             }
             None => String::new(),

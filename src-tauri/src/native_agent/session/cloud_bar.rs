@@ -230,9 +230,10 @@ mod tests {
             json!({"dir":"command","type":"start","task":"t","mode":"act","text":"inspect A","ui":["confirm_picture"]});
         engine.accept(request.clone(), &cancelled);
         assert_eq!(last()["type"], "failed");
-        engine.local_bar = Some(Arc::new(|_| panic!("no cloud notes")));
+        engine.local_bar = Some(Arc::new(|_| panic!("no notes before approval")));
         for (field, value) in [
-            ("notes", json!({"A":["private note"]})),
+            ("notes", json!({"A":["private\nnote"]})),
+            ("front_app", json!("A")),
             ("language", json!("th")),
             ("type", json!("drive")),
             ("type", json!("follow_up")),

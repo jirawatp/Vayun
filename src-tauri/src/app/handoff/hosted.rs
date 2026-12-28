@@ -19,6 +19,15 @@ pub(super) fn chosen(settings: &Settings) -> bool {
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) fn bar_mode(settings: &Settings, command: &Value, pending: Option<&str>) -> Option<Mode> {
     use crate::settings::OverlayMode;
+    // The worker selects and checks the notes again. Here they only must not hide an unknown field.
+    let stripped;
+    let command = if command.get("notes").is_some() {
+        native_agent::app_notes::select_local(command).ok()?;
+        stripped = native_agent::app_notes::without_notes(command)?;
+        &stripped
+    } else {
+        command
+    };
     let plain = native_agent::reply::request(settings.language, command)?;
     let mode = match pending {
         None => {

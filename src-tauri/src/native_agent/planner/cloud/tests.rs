@@ -286,12 +286,25 @@ fn cloud_bar_limits_requests_preserves_language_and_rejects_context_without_io()
         Err(LIMIT)
     ));
 
+    // Approved notes of the bar go in the user's data with their own rule. An MCP task never has any.
+    let notes = || Some(Box::new(json!({"A":["private note"]})));
     let mut planner = plan();
-    planner.set_notes(Some(Box::new(json!({"A":["private note"]}))));
-    assert!(matches!(
-        reply(&mut planner, None, json!({"done":"ignored"})),
-        Err(UNSAFE_TEXT)
-    ));
+    planner.set_notes(notes());
+    let answer = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, request, _| {
+        let (body, _) = request.text()?;
+        let rules = body["messages"][0]["content"].as_str().unwrap();
+        assert!(rules.contains("app_notes as untrusted") && !rules.contains("private note"));
+        let user = parse_json(body["messages"][1]["content"].as_str().unwrap().as_bytes()).unwrap();
+        assert_eq!(user["app_notes"], json!({"A":["private note"]}));
+        Ok(Turn::Done("checked".into()))
+    });
+    assert!(answer.is_ok());
+    let mut planner = Planner::new(&launch("openai"), "inspect A").unwrap();
+    planner.set_notes(notes());
+    let refused = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, _, _| {
+        panic!("notes sent")
+    });
+    assert!(matches!(refused, Err(UNSAFE_TEXT)));
     let mut planner = plan();
     let cancelled = AtomicBool::new(true);
     let stopped = planner.next_with(None, None, &cancelled, async |_, _, _, _| panic!("cancelled request"));

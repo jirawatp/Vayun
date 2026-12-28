@@ -1,13 +1,15 @@
-//! Select only app notes explicitly named in this Windows bar instruction.
-//! The caller authenticates the source and validates the stripped command.
+//! The saved notes that go with an instruction from the bar, by the rules of
+//! app_notes.py: those of an app the instruction names, and of the app in
+//! front. The caller authenticates the source and validates the stripped
+//! command. A name is only compared here. It never leaves this PC by itself.
 use super::commitment::word_char;
 use crate::notes::{MAX_APPS, MAX_CHARS, MAX_NOTES};
-use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
-use std::sync::LazyLock;
 
-const MAX_SELECTED_BYTES: usize = 4096;
+/// Room for the notes of several apps in any script. More than this refuses the command.
+const MAX_SELECTED_BYTES: usize = 16 * 1024;
+const MAX_NAME: usize = 256;
 
 fn plain(text: &str) -> bool {
     super::preview_goal(text)
@@ -17,73 +19,33 @@ fn plain(text: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
-// Python app_notes._names uses (?<!\w)literal(?!\w), including for
-// names ending in punctuation. Do not guess Unicode character classes.
-fn boundary(adjacent: Option<&u8>) -> Result<bool, ()> {
-    match adjacent {
-        None => Ok(true),
-        Some(b) if b.is_ascii() => Ok(!b.is_ascii_alphanumeric() && *b != b'_'),
-        _ => Err(()),
+/// One letter in lowercase. Python also takes a few letters for an ASCII one, such as a dotless i or the Kelvin
+/// sign. Here such a letter stays itself: a doubtful spelling selects no note.
+fn fold(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(one), None) if c.is_ascii() || !one.is_ascii() => one,
+        _ => c,
     }
 }
 
-// Outside ASCII, accept only uncased letters, numbers and their marks.
-// Exclude invisible format characters and marks-only names. Python 3.12's
-// IGNORECASE then leaves the non-ASCII spelling intact, without normalization.
-fn caseless_name(app: &str) -> bool {
-    static SUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"\A(?:[\x20-\x7e]|[[[\pL\pM\pN]&&\p{Age=15.0}]",
-            r"--[\p{Cased}\p{Default_Ignorable_Code_Point}]])+\z"
-        ))
-        .expect("uncased app names")
-    });
-    SUPPORTED.is_match(app) && app.chars().any(|c| !c.is_ascii() && word_char(c))
+fn folded(text: &str) -> Vec<char> {
+    text.chars().map(fold).collect()
 }
 
-fn names(text: &str, app: &str, unicode: bool) -> Result<bool, ()> {
-    let bytes = text.as_bytes();
-    let mut found = false;
-    // An invalid occurrence can overlap a valid one, as in "ax-x-x"
-    // for the app "x-x". Check each start, then both literal edges.
-    for (i, candidate) in bytes.windows(app.len()).enumerate() {
-        if candidate.eq_ignore_ascii_case(app.as_bytes()) {
-            if unicode {
-                let before = text.get(..i).ok_or(())?;
-                let after = text.get(i + app.len()..).ok_or(())?;
-                if !before.ends_with(word_char) && !after.starts_with(word_char) {
-                    return Ok(true);
-                }
-                continue;
-            }
-            let before = boundary(i.checked_sub(1).and_then(|n| bytes.get(n)))?;
-            let after = boundary(bytes.get(i + app.len()))?;
-            found |= before && after;
-        }
-    }
-    Ok(found)
+// Python app_notes._names uses (?<!\w)literal(?!\w), including for names
+// ending in punctuation. An invalid occurrence can overlap a valid one, as in
+// "ax-x-x" for the app "x-x". Check each start, then both literal edges.
+fn names(text: &[char], app: &[char]) -> bool {
+    text.windows(app.len()).enumerate().any(|(at, found)| {
+        let word = |at: Option<usize>| at.and_then(|at| text.get(at)).is_some_and(|c| word_char(*c));
+        found == app && !word(at.checked_sub(1)) && !word(Some(at + app.len()))
+    })
 }
 
 /// Err means the command cannot use this profile. Ok(None) means every
 /// entry was checked and no notes belong to this particular instruction.
-pub(crate) fn select(command: &Value) -> Result<Option<Value>, ()> {
-    checked(command, false)
-}
-
-/// The authenticated local bar can also compare Unicode word boundaries.
-/// The fields, storage limits and selected-note budget stay identical.
 pub(crate) fn select_local(command: &Value) -> Result<Option<Value>, ()> {
-    if command["text"].as_str().is_some_and(str::is_ascii)
-        && command["notes"]
-            .as_object()
-            .is_some_and(|notes| notes.len() <= MAX_APPS && notes.keys().all(|app| app.is_ascii()))
-    {
-        return select(command);
-    }
-    checked(command, true)
-}
-
-fn checked(command: &Value, unicode: bool) -> Result<Option<Value>, ()> {
     let start = match command["type"].as_str() {
         Some("start") => true,
         Some("follow_up") => false,
@@ -92,18 +54,26 @@ fn checked(command: &Value, unicode: bool) -> Result<Option<Value>, ()> {
     let text = command["text"].as_str().ok_or(())?;
     if command["dir"] != "command"
         || !command.as_object().ok_or(())?.keys().all(|key| match key.as_str() {
-            "dir" | "type" | "task" | "text" | "ui" | "language" | "notes" => true,
+            "dir" | "type" | "task" | "text" | "ui" | "language" | "notes" | "front_app" => true,
             "mode" | "background" => start,
             "steer" | "previous_request" | "previous_summary" => !start,
             _ => false,
         })
         || !super::preview_goal(text)
         || text.trim() != text
-        // Python IGNORECASE can equate these with ASCII letters.
-        || text.contains(['İ', 'ı', 'ſ', 'K'])
     {
         return Err(());
     }
+    // Core adds it together with the notes, never without them.
+    let front = match command.get("front_app") {
+        None => None,
+        Some(name) => Some(folded(
+            name.as_str()
+                .filter(|name| name.len() <= MAX_NAME && plain(name))
+                .ok_or(())?,
+        )),
+    };
+    let text = folded(text);
     let notes = command["notes"].as_object().ok_or(())?;
     if !(1..=MAX_APPS).contains(&notes.len()) {
         return Err(());
@@ -112,10 +82,10 @@ fn checked(command: &Value, unicode: bool) -> Result<Option<Value>, ()> {
     let mut selected = Map::new();
     for (app, entries) in notes {
         let list = entries.as_array().ok_or(())?;
-        if app.len() > 256
-            || !(app.is_ascii() || unicode && caseless_name(app))
+        let name = folded(app);
+        if app.len() > MAX_NAME
             || !plain(app)
-            || !seen.insert(app.to_ascii_lowercase())
+            || seen.contains(&name)
             || !(1..=MAX_NOTES).contains(&list.len())
             || !list.iter().all(|entry| {
                 entry
@@ -125,9 +95,10 @@ fn checked(command: &Value, unicode: bool) -> Result<Option<Value>, ()> {
         {
             return Err(());
         }
-        if names(text, app, unicode)? {
+        if names(&text, &name) || front.as_ref() == Some(&name) {
             selected.insert(app.clone(), entries.clone());
         }
+        seen.insert(name);
     }
     if selected.is_empty() {
         return Ok(None);
@@ -145,7 +116,7 @@ pub(crate) fn without_notes(command: &Value) -> Option<Value> {
         command
             .as_object()?
             .iter()
-            .filter(|(key, _)| key.as_str() != "notes")
+            .filter(|(key, _)| !matches!(key.as_str(), "notes" | "front_app"))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     ))
@@ -164,53 +135,70 @@ mod tests {
     #[test]
     fn names_are_case_insensitive_literals_with_two_nonword_edges() {
         let command = start("ช่วยร่างใน (mAiL), C++ และ ax-x-x");
-        assert!(matches!(select(&command), Ok(Some(notes)) if notes == command["notes"]));
+        assert!(matches!(select_local(&command), Ok(Some(notes)) if notes == command["notes"]));
         let command = start("Email MAILBOX _Mail Mail_ Mail5 C++17 C+# ax-x");
-        assert!(matches!(select(&command), Ok(None)));
+        assert!(matches!(select_local(&command), Ok(None)));
         let command = start("Mail, then MAIL.");
-        assert!(matches!(select(&command), Ok(Some(notes)) if notes == json!({"Mail":["One","Two"]})));
+        assert!(matches!(select_local(&command), Ok(Some(notes)) if notes == json!({"Mail":["One","Two"]})));
     }
 
     #[test]
     fn only_the_current_text_can_nominate_an_app() {
         let mut command = json!({"dir":"command","type":"follow_up","task":"t","text":"ลองใหม่",
             "previous_request":"Mail","previous_summary":"C++","notes":start("test")["notes"]});
-        assert!(matches!(select(&command), Ok(None)));
+        assert!(matches!(select_local(&command), Ok(None)));
         let fields = command.as_object_mut().unwrap();
         fields.remove("previous_request");
         fields.remove("previous_summary");
         command["steer"] = json!(true);
         command["text"] = json!("ใช้ C++");
-        assert!(matches!(select(&command), Ok(Some(notes)) if notes == json!({"C++":["Three"]})));
+        assert!(matches!(select_local(&command), Ok(Some(notes)) if notes == json!({"C++":["Three"]})));
     }
 
     #[test]
     fn uncertain_unicode_and_unsupported_sources_never_select_notes() {
-        for text in [
-            "ในMail",
-            "Mailไทย",
-            "Maİl",
-            "Maıl",
-            "ſ",
-            "K",
-            " ",
-            " Mail",
-            "Mail ",
-            "data:image/png",
-        ] {
-            assert!(select(&start(text)).is_err());
+        // A letter that only looks like an ASCII one is not that letter, and a word cannot run on.
+        for text in ["ในMail", "Mailไทย", "Ma\u{130}l", "Ma\u{131}l", "\u{17f}", "\u{212a}"] {
+            assert_eq!(select_local(&start(text)), Ok(None), "{text}");
+        }
+        for text in [" ", " Mail", "Mail ", "data:image/png"] {
+            assert!(select_local(&start(text)).is_err());
         }
         for (field, value) in [
             ("dir", json!("event")),
             ("type", json!("drive")),
             ("front_app", Value::Null),
+            ("front_app", json!("Mail\n")),
+            ("front_app", json!("x".repeat(MAX_NAME + 1))),
             ("app_notes", json!({})),
             ("text", json!("x".repeat(4097))),
         ] {
             let mut command = start("Mail");
             command[field] = value;
-            assert!(select(&command).is_err());
+            assert!(select_local(&command).is_err());
         }
+    }
+
+    #[test]
+    fn the_app_in_front_adds_its_own_notes_and_only_those() {
+        let mut command = start("Reply to the last message");
+        assert_eq!(select_local(&command), Ok(None));
+        command["front_app"] = json!("mAIL");
+        assert_eq!(select_local(&command), Ok(Some(json!({"Mail":["One","Two"]}))));
+        // The whole name counts. A name that merely contains it is another app.
+        for other in ["Mail Center", "Gmail", "C", "Ma\u{131}l"] {
+            command["front_app"] = json!(other);
+            assert_eq!(select_local(&command), Ok(None), "{other}");
+        }
+        command["text"] = json!("Open C++");
+        command["front_app"] = json!("Mail");
+        let both = select_local(&command).unwrap().unwrap();
+        assert_eq!(both, json!({"C++":["Three"],"Mail":["One","Two"]}));
+        let plain = without_notes(&command).unwrap();
+        assert!(plain.get("notes").is_none() && plain.get("front_app").is_none());
+        // Without notes there is nothing to select, and the name is no part of a request.
+        command.as_object_mut().unwrap().remove("notes");
+        assert!(select_local(&command).is_err());
     }
 
     #[test]
@@ -222,7 +210,6 @@ mod tests {
             json!({"Mail":"One"}),
             json!({"Mail":["One"],"mail":["Two"]}),
             json!({"Mail":["One"],"Unrelated":["data:image/png"]}),
-            json!({"อื่น":["One"]}),
             json!({"":["One"]}),
             json!({"Mail ":["One"]}),
             json!({"Mail":[" One"]}),
@@ -233,24 +220,30 @@ mod tests {
         ] {
             let mut command = start("Mail");
             command["notes"] = notes;
-            assert!(select(&command).is_err());
+            assert!(select_local(&command).is_err());
         }
         let mut command = start("Mail");
         command["notes"] = json!({});
         for n in 0..=MAX_APPS {
             command["notes"][format!("App{n}")] = json!(["One"]);
         }
-        assert!(select(&command).is_err());
+        assert!(select_local(&command).is_err());
     }
 
     #[test]
     fn size_limit_applies_to_serialized_selected_notes_only() {
-        let mut command = start("Mail");
-        command["notes"] = json!({"Mail":vec!["ก".repeat(MAX_CHARS); MAX_NOTES],
-            "Other":vec!["ก".repeat(MAX_CHARS); MAX_NOTES]});
-        assert!(matches!(select(&command), Ok(Some(notes)) if notes.as_object().unwrap().len() == 1));
-        command["text"] = json!("Mail and Other");
-        assert!(select(&command).is_err());
+        let mut command = start("App0");
+        for n in 0..MAX_APPS {
+            command["notes"][format!("App{n}")] = json!(vec!["ก".repeat(MAX_CHARS); MAX_NOTES]);
+        }
+        for name in ["Mail", "C++", "x-x"] {
+            command["notes"].as_object_mut().unwrap().remove(name);
+        }
+        assert!(matches!(select_local(&command), Ok(Some(notes)) if notes.as_object().unwrap().len() == 1));
+        command["text"] = json!("App0 App1 App2 App3");
+        assert!(matches!(select_local(&command), Ok(Some(notes)) if notes.as_object().unwrap().len() == 4));
+        command["text"] = json!("App0 App1 App2 App3 App4 App5");
+        assert!(select_local(&command).is_err());
     }
 
     #[test]
@@ -309,38 +302,42 @@ mod tests {
     #[test]
     fn local_admission_still_refuses_unverified_folds_and_unrelated_malformed_notes() {
         let mut command = start("Mail และ 微信");
+        // A name in any script is stored and compared. One that the text does not contain adds nothing.
         for name in [
             "Éditeur",
             "Книга",
-            "İ",
-            "ı",
-            "ſ",
-            "K",
+            "\u{130}",
+            "\u{131}",
+            "\u{17f}",
+            "\u{212a}",
             "微信\u{200b}",
             "\u{0e48}",
             "แอป\u{fe0f}",
         ] {
             command["notes"] = json!({"Mail":["One"], (name):["Two"]});
-            assert!(select_local(&command).is_err(), "{name}");
+            assert_eq!(select_local(&command), Ok(Some(json!({"Mail":["One"]}))), "{name}");
+        }
+        for (name, text) in [("Éditeur", "Ouvre éditeur"), ("Книга", "Открой КНИГА.")] {
+            let mut command = start(text);
+            command["notes"] = json!({"Mail":["One"], (name):["Two"]});
+            assert_eq!(select_local(&command), Ok(Some(json!({(name):["Two"]}))));
         }
         for notes in [
             json!({"Appไทย":["One"], "APPไทย":["Two"]}),
+            json!({"Éditeur":["One"], "éditeur":["Two"]}),
             json!({"Mail":["One"], "微信":["data:image/png"]}),
             json!({"Mail":["One"], "อื่น":[]}),
             json!({"Mail":["One"], ("ก".repeat(86)):["Two"]}),
-            json!({"Mail":vec!["ก".repeat(MAX_CHARS);MAX_NOTES],"微信":vec!["ก".repeat(MAX_CHARS);MAX_NOTES]}),
         ] {
             command["notes"] = notes;
             assert!(select_local(&command).is_err());
         }
-        command["notes"] = json!({"微信":["One"]});
-        for text in ["Maİl 微信", "Maıl 微信", "ſ 微信", "K 微信"] {
+        // An odd spelling of one app does not hide another that is named plainly.
+        command["notes"] = json!({"Mail":["One"], "微信":["Two"]});
+        for text in ["Ma\u{130}l 微信", "Ma\u{131}l 微信", "\u{17f} 微信", "\u{212a} 微信"] {
             command["text"] = json!(text);
-            assert!(select_local(&command).is_err());
+            assert_eq!(select_local(&command), Ok(Some(json!({"微信":["Two"]}))));
         }
-        command["text"] = json!("微信");
-        command["front_app"] = json!("微信");
-        assert!(select_local(&command).is_err());
     }
 }
 
@@ -388,10 +385,6 @@ mod comparison {
     fn selection_matches_the_shared_windows_cases() {
         let (requests, expected) = fixtures();
         assert_eq!(requests.len(), 10);
-        assert_eq!(
-            requests.iter().map(|c| select(c).unwrap()).collect::<Vec<_>>(),
-            expected
-        );
         assert_eq!(
             requests.iter().map(|c| select_local(c).unwrap()).collect::<Vec<_>>(),
             expected
