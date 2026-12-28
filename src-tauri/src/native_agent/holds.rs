@@ -46,7 +46,7 @@ impl Holder {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Release {
+enum Release {
     /// The Resume button is how the person hands the desktop back.
     Button,
     /// "Continue" from a sentence begun at this moment. It clears what voice
@@ -84,9 +84,8 @@ struct Arbiter {
     running: bool,
     stopped: bool,
     hold: Option<Hold>,
-    // Counts full holds and stops, as arbiter.py does for work begun before.
-    // Here the flag of the work under way says the same.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Counts full holds and stops, as arbiter.py does. A hold that ended
+    /// before the session looked has still cut the work begun before it.
     epoch: u64,
 }
 
@@ -161,22 +160,25 @@ struct State {
     words: bool,
     /// A notice must be read before anything resumes. Voice cannot read it.
     review: bool,
+    /// The stop takes the task back: voice began it on half a sentence.
+    withdrawn: bool,
     requests: VecDeque<Request>,
+}
+
+/// What the session thread follows after every command.
+pub(super) struct Standing {
+    pub(super) holder: Option<Holder>,
+    pub(super) epoch: u64,
+    /// A control the session has not seen yet decides what comes next.
+    pub(super) pending: bool,
 }
 
 /// One control for the session thread, sent with its own wake.
 pub(super) enum Request {
-    /// The task is held, or the hold of speaking is over.
-    Follow {
-        task: String,
-    },
-    Resume {
-        task: String,
-    },
-    Stop {
-        task: String,
-        withdrawn: bool,
-    },
+    /// The task is held or stopped, or the hold of speaking is over.
+    Follow { task: String },
+    /// The hold counted by this number is over.
+    Resume { task: String, epoch: u64 },
     /// The overlay sends it back as its own command, so its state has it.
     Steer {
         task: String,
@@ -189,7 +191,7 @@ impl Request {
     /// A control never reaches the task that came after the one it was for.
     pub(super) fn task(&self) -> &str {
         match self {
-            Self::Follow { task } | Self::Resume { task } | Self::Stop { task, .. } | Self::Steer { task, .. } => task,
+            Self::Follow { task } | Self::Resume { task, .. } | Self::Steer { task, .. } => task,
         }
     }
 }
@@ -248,6 +250,7 @@ impl Controls {
             let asked = state.asked.take();
             state.arbiter = Arbiter::default();
             state.task = task.map(str::to_owned);
+            state.withdrawn = false;
             if task.is_some() {
                 state.arbiter.begin();
             }
@@ -267,34 +270,41 @@ impl Controls {
         self.state().arbiter.free()
     }
 
-    pub(super) fn stopped(&self, task: &str) -> bool {
+    /// Whether the task was stopped here, and if so whether it was taken back.
+    pub(super) fn stopped(&self, task: &str) -> Option<bool> {
         let state = self.state();
-        state.arbiter.stopped && state.task.as_deref() == Some(task)
+        (state.arbiter.stopped && state.task.as_deref() == Some(task)).then_some(state.withdrawn)
     }
 
-    pub(super) fn holder(&self, task: &str) -> Option<Holder> {
+    pub(super) fn standing(&self, task: &str) -> Standing {
         let state = self.state();
         let hold = state.arbiter.hold.filter(|_| state.task.as_deref() == Some(task));
-        hold.map(|hold| hold.by)
+        Standing {
+            holder: hold.map(|hold| hold.by),
+            epoch: state.arbiter.epoch,
+            pending: !state.requests.is_empty(),
+        }
     }
 
+    /// Also when nothing holds a paused task: voice just let it go, and the
+    /// session has yet to hear of it.
     pub(super) fn may_take_over(&self, by: Holder) -> bool {
-        let state = self.state();
-        state
-            .arbiter
-            .hold
-            .is_some_and(|hold| hold.by == by || hold.by.yields_to(by))
+        self.state().arbiter.hold.is_none_or(|hold| hold.by.yields_to(by))
     }
 
-    /// The session paused the task, for the person or for a notice.
-    pub(super) fn hold(&self, by: Holder) {
+    /// The session pauses the task, for the person or for a notice.
+    pub(super) fn hold(&self, by: Holder) -> u64 {
         let mut state = self.state();
         state.asked = None;
         state.arbiter.pause(by, false, Instant::now());
+        state.arbiter.epoch
     }
 
-    pub(super) fn resume(&self, by: Release) -> bool {
-        self.state().arbiter.resume(by)
+    /// The person's own Resume lets go of every hold up to this one.
+    pub(super) fn resume(&self) -> u64 {
+        let mut state = self.state();
+        state.arbiter.resume(Release::Button);
+        state.arbiter.epoch
     }
 
     /// Open a question, unless something holds the task. In that case the
@@ -405,7 +415,8 @@ impl TaskControl {
         by.voice()
             && self.controls.apply(false, |state, task| {
                 let gone = !state.review && state.arbiter.resume(Release::Sentence(sentence_started));
-                gone.then_some(Request::Resume { task })
+                let epoch = state.arbiter.epoch;
+                gone.then_some(Request::Resume { task, epoch })
             })
     }
 
@@ -413,7 +424,8 @@ impl TaskControl {
     fn end(&self, withdrawn: bool) -> bool {
         self.controls.apply(true, |state, task| {
             let ends = state.arbiter.running && !state.arbiter.stopped && state.arbiter.stop();
-            ends.then_some(Request::Stop { task, withdrawn })
+            state.withdrawn |= ends && withdrawn;
+            ends.then_some(Request::Follow { task })
         })
     }
 

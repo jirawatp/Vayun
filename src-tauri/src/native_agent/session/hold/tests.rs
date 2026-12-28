@@ -456,3 +456,155 @@ fn the_page_cannot_forge_a_wake() {
     assert!(!wake(&json!({"dir":"command","type":WAKE})));
     assert!(!wake(&json!({"dir":"event","type":WAKE})) && wake(&json!({"type":WAKE})));
 }
+
+#[test]
+fn a_spoken_resume_never_undoes_a_pause_made_after_it() {
+    for by in ["button", "touch"] {
+        let mut check = Check::planning();
+        check.voice.pause(Holder::Voice);
+        check.wake();
+        // The record is free at once. Its wake is still on the way when the
+        // person presses Pause or touches the mouse.
+        assert!(check.voice.resume(Holder::Voice, soon()));
+        if by == "button" {
+            check.send(json!({"type":"pause","task":"one"}));
+        } else {
+            check.engine.pause_for_input();
+        }
+        let trace = check.wake();
+        assert_eq!(kinds(&trace), ["paused"], "{by}");
+        let holder = if by == "button" { Holder::Button } else { Holder::Hands };
+        assert_eq!(check.voice.holder(), Some(holder));
+        assert!(check.engine.task.as_ref().unwrap().paused);
+        check.send(json!({"type":"resume","task":"one"}));
+        assert_eq!(kinds(&check.take()), ["resumed", "confirm"]);
+        assert!(check.wake().is_empty() && check.voice.holder().is_none());
+    }
+}
+
+#[test]
+fn a_pause_that_ends_before_the_session_looks_still_drops_the_work_it_cut() {
+    for by in ["voice", "button"] {
+        // A request to the model was under way.
+        let mut check = Check::planning();
+        let token = check.engine.controls.token().clone();
+        let mut task = check.engine.task.take().unwrap();
+        task.waiting = None;
+        task.observation = Some(("Notes".into(), Instant::now()));
+        assert!(check.voice.pause(Holder::Voice));
+        if by == "voice" {
+            assert!(check.voice.resume(Holder::Voice, soon()));
+        }
+        let late = json!({"version":1,"kind":"click","app":"Notes","x":4,"y":5});
+        assert!(check.engine.planned(&mut task, Ok(Turn::Action(late)), &token));
+        check.engine.task = Some(task);
+        assert!(check.take().is_empty());
+        if by == "button" {
+            check.send(json!({"type":"resume","task":"one"}));
+        }
+        let trace = check.wake();
+        assert_eq!(kinds(&trace), ["paused", "resumed", "confirm"], "{by}");
+        assert!(trace[2]["question"].as_str().unwrap().contains("Capture"));
+        assert!(!check.engine.task.as_ref().unwrap().paused && check.voice.holder().is_none());
+        // A question was open. Its old yes opens nothing.
+        let mut check = Check::drive();
+        check.step("a");
+        let trace = check.take();
+        let id = question(&trace).clone();
+        assert!(check.voice.pause(Holder::Voice));
+        if by == "voice" {
+            assert!(check.voice.resume(Holder::Voice, soon()));
+        } else {
+            check.send(json!({"type":"resume","task":"one"}));
+        }
+        let trace = check.wake();
+        assert_eq!(kinds(&trace), ["step_result", "paused", "resumed", "thinking"], "{by}");
+        assert_eq!(trace[0]["outcome"], "not_run");
+        assert!(check.answer(&id, true).is_empty());
+    }
+    // Also when both wakes are lost. Then only the person goes on.
+    let mut check = Check::planning();
+    check.engine.task.as_mut().unwrap().waiting = None;
+    assert!(check.voice.pause(Holder::Voice) && check.voice.resume(Holder::Voice, soon()));
+    while check.mailbox.try_recv().is_ok() {}
+    while check.engine.controls.next_request().is_some() {}
+    check.engine.settle_after_poll(false);
+    let trace = check.take();
+    assert_eq!(
+        (kinds(&trace), &trace[0]["reason"]),
+        (vec!["paused"], &json!(INTERRUPTED))
+    );
+    check.send(json!({"type":"resume","task":"one"}));
+    assert_eq!(kinds(&check.take()), ["resumed", "confirm"]);
+    assert!(!check.engine.task.as_ref().unwrap().paused);
+}
+
+#[test]
+fn a_task_taken_back_after_the_first_words_says_so() {
+    let mut check = Check::planning();
+    assert!(check.voice.soft_hold() && check.voice.withdraw());
+    let trace = check.wake();
+    assert_eq!((kinds(&trace), &trace[0]["withdrawn"]), (vec!["stopped"], &json!(true)));
+}
+
+#[test]
+fn a_drive_that_ends_during_a_sentence_still_answers_its_waiting_step() {
+    let mut check = Check::drive();
+    check.voice.soft_hold();
+    check.wake();
+    check.step("a");
+    check.send(json!({"type":"finish","task":"one","summary":"Done"}));
+    assert!(check.take().is_empty() && check.engine.task.is_some());
+    check.voice.release_soft_hold();
+    assert_eq!(kinds(&check.wake()), ["resumed", "confirm"]);
+}
+
+#[test]
+fn a_question_asked_again_repeats_no_note_and_keeps_its_warning() {
+    let mut check = Check::planning();
+    check.voice.soft_hold();
+    check.wake();
+    let mut task = check.engine.task.take().unwrap();
+    task.waiting = None;
+    task.cut_note = Some("One request was cut. ".into());
+    assert!(check
+        .engine
+        .confirmation(&mut task, Approval::Model, "Ask the model again?".into()));
+    check.engine.task = Some(task);
+    check.voice.release_soft_hold();
+    let trace = check.wake();
+    question(&trace);
+    assert_eq!(trace[1]["question"], "One request was cut. Ask the model again?");
+    // A warning stays a warning behind the reason for a refused step.
+    let mut check = Check::drive();
+    let mut task = check.engine.task.take().unwrap();
+    for refused in [None, Some(EXPIRED)] {
+        task.refused = refused;
+        let op = Operation {
+            stream: None,
+            id: None,
+            data: json!({"version":1,"kind":"click","app":"Demo","element":1}),
+            title: String::new(),
+            code: String::new(),
+        };
+        let asked = format!("{CAUTION}Click Delete?");
+        assert!(check.engine.confirmation(&mut task, Approval::Operation(op), asked));
+        let trace = check.take();
+        assert!(question(&trace).as_str().unwrap().starts_with("native-visual-"));
+        task.waiting = None;
+    }
+}
+
+#[test]
+fn a_check_that_cannot_start_pauses_the_task_instead_of_waiting_for_nobody() {
+    let mut check = Check::planning();
+    let token = check.engine.controls.token().clone();
+    let mut task = check.engine.task.take().unwrap();
+    task.waiting = None;
+    // The input went out, and then the counter of input could not be read.
+    assert!(!input_monitor::armed() && !interrupted(&token));
+    assert!(check.engine.verify_input(&mut task, "Clicked.", "Notes", &token));
+    let trace = check.take();
+    assert_eq!((kinds(&trace), &trace[0]["resumable"]), (vec!["paused"], &json!(true)));
+    assert!(task.paused);
+}
