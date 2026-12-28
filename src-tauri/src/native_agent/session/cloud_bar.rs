@@ -93,6 +93,7 @@ impl<F: Fn(String)> Engine<F> {
                         | hosted::GUIDE
                         | hosted::DRY
                         | hosted::PICTURES
+                        | hosted::CONTROLS
                 )
             });
         };

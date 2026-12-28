@@ -4,10 +4,10 @@
 //! to a control: its number and the place of the action in `Action::ALL`.
 use super::*;
 
-const CHANGED: &str = "The control or its window changed since the read. Read again. No input was sent.";
+pub(super) const CHANGED: &str = "The control or its window changed since the read. Read again. No input was sent.";
 const UNABLE: &str = "The app does not accept this input for this control now. Read again. No input was sent.";
-const PRESS: &str = "element 1 0";
-const SWITCH: &str = "element 3 1";
+pub(super) const PRESS: &str = "element 1 0";
+pub(super) const SWITCH: &str = "element 3 1";
 const FOCUS: &str = "element 4 6";
 
 fn text(content: &[Value]) -> String {
@@ -16,7 +16,7 @@ fn text(content: &[Value]) -> String {
 }
 
 impl Scene {
-    fn planted(covered: bool, seed: u32) -> Option<Self> {
+    pub(super) fn planted(covered: bool, seed: u32) -> Option<Self> {
         let mut scene = Self::open(covered)?;
         scene.app.ask(&format!("elements {seed}"));
         Some(scene)

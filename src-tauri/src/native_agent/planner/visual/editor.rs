@@ -56,8 +56,8 @@ impl Editor {
     pub(super) fn rules(&self) -> Cow<'static, str> {
         match self {
             Self::Available => Cow::Borrowed(EDITOR_RULES),
-            Self::Multiple(b) if !b.pending && b.used < LIMIT => {
-                let left = LIMIT - b.used;
+            Self::Multiple(_) if self.left() > 0 => {
+                let left = self.left();
                 let limit = format!(
                     "Remaining distinct edits for this task: {left}. Propose only one per approved image. \
                      Use exact key names and type only a literal substring of the task."
@@ -65,6 +65,15 @@ impl Editor {
                 Cow::Owned(EDITOR_RULES.replacen("At most one edit for this entire task.", &limit, 1))
             }
             _ => Cow::Borrowed(GESTURE_RULES),
+        }
+    }
+
+    /// Edits that may still be proposed.
+    pub(in crate::native_agent::planner) fn left(&self) -> usize {
+        match self {
+            Self::Available => 1,
+            Self::Multiple(b) if !b.pending => LIMIT - b.used,
+            _ => 0,
         }
     }
 
@@ -76,9 +85,11 @@ impl Editor {
         remaining: usize,
         goal: &str,
     ) -> bool {
-        if !eligible_edit(action, history, size) {
-            return false;
-        }
+        eligible_edit(action, history, size) && self.spend(action, remaining, goal)
+    }
+
+    /// The caller has checked that the model saw the window just now.
+    pub(in crate::native_agent::planner) fn spend(&mut self, action: &Value, remaining: usize, goal: &str) -> bool {
         match self {
             Self::Available => *self = Self::Spent,
             Self::Multiple(b) if !b.pending && b.used < LIMIT && remaining >= 3 => {

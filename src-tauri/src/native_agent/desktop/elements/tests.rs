@@ -7,12 +7,18 @@ fn target() -> Value {
     json!({"session":"s","instance":"i","rootWindow":"w","surface":"a","node":null,"capture":null})
 }
 
-fn image() -> Image {
+pub(in crate::native_agent::desktop) fn image() -> Image {
     Image::blank([320, 280], PLACE)
 }
 
 /// One element at this place in the window.
-fn row(number: u32, role: &str, name: &str, [x, y, w, h]: [i32; 4], more: Value) -> Value {
+pub(in crate::native_agent::desktop) fn row(
+    number: u32,
+    role: &str,
+    name: &str,
+    [x, y, w, h]: [i32; 4],
+    more: Value,
+) -> Value {
     let mut row = json!({"number":number,"depth":1,"parent":0,"role":role,"name":name,"value":null,"truncated":false,
         "enabled":true,"focused":false,"password":false,"offscreen":false,
         "rect":[PLACE[0] + x, PLACE[1] + y, w, h],"checked":null,"selected":null,"expanded":null,"actions":[]});
@@ -35,7 +41,7 @@ fn reply(rows: Vec<Value>) -> Value {
         "focused":null,"offscreen":0,"stopReasons":[]})
 }
 
-fn list(rows: Vec<Value>) -> List {
+pub(in crate::native_agent::desktop) fn list(rows: Vec<Value>) -> List {
     List::read(&reply(rows), &target()).unwrap()
 }
 

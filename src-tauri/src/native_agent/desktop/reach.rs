@@ -24,6 +24,8 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) calls: Vec<String>,
     /// What Windows would hand to a control of a covered window.
     pub(in crate::native_agent) control: Option<&'static str>,
+    /// The rows of the last list. Numbers count in it alone.
+    pub(in crate::native_agent) listed: &'static str,
 }
 
 #[cfg(test)]
@@ -50,6 +52,24 @@ impl Script {
         let text = self.next(action)?;
         let image = super::WindowImage::fixture(action["app"].as_str().unwrap(), PNG.into())?;
         Ok((text.into(), image))
+    }
+
+    pub(super) fn list(&mut self, action: &serde_json::Value) -> Result<super::WindowList> {
+        assert_eq!(action["view"], "tree");
+        self.calls.push("list".into());
+        self.listed = "";
+        let rows = self.next(action)?;
+        self.listed = rows;
+        Ok(super::WindowList::fixture(action["app"].as_str().unwrap(), rows))
+    }
+
+    /// What the desktop says of a number: the control, and whether its label
+    /// asks for the warning.
+    #[cfg(windows)]
+    pub(super) fn row(&self, action: &serde_json::Value) -> Result<(String, bool)> {
+        let list = super::WindowList::fixture(action["app"].as_str().unwrap(), self.listed);
+        let row = list.row(&action["element"]).ok_or("Observe the window again.")?;
+        Ok((row.to_owned(), super::super::commitment::label::risky_visual(row)))
     }
 
     #[cfg(windows)]

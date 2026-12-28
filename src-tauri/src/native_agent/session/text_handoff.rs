@@ -44,6 +44,9 @@ impl<F: Fn(String)> Engine<F> {
         if self.scrubber.text(model) != model {
             return None;
         }
+        if self.gives_lists() {
+            return self.lists_question(task);
+        }
         if let Some(app) = &self.one_app {
             // Such a question stays on this PC. No client form shows it.
             let scope: String = if task.mode == "guide" {
@@ -111,9 +114,10 @@ impl<F: Fn(String)> Engine<F> {
         self.text_task(task)
             && matches!(task.route, Route::Model(_))
             && !task.paused
-            && planner::valid_action(data)
+            && (planner::valid_action(data) || (self.gives_lists() && planner::listed_action(data)))
             && if data["kind"] == READ {
-                data["view"] == "image" && (task.mode == "act" || task.steps == 0)
+                let view = if self.gives_lists() { "tree" } else { "image" };
+                data["view"] == view && (task.mode == "act" || task.steps == 0)
             } else {
                 task.mode == "act"
             }

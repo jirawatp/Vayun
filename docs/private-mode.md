@@ -38,7 +38,8 @@ can save, on this PC or elsewhere, for tasks from the bar and from another agent
   the one just finished sends the previous request and its summary, and the question says so.
 - **Each look asks again.** It takes the picked app only. If another app is in front, the look fails. A hosted
   model that accepts images gets that window as a picture, and so does a local one in Act from the bar or in
-  a background window. Any other model gets a short caption, which has the window's title. A Dry run looks at nothing.
+  a background window. Any other model gets the controls of that window
+  [as text](privacy.md#text-of-a-window-for-models-without-pictures). A Dry run looks at nothing.
 - **A step for another app is refused**, and it is not shown. A plan with one such step is refused whole.
 - **Background input and Background mode work here too.** They use only a window of the picked app.
 - **No realtime task model runs.** Qwen Omni and Streaming are set aside, and the chat model saved in

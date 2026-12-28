@@ -13,6 +13,7 @@ mod expiry;
 mod follow_up;
 mod hold;
 mod hosted;
+mod lists;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
 mod pictures;
@@ -309,7 +310,7 @@ pub(super) struct Engine<F> {
     #[cfg(test)]
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
     #[cfg(all(test, windows, feature = "native-runtime"))]
-    scripted: Option<super::planner::scripted::Scripted>,
+    pub(super) scripted: Option<super::planner::scripted::Scripted>,
     // Only the worker of the app has someone to ask about Esc and the bar.
     pub(super) aside: Option<super::aside::Aside>,
     #[cfg(test)]
@@ -330,6 +331,8 @@ pub(super) struct Engine<F> {
     pub(super) classic: bool,
     /// The one app of a caption-only task in Private mode.
     pub(super) one_app: Option<String>,
+    /// The local model gets lists of controls. A hosted worker's arguments say it themselves.
+    pub(super) lists: bool,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -412,6 +415,7 @@ impl<F: Fn(String)> Engine<F> {
             background_handoff: false,
             classic: false,
             one_app: None,
+            lists: false,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -571,6 +575,11 @@ impl<F: Fn(String)> Engine<F> {
 
     /// A model on this PC sees each approved window. Pictures for any other model have rules of their own.
     fn visual(&self) -> bool {
+        self.visual_worker() && !self.lists
+    }
+
+    /// The kind of worker alone. One in a background window may have lists in place of pictures.
+    fn visual_worker(&self) -> bool {
         self.cloud.is_none()
             && self.invocation.args.iter().any(|flag| {
                 matches!(
@@ -595,7 +604,12 @@ impl<F: Fn(String)> Engine<F> {
 
     /// Workers that take no step unless the person's own input is watched.
     fn watched(&self, task: &Task) -> bool {
-        self.local_guide(task) || self.text_handoff || self.shows(task) || self.cloud_bar() || self.text_act()
+        self.local_guide(task)
+            || self.text_handoff
+            || self.shows(task)
+            || self.gives_lists()
+            || self.cloud_bar()
+            || self.text_act()
     }
 
     fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, &'static str> {
@@ -713,7 +727,9 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            let detail: String = if self.visual() {
+            let detail: String = if self.gives_lists() {
+                self.lists_detail(task)
+            } else if self.visual() {
                 format!("Requests can include the {steps} recent actions, typed text and the latest approved window image. Each read and input needs separate approval.")
             } else if self.text_act() {
                 format!("Requests can include {steps} recent actions, typed text and short window captions. No screenshots or OCR. Each read and input needs separate approval.")
@@ -727,6 +743,12 @@ impl<F: Fn(String)> Engine<F> {
                 None => String::new(),
             };
             format!("Include the previous request and summary with this follow-up to {provider}/{model} on this PC?{app} Up to {turns} requests. The local service may retain or forward data. {detail}")
+        } else if self.gives_lists() {
+            let Some(question) = self.lists_question(task) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            question
         } else if self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
@@ -951,6 +973,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.visual_handoff
             || self.cloud_bar()
             || self.hosted_pictures(task)
+            || self.gives_lists()
             || self.background_planner()
             || self.private_bar()
             || self.one_app.is_some()
@@ -1294,6 +1317,12 @@ impl<F: Fn(String)> Engine<F> {
                                 if let Some(app) = &self.one_app {
                                     planner.confine(app);
                                 }
+                                if self.lists {
+                                    if let Err(reason) = planner.enable_lists() {
+                                        self.end(&mut task, reason);
+                                        return;
+                                    }
+                                }
                                 if let Some(earlier) = &task.earlier {
                                     planner.remember(earlier.turns.clone());
                                 }
@@ -1445,7 +1474,7 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let continuing =
-            msg["type"] == "follow_up" && (hosted || self.visual() || self.text_act() || self.preview_only());
+            msg["type"] == "follow_up" && (hosted || self.visual_worker() || self.text_act() || self.preview_only());
         if msg["type"] == "follow_up"
             && self.converses()
             && ((self.cloud_bar() && !hosted) || (first && earlier.is_none()))
@@ -1489,7 +1518,8 @@ impl<F: Fn(String)> Engine<F> {
             || self.private
             || !supported_mode(mode)
             || (continuing && !follow_mode)
-            || ((self.visual() || self.text_act() || self.preview_only()) && msg.get("language").is_some())
+            || !self.lists_fit(&task)
+            || ((self.visual_worker() || self.text_act() || self.preview_only()) && msg.get("language").is_some())
             || (self.scoped_drive && (!drive || private_drive::scope(&self.invocation).is_none()))
             || (self.background_read
                 && (!drive
@@ -1499,7 +1529,7 @@ impl<F: Fn(String)> Engine<F> {
                         .iter()
                         .any(|k| msg.get(*k).is_some_and(|v| v != false))))
             || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
-            || (self.visual()
+            || (self.visual_worker()
                 && (mode != "act"
                     || (!continuing && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))))
             || (self.text_act()
@@ -1525,7 +1555,11 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         #[cfg(all(windows, feature = "native-runtime"))]
-        if self.background_planner() && self.cloud.is_some() && !super::planner::takes_pictures(&self.invocation) {
+        if self.background_planner()
+            && self.cloud.is_some()
+            && !self.gives_lists()
+            && !super::planner::takes_pictures(&self.invocation)
+        {
             self.end(&mut task, super::planner::NEEDS_PICTURES);
             return;
         }
@@ -1696,7 +1730,7 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, INTERRUPTED);
             return false;
         }
-        let shows = self.shows(task);
+        let shows = self.shows(task) || self.gives_lists();
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
@@ -1748,7 +1782,7 @@ impl<F: Fn(String)> Engine<F> {
     // proposal locally, but never capture on the input's authorization.
     // The model has not yet seen this result or any further steering.
     fn verify_input(&mut self, task: &mut Task, feedback: &str, target: &str, cancelled: &Arc<AtomicBool>) -> bool {
-        if !self.shows(task)
+        if !(self.shows(task) || self.gives_lists())
             || self.private
             || self.fake
             || task.mode != "act"
@@ -1817,7 +1851,8 @@ impl<F: Fn(String)> Engine<F> {
                 // A named Drive read can include OCR. Text planning only
                 // has consent for a caption, never text extracted from pixels.
                 if data["kind"] == READ && !task.checking_plan() {
-                    data["view"] = json!("image");
+                    let view = if self.gives_lists() { "tree" } else { "image" };
+                    data["view"] = json!(view);
                 }
                 self.offer(task, None, None, data, cancelled)
             }
@@ -2035,9 +2070,13 @@ impl<F: Fn(String)> Engine<F> {
     fn background_scope(&self, action: &Value) -> bool {
         self.background_origin()
             && action["app"].as_str().is_some_and(private_drive::valid_name)
-            && action.get("element").is_none()
-            && ((background_drive::allows(action) && action["view"] == "image")
-                || background_drive::planner_input(&self.invocation, action))
+            && if self.gives_lists() {
+                (background_drive::allows(action) || action["kind"] != READ) && self.listed_scope(action)
+            } else {
+                action.get("element").is_none()
+                    && ((background_drive::allows(action) && action["view"] == "image")
+                        || background_drive::planner_input(&self.invocation, action))
+            }
     }
 
     /// The same name as in the question about the model, with the address of a server of the person's own.
@@ -2060,11 +2099,16 @@ impl<F: Fn(String)> Engine<F> {
             // only the caption. Any other view could bring text along. An
             // input has none, and outside Act it is only shown, never sent.
             let view = (action["kind"] == READ).then_some("image");
+            let kept = if self.gives_lists() {
+                self.listed_scope(action)
+            } else {
+                action.get("view").map(Value::as_str) == view.map(Some)
+                    && ["element", "full"].iter().all(|key| action.get(*key).is_none())
+            };
             return !self.private
                 && self.confined_origin()
                 && self.captures.is_none()
-                && action.get("view").map(Value::as_str) == view.map(Some)
-                && ["element", "full"].iter().all(|key| action.get(*key).is_none())
+                && kept
                 && (!self.background_planner() || self.background_scope(action))
                 && private_drive::allowed(app, action);
         }
@@ -2201,6 +2245,7 @@ impl<F: Fn(String)> Engine<F> {
         if stream.as_ref().is_some_and(|revoked| revoked.load(Ordering::Acquire)) {
             return self.refuse(task, id.as_deref(), INTERRUPTED);
         }
+        let edits = directed && !read && (Desktop::supports_editor(&data) || Desktop::supports_field(&data));
         let question = if task.checking_plan() {
             if !self.bar_plans(task) || id.is_some() || stream.is_some() {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -2222,16 +2267,17 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
             }
-        } else if directed
-            && !read
-            && background_drive::planner_editor(&self.invocation)
-            && Desktop::supports_editor(&data)
-        {
+        } else if edits && background_drive::planner_editor(&self.invocation) {
             let Some(who) = self.model_name() else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
             };
-            format!("{CAUTION}Let {who} make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result by image.")
-        } else if directed && !read && background_drive::editor(&self.invocation) && Desktop::supports_editor(&data) {
+            let result = if self.gives_lists() {
+                "in a new list of its controls"
+            } else {
+                "by image"
+            };
+            format!("{CAUTION}Let {who} make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result {result}.")
+        } else if edits && background_drive::editor(&self.invocation) {
             format!("{CAUTION}Allow this edit in the background window of {target}? {code}{location}. Selected text may change. Check the same focused text box and window locally before and after sending. Vayun will not switch focus or use the clipboard. Report dispatch status and whether the image changed to the MCP client. An interrupted edit may be partial.")
         } else if let Some(prompt) = self.control_question(step, &data, [&code, &location], sensitive_label) {
             prompt
@@ -2254,6 +2300,11 @@ impl<F: Fn(String)> Engine<F> {
                 _ => return self.refuse(task, id.as_deref(), INVALID),
             };
             format!("{warning}Allow {gesture} in the background window of {target}? {code}{location}. The driver may send a local pointer position. Check this window locally before and after the gesture. Share the dispatch status with {recipient}.")
+        } else if read && self.gives_lists() {
+            let Some(prompt) = self.list_question(target) else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
+            };
+            prompt
         } else if read && self.hosted_pictures(task) {
             let Some(prompt) = self.picture_question(target) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -2417,6 +2468,9 @@ impl<F: Fn(String)> Engine<F> {
                 return keep;
             }
         }
+        if read && self.gives_lists() {
+            return self.read_list(task, &op, cancelled);
+        }
         if self.shows(task) {
             if task.checking_plan() {
                 if !self.bar_plans(task) || id.is_some() || op.stream.is_some() {
@@ -2578,7 +2632,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             // Drop any unused image block before the next model round trip.
             drop(content);
-            if self.shows(task) && !read && !self.left_window(&op.data) {
+            if (self.shows(task) || self.gives_lists()) && !read && !self.left_window(&op.data) {
                 return self.verify_input(task, &feedback, target, cancelled);
             }
             self.plan(task, Some(&feedback), None, cancelled)

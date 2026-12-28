@@ -31,7 +31,7 @@ pub(crate) fn confine(mut launch: Invocation, app: &str) -> Option<Invocation> {
             return Some(launch);
         }
     }
-    let kind = if launch.args.get(1)? == super::KEEP_ON { 2 } else { 1 };
+    let kind = super::kind_at(&launch);
     if launch.args.len() <= kind {
         return None;
     }
@@ -206,7 +206,7 @@ mod tests {
     #[cfg(all(windows, feature = "native-runtime"))]
     #[test]
     fn only_core_can_hold_a_worker_to_an_app_and_only_the_exact_name_in_its_place_counts() {
-        use super::super::{hosted::PICTURES, kind_of, KEEP_ON};
+        use super::super::{hosted::PICTURES, kind_of, KEEP_ON, LISTS};
         let launch = |args: &[&str], provider: &str| {
             let mut launch = profile();
             launch.args = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -261,6 +261,19 @@ mod tests {
         let kept = confine(free, "Notes").unwrap();
         assert_eq!(kept.args, [base, KEEP_ON, "--cloud-bar", APP, "Notes", PICTURES]);
         assert_eq!(kind_of(&kept).args, [base, "--cloud-bar", PICTURES]);
+        // So does what a local model reads, whatever the kind of worker.
+        for (kind, own) in [
+            (
+                background_drive::EDITOR_BAR,
+                &[background_drive::EDITOR_BAR, APP, "Notes"][..],
+            ),
+            ("--local-act", &["--private-text", "Notes"]),
+        ] {
+            let kept = confine(launch(&[base, KEEP_ON, LISTS, kind], "ollama"), "Notes").unwrap();
+            assert_eq!(kept.args[..3], [base, KEEP_ON, LISTS]);
+            assert_eq!(kept.args[3..], *own);
+            assert_eq!(kind_of(&kept).args[1], if own.len() == 3 { kind } else { own[0] });
+        }
         // Any other kind keeps none, and says so.
         for args in [
             &[base, "--restricted"][..],

@@ -64,8 +64,10 @@ before starting a task. The agent can click or type in supported controls even w
 them. Global mouse and keyboard input and repeated clicking are disabled. If a control requires the foreground,
 the agent needs your help. Keep the window open and restored. Apps may bring themselves forward.
 **Pause when I use the mouse or keyboard** still pauses the task in Act mode if enabled. This switch is
-off by default and leaves your confirmation settings unchanged. In the isolated native Windows build it needs a
-local model that accepts images. With any other model an Act task ends with a message instead of taking your mouse.
+off by default and leaves your confirmation settings unchanged. In the isolated native Windows build it works with
+every task model. One that accepts no images gets the controls of the window
+[as text](privacy.md#text-of-a-window-for-models-without-pictures). If a window reports none, the task ends with a
+message instead of taking your mouse.
 
 ## Shortcuts
 

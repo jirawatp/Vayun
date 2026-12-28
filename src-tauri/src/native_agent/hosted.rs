@@ -9,6 +9,9 @@ pub(crate) const GUIDE: &str = "--hosted-guide";
 pub(crate) const DRY: &str = "--hosted-dry";
 /// Each approved read sends a picture of its window. The question about the model says so first.
 pub(crate) const PICTURES: &str = "--hosted-pictures";
+/// In its place for a model that takes none: each approved read sends the names, values and places of the window's
+/// controls. The same question says so.
+pub(crate) const CONTROLS: &str = "--hosted-controls";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -75,6 +78,8 @@ pub(crate) struct Worker {
     pub(crate) origin: Origin,
     pub(crate) mode: Mode,
     pub(crate) pictures: bool,
+    /// Never together with pictures.
+    pub(crate) controls: bool,
     /// The planner's profile in one background window, if it works in one.
     pub(crate) background: Option<&'static str>,
     /// The person's saved language. An MCP task never carries it.
@@ -117,8 +122,9 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         _ => Mode::Act,
     };
     let pictures = rest.first().is_some_and(|flag| flag == PICTURES);
-    if pictures {
-        // Dry reads nothing. Only the final build can make the pictures.
+    let controls = rest.first().is_some_and(|flag| flag == CONTROLS);
+    if pictures || controls {
+        // Dry reads nothing. Only the final build can make the pictures and the lists.
         if mode == Mode::Dry || !cfg!(all(windows, feature = "native-runtime")) {
             return None;
         }
@@ -128,8 +134,8 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         .first()
         .and_then(|flag| background_drive::hosted(flag, origin.remote()));
     if background.is_some() {
-        // A covered window has no caption that says enough. Without a picture there is nothing to act on.
-        if mode != Mode::Act || !pictures {
+        // A covered window has no caption that says enough. Without a picture or a list there is nothing to act on.
+        if mode != Mode::Act || !(pictures || controls) {
             return None;
         }
         rest = &rest[1..];
@@ -143,6 +149,7 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         origin,
         mode,
         pictures,
+        controls,
         background,
         language,
     })
@@ -151,13 +158,28 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
 /// The worker that Core picked, with pictures as in the bridge, where every task model gets them. What the
 /// launcher set can only turn them off. Any other kind of worker is left alone.
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) fn with_pictures(mut launch: Invocation, set: Option<bool>) -> Invocation {
+pub(crate) fn with_pictures(launch: Invocation, set: Option<bool>) -> Invocation {
+    if set == Some(false) {
+        return launch;
+    }
+    with(launch, PICTURES)
+}
+
+/// The same worker with the window's controls as text, for a model that gets no pictures.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_controls(launch: Invocation) -> Invocation {
+    with(launch, CONTROLS)
+}
+
+/// The first of the two counts.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn with(mut launch: Invocation, flag: &str) -> Invocation {
     let plain = super::kind_of(&launch);
-    if set == Some(false) || worker(&plain).is_none_or(|worker| worker.pictures || worker.mode == Mode::Dry) {
+    if worker(&plain).is_none_or(|worker| worker.pictures || worker.controls || worker.mode == Mode::Dry) {
         return launch;
     }
     let tail = launch.args.iter().rposition(|arg| arg.starts_with("--reply-language="));
-    launch.args.insert(tail.unwrap_or(launch.args.len()), PICTURES.into());
+    launch.args.insert(tail.unwrap_or(launch.args.len()), flag.into());
     launch
 }
 
@@ -180,11 +202,12 @@ pub(crate) fn dry(launch: &Invocation) -> bool {
     worker(launch).is_some_and(|worker| worker.mode == Mode::Dry)
 }
 
-/// The same hosted worker in one background window, with pictures. None for a worker that cannot act.
+/// The same hosted worker in one background window, with pictures unless it already has the controls. None for a
+/// worker that cannot act.
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) fn in_background(launch: Invocation, flag: &'static str) -> Option<Invocation> {
     let mut launch = with_pictures(launch, None);
-    let at = launch.args.iter().position(|arg| arg == PICTURES)?;
+    let at = launch.args.iter().position(|arg| arg == PICTURES || arg == CONTROLS)?;
     launch.args.insert(at + 1, flag.into());
     worker(&launch)?.background.map(|_| launch)
 }
@@ -219,6 +242,7 @@ mod tests {
                 origin: Origin::Handoff,
                 mode,
                 pictures: false,
+                controls: false,
                 background: None,
                 language: Language::Auto,
             })
@@ -252,6 +276,12 @@ mod tests {
             &[base, "--cloud-handoff", PICTURES, GUIDE],
             &[base, "--cloud-handoff", PICTURES, PICTURES],
             &[base, "--cloud-bar", "--reply-language=th", PICTURES],
+            &[base, CONTROLS],
+            &[base, "--cloud-handoff", DRY, CONTROLS],
+            &[base, "--cloud-handoff", CONTROLS, GUIDE],
+            &[base, "--cloud-handoff", CONTROLS, CONTROLS],
+            &[base, "--cloud-handoff", CONTROLS, PICTURES],
+            &[base, "--cloud-handoff", PICTURES, CONTROLS],
         ] {
             assert_eq!(read(bad), None, "{bad:?}");
         }
@@ -326,6 +356,11 @@ mod tests {
                 assert_eq!(picked.args, [base, marker, PICTURES, flag]);
                 assert_eq!(in_background(launch(&[base, marker]), other), None);
                 assert_eq!(in_background(picked, flag), None);
+                // A model that takes no pictures works from the controls, and never gets both.
+                let picked = in_background(with_controls(launch(&[base, marker])), flag).unwrap();
+                assert_eq!(picked.args, [base, marker, CONTROLS, flag]);
+                let found = worker(&picked).unwrap();
+                assert!(found.controls && !found.pictures && found.background == Some(flag));
                 for mode in [GUIDE, DRY] {
                     assert_eq!(in_background(launch(&[base, marker, mode]), flag), None);
                 }
@@ -368,6 +403,18 @@ mod tests {
                 assert_eq!(with_pictures(picked, set).args, shown, "once is enough");
             }
             assert_eq!(with_pictures(launch(args), Some(false)).args, args);
+            let listed = with_controls(launch(args));
+            assert_eq!(
+                worker(&listed),
+                Some(Worker {
+                    controls: true,
+                    ..read(args).unwrap()
+                })
+            );
+            for set in [None, Some(true)] {
+                assert_eq!(with_pictures(listed.clone(), set), listed);
+            }
+            assert_eq!(with_controls(launch(shown)).args, shown);
         }
         for other in [
             &[base, "--cloud-bar", DRY][..],
@@ -377,6 +424,7 @@ mod tests {
             &[base, "--fake"],
         ] {
             assert_eq!(with_pictures(launch(other), None).args, other);
+            assert_eq!(with_controls(launch(other)).args, other);
         }
     }
 }

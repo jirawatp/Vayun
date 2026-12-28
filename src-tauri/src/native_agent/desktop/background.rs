@@ -56,6 +56,8 @@ impl Desktop {
     }
 }
 
+const NO_TEXT_BOX: &str = "The app reports no text box here, so nothing can be typed into one. No input was sent.";
+
 /// What a text read numbered.
 enum Numbers {
     Lines(visual::Index),
@@ -222,6 +224,18 @@ fn control<'a>(
     }
 }
 
+/// A click or scroll at one recognized line, for a planner without pictures.
+fn line<'a>(app: &str, lines: &visual::Index, data: &'a Value) -> Result<Request<'a>> {
+    match data["kind"].as_str() {
+        _ if data.get("element").is_none() => Err(STALE),
+        Some("click" | "right_click" | "double_click" | "scroll") => {
+            resolve(app, Some(lines), false, data).map(Request::Pointer)
+        }
+        Some("type" | "key") => Err(NO_TEXT_BOX),
+        _ => Err(STALE),
+    }
+}
+
 fn request<'a>(
     profile: DirectedProfile,
     app: &str,
@@ -260,6 +274,12 @@ impl Observed {
                 self.proof.check()?;
                 return Ok(request);
             }
+            // Only the list of a planner gets here with a pinned window.
+            Some(Numbers::Lines(lines)) if profile.pinned() => {
+                let request = line(&self.app, lines, data)?;
+                self.proof.check()?;
+                return Ok(request);
+            }
             Some(Numbers::Lines(lines)) => Some(lines),
             _ => None,
         };
@@ -282,8 +302,11 @@ impl Desktop {
         profile: DirectedProfile,
     ) -> Result<(String, bool)> {
         #[cfg(test)]
-        if self.script.is_some() {
-            return Ok(("window pixel (0, 0)".into(), false));
+        if let Some(script) = &self.script {
+            return match data.get("element") {
+                Some(_) => script.row(data),
+                None => Ok(("window pixel (0, 0)".into(), false)),
+            };
         }
         let observed = self.directed.as_ref().ok_or(STALE)?;
         match observed.request(profile, self.background_pin.as_deref(), data)? {
@@ -422,13 +445,49 @@ impl Desktop {
         Ok((out.label, image))
     }
 
+    /// The same window for a planner whose model gets no picture: the proof,
+    /// the pin and the checks are those of `background_image`.
+    pub(in crate::native_agent) fn covered_list(
+        &mut self,
+        data: &Value,
+        profile: DirectedProfile,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<super::WindowList> {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            assert!(profile.pinned());
+            return script.background().list(data);
+        }
+        self.invalidate();
+        if !profile.pinned()
+            || self.shared.is_some()
+            || !input_monitor::armed()
+            || data["view"] != "tree"
+            || data.get("full").is_some()
+            || !background_drive::allows(data)
+        {
+            return Err(STALE);
+        }
+        check_cancel(cancel)?;
+        input_monitor::before_dispatch()?;
+        self.directed_read(data, profile, cancel)?;
+        let observed = self.directed.as_ref().ok_or(STALE)?;
+        match &observed.text {
+            Some(Numbers::Controls(list)) => Ok(list.brief(&observed.app, &observed.image)),
+            Some(Numbers::Lines(lines)) => Ok(lines.brief(&observed.app, &observed.image)),
+            None => Err(STALE),
+        }
+    }
+
     fn directed_read(&mut self, data: &Value, profile: DirectedProfile, cancel: &Arc<AtomicBool>) -> Result<Readout> {
         let Action::Read(Some(app)) = Action::parse(data)? else {
             return Err(STALE);
         };
         let image_shared = data["view"] != "tree";
         let prior = self.background_pin.as_deref().map(super::driver::Pin::origin);
-        if !profile.permits_read(app, image_shared, prior) {
+        // A planner has one kind of evidence. Its two callers check which.
+        let evidence = image_shared || profile.pinned();
+        if !profile.permits_read(app, evidence, prior) {
             return Err(STALE);
         }
         self.open_driver(cancel, Driver::connect_directed)?;
@@ -436,7 +495,7 @@ impl Desktop {
             app,
             profile,
             self.background_pin.as_deref(),
-            image_shared,
+            evidence,
             cancel,
         );
         let (Frame { image, png, bytes }, proof) = self.finish_request(result, cancel)?;
@@ -447,7 +506,10 @@ impl Desktop {
         let (text, mut label) = if data["view"] == "image" {
             (None, String::new())
         } else {
-            let read = self.read_text(data, app, serial, (proof.binding(), &image, &bytes), cancel)?;
+            let read = self.read_text(data, app, serial, (proof.binding(), &image, &bytes), cancel);
+            // An ordinary failure to recognize text leaves the driver running.
+            let nothing = read.is_err() && profile.pinned() && self.driver.is_some();
+            let read = read.map_err(|reason| if nothing { super::UNREADABLE } else { reason })?;
             (Some(read.0), read.1)
         };
         if image_shared {

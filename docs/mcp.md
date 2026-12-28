@@ -231,8 +231,10 @@ foreground window captions after approval. No image or OCR goes to the
 model. Guide shows suggestions without sending input. Act asks before
 each input. Start a new request for another task. Saved bar notes and
 previous turns stay out of this worker. Cloud Handoff remains experimental.
-In the isolated native build Private mode does not turn this off. With a local model Guide and Act
-then use only captions of the picked app. With a hosted model they use pictures of that app. The first
+In the isolated native build Guide and Act share
+[the controls of the window as text](privacy.md#text-of-a-window-for-models-without-pictures) instead of captions, and
+each question says so. There Private mode does not turn this off. With a local model Guide and Act
+then use only that text from the picked app. With a hosted model they use pictures of that app. The first
 question names the provider, the model and the app, and every question appears in Vayun.
 
 For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
@@ -262,7 +264,8 @@ the isolated build follows the saved Background input preference. It allows
 gestures and up to three edits per task. Use the same `run_task` in Act mode. The client receives
 the summary and cannot choose the input profile. Review each request
 in Vayun. Windows behind other apps may be visible in approved images. The task model can be a local
-one that accepts images or a hosted one. In Private mode only a window of the picked app is used.
+or a hosted one. If it accepts no images, it gets the controls of that window as text and can use only those.
+In Private mode only a window of the picked app is used.
 
 The native Windows build uses a hosted or custom task model, Qwen Omni or Streaming for `run_task` in Act,
 Guide and Dry run. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns that off. In the
@@ -356,7 +359,8 @@ Tree: full
   app gets the press from Windows and the mouse pointer does not move. The question says so. Everything else, a
   control without a name, a double or right click and a scroll use the real mouse at the middle of the control.
 - **Keys and text.** `type` and `key` on a number put the keyboard focus on that control first. The question
-  names that too. A password field takes no text and its value and length are never read.
+  names that too. In a covered window they take no number, because the focus there must not change. A password
+  field takes no text and its value and length are never read.
 - **One read, one input.** A number counts only for the last read. Right before the input the driver looks for
   the control again. If its name, kind, state or place changed, or it is there twice, nothing is sent.
 - **What is missing.** Controls that are scrolled out of view are counted, not listed. A menu or list that opens as

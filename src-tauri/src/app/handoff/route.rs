@@ -25,6 +25,25 @@ pub(crate) struct Ask<'a> {
     pub(crate) var: &'a dyn Fn(&str) -> Option<OsString>,
 }
 
+const LOCAL_PICTURES: &str = "VAYUN_LOCAL_VISUAL_AGENT";
+const HANDOFF_PICTURES: &str = "VAYUN_NATIVE_HANDOFF_VISUAL";
+const PREVIEW: &str = "--local-preview";
+
+/// What a local model gets of a background window.
+enum Sight {
+    Pictures,
+    Lists,
+}
+
+impl Sight {
+    fn bind(&self, launch: Invocation) -> Invocation {
+        match self {
+            Self::Pictures => launch,
+            Self::Lists => native_agent::with_lists(launch),
+        }
+    }
+}
+
 fn local(settings: &Settings) -> bool {
     matches!(settings.model.provider.as_str(), "ollama" | "lmstudio")
 }
@@ -118,13 +137,47 @@ impl Ask<'_> {
         }
     }
 
-    /// The bar's pictures, for a route that cannot do without them.
-    fn needs_pictures(&self, missing: &'static str) -> Result<(), &'static str> {
-        const NAME: &str = "VAYUN_LOCAL_VISUAL_AGENT";
-        match self.pictures(NAME, why::PICTURES_VALUE)? {
-            true => Ok(()),
-            false if self.is_set(NAME) => Err(why::PICTURES_OFF),
-            false => Err(missing),
+    /// What a local model gets of a background window. No caption says enough of one.
+    fn sight(&self, name: &str, unknown: &'static str, off: &'static str) -> Result<Sight, &'static str> {
+        match self.pictures(name, unknown)? {
+            true => Ok(Sight::Pictures),
+            false if self.lists(name) => Ok(Sight::Lists),
+            false if self.is_set("VAYUN_WINDOW_CONTROLS") => Err(why::WINDOW_CONTROLS_OFF),
+            false => Err(off),
+        }
+    }
+
+    /// Whether a model without pictures gets the controls of a window as text. `pictures` is the variable that can
+    /// turn its pictures off. Whoever did that keeps short captions, unless they ask for the controls by name.
+    fn lists(&self, pictures: &str) -> bool {
+        self.switch("VAYUN_WINDOW_CONTROLS")
+            .unwrap_or_else(|| self.switch(pictures) != Some(false))
+    }
+
+    /// The worker with what its model reads of a window: a hosted one gets pictures or controls, and a local one
+    /// that was picked for text gets the controls. Its question about the model says which.
+    fn reading(&self, launch: Invocation) -> Invocation {
+        const HOSTED: &str = "VAYUN_HOSTED_PICTURES";
+        let kind = native_agent::kind_of(&launch);
+        if native_agent::hosted::worker(&kind).is_some() {
+            let blind = self.switch(HOSTED) == Some(false) || native_agent::takes_no_pictures(&kind);
+            return if blind && self.lists(HOSTED) {
+                native_agent::hosted::with_controls(launch)
+            } else {
+                native_agent::hosted::with_pictures(launch, self.switch(HOSTED))
+            };
+        }
+        let pictures = if native_agent::text_handoff_requested(&kind) {
+            HANDOFF_PICTURES
+        } else {
+            LOCAL_PICTURES
+        };
+        // The older worker of the launcher shows one step, from captions only.
+        let single = self.switch("VAYUN_LOCAL_PREVIEW") == Some(true) && kind.args.iter().any(|arg| arg == PREVIEW);
+        if native_agent::visual_model(&kind).is_none() && !single && self.lists(pictures) {
+            native_agent::with_lists(launch)
+        } else {
+            launch
         }
     }
 
@@ -173,9 +226,7 @@ impl Ask<'_> {
         if let Some(reason) = native_agent::hosted::refused(&launch) {
             return Err(reason);
         }
-        // The question about a hosted model says that pictures go there.
-        let launch = native_agent::hosted::with_pictures(launch, self.switch("VAYUN_HOSTED_PICTURES"));
-        Ok(paced(launch, self.saved))
+        Ok(paced(self.reading(launch), self.saved))
     }
 
     /// The same command without a background flag, which a script ignores.
@@ -225,7 +276,7 @@ pub(crate) fn bar(ask: &Ask<'_>) -> Route {
         return private(ask, mode, background);
     }
     if background || (mode == OverlayMode::Act && ask.saved.background_input) {
-        return in_background(ask, background);
+        return in_background(ask);
     }
     if ask.saved.brain().is_some() {
         return realtime(ask, mode);
@@ -259,7 +310,7 @@ fn on_this_pc(ask: &Ask<'_>, mode: OverlayMode) -> Route {
         _ => "dry",
     };
     let act = mode == OverlayMode::Act;
-    let pictures = act && ask.pictures("VAYUN_LOCAL_VISUAL_AGENT", why::PICTURES_VALUE)?;
+    let pictures = act && ask.pictures(LOCAL_PICTURES, why::PICTURES_VALUE)?;
     // The launcher may ask for the older worker that shows one step. In
     // Private mode a dry run looks at nothing, so it never gets that one.
     let single = !act
@@ -308,13 +359,13 @@ fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
         ask.on("VAYUN_PRIVATE_VISUAL_AGENT", why::PRIVATE_OFF)?;
     }
     if background || (mode == OverlayMode::Act && ask.saved.background_input) {
-        return confined(in_background(ask, background)?, Some(app));
+        return confined(in_background(ask)?, Some(app));
     }
     if !local(ask.saved) {
         return confined(hosted_bar(ask, mode)?, Some(app));
     }
     ask.local_model()?;
-    if mode != OverlayMode::Act || !ask.pictures("VAYUN_LOCAL_VISUAL_AGENT", why::PICTURES_VALUE)? {
+    if mode != OverlayMode::Act || !ask.pictures(LOCAL_PICTURES, why::PICTURES_VALUE)? {
         return confined(on_this_pc(ask, mode)?, Some(app));
     }
     let settings = Settings {
@@ -350,7 +401,7 @@ fn with_brain(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
 /// Input goes to the window itself, never through the real mouse or keyboard.
 /// An Act request gets this worker too while the person asks for direct input:
 /// no other worker here can promise that.
-fn in_background(ask: &Ask<'_>, chosen: bool) -> Route {
+fn in_background(ask: &Ask<'_>) -> Route {
     let brain = ask.saved.brain().is_some();
     background_input(ask)?;
     if brain || !local(ask.saved) {
@@ -363,7 +414,7 @@ fn in_background(ask: &Ask<'_>, chosen: bool) -> Route {
         return hosted_background(ask, launch, background_bar::profile(ask.var), refused);
     }
     ask.local_model()?;
-    ask.needs_pictures(if chosen { why::NEEDS_PICTURES } else { why::DIRECT_INPUT })?;
+    let sight = ask.sight(LOCAL_PICTURES, why::PICTURES_VALUE, why::PICTURES_OFF)?;
     if !ask.follow_up() && ask.command.get("background").is_some_and(|flag| flag != true) {
         return Err(why::REQUEST);
     }
@@ -379,16 +430,20 @@ fn in_background(ask: &Ask<'_>, chosen: bool) -> Route {
     }
     let flag = background_bar::profile(ask.var);
     let launch = background_bar::select_with(ask.dir, &settings, &command, ask.pending, false, false, flag);
-    ask.accept(launch, why::REQUEST)
+    ask.accept(launch.map(|launch| sight.bind(launch)), why::REQUEST)
 }
 
-/// A model that runs elsewhere, in one background window. It works from pictures only, so none may be turned off.
+/// A model that runs elsewhere, in one background window. It works from pictures, or from the controls if it takes
+/// none, so both may not be turned off.
 fn hosted_background(ask: &Ask<'_>, launch: Option<Invocation>, flag: &'static str, refused: &'static str) -> Route {
     let launch = launch.ok_or(refused)?;
     if let Some(reason) = native_agent::hosted::refused(&launch) {
         return Err(reason);
     }
-    if ask.switch("VAYUN_HOSTED_PICTURES") == Some(false) {
+    let launch = ask.reading(launch);
+    let reads = native_agent::hosted::worker(&native_agent::kind_of(&launch))
+        .is_none_or(|worker| worker.pictures || worker.controls);
+    if !reads {
         return Err(why::HOSTED_PICTURES_OFF);
     }
     ask.accept(native_agent::hosted::in_background(launch, flag), refused)
@@ -466,7 +521,7 @@ pub(crate) fn locate(ask: &Ask<'_>) -> Route {
         return Err(why::LOCATE);
     }
     ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
-    if ask.switch("VAYUN_LOCAL_VISUAL_AGENT") == Some(false) {
+    if ask.switch(LOCAL_PICTURES) == Some(false) {
         return Err(why::PICTURES_OFF);
     }
     let settings = Settings {
@@ -549,10 +604,8 @@ fn handoff_private(ask: &Ask<'_>, settings: &Settings, mode: OverlayMode, app: &
 }
 
 fn handoff_act(ask: &Ask<'_>, mut settings: Settings) -> Route {
-    const PICTURES: &str = "VAYUN_NATIVE_HANDOFF_VISUAL";
-    let pictures = ask.pictures(PICTURES, why::HANDOFF_PICTURES_VALUE)?;
     if !ask.saved.background_input {
-        if !pictures {
+        if !ask.pictures(HANDOFF_PICTURES, why::HANDOFF_PICTURES_VALUE)? {
             let launch = text::handoff(ask.dir, &settings, ask.command, true, false);
             return ask.accept(launch, why::REQUEST);
         }
@@ -565,13 +618,7 @@ fn handoff_act(ask: &Ask<'_>, mut settings: Settings) -> Route {
     }
     background_input(ask)?;
     let (profile, _) = handoff_profile(ask)?;
-    if !pictures {
-        return Err(if ask.is_set(PICTURES) {
-            why::HANDOFF_PICTURES_OFF
-        } else {
-            why::HANDOFF_NEEDS_PICTURES
-        });
-    }
+    let sight = ask.sight(HANDOFF_PICTURES, why::HANDOFF_PICTURES_VALUE, why::HANDOFF_PICTURES_OFF)?;
     settings.background_input = true;
     let launch = visual_handoff(
         ask.dir,
@@ -582,7 +629,7 @@ fn handoff_act(ask: &Ask<'_>, mut settings: Settings) -> Route {
         false,
         Some(profile.as_ref()),
     );
-    ask.accept(launch, why::REQUEST)
+    ask.accept(launch.map(|launch| sight.bind(launch)), why::REQUEST)
 }
 
 /// What a background task from another agent may do. Every edit still has a question of its own.

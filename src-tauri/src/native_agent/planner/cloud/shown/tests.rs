@@ -8,7 +8,7 @@ use crate::{
         planner::{
             batch, failure, guide,
             pictures::{takes, Sight},
-            visual, Destination, Planner, Request, MAX_TURNS, READ_FIRST, RULES,
+            visual, Destination, Planner, Request, MAX_TURNS, NEEDS_PICTURES, READ_FIRST, RULES,
         },
     },
 };
@@ -371,10 +371,10 @@ fn a_background_task_ends_with_its_reason_when_the_model_takes_no_pictures() {
         let look = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
         let first = planner.next_with(None, None, &go, async |_, _, _, _| Ok(Turn::Action(look.clone())));
         assert!(first.is_ok());
-        assert_eq!(see(&mut planner, port, &window([90, 60]), &go).err(), Some(NEEDS));
+        assert_eq!(see(&mut planner, port, &window([90, 60]), &go).err(), Some(REFUSED));
         assert_eq!(server.join().unwrap().len(), 1);
         assert!(!takes(&spec));
-        assert_eq!(Planner::new(&spec, "Save the note").err(), Some(NEEDS));
+        assert_eq!(Planner::new(&spec, "Save the note").err(), Some(NEEDS_PICTURES));
     }
 }
 

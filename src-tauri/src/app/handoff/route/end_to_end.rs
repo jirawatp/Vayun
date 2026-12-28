@@ -101,6 +101,9 @@ fn follow_up(task: &str) -> Value {
 const SEES: &str = "ollama/qwen3-vl:4b";
 const READS: &str = "lmstudio/llama3.2";
 
+/// What a model without pictures reads.
+const NAMED: &str = "the names, values and places of its controls";
+
 /// Each task a person can start in the bar with a model on this computer: the
 /// settings, the mode, whether it is Background, and what the question says.
 fn tasks() -> Vec<(Settings, &'static str, bool, &'static str)> {
@@ -119,8 +122,8 @@ fn tasks() -> Vec<(Settings, &'static str, bool, &'static str)> {
     };
     vec![
         (local(SEES), "act", false, "window image"),
-        (local(READS), "act", false, "short window captions"),
-        (local(READS), "guide", false, "short app caption"),
+        (local(READS), "act", false, NAMED),
+        (local(READS), "guide", false, NAMED),
         (local(SEES), "dry", false, "text"),
         (private(SEES), "act", false, "Private app “สมุดจด”"),
         (private(READS), "act", false, "Private app “สมุดจด”"),
@@ -128,7 +131,10 @@ fn tasks() -> Vec<(Settings, &'static str, bool, &'static str)> {
         (private(READS), "dry", false, "text"),
         (local(SEES), "act", true, "one background window"),
         (direct.clone(), "act", false, "one background window"),
-        (direct, "guide", false, "short app caption"),
+        (direct, "guide", false, NAMED),
+        (local(READS), "act", true, NAMED),
+        (local(READS), "act", true, "one background window"),
+        (private(READS), "act", true, "only the selected app “สมุดจด”"),
         (private(SEES), "act", true, "only the selected app “สมุดจด”"),
         (private_direct, "act", false, "only the selected app “สมุดจด”"),
     ]
@@ -328,17 +334,22 @@ fn a_task_of_another_agent_reaches_a_question_on_this_computer_or_a_reason() {
         private_app: Some("Notes".into()),
         ..direct(SEES)
     };
+    let unpicked = Settings {
+        private_app: None,
+        ..private.clone()
+    };
     for (settings, mode, says) in [
         (local(SEES), "act", Ok("foreground image")),
         (local(READS), "act", Ok("MCP")),
         (local(READS), "guide", Ok("MCP")),
         (local(READS), "dry", Ok("MCP")),
         (direct(SEES), "act", Ok("one background window")),
-        (direct(READS), "act", Err(why::HANDOFF_NEEDS_PICTURES)),
+        (direct(READS), "act", Ok(NAMED)),
         (private.clone(), "dry", Ok("only the selected app “Notes”")),
         (private.clone(), "act", Ok("the selected Private app “Notes”")),
         (private, "guide", Ok("the selected Private app “Notes”")),
         (private_direct, "act", Ok("only the selected app “Notes”")),
+        (unpicked, "act", Err(why::NO_PRIVATE_APP)),
     ] {
         let app = app(settings, &[]);
         let mut request = start(mode, false);

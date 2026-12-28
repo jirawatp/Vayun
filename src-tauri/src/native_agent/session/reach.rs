@@ -187,6 +187,8 @@ impl<F: Fn(String)> Engine<F> {
     fn sharing(&self, task: &Task, read: &Value) -> Option<String> {
         Some(if task.drive() {
             format!("share {} with {CLIENT}", shared(read))
+        } else if self.gives_lists() {
+            self.list_sharing()?
         } else if self.hosted_pictures(task) {
             let to = self.recipient()?;
             format!(
@@ -334,7 +336,7 @@ impl<F: Fn(String)> Engine<F> {
     // image, and any other planner chooses its next read.
     fn reached(&mut self, task: &mut Task, app: &str, text: &str, cancelled: &Arc<AtomicBool>) -> bool {
         let text = self.scrubber.text(text);
-        if self.shows(task) {
+        if self.shows(task) || self.gives_lists() {
             self.simple(task, "thinking");
             return self.verify_input(task, &text, app, cancelled);
         }

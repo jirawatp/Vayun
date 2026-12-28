@@ -10,7 +10,11 @@
 //! follows NativeClickAction.cs of the computer-use driver, except that a
 //! control without a name always gets the click: nobody could say in a
 //! question what pressing it does.
-use super::{protocol::Image, Result};
+use super::{
+    brief::{self, Line},
+    protocol::Image,
+    Result,
+};
 use crate::{
     mcp_native::{scrub::Scrubber, CONTROLS, COVERED},
     native_agent::commitment::label::{risky_element, risky_visual},
@@ -189,7 +193,7 @@ pub(super) struct Aim {
 
 /// One line without anything that means something in the text form, and
 /// without a secret.
-fn clean(text: &str, cut: bool) -> String {
+pub(super) fn clean(text: &str, cut: bool) -> String {
     static SCRUBBER: LazyLock<Scrubber> = LazyLock::new(Scrubber::new);
     let mut line = String::with_capacity(text.len());
     for c in text.chars() {
@@ -431,6 +435,48 @@ impl List {
         self.stops.is_empty()
     }
 
+    pub(super) fn out_of_view(&self) -> u64 {
+        self.hidden
+    }
+
+    /// The list for a model of the app itself: what does something or says
+    /// something, and where it is in the picture.
+    pub(super) fn lines(&self, image: &Image) -> Vec<Line> {
+        let line = |row: &Row| {
+            let place = brief::place(row.rect.filter(|_| !row.offscreen)?, image)?;
+            let says = !row.shown.is_empty() || row.value.is_some();
+            if row.frame() || !(row.active || says) {
+                return None;
+            }
+            let mut state = String::new();
+            for (on, word) in [
+                (row.mark() == "[ ] ", "off"),
+                (row.mark() == "[x] ", "on"),
+                (row.mark() == "[-] ", "partly on"),
+                (row.selected && row.role != "radio button", "selected"),
+                (row.expanded == Some(true), "expanded"),
+                (row.expanded == Some(false), "collapsed"),
+                (!row.enabled, "disabled"),
+                (row.focused, "focused"),
+                (row.password, "password"),
+            ] {
+                if on {
+                    let _ = write!(state, ", {word}");
+                }
+            }
+            if let Some(value) = &row.value {
+                state.push_str(&brief::value(value));
+            }
+            Some(Line {
+                number: row.number.into(),
+                what: brief::what(row.words(), &row.shown, place),
+                state,
+                active: row.active || row.focused,
+            })
+        };
+        self.rows.iter().filter_map(line).collect()
+    }
+
     /// The text form of docs/mcp.md. What did not fit is marked as left out.
     pub(super) fn render(&self, app: &str, window: u64, image: &Image, covered: bool) -> String {
         let mut body = String::new();
@@ -652,4 +698,4 @@ pub(super) fn shape(data: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

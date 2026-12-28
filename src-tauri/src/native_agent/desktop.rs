@@ -11,6 +11,7 @@ mod activate;
 mod apps;
 #[cfg(windows)]
 mod background;
+mod brief;
 mod caution;
 #[cfg(any(windows, test))]
 mod clipboard;
@@ -32,6 +33,7 @@ mod text;
 #[cfg(windows)]
 mod win32;
 
+pub(super) use brief::{WindowList, UNREADABLE};
 pub(super) use reach::Reach;
 #[cfg(test)]
 pub(super) use reach::Script;
@@ -362,6 +364,16 @@ impl Desktop {
         }
     }
 
+    /// The same edit for a field with a number.
+    pub(super) fn supports_field(action: &Value) -> bool {
+        let mut edit = action.clone();
+        edit.as_object_mut()
+            .and_then(|fields| fields.remove("element"))
+            .and_then(|number| number.as_u64())
+            .is_some_and(|number| number > 0)
+            && Self::supports_editor(&edit)
+    }
+
     /// Whether a failed read says that its window is gone, changed or not the app asked for. A read sends no input.
     pub(super) fn window_gone(reason: &str) -> bool {
         #[cfg(windows)]
@@ -595,6 +607,16 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
+    pub(super) fn covered_list(&mut self, _: &Value, _: DirectedProfile, _: &Arc<AtomicBool>) -> Result<WindowList> {
+        Err("Local background tasks require Windows.")
+    }
+
+    #[cfg(not(windows))]
+    fn list_front(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<WindowList> {
+        Err("This native desktop adapter requires Windows.")
+    }
+
+    #[cfg(not(windows))]
     fn capture_image(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
         Err("Local visual tasks require Windows.")
     }
@@ -612,6 +634,24 @@ impl Desktop {
             return script.image(action);
         }
         self.capture_image(action, cancelled)
+    }
+
+    /// The approved window in front as text, for a model that gets no picture
+    /// of it. `only`: the one app picked in Private mode.
+    pub(super) fn window_list(
+        &mut self,
+        action: &Value,
+        only: Option<&str>,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<WindowList> {
+        if let Some(app) = only {
+            self.bind_private(app, action)?;
+        }
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            return script.list(action);
+        }
+        self.list_front(action, cancelled)
     }
 
     pub(super) fn perform(
@@ -712,6 +752,10 @@ fn check_cancel(cancelled: &AtomicBool) -> Result<()> {
 #[cfg(windows)]
 impl Desktop {
     pub(super) fn target(&self, data: &Value) -> Result<(String, bool)> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            return script.row(data);
+        }
         let seen = self.seen.as_ref().ok_or(STALE)?;
         if let (Some(aim), Some(list)) = (seen.aim(data)?, &seen.controls) {
             return Ok((list.describe(&aim, false), list.sensitive(&aim)));
@@ -884,6 +928,37 @@ impl Desktop {
                 super::input_monitor::before_dispatch()?;
                 self.seen.as_mut().ok_or(STALE)?.local_image = true;
                 Ok((label, image))
+            });
+        if result.is_err() {
+            self.invalidate();
+        }
+        self.finish_request(result, cancelled)
+    }
+
+    /// The picture stays here. Without a control or a line in it the caption
+    /// is all there is, as before there were lists.
+    fn list_front(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<WindowList> {
+        self.seen = None;
+        check_cancel(cancelled)?;
+        let Action::Read(Some(app)) = Action::parse(action)? else {
+            return Err(STALE);
+        };
+        if action["view"] != "tree" || action.get("full").is_some() || !super::input_monitor::armed() {
+            return Err(STALE);
+        }
+        super::input_monitor::before_dispatch()?;
+        // With this view a window without any text is no error.
+        let read = json!({"version":1,"kind":"read","app":app,"view":"both"});
+        let result = Foreground::get()
+            .and_then(|window| self.read(window, Some(app), &read, None, None, cancelled))
+            .and_then(|_| {
+                super::input_monitor::before_dispatch()?;
+                let seen = self.seen.as_ref().ok_or(STALE)?;
+                Ok(match (&seen.controls, &seen.lines) {
+                    (Some(list), _) => list.brief(app, &seen.image),
+                    (_, Some(lines)) => lines.brief(app, &seen.image),
+                    _ => brief::nothing(app, &seen.image),
+                })
             });
         if result.is_err() {
             self.invalidate();

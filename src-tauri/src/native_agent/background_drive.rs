@@ -133,7 +133,8 @@ fn hosted_planner(config: &Invocation) -> bool {
     super::hosted::worker(config).is_some_and(|worker| worker.background.is_some()) && super::supports_cloud(config)
 }
 
-/// The worker's own arguments give its model pictures of the window. No planner works in the background without them.
+/// The worker's own arguments give its model pictures of the window, or in their place the list of its controls. No
+/// planner works in the background without one of them.
 fn sees(config: &Invocation) -> bool {
     super::visual_model(config).is_some() || hosted_planner(config)
 }
@@ -249,6 +250,22 @@ pub(super) fn planner_input(config: &Invocation, action: &Value) -> bool {
                     action["kind"].as_str(),
                     Some("right_click" | "double_click" | "scroll" | "drag")
                 )))
+        && super::desktop::Desktop::supports(action)
+}
+
+/// The same for a model that gets a list: each input is for one of its numbers, and there is no drag.
+pub(super) fn listed_input(config: &Invocation, action: &Value) -> bool {
+    planner(config)
+        && sees(config)
+        && action["version"].as_u64() == Some(1)
+        && action["app"].as_str().is_some_and(private_drive::valid_name)
+        && action["element"].as_u64().is_some_and(|number| number > 0)
+        && match action["kind"].as_str() {
+            Some("click") => true,
+            Some("right_click" | "double_click" | "scroll") => gestures(config),
+            Some("type" | "key") => planner_editor(config) && canonical_edit(action),
+            _ => false,
+        }
         && super::desktop::Desktop::supports(action)
 }
 
