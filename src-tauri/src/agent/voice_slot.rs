@@ -566,5 +566,43 @@ impl Agent {
     }
 }
 
+/// For the tests of the voice workers that run a whole task beside them.
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+type Worked = io::Result<(Box<dyn AgentBackend>, VoiceFeed)>;
+
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+impl Agent {
+    /// The conversation comes from here and not from a provider.
+    pub(crate) fn with_conversation(
+        mut self,
+        open: impl Fn(Provider, &Invocation, Emit, Exit) -> Worked + Send + Sync + 'static,
+    ) -> Self {
+        self.duplex.be_silent();
+        self.voice.open = Box::new(move |provider, config, emit, exit| seated(open(provider, config, emit, exit)));
+        self
+    }
+
+    /// So do the pause words of the tray.
+    pub(crate) fn with_pause_words(mut self, open: impl Fn(String, Emit, Exit) -> Worked + Send + Sync + 'static) -> Self {
+        self.duplex.be_silent();
+        self.voice.words = Box::new(move |_, task, emit, exit| seated(open(task, emit, exit)));
+        self
+    }
+
+    pub(crate) fn ask_for_microphone(&self) {
+        self.duplex.request();
+    }
+}
+
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+fn seated(worked: Worked) -> io::Result<Opened> {
+    let (backend, feed) = worked?;
+    Ok(Opened {
+        backend,
+        controls_tasks: true,
+        feed: Some(feed),
+    })
+}
+
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests;

@@ -12,6 +12,7 @@ use std::time::Instant;
 use vayun_voice_session::EarFault;
 
 mod tasks;
+mod whole;
 
 const WAIT: Duration = Duration::from_secs(5);
 // The first byte of a frame is what the detector makes of it, and which word the local recognizer hears.
@@ -263,6 +264,28 @@ struct Stage {
     script: Arc<Mutex<Script>>,
 }
 
+impl Stage {
+    fn serve(&self, events: impl IntoIterator<Item = Value>) {
+        self.server.lock().unwrap().incoming.extend(events);
+    }
+
+    /// Waits until the service was sent this many events of a kind.
+    fn sent(&self, kind: &str, times: usize) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let kinds: Vec<Value> = {
+                let server = self.server.lock().unwrap();
+                server.sent.iter().map(|e| e["type"].clone()).collect()
+            };
+            if kinds.iter().filter(|k| *k == kind).count() >= times {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{kind} x{times} was not sent: {kinds:?}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
 impl Studio for Stage {
     type Socket = Socket;
 
@@ -494,23 +517,11 @@ impl Rig {
     }
 
     fn serve(&self, events: impl IntoIterator<Item = Value>) {
-        self.stage.server.lock().unwrap().incoming.extend(events);
+        self.stage.serve(events);
     }
 
-    /// Waits until the service was sent this many events of a kind.
     fn sent(&self, kind: &str, times: usize) {
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let kinds: Vec<Value> = {
-                let server = self.stage.server.lock().unwrap();
-                server.sent.iter().map(|e| e["type"].clone()).collect()
-            };
-            if kinds.iter().filter(|k| *k == kind).count() >= times {
-                return;
-            }
-            assert!(Instant::now() < deadline, "{kind} x{times} was not sent: {kinds:?}");
-            thread::sleep(Duration::from_millis(2));
-        }
+        self.stage.sent(kind, times);
     }
 
     fn connects(&self) -> usize {

@@ -553,6 +553,76 @@ mod tests {
         json!({"dir": "command", "type": kind}).to_string()
     }
 
+    /// The tray's switch, the word and the button, with the real worker of a local task beside it.
+    #[cfg(all(feature = "native-runtime", any(feature = "qa-agent", not(feature = "qa-shell"))))]
+    #[test]
+    fn a_pause_word_pauses_a_real_task_until_the_person_resumes_it() {
+        use crate::{agent::Agent, backend::Invocation};
+        let (tx, events) = mpsc::channel();
+        let sink = move |line: String| {
+            let _ = tx.send(serde_json::from_str::<Value>(&line).unwrap());
+        };
+        let agent = Agent::new(|| panic!("no process exists here"), Arc::new(sink))
+            .with_overlay_route(|_, _| {
+                Ok(Invocation {
+                    program: Default::default(),
+                    cwd: "absent-test-runtime".into(),
+                    args: vec!["--native-agent".into(), "--local-visual".into()],
+                    env: vec![
+                        ("VAYUN_PROVIDER".into(), "ollama".into()),
+                        ("VAYUN_MODEL".into(), "offline-check".into()),
+                    ],
+                })
+            })
+            .with_pause_words(|task, emit, exit| {
+                assert_eq!(task, "t1");
+                let load =
+                    || -> Option<Ears> { Some((Box::new(Marked(Stage::default(), false)), Box::new(Words("")))) };
+                let (backend, feed) = launch(task, Box::new(load), MIC_SILENT, emit, exit)?;
+                Ok((Box::new(backend) as Box<dyn AgentBackend>, feed))
+            });
+        let until = |kind: &str| loop {
+            let event = events.recv_timeout(WAIT).unwrap();
+            if event["type"] == kind {
+                break event;
+            }
+        };
+        let tell = |kind: &str| agent.send(&json!({"dir":"command","type":kind,"task":"t1"}).to_string());
+        agent.send(
+            r#"{"dir":"command","type":"start","task":"t1","mode":"act","text":"Read Notes","ui":["confirm_picture"]}"#,
+        );
+        let first = until("confirm")["id"].clone();
+        agent.toggle_local_pause(|| true).unwrap();
+        assert_eq!(until("live_voice")["reason"], LOCAL);
+        assert!(!agent.voiced(), "it says no request");
+        for marker in [START, STOP, END] {
+            agent.send(&pcm(marker));
+        }
+        // Two threads tell it, in any order.
+        let (mut paused, mut off) = (Value::Null, Value::Null);
+        while paused.is_null() || off.is_null() {
+            let event = events.recv_timeout(WAIT).unwrap();
+            match event["type"].as_str() {
+                Some("paused") => paused = event,
+                Some("live_voice") => off = event,
+                _ => {}
+            }
+        }
+        assert_eq!(
+            (&paused["reason"], &off["on"]),
+            (&json!("Paused by voice"), &json!(false))
+        );
+        assert!(agent.is_busy());
+        let answer = json!({"dir":"command","type":"answer","task":"t1","id":first,"allow":true});
+        agent.send(&answer.to_string());
+        thread::sleep(Duration::from_millis(100));
+        assert!(events.try_recv().is_err(), "an old yes is worth nothing");
+        tell("resume");
+        assert_ne!(until("confirm")["id"], first, "it asks anew");
+        tell("stop");
+        until("stopped");
+    }
+
     #[test]
     fn a_pause_word_pauses_the_task_and_ends_the_listening() {
         let mut rig = Rig::listening(&Stage::default());
