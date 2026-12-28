@@ -14,6 +14,13 @@ mod locator;
 mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_drive_tests;
+#[cfg(all(
+    test,
+    windows,
+    feature = "native-runtime",
+    any(feature = "qa-agent", not(feature = "qa-shell"))
+))]
+mod private_plain_tests;
 mod review;
 mod steering;
 mod text_handoff;
@@ -253,6 +260,8 @@ pub(super) struct Engine<F> {
     pub(super) visual_handoff: bool,
     pub(super) background_handoff: bool,
     pub(super) classic: bool,
+    /// The one app of a caption-only task in Private mode.
+    pub(super) one_app: Option<String>,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -323,6 +332,7 @@ impl<F: Fn(String)> Engine<F> {
             visual_handoff: false,
             background_handoff: false,
             classic: false,
+            one_app: None,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             demo_policy: demo_drive::Policy::new(&invocation),
@@ -486,6 +496,13 @@ impl<F: Fn(String)> Engine<F> {
             }
     }
 
+    /// The person's picked app for a bar task in Private mode.
+    fn private_scope(&self) -> Option<&str> {
+        self.one_app
+            .as_deref()
+            .or_else(|| super::private_bar::scope(&self.invocation))
+    }
+
     fn private_bar(&self) -> bool {
         super::private_bar::requested(&self.invocation)
     }
@@ -515,6 +532,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.local_bar.is_none()
             || self.classic
             || self.private
+            || self.one_app.is_some()
             || self.fake
             || self.cloud.is_some()
             || super::follow_up_model(&self.invocation).is_none()
@@ -604,7 +622,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             question
         } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
-            let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
+            let Some((provider, model)) = super::recap_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
                 return false;
             };
@@ -621,7 +639,11 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it."
             };
-            format!("Include the previous request and summary with this follow-up to {provider}/{model} on this PC? Up to 16 requests. The local service may retain or forward data. {detail}")
+            let app = match self.private_scope() {
+                Some(app) => format!(" Private mode: only the selected app “{app}”."),
+                None => String::new(),
+            };
+            format!("Include the previous request and summary with this follow-up to {provider}/{model} on this PC?{app} Up to 16 requests. The local service may retain or forward data. {detail}")
         } else if self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
@@ -682,9 +704,16 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and short window captions. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval.")
+            match &self.one_app {
+                Some(app) => format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, the app name, four recent actions with typed text, and short captions of its window. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval."),
+                None => format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and short window captions. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval."),
+            }
+        } else if let (Some(app), true) = (&self.one_app, self.local_guide(task)) {
+            format!("Let the local model suggest up to 16 steps in the selected Private app “{app}”? Up to two requests may send your task, the app name and one short caption of it. The read needs approval. No other app, screenshots, OCR or input. The local server may retain or forward data.")
         } else if self.local_guide(task) {
             "Let the local model suggest up to 16 steps? Up to two requests may send your task and one short app caption. Each read needs approval. No screenshots, OCR or input. The local server may retain or forward data.".into()
+        } else if let (Some(app), true) = (&self.one_app, self.preview_only()) {
+            format!("Let the local model plan from this task, the name of the selected Private app “{app}” and short captions of it? No other app. The local server may retain or forward data. Every read requires approval. Stop at the first suggested input without sending it.")
         } else if self.preview_only() {
             "Let the local model plan from this task and short app captions? Every read requires approval. Stop at the first suggested input without sending it.".into()
         } else if let Some(provider) = self.cloud {
@@ -824,6 +853,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.cloud_bar()
             || self.background_planner()
             || self.private_bar()
+            || self.one_app.is_some()
         {
             "native-private"
         } else if self.dry_plan()
@@ -960,7 +990,11 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == "private_mode" {
             // Only a fresh invocation may change or release the one-app scope.
-            self.private = self.scoped_drive || self.background_read || self.private_bar() || msg["on"] != false;
+            self.private = self.scoped_drive
+                || self.background_read
+                || self.private_bar()
+                || self.one_app.is_some()
+                || msg["on"] != false;
         }
         if kind == "set_mode" {
             self.mode = msg["mode"].as_str().unwrap_or("").into();
@@ -1028,7 +1062,11 @@ impl<F: Fn(String)> Engine<F> {
         }
         let keep = match kind {
             "set_mode" | "input_settings" | "private_mode"
-                if self.background_planner() || self.private_bar() || self.classic || self.visual_handoff =>
+                if self.background_planner()
+                    || self.private_bar()
+                    || self.one_app.is_some()
+                    || self.classic
+                    || self.visual_handoff =>
             {
                 self.end(&mut task, RESTRICTED);
                 false
@@ -1139,6 +1177,9 @@ impl<F: Fn(String)> Engine<F> {
                         };
                         match Planner::with_recap(&self.invocation, goal, recap.take()) {
                             Ok(mut planner) => {
+                                if let Some(app) = &self.one_app {
+                                    planner.confine(app);
+                                }
                                 if self.local_guide(&task) {
                                     planner.enable_local_guide();
                                 } else if self.bar_plans(&task) {
@@ -1234,9 +1275,12 @@ impl<F: Fn(String)> Engine<F> {
             self.background_origin() && super::visual_start(&message)
         } else {
             !self.background_planner()
-                || (self.background_origin()
-                    && message["type"] == "start"
-                    && message.as_object_mut().and_then(|m| m.remove("background")) == Some(Value::Bool(true)))
+                || (self.background_origin() && message["type"] == "start" && {
+                    // The worker, not this flag, holds the profile. An Act
+                    // request comes here too while direct input is chosen.
+                    let flag = message.as_object_mut().and_then(|m| m.remove("background"));
+                    flag.is_none_or(|value| value == true)
+                })
         };
         let language_ok = super::reply::consume(&self.invocation, &mut message).is_some();
         let msg = &message;
@@ -1287,8 +1331,15 @@ impl<F: Fn(String)> Engine<F> {
                     || self.dry_handoff
                     || self.captures.is_some()
                     || !super::classic::start(&self.invocation, msg)))
+            || (self.one_app.is_some()
+                && (!matches!((mode, self.text_act()), ("guide", false) | ("act", true))
+                    || self.local_bar.is_none()
+                    || self.captures.is_some()
+                    || self.dry_handoff
+                    || task.notes.is_some()
+                    || self.private_scope().is_none_or(|app| self.scrubber.text(app) != app)))
             || (self.private_bar()
-                && (msg["type"] != "start"
+                && (!(msg["type"] == "start" || continuing)
                     || !super::private_bar::admitted(
                         &self.invocation,
                         self.local_bar.is_some(),
@@ -1762,6 +1813,14 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn within_scope(&self, action: &Value) -> bool {
+        if let Some(app) = &self.one_app {
+            return !self.private
+                && self.local_bar.is_some()
+                && self.captures.is_none()
+                && (self.text_act() || action["kind"] == READ)
+                && ["view", "element", "full"].iter().all(|key| action.get(*key).is_none())
+                && private_drive::allowed(app, action);
+        }
         if self.private_bar() {
             return !self.private
                 && self.local_bar.is_some()
@@ -1987,7 +2046,7 @@ impl<F: Fn(String)> Engine<F> {
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
         let approved = Instant::now();
-        if (self.background_planner() || self.private_bar())
+        if (self.background_planner() || self.private_bar() || self.one_app.is_some())
             && (task.drive() || task.checking_plan() || op.stream.is_some() || !self.within_scope(&op.data))
         {
             return self.refuse(task, id, RESTRICTED);
@@ -2120,20 +2179,20 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 driver.read_background(&op.data, cancelled)
             }
-        } else if self.scoped_drive || self.private_bar() {
+        } else if self.scoped_drive || self.private_bar() || self.one_app.is_some() {
             let scope = if self.scoped_drive {
                 private_drive::scope(&self.invocation)
             } else {
-                super::private_bar::scope(&self.invocation)
+                self.private_scope()
             };
-            let Some(shared) = scope else {
+            let Some(shared) = scope.map(str::to_owned) else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
             if self.scoped_drive && Desktop::wait_for_bar(cancelled).is_err() {
                 return self.refuse(task, id, INTERRUPTED);
             }
             let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
-            driver.perform_private(shared, &op.data, cancelled)
+            driver.perform_private(&shared, &op.data, cancelled)
         } else if self.fake {
             Ok(vec![
                 json!({"type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{}",op.code)}),

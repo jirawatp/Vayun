@@ -15,6 +15,7 @@ pub(super) fn defer(settings: &Settings, fake: bool, visual_configured: bool) ->
     native_bar::default_mode(settings, mode, fake, false, visual_configured)
 }
 
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 pub(super) fn default_handoff(var: impl Fn(&str) -> Option<OsString>) -> bool {
     cfg!(all(windows, feature = "native-drive"))
         && [

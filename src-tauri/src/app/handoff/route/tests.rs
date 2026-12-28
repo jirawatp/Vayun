@@ -1,0 +1,988 @@
+//! Launch choices only. No worker starts, and no key, model or window is used.
+use super::*;
+use crate::language::Language;
+use crate::model_ref::ModelRef;
+use crate::settings::VoicePictures;
+use serde_json::json;
+
+const FREE: &str = "--no-pause-on-input";
+type Vars<'a> = &'a [(&'a str, &'a str)];
+type Pick = fn(&Ask<'_>) -> Route;
+
+fn saved(model: &str) -> Settings {
+    Settings {
+        model: ModelRef::parse(model).unwrap(),
+        mcp_enabled: true,
+        ..Settings::default()
+    }
+}
+
+fn start(mode: &str) -> Value {
+    json!({"dir":"command","type":"start","task":"t","mode":mode,"text":"What is open?","ui":["confirm_picture"]})
+}
+
+fn follow_up() -> Value {
+    json!({"dir":"command","type":"follow_up","task":"t","text":"And now?","ui":["confirm_picture"],
+        "previous_request":"What is open?","previous_summary":"A list."})
+}
+
+fn set_mode(mode: &str, background: bool) -> String {
+    json!({"dir":"command","type":"set_mode","mode":mode,"background":background}).to_string()
+}
+
+fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, vars: Vars<'_>) -> Route {
+    route(&Ask {
+        dir: Path::new("app"),
+        saved,
+        command,
+        pending,
+        fake: false,
+        var: &|name| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(*value))
+        },
+    })
+}
+
+fn args(route: Route) -> Vec<String> {
+    let launch = route.expect("a worker");
+    assert!(launch.program.as_os_str().is_empty(), "never a process");
+    assert_eq!(launch.args[0], "--native-agent");
+    launch.args[1..].to_vec()
+}
+
+fn steps(ask: &Ask<'_>) -> Route {
+    drive(
+        ask,
+        DriveCall {
+            plain: true,
+            live: false,
+        },
+    )
+}
+
+/// Every voice setting that says nothing about a typed or an MCP request.
+fn idle_voice() -> Vec<Settings> {
+    let base = saved("ollama/qwen3-vl:4b");
+    let mut all = Vec::new();
+    for source in [
+        None,
+        Some(VoiceSource::Dictation),
+        Some(VoiceSource::OpenAi),
+        Some(VoiceSource::Gemini),
+        Some(VoiceSource::Qwen),
+        Some(VoiceSource::OpenRouter),
+    ] {
+        for bits in 0..16 {
+            all.push(Settings {
+                voice_source: source,
+                voice_on: Some(bits & 1 != 0),
+                mic_on: bits & 2 != 0,
+                voice_approvals: bits & 4 != 0,
+                early_start: bits & 8 != 0,
+                ..base.clone()
+            });
+        }
+    }
+    all
+}
+
+#[test]
+fn idle_voice_settings_and_the_saved_mode_never_change_a_typed_task() {
+    let quiet = saved("ollama/qwen3-vl:4b");
+    for mode in ["act", "guide", "dry"] {
+        let expected = args(pick(bar, &quiet, &start(mode), None, &[]));
+        assert_eq!(
+            expected,
+            [match mode {
+                "act" => "--local-visual",
+                "guide" => "--local-preview",
+                _ => "--local-dry",
+            }]
+        );
+        for settings in idle_voice() {
+            for other in [
+                OverlayMode::Act,
+                OverlayMode::Guide,
+                OverlayMode::Dry,
+                OverlayMode::Background,
+            ] {
+                let settings = Settings {
+                    mode: other,
+                    ..settings.clone()
+                };
+                assert_eq!(args(pick(bar, &settings, &start(mode), None, &[])), expected);
+                let pending = set_mode(mode, false);
+                assert_eq!(args(pick(bar, &settings, &follow_up(), Some(&pending), &[])), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn idle_voice_settings_never_change_a_task_from_another_agent() {
+    let quiet = saved("ollama/qwen3-vl:4b");
+    for settings in idle_voice() {
+        for mode in ["act", "guide", "dry"] {
+            let expected = args(pick(handoff, &quiet, &start(mode), None, &[]));
+            assert_eq!(args(pick(handoff, &settings, &start(mode), None, &[])), expected);
+        }
+        assert!(args(pick(steps, &settings, &Value::Null, None, &[])).is_empty());
+        for (private_mode, background_input) in [(true, false), (false, true)] {
+            let settings = Settings {
+                private_mode,
+                private_app: Some("Notes".into()),
+                background_input,
+                ..settings.clone()
+            };
+            let chosen = args(pick(steps, &settings, &Value::Null, None, &[]));
+            assert_eq!(chosen.iter().any(|arg| arg == "Notes"), private_mode);
+        }
+    }
+}
+
+#[test]
+fn a_hosted_task_ignores_idle_voice_and_keeps_its_provider() {
+    for settings in idle_voice() {
+        let settings = Settings {
+            model: ModelRef::parse("openai/offline-check").unwrap(),
+            mode: OverlayMode::Guide,
+            ..settings
+        };
+        for vars in [
+            &[][..],
+            &[("VAYUN_LOCAL_VISUAL_AGENT", "1")],
+            &[("VAYUN_LOCAL_VISUAL_AGENT", "0")],
+            &[("VAYUN_LOCAL_PREVIEW", "1")],
+        ] {
+            let launch = pick(bar, &settings, &start("act"), None, vars).unwrap();
+            assert_eq!(launch.args, ["--native-agent", "--cloud-bar"]);
+            assert_eq!(launch.env, settings.model.env());
+        }
+    }
+}
+
+#[test]
+fn a_task_that_does_not_pause_on_input_only_gains_a_marker() {
+    let private = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..saved("ollama/qwen3-vl:4b")
+    };
+    let covered = Settings {
+        background_input: true,
+        ..saved("ollama/qwen3-vl:4b")
+    };
+    let hosted = saved("openai/offline-check");
+    let cases: Vec<(Pick, Settings, Value)> = vec![
+        (bar, saved("ollama/qwen3-vl:4b"), start("act")),
+        (bar, saved("ollama/llama3.2"), start("act")),
+        (bar, saved("ollama/llama3.2"), start("guide")),
+        (bar, saved("ollama/llama3.2"), start("dry")),
+        (bar, private.clone(), start("act")),
+        (bar, private.clone(), start("guide")),
+        (bar, covered.clone(), start("act")),
+        (bar, hosted.clone(), start("act")),
+        (handoff, saved("ollama/qwen3-vl:4b"), start("act")),
+        (handoff, saved("ollama/llama3.2"), start("guide")),
+        (handoff, covered.clone(), start("act")),
+        (handoff, hosted, start("act")),
+        (steps, saved("ollama/llama3.2"), Value::Null),
+        (steps, private, Value::Null),
+        (steps, covered, Value::Null),
+    ];
+    for (route, on, command) in cases {
+        let expected = args(pick(route, &on, &command, None, &[]));
+        assert!(!expected.iter().any(|arg| arg == FREE));
+        let off = Settings {
+            pause_on_input: false,
+            ..on
+        };
+        let chosen = args(pick(route, &off, &command, None, &[]));
+        assert_eq!(chosen[0], FREE);
+        assert_eq!(chosen[1..], expected);
+    }
+}
+
+#[test]
+fn a_known_vision_model_gets_pictures_and_the_launcher_can_say_otherwise() {
+    const NAME: &str = "VAYUN_LOCAL_VISUAL_AGENT";
+    for (model, sees) in [("ollama/qwen3-vl:4b", true), ("lmstudio/llama3.2", false)] {
+        for (vars, pictures) in [
+            (&[][..], Ok(sees)),
+            (&[(NAME, "1")], Ok(true)),
+            (&[(NAME, "0")], Ok(false)),
+            (&[(NAME, "yes")], Err(why::PICTURES_VALUE)),
+            (&[(NAME, "")], Err(why::PICTURES_VALUE)),
+        ] {
+            let act = pick(bar, &saved(model), &start("act"), None, vars);
+            match pictures {
+                Ok(true) => assert_eq!(args(act), ["--local-visual"]),
+                Ok(false) => assert_eq!(args(act), ["--local-act"]),
+                Err(reason) => assert_eq!(act.err(), Some(reason)),
+            }
+            // Neither says anything about the two modes without pictures.
+            assert_eq!(
+                args(pick(bar, &saved(model), &start("guide"), None, vars)),
+                ["--local-preview"]
+            );
+            assert_eq!(
+                args(pick(bar, &saved(model), &start("dry"), None, vars)),
+                ["--local-dry"]
+            );
+        }
+        // Another agent has its own switch, and its plan is checked.
+        let remote = |vars| pick(handoff, &saved(model), &start("act"), None, vars);
+        let text = [native_agent::TEXT_HANDOFF];
+        let visual = ["--local-visual", native_agent::HANDOFF_PLAN];
+        assert_eq!(args(remote(&[])), if sees { &visual[..] } else { &text[..] });
+        assert_eq!(args(remote(&[("VAYUN_NATIVE_HANDOFF_VISUAL", "1")])), visual);
+        assert_eq!(args(remote(&[("VAYUN_NATIVE_HANDOFF_VISUAL", "0")])), text);
+        assert_eq!(
+            remote(&[("VAYUN_NATIVE_HANDOFF_VISUAL", "on")]).err(),
+            Some(why::HANDOFF_PICTURES_VALUE)
+        );
+    }
+}
+
+#[test]
+fn private_tasks_need_no_variable_and_keep_the_exact_app() {
+    let app = "สมุดจด \"A\"";
+    let private = |model: &str| Settings {
+        private_mode: true,
+        private_app: Some(app.into()),
+        language: Language::Thai,
+        ..saved(model)
+    };
+    let ask = |mut command: Value| {
+        command["language"] = json!("th");
+        command
+    };
+    let thai = "--reply-language=th";
+    for (model, act) in [
+        ("ollama/qwen3-vl:4b", "--private-visual"),
+        ("lmstudio/llama3.2", "--private-text"),
+    ] {
+        for settings in idle_voice() {
+            let settings = Settings {
+                model: ModelRef::parse(model).unwrap(),
+                mode: OverlayMode::Background,
+                private_mode: true,
+                private_app: Some(app.into()),
+                language: Language::Thai,
+                ..settings
+            };
+            for (mode, expected) in [
+                ("act", vec![act, app, thai]),
+                ("guide", vec!["--private-guide", app, thai]),
+                ("dry", vec!["--local-dry", thai]),
+            ] {
+                let fresh = args(pick(bar, &settings, &ask(start(mode)), None, &[]));
+                assert_eq!(fresh, expected);
+                let pending = set_mode(mode, false);
+                let next = args(pick(bar, &settings, &ask(follow_up()), Some(&pending), &[]));
+                assert_eq!(next, expected);
+            }
+        }
+    }
+    let visual = private("ollama/qwen3-vl:4b");
+    fn refused(settings: &Settings, command: Value, vars: Vars<'_>) -> Option<&'static str> {
+        pick(bar, settings, &command, None, vars).err()
+    }
+    for name in ["", " Notes", "--local-act", "A\u{202e}B", r"C:\Notes"] {
+        let settings = Settings {
+            private_app: Some(name.into()),
+            ..visual.clone()
+        };
+        for mode in ["act", "guide", "dry"] {
+            let reason = refused(&settings, ask(start(mode)), &[]);
+            let expected = if name.is_empty() {
+                why::NO_PRIVATE_APP
+            } else {
+                why::PRIVATE_APP
+            };
+            assert_eq!(reason, Some(expected), "{name}");
+        }
+    }
+    let unpicked = Settings {
+        private_app: None,
+        ..visual.clone()
+    };
+    assert_eq!(refused(&unpicked, ask(start("act")), &[]), Some(why::NO_PRIVATE_APP));
+    for model in ["openai/offline-check", "custom/offline-check"] {
+        for mode in ["act", "guide", "dry"] {
+            assert_eq!(
+                refused(&private(model), ask(start(mode)), &[]),
+                Some(why::PRIVATE_MODEL)
+            );
+        }
+    }
+    let mut covered = ask(start("act"));
+    covered["background"] = json!(true);
+    assert_eq!(refused(&visual, covered, &[]), Some(why::PRIVATE_BACKGROUND));
+    let direct = Settings {
+        background_input: true,
+        ..visual.clone()
+    };
+    assert_eq!(refused(&direct, ask(start("act")), &[]), Some(why::PRIVATE_BACKGROUND));
+    assert!(refused(&direct, ask(start("guide")), &[]).is_none());
+    for value in ["0", "", "yes"] {
+        let vars = [("VAYUN_PRIVATE_VISUAL_AGENT", value)];
+        assert_eq!(refused(&visual, ask(start("act")), &vars), Some(why::PRIVATE_OFF));
+        assert!(refused(&visual, ask(start("dry")), &vars).is_none());
+    }
+    // Text or options that no worker reads are a refusal of their own.
+    let mut early = ask(start("act"));
+    early["early"] = json!(true);
+    assert_eq!(refused(&visual, early, &[]), Some(why::REQUEST));
+}
+
+#[test]
+fn background_tasks_follow_the_settings_and_never_take_the_real_mouse() {
+    let mut covered = start("act");
+    covered["background"] = json!(true);
+    let sees = saved("ollama/qwen3-vl:4b");
+    let direct = Settings {
+        background_input: true,
+        ..sees.clone()
+    };
+    for (vars, profile) in [
+        (&[][..], background_drive::MULTI_EDITOR_BAR),
+        (&[("VAYUN_NATIVE_BACKGROUND_GESTURES", "0")], background_drive::BAR),
+        (
+            &[("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR", "0")],
+            background_drive::GESTURE_BAR,
+        ),
+        (&[("VAYUN_BACKGROUND_MULTI_EDIT", "0")], background_drive::EDITOR_BAR),
+        (
+            &[("VAYUN_NATIVE_BACKGROUND_INPUT", "1")],
+            background_drive::MULTI_EDITOR_BAR,
+        ),
+    ] {
+        for settings in [&sees, &direct] {
+            assert_eq!(args(pick(bar, settings, &covered, None, vars)), [profile]);
+        }
+        // With direct input on, a plain Act request keeps off the real mouse too.
+        assert_eq!(args(pick(bar, &direct, &start("act"), None, vars)), [profile]);
+    }
+    for mode in ["guide", "dry"] {
+        assert!(pick(bar, &direct, &start(mode), None, &[]).is_ok());
+        let mut odd = start(mode);
+        odd["background"] = json!(true);
+        assert_eq!(pick(bar, &direct, &odd, None, &[]).err(), Some(why::REQUEST));
+    }
+    for settings in idle_voice() {
+        assert!(pick(bar, &settings, &covered, None, &[]).is_ok());
+    }
+    let act = start("act");
+    for (settings, command, vars, reason) in [
+        (saved("ollama/llama3.2"), &covered, &[][..], why::NEEDS_PICTURES),
+        (saved("openai/offline-check"), &covered, &[], why::BACKGROUND_MODEL),
+        (
+            sees.clone(),
+            &covered,
+            &[("VAYUN_LOCAL_VISUAL_AGENT", "0")],
+            why::PICTURES_OFF,
+        ),
+        (
+            sees.clone(),
+            &covered,
+            &[("VAYUN_LOCAL_VISUAL_AGENT", "x")],
+            why::PICTURES_VALUE,
+        ),
+        (
+            sees.clone(),
+            &covered,
+            &[("VAYUN_NATIVE_BACKGROUND_INPUT", "0")],
+            why::BACKGROUND_OFF,
+        ),
+        (
+            sees.clone(),
+            &covered,
+            &[("VAYUN_NATIVE_BACKGROUND_READ", "1")],
+            why::BACKGROUND_READ_ONLY,
+        ),
+        (
+            Settings {
+                model: ModelRef::parse("ollama/llama3.2").unwrap(),
+                ..direct.clone()
+            },
+            &act,
+            &[],
+            why::DIRECT_INPUT,
+        ),
+        (
+            Settings {
+                model: ModelRef::parse("openai/offline-check").unwrap(),
+                ..direct.clone()
+            },
+            &act,
+            &[],
+            why::DIRECT_INPUT,
+        ),
+        (
+            Settings {
+                task_model: TaskModel::QwenOmni,
+                ..direct.clone()
+            },
+            &act,
+            &[],
+            why::DIRECT_INPUT,
+        ),
+    ] {
+        assert_eq!(pick(bar, &settings, command, None, vars).err(), Some(reason));
+    }
+    // The window decides, not a flag that says the opposite.
+    let mut open = act.clone();
+    open["background"] = json!(false);
+    assert_eq!(pick(bar, &direct, &open, None, &[]).err(), Some(why::REQUEST));
+    for (settings, background) in [(&sees, true), (&direct, false)] {
+        let pending = set_mode("act", background);
+        assert_eq!(
+            pick(bar, settings, &follow_up(), Some(&pending), &[]).err(),
+            Some(why::BACKGROUND_FOLLOW_UP)
+        );
+    }
+}
+
+#[test]
+fn a_demo_plays_whatever_else_is_saved_and_reaches_nothing() {
+    for mut settings in idle_voice() {
+        settings.model = ModelRef::parse("demo/scripted").unwrap();
+        for (private_mode, background_input, task_model) in [
+            (false, false, TaskModel::Configured),
+            (true, false, TaskModel::Configured),
+            (false, true, TaskModel::QwenOmni),
+            (true, true, TaskModel::GeminiLive),
+        ] {
+            let settings = Settings {
+                private_mode,
+                private_app: None,
+                background_input,
+                task_model,
+                mode: OverlayMode::Background,
+                pause_on_input: !background_input,
+                ..settings.clone()
+            };
+            let mut commands = vec![start("act"), start("guide"), start("dry")];
+            let mut covered = start("act");
+            covered["background"] = json!(true);
+            commands.push(covered);
+            for command in &commands {
+                let launch = pick(bar, &settings, command, None, &[]).unwrap();
+                assert_eq!(launch.args[..3], ["--native-agent", "--fake", "--ui-demo"]);
+                assert!(launch.env.is_empty());
+            }
+            let pending = set_mode("act", true);
+            assert!(pick(bar, &settings, &follow_up(), Some(&pending), &[]).is_ok());
+            for mode in ["act", "guide", "dry"] {
+                let launch = pick(handoff, &settings, &start(mode), None, &[]).unwrap();
+                assert!(launch.args[1] == "--fake" && launch.env.is_empty());
+            }
+            let launch = pick(steps, &settings, &Value::Null, None, &[]).unwrap();
+            assert_eq!(launch.args[1..3], ["--fake", "--demo-drive"]);
+            assert_eq!(
+                pick(
+                    steps,
+                    &settings,
+                    &Value::Null,
+                    None,
+                    &[("VAYUN_NATIVE_DEMO_DRIVE", "0")]
+                )
+                .err(),
+                Some(why::DEMO_DRIVE)
+            );
+        }
+    }
+    // The launcher's Demo wins over a saved model of any kind.
+    let settings = saved("openai/offline-check");
+    let ask = Ask {
+        dir: Path::new("app"),
+        saved: &settings,
+        command: &start("act"),
+        pending: None,
+        fake: true,
+        var: &|_| None,
+    };
+    assert_eq!(args(bar(&ask))[..2], ["--fake", "--ui-demo"]);
+    let mut odd = start("act");
+    odd["mode"] = json!("other");
+    let demo = saved("demo/scripted");
+    assert_eq!(pick(bar, &demo, &odd, None, &[]).err(), Some(why::SCRIPT));
+}
+
+#[test]
+fn each_variable_in_the_way_is_named_with_what_to_do() {
+    let all: [Pick; 3] = [bar, handoff, steps];
+    let settings = saved("ollama/qwen3-vl:4b");
+    let guide = start("guide");
+    let act = start("act");
+    for (name, value, route, command, reason) in [
+        ("VAYUN_AGENT", "other", all[0], &act, why::AGENT),
+        ("VAYUN_AGENT", "other", all[1], &act, why::AGENT),
+        ("VAYUN_AGENT", "classic", all[1], &act, why::CLASSIC),
+        ("VAYUN_NATIVE_AGENT", "0", all[0], &act, why::NATIVE_AGENT),
+        ("VAYUN_NATIVE_AGENT", "1", all[1], &act, why::NATIVE_AGENT),
+        ("VAYUN_NATIVE_AGENT", "", all[2], &act, why::NATIVE_AGENT),
+        ("VAYUN_NATIVE_DRIVE", "0", all[0], &act, why::DRIVER),
+        ("VAYUN_NATIVE_DRIVE", "yes", all[1], &act, why::DRIVER),
+        ("VAYUN_NATIVE_DRIVE", "", all[2], &act, why::DRIVER),
+        ("VAYUN_LOCAL_PREVIEW", "0", all[0], &guide, why::PREVIEW),
+        ("VAYUN_NATIVE_HANDOFF", "0", all[1], &act, why::HANDOFF_OFF),
+        ("VAYUN_NATIVE_HANDOFF", "true", all[1], &act, why::HANDOFF_OFF),
+        (
+            "VAYUN_NATIVE_HANDOFF_PREVIEW",
+            "0",
+            all[1],
+            &guide,
+            why::HANDOFF_PREVIEW,
+        ),
+        ("VAYUN_TASK_POLICY", "{}", all[0], &act, why::POLICY_PROFILE),
+        ("VAYUN_TASK_POLICY", "{}", all[1], &act, why::POLICY_BAR),
+        ("VAYUN_TASK_POLICY", "{}", all[2], &act, why::POLICY_BAR),
+    ] {
+        let refused = pick(route, &settings, command, None, &[(name, value)]).err();
+        assert_eq!(refused, Some(reason), "{name}={value}");
+        assert!(reason.contains(name));
+    }
+    // The same variables with their documented values change nothing.
+    for (name, value) in [
+        ("VAYUN_AGENT", "default"),
+        ("VAYUN_NATIVE_DRIVE", "1"),
+        ("VAYUN_NATIVE_HANDOFF", "1"),
+        ("VAYUN_NATIVE_CLOUD_HANDOFF", "0"),
+    ] {
+        for (route, command) in [(all[0], &act), (all[1], &act), (all[1], &guide), (all[2], &act)] {
+            let plain = args(pick(route, &settings, command, None, &[]));
+            assert_eq!(args(pick(route, &settings, command, None, &[(name, value)])), plain);
+        }
+    }
+    // The older worker that shows one step stays a choice.
+    assert_eq!(
+        args(pick(
+            bar,
+            &settings,
+            &start("dry"),
+            None,
+            &[("VAYUN_LOCAL_PREVIEW", "1")]
+        )),
+        ["--local-preview"]
+    );
+    assert_eq!(
+        args(pick(
+            handoff,
+            &settings,
+            &guide,
+            None,
+            &[("VAYUN_NATIVE_HANDOFF_PREVIEW", "1")]
+        )),
+        ["--local-preview"]
+    );
+}
+
+#[test]
+fn each_model_in_the_way_is_named_without_its_name() {
+    let settings = saved("ollama/llama3.2");
+    for (model, mode, reason) in [
+        ("ollama/offline:cloud", "act", why::LOCAL_MODEL),
+        ("lmstudio/a b", "dry", why::LOCAL_MODEL),
+        ("custom/offline-check", "act", why::CUSTOM_MODEL),
+    ] {
+        let refused = pick(bar, &saved(model), &start(mode), None, &[]).err();
+        assert_eq!(refused, Some(reason), "{model}");
+    }
+    for (brain, mode, reason) in [
+        (TaskModel::GeminiLive, "act", Some(why::STREAMING)),
+        (TaskModel::GeminiLive, "dry", Some(why::STREAMING)),
+        (TaskModel::QwenOmni, "act", None),
+    ] {
+        let settings = Settings {
+            task_model: brain,
+            ..settings.clone()
+        };
+        assert_eq!(pick(bar, &settings, &start(mode), None, &[]).err(), reason);
+        // Neither gives an MCP task to a different model without a word.
+        assert_eq!(
+            pick(handoff, &settings, &start(mode), None, &[]).err(),
+            Some(why::REALTIME_HANDOFF)
+        );
+        // Steps are planned elsewhere, so no saved model is in the way.
+        assert!(pick(steps, &settings, &Value::Null, None, &[]).is_ok());
+    }
+    let mut long = start("act");
+    long["text"] = json!("x".repeat(5000));
+    for model in ["ollama/llama3.2", "ollama/qwen3-vl:4b", "openai/offline-check"] {
+        assert_eq!(pick(bar, &saved(model), &long, None, &[]).err(), Some(why::REQUEST));
+    }
+}
+
+#[test]
+fn another_agents_task_names_what_keeps_it_out() {
+    let act = start("act");
+    let sees = saved("ollama/qwen3-vl:4b");
+    let off = Settings {
+        mcp_enabled: false,
+        ..sees.clone()
+    };
+    for route in [handoff as Pick, steps] {
+        assert_eq!(pick(route, &off, &act, None, &[]).err(), Some(why::MCP_OFF));
+    }
+    let private = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..sees.clone()
+    };
+    for (mode, reason) in [
+        ("act", Some(why::PRIVATE_HANDOFF)),
+        ("guide", Some(why::PRIVATE_HANDOFF)),
+        ("dry", None),
+    ] {
+        assert_eq!(pick(handoff, &private, &start(mode), None, &[]).err(), reason);
+    }
+    let direct = Settings {
+        background_input: true,
+        ..sees.clone()
+    };
+    const PROFILE: &str = "VAYUN_NATIVE_HANDOFF_BACKGROUND";
+    for (vars, chosen) in [
+        (&[][..], Ok(background_drive::HANDOFF_MULTI_EDITOR)),
+        (&[(PROFILE, "gestures")], Ok(background_drive::HANDOFF)),
+        (&[(PROFILE, "editor")], Ok(background_drive::HANDOFF_EDITOR)),
+        (&[(PROFILE, "multi-editor")], Ok(background_drive::HANDOFF_MULTI_EDITOR)),
+        (&[(PROFILE, "0")], Err(why::HANDOFF_BACKGROUND)),
+        (&[("VAYUN_NATIVE_BACKGROUND_INPUT", "0")], Err(why::BACKGROUND_OFF)),
+        (&[("VAYUN_NATIVE_HANDOFF_VISUAL", "0")], Err(why::HANDOFF_PICTURES_OFF)),
+    ] {
+        match chosen {
+            Ok(flag) => assert_eq!(args(pick(handoff, &direct, &act, None, vars)), [flag]),
+            Err(reason) => assert_eq!(pick(handoff, &direct, &act, None, vars).err(), Some(reason)),
+        }
+    }
+    let blind = Settings {
+        model: ModelRef::parse("ollama/llama3.2").unwrap(),
+        ..direct.clone()
+    };
+    assert_eq!(
+        pick(handoff, &blind, &act, None, &[]).err(),
+        Some(why::HANDOFF_NEEDS_PICTURES)
+    );
+    let hosted = saved("openai/offline-check");
+    let launch = pick(handoff, &hosted, &act, None, &[]).unwrap();
+    assert_eq!(launch.args, ["--native-agent", "--cloud-handoff"]);
+    assert_eq!(launch.env, hosted.model.env());
+    assert_eq!(
+        pick(handoff, &hosted, &act, None, &[("VAYUN_NATIVE_CLOUD_HANDOFF", "0")]).err(),
+        Some(why::HANDOFF_CLOUD_OFF)
+    );
+    let covered = Settings {
+        background_input: true,
+        ..hosted
+    };
+    assert_eq!(pick(handoff, &covered, &act, None, &[]).err(), Some(why::DIRECT_INPUT));
+    // A request can carry no steering, first words or background of its own.
+    for key in ["early", "background", "steer"] {
+        let mut odd = start("act");
+        odd[key] = json!(true);
+        for settings in [&sees, &direct] {
+            assert_eq!(
+                pick(handoff, settings, &odd, None, &[]).err(),
+                Some(why::REQUEST),
+                "{key}"
+            );
+        }
+    }
+    let mut search = start("act");
+    search["text"] = json!("/locate Notes | Save");
+    assert_eq!(pick(handoff, &sees, &search, None, &[]).err(), Some(why::LOCATE_REMOTE));
+}
+
+#[test]
+fn steps_from_another_agent_keep_to_the_app_and_the_window_the_settings_allow() {
+    let base = saved("openai/offline-check");
+    let launch = pick(steps, &base, &Value::Null, None, &[]).unwrap();
+    assert!(launch.env.is_empty(), "no model, no key");
+    let private = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..base.clone()
+    };
+    assert_eq!(
+        args(pick(steps, &private, &Value::Null, None, &[])),
+        ["--private-drive", "Notes"]
+    );
+    for (app, reason) in [("", why::NO_PRIVATE_APP), (" Notes", why::PRIVATE_APP)] {
+        let settings = Settings {
+            private_app: Some(app.into()),
+            ..private.clone()
+        };
+        assert_eq!(pick(steps, &settings, &Value::Null, None, &[]).err(), Some(reason));
+    }
+    let covered = Settings {
+        background_input: true,
+        ..base.clone()
+    };
+    let both = Settings {
+        background_input: true,
+        ..private.clone()
+    };
+    assert_eq!(
+        pick(steps, &both, &Value::Null, None, &[]).err(),
+        Some(why::PRIVATE_BACKGROUND)
+    );
+    for (vars, expected) in [
+        (&[][..], background_drive::editor_launch(Path::new("app"))),
+        (
+            &[("VAYUN_NATIVE_BACKGROUND_EDITOR", "0")],
+            background_drive::directed_launch(Path::new("app")),
+        ),
+        (
+            &[("VAYUN_NATIVE_BACKGROUND_INPUT", "0")],
+            background_drive::launch(Path::new("app")),
+        ),
+        (
+            &[("VAYUN_NATIVE_BACKGROUND_READ", "1")],
+            background_drive::launch(Path::new("app")),
+        ),
+    ] {
+        assert!(pick(steps, &covered, &Value::Null, None, vars).is_ok_and(|launch| launch == expected));
+    }
+    assert_eq!(
+        pick(
+            steps,
+            &covered,
+            &Value::Null,
+            None,
+            &[("VAYUN_NATIVE_BACKGROUND_READ", "0")]
+        )
+        .err(),
+        Some(why::BACKGROUND_READ_OFF)
+    );
+    // Only a plain request gets one of the two narrow workers.
+    let odd: Pick = |ask| {
+        drive(
+            ask,
+            DriveCall {
+                plain: false,
+                live: false,
+            },
+        )
+    };
+    for settings in [&private, &covered] {
+        assert_eq!(pick(odd, settings, &Value::Null, None, &[]).err(), Some(why::REQUEST));
+    }
+}
+
+#[test]
+fn classic_takes_a_fresh_local_task_in_any_saved_mode_and_names_the_rest() {
+    let vars: Vars<'_> = &[("VAYUN_AGENT", "classic")];
+    for settings in idle_voice() {
+        for (mode, flag) in [
+            ("act", "--local-act"),
+            ("guide", "--local-preview"),
+            ("dry", "--local-dry"),
+        ] {
+            let settings = Settings {
+                mode: OverlayMode::Background,
+                ..settings.clone()
+            };
+            assert_eq!(
+                args(pick(bar, &settings, &start(mode), None, vars)),
+                [flag, "--classic-bar"]
+            );
+        }
+    }
+    let base = saved("ollama/llama3.2");
+    let pending = set_mode("act", false);
+    assert_eq!(
+        pick(bar, &base, &follow_up(), Some(&pending), vars).err(),
+        Some(why::CLASSIC)
+    );
+    for settings in [
+        Settings {
+            private_mode: true,
+            private_app: Some("Notes".into()),
+            ..base.clone()
+        },
+        Settings {
+            background_input: true,
+            ..base.clone()
+        },
+        Settings {
+            task_model: TaskModel::QwenOmni,
+            ..base.clone()
+        },
+        saved("openai/offline-check"),
+    ] {
+        assert_eq!(
+            pick(bar, &settings, &start("act"), None, vars).err(),
+            Some(why::CLASSIC_PROFILE)
+        );
+    }
+    // The agent for tasks from the bar says nothing about steps from outside.
+    assert!(pick(steps, &base, &Value::Null, None, vars).is_ok());
+}
+
+#[test]
+fn a_task_policy_ignores_idle_settings_and_says_what_it_needs() {
+    let raw = r#"{"app":"Notes","actions":["image"],"model_origin":"http://localhost:11434"}"#;
+    let vars: Vars<'_> = &[("VAYUN_TASK_POLICY", raw)];
+    let private = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..saved("ollama/qwen3-vl:4b")
+    };
+    let probe = pick(bar, &private, &start("act"), None, vars);
+    let expected = args(probe);
+    assert_eq!(expected, ["--policy-image", "Notes"]);
+    for settings in idle_voice() {
+        let settings = Settings {
+            mode: OverlayMode::Guide,
+            private_mode: true,
+            private_app: Some("Notes".into()),
+            background_input: true,
+            pause_on_input: false,
+            ..settings
+        };
+        let launch = pick(bar, &settings, &start("act"), None, vars).unwrap();
+        assert!(single_use(&launch));
+        // The person's input always ends this one.
+        assert_eq!(launch.args[1..], expected);
+    }
+    assert!(!single_use(&pick(bar, &private, &start("act"), None, &[]).unwrap()));
+    assert_eq!(
+        pick(bar, &private, &start("guide"), None, vars).err(),
+        Some(why::POLICY_REQUEST)
+    );
+    for settings in [
+        saved("ollama/qwen3-vl:4b"),
+        saved("demo/scripted"),
+        Settings {
+            model: ModelRef::parse("openai/offline-check").unwrap(),
+            ..private.clone()
+        },
+    ] {
+        assert_eq!(
+            pick(bar, &settings, &start("act"), None, vars).err(),
+            Some(why::POLICY_PROFILE)
+        );
+    }
+    // The policy's own words for a wrong app or a wrong policy.
+    let other = Settings {
+        private_app: Some("Mail".into()),
+        ..private.clone()
+    };
+    assert_eq!(
+        pick(bar, &other, &start("act"), None, vars).err(),
+        Some(crate::task_policy::BLOCKED)
+    );
+    for bad in ["", "{", "[]", r#"{"app":"Notes"}"#] {
+        assert_eq!(
+            pick(bar, &private, &start("act"), None, &[("VAYUN_TASK_POLICY", bad)]).err(),
+            Some(crate::task_policy::INVALID)
+        );
+    }
+}
+
+#[test]
+fn a_picture_search_that_cannot_run_says_so() {
+    let mut search = start("act");
+    search["text"] = json!("/locate Notes | Save");
+    let sees = saved("ollama/qwen3-vl:4b");
+    let reason = |settings: &Settings, vars: Vars<'_>| pick(bar, settings, &search, None, vars).err();
+    // The feature is off without its own variable, whatever the model.
+    assert_eq!(reason(&sees, &[]), Some(why::LOCATE));
+    for settings in [
+        saved("demo/scripted"),
+        Settings {
+            private_mode: true,
+            private_app: Some("Notes".into()),
+            ..sees.clone()
+        },
+        Settings {
+            background_input: true,
+            ..sees.clone()
+        },
+    ] {
+        assert_eq!(reason(&settings, &[]), Some(why::LOCATE));
+    }
+    for (name, value, expected) in [
+        ("VAYUN_AGENT", "classic", why::CLASSIC),
+        ("VAYUN_AGENT", "other", why::AGENT),
+        ("VAYUN_NATIVE_AGENT", "1", why::NATIVE_AGENT),
+        ("VAYUN_TASK_POLICY", "{}", why::POLICY_REQUEST),
+    ] {
+        assert_eq!(reason(&sees, &[(name, value)]), Some(expected));
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn cloud_voice_starts_beside_any_agent_and_says_why_it_does_not() {
+    let on = json!({"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"});
+    let base = Settings {
+        voice_source: Some(VoiceSource::OpenAi),
+        ..saved("ollama/llama3.2")
+    };
+    for vars in [&[][..], &[("VAYUN_AGENT", "classic")], &[("VAYUN_NATIVE_DRIVE", "0")]] {
+        let launch = pick(bar, &base, &on, None, vars).unwrap();
+        assert!(crate::native_voice::bar::selected(&launch));
+    }
+    let mut pictures = base.clone();
+    pictures.voice_pictures.insert(
+        VoiceSource::OpenAi,
+        VoicePictures {
+            task: true,
+            idle: false,
+        },
+    );
+    for (settings, reason) in [
+        (
+            Settings {
+                private_mode: true,
+                ..base.clone()
+            },
+            why::VOICE_PRIVATE,
+        ),
+        (
+            Settings {
+                model: ModelRef::parse("demo/scripted").unwrap(),
+                ..base.clone()
+            },
+            why::VOICE_DEMO,
+        ),
+        (
+            Settings {
+                voice_source: Some(VoiceSource::Dictation),
+                ..base.clone()
+            },
+            why::VOICE_SOURCE,
+        ),
+        (
+            Settings {
+                voice_approvals: true,
+                ..base.clone()
+            },
+            why::VOICE_EXTRAS,
+        ),
+        (pictures, why::VOICE_EXTRAS),
+    ] {
+        assert_eq!(pick(bar, &settings, &on, None, &[]).err(), Some(reason));
+    }
+    let mut wrong = on.clone();
+    wrong["voice_provider"] = json!("qwen");
+    assert_eq!(pick(bar, &base, &wrong, None, &[]).err(), Some(why::VOICE_REQUEST));
+}
+
+#[test]
+fn each_reason_is_one_short_plain_text_of_its_own() {
+    let mut seen = std::collections::HashSet::new();
+    for (name, text) in why::ALL {
+        assert!(seen.insert(*text), "{name} repeats another reason");
+        assert!(text.ends_with('.') && text.len() <= 320, "{name}: {}", text.len());
+        for word in ["Python", "worker", "bridge", "  ", "\n"] {
+            assert!(!text.contains(word) || *name == "REQUEST", "{name}: {word}");
+        }
+    }
+    assert!(why::ALL.len() > 40);
+}

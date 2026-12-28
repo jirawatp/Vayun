@@ -212,9 +212,9 @@ can capture a covered window. A silent MCP client can receive approved images
 or OCR. A local Background task can send an approved image to Ollama or LM
 Studio, whose server may retain or forward it. The two routes have distinct
 permissions. MCP accepts left, right and double left clicks, anchored
-scrolls and drags within the named window. The local planner accepts
-a single left click by default. An additional opt-in lets it also propose
-the other listed gestures. Each gesture requires a new prompt. The driver may
+scrolls and drags within the named window. The local planner accepts the
+same gestures. Both follow the saved Background input preference. Each
+gesture requires a new prompt. The driver may
 send a local pointer position and display a temporary takeover panel
 during a drag. Rust checks the enabled client area, process, window
 class and geometry of each recipient in memory using Win32. Two local
@@ -223,8 +223,7 @@ is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
 
-An optional multi-edit profile on the local bar or on Handoff allows
-up to three different edits, each with its own approval and new images.
+The local bar and Handoff allow up to three different edits per task, each with its own approval and new images.
 It keeps temporary fingerprints of proposed edits in task memory to
 prevent repeats. Images may reveal what was typed.
 
@@ -232,14 +231,14 @@ The separate [background Handoff](rust-migration.md#background-handoff-on-window
 experiment lets a keyless Ollama or LM Studio model plan a new MCP task.
 The local service can receive the goal, recent actions and the latest
 approved image, including text in a covered window. It may retain or
-forward them. The optional editor removes the input value, key and raw
+forward them. The editor removes the input value, key and raw
 receipt from the recent action history. Images and the summary can still
 reveal them. The requesting MCP client receives the resulting summary.
 Model, image and input questions stay in Vayun. The client gets no image,
 local question, saved notes or form answer through this route. No new
 file or network destination is required.
 
-The optional background editor profile for silent MCP Drive checks
+The background editor for silent MCP Drive checks
 whether a standard text field already has focus during an approved
 image read. Its local checks include the focused control and parent
 windows, process and thread identifiers, the foreground focus, cursor,
@@ -251,15 +250,32 @@ Windows messages. The client receives dispatch status and whether
 the local verification image changed. It needs separate permission
 to read the window again. These checks add no file or network destination.
 
-The optional [local Background editor](rust-migration.md#local-background-editor-on-windows)
+The [local Background editor](rust-migration.md#local-background-editor-on-windows)
 is separate from the MCP editor. It requires a new local task and local
-approval for model access, for each image and for the single edit.
+approval for model access, for each image and for each edit.
 The model can see the request and images, including text that appears
 after an edit. The server may retain or forward them. The recent action
 history sent to that server omits the proposed input value, key and
 raw delivery receipt. Vayun checks the focused control locally. The
 read, prompt and dispatch must share the same worker profile and
 window binding. No additional file or network destination is used.
+
+The isolated Windows package picks what a local model gets from your saved
+settings, [without a launcher variable](rust-migration.md#choosing-a-worker-in-the-isolated-build).
+For Act, a model whose name is known to accept images can get an approved
+window picture with each request. The first question names the model and the
+pictures, and each picture has a question of its own. Start the desktop with
+`VAYUN_LOCAL_VISUAL_AGENT=0` to share captions only. For MCP Handoff the
+variable is `VAYUN_NATIVE_HANDOFF_VISUAL`. Vayun goes by the name and does not
+ask the server what the model can do.
+
+In Private mode the local service gets the task and the name of the picked
+app. Act adds approved pictures or short captions of that app and recent
+actions with typed text. Guide adds one approved caption. A follow-up can
+include the previous request and summary after a new question that names the
+app. Saved notes and other apps stay out. Hosted models, MCP Handoff in Act
+or Guide and Cloud voice remain unavailable in Private mode. These routes
+add no destination, file or permission.
 
 In the isolated Windows package a Private request can propose an image
 read before the first model call using only the saved app name and
@@ -669,7 +685,8 @@ the setting on the first request and each follow-up. It cannot reuse
 the same worker across language changes. Tasks started through MCP do
 not receive the preference. This change adds no destination or permission.
 
-A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
+In the isolated Windows package by default for a model that accepts images, and
+elsewhere with the experiment `VAYUN_LOCAL_VISUAL_AGENT=1`, Vayun can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
 When using Dictation, the local Act and Dry run planners get the submitted transcript.
 It does not start the microphone or receive audio. A live voice session

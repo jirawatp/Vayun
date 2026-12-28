@@ -32,6 +32,7 @@ type OverlayRoute = dyn Fn(&serde_json::Value, Option<&str>) -> Route + Send + S
 #[cfg(all(windows, feature = "native-runtime"))]
 const NOT_CONTINUED: &str =
     "This task cannot go on: the model, the mode or a setting changed since. Send it as a new request.";
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 const NO_WORKER: &str =
     "No worker in this Windows build takes this request. Check the model and mode in Settings, then send it again.";
 
@@ -40,7 +41,9 @@ const NO_WORKER: &str =
 pub(crate) struct DriveCall {
     /// An admitted MCP request that asks for no early, background or steered run.
     pub(crate) plain: bool,
-    /// Cloud voice is on or starting.
+    /// Cloud voice is on or starting. Without the bridge it ends before the
+    /// task, so there it chooses nothing.
+    #[cfg_attr(all(windows, feature = "native-runtime"), allow(dead_code))]
     pub(crate) live: bool,
 }
 
@@ -128,6 +131,14 @@ impl Worker {
     fn text_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if text_turn::requested(config))
     }
+}
+
+/// The command without a background flag, if it has one.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn without_background(line: &str) -> Option<String> {
+    let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+    command.as_object_mut()?.remove("background")?;
+    Some(command.to_string())
 }
 
 // Core can attach stored app preferences to a start before it knows
@@ -292,6 +303,7 @@ impl Agent {
 
     /// The selector may treat saved early speech as idle only for an admitted,
     /// ordinary MCP request. This fact cannot be supplied by a command field.
+    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
     pub(crate) fn with_drive(self, route: impl Fn(bool) -> Option<Invocation> + Send + Sync + 'static) -> Self {
         self.with_drive_route(move |call| route(call.plain && !call.live).ok_or(NO_WORKER))
     }
@@ -316,6 +328,7 @@ impl Agent {
         self
     }
 
+    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
     pub(crate) fn with_overlay(
         self,
         route: impl Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync + 'static,
@@ -331,6 +344,7 @@ impl Agent {
         self
     }
 
+    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
     pub(crate) fn with_handoff(
         self,
         route: impl Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync + 'static,
@@ -534,6 +548,8 @@ impl Agent {
                                         | "--cloud-bar"
                                         | "--realtime-bar"
                                         | "--private-visual"
+                                        | "--private-guide"
+                                        | "--private-text"
                                 )
                             })
                         {
@@ -758,6 +774,16 @@ impl Agent {
                 return;
             }
         }
+        // A script does the same in the background, and its session takes no
+        // such flag, neither on a request nor on the mode before a follow-up.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let (shown, mode) = if matches!(worker, Worker::UiDemo(_)) {
+            (without_background(line), mode.map(|mode| without_background(&mode).unwrap_or(mode)))
+        } else {
+            (None, mode)
+        };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let line = shown.as_deref().unwrap_or(line);
         let isolated;
         let line = if remote
             && starts

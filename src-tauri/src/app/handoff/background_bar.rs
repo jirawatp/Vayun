@@ -1,32 +1,9 @@
 //! The bar's Background mode is Act with an explicit background flag.
-//! Direct control input is a separate Windows preference. Require both,
-//! in addition to the runtime opt-ins checked by the overlay dispatcher.
+//! Direct control input is a separate Windows preference. The caller sets
+//! both once one of them asks for this worker.
 use super::{Invocation, Path, Settings, Value};
 use crate::native_agent::{self, background_drive, reply};
 use crate::settings::OverlayMode;
-
-pub(super) fn select(
-    dir: &Path,
-    settings: &Settings,
-    command: &Value,
-    pending: Option<&str>,
-    fake: bool,
-    live: bool,
-) -> Option<Invocation> {
-    select_with(
-        dir,
-        settings,
-        command,
-        pending,
-        fake,
-        live,
-        bar_flag(
-            std::env::var_os("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
-            std::env::var_os("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").as_deref(),
-            std::env::var_os("VAYUN_BACKGROUND_MULTI_EDIT").as_deref(),
-        ),
-    )
-}
 
 // Separate local opt-in. The MCP editor flag is deliberately not read
 // here and a request cannot provide a profile or elevate its capabilities.
@@ -47,7 +24,18 @@ fn bar_flag(
     }
 }
 
-fn select_with(
+/// Gestures and up to three edits, each with a question of its own. The
+/// launcher can take one part out with a value other than 1.
+pub(super) fn profile(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> &'static str {
+    let on = |name: &str| var(name).is_none_or(|value| value == "1");
+    bar_flag(
+        on("VAYUN_NATIVE_BACKGROUND_GESTURES").then_some("1".as_ref()),
+        on("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").then_some("1".as_ref()),
+        on("VAYUN_BACKGROUND_MULTI_EDIT").then_some("1".as_ref()),
+    )
+}
+
+pub(super) fn select_with(
     dir: &Path,
     settings: &Settings,
     command: &Value,
@@ -303,7 +291,8 @@ mod tests {
         let command = start();
         let settings = profile();
         for (pending, demo, live) in [(Some("act"), false, false), (None, true, false), (None, false, true)] {
-            assert!(select(Path::new(""), &settings, &command, pending, demo, live).is_none());
+            let flag = background_drive::BAR;
+            assert!(select_with(Path::new(""), &settings, &command, pending, demo, live, flag).is_none());
         }
         for altered in [
             Settings {

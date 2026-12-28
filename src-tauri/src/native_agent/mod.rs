@@ -53,6 +53,11 @@ pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
     planner::overlay_model(launch, launch.args.get(1)?)
 }
 
+/// The local model that may get a previous turn again.
+pub(crate) fn recap_model(launch: &Invocation) -> Option<(&str, &str)> {
+    follow_up_model(launch).or_else(|| private_bar::recap_model(launch))
+}
+
 // Keep hosted recap selection separate from local model privileges (steering,
 // notes, visual previews and retries). The worker verifies the prior turn.
 pub(super) fn hosted_follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
@@ -421,6 +426,10 @@ impl Backend {
         }
         let is_classic = classic.is_some();
         let mut config = classic.or(handoff).unwrap_or_else(|| original.clone());
+        let mut one_app = None;
+        if let Some((local, app)) = private_bar::plain(&config) {
+            (config, one_app) = (local, Some(app));
+        }
         config
             .env
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
@@ -443,6 +452,7 @@ impl Backend {
                 engine.visual_handoff = visual_handoff;
                 engine.background_handoff = background_handoff;
                 engine.classic = is_classic;
+                engine.one_app = one_app;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {

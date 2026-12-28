@@ -81,6 +81,8 @@ pub(super) fn accepts_marker(launch: &Invocation) -> Option<()> {
         super::supports_cloud(launch).then_some(())
     } else if super::private_bar::requested(launch) {
         super::private_bar::scope(launch).map(|_| ())
+    } else if super::private_bar::plain(launch).is_some() {
+        Some(())
     } else if super::background_drive::bar(launch) {
         super::visual_model(launch).map(|_| ())
     } else {

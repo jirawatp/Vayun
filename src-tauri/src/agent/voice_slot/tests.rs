@@ -379,3 +379,26 @@ fn early_words_are_withdrawn_and_a_plain_false_is_no_obstacle() {
         None
     );
 }
+
+#[test]
+fn a_script_is_sent_no_background_flag_and_nothing_else_is_changed() {
+    let bench = bench(false);
+    let commands = bench.task(&["--native-agent", "--ui-demo"]);
+    let mut covered: Value = serde_json::from_str(&start("one", "go")).unwrap();
+    covered["background"] = json!(true);
+    bench.agent.send(&covered.to_string());
+    covered.as_object_mut().unwrap().remove("background");
+    assert_eq!(commands.try_recv().unwrap(), covered);
+    assert!(bench.agent.is_busy());
+    for (line, plain) in [
+        (r#"{"type":"set_mode","background":true,"mode":"act"}"#, true),
+        (r#"{"type":"set_mode","background":false}"#, true),
+        (r#"{"type":"set_mode","mode":"act"}"#, false),
+        ("[]", false),
+        ("{", false),
+    ] {
+        let without = super::super::without_background(line);
+        assert_eq!(without.is_some(), plain, "{line}");
+        assert!(without.is_none_or(|line| !line.contains("background")));
+    }
+}

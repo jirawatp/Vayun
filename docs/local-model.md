@@ -23,8 +23,8 @@ completion within the 240-second search deadline remain unverified.
 - Use the standard local foreground Act profile with Ollama or LM Studio
   selected, pause on input enabled, and no live voice, voice approvals,
   dictation, early start, background input, task policy or Private mode.
-  Use a new typed task with no follow-up context. Keep the existing
-  `VAYUN_LOCAL_VISUAL_AGENT=1` opt-in and add `VAYUN_NATIVE_LOCATOR=1`.
+  Use a new typed task with no follow-up context. Set
+  `VAYUN_NATIVE_LOCATOR=1` and leave `VAYUN_LOCAL_VISUAL_AGENT` unset or at `1`.
   Use only in the development build. The installed compatibility version
   does not reserve this command.
 - Point `VAYUN_LOCATE_WEIGHTS` at an existing folder of the 11 pinned files

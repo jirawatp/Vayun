@@ -1,13 +1,68 @@
 //! In-process visual Act for one saved Private app. The app is data, never a
 //! command-line option, a model instruction or a scope chosen by the caller.
 use super::{desktop::Desktop, private_drive, Invocation};
-use crate::{providers, settings::Settings};
+use crate::providers;
 use serde_json::Value;
-use std::path::Path;
 
 const FLAG: &str = "--private-visual";
+/// The caption-only workers, by the flag each has outside Private mode.
+const PLAIN: [(&str, &str); 2] = [
+    ("--local-preview", "--private-guide"),
+    ("--local-act", "--private-text"),
+];
 
-pub(crate) fn launch(dir: &Path, settings: &Settings) -> Option<Invocation> {
+fn usable(app: &str) -> bool {
+    private_drive::valid_name(app) && !app.contains(['/', '\\'])
+}
+
+/// Keep a caption-only Guide or Act to the picked app. A dry run looks at no
+/// window at all, so it is the same worker as outside Private mode.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn confine(mut launch: Invocation, app: &str) -> Option<Invocation> {
+    if !usable(app) {
+        return None;
+    }
+    for (plain, confined) in PLAIN {
+        if let Some(at) = launch.args.iter().position(|arg| arg == plain) {
+            launch.args.splice(at..=at, [confined.to_owned(), app.to_owned()]);
+        }
+    }
+    Some(launch)
+}
+
+fn plain_requested(launch: &Invocation) -> bool {
+    launch
+        .args
+        .iter()
+        .any(|arg| PLAIN.iter().any(|(_, flag)| arg.starts_with(flag)))
+}
+
+/// The caption-only worker and the one app it may use. The session holds the
+/// name apart from the arguments, and only a new worker changes it.
+pub(super) fn plain(launch: &Invocation) -> Option<(Invocation, String)> {
+    let [_, confined, app, _tail @ ..] = launch.args.as_slice() else {
+        return None;
+    };
+    let (flag, _) = PLAIN.iter().find(|(_, name)| confined == name)?;
+    if !cfg!(all(windows, feature = "native-runtime")) || !usable(app) {
+        return None;
+    }
+    let mut local = launch.clone();
+    local.args.splice(1..=2, [(*flag).to_owned()]);
+    // Checks the rest: the language, the two variables and the address.
+    super::follow_up_model(&local)?;
+    Some((local, app.clone()))
+}
+
+/// The model that may get the person's previous turn again, after a question.
+/// A Private worker takes no other privilege of a local bar worker with it.
+pub(super) fn recap_model(launch: &Invocation) -> Option<(&str, &str)> {
+    scope(launch)?;
+    super::visual_model(launch)
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn launch(dir: &std::path::Path, settings: &crate::settings::Settings) -> Option<Invocation> {
     let app = settings.shared_app()?;
     if !private_drive::valid_name(app) {
         return None;
@@ -49,7 +104,8 @@ pub(crate) fn scope(launch: &Invocation) -> Option<&str> {
 }
 
 pub(super) fn admitted(launch: &Invocation, local_bar: bool, dry_handoff: bool, captures: bool) -> bool {
-    !requested(launch) || (local_bar && !dry_handoff && !captures && scope(launch).is_some())
+    (!requested(launch) && !plain_requested(launch))
+        || (local_bar && !dry_handoff && !captures && (scope(launch).is_some() || plain(launch).is_some()))
 }
 
 pub(super) fn allowed(launch: &Invocation, action: &Value) -> bool {
