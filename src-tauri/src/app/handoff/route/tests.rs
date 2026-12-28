@@ -257,6 +257,53 @@ fn a_task_that_does_not_pause_on_input_only_gains_a_marker() {
 }
 
 #[test]
+fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task_in_front() {
+    const ON: (&str, &str) = ("VAYUN_NATIVE_LOCATOR", "1");
+    let marked = |args: &[String]| args.last().is_some_and(|arg| arg == locator::PLANNER);
+    let live = Settings {
+        task_model: TaskModel::QwenOmni,
+        ..saved("openai/offline-check")
+    };
+    for settings in elsewhere().into_iter().chain([live]) {
+        let act = set_mode("act", false);
+        for (command, pending) in [(start("act"), None), (follow_up(), Some(act.as_str()))] {
+            let plain = args(pick(bar, &settings, &command, pending, &[]));
+            let mut with = args(pick(bar, &settings, &command, pending, &[ON]));
+            assert!(marked(&with) && !marked(&plain));
+            with.pop();
+            assert_eq!(with, plain, "nothing else changes");
+            for vars in [
+                &[("VAYUN_NATIVE_LOCATOR", "0")][..],
+                &[ON, ("VAYUN_LOCATE", "off")],
+                &[ON, ("VAYUN_HOSTED_PICTURES", "0")],
+            ] {
+                assert!(
+                    !marked(&args(pick(bar, &settings, &command, pending, vars))),
+                    "{vars:?}"
+                );
+            }
+            // The words may have been dictated.
+            let voice = Settings {
+                mic_on: true,
+                ..settings.clone()
+            };
+            assert_eq!(args(pick(bar, &voice, &command, pending, &[ON])), plain);
+        }
+        for mode in ["guide", "dry"] {
+            assert!(!marked(&args(pick(bar, &settings, &start(mode), None, &[ON]))));
+        }
+        assert!(!marked(&args(pick(bar, &settings, &covered(), None, &[ON]))));
+        assert!(!marked(&args(pick(handoff, &settings, &start("act"), None, &[ON]))));
+        let private = Settings {
+            private_mode: true,
+            private_app: Some("Notes".into()),
+            ..settings
+        };
+        assert!(!marked(&args(pick(bar, &private, &start("act"), None, &[ON]))));
+    }
+}
+
+#[test]
 fn a_known_vision_model_gets_pictures_and_the_launcher_can_say_otherwise() {
     const NAME: &str = "VAYUN_LOCAL_VISUAL_AGENT";
     for (model, sees) in [("ollama/qwen3-vl:4b", true), ("lmstudio/llama3.2", false)] {
