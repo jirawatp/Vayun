@@ -43,11 +43,11 @@ impl Gate {
 
     /// Directly before the one call that changes something.
     pub(super) fn enter(&self, request: &Request) -> Result<()> {
-        request.check()?;
         self.0
             .compare_exchange(Self::OPEN, Self::ACTING, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| GONE)?;
-        request.sending()
+        // Stopped after all: nothing is on its way.
+        request.sending().inspect_err(|_| self.leave())
     }
 
     /// The call came back, whatever it said.

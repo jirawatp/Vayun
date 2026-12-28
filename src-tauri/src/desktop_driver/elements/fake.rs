@@ -57,6 +57,11 @@ impl Fake {
         self.0.lock().unwrap()
     }
 
+    /// Everybody who can still reach this window, threads included.
+    pub(super) fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     /// An enabled element at the end of `parent`.
     pub(super) fn add(
         &self,

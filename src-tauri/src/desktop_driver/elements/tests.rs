@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use std::{
     rc::Rc,
     sync::{mpsc, Arc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const APP: Hwnd = Hwnd(40);
@@ -230,7 +230,7 @@ fn an_element_keeps_its_number_and_no_number_is_used_twice() {
 fn a_password_is_never_read_or_set() {
     let mut bench = Bench::new();
     let secret = bench.fake.field("Password", "open sesame");
-    let unknown = bench.fake.field("Pin", "1234");
+    let unknown = bench.fake.field("Pin", "zulu");
     let shown = bench.fake.field("User", "ann");
     bench.fake.change(secret, |item| item.facts.password = Some(true));
     bench.fake.change(unknown, |item| item.facts.password = None);
@@ -253,7 +253,8 @@ fn a_password_is_never_read_or_set() {
         (&json!("ann"), &json!(["set_value"]))
     );
     assert_eq!(bench.fake.log(), [format!("text {shown}")]);
-    for text in ["sesame", "1234", "leaked"] {
+    // Words that cannot come up by chance in a random token.
+    for text in ["sesame", "zulu", "leaked"] {
         assert!(!list.to_string().contains(text));
     }
     for element in [1, 2] {
@@ -767,8 +768,15 @@ fn an_action_that_hangs_ends_the_driver_and_a_stop_before_it_sends_nothing() {
             "primitiveId": "element", "target": bench.target, "foreground": false}});
         let failure = bench.session.perform(Method::Execute, &params, &request).unwrap_err();
         stopper.join().unwrap();
-        // Now the program answers after all.
+        // Now the program answers after all. Wait until the thread that was
+        // left behind has ended: what it did not do by then it never does.
+        let holders = bench.fake.holders();
         drop(go);
+        let end = Instant::now() + 20 * SECOND;
+        while bench.fake.holders() >= holders {
+            assert!(Instant::now() < end, "the thread that was left behind still runs");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let clean = bench.finish(&operation);
         let retired = matches!(
             bench.list(all()),
@@ -777,7 +785,6 @@ fn an_action_that_hangs_ends_the_driver_and_a_stop_before_it_sends_nothing() {
                 ..
             })
         );
-        std::thread::sleep(Duration::from_millis(50));
         (failure.code, failure.effect, clean, retired, bench.fake.log())
     };
     assert_eq!(
@@ -802,7 +809,11 @@ fn a_request_that_gave_up_and_an_action_cannot_both_be_first() {
     gate.leave();
     assert!(!gate.close());
     clock.advance(SECOND);
-    assert!(Gate::default().enter(&request).is_err());
+    let late = clock.request(Duration::ZERO).0;
+    let gate = Gate::default();
+    assert!(gate.enter(&late).is_err());
+    assert_eq!(late.effect(), Effect::None);
+    assert!(!gate.close(), "nothing was sent, so nothing can still happen");
 }
 
 #[test]
@@ -811,10 +822,11 @@ fn threads_that_hang_are_not_collected_without_end() {
     let mut held = Vec::new();
     for _ in 0..4 {
         let (seen, go) = block(&bench.fake, "root");
-        held.push((seen, go));
+        held.push(go);
         let clock = bench.clock.clone();
         let late = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
+            // Any earlier, and the request would end without a thread.
+            seen.recv().unwrap();
             clock.advance(7 * SECOND);
         });
         assert_eq!(bench.list(all()).unwrap_err().code, Code::DeadlineExceeded);
