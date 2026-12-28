@@ -52,7 +52,9 @@ function Invoke-Case([hashtable]$How = @{}, [hashtable]$Change = @{}, [string[]]
         Set-Content (Join-Path $Fixture 'plan.json')
     $Start = [Diagnostics.ProcessStartInfo]::new($Shell)
     $Quote = { param($Text) "'" + $Text.Replace("'", "''") + "'" }
-    $Command = "& $(& $Quote $Script) -Program $(& $Quote $Shell) -First '-NoProfile', '-File', $(& $Quote $Fake) -Seconds $Seconds; exit `$LASTEXITCODE"
+    # The error as it is: PowerShell's own view of one breaks long lines at the width of the console.
+    $Command = "try { & $(& $Quote $Script) -Program $(& $Quote $Shell) -First '-NoProfile', '-File', $(& $Quote $Fake) -Seconds $Seconds } " +
+        "catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }; exit `$LASTEXITCODE"
     foreach ($Argument in '-NoProfile', '-NonInteractive', '-Command', $Command) { $Start.ArgumentList.Add($Argument) }
     $Start.RedirectStandardOutput = $true
     $Start.RedirectStandardError = $true
