@@ -171,7 +171,8 @@ impl<F: Fn(String)> Engine<F> {
             );
         }
         self.clear(task, "not_run", INTERRUPTED);
-        // The list was for the task as it was.
+        // The step and the yes to its looks were for the task as it was.
+        self.rest_walk(task);
         task.walk = None;
         self.steered(task, &words, true);
         task.paused || self.consent(task)
@@ -209,6 +210,8 @@ impl<F: Fn(String)> Engine<F> {
             "Recent actions can include typed text and the latest approved window image. Each read and input needs separate approval."
         } else if self.text_act() {
             "Recent actions can include typed text and short app captions. No screenshots or OCR. Each read and input needs separate approval."
+        } else if self.local_guide(task) {
+            "The steps shown and short app captions can go along. The next look needs separate approval. No input will be sent."
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
         };
@@ -217,7 +220,7 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn review_change(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         task.changes.consented();
-        let (guide, dry) = (self.local_guide(task), self.dry_plan());
+        let dry = self.dry_plan();
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
@@ -227,11 +230,6 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             // A correction or resume gets one freshly approved text request.
             // There is no observation to repeat and no operation to approve.
-            return self.plan(task, None, None, cancelled);
-        }
-        if guide {
-            planner.forget_steps();
-            (task.steps, task.guided) = (0, 0);
             return self.plan(task, None, None, cancelled);
         }
         // Replace the discarded proposal. Even an approved correction

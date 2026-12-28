@@ -9,7 +9,7 @@
 | Act | The agent does the task. It brings the app it works in to the front, so you see what it does. It tries to ask first before sending, deleting or paying. |
 | Background | As Act, with the same questions, but the app is left where it is and touching the mouse or keyboard does not pause it: you keep using the computer while it works. A step that needs the real mouse and keyboard, such as a click at a point on the screen, still asks first and brings its app forward, and while that step runs, touching the mouse or keyboard pauses it as in Act. |
 | Dry run | The agent plans and shows each step; nothing is clicked or typed. When it is done, **Run it for real** does the same request in Act mode. A follow-up has no such button. |
-| Guide | The agent shows you each step to do yourself. |
+| Guide | The agent shows you each step to do yourself, with a circle where it can tell the place. On Windows it names one step at a time and looks at the app again after each one ([how](#a-guide-on-windows)). |
 
 Choose the mode in the panel before you run a task; a task started by voice uses the mode chosen there. The app starts
 in the mode you last picked. A mode another agent sets, or **Run it for real**, lasts until the app closes. Background
@@ -47,6 +47,21 @@ click or keystroke*. With it on, every step that changes anything waits for you.
 
 For your first try, open an app with nothing sensitive in it. Before you allow a step that sends, pays or deletes, check
 the target and the content yourself.
+
+### A guide on Windows
+
+The first look at an app asks. That yes also covers up to 15 more looks at the same app within five minutes, one after
+each step you do, and the question says so. You do every click and type every word yourself: a guide sends no input, and
+using the mouse or keyboard does not pause it.
+
+- The step stands in the bar in the model's own words. A circle on the main screen shows the place, if the model could
+  tell it from the look. The circle goes when you scroll, press a key, click elsewhere or change the window, because the
+  place may be wrong by then. The words stay.
+- A click in the circle finishes a step that takes one click. For any other step press **Next** when you are done.
+- The next look waits until the app is in front again. An open menu cannot be looked at, so a step names the menu and
+  its entry together.
+- Pause, and a change of the request, end what the yes covers. The next look then asks again. A step that you leave
+  alone for ten minutes ends the guide.
 
 ## Change course mid-task
 

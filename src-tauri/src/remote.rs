@@ -227,6 +227,10 @@ fn remote_event(line: &str, own: impl Fn(&str) -> bool) -> Option<Value> {
     }
     let kind = event.get("type").and_then(Value::as_str)?;
     let task = event.get("task").and_then(Value::as_str)?;
+    // The step was sent before. This is its place on the screen, or that the person did it.
+    if kind == "guide" && event.contains_key("next") {
+        return None;
+    }
     // Native approval text describes the exact proposed input. Only the local
     // UI and the originating socket's private form may receive it.
     let sensitive = kind == "confirm"
@@ -826,6 +830,13 @@ mod tests {
             remote_view(line),
             Some(serde_json::json!({"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export, top right"}))
         );
+        // The same step again, with its circle or done, is for the bar.
+        for again in [r#""next":"guide-1""#, r#""next":"guide-1","acted":true"#] {
+            assert_eq!(
+                remote_view(&line.replace(r#""n":1"#, &format!(r#""n":1,{again}"#))),
+                None
+            );
+        }
     }
 
     #[test]

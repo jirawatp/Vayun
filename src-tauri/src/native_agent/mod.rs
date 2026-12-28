@@ -60,6 +60,7 @@ pub(crate) use planner::{preview_goal, visual_model};
 mod session;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;
+mod title;
 
 use crate::accessibility::Door;
 use crate::backend::{AgentBackend, Invocation};

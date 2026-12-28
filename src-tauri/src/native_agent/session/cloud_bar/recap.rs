@@ -240,7 +240,11 @@ fn a_follow_up_keeps_the_mode_of_the_turn_that_ended() {
                 assert_eq!(last["type"], "confirm");
                 let question = last["question"].as_str().unwrap();
                 assert!(question.contains("previous request and summary") && !question.contains("Ready"));
-                assert!(question.contains(if name == "dry" { "one dry run" } else { "16 steps" }));
+                assert!(question.contains(if name == "dry" {
+                    "one dry run"
+                } else {
+                    "one step at a time"
+                }));
                 e.accept(
                     json!({"dir":"command","type":"answer","task":"bar","allow":false,"id":last["id"]}),
                     &token,

@@ -291,19 +291,15 @@ fn a_guide_and_a_dry_run_keep_to_the_picked_app_and_send_no_input() {
             "--cloud-handoff" => [&["--cloud-handoff", GUIDE, PICTURES], &["--cloud-handoff", DRY]],
             _ => [&[REALTIME_HANDOFF, GUIDE, PICTURES], &[REALTIME_HANDOFF, DRY]],
         };
-        let guide = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+        let guide = json!({"app":"Notes","step":{"title":"Click File","x":1,"y":1}});
         let mut case = kind(kinds[0], model, private).case(vec![read("Notes"), guide], vec![Ok("Notes")]);
         let (ask, question) = case.start("guide");
         assert_eq!(question.contains(PRIVATE), private, "{question}");
-        assert!(question.contains("a picture of the window you approve") && question.contains("No input"));
+        assert!(question.contains("a picture of the app you approve") && question.contains("No input"));
         let (ask, question) = asked(&case.yes(&ask));
         assert!(question.contains("foreground window of Notes"), "{question}");
         let trace = case.yes(&ask);
-        assert_eq!(
-            trace.iter().filter(|event| event["type"] == "guide").count(),
-            2,
-            "{trace:?}"
-        );
+        assert_eq!(trace.last().unwrap()["title"], "Click File", "{trace:?}");
         assert_eq!(case.calls(), ["read"]);
         assert!(!case.engine.converses());
 

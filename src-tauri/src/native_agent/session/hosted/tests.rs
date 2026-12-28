@@ -110,9 +110,10 @@ fn each_mode_says_what_it_sends_where_and_to_whom() {
                     "separate approval",
                 ],
                 Mode::Guide => &[
-                    "16 steps",
-                    "Up to two",
-                    "one short app caption",
+                    "one step at a time",
+                    "Up to 40",
+                    "last 12 steps it showed",
+                    "short app captions",
                     "separate approval",
                     "input.",
                 ],
@@ -271,30 +272,43 @@ fn a_dry_run_shows_fixed_titles_and_never_opens_the_desktop() {
 
 #[cfg(all(windows, feature = "native-drive"))]
 #[test]
-fn a_guide_asks_before_its_read_and_shows_steps_only_for_a_fresh_one() {
+fn a_guide_asks_before_its_read_and_shows_a_step_only_after_one() {
     for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode == Mode::Guide) {
-        for scenario in ["valid", "no read", "expired", "paused", "private", "act"] {
+        for scenario in ["valid", "slow answer", "no read", "paused", "private", "act"] {
             let events = Events::default();
             let mut e = engine(launch(marker, mode, "deepseek/chosen", None), &events);
             let cancelled = token();
             let mut task = planning(&e, mode);
             if scenario != "no read" {
-                let age = if scenario == "expired" { FRESH } else { Duration::ZERO };
+                let age = if scenario == "slow answer" {
+                    FRESH
+                } else {
+                    Duration::ZERO
+                };
                 task.observation = Some(("Notes".into(), Instant::now() - age));
                 task.steps = 1;
+                task.walk = Some(Default::default());
             }
             task.paused = scenario == "paused";
             e.private = scenario == "private";
             if scenario == "act" {
                 task.mode = "act".into();
             }
-            let steps = vec!["Click File".into(), "Review the current window".into()];
-            assert!(!e.planned(&mut task, Ok(Turn::GuidePlan(steps)), &cancelled));
+            let step = planner::GuideStep {
+                title: "Click File".into(),
+                place: planner::Place::Point([3, 4]),
+                click: true,
+            };
+            // Nothing is sent, so an answer that took long is shown as well.
+            let shows = matches!(scenario, "valid" | "slow answer");
+            assert_eq!(
+                e.planned(&mut task, Ok(Turn::GuideStep(step)), &cancelled),
+                shows,
+                "{scenario}"
+            );
             let trace = events.take();
-            let shown = trace.iter().filter(|event| event["type"] == "guide").count();
-            assert_eq!(shown, if scenario == "valid" { 2 } else { 0 }, "{scenario}");
-            let end = if scenario == "valid" { "done" } else { "failed" };
-            assert_eq!(trace.last().unwrap()["type"], end, "{scenario}");
+            let end = if shows { "guide" } else { "failed" };
+            assert!(trace.iter().all(|event| event["type"] == end), "{scenario} {trace:?}");
             assert!(!e.has_driver());
         }
         let events = Events::default();
@@ -449,10 +463,11 @@ fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_cons
         let last = trace.last().unwrap();
         assert_eq!(last["type"], "confirm", "{trace:?}");
         let question = last["question"].as_str().unwrap();
-        assert_eq!(
-            question,
-            "Capture Notes for this step? Only a short text result goes to openai/chosen."
-        );
+        let capture = "Capture Notes for this step? Only a short text result goes to openai/chosen.";
+        assert!(question.starts_with(capture), "{question}");
+        // A yes to a look of a guide says what else it covers.
+        assert_eq!(question.len() == capture.len(), mode == Mode::Act, "{question}");
+        assert_eq!(question.contains("up to 15 more looks"), mode == Mode::Guide);
         assert!(trace.iter().all(|event| !event.to_string().contains("Diary")));
         assert!(!e.has_driver(), "a proposal opens no window");
 

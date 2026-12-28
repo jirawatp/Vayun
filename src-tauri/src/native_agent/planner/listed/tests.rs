@@ -278,15 +278,18 @@ fn a_model_without_lists_can_name_no_control() {
 }
 
 #[test]
-fn a_guide_reads_the_list_once_and_its_rules_say_so() {
+fn a_guide_gets_a_list_for_each_step_and_its_rules_say_so() {
     let mut planner = planner(&["--local-preview"]);
     planner.enable_guide();
     let (first, body) = step(&mut planner, None, read_notes());
     assert_eq!(action(first)["view"], "tree");
     assert!(!parts(&body).0.contains("caption"));
-    let steps = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
-    let (shown, body) = step(&mut planner, Some(FORM), steps);
-    assert!(matches!(shown, Ok(Turn::GuidePlan(steps)) if steps.len() == 2));
+    let next = json!({"app":"Notes","step":{"title":"Click Save","element":2}});
+    let (shown, body) = step(&mut planner, Some(FORM), next);
+    let Ok(Turn::GuideStep(shown)) = shown else {
+        panic!("no step")
+    };
+    assert_eq!((shown.title.as_str(), shown.place), ("Click Save", Place::Element(2)));
     let (rules, request) = parts(&body);
     // Every sentence about a caption has one about the list in its place.
     assert!(
@@ -294,6 +297,7 @@ fn a_guide_reads_the_list_once_and_its_rules_say_so() {
         "{rules}"
     );
     assert_eq!(request["window"], FORM);
+    assert_eq!(planner.step_followed().unwrap()["view"], "tree");
 }
 
 #[test]

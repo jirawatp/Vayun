@@ -165,10 +165,8 @@ fn the_rules_fit_what_the_request_brings() {
     assert_eq!(points.len() - GRID.len(), pixels.len() - PIXELS.len());
     let first = rules(Some(false), false);
     assert!(first.contains("propose a read with") && first != guide::START);
-    let steps = rules(Some(true), false);
-    for (caption, picture) in GUIDED {
-        assert!(guide::RULES.contains(caption), "{caption}");
-        assert!(steps.contains(picture) && !steps.contains(caption), "{picture}");
+    for (scaled, how) in [(false, PIXELS), (true, GRID)] {
+        assert_eq!(rules(Some(true), scaled), guide::rules(guide::Evidence::Picture(how)));
     }
     assert!(!pixels.contains(RULES));
 }

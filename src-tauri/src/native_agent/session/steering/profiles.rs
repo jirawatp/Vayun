@@ -71,7 +71,7 @@ fn profiles() -> Vec<Profile> {
             &["--cloud-handoff", hosted::GUIDE],
             paid,
             "guide",
-            &["Reading the window needs separate approval"],
+            &["Reading the app needs separate approval"],
         ),
     ];
     if !FINAL {
@@ -91,13 +91,7 @@ fn profiles() -> Vec<Profile> {
             &["Only the selected Private app is used"],
         ),
         of(From::Text, &["--handoff-text"], local, "act", &["No images or OCR"]),
-        of(
-            From::Text,
-            &["--handoff-text"],
-            local,
-            "guide",
-            &["without sending input"],
-        ),
+        of(From::Text, &["--handoff-text"], local, "guide", &["one step at a time"]),
         of(From::PrivateText, &["--handoff-text"], local, "act", kept),
         of(From::PrivateText, &["--handoff-text"], local, "guide", kept),
         of(

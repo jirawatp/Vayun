@@ -228,7 +228,8 @@ switches unset. Enable pause on input and disable voice, microphone,
 spoken approvals, early start, Private mode and background input.
 [Guide and Act](rust-migration.md#windows-mcp-handoff) can share short
 foreground window captions after approval. No image or OCR goes to the
-model. Guide shows suggestions without sending input. Act asks before
+model. Guide names one step at a time for the person to do, looks again after each
+and sends no input ([more](using.md#a-guide-on-windows)). Act asks before
 each input. Start a new request for another task. Saved bar notes and
 previous turns stay out of this worker. Cloud Handoff remains experimental.
 In the isolated native build Guide and Act share

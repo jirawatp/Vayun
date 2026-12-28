@@ -558,9 +558,11 @@ function nextGuide(state: OverlayState): OverlayState {
 }
 
 function addGuide(state: OverlayState, mark: GuideMark): OverlayState {
-  if (mark.next !== undefined && state.guides[mark.n - 1] !== undefined) return followGuide(state, mark);
+  if (mark.next !== undefined && state.guides.some((shown) => shown.n === mark.n)) return followGuide(state, mark);
   const guides = [...state.guides, mark];
-  return { ...state, phase: "guiding", guides, guide: guides[state.guideIndex] ?? mark };
+  // The agent names one step at a time: this one follows the step that the person did.
+  const guideIndex = state.guides[state.guideIndex]?.acted === true ? state.guideIndex + 1 : state.guideIndex;
+  return { ...state, phase: "guiding", guides, guideIndex, guide: guides[guideIndex] ?? mark };
 }
 
 /**
@@ -568,7 +570,8 @@ function addGuide(state: OverlayState, mark: GuideMark): OverlayState {
  * on when the person did the step. It never goes back to a step the person has left.
  */
 function followGuide(state: OverlayState, mark: GuideMark): OverlayState {
-  const at = mark.n - 1;
+  // After a change of the task the first step here is not number one.
+  const at = state.guides.findIndex((shown) => shown.n === mark.n);
   const guides = state.guides.map((shown, index) => (index === at ? mark : shown));
   const guideIndex = mark.acted === true ? Math.max(state.guideIndex, at) : state.guideIndex;
   // A hold keeps the screen as it is until "resumed".
@@ -583,7 +586,8 @@ export function guideAnswer(state: OverlayState): string | null {
 }
 
 function finish(state: OverlayState, summary: string): OverlayState {
-  if (state.phase === "guiding") return { ...state, message: summary };
+  // A step the person has yet to do stays on screen.
+  if (state.phase === "guiding" && state.guide?.acted !== true) return { ...state, message: summary };
   return { ...state, phase: "done", fresh: true, message: summary, detail: "", guide: null, confirm: null };
 }
 

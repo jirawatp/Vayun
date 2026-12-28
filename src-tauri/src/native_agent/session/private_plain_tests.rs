@@ -183,7 +183,7 @@ fn plan(body: &Value) -> Vec<u8> {
         json!({"action":{"version":1,"kind":"read","app":APP}})
     } else if rules.contains("Guide the user") {
         assert_eq!(data["recent_steps"][0]["feedback"], "Caption");
-        json!({"app":APP,"guide":[{"kind":"click","target":"File"}]})
+        json!({"app":APP,"step":{"title":"Click File"}})
     } else {
         assert_eq!(data["recent_steps"][0]["feedback"], "Caption");
         json!({"action":{"version":1,"kind":"click","app":APP,"x":3,"y":4}})
@@ -233,11 +233,16 @@ fn a_confined_text_task_asks_for_its_read_and_then_for_its_next_step() {
             if op.data["view"] == "image" && op.data["app"] == APP && op.stream.is_none()));
         task.observation = Some((APP.to_owned(), Instant::now()));
         task.steps = 1;
-        assert_eq!(e.plan(&mut task, Some("Caption"), None, &flag), mode == "act");
+        task.walk = (mode == "guide").then(Default::default);
+        assert!(e.plan(&mut task, Some("Caption"), None, &flag));
         let next = events.take();
         if mode == "guide" {
-            assert_eq!(next.iter().filter(|event| event["type"] == "guide").count(), 1);
-            assert_eq!(next.last().unwrap()["type"], "done");
+            let shown = next.last().unwrap();
+            assert_eq!(
+                (&shown["type"], &shown["title"]),
+                (&json!("guide"), &json!("Click File"))
+            );
+            assert!(next.iter().all(|event| event["type"] != "confirm"));
         } else {
             let click = next.last().unwrap();
             assert_eq!(click["type"], "confirm", "{click}");

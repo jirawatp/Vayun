@@ -123,9 +123,8 @@ In this package the following restrictions apply.
 - The local bar offers foreground Act, Guide preview and Dry. [Selection](#choosing-a-worker-in-the-isolated-build)
   reads the saved settings and says why a task has no worker. Act gets
   pictures when the local model is known to accept images. Each read and
-  input has a separate confirmation. Local Guide can display up to 16
-  suggestions after one approved caption, and circle the next control after
-  a separate question. It cannot send input.
+  input has a separate confirmation. [Guide](#first-look-and-guide-on-the-local-windows-bar) names one step at a
+  time, circles its place and looks again after each. It cannot send input.
   The experimental cloud Handoff flag remains off by default.
   [Private tasks](#private-visual-tasks-and-classic-on-windows) follow the
   saved Private mode. Classic still needs its own variable and a fresh request.
@@ -252,7 +251,7 @@ that Windows recognizes in the picture, and the list says so.
 | The check | Vayun proposes a new read after each input. If a background window then gives nothing, the task ends. |
 
 A list goes with one request and is not kept. The record of a step names the control and its place, not its number.
-Guide reads one list and shows up to 16 suggestions. Notes, checked plans and drags are not part of this.
+Guide reads a list before each step it names. Notes, checked plans and drags are not part of this.
 
 - `VAYUN_LOCAL_VISUAL_AGENT=0`, `VAYUN_NATIVE_HANDOFF_VISUAL=0` and `VAYUN_HOSTED_PICTURES=0` keep the model to short
   captions, as before. In the background, where a caption is not enough, such a task does not start.
@@ -801,7 +800,7 @@ explicit `VAYUN_LOCAL_VISUAL_AGENT` keeps its own Act selection.
 The worker asks before sharing the task. It sends short captions to
 the model after approved reads. It cannot verify a visible button from
 its caption. In the isolated build it sends [the controls of the window](#work-without-pictures) instead. Act can request individual inputs with separate approvals.
-Guide displays up to 16 suggestions without sending input. The
+Guide names one step at a time without sending input. The
 [single suggestion preview](#local-preview-from-the-windows-overlay)
 is still available separately. A typed follow-up must select the same
 foreground mode again on the same task, worker and model. Changing
@@ -918,14 +917,15 @@ The native task planners of the Windows build port `first_look.py` and part of `
 A [matcher](../src-tauri/src/native_agent/planner/first_look.rs) compares the request with the display
 names of running apps, from a short-lived driver session without input that has 5 seconds.
 One named app gives a proposed read before the first model request, through the ordinary approval. It counts
-as one of the task's 40 turns, and as the one read of a Guide. The driver reports other names of an app and its number
+as one of the task's 40 turns, and in a Guide as the first of the looks its question names. The driver reports other names of an app and its number
 of windows too, but this list has display names only. So a second name of an app is not matched, and an app
 without a window can be proposed. The read then fails as a model's own would. When the local
 [search of a window](#local-visual-act-on-windows) is offered, that comes first and there is no first look.
 
 A native read looks the app up again each time, so a restarted app needs no refresh. A read that finds
 its window gone, after an earlier read worked, tells the model so and lets it ask again.
-Private, Background and Guide tasks end there, as they did.
+Private and Background tasks end there, as they did. A Guide waits with the step on screen until the app is in front
+again.
 
 ### Response language on the Windows bar
 
@@ -1112,7 +1112,7 @@ Ollama or LM Studio task model. For a Private task a hosted model works as well.
   Private selection before returning it. Each input needs a fresh
   observation, its own approval and a separately approved verification.
   Act shares approved pictures with a model that accepts images and the
-  [controls as text](#work-without-pictures) with any other. Guide shares one such list and sends no input. A hosted
+  [controls as text](#work-without-pictures) with any other. Guide shares such a list for each step and sends no input. A hosted
   model that accepts images gets a picture in Guide too.
   Dry run looks at no window. Changing the scope, the mode or an input
   setting retires the task. A change of the request in mid-task keeps the
@@ -1143,23 +1143,25 @@ then asks separately to read the window. The proposed read consumes
 one step even when no model call was needed to propose it. A miss uses
 the usual model request. The image must still pass the Private checks.
 
-In the isolated package, a typed Guide request on the standard local
-bar can ask Ollama or LM Studio for one read of the window's controls and then for a
-list of 1 to 16 suggestions. Only the same app can receive suggestions.
-The validator checks the entire list before displaying it. Click targets
-use a fixed vocabulary of common English and Thai control names. Other
-suggestions use generic labels. Captions cannot establish a control's
-position, so the list itself has no marks. If it names a control, the
-bar asks once more whether Vayun may follow along in that app for up to
-five minutes. It then looks at the window on this PC, circles the next
-control and goes to the next step when the user clicks in the circle.
-The circle needs the exact name as one label of its own, once in the
-window, on the main screen. A window that another one covers is not
-read, so an entry of an open classic menu gets no circle. **Next** in the
-bar is there for every step, and is the only way past one without a named
-control. The user still performs all the steps.
-A new task or follow-up needs fresh consent. Classic, MCP Guide, Dry
-and Act keep their own policies.
+A Guide goes on step by step, as with Python, with local, hosted and realtime models, from the bar and for an
+MCP client. The model proposes a read, and after an approved look it answers with one step:
+
+| Part of the answer | What Vayun does with it |
+| --- | --- |
+| `title` | Shows the model's own words after cleaning them: one line, at most 160 characters, no control or direction marks, keys taken out. The user's language applies as for any answer. |
+| `x` and `y`, for a model with pictures | A point in the approved picture. It becomes a circle at that place of the main screen. |
+| `element`, for a model with a list | A number of the latest list. The circle goes around that control or line. |
+| `target`, for a model with captions only | A name. Vayun looks for exactly that name as one label of its own, once in the window, with one more picture that stays on this PC. |
+| `kind` | Says whether one click finishes the step. Then a click in the circle counts as done. |
+
+No answer of a Guide can become an input. A place outside the look, on another screen or in a window that has moved
+since gives no circle, and the words stay. After **Next** or the click, Vayun waits a moment and looks at the same app
+again, while it is in front. One yes covers up to 16 looks within five minutes, and the question says so. The
+person's own mouse and keyboard neither pause the guide nor cut a look. Pause, a change of the request and another
+app need a new yes. The requests count toward the usual 40, and the time at a step does not count toward the
+task's. A step left alone for ten minutes ends the guide. An open menu cannot be looked at, so the
+model names a menu and its entry in one step. A step has no known end, so the bar shows its number without a total.
+A new task or follow-up needs fresh consent. Classic keeps its single suggestion.
 
 ### Directed background input on Windows
 

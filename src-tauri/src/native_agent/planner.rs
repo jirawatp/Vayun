@@ -8,7 +8,7 @@ mod first_look;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) use first_look::current_window;
 mod guide;
-pub(super) use guide::control as guided_control;
+pub(super) use guide::{Place, Step as GuideStep};
 mod hold;
 pub(super) use hold::Resumed;
 pub(crate) mod language;
@@ -97,7 +97,7 @@ pub(super) enum Turn {
     Tool(tools::Proposal),
     Action(Value),
     DryPlan(Vec<String>),
-    GuidePlan(Vec<String>),
+    GuideStep(guide::Step),
     Batch(crate::mcp_native::VisualBatch),
     // Local queue state only, never a model response or driver operation.
     Waiting,
@@ -172,7 +172,9 @@ impl Expect {
             Self::Listed => proposal_with(content, listed::valid),
             Self::Dry(app) => dry::decode(content, app.as_deref()),
             Self::Guide(None) => proposal_with(content, |action| action["kind"] == "read" && valid_action(action)),
-            Self::Guide(Some(app)) => guide::decode(content, app).or_else(|| proposal_with(content, |_| false)),
+            Self::Guide(Some(app)) => {
+                guide::decode(content, app, guide::no_point).or_else(|| proposal_with(content, |_| false))
+            }
             #[cfg(all(windows, feature = "native-runtime"))]
             Self::Picture(seen) => seen.read(content),
         }
@@ -540,7 +542,7 @@ impl Planner {
         self.conversation.private_app = Some(app.into());
     }
 
-    /// One optional read and then steps to show. The session enables it from the worker's own mode.
+    /// Reads of one app, with a step for the person after each. The session enables it from the worker's own mode.
     pub(super) fn enable_guide(&mut self) {
         self.guide = !self.dry
             && !self.visual
@@ -806,9 +808,10 @@ impl Planner {
                 _ => return Err(READ_FIRST),
             };
             let rules = match app {
-                _ if c.lists => self.listed_guide().into(),
-                Some(_) => std::borrow::Cow::Borrowed(guide::RULES),
-                None => guide::START.into(),
+                Some(_) if c.lists => guide::rules(guide::Evidence::List).into(),
+                Some(_) => guide::rules(guide::Evidence::Caption).into(),
+                None if c.lists => guide::START.replace("propose a caption read", "propose a read").into(),
+                None => std::borrow::Cow::Borrowed(guide::START),
             };
             let rules = match c.private_app {
                 Some(_) => format!("{rules}{PRIVATE}").into(),
@@ -935,8 +938,8 @@ impl Planner {
         if let Some(app) = self.conversation.private_app.as_deref() {
             match &turn {
                 Turn::Done(_) => {}
-                // Steps come from the caption of this app alone.
-                Turn::GuidePlan(_) if self.guide => {}
+                // The words of a step come from a look at this app alone.
+                Turn::GuideStep(_) if self.guide => {}
                 // Titles of kinds of steps. Each step was for this app.
                 Turn::DryPlan(_) if self.dry => {}
                 Turn::Action(action) if super::private_drive::allowed(app, action) => {}
@@ -967,12 +970,18 @@ impl Planner {
         }
         if self.guide {
             match &turn {
-                Turn::GuidePlan(steps) if (1..=16).contains(&steps.len()) && feedback.is_some() => return Ok(turn),
+                Turn::GuideStep(step) if feedback.is_some() => {
+                    let read = self.conversation.history.back().ok_or(READ_FIRST)?;
+                    let app = read["action"]["app"].as_str().ok_or(INVALID)?.to_owned();
+                    self.conversation.showed(&app, &step.title);
+                    self.remaining = remaining - 1;
+                    return Ok(turn);
+                }
                 Turn::Done(_) => {}
                 Turn::Action(action) if feedback.is_none() && action["kind"] == "read" && valid_action(action) => {}
                 _ => return Err(INVALID),
             }
-        } else if matches!(turn, Turn::GuidePlan(_)) {
+        } else if matches!(turn, Turn::GuideStep(_)) {
             return Err(INVALID);
         }
         if self.dry {
@@ -1271,10 +1280,10 @@ fn instructions(rules: &str, recap: bool, notes: bool, reply: Option<&'static st
     let context = if recap { RECAP_RULES } else { "" };
     match reply {
         Some(language::LATIN) => Value::String(format!(
-            "{rules}{context}{preferences}\nThe goal is not written in Chinese, Japanese or Korean. Write the final done message in the language of the goal. Keep JSON keys, app names and literal input unchanged."
+            "{rules}{context}{preferences}\nThe goal is not written in Chinese, Japanese or Korean. Write every title and the final done message in the language of the goal. Keep JSON keys, app names and literal input unchanged."
         )),
         Some(name) => Value::String(format!(
-            "{rules}{context}{preferences}\nWrite the final done message in {name}. Keep JSON keys, app names and literal input unchanged."
+            "{rules}{context}{preferences}\nWrite every title and the final done message in {name}. Keep JSON keys, app names and literal input unchanged."
         )),
         None if recap || notes => Value::String(format!("{rules}{context}{preferences}")),
         None => rules.into(),

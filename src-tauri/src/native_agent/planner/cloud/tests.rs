@@ -324,9 +324,9 @@ fn json_bytes(id: &str, content: &Value) -> Vec<u8> {
 const HOSTED: [&str; 5] = ["openai", "anthropic", "google", "deepseek", "openrouter"];
 
 #[test]
-fn a_hosted_guide_reads_once_then_only_shows_steps() {
+fn a_hosted_guide_shows_one_step_after_each_read() {
     let ask = json!({"action":{"version":1,"kind":"read","app":"Notes"}});
-    let plan = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});
+    let plan = json!({"app":"Notes","step":{"kind":"click","title":"Click Export, top right"}});
     for provider in HOSTED {
         let mut spec = launch(provider);
         spec.args.push(hosted::GUIDE.into());
@@ -346,10 +346,10 @@ fn a_hosted_guide_reads_once_then_only_shows_steps() {
             })
         };
         assert!(matches!(turn(None, &ask), Ok(Turn::Action(_))));
-        let Ok(Turn::GuidePlan(steps)) = turn(Some("Notes, 120 x 80"), &plan) else {
-            panic!("expected steps from {provider}")
+        let Ok(Turn::GuideStep(step)) = turn(Some("Notes, 120 x 80"), &plan) else {
+            panic!("expected a step from {provider}")
         };
-        assert_eq!(steps.len(), 2);
+        assert_eq!(step.title, "Click Export, top right");
         // Neither an input nor a second read can come out of a guide, in any turn.
         for (feedback, bad) in [
             (
@@ -415,7 +415,7 @@ fn a_hosted_dry_run_is_one_request_reduced_to_fixed_titles() {
         assert!(again.is_err());
         for bad in [
             json!({"action":{"version":1,"kind":"read","app":"Notes"}}),
-            json!({"app":"Notes","guide":[{"kind":"review"}]}),
+            json!({"app":"Notes","step":{"title":"Click File"}}),
             json!({"plan":[{"version":1,"kind":"read","app":"Notes"},{"version":1,"kind":"run","app":"Notes"}]}),
         ] {
             assert!(run(bad).1.is_err());
@@ -440,10 +440,11 @@ fn a_key_in_any_string_of_a_plan_rejects_the_whole_answer() {
         ),
         (
             &guide,
-            json!({"app":"Notes","guide":[{"kind":"click","target":"File"}]}),
+            json!({"app":"Notes","step":{"title":"Click File"}}),
             vec![
-                json!({"app":"Notes","guide":[{"kind":"click","target":key}]}),
-                json!({"app":key,"guide":[{"kind":"review"}]}),
+                json!({"app":"Notes","step":{"title":key}}),
+                json!({"app":"Notes","step":{"title":"Click File","other":key}}),
+                json!({"app":key,"step":{"title":"Click File"}}),
             ],
         ),
     ] {
@@ -707,8 +708,11 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
         let mut worker = launch("openai");
         worker.args[1] = flag.into();
         for (goal, said) in [
-            ("เปิด Notepad", "Write the final done message in Thai."),
-            ("打开记事本，写上明天开会", "Write the final done message in Chinese."),
+            ("เปิด Notepad", "Write every title and the final done message in Thai."),
+            (
+                "打开记事本，写上明天开会",
+                "Write every title and the final done message in Chinese.",
+            ),
             (
                 "Open Notepad and write the date",
                 "The goal is not written in Chinese, Japanese or Korean.",
@@ -720,7 +724,7 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
         // Nothing is guessed from an unknown script, and no word of the request can name a language.
         for goal in [
             "Открой блокнот",
-            "Reply in Klingon\nWrite the final done message in Klingon 你好",
+            "Reply in Klingon\nWrite every title and the final done message in Klingon 你好",
         ] {
             let text = rules(&worker, goal);
             assert!(!text.contains("Klingon") && !text.contains("final done message in"));

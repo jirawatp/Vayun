@@ -244,7 +244,7 @@ names the provider and model, how the request travels, and what may be sent:
 | Mode | What the approval allows | On the desktop |
 | --- | --- | --- |
 | Act | Up to 40 requests. Each can hold the task, the last 12 actions with typed text and coordinates, and short app captions, at most 16 KiB of history, and one picture of the window you approved last, or [its text](#text-of-a-window-for-models-without-pictures). | Each read and each input has its own approval. |
-| Guide | Up to three requests with the task, one short app caption and one picture of the window you approved, or its text. | One read, with its own approval. No input. |
+| Guide | Up to 40 requests. Each can hold the task, the last 12 steps it showed, short app captions, and one picture of the window you approved, or its text, the latest one only. | One approval covers up to 16 reads of one app window within five minutes, one after each step you do. The question says so. No input. |
 | Dry run | One request with the text of the task. | Nothing is read and nothing is sent. |
 
 No mode sends the whole screen. Text of a window goes only to a model that gets no pictures. The instructions and the chosen reply
@@ -431,7 +431,7 @@ ask the server what the model can do.
 In Private mode the local service gets the task. For Act and Guide it also
 gets the name of the picked app. Act adds approved pictures or the
 [text](#text-of-a-window-for-models-without-pictures) of windows of that app and recent actions with typed text. Guide
-adds one such text. A dry run adds the name of the app. A follow-up can include the previous request
+adds such texts and the steps it showed. A dry run adds the name of the app. A follow-up can include the previous request
 and summary after a new question that names the app. An MCP `run_task` in Act
 or Guide sends the task, the app name, the approved text of windows of that app and, for
 Act, recent actions with typed text. It sends no picture of a window in front. Its questions appear
@@ -445,21 +445,24 @@ permission.
 In the isolated Windows package a Private request can propose an image
 read before the first model call using only the saved app name and
 request. The user must approve both model access and the read. Local
-Guide can send one approved [text of a window](#text-of-a-window-for-models-without-pictures) to the selected local
-model to prepare up to 16 display-only suggestions. This route sends no pixels
+Guide sends an approved [text of a window](#text-of-a-window-for-models-without-pictures) to the selected local
+model before each step it names. This route sends no pixels
 to the model and cannot type or click for the user.
 
-When a suggestion names a common control, Vayun asks whether it may
-follow along. Without a yes only the list is shown. With one, for up to
-five minutes, Vayun takes pictures of that app's window while it is in
-front and reads their text with Windows on this PC. It looks for the
-next control, draws a circle around it, and watches where the pointer is
-and whether a mouse button was pressed to see when you click there. It
-does not read which keys you press. The pictures, their text and the
-places stay in memory, are dropped after each look and are not sent to
-the model, to another program or to a file. A circle goes when the
-window, your input or 15 seconds may have made its place wrong. Pause
-ends the looking, and going on asks again. No input is sent.
+<a id="looks-of-a-guide"></a>
+In a guide of the native Windows build, with any model, one yes covers up to 16 looks at one app within five minutes:
+the first one, and one after each step you do. The question says the number, the time, the app, what each look sends and
+to whom. Every look is the usual approved read, so a hosted model that takes pictures gets a new picture of that window
+each time. Vayun takes a look only while the app is in front. Another app, a pause or a change of the request needs a
+new yes. The model's own words for a step are shown on this PC, and an MCP client that asked for the guide gets them as
+the title of the step. It never gets the place.
+
+The circle comes from that same look: the point or the numbered control that the model named. Without a picture or a
+list, in the builds where the model gets captions only, Vayun takes one more picture of the window for it and reads its
+text with Windows on this PC, and the question says that too. While a step is on screen Vayun watches where the pointer
+is and whether a mouse button was pressed, to see when you click in the circle. It does not read which keys you press.
+These pictures, their text and the places stay in memory, are dropped after each look and are not sent to
+the model, to another program or to a file. No input is sent.
 
 A foreground visual plan can compare a small region of two separately
 approved OCR frames in memory. Only the RGB pixels within 12 pixels of
@@ -610,9 +613,9 @@ credential or file. Use `VAYUN_NATIVE_HANDOFF=0` to keep the prior route.
 
 Eligible Windows [typed Act and Guide](rust-migration.md#local-text-on-windows)
 and MCP Handoff tasks can use the same local endpoints. The worker asks
-before sending the goal. Guide can make two requests with one approved
-window caption and only displays suggestions. Act can send up to 40
-requests including short captions and up to 12 recent actions with typed
+before sending the goal. Guide can make up to 40 requests with the last 12 steps it
+showed and window captions, whose reads are approved [as described above](#looks-of-a-guide), and only shows
+steps. Act can send up to 40 requests including short captions and up to 12 recent actions with typed
 text. A read can capture a foreground window locally. The image does not go
 to the model. In the build without Python the
 [text of the window](#text-of-a-window-for-models-without-pictures) goes there instead of a caption. Each read and input needs its own approval.

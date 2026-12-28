@@ -113,7 +113,7 @@ fn guide_and_dry_answers_use_the_same_decoders_as_other_hosted_models() {
     let body = |goal: &str| Conversation::new(goal).unwrap().request(MODEL, None).unwrap();
     let mut budget = Budget::new(1.0);
     let plan = said(r#"{"plan":[{"version":1,"kind":"read","app":"A"},{"version":1,"kind":"read","app":"B"}]}"#);
-    let steps = said(r#"{"app":"A","guide":[{"kind":"click","target":"File"},{"kind":"review"}]}"#);
+    let steps = said(r#"{"app":"A","step":{"kind":"click","title":"Click File","x":1,"y":2}}"#);
     let dry = with(
         Request::Dry(body("Plan it"), None),
         Endpoint::gemini(),
@@ -140,11 +140,10 @@ fn guide_and_dry_answers_use_the_same_decoders_as_other_hosted_models() {
         None,
     );
     assert!(read.result.is_err(), "a dry run cannot ask for the desktop");
-    let shown = [dry.result, guide.result].map(|result| match result {
-        Ok(Turn::DryPlan(steps) | Turn::GuidePlan(steps)) => steps.len(),
-        _ => 0,
-    });
-    assert_eq!(shown, [2, 2]);
+    assert!(matches!(dry.result, Ok(Turn::DryPlan(steps)) if steps.len() == 2));
+    // Without a picture a point means nothing.
+    assert!(matches!(guide.result, Ok(Turn::GuideStep(step))
+        if step.title == "Click File" && step.place == super::super::super::Place::Unknown));
 }
 
 #[test]

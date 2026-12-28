@@ -48,11 +48,11 @@ export type AgentEvent =
       h: number;
       label: string;
       /**
-       * The agent follows along. The event then stands for step `n` that is already in the list, its place is in the
+       * The agent follows along. The event then stands for step `n` that is already on screen, its place is in the
        * pixels of the main screen, and an `answer` to this id says the person is done with the step.
        */
       next?: string;
-      /** The agent saw the person do step `n`: the list goes on by itself. */
+      /** The person did step `n`: the guide goes on by itself, or with the step that the agent names next. */
       acted?: true;
     }
   /**
