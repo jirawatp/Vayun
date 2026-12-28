@@ -1183,7 +1183,7 @@ fn unexecuted(step: &Value) -> bool {
         && (valid_action(action) || visual::gesture(action) || step["local_input"] == true || local_check)
 }
 
-/// A step as the model wrote it. A realtime model points on a grid, not in pixels.
+/// A step as the model wrote it. Its points may be on a grid or in a smaller picture, not in the window's pixels.
 fn told(step: &Value) -> Value {
     let mut step = step.clone();
     let points = step.as_object_mut().and_then(|fields| fields.remove("grid"));

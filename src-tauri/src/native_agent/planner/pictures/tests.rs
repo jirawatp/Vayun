@@ -64,6 +64,42 @@ fn a_point_of_the_grid_is_the_pixel_that_python_takes() {
 }
 
 #[test]
+fn a_picture_has_the_size_that_a_scaling_server_would_make_it() {
+    // The examples of the provider's guide to coordinates. Its rounding ends one pixel lower at 2000x1500, and
+    // 1270x952 has as many patches.
+    for (window, sent) in [
+        ([1075, 1520], [924, 1307]),
+        ([1920, 1080], [1456, 819]),
+        ([2000, 1500], [1270, 952]),
+        ([3840, 2160], [1456, 819]),
+        ([1092, 1092], [1092, 1092]),
+        ([1280, 720], [1280, 720]),
+        ([1, 1], [1, 1]),
+    ] {
+        assert_eq!(unscaled(window), sent);
+    }
+    // Every size that the driver can give, and each of them fits.
+    for longer in [1000, 1137, 1279, 1280] {
+        for other in (1..=1280).step_by(13) {
+            for window in [[longer, other], [other, longer]] {
+                let sent @ [width, height] = unscaled(window);
+                assert!(width.div_ceil(28) * height.div_ceil(28) <= 1568, "{window:?}");
+                let points = Points::Scaled(Map { source: window, sent });
+                for axis in [0, 1] {
+                    let end = u64::from(sent[axis]) - 1;
+                    for at in [0, 1.min(end), end / 3, end] {
+                        let there = points.there(at, axis).unwrap();
+                        assert!(there < u64::from(window[axis]));
+                        assert_eq!(points.back(there, axis), Some(at), "{at} in {window:?}");
+                    }
+                    assert_eq!(points.there(end + 1, axis), None);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_realtime_answer_is_moved_to_the_window_and_never_clamped() {
     let mut planner = realtime_planner(crate::brain::Brain::QwenOmni);
     let request = after_read(&mut planner, window([1280, 800]));
@@ -333,6 +369,8 @@ fn a_background_task_gets_its_own_rules_in_the_points_its_model_gives() {
             let rules = system(&shown.body);
             assert!(rules.contains("background app") && !rules.contains("run_plan") && !rules.contains("Private mode"));
             assert_eq!(rules.contains(GRID), points, "{flag}");
+            // An editor's caption is dropped, so nothing else tells its model the size.
+            assert_eq!(rules.contains("The image is 90x60 pixels."), !points, "{flag}");
             assert_eq!(
                 rules.contains("pixels inside") || rules.contains("integer window pixels"),
                 !points

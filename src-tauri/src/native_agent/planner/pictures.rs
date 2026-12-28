@@ -7,7 +7,7 @@ use super::{
     AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, INVALID, LOCAL, READ_FIRST, STOPPED,
 };
 use crate::native_agent::hosted;
-use crate::picture::{encode, Recipe, Refused, Source};
+use crate::picture::{encode, Fit, Map, Recipe, Refused, Source};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 use std::{
@@ -76,13 +76,71 @@ struct Found {
     refused: bool,
 }
 
+/// Anthropic's server makes a larger picture smaller by itself, and the model's points are then pixels of that one,
+/// as its guide to coordinates in pictures says. These limits hold for every one of its models.
+const ANTHROPIC_EDGE: u32 = 1568;
+const ANTHROPIC_PATCHES: u32 = 1568;
+const PATCH: u32 = 28;
+
+/// The size a picture must have so that this server never scales it.
+fn unscaled(size: [u32; 2]) -> [u32; 2] {
+    let fits = |[width, height]: [u32; 2]| {
+        width.max(height).next_multiple_of(PATCH) <= ANTHROPIC_EDGE
+            && width.div_ceil(PATCH) * height.div_ceil(PATCH) <= ANTHROPIC_PATCHES
+    };
+    if fits(size) {
+        return size;
+    }
+    let longest = size[0].max(size[1]).min(ANTHROPIC_EDGE);
+    let mut smaller = (1..=longest).rev().map(|edge| Fit::Longest(edge).size(size));
+    smaller.find(|size| fits(*size)).unwrap_or(size)
+}
+
+/// What the numbers of a point count, for a window's picture as the driver took it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Points {
+    Pixels,
+    /// Realtime models point on a grid of 0 to 1000, as in live_brain.py.
+    Grid([u32; 2]),
+    /// Pixels of the smaller picture that was sent.
+    Scaled(Map),
+}
+
+impl Points {
+    /// The window picture's pixel. None outside the picture: the model then meant something else.
+    fn there(self, at: u64, axis: usize) -> Option<u64> {
+        match self {
+            Self::Pixels => Some(at),
+            Self::Grid(size) => (at <= 1000).then(|| pixel(at, size[axis])),
+            Self::Scaled(map) => along(axis, at, |point| map.to_source(point)),
+        }
+    }
+
+    /// The point that `there` brings to this pixel.
+    fn back(self, at: u64, axis: usize) -> Option<u64> {
+        match self {
+            Self::Pixels => Some(at),
+            Self::Grid(size) => Some(grid(at, size[axis])),
+            Self::Scaled(map) => along(axis, at, |point| map.to_sent(point)),
+        }
+    }
+}
+
+fn along(axis: usize, at: u64, map: impl FnOnce([u32; 2]) -> Option<[u32; 2]>) -> Option<u64> {
+    let mut point = [0; 2];
+    point[axis] = u32::try_from(at).ok()?;
+    Some(map(point)?[axis].into())
+}
+
 pub(super) struct Sight {
     on: bool,
-    /// Realtime models point on a grid of 0 to 1000, as in live_brain.py.
     grid: bool,
+    /// The model is Anthropic's own, also behind a router.
+    anthropic: bool,
     compact: bool,
     name: String,
     size: Option<[u32; 2]>,
+    points: Points,
     found: Rc<Cell<Found>>,
 }
 
@@ -91,9 +149,16 @@ impl Sight {
         Self {
             on: takes(launch),
             grid: hosted::worker(launch).is_some_and(|worker| worker.origin.realtime()),
+            // The provider's name, or the start of the model's name at a router.
+            anthropic: launch
+                .env
+                .iter()
+                .take(2)
+                .any(|(_, value)| value.to_ascii_lowercase().contains("anthropic")),
             compact: false,
             name: name(launch),
             size: None,
+            points: Points::Pixels,
             found: Default::default(),
         }
     }
@@ -185,12 +250,11 @@ fn grid(at: u64, side: u32) -> u64 {
 
 const AXES: [(&str, usize); 4] = [("x", 0), ("y", 1), ("end_x", 0), ("end_y", 1)];
 
-/// None if a point is not on the grid. It is never moved onto it: the model then meant something else.
-fn to_pixels(action: &mut Value, size: [u32; 2]) -> Option<()> {
+/// None if a point is outside the picture. It is never moved into it.
+fn to_pixels(action: &mut Value, points: Points) -> Option<()> {
     for (field, axis) in AXES {
         if let Some(at) = action.get_mut(field) {
-            let point = at.as_u64().filter(|point| *point <= 1000)?;
-            *at = pixel(point, size[axis]).into();
+            *at = points.there(at.as_u64()?, axis)?.into();
         }
     }
     Some(())
@@ -200,7 +264,7 @@ fn to_pixels(action: &mut Value, size: [u32; 2]) -> Option<()> {
 pub(super) struct Seen {
     frame: visual::Frame,
     guide: bool,
-    grid: bool,
+    points: Points,
 }
 
 impl Seen {
@@ -212,8 +276,8 @@ impl Seen {
             return None;
         }
         let mut root = parse_json(content.as_bytes())?;
-        if let Some(action) = root.get_mut("action").filter(|_| self.grid) {
-            to_pixels(action, self.frame.size())?;
+        if let Some(action) = root.get_mut("action").filter(|_| self.points != Points::Pixels) {
+            to_pixels(action, self.points)?;
         }
         super::framed(root, content.len(), &self.frame)
     }
@@ -257,6 +321,8 @@ pub(super) struct Shown {
     pub(super) captions: Option<Value>,
     pub(super) expect: Expect,
     png: String,
+    /// The size that the model's points are for.
+    fit: Fit,
     compact: bool,
     /// Whether the task has one more request left.
     pub(super) spare: bool,
@@ -289,7 +355,11 @@ impl Shown {
     /// None if no quality fits the recipe's limit.
     fn jpeg(&self, recipe: &Recipe, stop: &AtomicBool) -> Result<Option<Picture<'_>>, &'static str> {
         let png = STANDARD.decode(&self.png).map_err(|_| NO_PICTURE)?;
-        match encode(Source::Png(&png), recipe, &|| interrupted(stop)) {
+        let mut recipe = *recipe;
+        if self.fit != Fit::Same {
+            recipe.fit = self.fit;
+        }
+        match encode(Source::Png(&png), &recipe, &|| interrupted(stop)) {
             Ok(jpeg) => Ok(Some(Picture {
                 media: "image/jpeg",
                 data: Cow::Owned(STANDARD.encode(jpeg.bytes())),
@@ -307,7 +377,7 @@ impl Shown {
         };
         Ok(jpeg.map(|jpeg| {
             let png = self.original();
-            if jpeg.size() < png.size() {
+            if self.fit != Fit::Same || jpeg.size() < png.size() {
                 jpeg
             } else {
                 png
@@ -315,7 +385,6 @@ impl Shown {
         }))
     }
 
-    /// The window's own pixels, at the size that the model's points are for.
     pub(super) fn picture(&self, stop: &AtomicBool) -> Result<Picture<'_>, &'static str> {
         if self.compact {
             if let Some(small) = self.small(stop)? {
@@ -323,7 +392,7 @@ impl Shown {
             }
         }
         let png = self.original();
-        if png.size() <= BUDGET {
+        if self.fit == Fit::Same && png.size() <= BUDGET {
             return Ok(png);
         }
         self.jpeg(&Recipe::CHAT, stop)?.ok_or(NO_PICTURE)
@@ -447,6 +516,24 @@ impl Planner {
         if c.private_app.is_some() {
             rules.push_str(super::PRIVATE);
         }
+        let (mut points, mut fit) = (Points::Pixels, Fit::Same);
+        if let Some((_, frame)) = &shown {
+            let source = frame.size();
+            let sent = if self.sight.anthropic { unscaled(source) } else { source };
+            if self.sight.grid {
+                points = Points::Grid(source);
+            } else if sent != source {
+                fit = Fit::Longest(sent[0].max(sent[1]));
+                points = Points::Scaled(Map { source, sent });
+            }
+            if guided.is_none() && !self.sight.grid {
+                // The caption names the size of the window's picture, or none.
+                rules.push_str(&format!(
+                    "\nThe image is {}x{} pixels. Give points in these pixels, whatever size a caption names.",
+                    sent[0], sent[1]
+                ));
+            }
+        }
         if let Some((_, frame)) = shown.as_ref().filter(|(_, frame)| frame.capacity != 0) {
             rules = format!("{rules}\n{}", batch::rules(frame.capacity));
         }
@@ -457,6 +544,7 @@ impl Planner {
         };
         *system = instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
         self.sight.size = shown.as_ref().map(|(_, frame)| frame.size());
+        self.sight.points = points;
         let Some((png, frame)) = shown else {
             return Ok(match guided {
                 None => Request::Json(body),
@@ -466,13 +554,14 @@ impl Planner {
         let seen = Seen {
             frame,
             guide: guided.is_some(),
-            grid: self.sight.grid,
+            points,
         };
         Ok(Request::Picture(Box::new(Shown {
             body,
             captions: (!self.background).then_some(captions),
             expect: Expect::Picture(seen),
             png,
+            fit,
             compact: self.sight.compact,
             spare: remaining > 1,
             found: self.sight.found.clone(),
@@ -485,6 +574,7 @@ impl Planner {
         self.sight.compact |= found.compact;
         if found.refused {
             self.sight.on = false;
+            self.sight.points = Points::Pixels;
             remember(&mut blind(), &self.sight.name);
         }
         let left = remaining.saturating_sub(found.more);
@@ -494,19 +584,19 @@ impl Planner {
 
     /// The step just recorded has the window's pixels. The model hears of it as it wrote it.
     pub(super) fn keep_grid(&mut self) {
-        let Some(size) = self.sight.size.take().filter(|_| self.sight.grid) else {
+        self.sight.size = None;
+        let points = std::mem::replace(&mut self.sight.points, Points::Pixels);
+        if points == Points::Pixels {
             return;
-        };
+        }
         let Some(step) = self.conversation.history.back_mut() else {
             return;
         };
         let points: serde_json::Map<String, Value> = AXES
             .into_iter()
             .filter_map(|(field, axis)| {
-                Some((
-                    field.to_owned(),
-                    grid(step["action"][field].as_u64()?, size[axis]).into(),
-                ))
+                let given = points.back(step["action"][field].as_u64()?, axis)?;
+                Some((field.to_owned(), given.into()))
             })
             .collect();
         if !points.is_empty() {

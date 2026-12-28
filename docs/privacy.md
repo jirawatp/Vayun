@@ -262,7 +262,8 @@ of the app and of the provider. Nothing is captured before that second yes.
   and its summary, after a new question that names the app again. The task is in no saved history, and no later
   request outside of Private mode gets it.
 - **How large.** A picture of up to 768 KiB goes unchanged as PNG. A larger one goes as a JPEG with as
-  many pixels. A request has at most 1 MiB. Qwen Omni and Gemini Live get at most 200,000
+  many pixels. Anthropic's models get a smaller JPEG of a tall window, such as 1092x1092 pixels of 1280x1280. A request
+  has at most 1 MiB. Qwen Omni and Gemini Live get at most 200,000
   characters of picture data, and `VAYUN_BRAIN_PICTURE_MAX` can set a smaller longest side for them.
 - **If the server refuses it.** After "request too large" (HTTP 413) Vayun sends the same request once more with a
   smaller JPEG of the same window. If the model takes no pictures, Vayun sends it

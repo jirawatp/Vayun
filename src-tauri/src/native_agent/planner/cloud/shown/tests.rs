@@ -208,6 +208,61 @@ fn a_large_window_goes_as_one_jpeg_with_as_many_pixels() {
 }
 
 #[test]
+fn a_server_that_would_scale_the_picture_gets_it_scaled_and_its_points_come_back_to_the_window() {
+    let go = AtomicBool::new(false);
+    let (size, small) = ([1280, 1280], [1092, 1092]);
+    for (provider, model, seen) in [
+        ("anthropic", "sees-all", small),
+        ("openrouter", "anthropic/sees-all", small),
+        ("openai", "sees-all", size),
+    ] {
+        let end = seen[0] - 1;
+        let drag =
+            |x: u32| json!({"action":{"version":1,"kind":"drag","app":"Notes","x":0,"y":546,"end_x":x,"end_y":end}});
+        let past = drag(end + 1);
+        let (port, server) = serve(vec![
+            says(provider, &drag(end)),
+            says(provider, &json!({"done":"Moved"})),
+            says(provider, &past),
+        ]);
+        let spec = launch(provider, model, false);
+        let mut planner = asked(&spec);
+        let answer = see(&mut planner, port, &window(size), &go);
+        let y = if seen == size { 546 } else { 640 };
+        let moved =
+            json!({"version":1,"kind":"drag","app":"Notes","x":0,"y":y,"end_x":size[0] - 1,"end_y":size[1] - 1});
+        assert!(
+            matches!(answer, Ok(Turn::Action(action)) if action == moved),
+            "{provider}"
+        );
+        planner.verification("Dragged", &go).unwrap();
+        assert!(matches!(see(&mut planner, port, &window(size), &go), Ok(Turn::Done(_))));
+        // The picture after a 413 has the same size, and a point outside of it is no answer.
+        let mut planner = asked(&spec);
+        planner.sight = Sight::small(&spec);
+        assert!(see(&mut planner, port, &busy(size), &go).is_err());
+
+        let sent = server.join().unwrap();
+        assert_eq!(sent.len(), 3);
+        for (at, sent) in sent.iter().enumerate() {
+            let (media, data, _, rest) = picture(provider, &sent.body);
+            if (provider, media) == ("openai", "image/png") {
+                assert_eq!(data, window(size));
+            } else {
+                assert_eq!((media, jpeg_size(&data)), ("image/jpeg", seen), "{provider} {at}");
+            }
+            let rules = rest.get("system").unwrap_or(&rest["messages"][0]["content"]);
+            let line = format!("The image is {}x{} pixels.", seen[0], seen[1]);
+            assert!(rules.as_str().unwrap().contains(&line), "{provider}");
+        }
+        // The model reads its own points again, not the window's.
+        let user = sent[1].body["messages"].as_array().unwrap().last().unwrap()["content"][0]["text"].clone();
+        let input: Value = serde_json::from_str(user.as_str().unwrap()).unwrap();
+        assert_eq!(input["recent_steps"][1]["action"], drag(end)["action"]);
+    }
+}
+
+#[test]
 fn a_request_found_too_large_is_sent_once_more_with_a_smaller_picture() {
     let go = AtomicBool::new(false);
     let large = || ("413 Payload Too Large", String::new());

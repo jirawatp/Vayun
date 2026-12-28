@@ -227,7 +227,8 @@ fn three_quarters(side: u32) -> u32 {
 }
 
 impl Fit {
-    fn size(self, source: [u32; 2]) -> [u32; 2] {
+    /// The first size that `encode` tries for a picture of this one.
+    pub(crate) fn size(self, source: [u32; 2]) -> [u32; 2] {
         match self {
             Self::Same => source,
             Self::Longest(most) => {

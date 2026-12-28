@@ -1653,8 +1653,15 @@ new read after each input. The desktop still checks each point against the same 
 | Streaming (Gemini Live) | `realtimeInput.video`, after the text of the same turn | 0 to 1000 in each direction |
 
 The sizes follow `screenshot_budget.py` and `live_brain.py`. A chat model gets as many pixels as the
-driver took, so its points need no conversion. Points on the grid become pixels with the rounding of
-Python, and one outside of the grid ends the task.
+driver took, so its points need no conversion, and the rules of the request name that size. Points on the grid
+become pixels with the rounding of Python, and one outside of the grid ends the task.
+
+Anthropic is the exception. As its guide to coordinates says, its server scales a picture of more than 1568 patches
+of 28x28 pixels, and the model then points at pixels of the scaled one. That is the case for a window of 1280 pixels
+in width and more than 952 in height. Vayun scales such a picture before it is sent, names the new size and moves
+each point back to the window. It does so for the provider Anthropic and for a model with `anthropic` in its name,
+as at OpenRouter. A server of your own that passes such a model on under another name is not recognized. Python does
+none of this, so its points can miss there.
 
 Python has no list of models that accept images. It sends the picture to all of them, and a refusal ends
 the task. Vayun does the same here, with one difference: when a server says that the model takes no
