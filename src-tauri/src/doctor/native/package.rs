@@ -47,7 +47,6 @@ const EXTRA: &[&str] = &[
     "win32/win32job.pyd",
     "win32/lib/pywintypes.py",
     "certifi/__init__.py",
-    "opencc/__init__.py",
 ];
 const VOICE_PACKAGES: &[&str] = &["numpy/__init__.py", "websockets/__init__.py"];
 
@@ -323,12 +322,13 @@ pub(in crate::doctor) mod tests {
     }
 
     #[test]
-    fn both_doctor_paths_require_native_speech_without_the_sherpa_python_module() {
+    fn both_doctor_paths_require_native_speech_without_sherpa_or_opencc_python_modules() {
         let tmp = fixture();
         let dir = tmp.path();
         let site = dir.join(SITE);
         let binding = site.join("sherpa_onnx/__init__.py");
         assert!(!binding.exists());
+        assert!(!site.join("opencc/__init__.py").exists());
         assert_eq!(bridge(dir), Ok(()));
         assert_eq!(inspect(dir), Ok(()));
         put(&binding, b"stale Python package");

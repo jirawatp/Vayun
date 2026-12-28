@@ -19,5 +19,6 @@ mod playback_abi;
 pub mod policy;
 #[cfg(windows)]
 pub mod sherpa;
+pub mod t2s;
 pub mod uppercase;
 mod words;

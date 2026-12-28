@@ -107,15 +107,50 @@ def check_faults(d, n):
     assert d.echoes("one", "", ["two"] * 520)
     good = d.Heard("answer", "繼續", "继续", "allow")
     assert d.decide(good, d.State(card=True))[0] == d.ANSWER
-    original = n._converter
+    # U+346E maps to an extension character requiring four UTF-8 bytes.
+    # The input fits, but the converted form exceeds the 64 KiB budget.
+    overflow = "㑮" * (65536 // 4 + 1)
+    assert d.decide(d.Heard("answer", "確認", overflow, "allow"), d.State(card=True))[0] == d.DEFAULT
+    assert d.echoes(overflow, "", [])
+    original = n._api
     try:
-        n._converter = lambda: None
+        def unavailable():
+            raise OSError("Unavailable policy DLL")
+        n._api = unavailable
         assert d.decide(good, d.State(card=True))[0] == d.DEFAULT
         assert not d.whole("繼續", "继续")
         assert d.echoes("繼續", "", ["继续"])
     finally:
-        n._converter = original
+        n._api = original
     print("Malformed and oversized input, failed conversion and echo budget checks passed")
+
+
+def check_conversion(n):
+    # OpenCC belongs only to the reference checkout. Load its exact t2s
+    # file, independent of the current working directory.
+    dev = ROOT / "bridge/.venv/Lib/site-packages"
+    sys.path.insert(0, str(dev))
+    try:
+        import opencc
+    finally:
+        sys.path.pop(0)
+    assert Path(opencc.__file__).resolve() == dev / "opencc/__init__.py"
+    assert opencc.__version__ == "1.4.2"
+    reference = opencc.OpenCC(str(dev / "opencc/clib/share/opencc/t2s.json")).convert
+    root = ROOT / "native/speech/t2s"
+    samples = []
+    for name, count in (("CJK_Compatibility_Ideographs", 1002), ("TSPhrases", 477),
+                        ("TSCharactersExt", 895), ("TSCharacters", 4148)):
+        rows = (root / (name + ".tsv")).read_text(encoding="utf-8").splitlines()
+        keys = [line.split("\t")[0] for line in rows if not line.startswith("#")]
+        assert len(keys) == count and keys == sorted(set(keys))
+        samples.extend(keys)
+    rng = random.Random(487219)
+    corpus = samples + ["123", "หยุด", "續", "?", "豈", "乾坤", "𠉂", "不", "丽", "我", "一", "确认"]
+    context = ["".join(rng.choices(corpus, k=rng.randrange(1, 20))) for _ in range(4096)]
+    for i, text in enumerate(samples + context):
+        assert n._query(16, (text,), text=True) == reference(text), ("Conversion mismatch", i, text)
+    print("Matched OpenCC conversion for", len(samples), "dictionary entries and", len(context), "contexts")
 
 
 def main():
@@ -130,9 +165,13 @@ def main():
         expected = ROOT / ("build/speech/release" if file.suffix == ".dll" else "bridge/windows") / item
         assert not file.is_symlink() and file.read_bytes() == expected.read_bytes()
     print("Speech DLL SHA-256", hashlib.sha256((source / "vayun_speech.dll").read_bytes()).hexdigest())
-    old, before = load("reference", ROOT / "bridge/openskydive_bridge")
     new, after = load("native", source)
     assert new.NATIVE_WINDOWS and after.NATIVE_WINDOWS
+    new.check_native()
+    assert "opencc" not in sys.modules
+    check_conversion(after)
+    # Only the checkout reference uses the development wheel loaded above.
+    old, before = load("reference", ROOT / "bridge/openskydive_bridge")
     check_state(old, new)
     check_text(old, new, before, after)
     check_faults(new, after)

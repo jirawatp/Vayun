@@ -231,14 +231,20 @@ does not make a Cloud voice session local.
 
 The same Windows library checks spoken commands, recent playback text,
 numbers, confirmation answers and local pause state. These inputs and
-the result stay in the existing process. An OpenCC conversion, when
-needed for a comparison, runs locally. The policy has no file, audio
+the result stay in the existing process. For Chinese script comparisons,
+Rust reads four OpenCC 1.4.2 conversion tables compiled into the speech
+library. No converter process runs in the app. The policy has no file, audio
 device, network or desktop input interface. Its bridge exchanges at most
 64 KiB per input request. A failed comparison cannot authorize a step.
 The existing live voice sharing and history settings still apply.
 The local development checks use synthetic words and report timing,
 memory and fixed test fingerprints in `build/voice-policy`. They do
 not collect a microphone recording or the user's spoken commands.
+Maintainers can regenerate the text tables under `native/speech/t2s` with
+a pinned local wheel. The conversion check uses synthetic inputs in
+`build/voice-t2s`. A Windows build archives known old OpenCC files under
+`build/speech/retired/<sha256>` before removing those copies from the
+generated runtime. It refuses unknown files, links and changed contents.
 
 When you speak during a reply, the same library checks microphone
 levels and lowers or interrupts playback. Each session holds its own

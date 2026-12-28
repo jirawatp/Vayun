@@ -1,4 +1,4 @@
-"""Stage Sherpa's pinned C API and ONNX Runtime outside the Python tree.
+"""Stage Sherpa's native libraries and archive the retired OpenCC wheel.
 
 The wheel still supplies licenses and native libraries. Never modify the
 checkout environment or an installed app. Old build inputs are preserved
@@ -24,6 +24,13 @@ _MODULES = ("__init__", "__main__", "_info", "cli", "display", "keyword_spotter"
 RETIRED = (*(name + ".py" for name in _MODULES),
            *("__pycache__/" + name + ".cpython-312.pyc" for name in _MODULES),
            "lib/_sherpa_onnx.cp312-win_amd64.pyd", "lib/sherpa-onnx-cxx-api.dll")
+# Exact files from the old Windows CPython 3.12 x64 package after pruning.
+# New packages leave this wheel out before staging. These entries only
+# authorize archiving earlier generated builds, never an installation.
+_MANIFEST = Path(__file__).with_name("windows-opencc-1.4.2.sha256")
+OPENCC = {name: fingerprint for fingerprint, name in
+          (line.split("  ") for line in _MANIFEST.read_text(encoding="ascii").splitlines())}
+_EMPTY = sha256(b"").hexdigest()
 
 
 def plain(path):
@@ -48,9 +55,9 @@ def directory(root, path, *, create=False):
     return current
 
 
-def digest(path):
+def digest(path, *, empty=False):
     info = plain(path)
-    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 32 * 1024 * 1024:
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 32 * 1024 * 1024 or (not info.st_size and not empty):
         raise ValueError("Invalid speech resource")
     h = sha256()
     with path.open("rb") as stream:
@@ -80,6 +87,37 @@ def inspect_tree(root, base, *, legacy):
     return found
 
 
+def retired_opencc(root, site, *, check):
+    moves, cleanup = [], []
+    if not directory(root, site).exists():
+        return moves, cleanup
+    folders = {parent.as_posix() for name in OPENCC for parent in Path(name).parents}
+
+    def visit(path):
+        name = path.relative_to(site).as_posix()
+        info = plain(path)
+        if check:
+            raise ValueError("Legacy OpenCC package in Windows runtime")
+        if name in folders and stat.S_ISDIR(info.st_mode):
+            for child in path.iterdir():
+                visit(child)
+            cleanup.append(path)
+            return
+        fingerprint = OPENCC.get(name)
+        if not fingerprint or info.st_nlink != 1 or digest(path, empty=True) != fingerprint:
+            raise ValueError("Unknown, linked or changed OpenCC 1.4.2 file")
+        target = root / "build/speech/retired" / fingerprint / path.name
+        directory(root, target.parent)
+        if os.path.lexists(target) and digest(target, empty=True) != fingerprint:
+            raise ValueError("Conflicting OpenCC archive")
+        moves.append((path, target, fingerprint))
+
+    for path in site.iterdir():
+        if path.name.lower().startswith("opencc"):
+            visit(path)
+    return moves, cleanup
+
+
 def prepare(root, *, check):
     # Validate both trees and all archive destinations before changing either.
     # A first build has no Tauri output. A repeated build may have a fresh
@@ -89,6 +127,9 @@ def prepare(root, *, check):
     for home in (build, root / "src-tauri/target/release/bridge"):
         old = home / "runtime" / PACKAGE
         native = home / NATIVE
+        converted, folders = retired_opencc(root, old.parent, check=check)
+        moves.extend(converted)
+        cleanup.extend(folders)
         prior = inspect_tree(root, old, legacy=True)
         current = inspect_tree(root, native, legacy=False)
         if check and old.exists():
@@ -109,11 +150,11 @@ def prepare(root, *, check):
         return
     for path, target, fingerprint in moves:
         directory(root, path.parent)
-        if digest(path) != fingerprint:
+        if digest(path, empty=fingerprint == _EMPTY) != fingerprint:
             raise ValueError("Speech build input changed")
         directory(root, target.parent, create=True)
         if os.path.lexists(target):
-            if digest(target) != fingerprint:
+            if digest(target, empty=fingerprint == _EMPTY) != fingerprint:
                 raise ValueError("Speech destination changed")
             path.unlink()  # identical verified copy retained
         else:

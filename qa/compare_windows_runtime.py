@@ -6,6 +6,7 @@ previously pruned Windows stages. The native grid stage also accepts the
 first vision package as a baseline. Match the six driver files across
 the wheel and standalone layouts, counting each once as retained.
 Count the retired Python speech bindings only on a transition to the native DLL.
+Count the complete retired OpenCC wheel only on a transition to native conversion.
 Match the two speech libraries by content across runtime and standalone layouts.
 Reject partial or mixed file sets.
 Only enumerate package inputs and staged source modules. Ignore personal additions
@@ -15,7 +16,7 @@ in the installed profile. Do not execute the application or a helper.
 import argparse
 from collections import Counter
 from functools import lru_cache
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.prepare_windows_speech import RETAINED, RETIRED
+from scripts.prepare_windows_speech import OPENCC, RETAINED, RETIRED
 from scripts.prune_runtime import WINDOWS_LINK_LIBRARIES, WINDOWS_TEST_EXTENSIONS
 
 
@@ -133,6 +134,30 @@ SPEECH_METADATA = {
 }
 SPEECH_KEPT = SPEECH_METADATA | {SHERPA / name for name in RETAINED}
 SPEECH_RETIRED = {SHERPA / name for name in RETIRED}
+
+
+def opencc_files(runtime):
+    """Probe the exact previous wheel, leaving any unrelated files alone."""
+    try:
+        site = parent_dir(runtime, SITE)
+    except FileNotFoundError:
+        return {}
+    if not any(os.path.lexists(site / name) for name in ("opencc", "opencc.libs", "opencc-1.4.2.dist-info")):
+        return {}
+    found = {}
+    for name, fingerprint in OPENCC.items():
+        path = SITE / name
+        try:
+            size = length(runtime, path)
+        except FileNotFoundError:
+            continue
+        # py.typed, REQUESTED and the clib initializer are empty markers.
+        if (size == 0) != (fingerprint == sha256(b"").hexdigest()):
+            raise ValueError("Invalid OpenCC package file")
+        found[path] = size
+    if found and len(found) != len(OPENCC):
+        raise ValueError("Incomplete OpenCC package")
+    return found
 
 
 def speech_files(root, candidates):
@@ -275,6 +300,15 @@ def compare(before, after, runtime, *, before_pruned=False):
     added = library.copy() if vision and not had_vision else set()
     retired = helpers.copy() if vision and not had_vision else set()
     new_speech, retired_overlap, moved = speech_transition(before, after, runtime)
+    previous_wheel = opencc_files(before / "bridge/runtime")
+    staged_wheel = opencc_files(after / "bridge/runtime")
+    if staged_wheel != opencc_files(runtime) or (staged_wheel and not previous_wheel):
+        raise ValueError("Incompatible OpenCC package input or staging")
+    if previous_wheel and not staged_wheel:
+        if not os.path.lexists(after / SPEECH_DLL):
+            raise ValueError("OpenCC removal requires native speech")
+        old["runtime"] += sum(previous_wheel.values())
+        counts["removed"] += len(previous_wheel)
     if moved:
         # Only the metadata remains in the ordinary runtime walk.
         speech_area, size = moved

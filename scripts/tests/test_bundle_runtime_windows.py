@@ -417,6 +417,12 @@ class WindowsRuntime(unittest.TestCase):
         self.assertFalse(set(speech["RETIRED"]) & set(speech["RETAINED"]))
         expected.update('Delete "$INSTDIR\\bridge\\runtime\\Lib\\site-packages\\sherpa_onnx\\'
                         + path.replace("/", "\\") + '"' for path in (*speech["RETIRED"], *speech["RETAINED"]))
+        self.assertEqual(len(speech["OPENCC"]), 67)
+        for path, fingerprint in speech["OPENCC"].items():
+            self.assertRegex(path, r"^(opencc|opencc\.libs|opencc-1\.4\.2\.dist-info)/[A-Za-z0-9_./-]+$")
+            self.assertNotIn("..", path)
+            self.assertRegex(fingerprint, r"^[0-9a-f]{64}$")
+            expected.add('Delete "$INSTDIR\\bridge\\runtime\\Lib\\site-packages\\' + path.replace("/", "\\") + '"')
         self.assertEqual({line.strip() for line in post.splitlines() if line.strip().startswith("Delete")}, expected)
         self.assertNotIn("RMDir", post)
         stage = (SCRIPTS / "build-windows-app.ps1").read_text(encoding="utf-8")
@@ -435,6 +441,12 @@ class WindowsRuntime(unittest.TestCase):
     def test_the_build_checks_that_they_load_where_they_are_bundled(self) -> None:
         self.assertRegex(CHECK, r"VOICE_MODULES\s*=\s*\(\"websockets\", \"sherpa_onnx\", \"numpy\", \"certifi\", \"opencc\"\)")
         self.assertIn('sys.platform == "win32"', CHECK)
+
+    def test_opencc_is_reference_only_on_windows(self) -> None:
+        self.assertRegex(PS1, r"uv pip uninstall [^\n]+ opencc\n")
+        self.assertIn('importlib.util.find_spec("opencc") is not None', CHECK)
+        for path in windows_sources():
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?m)^\s*(?:import|from) opencc\b", path)
 
 
 if __name__ == "__main__":

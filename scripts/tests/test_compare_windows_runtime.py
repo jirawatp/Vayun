@@ -1,6 +1,7 @@
 """Compare synthetic Windows bundles without starting a packaged application."""
 
 import importlib.util
+from hashlib import sha256
 import os
 from pathlib import Path
 import sys
@@ -315,6 +316,31 @@ class CompareWindowsRuntime(unittest.TestCase):
         self.assertEqual(result["before_bytes"]["runtime"], 35 + 48 + 210)
         self.assertEqual(result["after_bytes"]["runtime"], 1 + 48)
         self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116 + 16 + 8 + 31)
+
+    def test_opencc_transition_counts_every_retired_file_once_and_rejects_mixed_trees(self):
+        put(self.after, PROBE, 3)
+        self.speech(before_native=True)
+        reference = self.compare()
+        previous, staged = self.before / "bridge/runtime", self.after / "bridge/runtime"
+        for root in previous, staged, self.runtime:
+            for name, fingerprint in comparison.OPENCC.items():
+                put(root, SITE / name, 0 if fingerprint == sha256(b"").hexdigest() else 1)
+        retained = self.compare()
+        self.assertEqual(retained["change_bytes"], reference["change_bytes"])
+        self.assertEqual(retained["counts"]["retained"], reference["counts"]["retained"] + 67)
+        for name in comparison.OPENCC:
+            (self.runtime / SITE / name).unlink()
+        with self.assertRaisesRegex(ValueError, "OpenCC"):
+            self.compare()
+        for name in comparison.OPENCC:
+            (staged / SITE / name).unlink()
+        removed = self.compare()
+        self.assertEqual(removed["counts"]["removed"], reference["counts"]["removed"] + 67)
+        self.assertEqual(removed["before_sum"], reference["before_sum"] + 64)
+        self.assertEqual(removed["after_sum"], reference["after_sum"])
+        (previous / SITE / "opencc/py.typed").unlink()
+        with self.assertRaisesRegex(ValueError, "Incomplete OpenCC"):
+            self.compare()
 
     def detach(self, *runtimes):
         for runtime in runtimes:

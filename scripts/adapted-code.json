@@ -10,5 +10,18 @@
       "bridge/openskydive_bridge/gui_actor_torch.py"
     ],
     "what": "the pointer head and its scoring, ported from GUI-Actor's PyTorch code (src/gui_actor/modeling.py, inference.py)"
+  },
+  {
+    "name": "OpenCC 1.4.2 conversion data",
+    "source": "https://github.com/BYVoid/OpenCC",
+    "license": "Apache-2.0",
+    "copyright": "Carbo Kuo and OpenCC contributors",
+    "files": [
+      "native/speech/t2s/CJK_Compatibility_Ideographs.tsv",
+      "native/speech/t2s/TSPhrases.tsv",
+      "native/speech/t2s/TSCharactersExt.tsv",
+      "native/speech/t2s/TSCharacters.tsv"
+    ],
+    "what": "Four dictionaries for comparing traditional and simplified Chinese in local voice commands. Vayun sorted the keys and kept the first conversion for each."
   }
 ]

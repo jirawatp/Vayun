@@ -1,39 +1,19 @@
 //! Windows live session adapter. UTF-8 fields are NUL separated, with no
 //! terminator. A reply is either a scalar or the number of bytes written.
 //! No pointers or text survive the call.
-use crate::{numbers, policy, uppercase};
+use crate::{numbers, policy, t2s, uppercase};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const LIMIT: usize = 64 * 1024;
 const MAX_REPLY: usize = 16 * LIMIT;
 const MAX_FIELDS: usize = 512;
-type Simplify = unsafe extern "C" fn(*const u8, usize, *mut u8, usize) -> i32;
 
 #[no_mangle]
 extern "C" fn vayun_voice_policy_abi() -> u32 {
-    1
+    2
 }
 
-fn converted(text: &str, convert: Option<Simplify>) -> Option<String> {
-    if text.is_ascii() {
-        return Some(text.to_owned());
-    }
-    if text.len() > LIMIT {
-        return None;
-    }
-    let mut output = vec![0; (text.len() * 4 + 16).min(LIMIT)];
-    // SAFETY: the session supplies a synchronous OpenCC function, only for
-    // this call. It reads the input and writes at most the capacity given.
-    let n = unsafe { convert?(text.as_ptr(), text.len(), output.as_mut_ptr(), output.len()) };
-    if n <= 0 || n as usize > output.len() {
-        return None;
-    }
-    output.truncate(n as usize);
-    let converted = String::from_utf8(output).ok()?;
-    (!converted.contains('\0')).then_some(converted)
-}
-
-fn decision(fields: &[&str], flags: u32, convert: Option<Simplify>) -> Option<String> {
+fn decision(fields: &[&str], flags: u32) -> Option<String> {
     let &[kind, evidence, transcript, answer, local] = fields else {
         return None;
     };
@@ -72,28 +52,21 @@ fn decision(fields: &[&str], flags: u32, convert: Option<Simplify>) -> Option<St
         unsent_noise: has(13),
         local,
     };
-    let (action, reason) = policy::decide(heard, state, |s| converted(s, convert))?;
+    let (action, reason) = policy::decide(heard, state, t2s::simplify)?;
     Some(format!("{action}\0{reason}"))
 }
 
-fn dispatch(
-    op: u32,
-    flags: u32,
-    input: &str,
-    convert: Option<Simplify>,
-    output: &mut [u8],
-) -> Option<i32> {
+fn dispatch(op: u32, flags: u32, input: &str, output: &mut [u8]) -> Option<i32> {
     let mut write = |value: String| {
         output
             .get_mut(..value.len())?
             .copy_from_slice(value.as_bytes());
         i32::try_from(value.len()).ok()
     };
-    let simplify = |s: &str| converted(s, convert);
     if (op != 6 && op != 14 && flags != 0) || (op == 14 && flags > 1) {
         return None;
     }
-    if matches!(op, 1 | 2 | 7 | 11 | 13..=15) {
+    if matches!(op, 1 | 2 | 7 | 11 | 13..=16) {
         if input.contains('\0') {
             return None;
         }
@@ -105,6 +78,9 @@ fn dispatch(
             13 => Some(numbers::is_yes(input) as i32),
             14 => write(uppercase::in_digits(input, flags == 1)),
             15 => Some(uppercase::ends_on_a_number(input) as i32),
+            // Compare the exact conversion against the pinned reference
+            // independently of punctuation stripping and case folding.
+            16 => write(t2s::simplify(input)?),
             _ => None,
         };
     }
@@ -114,11 +90,11 @@ fn dispatch(
     }
     match (op, fields.as_slice()) {
         (3, [a, b]) => Some(policy::grounded(a, b) as i32),
-        (4, [a, b]) => Some(policy::whole(a, b, simplify)? as i32),
+        (4, [a, b]) => Some(policy::whole(a, b, t2s::simplify)? as i32),
         (5, [heard, local, spoken @ ..]) => {
-            Some(policy::echoes(heard, local, spoken, simplify)? as i32)
+            Some(policy::echoes(heard, local, spoken, t2s::simplify)? as i32)
         }
-        (6, _) => write(decision(&fields, flags, convert)?),
+        (6, _) => write(decision(&fields, flags)?),
         (8, [raw, norm]) => write(numbers::read_back(raw, norm)),
         (9, [raw, norm]) => write(numbers::heard_once(raw, norm)),
         (10, _) => Some(numbers::numbers_conflict(&fields) as i32),
@@ -128,14 +104,13 @@ fn dispatch(
 }
 
 // SAFETY: the adapter supplies independent readable/writable buffers with
-// their exact byte lengths. The callback cannot retain or resize the buffers.
+// their exact byte lengths. Neither buffer may be retained.
 #[no_mangle]
-unsafe extern "C" fn vayun_voice_query(
+unsafe extern "C" fn vayun_voice_query_v2(
     op: u32,
     flags: u32,
     data: *const u8,
     size: usize,
-    convert: Option<Simplify>,
     out: *mut u8,
     cap: usize,
 ) -> i32 {
@@ -151,7 +126,7 @@ unsafe extern "C" fn vayun_voice_query(
             // SAFETY: exclusive for the duration of this call.
             unsafe { std::slice::from_raw_parts_mut(out, cap) }
         };
-        dispatch(op, flags, input, convert, output)
+        dispatch(op, flags, input, output)
     }))
     .ok()
     .flatten()
@@ -174,19 +149,21 @@ mod tests {
             (line, 0),
             ("answer\0yes\0yes\0allow\0\0", card),
         ] {
-            assert_eq!(dispatch(6, f, s, None, &mut out), None);
+            assert_eq!(dispatch(6, f, s, &mut out), None);
         }
-        let n = dispatch(6, card, line, None, &mut out).unwrap();
+        let n = dispatch(6, card, line, &mut out).unwrap();
         assert_eq!(&out[..n as usize], b"answer\0");
-        let n = dispatch(6, card | 256, line, None, &mut out).unwrap();
+        let n = dispatch(6, card | 256, line, &mut out).unwrap();
         assert_eq!(&out[..n as usize], b"default\0quiet");
-        assert_eq!(dispatch(6, card, line, None, &mut out[..1]), None);
-        assert_eq!(
-            dispatch(6, card, "answer\0确认\0确认\0allow\0", None, &mut out),
-            None
-        );
-        assert_eq!(dispatch(13, 0, "yes\0no", None, &mut out), None);
-        assert_eq!(dispatch(13, 1, "yes", None, &mut out), None);
+        assert_eq!(dispatch(6, card, line, &mut out[..1]), None);
+        let n = dispatch(6, card, "answer\0確認\0确认\0allow\0", &mut out).unwrap();
+        assert_eq!(&out[..n as usize], b"answer\0");
+        let n = dispatch(6, card, "answer\0確認\0不确认\0allow\0", &mut out).unwrap();
+        assert_ne!(&out[..n as usize], b"answer\0");
+        assert_eq!(dispatch(13, 0, "yes\0no", &mut out), None);
+        assert_eq!(dispatch(13, 1, "yes", &mut out), None);
+        assert_eq!(dispatch(16, 0, "確認", &mut out[..1]), None);
+        assert_eq!(dispatch(16, 0, "確認\0no", &mut out), None);
     }
 
     #[test]
@@ -198,7 +175,7 @@ mod tests {
         ] {
             // SAFETY: no bytes may be read on invalid length or null input.
             assert_eq!(
-                unsafe { vayun_voice_query(13, 0, input, size, None, std::ptr::null_mut(), 0) },
+                unsafe { vayun_voice_query_v2(13, 0, input, size, std::ptr::null_mut(), 0) },
                 -1
             );
         }

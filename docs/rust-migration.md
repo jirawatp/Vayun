@@ -81,7 +81,7 @@ and verify Handoff separately.
 2. For Windows speech, compare transcripts and the timing of holds with
    the existing command and Silero models. Verify interruption and session
    cleanup. Move the remaining turn handling, Unicode normalization,
-   OpenCC conversion and realtime provider connections off Python. Optional vision inference
+   case folding and realtime provider connections off Python. Optional vision inference
    also needs a native route.
 3. Retire the interpreter discovery and runtime checks only after replacing
    their work. Inspect all files, loaded libraries and child processes for
@@ -147,7 +147,11 @@ task only pauses it. A spoken resume cannot undo a pause button.
 Rust also checks [numbers](../native/speech/src/numbers.rs), keeps
 account zeros, handles [unfinished spoken scales](../native/speech/src/uppercase.rs)
 and compares the local and remote hearings. The [Windows bridge](../bridge/windows/voice_numbers.py)
-still supplies Unicode normalization and the existing OpenCC converter.
+still supplies Unicode normalization and case folding. Rust handles
+[Chinese script comparisons](../native/speech/src/t2s.rs) without a Python
+callback. The four conversion tables come from the pinned OpenCC 1.4.2
+dictionaries. Windows build checks reject the old wheel. See the
+[comparison and package checks](../qa/windows-runtime/voice-t2s.md).
 The [second adapter](../bridge/windows/voice_decide.py) preserves the
 session's argument and result types. Neither adapter executes the result.
 The two older Python implementations stay in the development checkout.

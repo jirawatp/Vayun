@@ -11,3 +11,9 @@ Vayun is an independent fork.
 See LICENSE for the Apache License, Version 2.0. The original citation is
 preserved in CITATION.cff. Installer builds include THIRD_PARTY_LICENSES.txt
 for bundled dependencies and adapted code, including GUI-Actor.
+
+The Rust speech library contains conversion tables adapted from OpenCC
+1.4.2 (https://github.com/BYVoid/OpenCC), licensed under Apache-2.0.
+Author Carbo Kuo. Contributors Peng Huang, Kefu Chai, LI Daobing,
+Asias, Peng Wu, Xiaojun Ma, 佛振 and Frank Lin. Vayun extracts four
+dictionaries, sorts their keys and retains the first conversion for each.

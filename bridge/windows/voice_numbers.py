@@ -1,7 +1,7 @@
 """Windows voice text adapter. The policy and number parser are in Rust.
 
-The live session still supplies the reference Unicode normalization and
-OpenCC converter. No callback or utterance is retained by the DLL.
+The live session supplies the reference Unicode normalization. Conversion
+between Chinese scripts, number parsing and comparisons remain in Rust.
 """
 import ctypes as c
 from functools import cache
@@ -12,7 +12,6 @@ from .speech_detect import _native
 NATIVE_WINDOWS = True
 _LIMIT = 65536
 _MAX_FIELDS = 512
-_CONVERT = c.CFUNCTYPE(c.c_int32, c.c_void_p, c.c_size_t, c.c_void_p, c.c_size_t)
 
 
 def _plain(value):
@@ -22,35 +21,16 @@ def _plain(value):
 
 
 @cache
-def _converter():
-    import opencc
-    return opencc.OpenCC("t2s").convert
-
-
-def _simplify(source, size, out, capacity):
-    try:
-        text = _converter()(c.string_at(source, size).decode("utf-8")).encode("utf-8")
-        if not text or len(text) > capacity:
-            return -1
-        c.memmove(out, text, len(text))
-        return len(text)
-    except BaseException:
-        # A ctypes callback must never leak an exception or return an
-        # uninitialized length. Failed comparisons cannot allow an action.
-        return -1
-
-
-@cache
 def _api():
     dll = _native()
     version = dll.vayun_voice_policy_abi
     version.argtypes, version.restype = (), c.c_uint32
-    if version() != 1:
+    if version() != 2:
         raise OSError("Incompatible voice policy")
-    query = dll.vayun_voice_query
-    query.argtypes = (c.c_uint32, c.c_uint32, c.c_char_p, c.c_size_t, _CONVERT, c.c_void_p, c.c_size_t)
+    query = dll.vayun_voice_query_v2
+    query.argtypes = (c.c_uint32, c.c_uint32, c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t)
     query.restype = c.c_int32
-    return query, _CONVERT(_simplify)
+    return query
 
 
 def _query(op, fields, flags=0, *, text=False):
@@ -67,8 +47,7 @@ def _query(op, fields, flags=0, *, text=False):
     packed = b"\0".join(parts)
     capacity = min(_LIMIT * 16, 64 + used * 16) if text else 0
     out = c.create_string_buffer(capacity) if text else None
-    query, simplify = _api()
-    result = query(op, flags, packed, used, simplify, out, capacity)
+    result = _api()(op, flags, packed, used, out, capacity)
     if result < 0 or (text and result > capacity):
         raise ValueError("Local voice comparison unavailable")
     return out[:result].decode("utf-8") if text else result
