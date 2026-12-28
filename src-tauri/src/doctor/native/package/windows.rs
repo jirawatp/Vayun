@@ -123,6 +123,11 @@ mod tests {
         assert_eq!(rows[3].status, Status::Warn);
         assert_eq!(rows[4].name, "cloud_voice");
         assert_eq!(rows[4].status, Status::Warn);
+        if cfg!(target_arch = "x86_64") {
+            for model in ["speech detector", "recognizer of spoken commands"] {
+                assert!(rows[4].text.contains(model), "{model}");
+            }
+        }
         let (report, healthy) = doctor::json_report(&rows);
         assert!(healthy && !report.contains("Python") && !report.contains("imports"));
         assert!(!doctor::report(&rows, false).0.contains("Everything Vayun needs"));

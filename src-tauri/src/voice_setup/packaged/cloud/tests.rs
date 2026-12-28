@@ -87,48 +87,37 @@ fn other_sources_cannot_advertise_realtime_or_consult_credentials() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn a_realtime_preview_needs_the_speech_runtime_and_silero_but_never_probes_the_recognizer() {
-    use super::super::{Layout, ASR, BROKEN_SPEECH, VAD, VAD_BYTES};
+fn a_realtime_preview_needs_the_speech_runtime_and_both_models() {
+    use super::super::{Layout, ASR, ASR_BYTES, BROKEN_SPEECH, VAD, VAD_BYTES};
     use std::fs;
 
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let installed = Layout::detector(dir, |name| match name {
-        "USERPROFILE" => Some(dir.into()),
-        "VAYUN_VOICE_MODEL" => panic!("the recognizer is unrelated to OpenAI Realtime"),
-        _ => None,
-    })
-    .unwrap();
+    for source in [None, Some(VoiceSource::OpenAi), Some(VoiceSource::Qwen)] {
+        assert_eq!(setup::models_for(dir, source), setup::models(dir), "{source:?}");
+    }
+    let installed = Layout::new(dir, |name| (name == "USERPROFILE").then(|| dir.into())).unwrap();
     assert_eq!(
         installed.session_status(|| panic!()).problem.as_deref(),
         Some(BROKEN_SPEECH)
     );
     // Simulate a packaged adapter without creating or loading any DLL.
-    let layout = Layout {
+    let mut layout = Layout {
         packages: None,
         ..installed
     };
     let cache = layout.folder();
+    let missing = layout.session_status(|| panic!());
+    assert_eq!((missing.missing_bytes, missing.problem), (ASR_BYTES + VAD_BYTES, None));
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join(VAD), b"fixture").unwrap();
+    // Without the recognizer nobody here would hear "stop".
+    assert_eq!(layout.session_status(|| panic!()).missing_bytes, ASR_BYTES);
     fs::create_dir_all(cache.join(ASR)).unwrap();
     fs::write(cache.join(ASR).join("tokens.txt"), b"partial").unwrap();
-    let missing = layout.session_status(|| panic!());
-    assert_eq!(missing.missing_bytes, VAD_BYTES);
-    assert_eq!(missing.problem, None);
-    fs::write(cache.join(VAD), b"fixture").unwrap();
-    assert!(layout.session_status(|| false).problem.is_some());
-    let source = VoiceSource::OpenAi;
-    assert_eq!(
-        check_open(
-            || selected(source),
-            &present,
-            &Lookup::default(),
-            || Ok(layout.session_status(|| true))
-        ),
-        Ok(Some(source))
-    );
-    let mut overridden = layout;
-    overridden.overrides[1] = Some(dir.join("missing-vad"));
-    let invalid = overridden.session_status(|| panic!());
+    assert!(layout.session_status(|| panic!()).problem.is_some());
+    layout.overrides[1] = Some(dir.join("missing-vad"));
+    let invalid = layout.session_status(|| panic!());
     assert!(invalid.problem.unwrap().starts_with("VAYUN_VAD_MODEL "));
 }
 
@@ -234,44 +223,6 @@ fn explicit_choice_and_consent_and_all_local_checks_are_required_on_open() {
         ready()
     };
     assert_eq!(check_open(after, &present, &vault, switch), Ok(None));
-}
-
-#[cfg(target_arch = "x86_64")]
-#[test]
-fn auto_start_refuses_screen_or_approval_requests_before_lookup_and_after_the_file_check() {
-    use crate::settings::VoicePictures;
-    let source = VoiceSource::OpenAi;
-    let vault = Lookup::default();
-    let mut settings = selected(source);
-    settings
-        .voice_pictures
-        .insert(VoiceSource::Gemini, VoicePictures { task: true, idle: true });
-    assert_eq!(
-        check_open(|| settings.clone(), &present, &vault, ready),
-        Ok(Some(source))
-    );
-    for (task, idle, approvals) in [(false, false, true), (true, false, false), (false, true, false)] {
-        settings.voice_pictures.insert(source, VoicePictures { task, idle });
-        settings.voice_approvals = approvals;
-        assert_eq!(
-            check_open(|| settings.clone(), &|_| panic!(), &vault, || panic!()),
-            Ok(None)
-        );
-        let changed = Cell::new(false);
-        let read = || {
-            if changed.get() {
-                settings.clone()
-            } else {
-                selected(source)
-            }
-        };
-        let mark = || {
-            changed.set(true);
-            ready()
-        };
-        assert_eq!(check_open(read, &present, &vault, mark), Ok(None));
-    }
-    assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
 }
 
 #[cfg(target_arch = "x86_64")]

@@ -234,6 +234,8 @@ previous turns stay out of this worker. Cloud Handoff remains experimental.
 In the isolated native build Private mode does not turn this off. With a local model Guide and Act
 then use only captions of the picked app. With a hosted model they use pictures of that app. The first
 question names the provider, the model and the app, and every question appears in Vayun.
+Voice and spoken approvals may stay on there: Cloud voice can then
+[pause or stop the task](live-voice.md), and Vayun asks the same questions.
 
 For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
 process before launch. In Act mode the app can ask Ollama, LM Studio or an
@@ -247,7 +249,7 @@ For the experimental [local visual Handoff](rust-migration.md#local-visual-hando
 also set `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the desktop process. The isolated
 native build needs no variable for a model that is known to accept images. Choose
 an image-capable Ollama or LM Studio model. Keep pause on input enabled,
-voice off and the intended app in front. Review the first question for
+voice off (it may stay on in the isolated native build) and the intended app in front. Review the first question for
 the **model name and window images** before accepting. Every image needs
 its own permission. Each approved image goes to the local service, which
 can store or forward it. After an input Vayun asks to read the same app

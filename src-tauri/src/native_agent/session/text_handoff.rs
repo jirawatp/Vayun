@@ -4,7 +4,7 @@ use super::*;
 use crate::native_agent::{overlay_start, planner, text_handoff_profile};
 
 impl<F: Fn(String)> Engine<F> {
-    fn text_origin(&self) -> bool {
+    pub(super) fn text_origin(&self) -> bool {
         self.text_handoff
             && self.local_bar.is_none()
             && self.captures.is_none()
@@ -28,7 +28,6 @@ impl<F: Fn(String)> Engine<F> {
         self.text_origin()
             && matches!(task.mode.as_str(), "act" | "guide")
             && task.notes.is_none()
-            && !task.changes.needs_consent()
             && match &task.route {
                 Route::PlannerConsent(_, None) => true,
                 Route::Model(planner) => !planner.has_recap() && !task.checking_plan(),
@@ -51,8 +50,9 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 format!("Up to {MAX_TURNS} requests may include the goal, the app name, {HISTORY} recent actions with typed text and short captions of its window. Each read and input needs separate approval.")
             };
+            let client = task.changes.client("The requesting MCP client receives step titles and the answer or summary.");
             return Some(format!(
-                "Send this MCP task to {provider}/{model} on this PC and keep it to the selected Private app “{app}”? {scope} No images or OCR go to the model. The server may retain or forward data. The requesting MCP client receives step titles and the answer or summary."
+                "Send this MCP task to {provider}/{model} on this PC and keep it to the selected Private app “{app}”? {scope} No images or OCR go to the model. The server may retain or forward data. {client}"
             ));
         }
         let scope = if task.mode == "guide" {
@@ -60,19 +60,22 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             format!("Up to {MAX_TURNS} requests may include the goal, {HISTORY} recent actions with typed text and short foreground window captions. Each read and input needs separate approval.")
         };
+        let client = task.changes.client("The requesting MCP client receives step titles and the answer or summary. Client forms can show proposed text before approval.");
         Some(format!(
-            "Send this MCP task to {provider}/{model} on this PC? {scope} No images or OCR go to the model. The server may retain or forward data. The requesting MCP client receives step titles and the answer or summary. Client forms can show proposed text before approval."
+            "Send this MCP task to {provider}/{model} on this PC? {scope} No images or OCR go to the model. The server may retain or forward data. {client}"
         ))
     }
 
     // Core converts both an originating client form and a local button into
     // the same answer. The common handler still checks the task, random id,
     // expiry, cancellation and allow. No edit or alternate approval fields.
+    // A change comes only from the bar, and voids the open question.
     pub(super) fn revoke_text_command(&mut self, msg: &Value) -> bool {
         let Some(task) = &self.task else { return false };
         let kind = msg["type"].as_str().unwrap_or_default();
         let allowed = match kind {
             "stop" | "pause" | "resume" => true,
+            "follow_up" => msg["dir"] == "command" && msg["steer"] == true,
             "input_settings" => msg["background"] != true,
             "answer" => {
                 msg["dir"] == "command"
@@ -87,9 +90,6 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == "private_mode" {
             self.private = true;
-        }
-        if kind == "follow_up" && msg["steer"] == true && msg["task"] == task.id {
-            self.event(task, "steer", json!({"state":"not_taken"}));
         }
         if let Some(mut task) = self.task.take() {
             self.end(&mut task, RESTRICTED);
@@ -109,6 +109,7 @@ impl<F: Fn(String)> Engine<F> {
                 && self.text_operation(task, read);
         }
         self.text_task(task)
+            && !task.changes.needs_consent()
             && matches!(task.route, Route::Model(_))
             && !task.paused
             && planner::valid_action(data)

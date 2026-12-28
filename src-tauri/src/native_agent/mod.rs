@@ -32,7 +32,9 @@ pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(test), allow(dead_code))]
 mod gate;
-mod holds;
+// Only the native build has a voice that holds a task.
+#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+pub(crate) mod holds;
 mod input_monitor;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod locator;
@@ -46,6 +48,8 @@ pub(crate) mod policy_image;
 pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use planner::language;
 pub(crate) use planner::{preview_goal, visual_model};
 mod session;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
@@ -284,8 +288,6 @@ enum WorkerOrigin {
 }
 
 pub(crate) struct Backend {
-    #[cfg(all(windows, feature = "native-runtime"))]
-    voice: Option<crate::native_voice::Ingress>,
     tx: Option<mpsc::SyncSender<Message>>,
     planning_task: Option<String>,
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -457,31 +459,6 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         #[cfg(all(windows, feature = "native-runtime"))]
-        // MCP and silent workers never need a second sender, an audio
-        // mutex or a callback allocation. No model or device is opened here.
-        let (voice, session) = if classic.is_none()
-            && !locator_click
-            && !locator_watch
-            && local_bar.is_some()
-            && launch
-                .args
-                .get(1)
-                .is_some_and(|flag| matches!(flag.as_str(), "--local-visual" | "--local-act" | "--local-preview"))
-            && std::env::var_os("VAYUN_LOCAL_PAUSE").is_some_and(|v| v == "1")
-        {
-            let voice = crate::native_voice::Ingress::default();
-            let wake = tx.clone();
-            let session = voice.session(move |cancelled| {
-                let _ = wake.send(Message {
-                    command: Value::Null,
-                    cancelled,
-                });
-            });
-            (Some(voice), session)
-        } else {
-            (None, Default::default())
-        };
-        #[cfg(all(windows, feature = "native-runtime"))]
         if policy_image::requested(launch)
             && (local_bar.is_none()
                 || dry_handoff
@@ -519,7 +496,6 @@ impl Backend {
                 engine.seat = conversation::Seat::shared();
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
-                    engine.voice = session;
                     engine.planner_locator = planner_locator;
                     engine.locator_click = locator_click;
                     engine.locator_watch = locator_watch;
@@ -539,8 +515,6 @@ impl Backend {
                             Ok(message) => message,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 monitor.poll(&mut engine);
-                                #[cfg(all(windows, feature = "native-runtime"))]
-                                engine.retire_voice();
                                 continue;
                             }
                             Err(_) => break,
@@ -554,16 +528,12 @@ impl Backend {
                         break;
                     }
                     monitor.accept(&mut engine, message);
-                    #[cfg(all(windows, feature = "native-runtime"))]
-                    engine.retire_voice();
                 }
             }));
             done.store(true, Ordering::Release);
             on_exit();
         })?;
         Ok(Self {
-            #[cfg(all(windows, feature = "native-runtime"))]
-            voice,
             tx: Some(tx),
             planning_task: None,
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -577,7 +547,7 @@ impl Backend {
     }
 
     /// For a voice worker of this task worker, never for a remote client.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
     pub(crate) fn control(&self) -> holds::TaskControl {
         holds::TaskControl::new(self.token.clone())
     }
@@ -585,10 +555,6 @@ impl Backend {
     fn shutdown(&mut self) {
         self.closed.store(true, Ordering::Release);
         self.token.close();
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if let Some(voice) = self.voice.take() {
-            voice.shutdown();
-        }
         self.tx.take();
     }
 }
@@ -611,14 +577,6 @@ impl AgentBackend for Backend {
         };
         // The worker waits for this answer inside a step, not at its mailbox.
         if self.aside.take(&command) {
-            return Ok(());
-        }
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if self
-            .voice
-            .as_ref()
-            .is_some_and(|voice| voice.intercept(&command, &mut self.token.token()))
-        {
             return Ok(());
         }
         let kind = command["type"].as_str();
@@ -647,8 +605,9 @@ impl AgentBackend for Backend {
         // the current planner waiting for a control it will never receive.
         // Preserve cancellation for global settings, Drive and unscoped stops.
         let stale = matches!((self.planning_task.as_deref(), task), (Some(owner), Some(id)) if owner != id);
-        if interrupts_plan
-            || (matches!(kind, Some("stop" | "pause")) && !stale)
+        if interrupts_plan {
+            self.token.revoke_for_change();
+        } else if (matches!(kind, Some("stop" | "pause")) && !stale)
             || matches!(kind, Some("private_mode" | "set_mode" | "input_settings"))
         {
             self.token.revoke();
@@ -672,7 +631,7 @@ impl AgentBackend for Backend {
 
 #[cfg(all(windows, test, feature = "native-runtime"))]
 #[test]
-fn mcp_worker_does_not_allocate_an_audio_session_or_hold_the_mailbox_open() {
+fn a_dropped_worker_ends_its_thread() {
     let (tx, rx) = mpsc::channel();
     let launch = invocation(
         std::path::Path::new(""),
@@ -688,7 +647,6 @@ fn mcp_worker_does_not_allocate_an_audio_session_or_hold_the_mailbox_open() {
         },
     )
     .unwrap();
-    assert!(worker.voice.is_none());
     drop(worker);
     rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
 }
@@ -705,8 +663,6 @@ impl Drop for Backend {
 fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
     let (tx, rx) = mpsc::sync_channel(4);
     let mut backend = Backend {
-        #[cfg(all(windows, feature = "native-runtime"))]
-        voice: Default::default(),
         tx: Some(tx),
         planning_task: None,
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -740,8 +696,6 @@ fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
 fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
     let (tx, rx) = mpsc::sync_channel(4);
     let mut backend = Backend {
-        #[cfg(all(windows, feature = "native-runtime"))]
-        voice: Default::default(),
         tx: Some(tx),
         planning_task: None,
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -772,7 +726,6 @@ fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
 fn replacing_an_inflight_locator_revokes_only_its_original_token() {
     let (tx, rx) = mpsc::sync_channel(3);
     let mut backend = Backend {
-        voice: None,
         tx: Some(tx),
         planning_task: None,
         locating: false,
@@ -804,8 +757,6 @@ fn replacing_an_inflight_locator_revokes_only_its_original_token() {
 fn an_answer_about_esc_or_the_bar_reaches_a_waiting_step_and_not_its_mailbox() {
     let (tx, rx) = mpsc::sync_channel(1);
     let mut backend = Backend {
-        #[cfg(all(windows, feature = "native-runtime"))]
-        voice: Default::default(),
         tx: Some(tx),
         planning_task: None,
         #[cfg(all(windows, feature = "native-runtime"))]

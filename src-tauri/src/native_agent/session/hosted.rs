@@ -122,9 +122,10 @@ impl<F: Fn(String)> Engine<F> {
             None => String::new(),
         };
         let client = if remote {
-            " The requesting MCP client receives step titles and the answer or summary."
+            let receives = "The requesting MCP client receives step titles and the answer or summary.";
+            format!(" {}", task.changes.client(receives))
         } else {
-            ""
+            String::new()
         };
         Some(format!(
             "{none}{notes}{ask}{} The provider may keep what it gets.{}{client}",

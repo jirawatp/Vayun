@@ -20,6 +20,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 const VERIFY: &str = "Run --doctor without VAYUN_NATIVE_DOCTOR to check runtime imports.";
+const CLOUD_VOICE: &str = "Cloud voice: keys and speech models were not checked. It needs two models on this computer, the speech detector and the recognizer of spoken commands. Voice setup in Settings downloads both.";
 const INVALID_MODEL: &str = "Choose a valid provider and model in Settings → Models.";
 const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or set VAYUN_API_BASE.";
 const BAD_ADDRESS: &str = "Check the custom model server address. Use HTTPS outside this computer.";
@@ -270,12 +271,12 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         local,
     ];
     if native {
-        checks.push(line(
-            "cloud_voice",
-            Status::Warn,
-            crate::voice_setup::CLOUD_UNAVAILABLE.into(),
-            None,
-        ));
+        let voice = if crate::voice_setup::cloud_available(crate::settings::VoiceSource::OpenAi) {
+            CLOUD_VOICE
+        } else {
+            crate::voice_setup::CLOUD_UNAVAILABLE
+        };
+        checks.push(line("cloud_voice", Status::Warn, voice.into(), None));
     }
     if let Some(problem) = problem {
         checks.push(problem);

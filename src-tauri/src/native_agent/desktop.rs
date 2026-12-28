@@ -142,6 +142,11 @@ impl WindowImage {
         Ok(self.png)
     }
 
+    /// A copy for a conversation the person shares this window with.
+    pub(super) fn for_voice(&self) -> super::holds::Shot {
+        super::holds::Shot::new(self.app.clone(), self.png.clone())
+    }
+
     // The desktop adapter has already decoded this exact base64 string
     // and checked its dimensions against the current foreground binding.
     #[cfg(any(windows, test))]

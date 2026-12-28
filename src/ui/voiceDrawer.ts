@@ -4,6 +4,7 @@ import { isVoiceEar, type VoiceEar, type VoiceProvider } from "../core/protocol"
 import { el, setAttr, setShown, setText } from "./dom";
 import { VOICE_UNAVAILABLE, type VoiceInfo } from "./voice";
 import { CLOUD_SOURCES, keptSource, reasonOf, VoiceChecklist, type CloudSource, type VoiceSource } from "./voiceChecklist";
+import { FULL_REACH } from "./voiceReach";
 
 export const CLOUD_PRIVATE = "Cloud voice is off in Private mode";
 
@@ -118,7 +119,6 @@ export class VoiceDrawer {
     setText(this.dictation, dictationNote(this.voice));
     this.follow(state);
     this.showKept(state);
-    this.checklist?.updateAudioOptions(state.voiceApprovals || this.task.box.checked || this.idle.box.checked);
     this.noticeOpening(before, state);
     const shared = state.sharing.kind === "all";
     const active = voiceActive(state);
@@ -232,6 +232,9 @@ export class VoiceDrawer {
     const hints = pictureHints(source);
     this.task.say(hints.task);
     this.idle.say(hints.idle);
+    // A box is offered once the app says that its voice can use a picture. One ticked earlier stays, to be cleared.
+    const { tasks } = (this.ear !== null && this.checklist?.reach) || FULL_REACH;
+    for (const { node, box } of [this.task, this.idle]) setShown(node, tasks || box.checked);
   }
 
   /** Whether something the person has to do comes before the switch. The checklist shows unless all is there; never while

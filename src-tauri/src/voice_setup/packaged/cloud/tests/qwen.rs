@@ -33,7 +33,6 @@ fn qwen_readiness_reports_names_only_and_requires_selection_and_a_working_detect
     let preview = key(SOURCE, &other, &configured, &Empty).unwrap();
     assert_eq!(preview.state, KeyState::Found);
     assert_eq!(preview.variables, NEEDS);
-    assert_eq!(preview.audio_only_blocked, Some(false));
     let public = serde_json::to_string(&preview).unwrap();
     assert!(!public.contains(&"q".repeat(8)));
     assert!(!public.contains("test-workspace"));
@@ -110,24 +109,8 @@ fn changing_between_supported_providers_cancels_before_reading_the_other_key() {
 }
 
 #[test]
-fn qwen_requires_audio_only_consent_before_and_after_local_checks() {
+fn qwen_requires_its_own_switch_before_and_after_local_checks() {
     let on = || selected(SOURCE);
-    let mut task = on();
-    task.voice_pictures.insert(
-        SOURCE,
-        VoicePictures {
-            task: true,
-            idle: false,
-        },
-    );
-    let mut idle = on();
-    idle.voice_pictures.insert(
-        SOURCE,
-        VoicePictures {
-            task: false,
-            idle: true,
-        },
-    );
     let private = Settings {
         private_mode: true,
         ..on()
@@ -139,14 +122,8 @@ fn qwen_requires_audio_only_consent_before_and_after_local_checks() {
     assert!(key(SOURCE, &private, &|_| panic!(), &Empty).is_err());
     assert!(key(SOURCE, &demo, &|_| panic!(), &Empty).unwrap().demo);
     for disabled in [
-        task,
-        idle,
         private,
         demo,
-        Settings {
-            voice_approvals: true,
-            ..on()
-        },
         Settings {
             voice_on: Some(false),
             ..on()
@@ -168,36 +145,31 @@ fn qwen_requires_audio_only_consent_before_and_after_local_checks() {
     }
 }
 
+/// What is shared is decided at the switch, by the page and the saved settings together.
 #[test]
-fn the_checklist_can_select_a_provider_while_its_saved_options_block_start() {
-    for (source, other) in [(SOURCE, VoiceSource::OpenAi), (VoiceSource::OpenAi, SOURCE)] {
+fn a_saved_choice_to_share_keeps_no_voice_from_starting() {
+    for source in [
+        SOURCE,
+        VoiceSource::OpenAi,
+        VoiceSource::Gemini,
+        VoiceSource::OpenRouter,
+    ] {
         let lookup = |name: &str| {
             if source == SOURCE {
-                configured(name)
-            } else {
-                present(name)
+                return configured(name);
             }
+            setup::needs(source).contains(&name).then(|| "k".repeat(16))
         };
-        let mut settings = selected(other);
+        let mut settings = Settings {
+            voice_approvals: true,
+            ..selected(source)
+        };
         let pictures = VoicePictures { task: true, idle: true };
-        settings.voice_pictures.insert(other, pictures);
-        let status = key(source, &settings, &lookup, &Empty).unwrap();
-        assert_eq!(status.audio_only_blocked, Some(false));
-        settings.voice_pictures.insert(
-            source,
-            VoicePictures {
-                task: true,
-                idle: false,
-            },
+        settings.voice_pictures.insert(source, pictures);
+        assert_eq!(key(source, &settings, &lookup, &Empty).unwrap().state, KeyState::Ready);
+        assert_eq!(
+            check_open(|| settings.clone(), &lookup, &Empty, ready),
+            Ok(Some(source))
         );
-        let status = key(source, &settings, &lookup, &Empty).unwrap();
-        assert_eq!(status.state, KeyState::Found);
-        assert_eq!(status.audio_only_blocked, Some(true));
-        settings.voice_source = Some(source);
-        settings.voice_pictures.remove(&source);
-        settings.voice_approvals = true;
-        let status = key(source, &settings, &lookup, &Empty).unwrap();
-        assert_eq!(status.state, KeyState::Ready);
-        assert_eq!(serde_json::to_value(&status).unwrap()["audioOnlyBlocked"], true);
     }
 }

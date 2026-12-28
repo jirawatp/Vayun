@@ -47,6 +47,7 @@ impl<F: Fn(String)> Engine<F> {
         match result {
             Ok((goal, question)) => {
                 self.simple(task, "thinking");
+                self.tell_voice(task, &msg["text"]);
                 self.confirmation(task, Approval::Policy(goal), question)
             }
             Err(reason) => {
@@ -64,14 +65,26 @@ impl<F: Fn(String)> Engine<F> {
         if let Some(keep) = self.once_waits(task, msg, cancelled) {
             return keep;
         }
-        if msg["type"] == "answer" && self.yes_is_void(msg["allow"] == true) {
+        let id = msg["id"].as_str().unwrap_or_default();
+        let approved = task.waiting.as_ref().is_some_and(|prompt| {
+            matches!(prompt.kind, Approval::Policy(_))
+                && msg["dir"] == "command"
+                && msg["type"] == "answer"
+                && msg["allow"] == true
+                && msg["task"] == task.id
+                && !self.private
+                && !task.paused
+                && input_monitor::armed()
+                && !interrupted(cancelled)
+                && prompt.issued.elapsed() < Duration::from_secs(600)
+        });
+        if msg["type"] == "answer" && self.yes_is_void(id, msg["allow"] == true, approved) {
             if let Some(prompt) = task.waiting.take() {
                 return self.held_back(task, hold::Deferred::Ask(prompt));
             }
         }
         let Some(Prompt {
             kind: Approval::Policy(goal),
-            issued,
             ..
         }) = task.waiting.take()
         else {
@@ -79,15 +92,9 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, BLOCKED);
             return false;
         };
-        let approved = msg["dir"] == "command"
-            && msg["type"] == "answer"
-            && msg["allow"] == true
-            && msg["task"] == task.id
-            && !self.private
-            && !task.paused
-            && input_monitor::armed()
-            && !interrupted(cancelled)
-            && issued.elapsed() < Duration::from_secs(600);
+        if msg["type"] == "follow_up" && msg["steer"] == true {
+            self.steered(task, &msg["text"], false);
+        }
         let app = self
             .policy
             .as_mut()

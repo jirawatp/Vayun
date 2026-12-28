@@ -33,6 +33,8 @@ _REQUIRED: Mapping[str, Mapping[str, tuple]] = {
     "voice_device_failed": {},
     # Only the overlay sends it, on the user's click: drops the requests said while a task ran (``voice_queue``).
     "voice_queue_cancel": {},
+    # Only the overlay sends it: it did not do what a ``voice_steer`` or ``voice_answer`` asked, and why.
+    "voice_refused": {"task": _STRING, "what": _STRING, "why": _STRING},
     # Only the overlay sends it: whether voice may be heard. Off, it still listens, and says things on screen only.
     "voice_sound": {"on": _BOOLEAN},
     "private_mode": {"on": _BOOLEAN},
@@ -42,6 +44,11 @@ _REQUIRED: Mapping[str, Mapping[str, tuple]] = {
 # Why the overlay turns cloud voice off: its switch, the overlay closing (it never listens unseen), Private mode,
 # the overlay going away, or no connection in time after it started with the bar.
 VOICE_OFF_WHY = ("switch", "overlay_closed", "private", "closing", "not_connected")
+# What the overlay did not do for voice: the spoken answer to a question, or the spoken change to the task.
+VOICE_REFUSED_WHAT = ("answer", "steer")
+# Why: the question must be read in the panel first, a change is still on its way, the question or task is no longer
+# there, or voice may not do this now (its switch is off, or Private mode).
+VOICE_REFUSED_WHY = ("look", "busy", "gone", "off")
 # Fields the core may add to a request; a line that has one must have it in this shape.
 _OPTIONAL: Mapping[str, Callable[[object], bool]] = {
     # A plan step may add a risk mark. It can never clear a risk found by the gate.
@@ -68,8 +75,6 @@ _OPTIONAL: Mapping[str, Callable[[object], bool]] = {
     # microphone permission (only then does the panel point to System Settings).
     "reason": lambda value: isinstance(value, str) and len(value) <= 300,
     "denied": lambda value: isinstance(value, bool),
-    # set_live_voice off: what the overlay turned voice off for (the run log says it; nothing else reads it).
-    "why": lambda value: value in VOICE_OFF_WHY,
     # start, follow_up and set_live_voice: "My language" in Settings, added by the core; none means Automatic. A tag
     # this bridge does not know (``languages.TAGS``) is taken as Automatic, not as a broken line.
     "language": lambda value: isinstance(value, str) and 0 < len(value) <= 16,
@@ -128,7 +133,19 @@ def _well_formed(data: Mapping[str, Any], required: Mapping[str, tuple]) -> bool
         return False
     if "mode" in required and data["mode"] not in MODES:
         return False
+    if "why" in data and not _why(data):
+        return False
     return not any(name in data and not valid(data[name]) for name, valid in _OPTIONAL.items())
+
+
+def _why(data: Mapping[str, Any]) -> bool:
+    """Whether ``why`` is a word of its command. The run log says the one of set_live_voice; nothing else reads it."""
+    if data["type"] != "voice_refused":
+        return data["why"] in VOICE_OFF_WHY
+    if data["what"] not in VOICE_REFUSED_WHAT or data["why"] not in VOICE_REFUSED_WHY:
+        return False
+    # An answer names its question. A change has none, and only a question can need reading.
+    return isinstance(data.get("id"), str) if data["what"] == "answer" else "id" not in data and data["why"] != "look"
 
 
 def parse_command(line: str) -> Command | None:

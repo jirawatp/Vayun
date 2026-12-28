@@ -9,39 +9,8 @@ fn fixture() -> (tempfile::TempDir, Layout) {
         profile: dir.path().to_owned(),
         overrides: [None, None],
         packages: None,
-        #[cfg(feature = "native-runtime")]
-        detector_only: false,
     };
     (dir, layout)
-}
-
-#[cfg(feature = "native-runtime")]
-#[test]
-fn a_detector_download_requests_only_the_verified_vad_and_never_touches_asr() {
-    let (_root, mut layout) = fixture();
-    layout.detector_only = true;
-    let asr = layout.folder().join(ASR);
-    fs::create_dir_all(&asr).unwrap();
-    fs::write(asr.join("tokens.txt"), b"partial").unwrap();
-    assert_eq!(layout.status().missing_bytes, VAD_BYTES);
-    assert_eq!(layout.status().problem, None);
-    let mut requested = Vec::new();
-    sample(
-        &layout,
-        &[],
-        |asset, write| {
-            requested.push(asset.name.to_string());
-            write(b"vad")
-        },
-        |progress| assert_eq!(progress.total, 3),
-    )
-    .unwrap();
-    assert_eq!(requested, [VAD]);
-    assert_eq!(fs::read(asr.join("tokens.txt")).unwrap(), b"partial");
-    assert_eq!(fs::read(layout.folder().join(VAD)).unwrap(), b"vad");
-    assert_eq!(layout.status().missing_bytes, 0);
-    layout.detector_only = false;
-    assert!(layout.status().problem.is_some());
 }
 
 fn release(extra: Option<EntryType>) -> Vec<u8> {

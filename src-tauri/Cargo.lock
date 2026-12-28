@@ -4394,7 +4394,9 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "vayun-realtime",
+ "vayun-speech",
  "vayun-vision",
+ "vayun-voice-session",
  "windows 0.61.3",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4413,8 +4415,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "vayun-speech"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "vayun-vision"
 version = "0.1.0"
+
+[[package]]
+name = "vayun-voice-session"
+version = "0.1.0"
+dependencies = [
+ "base64 0.21.7",
+ "serde_json",
+ "vayun-realtime",
+ "vayun-speech",
+]
 
 [[package]]
 name = "version-compare"

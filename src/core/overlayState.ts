@@ -301,6 +301,8 @@ export type UiAction =
   /** A past request put in the box as a new one, never as a follow-up of the task on screen. */
   | { type: "ui/reuse"; text: string }
   | { type: "ui/answer"; allow: boolean }
+  /** Voice said yes to a question that must be read first: the panel shows it. */
+  | { type: "ui/review" }
   /** The panel drew the question's picture, or could not. */
   | { type: "ui/pictureShown"; id: string }
   | { type: "ui/pictureFailed"; id: string }
@@ -677,6 +679,8 @@ function reduceUi(state: OverlayState, action: UiAction): OverlayState {
     case "ui/answer":
       if (state.phase !== "confirm" || (action.allow && !canAllow(state))) return state;
       return { ...state, phase: "thinking", confirm: null, view: state.confirm?.returnTo ?? state.view };
+    case "ui/review":
+      return review(state);
     case "ui/pictureShown":
     case "ui/pictureFailed":
       return pictureDrawn(state, action.id, action.type === "ui/pictureShown" ? "shown" : "missing");
@@ -698,6 +702,15 @@ function reduceUi(state: OverlayState, action: UiAction): OverlayState {
 /** The person collapsed the panel a question opened: from then on the view is theirs, kept once it is answered. */
 const keepChosenView = (state: OverlayState): OverlayState =>
   state.confirm?.returnTo == null ? state : { ...state, confirm: { ...state.confirm, returnTo: null } };
+
+/**
+ * Shows the open question in the panel. The keyboard stays where it is, unlike `open`: the person may be typing in
+ * another app, where a key meant for it would then answer. Nothing counts as seen before the panel has shown it.
+ */
+function review(state: OverlayState): OverlayState {
+  if (state.phase !== "confirm" || state.confirm === null || state.view === "panel") return state;
+  return { ...state, view: "panel", confirm: { ...state.confirm, returnTo: state.view } };
+}
 
 /** True while the panel is on screen with the open question in it, so its picture can be in the page. */
 const panelShowsQuestion = (state: OverlayState): boolean => state.phase === "confirm" && state.view === "panel";

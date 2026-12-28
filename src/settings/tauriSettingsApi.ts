@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Platform } from "../core/shortcuts";
+import { askReach } from "../ui/voiceReach";
+import type { VoiceKey } from "../ui/voiceChecklist";
 import type { AppNotes, BrainId, BrainStatus, HistoryItem, KeyStatus, LocalModelStatus, Settings, SettingsApi, UpdateStatus } from "./api";
 
 /** A command's failure as a message a person can read. */
@@ -42,6 +44,7 @@ export function tauriSettingsApi(platform: Platform): SettingsApi {
     removeAppNote: (app, index) => notesCall("remove_app_note", { app, index }),
     setNeverSendNotes: (on) => notesCall("set_never_send_notes", { on }),
     runningApps: () => readable(invoke<string[]>("list_running_apps")),
+    voiceReach: (source) => askReach({ windows: platform === "windows", key: (asked) => invoke<VoiceKey>("voice_key", { source: asked }) }, source),
     localModelStatus: () => invoke<LocalModelStatus>("local_model_status"),
     startAtLogin: () => readable(invoke<boolean>("start_at_login")),
     setStartAtLogin: (on) => readable(invoke<void>("set_start_at_login", { on })),

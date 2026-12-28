@@ -4,7 +4,6 @@ use super::super::{Running, Sink};
 use super::*;
 use serde_json::json;
 use std::sync::mpsc;
-use std::time::Duration;
 
 const ON: &str = r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"}"#;
 const OFF: &str = r#"{"dir":"command","type":"set_live_voice","on":false,"why":"switch"}"#;
@@ -31,7 +30,10 @@ struct Bench {
     agent: Agent,
     events: mpsc::Receiver<Value>,
     talks: mpsc::Receiver<Talk>,
-    heard: mpsc::Receiver<Value>,
+    /// What tasks tell the conversation. Only one that controls them has it.
+    heard: mpsc::Receiver<TaskNote>,
+    /// What the conversation says of itself: a request of its own can still arrive.
+    ready: Arc<AtomicBool>,
 }
 
 fn launch(args: &[&str]) -> Invocation {
@@ -59,8 +61,10 @@ fn bench(controls_tasks: bool) -> Bench {
             Ok(launch(&["--native-agent", "--fake"]))
         });
     let (opened, talks) = mpsc::channel();
-    let (ear, heard) = mpsc::channel();
-    let (opened, ear) = (Mutex::new(opened), Arc::new(Mutex::new(ear)));
+    let (ear, heard) = mpsc::sync_channel(32);
+    let opened = Mutex::new(opened);
+    let ready = Arc::new(AtomicBool::new(true));
+    let says = ready.clone();
     agent.voice.open = Box::new(move |provider, config, emit, exit| {
         assert_eq!(provider, Provider::OpenAi);
         assert!(config.env.is_empty());
@@ -76,13 +80,17 @@ fn bench(controls_tasks: bool) -> Bench {
             .send(talk)
             .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
         let ear = ear.clone();
-        let listener: Listener = Arc::new(move |line| {
-            let _ = ear.lock().unwrap().send(serde_json::from_str(line).unwrap());
-        });
+        let feed = VoiceFeed {
+            send: Arc::new(move |note| ear.try_send(note).is_ok()),
+            ready: says.clone(),
+            answers: false,
+            words: true,
+        };
         Ok(Opened {
             backend: Box::new(Mailbox(tx)),
             controls_tasks,
-            listener: Some(listener),
+            // The slot gives no seat to a voice that says it controls nothing.
+            feed: Some(feed),
         })
     });
     Bench {
@@ -90,7 +98,13 @@ fn bench(controls_tasks: bool) -> Bench {
         events,
         talks,
         heard,
+        ready,
     }
+}
+
+/// The end of a task whose worker broke. The worker still says so itself, or is gone before that and the Agent does.
+fn ends(event: &Value, task: &str) -> bool {
+    (event["type"] == "stopped" || event["type"] == "failed") && event["task"] == task
 }
 
 impl Bench {
@@ -121,6 +135,36 @@ impl Bench {
 
     fn next(&self) -> Value {
         self.events.recv_timeout(Duration::from_secs(3)).unwrap()
+    }
+
+    /// The next note, in short.
+    fn note(&self) -> String {
+        match self.heard.recv_timeout(Duration::from_secs(3)).unwrap() {
+            TaskNote::Worker(_) => "worker".into(),
+            TaskNote::Begun { task, request } => format!("{task} begun: {request}"),
+            TaskNote::Asked { task, .. } => format!("{task} asked"),
+            TaskNote::Answered { task, allow, .. } => format!("{task} answered {allow}"),
+            TaskNote::Steered { task, taken, .. } => format!("{task} steered {taken}"),
+            TaskNote::Resumed { task } => format!("{task} resumed"),
+            TaskNote::Ended { task, done } => format!("{task} ended: {done:?}"),
+            TaskNote::NotTaken { task } => format!("{task} not taken"),
+        }
+    }
+
+    fn worker(&self) -> TaskControl {
+        match self.heard.recv_timeout(Duration::from_secs(3)).unwrap() {
+            TaskNote::Worker(control) => control,
+            _ => panic!("a worker comes first"),
+        }
+    }
+
+    /// Runs a Drive of the demo in a real worker, up to its first line.
+    fn drive(&self, task: &str) {
+        self.agent.send_remote(
+            &json!({"dir":"command","type":"drive","task":task,"mode":"act","text":"Test"}).to_string(),
+        );
+        let first = self.next();
+        assert_eq!((&first["type"], &first["task"]), (&json!("thinking"), &json!(task)));
     }
 
     fn quiet(&self) {
@@ -236,11 +280,11 @@ fn neither_worker_ends_the_other() {
         .send("no command");
     assert!(broken.is_err());
     // A touch on this computer pauses the real worker in between.
-    let mut failed = bench.next();
-    if failed["type"] == "paused" {
-        failed = bench.next();
+    let mut end = bench.next();
+    if end["type"] == "paused" {
+        end = bench.next();
     }
-    assert_eq!((&failed["type"], &failed["task"]), (&json!("failed"), &json!("two")));
+    assert!(ends(&end, "two"), "{end}");
     bench.quiet();
     assert!(bench.agent.voice.is_up() && !bench.agent.is_busy());
     bench.agent.send(OFF);
@@ -253,17 +297,11 @@ fn a_voice_that_controls_tasks_stays_on_and_hears_the_task() {
     let talk = bench.talk();
     bench.agent.send(&start("no", "refused"));
     assert_eq!(bench.next()["type"], "failed");
-    assert_eq!(
-        bench.heard.try_recv().unwrap()["reason"],
-        "Pick another model in Settings."
-    );
-    bench
-        .agent
-        .send_remote(r#"{"dir":"command","type":"drive","task":"one","mode":"act","text":"Test"}"#);
-    let first = bench.next();
-    assert_eq!(first["task"], "one");
-    assert_eq!(bench.heard.recv_timeout(Duration::from_secs(3)).unwrap(), first);
-    assert!(bench.agent.voice.is_up());
+    assert_eq!(bench.note(), "no ended: None", "without the reason");
+    bench.drive("one");
+    let task = bench.worker();
+    assert_eq!(bench.note(), "one begun: ", "the words are not the person's");
+    assert!(bench.agent.voice.is_up() && task.running());
     // The microphone still belongs to the conversation, never to the task.
     bench.agent.send(r#"{"dir":"command","type":"voice_sound","on":false}"#);
     assert_eq!(talk.commands.try_recv().unwrap()["type"], "voice_sound");
@@ -276,6 +314,24 @@ fn a_voice_that_controls_tasks_stays_on_and_hears_the_task() {
     bench.agent.send(r#"{"dir":"command","type":"stop","task":"one"}"#);
     assert_eq!(bench.next()["type"], "stopped");
     assert!(bench.heard.try_recv().is_err());
+}
+
+#[test]
+fn the_end_of_the_app_ends_the_task_and_the_conversation_and_asks_nobody() {
+    let bench = bench(true);
+    let talk = bench.talk();
+    bench.drive("one");
+    let task = bench.worker();
+    bench.agent.end_voice_at_exit();
+    assert!(task.task().is_none() && !task.running(), "the task went on");
+    let told = |commands: &mpsc::Receiver<Value>| matches!(commands.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(told(&talk.commands), "its worker is still there");
+    assert!(!bench.agent.voice.is_up() && !bench.agent.duplex.requested_or_active());
+    // What either of them still says is for nobody.
+    (talk.emit)(TALKING.to_owned());
+    talk.exit.unwrap()();
+    std::thread::sleep(Duration::from_millis(30));
+    bench.quiet();
 }
 
 #[test]
@@ -406,3 +462,5 @@ fn a_script_is_sent_no_background_flag_and_nothing_else_is_changed() {
         assert!(without.is_none_or(|line| !line.contains("background")));
     }
 }
+
+mod seat;

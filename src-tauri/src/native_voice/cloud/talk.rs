@@ -1,805 +1,730 @@
-//! One conversation: the microphone's utterances up, the model's spoken replies down, and nothing else. The local
-//! detector decides when the person speaks; only that audio leaves the computer. The model's one tool says what kind of
-//! thing was said. Here it chooses between a fixed set of spoken answers and runs, changes or approves nothing.
-//!
-//! With [`Studio::drafts`] on, a request may instead leave its own sentence's transcript in the bar, for the person to
-//! run or not. Only words that surely belong to that sentence are ever kept, each sentence's by itself ([`Turn`]).
-use super::draft::Draft;
+//! One conversation, on a thread of its own. `vayun-voice-session` decides everything; here its inputs come from the
+//! inbox and its outputs go where they belong: the page, a connection, the running task. This thread waits for the
+//! inbox only, never for the network, the page or the task, so that a spoken "stop" is heard while all of them hang.
+use super::director::Rooms;
+use super::hub::{Hub, Pulse};
+use super::inbox::{Control, Inbox, Input, News, Refused};
 use super::mailbox::{Mailbox, Out};
+use super::pictures::{Painter, Subject};
 use super::playback::{Playback, PACKET};
-use super::{event, Activity, Detector, Provider, CAPPED, CUT_OFF, LOST, NO_AUDIO, NO_DETECTOR, UNUSABLE};
+use super::wire::{Cancels, Tally, Wire};
+use super::{line_of, state, Provider, CAPPED, CUT_OFF, NO_AUDIO, REFUSED};
+use crate::native_agent::holds::TaskNote;
+use crate::native_voice::bar::Shares;
+use crate::native_voice::desk::{Desk, Over};
+use crate::native_voice::ear::{Found, Listener};
 use crate::native_voice::realtime::{
-    connection::{Cancel, ConnFault, Transport, VoiceConnection},
-    port::{Call, LiveEvent, Progress, INTENT},
-    voice::Fault,
+    connection::{Cancel, Transport, VoiceConnection},
     wire::Budget,
 };
+use crate::native_voice::text::{language_of, Checks};
 use crate::native_voice::Frame;
-use base64::{engine::general_purpose::STANDARD, Engine as _};
-use serde_json::{json, Value};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use vayun_voice_session::{
+    strings, Block, ConnId, Ear, EarState, Edge, Event, Field, Finished, Hands as _, Ledger, Limits, LiveEvent, Mark,
+    Opening, Output, Profile, Session, Start, Unreached, World,
+};
 
 /// What cloud voice may spend in any hour, in dollars, whichever voice spent it (`live_voice.CAP_USD_PER_HOUR`).
 pub(super) const CAP_USD: f64 = 5.0;
-/// A reply whose cost never came counts as this much (`live_voice.UNREPORTED_REPLY_USD`).
-const UNREPORTED_USD: f64 = 0.05;
-/// A sentence longer than this ends here, so a loud room cannot keep one open.
-const SPEECH_MOST: Duration = Duration::from_secs(30);
-/// The spending is read again this often while a sentence is said: another voice may have spent meanwhile.
-const RECHECK: Duration = Duration::from_secs(1);
-/// No sign of a reply for this long, or no end of it after the longer time: the connection is opened again.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
-const REPLY_MOST: Duration = Duration::from_secs(30);
-/// The device sends 50 frames a second, silence too. None for this long: it is gone.
+/// The session core wants to know the time ten times a second.
+const TICK: Duration = Duration::from_millis(100);
+/// The longest look at the inbox, so that playback and the clock go on.
+const WAIT: Duration = Duration::from_millis(50);
+/// A working microphone always sends sound. Without any for this long it is broken, and a "stop" would go unheard.
 const MIC_SILENT: Duration = Duration::from_secs(10);
-/// Failures in a row before voice goes off. A connection that lived this long starts the count again.
-const RECONNECTS: u32 = 3;
-const STEADY: Duration = Duration::from_secs(10);
-/// Microphone frames taken before the network is looked at again.
-const BURST: usize = 16;
+/// How long a conversation that is over waits for the cost of its connections. A later one books by itself.
+const LAST_BILLS: Duration = Duration::from_secs(2);
+/// 16 kHz PCM16.
+const BYTES_PER_S: f64 = 32_000.0;
 
-pub(super) const RECONNECTING: &str = "Reconnecting to the voice service…";
-pub(super) const SAY_AGAIN: &str = "Didn't catch that. Say it again.";
-pub(super) const SOUND_OFF: &str = "Sound is off. Turn it on to hear the answer.";
-const TYPE_IT: &str = "voice only talks here, type it to run it";
-const NO_TASK: &str = "no task is running";
-
-// Results of the model's one tool. Fixed text: nothing a person or a provider said is quoted back as an instruction.
-const ANSWER_ALOUD: &str =
-    "Nothing you have said to this was heard. Answer it aloud now in one or two short sentences, \
-in the language the user spoke, from what you know. If the answer needs their screen, apps, files or live information, \
-do not guess: say that you cannot see those here. Call no tool.";
-pub(super) const NOT_DONE: &str =
-    "Not done: nothing was started, changed, resumed or approved, and nothing will be. Tell the user \
-so aloud in one short sentence, in the language they spoke, and that they can type it in the bar. Call no tool.";
-/// After a draft was offered to the bar, which may still not take it: the person may be typing there.
-pub(super) const DRAFTED: &str =
-    "Not started: the request was only offered in the bar as a draft, and nothing was started, changed or approved. It \
-runs only if the user checks it and presses Run. Tell them so aloud in one short sentence, in the language they spoke. \
-Call no tool.";
-const ASK_AGAIN: &str = "It was not clear. Ask the user aloud to say it again, in one short sentence, in the language \
-they spoke. Call no tool.";
-const NOTED: &str = "Noted. Say nothing.";
-const NOTHING_RUNS: &str = "Nothing to stop: no task is running. Say nothing.";
-pub(super) const UNHEARD: &str = "The sound is off, so the user hears nothing. Say nothing.";
-pub(super) const IGNORED: &str = "Ignored: not one call in reply to what the user said last. Say nothing.";
-
-/// What a conversation needs of this computer. The detector is created and used on the conversation's thread.
-pub(super) trait Studio: Send + Sync + 'static {
+/// What a conversation needs of this computer. The listener and the ear are created and used on its own thread.
+pub(super) trait Studio: std::marker::Send + Sync + 'static {
     type Socket: Transport;
-    fn provider(&self) -> super::Provider;
-    /// Whether a spoken request may be offered in the bar as a draft. Off, unless the person's own opt-in says so.
-    fn drafts(&self) -> bool {
-        false
-    }
+    fn provider(&self) -> Provider;
+    /// Whether the speech models, the key and the address are here, or what is missing. It connects to nothing.
+    fn ready(&self) -> Result<(), &'static str>;
     /// The local speech detector. Without one nothing is heard, and nothing is connected.
-    fn detector(&self) -> Option<Box<dyn Detector>>;
+    fn listener(&self) -> Option<Box<dyn Listener>>;
+    /// The local recognizer of short commands. Without it nobody here would hear a "stop".
+    fn ear(&self) -> Option<Box<dyn Ear>>;
     /// What all voices spent in the last hour, and the last reply's cost. None when it cannot be told.
     fn spent(&self) -> Option<(f64, f64)>;
     fn charge(&self, usd: f64);
-    /// Reads the key and opens one connection, or says why not in this app's words.
+    /// Reads the key and opens one connection, or says why not, also in this app's words.
     fn connect(
         &self,
+        opening: &Opening,
+        shares: Shares,
         budget: Budget,
         cancel: &Cancel,
-        prompt: Option<&'static str>,
-    ) -> Result<VoiceConnection<Self::Socket>, &'static str>;
+    ) -> Result<VoiceConnection<Self::Socket>, (Unreached, &'static str)>;
+    /// One small JPEG of the main display, if the person is there to see it too.
+    fn screen(&self, stop: &dyn Fn() -> bool) -> Option<Vec<u8>>;
     fn now(&self) -> Instant {
         Instant::now()
     }
 }
 
-/// What a conversation shares with the worker that owns it.
-pub(super) struct Line {
-    pub(super) id: u64,
-    pub(super) cancel: Cancel,
-    pub(super) sound: Arc<AtomicBool>,
-    /// No connection hears the microphone now: its frames are dropped where they arrive.
-    pub(super) deaf: Arc<AtomicBool>,
-    pub(super) mailbox: Mailbox,
-}
-
-impl Line {
-    fn post(&self, out: Out) -> Result<(), End> {
-        if self.mailbox.post(self.id, out, &self.cancel) {
-            Ok(())
-        } else {
-            Err(End::Cancelled)
-        }
-    }
-
-    fn say(&self, kind: &'static str, fields: Value) -> Result<(), End> {
-        self.post(Out::Say(event(kind, fields)))
-    }
-
-    /// False when it was revoked meanwhile.
-    fn rest(&self, time: Duration) -> bool {
-        let until = Instant::now() + time;
-        while !self.cancel.is_cancelled() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        !self.cancel.is_cancelled()
-    }
-}
-
-/// How one connection's part of the conversation ended.
-#[derive(Debug)]
-enum End {
-    Cancelled,
-    /// Voice goes off, for this reason.
-    Off(&'static str),
-    /// Only the connection is gone.
-    Lost,
-    /// Between sentences, near the service's own time limit.
-    Renew,
-}
-
-fn ending(fault: ConnFault) -> End {
-    match fault {
-        ConnFault::Cancelled => End::Cancelled,
-        ConnFault::Capped => End::Off(CAPPED),
-        ConnFault::Transport(_) | ConnFault::Closed | ConnFault::SetupTimedOut => End::Lost,
-        _ => End::Off(UNUSABLE),
-    }
-}
-
 /// What is left of the hour, or None at the cap. As before each sentence in the bridge, twice the last reply's cost
 /// must still fit. It is read from the shared file, so turning voice off and on, or restarting, gives nothing back.
-fn allowance(studio: &impl Studio) -> Option<f64> {
+pub(super) fn left(studio: &impl Studio) -> Option<f64> {
     let (hour, last) = studio.spent()?;
     let known = hour.is_finite() && last.is_finite() && hour >= 0.0 && last >= 0.0;
     (known && hour + 2.0 * last < CAP_USD).then_some(CAP_USD - hour)
 }
 
-/// What the model's call leads to: words only.
-#[derive(Debug, PartialEq, Eq)]
-enum Reply {
-    Quiet(&'static str),
-    Speak(&'static str),
+struct Book<S> {
+    studio: Arc<S>,
+    /// This conversation's part.
+    spent: f64,
 }
 
-/// The answer to a call, and what the panel says was asked for and not done.
-fn decide(call: &Call, no_speech: bool) -> (Reply, Option<(&'static str, &'static str)>) {
-    if call.name != INTENT || no_speech {
-        return (Reply::Quiet(IGNORED), None);
+impl<S: Studio> Ledger for Book<S> {
+    fn snapshot(&mut self) -> Option<(f64, f64)> {
+        self.studio.spent()
     }
-    let not_done = |kind| (Reply::Speak(NOT_DONE), Some((kind, TYPE_IT)));
-    match call.args.get("kind").and_then(Value::as_str) {
-        Some("question" | "chat") => (Reply::Speak(ANSWER_ALOUD), None),
-        Some("ack") => (Reply::Quiet(NOTED), None),
-        Some("stop") => (Reply::Quiet(NOTHING_RUNS), Some(("stop", NO_TASK))),
-        Some("pause") => (Reply::Quiet(NOTHING_RUNS), Some(("pause", NO_TASK))),
-        Some("request") => not_done("request"),
-        Some("change") => not_done("change"),
-        Some("resume") => not_done("resume"),
-        Some("answer") => not_done("answer"),
-        Some("cancel_queued") => not_done("cancel"),
-        _ => (Reply::Speak(ASK_AGAIN), None),
+
+    fn add(&mut self, usd: f64) {
+        self.spent += usd;
+        self.studio.charge(usd);
     }
 }
 
-/// A reply the model owes, in the order [`crate::native_voice::realtime::voice::Session`] keeps them.
-struct Turn {
-    /// The person's sentence, not the spoken reply that follows a tool result.
-    person: bool,
-    asked: Instant,
-    /// The last sign of life in it.
-    since: Instant,
-    committed: bool,
-    interrupted: bool,
-    heard: bool,
-    no_speech: bool,
-    called: bool,
-    responded: bool,
-    /// The words of this sentence, until its call or whatever makes them unsure. None with drafts off, too.
-    draft: Option<Draft>,
+/// What a conversation shares with the worker that owns it.
+#[derive(Clone)]
+pub(super) struct Line {
+    pub(super) id: u64,
+    pub(super) inbox: Inbox,
+    pub(super) cancels: Cancels,
+    pub(super) mailbox: Mailbox,
+    pub(super) hub: Hub,
+    pub(super) pulse: Arc<Pulse>,
+    pub(super) rooms: Arc<Rooms>,
 }
 
-impl Turn {
-    fn new(person: bool, now: Instant) -> Self {
-        Self {
-            person,
-            asked: now,
-            since: now,
-            committed: false,
-            interrupted: false,
-            heard: false,
-            no_speech: false,
-            called: false,
-            responded: false,
-            draft: None,
-        }
-    }
-
-    /// A transcript of its sentence. The words are kept for a draft or not at all.
-    fn hear(&mut self, text: &str, one_hearing: bool, now: Instant) {
-        (self.heard, self.since) = (true, now);
-        if let Some(draft) = &mut self.draft {
-            draft.hear(text, one_hearing);
-        }
-    }
-
-    /// The draft its call asks for, only from words that were heard. Taken or refused, nothing of them is left here.
-    fn drafted(&mut self, call: &Call) -> Option<String> {
-        let mut draft = self.draft.take()?;
-        draft.take(call).filter(|_| self.heard && !self.no_speech)
-    }
+/// What the person's switch says.
+#[derive(Clone)]
+pub(super) struct Asked {
+    pub(super) sound: bool,
+    pub(super) shares: Shares,
+    /// The tag of "My language".
+    pub(super) language: Option<String>,
 }
 
-struct Sentence {
-    started: Instant,
-    checked: Instant,
+/// Runs until it is given up or voice must go off. The reason is for one that said none itself.
+pub(super) fn converse<S: Studio>(studio: &Arc<S>, line: &Line, asked: &Asked) -> &'static str {
+    let mut talk = match Talk::open(studio, line, asked) {
+        Ok(talk) => talk,
+        Err(reason) => return reason,
+    };
+    talk.begin(asked);
+    talk.run();
+    talk.leave();
+    CUT_OFF
+}
+
+/// What an output led to. The core must hear of it only after the rest of its batch was done.
+enum Next {
+    Failed(ConnId),
+    Lost(ConnId),
+    NoPicture(u32),
+    Capped,
+    /// The detector could not start again.
+    Deaf,
+    /// The page does not keep up. What it was not told may have mattered.
+    Unseen,
 }
 
 struct Talk<'a, S: Studio> {
-    studio: &'a S,
+    studio: &'a Arc<S>,
     line: &'a Line,
-    detector: Box<dyn Detector>,
+    shares: Shares,
+    session: Session,
+    desk: Desk,
+    book: Book<S>,
+    checks: Checks,
+    listener: Box<dyn Listener>,
+    ear: Box<dyn Ear>,
     playback: Playback,
-    inbox: VecDeque<LiveEvent>,
-    turns: VecDeque<Turn>,
-    sentence: Option<Sentence>,
-    /// This connection's cost already in the ledger, and the whole conversation's.
-    booked: f64,
-    spent: f64,
-    /// The reply that is ending came with its cost.
-    priced: bool,
-    sounded: bool,
-    listening: bool,
-    shown: Option<&'static str>,
+    /// The open one, and those that still have to say what they cost.
+    wires: Vec<Wire>,
+    painter: Option<Painter>,
+    /// The detector hears speech.
+    speaking: bool,
+    /// Nobody speaks and no reply is due, as the bar was told.
+    idle: bool,
+    /// The replies that are due on the open connection.
+    tally: Tally,
+    /// Why the last connection did not open.
+    unreached: &'static str,
+    /// Whether a connection is open, and the note next to it, as the page was told.
+    told: (bool, String),
+    unseen: bool,
+    behind: usize,
+    ticked: Instant,
     heard_at: Instant,
-    used_at: Instant,
 }
 
-/// Runs until it is revoked or voice must go off, and says why. The reason of a revoked one means nothing.
-pub(super) fn converse<S: Studio>(
-    studio: &S,
-    line: &Line,
-    frames: &Receiver<Frame>,
-    prompt: Option<&'static str>,
-) -> &'static str {
-    if line.cancel.is_cancelled() {
-        return CUT_OFF;
-    }
-    let Some(detector) = studio.detector() else {
-        return NO_DETECTOR;
-    };
-    let now = studio.now();
-    let mut talk = Talk {
-        studio,
-        line,
-        detector,
-        playback: Playback::default(),
-        inbox: VecDeque::new(),
-        turns: VecDeque::new(),
-        sentence: None,
-        booked: 0.0,
-        spent: 0.0,
-        priced: false,
-        sounded: true,
-        listening: false,
-        shown: None,
-        heard_at: now,
-        used_at: now,
-    };
-    let (mut ready, mut failures) = (false, 0);
-    loop {
-        if line.cancel.is_cancelled() {
-            return CUT_OFF;
-        }
-        let Some(left) = allowance(studio) else { return CAPPED };
-        let mut connection = match studio.connect(Budget::new(left), &line.cancel, prompt) {
-            Ok(connection) => connection,
-            // The first connection is what the person asked for: its failure is theirs to know.
-            Err(reason) if !ready || failures >= RECONNECTS => return reason,
-            Err(_) => {
-                failures += 1;
-                if !line.rest(Duration::from_secs(failures.into())) {
-                    return CUT_OFF;
-                }
-                continue;
-            }
+impl<'a, S: Studio> Talk<'a, S> {
+    /// Everything that can be missing, before anything is connected or the microphone opens.
+    fn open(studio: &'a Arc<S>, line: &'a Line, asked: &Asked) -> Result<Self, &'static str> {
+        left(&**studio).ok_or(CAPPED)?;
+        studio.ready()?;
+        // Loading takes a moment, and a person who turned voice off meanwhile does not wait for the rest.
+        let wanted = || if line.inbox.is_over() { Err(CUT_OFF) } else { Ok(()) };
+        wanted()?;
+        let listener = studio.listener().ok_or(strings::NO_VAD_MODEL)?;
+        wanted()?;
+        let ear = studio.ear().ok_or(strings::NO_COMMAND_MODEL)?;
+        wanted()?;
+        let profile = Profile::of(studio.provider().into());
+        let limits = Limits {
+            cap_usd_per_hour: CAP_USD,
+            ..Limits::default()
         };
-        let opened = studio.now();
-        let end = match talk.begin(frames, !std::mem::replace(&mut ready, true)) {
-            Ok(()) => talk.run(&mut connection, frames),
-            Err(end) => end,
-        };
-        line.deaf.store(true, Ordering::Release);
-        connection.stop();
-        let owed = talk.settle(connection.budget().spent());
-        match end {
-            End::Cancelled => return CUT_OFF,
-            End::Off(reason) => return reason,
-            End::Renew => failures = 0,
-            End::Lost => {
-                if studio.now().saturating_duration_since(opened) >= STEADY {
-                    failures = 0;
-                }
-                failures += 1;
-                if failures > RECONNECTS {
-                    return LOST;
-                }
-                if talk.lost(owed).is_err() || !line.rest(Duration::from_secs(u64::from(failures) - 1)) {
-                    return CUT_OFF;
-                }
-            }
-        }
-    }
-}
-
-impl<S: Studio> Talk<'_, S> {
-    /// The connection is set up and the detector loaded: only now may the microphone open.
-    fn begin(&mut self, frames: &Receiver<Frame>, first: bool) -> Result<(), End> {
-        // What was said while nothing was connected is not a part of a later sentence.
-        while frames.try_recv().is_ok() {}
-        let now = self.studio.now();
-        (self.heard_at, self.used_at, self.booked) = (now, now, 0.0);
-        self.line.deaf.store(false, Ordering::Release);
-        self.tell(true, "")?;
-        if first {
-            self.line.say("voice_ready", json!({}))?;
-        }
-        Ok(())
-    }
-
-    fn run<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, frames: &Receiver<Frame>) -> End {
-        loop {
-            if let Err(end) = self.step(connection, frames) {
-                return end;
-            }
-        }
-    }
-
-    fn step<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, frames: &Receiver<Frame>) -> Result<(), End> {
-        for _ in 0..BURST {
-            if self.line.cancel.is_cancelled() {
-                return Err(End::Cancelled);
-            }
-            match frames.try_recv() {
-                Ok(frame) => self.hear(connection, &frame)?,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return Err(End::Cancelled),
-            }
-        }
-        // Waits a few milliseconds at most, and ends the waits for a transcript that are due.
-        let events = connection.pump();
-        self.book(connection.budget().spent());
-        self.inbox.extend(events.map_err(ending)?);
-        while let Some(event) = self.inbox.pop_front() {
-            self.take(connection, event)?;
-        }
-        let now = self.studio.now();
-        self.watch(connection, now)?;
-        self.play(now)?;
-        self.show(now)
-    }
-
-    fn tell(&self, connected: bool, reason: &'static str) -> Result<(), End> {
-        self.line.post(Out::State {
-            connected,
-            spent: self.spent,
-            reason,
+        let now = studio.now();
+        Ok(Self {
+            studio,
+            line,
+            shares: asked.shares,
+            session: Session::new(limits, profile),
+            desk: Desk::new(now, asked.shares, true),
+            book: Book {
+                studio: studio.clone(),
+                spent: 0.0,
+            },
+            checks: Checks,
+            listener,
+            ear,
+            playback: Playback::default(),
+            wires: Vec::new(),
+            painter: None,
+            speaking: false,
+            idle: false,
+            tally: Tally::default(),
+            unreached: "",
+            told: (false, String::new()),
+            unseen: false,
+            behind: 0,
+            ticked: now,
+            heard_at: now,
         })
     }
 
-    // --- what it costs -----------------------------------------------------------------------------------------------
-
-    fn charge(&mut self, usd: f64) {
-        self.studio.charge(usd);
-        self.spent += usd;
-    }
-
-    /// The connection counts every priced event, also those it drops as it fails.
-    fn book(&mut self, spent: f64) {
-        let new = spent - self.booked;
-        if new > 0.0 {
-            self.booked = spent;
-            self.charge(new);
-        }
-    }
-
-    /// The connection is over. Replies it never finished have an unknown cost. Whether the person still waited.
-    fn settle(&mut self, spent: f64) -> bool {
-        self.book(spent);
-        let owed = self.sentence.is_some() || self.turns.iter().any(|turn| !turn.interrupted);
-        for _ in 0..std::mem::take(&mut self.turns).len() {
-            self.charge(UNREPORTED_USD);
-        }
-        self.inbox.clear();
-        self.sentence = None;
-        self.priced = false;
-        self.shown = None;
-        owed
-    }
-
-    fn lost(&mut self, owed: bool) -> Result<(), End> {
-        self.cut()?;
-        self.tell(false, RECONNECTING)?;
-        if owed {
-            self.line.say("voice_alert", json!({"text": SAY_AGAIN}))?;
-        }
-        Ok(())
-    }
-
-    // --- the person ---------------------------------------------------------------------------------------------------
-
-    fn act<T: Transport>(
-        &mut self,
-        connection: &mut VoiceConnection<T>,
-        step: impl FnOnce(&mut VoiceConnection<T>) -> Result<Vec<LiveEvent>, ConnFault>,
-    ) -> Result<(), End> {
-        self.used_at = self.studio.now();
-        let events = step(connection);
-        self.book(connection.budget().spent());
-        self.inbox.extend(events.map_err(ending)?);
-        Ok(())
-    }
-
-    fn hear<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, frame: &Frame) -> Result<(), End> {
-        let now = self.studio.now();
-        self.heard_at = now;
-        if !std::mem::replace(&mut self.listening, true) {
-            self.line.say("voice_listening", json!({}))?;
-        }
-        match self.detector.feed(&frame.0).ok_or(End::Off(NO_DETECTOR))? {
-            Activity::Quiet => Ok(()),
-            Activity::Start(mut preroll) => {
-                // The speaker stops first, before the spending file or the network is touched.
-                let begun = self.cut().and_then(|()| self.begin_sentence(connection, &preroll, now));
-                preroll.fill(0);
-                begun
-            }
-            Activity::Speech => {
-                let Some(sentence) = &mut self.sentence else {
-                    return Ok(()); // the rest of a sentence that was ended, or lost with its connection
-                };
-                if now.saturating_duration_since(sentence.started) >= SPEECH_MOST {
-                    return self.end_sentence(connection, false);
-                }
-                if now.saturating_duration_since(sentence.checked) >= RECHECK {
-                    sentence.checked = now;
-                    allowance(self.studio).ok_or(End::Off(CAPPED))?;
-                }
-                self.act(connection, |c| c.audio(&frame.0))
-            }
-            Activity::End if self.sentence.is_some() => self.end_sentence(connection, true),
-            Activity::End => Ok(()),
-        }
-    }
-
-    fn begin_sentence<T: Transport>(
-        &mut self,
-        connection: &mut VoiceConnection<T>,
-        preroll: &[u8],
-        now: Instant,
-    ) -> Result<(), End> {
-        allowance(self.studio).ok_or(End::Off(CAPPED))?;
-        if let Some(turn) = self.turns.back_mut() {
-            turn.interrupted = true;
-        }
-        // Spoken over: whatever comes of these sentences now, their words are not kept.
-        for turn in &mut self.turns {
-            turn.draft = None;
-        }
-        self.act(connection, VoiceConnection::speech_start)?;
-        self.sentence = Some(Sentence {
-            started: now,
-            checked: now,
-        });
-        self.act(connection, |c| c.audio(preroll))
-    }
-
-    /// `whole`: the person stopped by themselves, not at [`SPEECH_MOST`].
-    fn end_sentence<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, whole: bool) -> Result<(), End> {
-        self.sentence = None;
-        self.used_at = self.studio.now();
-        let events = connection.speech_end();
-        self.book(connection.budget().spent());
-        match events {
-            Ok(events) => {
-                self.inbox.extend(events);
-                let mut turn = Turn::new(true, self.studio.now());
-                // While an earlier sentence still waits, words that come could be of either: neither is drafted.
-                let alone = !self.turns.iter().any(|turn| turn.person);
-                turn.draft = (whole && alone && self.studio.drafts()).then(Draft::default);
-                self.turns.push_back(turn);
-                Ok(())
-            }
-            Err(ConnFault::Voice(Fault::NoSpeech)) => Ok(()),
-            Err(fault) => Err(ending(fault)),
-        }
-    }
-
-    // --- the model ----------------------------------------------------------------------------------------------------
-
-    fn take<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, event: LiveEvent) -> Result<(), End> {
-        let now = self.studio.now();
-        // The model's own words decide nothing here, and go nowhere. A transcript goes to its own sentence's draft at most.
-        let front = self.turns.front_mut();
-        match event {
-            LiveEvent::Progress(Progress::Committed) => {
-                if let Some(turn) = self.turns.iter_mut().find(|turn| turn.person && !turn.committed) {
-                    (turn.committed, turn.since) = (true, now);
-                }
-            }
-            LiveEvent::Progress(Progress::NoSpeech) => {
-                if let Some(turn) = front {
-                    (turn.no_speech, turn.draft) = (true, None);
-                }
-            }
-            LiveEvent::Heard { text, one_hearing } => {
-                if let Some(turn) = front {
-                    turn.hear(&text, one_hearing, now);
-                }
-            }
-            LiveEvent::Said(_) | LiveEvent::Progress(Progress::Hearing) => {
-                if let Some(turn) = front {
-                    turn.since = now;
-                }
-            }
-            LiveEvent::Audio(pcm) => {
-                if let Some(turn) = front {
-                    turn.since = now;
-                }
-                if self.sentence.is_none() && self.line.sound.load(Ordering::Acquire) {
-                    self.playback.push(&pcm);
-                }
-            }
-            LiveEvent::Call(call) => return self.answer(connection, &call),
-            LiveEvent::Usage(usage) => self.priced |= !usage.transcription,
-            LiveEvent::TurnDone => return self.turn_done(now),
-            LiveEvent::GoingAway => {}
-            LiveEvent::Closed(_) => return Err(End::Lost),
-        }
-        Ok(())
-    }
-
-    /// One answer for each sentence, and only for the last one said. Anything else the model calls gets no reply.
-    fn answer<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, call: &Call) -> Result<(), End> {
-        let speaking = self.sentence.is_some();
-        let sound = self.line.sound.load(Ordering::Acquire);
-        // The connection already holds an OpenRouter call back until its sentence has words of its own.
-        let wordless = self.studio.provider() != Provider::OpenRouter;
-        let turn = self
-            .turns
-            .front_mut()
-            .filter(|turn| turn.person && !turn.called && !turn.interrupted && !speaking && (turn.heard || wordless));
-        let Some(turn) = turn else {
-            return self.act(connection, |c| c.tool_result(&call.call_id, IGNORED));
+    fn begin(&mut self, asked: &Asked) {
+        self.line.hub.attach(self.line.id);
+        self.line.hub.set_ready(self.line.id, true);
+        let start = Start {
+            ear: EarState::Ready,
+            sound: asked.sound,
+            answers: asked.shares.answers,
+            language: asked.language.clone(),
         };
-        turn.called = true;
-        if let Some(text) = turn.drafted(call) {
-            turn.responded = sound;
-            // The words are in sight: no note says "not done, type it", and with the sound off no alert is due.
-            self.line
-                .say("voice_request", json!({"text": text, "heard": "", "submit": false}))?;
-            return if sound {
-                self.act(connection, |c| c.respond(&call.call_id, DRAFTED))
-            } else {
-                self.act(connection, |c| c.tool_result(&call.call_id, UNHEARD))
-            };
+        self.line.inbox.listen(true);
+        self.tell(|session, world| session.turn_on(world, start));
+    }
+
+    fn run(&mut self) {
+        while self.session.is_on() {
+            self.step();
         }
-        let (reply, asked) = decide(call, turn.no_speech);
-        turn.responded = sound && matches!(reply, Reply::Speak(_));
-        if let Some((intent, note)) = asked {
-            let fields = json!({"intent": intent, "text": "", "heard": "", "done": false, "note": note});
-            self.line.say("voice_intent", fields)?;
+    }
+
+    fn step(&mut self) {
+        let input = self.line.inbox.next(WAIT);
+        self.line.pulse.go_on();
+        self.take(input);
+        let behind = self.wires.last().map_or(0, Wire::behind);
+        if std::mem::replace(&mut self.behind, behind) != behind {
+            self.tell(|session, world| session.sent_behind(world, behind as f64 / BYTES_PER_S));
         }
-        match reply {
-            Reply::Quiet(result) => self.act(connection, |c| c.tool_result(&call.call_id, result)),
-            Reply::Speak(result) if sound => self.act(connection, |c| c.respond(&call.call_id, result)),
-            Reply::Speak(_) => {
-                self.line.say("voice_alert", json!({"text": SOUND_OFF}))?;
-                self.act(connection, |c| c.tool_result(&call.call_id, UNHEARD))
+        let now = self.studio.now();
+        if now.saturating_duration_since(self.ticked) >= TICK {
+            self.ticked = now;
+            self.desk.look();
+            self.wires.retain(|wire| !wire.is_done());
+            self.tell(|session, world| session.tick(world));
+        }
+        if self.session.is_on() && now.saturating_duration_since(self.heard_at) >= MIC_SILENT {
+            self.device(NO_AUDIO);
+        }
+        self.play(now);
+        self.line.pulse.set_waits(self.desk.waits(now));
+    }
+
+    // --- the core -----------------------------------------------------------------------------------------------------
+
+    fn with<R>(&mut self, call: impl FnOnce(&mut Session, &mut World<'_>) -> R) -> R {
+        let mut world = World {
+            now: self.desk.seconds(self.studio.now()),
+            hands: &mut self.desk,
+            ledger: &mut self.book,
+            text: &self.checks,
+        };
+        call(&mut self.session, &mut world)
+    }
+
+    /// One input, and all that follows from it.
+    fn tell<R>(&mut self, call: impl FnOnce(&mut Session, &mut World<'_>) -> R) -> R {
+        let said = self.with(call);
+        self.perform();
+        said
+    }
+
+    fn perform(&mut self) {
+        loop {
+            let outputs = self.session.drain();
+            if outputs.is_empty() {
+                return;
+            }
+            let mut after = Vec::new();
+            for output in outputs {
+                after.extend(self.act(output));
+            }
+            for next in after {
+                self.follow(next);
             }
         }
     }
 
-    fn turn_done(&mut self, now: Instant) -> Result<(), End> {
-        let Some(turn) = self.turns.pop_front() else {
-            return Ok(());
+    fn follow(&mut self, next: Next) {
+        match next {
+            // Given up with the conversation, whose own end is on its way. A connection that is lost by itself pauses the
+            // task for a sentence nobody answered.
+            Next::Failed(_) | Next::Lost(_) if self.line.cancels.are_over() => {}
+            Next::Failed(id) => self.with(|session, w| session.connected(w, id, Err(Unreached::Failed))),
+            Next::Lost(id) => self.with(|session, w| session.link_lost(w, id)),
+            Next::NoPicture(sentence) => self.with(|session, w| session.picture(w, sentence, None)),
+            Next::Capped => self.with(|session, w| session.turn_off(w, CAPPED, "capped")),
+            Next::Deaf => self.with(|session, w| session.detector_failed(w)),
+            Next::Unseen => {
+                self.line.mailbox.end(self.line.id, CUT_OFF);
+                self.desk.pause();
+                self.with(|session, w| session.turn_off(w, CUT_OFF, "behind"));
+            }
+        }
+    }
+
+    fn act(&mut self, output: Output) -> Option<Next> {
+        match output {
+            Output::Event(event) => return self.show(event),
+            Output::Connect(opening) => return self.connect(opening),
+            Output::Close(id) => {
+                if let Some(wire) = self.wires.iter().find(|wire| wire.id == id) {
+                    wire.cancel();
+                }
+            }
+            Output::Send(id, what) => {
+                self.tally.sent(&what);
+                let wire = self.wires.iter().find(|wire| wire.id == id);
+                let sent = wire.is_some_and(|wire| wire.send(what));
+                return (!sent).then_some(Next::Lost(id));
+            }
+            Output::TakePicture { sentence, task } => {
+                return (!self.ask_for_picture(sentence, task)).then_some(Next::NoPicture(sentence));
+            }
+            Output::ResetDetector => {
+                self.speaking = false;
+                return (!self.listener.reset()).then_some(Next::Deaf);
+            }
+            Output::Mark(mark) => diagnostic!("{}", note_of(&mark)),
+        }
+        None
+    }
+
+    fn connect(&mut self, opening: Opening) -> Option<Next> {
+        if left(&**self.studio).is_none() {
+            return Some(Next::Capped);
+        }
+        let id = opening.id;
+        self.tally = Tally::default();
+        let Line {
+            inbox, cancels, rooms, ..
+        } = self.line;
+        match Wire::open(self.studio, inbox, cancels, rooms, opening, self.shares) {
+            Some(wire) => self.wires.push(wire),
+            None => return Some(Next::Failed(id)),
+        }
+        None
+    }
+
+    fn ask_for_picture(&mut self, sentence: u32, task: bool) -> bool {
+        let subject = if task {
+            self.desk.shot().map(Subject::Task)
+        } else {
+            Some(Subject::Display)
         };
-        if !std::mem::take(&mut self.priced) {
-            self.charge(UNREPORTED_USD);
+        let Some(subject) = subject else { return false };
+        if self.painter.is_none() {
+            self.painter = Painter::start(self.studio, &self.line.inbox, &self.line.cancels);
         }
-        self.playback.finish();
-        let current = !turn.interrupted && self.sentence.is_none();
-        if turn.responded && current && self.turns.is_empty() {
-            // The session asked for the spoken reply as this one ended.
-            self.turns.push_back(Turn::new(false, now));
-        } else if let Some(next) = self.turns.front_mut() {
-            (next.asked, next.since) = (now, now);
+        self.painter
+            .as_ref()
+            .is_some_and(|painter| painter.ask(sentence, subject))
+    }
+
+    // --- the page -----------------------------------------------------------------------------------------------------
+
+    fn show(&mut self, mut event: Event) -> Option<Next> {
+        match &mut event {
+            Event::Audio(pcm) => {
+                self.playback.push(pcm);
+                return None;
+            }
+            Event::Cut => self.playback.clear(),
+            Event::Activity { state, .. } => self.idle = *state == "listening",
+            // The core has one text for both, and only this one says what the person can do.
+            Event::State { reason, .. } if *reason == strings::UNREACHABLE && self.unreached == REFUSED => {
+                REFUSED.clone_into(reason);
+            }
+            _ => {}
         }
-        // On OpenRouter a sentence with neither words nor silence is one whose transcription failed.
-        let failed = self.studio.provider() == Provider::OpenRouter && !turn.no_speech;
-        if turn.person && !turn.called && (turn.heard || failed) && current {
-            // What the model says without its call is not played: the person would only hear silence.
-            self.line.say("voice_alert", json!({"text": SAY_AGAIN}))?;
+        let sent = match &event {
+            Event::Request { text, submit: true, .. } => Some(text.clone()),
+            _ => None,
+        };
+        let line = line_of(event.to_json());
+        let out = match event {
+            Event::State {
+                on,
+                connected,
+                spent_usd,
+                reason,
+                ..
+            } => {
+                self.told = (connected, reason);
+                Out::State {
+                    on,
+                    spent: spent_usd,
+                    line,
+                }
+            }
+            Event::Cut => Out::Cut(line),
+            _ => Out::Say(line),
+        };
+        // The page may act on it before this thread goes on, if it ever does.
+        let at = self.studio.now();
+        if sent.is_some() {
+            self.line.pulse.set_waits(true);
         }
-        match self.studio.spent() {
-            Some((hour, _)) if hour < CAP_USD => self.tell(true, ""),
-            _ => Err(End::Off(CAPPED)),
+        let shown = self.post(out);
+        if let Some(words) = sent.filter(|_| shown.is_none()) {
+            self.desk.request_sent(at, &words);
+        }
+        shown
+    }
+
+    /// The core tells the cost only when something else changes. The person sees it after every reply.
+    fn show_cost(&mut self) {
+        if !self.session.is_on() {
+            return;
+        }
+        let (connected, reason) = &self.told;
+        let spent = self.book.spent;
+        let line = state(self.studio.provider(), true, *connected, spent, reason);
+        if let Some(next) = self.post(Out::State { on: true, spent, line }) {
+            self.follow(next);
+            self.perform();
         }
     }
 
-    // --- the clock and the speaker --------------------------------------------------------------------------------------
-
-    fn watch<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, now: Instant) -> Result<(), End> {
-        if now.saturating_duration_since(self.heard_at) >= MIC_SILENT {
-            return Err(End::Off(NO_AUDIO));
+    /// A page that is told nothing any more must not leave a task running unheard. One that ended this is only gone.
+    fn post(&mut self, out: Out) -> Option<Next> {
+        let last = matches!(out, Out::State { on: false, .. });
+        if self.unseen || self.line.mailbox.post(self.line.id, out) {
+            return None;
         }
-        if let Some(turn) = self.turns.front() {
-            let quiet = now.saturating_duration_since(turn.since) >= REPLY_TIMEOUT;
-            return if quiet || now.saturating_duration_since(turn.asked) >= REPLY_MOST {
-                Err(End::Lost)
-            } else {
-                Ok(())
-            };
+        if last {
+            self.line.mailbox.end(self.line.id, CUT_OFF);
         }
-        if self.sentence.is_some() || self.playback.playing(now) {
-            return Ok(());
+        if !self.session.is_on() || self.line.inbox.is_over() {
+            return None;
         }
-        if connection.renew_due() {
-            return Err(End::Renew);
-        }
-        if now.saturating_duration_since(self.used_at) >= connection.keep_alive_after() {
-            return self.act(connection, VoiceConnection::keep_alive);
-        }
-        Ok(())
+        self.unseen = true;
+        Some(Next::Unseen)
     }
 
-    /// Stops the speaker and forgets what was still to be said.
-    fn cut(&mut self) -> Result<(), End> {
-        self.playback.clear();
-        self.line.say("voice_cut", json!({}))
-    }
-
-    fn play(&mut self, now: Instant) -> Result<(), End> {
-        let sound = self.line.sound.load(Ordering::Acquire);
-        if std::mem::replace(&mut self.sounded, sound) && !sound {
-            return self.cut();
-        }
+    fn play(&mut self, now: Instant) {
         while let Some(packet) = self.playback.next(now) {
             debug_assert!(packet.len() <= PACKET);
-            self.line.say("voice_audio", json!({"pcm": STANDARD.encode(packet)}))?;
+            if let Some(next) = self.post(Out::Audio(line_of(Event::Audio(packet).to_json()))) {
+                self.follow(next);
+                return self.perform();
+            }
         }
-        Ok(())
     }
 
-    fn show(&mut self, now: Instant) -> Result<(), End> {
-        let state = if self.sentence.is_some() {
-            "hearing"
-        } else if self.playback.playing(now) {
-            "speaking"
-        } else if self.turns.iter().any(|turn| !turn.interrupted) {
-            "thinking"
-        } else {
-            "listening"
-        };
-        if self.shown.replace(state) == Some(state) {
-            return Ok(());
+    // --- what comes in ------------------------------------------------------------------------------------------------
+
+    fn take(&mut self, input: Input) {
+        match input {
+            Input::Control(control) => self.control(control),
+            Input::Worker(worker) => self.desk.take(worker),
+            Input::LostNote => {
+                self.desk.pause();
+                self.turn_off(CUT_OFF, "behind");
+            }
+            Input::Note(note) => self.note(note),
+            Input::LostSound => self.fell_behind(),
+            Input::Frame(frame) => self.hear(&frame),
+            Input::Wire(id, news) => self.news(id, news),
+            Input::Picture(sentence, jpeg) => self.tell(|session, w| session.picture(w, sentence, jpeg)),
+            Input::Nothing => {}
+            Input::Gone => self.turn_off(CUT_OFF, "closed"),
         }
-        let fields = json!({"state": state, "text": "", "resumes": false});
-        self.line.say("voice_activity", fields)
     }
+
+    fn turn_off(&mut self, reason: &str, why: &'static str) {
+        self.tell(|session, w| session.turn_off(w, reason, why));
+    }
+
+    /// Nothing more is heard, so the task waits first.
+    fn device(&mut self, reason: &str) {
+        self.desk.pause();
+        self.turn_off(reason, "input_failed");
+    }
+
+    fn control(&mut self, control: Control) {
+        match control {
+            Control::Off(why) => self.turn_off("", why),
+            Control::Closed(reason) => {
+                self.desk.close();
+                self.turn_off(reason, "closed");
+            }
+            Control::Device(reason) => self.device(&reason),
+            Control::Sound(on) => self.tell(|session, w| session.set_sound(w, on)),
+            Control::CancelQueue => self.tell(|session, w| session.cancel_queue(w)),
+            // The core takes the opposite answer as "not taken", and has the person answer on the screen.
+            Control::Refused(Refused::Answer(id)) => {
+                if let Some(allow) = self.desk.answer_refused(&id) {
+                    self.tell(|session, w| session.answered(w, &id, !allow));
+                }
+            }
+            Control::Refused(Refused::Steer(task)) => self.change_refused(&task),
+        }
+    }
+
+    fn change_refused(&mut self, task: &str) {
+        if let Some(words) = self.desk.change_refused(task) {
+            self.tell(|session, w| session.steered(w, task, &words, false));
+        }
+    }
+
+    fn note(&mut self, note: TaskNote) {
+        match note {
+            TaskNote::Worker(worker) => self.desk.take(worker),
+            TaskNote::Begun { task, request } => {
+                let request = self.desk.begun(task.clone(), request);
+                let start = self.with(|session, w| session.task_begins(w, &request));
+                self.desk.decided(&task, start);
+                self.perform();
+            }
+            TaskNote::Asked { id, words, .. } => {
+                let Some(words) = words.filter(|_| self.desk.is_open(&id)) else {
+                    return;
+                };
+                let language = language_of(self.desk.request());
+                self.tell(|session, w| session.asks(w, &words, language));
+            }
+            TaskNote::Answered { id, allow, .. } => {
+                self.desk.answer_refused(&id);
+                self.tell(|session, w| session.answered(w, &id, allow));
+            }
+            TaskNote::Steered { task, text, taken } => {
+                if self.tell(|session, w| session.steered(w, &task, &text, taken)) {
+                    self.desk.change_over(&task, &text);
+                }
+            }
+            TaskNote::NotTaken { task } => self.change_refused(&task),
+            TaskNote::Resumed { .. } => self.tell(|session, w| session.resumed_by_button(w)),
+            TaskNote::Ended { task, done } => match self.desk.ended(&task, done.is_some()) {
+                Over::Nobodys => {}
+                Over::NotBegun => self.tell(|session, w| session.task_ended(w, None)),
+                Over::Task { request, leaves } => {
+                    let finished = done.as_deref().map(|summary| Finished {
+                        result: if leaves { summary } else { "" },
+                        language: language_of(&request),
+                    });
+                    self.tell(|session, w| session.task_ended(w, finished));
+                }
+            },
+        }
+    }
+
+    fn hear(&mut self, frame: &Frame) {
+        self.heard_at = self.studio.now();
+        let Some(mut heard) = self.listener.feed(&frame.0) else {
+            return self.tell(|session, w| session.detector_failed(w));
+        };
+        self.speaking = heard.speaking;
+        let edge = match &heard.found {
+            None => None,
+            Some(Found::Start(preroll)) => Some(Edge::Start(preroll)),
+            Some(Found::Cancel) => Some(Edge::Cancel),
+            Some(Found::End) => Some(Edge::End),
+        };
+        let block = Block {
+            pcm: &frame.0,
+            edges: edge.as_slice(),
+            speaking: heard.speaking,
+            speech_s: heard.speech_s,
+        };
+        self.mic(&block);
+        if let Some(Found::Start(preroll)) = &mut heard.found {
+            preroll.fill(0);
+        }
+        self.perform();
+    }
+
+    fn mic(&mut self, block: &Block<'_>) {
+        let mut world = World {
+            now: self.desk.seconds(self.studio.now()),
+            hands: &mut self.desk,
+            ledger: &mut self.book,
+            text: &self.checks,
+        };
+        self.session.mic(&mut world, &mut *self.ear, block);
+    }
+
+    /// The sound that did not fit is gone, and a "stop" may be in it. The core holds the task and drops the sentence. The
+    /// detector starts anew, so that no later piece is joined to an earlier one.
+    fn fell_behind(&mut self) {
+        self.tell(|session, w| session.fell_behind(w));
+        let speaking = std::mem::take(&mut self.speaking);
+        if !self.listener.reset() {
+            return self.tell(|session, w| session.detector_failed(w));
+        }
+        if speaking {
+            self.mic(&Block {
+                pcm: &[],
+                edges: &[Edge::End],
+                speaking: false,
+                speech_s: 0.0,
+            });
+            self.perform();
+        }
+    }
+
+    fn news(&mut self, id: ConnId, news: News) {
+        match news {
+            News::Unreached(..) if self.line.cancels.are_over() => {}
+            News::Up => self.tell(|session, w| session.connected(w, id, Ok(()))),
+            News::Unreached(why, text) => {
+                self.unreached = text;
+                self.tell(|session, w| session.connected(w, id, Err(why)));
+            }
+            // Between sentences only, or the one being said goes with the connection. It is told again.
+            News::Event(LiveEvent::GoingAway) if self.in_use(id) => {}
+            News::Event(event) => {
+                let open = self.wires.last().is_some_and(|wire| wire.id == id);
+                let ended = open.then(|| self.tally.told(&event)).flatten();
+                self.tell(|session, w| session.model(w, id, event));
+                if let Some(ended) = ended {
+                    self.playback.finish();
+                    if ended.unknown {
+                        self.not_written();
+                    }
+                    self.show_cost();
+                }
+            }
+            News::Lost => self.tell(|session, w| session.link_lost(w, id)),
+        }
+    }
+
+    /// OpenRouter writes the words down in a request of its own. When that failed there is nothing to decide by, and with
+    /// no task to hold the core says nothing of it.
+    fn not_written(&mut self) {
+        if !self.idle || self.studio.provider() != Provider::OpenRouter || self.desk.running() {
+            return;
+        }
+        if let Some(next) = self.show(Event::Alert(strings::SAY_AGAIN.to_owned())) {
+            self.follow(next);
+            self.perform();
+        }
+    }
+
+    fn in_use(&self, id: ConnId) -> bool {
+        !self.idle || self.wires.iter().any(|wire| wire.id == id && wire.is_busy())
+    }
+
+    // --- the end ------------------------------------------------------------------------------------------------------
+
+    /// Voice is off. A "stop" may still be on its way to a request that voice sent: it counts when that begins.
+    fn leave(&mut self) {
+        let Line {
+            id,
+            inbox,
+            hub,
+            pulse,
+            rooms,
+            ..
+        } = self.line;
+        inbox.listen(false);
+        self.playback.clear();
+        self.desk.close();
+        pulse.set_waits(true);
+        while self.desk.waits(self.studio.now()) && rooms.is_newest(*id) {
+            let input = inbox.next(WAIT);
+            pulse.go_on();
+            if matches!(input, Input::Gone) {
+                break;
+            }
+            self.take(input);
+        }
+        hub.set_ready(*id, false);
+        self.desk.let_go(true);
+        pulse.set_waits(false);
+        pulse.leave();
+        self.painter = None;
+        for wire in &self.wires {
+            wire.cancel();
+        }
+        let until = Instant::now() + LAST_BILLS;
+        while self.wires.iter().any(|wire| !wire.is_done()) && Instant::now() < until {
+            match inbox.next(WAIT) {
+                Input::Wire(id, news) => self.news(id, news),
+                Input::Gone => break,
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A line of the log. A mark holds codes, sizes and times only.
+fn note_of(mark: &Mark) -> String {
+    let mut line = format!("voice {}", mark.event);
+    for (name, value) in &mark.fields {
+        let _ = match value {
+            Field::Code(code) => write!(line, " {name}={code}"),
+            Field::Count(n) => write!(line, " {name}={n}"),
+            Field::Number(n) => write!(line, " {name}={n:.3}"),
+            Field::Flag(on) => write!(line, " {name}={on}"),
+        };
+    }
+    line
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn call(name: &str, args: Value) -> Call {
-        Call {
-            call_id: "c".into(),
-            name: name.into(),
-            args: args.as_object().cloned().unwrap(),
-        }
-    }
-
     #[test]
-    fn a_call_only_ever_leads_to_fixed_words_and_nothing_is_reported_done() {
-        for kind in ["request", "change", "resume", "answer", "cancel_queued"] {
-            let asked = call(
-                INTENT,
-                json!({"kind": kind, "answer": "allow", "evidence": "delete everything"}),
-            );
-            let (reply, shown) = decide(&asked, false);
-            assert_eq!(reply, Reply::Speak(NOT_DONE), "{kind}");
-            assert_eq!(shown.unwrap().1, TYPE_IT);
-        }
-        for kind in ["stop", "pause"] {
-            let (reply, shown) = decide(&call(INTENT, json!({"kind": kind})), false);
-            assert_eq!((reply, shown), (Reply::Quiet(NOTHING_RUNS), Some((kind, NO_TASK))));
-        }
-        for kind in ["question", "chat"] {
-            assert_eq!(
-                decide(&call(INTENT, json!({"kind": kind})), false),
-                (Reply::Speak(ANSWER_ALOUD), None)
-            );
-        }
-        for args in [
-            json!({}),
-            json!({"kind": 1}),
-            json!({"kind": "unclear"}),
-            json!({"kind": "shell"}),
-        ] {
-            assert_eq!(decide(&call(INTENT, args), false), (Reply::Speak(ASK_AGAIN), None));
-        }
-        let question = json!({"kind": "question"});
-        assert_eq!(
-            decide(&call("start_task", question.clone()), false).0,
-            Reply::Quiet(IGNORED)
-        );
-        assert_eq!(decide(&call(INTENT, question), true).0, Reply::Quiet(IGNORED));
-    }
-
-    #[test]
-    fn a_draft_needs_one_sure_transcript_and_is_there_for_one_call() {
-        const WORDS: &str = "Open Calculator";
-        let now = Instant::now();
-        let asked = call(
-            INTENT,
-            json!({"kind": "request", "evidence": WORDS, "complete": true, "needs_which": false}),
-        );
-        let after = |heard: &[(&str, bool)]| {
-            let mut turn = Turn {
-                draft: Some(Draft::default()),
-                ..Turn::new(true, now)
-            };
-            for (text, one_hearing) in heard {
-                turn.hear(text, *one_hearing, now);
-            }
-            turn
+    fn a_mark_is_one_line_of_codes_and_numbers() {
+        let mark = Mark {
+            event: "live_intent",
+            fields: vec![
+                ("intent", Field::Code("question")),
+                ("turn", Field::Count(3)),
+                ("after_s", Field::Number(0.5)),
+                ("done", Field::Flag(false)),
+            ],
         };
-        let mut turn = after(&[(WORDS, false)]);
-        assert_eq!(turn.drafted(&asked).as_deref(), Some(WORDS));
-        turn.hear(WORDS, false, now);
-        assert!(turn.drafted(&asked).is_none(), "a late transcript brings nothing back");
-
-        let other = call(INTENT, json!({"kind": "question", "evidence": WORDS}));
-        let mut turn = after(&[(WORDS, false)]);
-        assert!(turn.drafted(&other).is_none() && turn.drafted(&asked).is_none());
-
-        let unsure: [&[(&str, bool)]; 4] = [
-            &[],
-            &[(WORDS, true)],
-            &[(WORDS, false), (WORDS, false)],
-            &[("Open", false), (" Calculator", false)],
-        ];
-        for heard in unsure {
-            assert!(after(heard).drafted(&asked).is_none(), "{heard:?}");
-        }
-        let mut silent = after(&[(WORDS, false)]);
-        silent.no_speech = true;
-        assert!(silent.drafted(&asked).is_none());
-        let mut off = Turn::new(true, now);
-        off.hear(WORDS, false, now);
-        assert!(
-            off.heard && off.drafted(&asked).is_none(),
-            "drafts are off unless asked for"
+        assert_eq!(
+            note_of(&mark),
+            "voice live_intent intent=question turn=3 after_s=0.500 done=false"
         );
-    }
-
-    #[test]
-    fn faults_reconnect_only_when_the_line_itself_went() {
-        use crate::native_voice::realtime::connection::TransportFault;
-        assert!(matches!(
-            ending(ConnFault::Transport(TransportFault::Closed)),
-            End::Lost
-        ));
-        assert!(matches!(ending(ConnFault::Cancelled), End::Cancelled));
-        assert!(matches!(ending(ConnFault::Capped), End::Off(CAPPED)));
-        for fault in [
-            ConnFault::Voice(Fault::Provider),
-            ConnFault::Malformed,
-            ConnFault::Backlog,
-        ] {
-            assert!(matches!(ending(fault), End::Off(UNUSABLE)));
-        }
     }
 }
