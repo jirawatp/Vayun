@@ -52,6 +52,13 @@ impl Planner {
                         "message":{"role":"assistant","content":content}}]});
                     decode_local(reply.to_string().as_bytes(), frame)
                 }
+                Request::Lookup(body) => {
+                    assert_eq!(to, To::ThisPc);
+                    note(false, body.to_string());
+                    let reply = json!({"choices":[{"finish_reason":"stop",
+                        "message":{"role":"assistant","content":content}}]});
+                    lookup::decode(reply.to_string().as_bytes())
+                }
                 request => {
                     let (body, expect) = request.text()?;
                     note(false, body.to_string());

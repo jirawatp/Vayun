@@ -37,7 +37,7 @@ use driver::Driver;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(in crate::native_agent) use first::FirstWindow;
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(in crate::native_agent) use locator::{Candidate, Verified, Watch};
+pub(in crate::native_agent) use locator::{AreaTerms, Candidate, Refused, Verified, Watch};
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) use win32::{check_integrity, process_name};
 pub(in crate::native_agent) use spot::Spot;
@@ -621,10 +621,8 @@ mod protocol;
 #[cfg(test)]
 pub(crate) use protocol::read_capture;
 // Both sides of the region stream use it. The driver's stream mode writes what
-// this reads. `watch_and_click` keeps its approved window reads until its area
-// mode is built on the reader.
+// the area mode of `watch_and_click` reads.
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
-#[cfg_attr(not(test), allow(dead_code, reason = "the reading half waits for the area mode"))]
 pub(crate) mod region;
 #[cfg(any(windows, test))]
 mod stream;

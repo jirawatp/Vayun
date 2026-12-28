@@ -249,7 +249,7 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    fn look_again(&mut self, task: &mut Task, next: Resumed, cancelled: &Arc<AtomicBool>) -> bool {
+    pub(super) fn look_again(&mut self, task: &mut Task, next: Resumed, cancelled: &Arc<AtomicBool>) -> bool {
         match next {
             Resumed::Read(read) if !self.local_guide(task) => self.offer(task, None, None, read, cancelled),
             _ => self.ask_again(task),

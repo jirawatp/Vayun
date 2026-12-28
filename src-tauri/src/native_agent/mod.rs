@@ -388,7 +388,7 @@ impl Backend {
         #[cfg(all(windows, feature = "native-runtime"))]
         let finder = locator::unpack(
             launch,
-            origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none(),
+            origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none() && picked.is_none(),
         )?;
         #[cfg(all(windows, feature = "native-runtime"))]
         let planner_locator = finder.is_some() && !locator_click && !locator_watch;
@@ -633,9 +633,9 @@ impl AgentBackend for Backend {
             if self.locating {
                 self.token.revoke();
             }
-            // Also revoke the first approved local-model answer if a
-            // search is proposed during a normal opt-in bar request.
-            self.locating = locator::marked(&command) || (self.planner_locator && kind == Some("start"));
+            // The same for a search or a run of clicks that the planner of
+            // an opt-in bar request may propose in any of its turns.
+            self.locating = locator::marked(&command) || self.planner_locator;
         }
         if kind == Some("drive") {
             self.planning_task = None;

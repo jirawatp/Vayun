@@ -5,10 +5,12 @@ mod language;
 mod math;
 mod preprocess;
 mod tokenizer;
+mod tool;
 mod visual;
 mod watch;
 mod weights;
 pub(super) use inference::{decode, Search};
+pub(super) use tool::{locate_fields, Found};
 pub(super) use watch::{parse_watch, watch_fields, WatchLimits};
 use weights::Failure;
 
@@ -20,19 +22,21 @@ use std::{
 
 /// Worker tag attached by the bar selector only. It is not an action,
 /// an environment variable or a message field.
-pub(crate) const PLANNER: &str = "--bar-locator";
+pub(crate) const PLANNER: &str = super::hosted::TOOLS;
 pub(crate) const WATCH: &str = "--bar-watch-and-click";
 pub(crate) const CLICK: &str = "--bar-locate-click";
 
 pub(crate) fn bind(mut launch: super::Invocation, typed: bool, opt_in: bool) -> super::Invocation {
-    if typed
-        && opt_in
-        && launch.args.get(1).is_some_and(|s| s == "--local-visual")
-        && super::visual_model(&launch).is_some()
-    {
-        launch.args.push(PLANNER.into());
+    if !typed || !opt_in {
+        return launch;
     }
-    launch
+    if launch.args.get(1).is_some_and(|s| s == "--local-visual") {
+        if super::visual_model(&launch).is_some() {
+            launch.args.push(PLANNER.into());
+        }
+        return launch;
+    }
+    super::hosted::with_tools(launch)
 }
 
 pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::Result<Option<super::Invocation>> {
@@ -53,10 +57,12 @@ pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::R
         return Ok(None);
     }
     let mut plain = launch.clone();
+    // The session checks the rest of a hosted worker like that of any other.
+    let hosted = super::hosted::worker(launch).is_some_and(|worker| worker.tools);
     if !local_only
         || plain.args.pop().as_deref() != Some(PLANNER)
-        || plain.args.get(1).is_none_or(|s| s != "--local-visual")
-        || super::visual_model(&plain).is_none()
+        || !hosted
+            && (plain.args.get(1).is_none_or(|s| s != "--local-visual") || super::visual_model(&plain).is_none())
     {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
@@ -68,6 +74,8 @@ pub(super) struct Request {
     pub(super) description: String,
     click: bool,
     pub(super) watch: Option<WatchLimits>,
+    /// Only for a search: the part of the picture to look at.
+    pub(super) region: Option<[i32; 4]>,
 }
 
 impl Request {
@@ -130,12 +138,17 @@ fn parse_fields(goal: &str, click: bool) -> Option<Request> {
         description: description.into(),
         click,
         watch: None,
+        region: None,
     })
 }
 
 pub(crate) fn enabled() -> bool {
-    std::env::var_os("VAYUN_NATIVE_LOCATOR").is_some_and(|x| x == "1")
-        && std::env::var_os("VAYUN_LOCATE").is_none_or(|s| s.to_str().is_some_and(|s| !disabled(s)))
+    switched_on(|name| std::env::var_os(name))
+}
+
+pub(crate) fn switched_on(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("VAYUN_NATIVE_LOCATOR").is_some_and(|x| x == "1")
+        && var("VAYUN_LOCATE").is_none_or(|s| s.to_str().is_some_and(|s| !disabled(s)))
 }
 
 pub(super) fn request(goal: &str) -> Option<Request> {
@@ -212,25 +225,19 @@ impl Search {
                 || start.elapsed() >= Duration::from_secs(240)
         };
         let unavailable = "Local search stopped or could not verify the image, model or target. No input was sent.";
-        if !enabled() || (query.click && !click_enabled()) || (query.watch.is_some() && !watch_enabled()) || stop() {
+        // An agreed area has its own search, one pass at a time.
+        if query.watch.is_some_and(|w| w.region.is_some())
+            || !enabled()
+            || (query.click && !click_enabled())
+            || (query.watch.is_some() && !watch_enabled())
+            || stop()
+        {
             return Err(unavailable);
         }
-        let threshold = match std::env::var_os("VAYUN_LOCATE_MIN_SCORE") {
-            None => vayun_vision::locator::MIN_SCORE,
-            Some(value) => value
-                .to_str()
-                .and_then(|s| s.trim().parse::<f64>().ok())
-                .ok_or(unavailable)?,
-        };
+        let threshold = threshold().ok_or(unavailable)?;
         let png = image.into_png(&query.app)?;
         let candidate = self
-            .infer(
-                &png,
-                &query.description,
-                threshold,
-                query.watch.and_then(|w| w.region),
-                &stop,
-            )
+            .infer(&png, &query.description, threshold, &stop)
             .ok_or(unavailable)?;
         if stop()
             || ![candidate.x, candidate.y]
@@ -243,8 +250,25 @@ impl Search {
     }
 }
 
-/// Only the explicit CLI diagnostic can request these checks. In particular
-/// opening Settings, starting a task and displaying the bar do not scan files.
+fn threshold() -> Option<f64> {
+    match std::env::var_os("VAYUN_LOCATE_MIN_SCORE") {
+        None => Some(vayun_vision::locator::MIN_SCORE),
+        Some(value) => {
+            let set = value.to_str()?.trim().parse::<f64>().ok()?;
+            (vayun_vision::locator::MIN_SCORE..=1.).contains(&set).then_some(set)
+        }
+    }
+}
+
+/// Whether the pinned files are there, by name and size. A planner that hears
+/// of a tool without them would only ask the person in vain. Asked once for a
+/// task, after the person agreed to its model, and only with the opt-in on.
+pub(super) fn ready() -> bool {
+    enabled() && weights::check(false).is_ok()
+}
+
+/// Only the explicit CLI diagnostic can request these checks. Opening Settings
+/// and displaying the bar do not look for the files.
 pub(crate) fn diagnostic() -> Option<&'static str> {
     let level = std::env::var("VAYUN_VERIFY_LOCATOR").ok()?;
     let mode = std::env::var_os("VAYUN_LOCATE").unwrap_or_default();

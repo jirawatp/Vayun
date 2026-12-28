@@ -41,13 +41,7 @@ pub(in crate::native_agent) fn watch_fields(value: &Value) -> Option<Request> {
     };
     let region = match fields.get("region") {
         None => None,
-        Some(raw) => {
-            let [l, t, r, b] = serde_json::from_value::<[i32; 4]>(raw.clone()).ok()?;
-            if l < 0 || t < 0 || r.checked_sub(l)? < 112 || b.checked_sub(t)? < 112 {
-                return None;
-            }
-            Some([l, t, r, b])
-        }
+        Some(raw) => Some(super::tool::area(raw)?),
     };
     request.click = false;
     request.watch = Some(WatchLimits {

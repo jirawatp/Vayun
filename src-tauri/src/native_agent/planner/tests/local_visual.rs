@@ -366,7 +366,7 @@ fn gestures_use_the_png_bounds_and_app_even_if_the_caption_says_otherwise() {
         false,
         false,
         None,
-        0,
+        Default::default(),
     )
     .unwrap();
     let frame = frame.unwrap();
@@ -501,7 +501,7 @@ fn escaped_user_text_cannot_redirect_image_insertion() {
         false,
         false,
         None,
-        0,
+        Default::default(),
     )
     .unwrap();
     let value: Value = serde_json::from_slice(&bytes).unwrap();
@@ -562,7 +562,7 @@ pub(super) fn benchmark() {
                 false,
                 false,
                 None,
-                0,
+                Default::default(),
             )
             .unwrap();
             ns.push(started.elapsed().as_nanos() as u64);

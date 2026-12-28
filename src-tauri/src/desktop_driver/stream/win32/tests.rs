@@ -170,7 +170,7 @@ fn the_app_reads_the_pictures_of_the_stream_until_the_window_leaves() {
         let mut window = TestWindow::open("Strom 1");
         let mut stream = Stream::start(PAINTED, &window);
         let line = stream.ready();
-        let mut reader = Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap();
+        let mut reader = Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap();
         assert_eq!(stream.number(), Some(1));
         let mut after = After {
             sequence: 0,
@@ -210,14 +210,14 @@ fn the_stream_ends_with_the_app_and_takes_its_memory_along() {
         let window = TestWindow::open("Strom 2");
         let mut stream = Stream::start(PAINTED, &window);
         let line = stream.ready();
-        drop(Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap());
+        drop(Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap());
         if lost == "stdin" {
             drop(stream.child.stdin.take());
         } else {
             stream.output = None;
         }
         assert_eq!(stream.code(), Some(DONE), "{lost}");
-        let again = Reader::open(stream.target, &stream.name, 100, &line, &|| true);
+        let again = Reader::open(stream.target, &stream.name, 100, &line, || true);
         assert_eq!(again.err(), Some(Error::Unavailable));
     }
 }
@@ -227,7 +227,7 @@ fn a_reader_that_never_listens_does_not_stop_the_pictures() {
     let window = TestWindow::open("Strom 3");
     let mut stream = Stream::start(PAINTED, &window);
     let line = stream.ready();
-    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap();
+    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap();
     // More numbers than a small pipe holds would block a writer that waits.
     let mut after = After {
         sequence: 150,
@@ -278,7 +278,7 @@ fn the_real_display_gives_pictures_of_the_right_size() {
     window.tell("move", "8,8");
     let mut stream = Stream::start(super::super::MODE, &window);
     let line = stream.ready();
-    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap();
+    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap();
     let after = After {
         sequence: 0,
         time_ns: 1,
