@@ -95,7 +95,6 @@ impl Window {
         self.0.window
     }
 
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn pid(&self) -> u32 {
         self.0.pid
     }

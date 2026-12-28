@@ -22,7 +22,7 @@ pub(in crate::native_agent) use first::FirstWindow;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(in crate::native_agent) use locator::{Candidate, Verified, Watch};
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use win32::process_name;
+pub(crate) use win32::{check_integrity, process_name};
 #[cfg(windows)]
 use win32::{Foreground, Guard};
 
