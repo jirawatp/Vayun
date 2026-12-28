@@ -880,6 +880,7 @@ mod tests {
 
     #[test]
     fn reader_limit_applies_until_handles_are_released() {
+        let _alone = quiet::alone();
         let slots = [Slot::take().unwrap(), Slot::take().unwrap(), Slot::take().unwrap()];
         assert!(Slot::take().is_err());
         drop(slots);
