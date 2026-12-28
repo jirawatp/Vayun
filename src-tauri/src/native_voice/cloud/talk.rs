@@ -471,9 +471,11 @@ impl<'a, S: Studio> Talk<'a, S> {
             Event::Cut => Out::Cut(line),
             _ => Out::Say(line),
         };
+        // The page may act on it before this thread goes on.
+        let at = self.studio.now();
         let shown = self.post(out);
         if let Some(words) = sent.filter(|_| shown.is_none()) {
-            self.desk.request_sent(self.studio.now(), &words);
+            self.desk.request_sent(at, &words);
         }
         shown
     }

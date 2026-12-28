@@ -102,6 +102,11 @@ fn bench(controls_tasks: bool) -> Bench {
     }
 }
 
+/// The end of a task whose worker broke. The worker still says so itself, or is gone before that and the Agent does.
+fn ends(event: &Value, task: &str) -> bool {
+    (event["type"] == "stopped" || event["type"] == "failed") && event["task"] == task
+}
+
 impl Bench {
     fn talk(&self) -> Talk {
         self.agent.duplex.request();
@@ -275,11 +280,11 @@ fn neither_worker_ends_the_other() {
         .send("no command");
     assert!(broken.is_err());
     // A touch on this computer pauses the real worker in between.
-    let mut failed = bench.next();
-    if failed["type"] == "paused" {
-        failed = bench.next();
+    let mut end = bench.next();
+    if end["type"] == "paused" {
+        end = bench.next();
     }
-    assert_eq!((&failed["type"], &failed["task"]), (&json!("failed"), &json!("two")));
+    assert!(ends(&end, "two"), "{end}");
     bench.quiet();
     assert!(bench.agent.voice.is_up() && !bench.agent.is_busy());
     bench.agent.send(OFF);

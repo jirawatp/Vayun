@@ -487,18 +487,27 @@ fn a_worker_that_is_replaced_during_a_hold_leaves_nothing_of_it() {
     house.tell(json!({"type": "stop", "task": "t1"}));
     house.event("stopped");
     // An MCP client's task needs another worker. The person still speaks, and that was to the task before.
-    house
-        .agent
-        .send_remote(r#"{"dir":"command","type":"drive","task":"d1","mode":"act","text":"Test"}"#);
-    house.until(|e| e["type"] == "thinking" && e["task"] == "d1");
-    assert!(house.agent.is_busy());
+    let remote = |command: Value| house.agent.send_remote(&command.to_string());
+    let step = |id: &str| {
+        json!({"dir": "command", "type": "step", "task": "d1", "id": id,
+               "code": "computer.app(\"Demo\").element(1).click()"})
+    };
+    remote(json!({"dir": "command", "type": "drive", "task": "d1", "mode": "act", "text": "Test"}));
+    remote(step("a"));
+    // It gets as far as its question: nothing holds it, and voice, which let it begin, knows of it.
+    let asked = house.event("confirm");
+    assert_eq!(asked["task"], "d1");
+    house.tell(json!({"type": "answer", "task": "d1", "id": asked["id"], "allow": false}));
+    house.event("step_result");
     house.hears(&[NOISE, START, STOP, END]);
-    house.until(|e| e["type"] == "paused" && e["task"] == "d1");
-    house.agent.send_remote(
-        r#"{"dir":"command","type":"step","task":"d1","id":"a","code":"computer.app(\"Demo\").element(1).click()"}"#,
-    );
+    house.until(|e| e["type"] == "paused" && e["task"] == "d1" && e["reason"] != "Holding…");
+    house.agent.send_remote(&step("b").to_string());
     let result = house.event("step_result");
-    assert_eq!(result["outcome"], "not_run", "{result}");
+    assert_eq!(
+        (&result["id"], &result["outcome"]),
+        (&json!("b"), &json!("not_run")),
+        "{result}"
+    );
     none_of(&house.quiet(Duration::from_millis(200)), &["confirm", "step"]);
 }
 

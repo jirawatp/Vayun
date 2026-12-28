@@ -156,15 +156,25 @@ fn a_conversation_that_is_gone_leaves_its_hold_or_a_task_that_waits_to_the_perso
             bench.says("live_voice");
         }
         talk.exit.unwrap()();
-        let mut paused = bench.next();
-        if paused["type"] == "live_voice" {
-            paused = bench.next();
-        }
+        // Two threads tell the end of voice, once, and what the task does. Either may be first.
+        let mut told = !held;
+        let mut next = || loop {
+            let event = bench.next();
+            if told || event["type"] != "live_voice" {
+                break event;
+            }
+            assert_eq!(event["on"], false);
+            told = true;
+        };
+        let paused = next();
         assert_eq!(paused["type"], "paused");
         assert!(paused["reason"].as_str().unwrap().contains("Press Resume"));
         assert!(bench.agent.is_busy() && !voice.resume(Holder::Voice, std::time::Instant::now()));
         bench.agent.send(&command("resume", "one"));
-        bench.says("resumed");
+        assert_eq!(next()["type"], "resumed");
+        if !told {
+            assert_eq!(bench.says("live_voice")["on"], false);
+        }
     }
 }
 
@@ -273,7 +283,8 @@ fn a_worker_that_breaks_or_a_request_nobody_takes_is_an_end_for_voice() {
     let mut running = bench.agent.running.lock().unwrap();
     assert!(running.as_mut().unwrap().backend.send("no command").is_err());
     drop(running);
-    bench.says("failed");
+    let end = bench.next();
+    assert!(ends(&end, "one"), "{end}");
     assert_eq!(bench.note(), "one ended: None");
     assert!(!voice.running() && bench.agent.voiced());
     // The hold went with its worker, and the next one waits for voice again.
