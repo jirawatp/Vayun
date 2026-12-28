@@ -1,6 +1,8 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
 mod batch;
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod cautions;
 pub(super) mod cloud_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod current;
@@ -15,6 +17,8 @@ mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_drive_tests;
 mod review;
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod scrubbed;
 mod steering;
 mod text_handoff;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
@@ -53,7 +57,11 @@ use super::{
     private_drive,
 };
 use crate::backend::Invocation;
-use crate::mcp_native::{action, scrub::Scrubber, DRY, GUIDE};
+use crate::mcp_native::{
+    action,
+    scrub::{self, Scrubber},
+    DRY, GUIDE,
+};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -752,7 +760,7 @@ impl<F: Fn(String)> Engine<F> {
         fields["dir"] = json!("event");
         fields["type"] = json!(kind);
         fields["task"] = json!(task.id);
-        (self.emit)(fields.to_string());
+        (self.emit)(scrub::line(fields));
     }
 
     fn simple(&self, task: &Task, kind: &str) {
@@ -761,11 +769,8 @@ impl<F: Fn(String)> Engine<F> {
 
     fn reply(&self, id: Option<&str>, outcome: &str, note: &str, content: Vec<Value>) {
         let Some(id) = id else { return };
-        (self.emit)(
-            json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
-          "content":content,"note":note,"is_error":outcome=="failed"})
-            .to_string(),
-        );
+        (self.emit)(scrub::line(json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
+          "content":content,"note":note,"is_error":outcome=="failed"})));
     }
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
@@ -1956,8 +1961,9 @@ impl<F: Fn(String)> Engine<F> {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
-            let warning = caution(step, &code, sensitive_label);
-            format!("{warning}Allow this one action on the observed window? {code}{location}")
+            let (sensitive_point, unknown) = Desktop::at_point(self.desktop.as_ref(), &data);
+            let warning = caution(step, &code, sensitive_label || sensitive_point);
+            format!("{warning}Allow this one action on the observed window? {code}{location}{unknown}")
         };
         // Match the private form's byte limit after adding the prompt. The
         // action parser separately limits the input in UTF-16 code units.

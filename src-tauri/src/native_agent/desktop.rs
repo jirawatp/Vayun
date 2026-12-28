@@ -6,6 +6,7 @@ use std::sync::{atomic::AtomicBool, Arc};
 
 #[cfg(windows)]
 mod background;
+mod caution;
 #[cfg(windows)]
 mod driver;
 #[cfg(all(windows, feature = "native-runtime"))]

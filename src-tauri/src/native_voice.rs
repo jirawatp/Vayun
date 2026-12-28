@@ -297,13 +297,10 @@ pub(crate) struct Session {
 }
 
 fn status(emit: &impl Fn(String), on: bool, reason: &str) {
-    emit(
-        json!({
-            "dir":"event", "type":"live_voice", "on":on,
-            "connected":false, "spent_usd":0.0, "reason":reason,
-        })
-        .to_string(),
-    );
+    emit(crate::mcp_native::scrub::line(json!({
+        "dir":"event", "type":"live_voice", "on":on,
+        "connected":false, "spent_usd":0.0, "reason":reason,
+    })));
 }
 
 impl Session {

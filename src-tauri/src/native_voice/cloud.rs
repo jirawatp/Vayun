@@ -154,7 +154,7 @@ fn event(kind: &'static str, fields: Value) -> String {
     if let (Some(event), Value::Object(fields)) = (event.as_object_mut(), fields) {
         event.extend(fields);
     }
-    event.to_string()
+    crate::mcp_native::scrub::line(event)
 }
 
 fn state(provider: Provider, on: bool, connected: bool, spent: f64, reason: &str) -> String {

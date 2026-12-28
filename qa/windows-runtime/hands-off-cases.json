@@ -1,0 +1,42 @@
+{
+  "about": [
+    "When input on the desktop is the person's: bridge/openskydive_bridge/hands_off.py. Active input pauses the run",
+    "  (user_input in hold-cases.json, which an open question ignores).",
+    "A row of a timeline is [seconds, what] or [seconds, \"active\", expected], in order of time. what:",
+    "input: the desktop gets input. It tells only how long ago the last one was, never whose it was.",
+    "silent: from here on the desktop cannot tell.",
+    "start, resume, answer: a task begins, the Resume button, a question answered. All three begin a grace.",
+    "spoken_resume: input before it no longer counts, input after it does at once.",
+    "look: the session looks while the agent is busy, and only follows the chain.",
+    "step, step_over: the agent sends input of its own, and is done.",
+    "active: whether the person is using the desktop now, as it is asked before each step.",
+    "seconds: the limits of that file. Only within grace of a start, and each within chain of the last, is input part of it."
+  ],
+  "seconds": {"active_within": 3.0, "grace": 2.0, "chain": 0.5, "own_slack": 0.5},
+  "cases": [
+    {"name": "no input lately", "timeline": [[0, "input"], [100, "start"], [110, "active", false]]},
+    {"name": "input just before a step", "timeline": [[0, "start"], [9, "input"], [10, "active", true]]},
+    {"name": "input older than the window", "timeline": [[0, "start"], [10, "input"], [12.75, "active", true], [13, "active", false]]},
+    {"name": "the press that sent the task", "timeline": [[9.95, "input"], [10, "start"], [11, "active", false]]},
+    {"name": "its release", "timeline": [[10, "start"], [10.4, "input"], [12, "active", false]]},
+    {"name": "the chain has an end", "timeline": [[10, "start"], [10.5, "input"], [10.75, "active", false], [11.25, "input"], [11.25, "active", true]]},
+    {"name": "a press alone inside the grace", "timeline": [[10, "start"], [11, "input"], [11, "active", true]]},
+    {"name": "the pointer moving off, seen by looks", "timeline": [[10, "start"], [10.4, "input"], [10.4, "look"], [10.8, "input"], [10.8, "look"], [11.2, "input"], [11.2, "look"], [11.6, "input"], [11.7, "active", false]]},
+    {"name": "a gap that no look saw", "timeline": [[10, "start"], [10.4, "input"], [10.8, "input"], [10.9, "active", true]]},
+    {"name": "a chain past the grace", "timeline": [[10, "start"], [10.45, "input"], [10.45, "look"], [10.9, "input"], [10.9, "look"], [11.35, "input"], [11.35, "look"], [11.8, "input"], [11.8, "look"], [12, "active", false], [12.2, "input"], [12.2, "active", true]]},
+    {"name": "a late press after the release", "timeline": [[10, "start"], [10.2, "input"], [10.2, "look"], [10.2, "active", false], [11.95, "input"], [11.95, "active", true]]},
+    {"name": "the resume button", "timeline": [[0, "start"], [10, "input"], [10, "active", true], [10, "resume"], [10.5, "active", false], [12, "input"], [12, "active", true]]},
+    {"name": "an answered question", "timeline": [[0, "start"], [20, "input"], [20, "answer"], [20.3, "input"], [20.4, "active", false], [21.5, "input"], [21.5, "active", true]]},
+    {"name": "a spoken resume", "timeline": [[0, "start"], [9.5, "input"], [10, "active", true], [10, "spoken_resume"], [10, "active", false], [11, "active", false], [11.9, "input"], [12, "active", true]]},
+    {"name": "a touch right after a spoken resume", "timeline": [[0, "start"], [9.5, "input"], [10, "spoken_resume"], [10.1, "input"], [10.2, "active", true]]},
+    {"name": "a spoken resume with no input before", "timeline": [[0, "start"], [10, "spoken_resume"], [10.5, "active", false]]},
+    {"name": "the agent's own click", "timeline": [[0, "start"], [10, "step"], [10.2, "input"], [10.4, "step_over"], [11.4, "active", false]]},
+    {"name": "the agent still clicking", "timeline": [[0, "start"], [10, "step"], [10.3, "input"], [10.3, "active", false]]},
+    {"name": "just before the agent clicked", "timeline": [[0, "start"], [9.25, "input"], [10, "step"], [10.1, "active", true], [10.2, "step_over"], [10.3, "active", true]]},
+    {"name": "close to the agent's click", "timeline": [[0, "start"], [9.5, "input"], [10, "step"], [10.1, "active", false], [10.25, "step_over"], [10.75, "input"], [11, "active", false]]},
+    {"name": "after the agent's click", "timeline": [[0, "start"], [10, "step"], [10.4, "step_over"], [11.7, "input"], [11.9, "active", true]]},
+    {"name": "the agent's step before the last one", "timeline": [[0, "start"], [1000, "step"], [1000.49, "input"], [1001.29, "step_over"], [1002.6, "step"], [1003.1, "step_over"], [1003.17, "active", false]]},
+    {"name": "between the agent's steps", "timeline": [[0, "start"], [1000, "step"], [1001, "step_over"], [1001.75, "input"], [1003, "step"], [1003.5, "step_over"], [1003.75, "active", true]]},
+    {"name": "a desktop that cannot tell", "timeline": [[0, "start"], [9, "input"], [9, "silent"], [10, "active", false]]}
+  ]
+}

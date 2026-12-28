@@ -42,6 +42,7 @@ fn prepare(
         return Err("key_invalid");
     }
     let http = client().ok_or(UNAVAILABLE)?;
+    crate::mcp_native::scrub::remember(key);
     let request = if provider == DECISIONS {
         http.post(target.url).json(&decisions::probe_payload(model))
     } else {

@@ -32,6 +32,7 @@ USER.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ct.POINTER(wintypes.DWO
 USER.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ct.c_int)
 READ = "Capture foreground window and share the window image with the MCP client?"
 ASK = "Allow this one action on the observed window? "
+NO_TEXT = " · no recognized text is known at this point"
 HEADER = "Vayun needs your permission for this step.\n\n"
 EXPECTED = "Vayun42"
 RELEASE = EXE.parent
@@ -212,7 +213,7 @@ def plan(target):
     require(move != click and (click[0] - move[0], click[1] - move[1]) == (188, 0), "Invalid markers")
     return [
         ("move", {"version":1,"kind":"point","x":move[0],"y":move[1]}, ASK+f"computer.point({move})"),
-        ("click", {"version":1,"kind":"click","x":click[0],"y":click[1]}, ASK+f"computer.click(at={click})"),
+        ("click", {"version":1,"kind":"click","x":click[0],"y":click[1]}, ASK+f"computer.click(at={click})"+NO_TEXT),
         ("type", {"version":1,"kind":"type","text":EXPECTED}, ASK+f'computer.type_text("{EXPECTED}")'),
     ]
 

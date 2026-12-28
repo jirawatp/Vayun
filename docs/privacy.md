@@ -647,7 +647,11 @@ do not use this selector.
 Some Windows Rust input questions include a warning about a possibly
 sensitive action. The check runs locally on the proposed input and
 step title. A numbered OCR target can also use the matching line from
-the already approved window read. It does not read other windows,
+the already approved window read. A click or drag at plain coordinates
+uses the lines around its points in that same read, and its question says
+when no text is known there. A step of a plan also uses the steps before
+it and whether the read shows a password field. The question of a local
+plan gives that reason in fixed words. The check does not read other windows,
 request another capture or add the OCR line to the prompt. When the
 MCP client handles approval, the same warning can appear in its form.
 On the bar, a warned action needs full-panel review. No extra data
@@ -1042,7 +1046,9 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 - **Your keys** stay in the system keychain (or your environment) and go only to the provider they belong to. The
   keychain is Keychain on macOS, Credential Manager on Windows and Secret Service on Linux, and the entries are
   under `com.jirawatp.vayun`. Vayun can replace a saved key but never deletes one: remove it in the
-  keychain itself.
+  keychain itself. Each key the app looks up (up to 64) stays in its memory until it closes, also after you
+  replace it, so that text the app sends or writes to its error output shows `[redacted]` in its place. No key is
+  looked up for this alone.
 - **Setup on Windows and Linux** looks for every listed provider's key and shows the variable's name and where the key was
   found, never the key. **Check again** reads those variables again, and the ones Qwen and a custom server need: from your
   user and system environment variables in the Windows registry, or from your login shell on Linux. Nothing is sent.

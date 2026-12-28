@@ -427,6 +427,15 @@ impl Observation {
         ran(reply) && rows.next().is_none() && listed_window(first) == Some(self.window)
     }
 
+    /// Whether this element is a password field, or for None whether any may be.
+    pub(super) fn secret(&self, id: Option<u64>) -> bool {
+        match (id, self.visual) {
+            (Some(id), None) => self.label(id).is_some_and(|words| SECRET.is_match(words)),
+            (None, None) => SECRET.is_match(&self.body),
+            (_, Some(_)) => self.body.lines().any(super::risk::names_a_secret),
+        }
+    }
+
     fn label(&self, id: u64) -> Option<&str> {
         self.labels.get(&id)?.as_deref()
     }

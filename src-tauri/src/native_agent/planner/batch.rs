@@ -94,6 +94,10 @@ impl Planner {
         }
     }
 
+    pub(in crate::native_agent) fn pending_reason(&self) -> &'static str {
+        self.batch.as_ref().map_or("", |b| b.plan.reason())
+    }
+
     pub(in crate::native_agent) fn cancel_batch(&mut self) {
         self.batch = None;
     }

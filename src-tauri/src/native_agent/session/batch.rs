@@ -42,8 +42,9 @@ pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, se
         }
         Some(risky) if data.get("element").is_some() && !location.is_empty() && data["kind"] != READ => {
             let warning = caution(None, code, sensitive || risky);
+            let reason = planner.pending_reason();
             Some(format!(
-                "{warning}Allow this one action in the local plan on the observed window? {code}{location}"
+                "{warning}{reason}Allow this one action in the local plan on the observed window? {code}{location}"
             ))
         }
         _ => None,
