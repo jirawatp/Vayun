@@ -366,9 +366,11 @@ impl Monitor {
         // Ignore the press that answered a prompt. Resume watching before
         // the answer is executed. A queued resume cannot clear a new pause.
         self.watch(engine, kind == "answer");
-        if kind == "resume" && engine.holds(&message.command["task"]) {
+        let task = &message.command["task"];
+        if (kind == "resume" && engine.holds(task)) || (kind == "pause" && engine.runs(task)) {
             // The press for Resume is no touch either. Like for a pause of the
-            // person's own, watching starts again from here.
+            // person's own, watching starts again from here. The press for
+            // Pause stays the button's: spoken words may undo only a touch.
             arm(false);
         }
         if interrupted() {
@@ -849,6 +851,8 @@ mod tests {
         }
         arm(false);
     }
+
+    mod cases;
 
     #[test]
     fn with_the_pause_off_a_touch_moves_the_counter_but_a_step_still_compares_it() {

@@ -59,13 +59,17 @@ impl Check {
     /// A planner that has looked at Notes and proposes a click.
     fn planning() -> Self {
         let mut check = Self::new(&["--local-visual"]);
-        check.send(json!({"type":"start","task":"one","mode":"act","text":"Draft A","ui":["confirm_picture"]}));
-        let planner = Planner::fixture_pending_input(&check.engine.invocation);
-        let task = check.engine.task.as_mut().unwrap();
+        check.propose();
+        check
+    }
+
+    fn propose(&mut self) {
+        self.send(json!({"type":"start","task":"one","mode":"act","text":"Draft A","ui":["confirm_picture"]}));
+        let planner = Planner::fixture_pending_input(&self.engine.invocation);
+        let task = self.engine.task.as_mut().unwrap();
         task.route = Route::Model(Box::new(planner));
         task.steps = 1;
-        check.take();
-        check
+        self.take();
     }
 
     /// A conversation begins to listen, with these two switches on or off.
@@ -690,4 +694,5 @@ fn a_check_that_cannot_start_pauses_the_task_instead_of_waiting_for_nobody() {
     assert!(task.paused);
 }
 
+mod cases;
 mod gate;

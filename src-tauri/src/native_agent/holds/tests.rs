@@ -291,3 +291,5 @@ fn a_worker_follows_its_voice_and_ends_without_it() {
     );
     assert!(!voice.soft_hold() && !voice.steerable());
 }
+
+mod cases;

@@ -181,7 +181,7 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn pause_by(&mut self, task: &mut Task, by: Holder, reason: &str) -> bool {
         // Hands take over a spoken pause, also one that voice just ended, and
         // only then is a paused task told again.
-        if task.paused && !task.drive() && !self.controls.may_take_over(by) {
+        if task.paused && !self.controls.may_take_over(by) {
             return true;
         }
         task.epoch = self.controls.hold(by);
@@ -500,6 +500,10 @@ impl<F: Fn(String)> Engine<F> {
         self.task
             .as_ref()
             .is_some_and(|task| task.held.is_some() && id == task.id.as_str())
+    }
+
+    pub(in crate::native_agent) fn runs(&self, id: &Value) -> bool {
+        self.task.as_ref().is_some_and(|task| id == task.id.as_str())
     }
 
     pub(in crate::native_agent) fn adrift(&self) -> bool {
