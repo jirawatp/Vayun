@@ -1,4 +1,4 @@
-# Vayun (วายุน) · บันทึกส่งต่องาน 28 ธันวาคม 2026
+# Vayun (วายุน) · บันทึกส่งต่องาน 29 ธันวาคม 2026
 
 **ทำต่อบน Windows** อ่าน [คู่มือทำต่อ](HANDOFF-NEXT.md) ก่อน มีคำสั่งเริ่มต้น ลำดับงาน
 การแบ่งงานกับคลาวด์ และเรื่องที่รอผู้ใช้ตัดสิน แผนของงานที่เหลืออยู่ใน
@@ -9,6 +9,57 @@
 งาน Vayun เริ่มจาก `627c3997` บนฐาน [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0)
 (`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
 ติดตั้งแอปเพื่อทดลองในเครื่องแล้ว ยังไม่มีการ merge เข้า main, เปิด PR หรือเผยแพร่ไฟล์ติดตั้ง
+
+## 29 ธันวาคม 2026 · ตรวจบน Windows จริง ครั้งที่ 1 (ยังไม่จบ)
+
+ทำบนสาขา `vayun/windows-verify` ใน worktree `..\Vayun-windows` ต่อจาก `ec3303c0`
+ตามข้อ 1–6 ของ [คู่มือทำต่อ](HANDOFF-NEXT.md) **หยุดที่ข้อ 2** เพราะหน่วยความจำของเครื่องไม่พอ
+และโปรแกรมป้องกันไวรัสบล็อก `cmd.exe` ระหว่างทำงาน
+
+| ข้อ | สถานะ | ผลจริง |
+|---|---|---|
+| 1 เตรียมเครื่อง | เสร็จ | สร้างตัวคุมใหม่ เทสผ่าน 6 และ clippy ผ่าน, `provision-windows-native-deps.ps1 -Name native-deps-01` exit 0 |
+| 2 คอมไพล์และเทส MSVC | **ยังไม่มีผล** | clippy ถูกตัวคุมหยุดที่ 75 วินาที exit 124 `insufficient commit headroom` ยังอยู่ที่ dependency ไม่ถึงโค้ดของแอป เทส Rust ไม่ได้รัน |
+| 2 หน้าแอป | ผ่าน | `tsc --noEmit` exit 0, vitest 34 ไฟล์ 1,455 เทส |
+| 3 เทสแพ็กเกจ | ผ่าน 9 จาก 10 | `test_windows_desktop.ps1` ล้มเหลว แก้แล้วแต่**ยังไม่ได้รันซ้ำ** |
+| 4 สร้างตัวติดตั้ง | ไม่ได้รัน | ยังไม่มีขนาด `vayun.exe` แบบ MSVC ไปเทียบ 15,017,472 ไบต์ |
+| 5 รุ่นอ้างอิงต้นเฟส | ไม่ได้สร้าง | เตรียม worktree `..\vayun-1914c1e5` (มี `native-deps-01` ชุดเดิมที่มี C#) และ `..\vayun-70aabdfa` แล้ว ยังไม่ได้ `npm ci` |
+| 6 ตรวจกับแอปจริง | ไม่ได้รัน | ต้องขออนุญาตผู้ใช้ก่อนทุกข้อ |
+
+**แก้แล้ว**
+
+- ตัวคุมมี `--compile` ให้ `cargo.exe` และสคริปต์ `build-*.ps1` เท่านั้น ใช้แรมได้ 6 GiB นาน 60 นาที CPU ยัง 10%
+  งานอื่นใช้ 1,920 MiB และ 15 นาทีเท่าเดิม
+- PowerShell 7 จาก Microsoft Store หลุดออกจาก job เพดานจึงไม่มีผลและไม่มีอะไรเตือน
+  `scripts/test_windows.py` ไม่ยอมใช้ตัวนั้นแล้ว (เทสล้มเหลวก่อนแก้ ผ่าน 12 หลังแก้) วิธีเลี่ยงอยู่ใน
+  [native/guard/README.md](native/guard/README.md)
+- `test_windows_desktop.ps1` หาข้อความ "No ignored test" ไม่เจอ เพราะ PowerShell ตัดบรรทัดยาวเป็นสองบรรทัด
+  แก้ที่วิธีอ่านข้อผิดพลาด เงื่อนไขของเทสเท่าเดิม
+
+**เตรียมไว้ ยังไม่ commit** (อยู่ใน worktree บนเครื่องนี้เท่านั้น)
+
+- ข้อความของ `document` ใน `src-tauri/src/desktop_driver/elements/reader.rs` อาจรวมสิ่งที่ตัดออกจากรายการแล้ว
+  เช่นข้อความนอกจอ และจำนวนตัวอักษรของช่องรหัสผ่าน พบจากการอ่านโค้ด **ยังไม่ได้พิสูจน์ด้วยการรัน**
+  เทส `a_document_gives_its_text_only_if_nothing_below_it_was_left_out` อยู่ใน `elements/tests.rs`
+  ต้องเห็นมันล้มเหลวก่อน แล้วจึงรัน `python build\prepared\fix_reader.py` จากรากของ worktree
+  ไฟล์นี้อาจชนกับงาน `wave3/elements` ของคลาวด์
+- คาดว่า `a_list_shows_roles_states_and_values_under_its_source` จะล้มเหลวเพราะ
+  `src-tauri/src/mcp_native/plan/tests/controls.txt` ถูก checkout เป็น CRLF ถ้าล้มเหลวจริงให้เพิ่ม `eol=lf` ใน `.gitattributes`
+
+**ต้องรู้ก่อนทำต่อ**
+
+- ตัวคุมหยุดงานเมื่อหน่วยความจำที่จองทั้งเครื่องถึง 85% ตอนหยุดอยู่ที่ 49,169 จาก 57,725 MiB (85.2%)
+  ส่วนใหญ่เป็น WSL/Docker ของผู้ใช้ ห้ามปิดเอง และห้ามลดเกณฑ์ ต้องขอให้ผู้ใช้คืนแรมก่อน
+- ผู้ใช้แจ้งว่าโปรแกรมป้องกันไวรัสบล็อก `cmd.exe` ด้วยชื่อ IDP.Generic แบบตรวจบรรทัดคำสั่ง ยังไม่รู้ว่าเป็นคำสั่งไหน
+  ลายเซ็น Microsoft ของ `cmd.exe` ใช้ได้ `npm run build` ในข้อ 4 ก็เรียก `cmd.exe` จึงอาจโดนอีก
+  ห้ามปิดการป้องกันหรือเพิ่มข้อยกเว้นเอง
+- คู่มือบอกว่าเทสที่แตะหน้าจอข้ามตัวเอง ซึ่ง**ไม่จริงทั้งหมด** ต้องขอผู้ใช้หรือข้ามเทสเหล่านี้
+  - `native_agent::desktop::driver::background::with_a_driver_process` ทั้งโมดูล จับภาพหน้าต่างของตัวเองจริง และอ่านชื่อหน้าต่างที่เปิดอยู่
+  - `desktop_driver::directed::win32::tests` เปิดหน้าต่างเล็กบนจอ
+  - `the_microphone_has_gain_control_and_keeps_noise_suppression` สร้างตัวประมวลเสียง แต่ไม่เปิดไมค์
+  - `text_handoff_uses_caption_only_and_keeps_guide_display_only_and_act_gated`,
+    `an_mcp_task_goes_on_with_the_changed_words_only_after_the_new_yes` และ
+    `a_planner_reaches_an_app_with_one_question_for_each_step` เปิดไดรเวอร์จริงและอ่านชื่อแอปที่เปิดอยู่
 
 ## ลำดับงานล่าสุด
 
@@ -27,7 +78,7 @@
 
 ผลตรวจ [รอบ 20](qa/windows-runtime/migration-20.md), [รอบ 19](qa/windows-runtime/migration-19.md)
 และ [รอบ 18](qa/windows-runtime/migration-18.md) ทั้งหมดรันบน Linux และ Wine
-**ยังไม่มีผลจาก Windows จริง**
+ผลจาก Windows จริงมีเฉพาะที่อยู่ในหัวข้อ 29 ธันวาคมข้างบน **ยังไม่มีผลคอมไพล์หรือเทส Rust ด้วย MSVC**
 สคริปต์ `scripts/build-exe.ps1` สร้างแอป Windows ที่ไม่มี Python และไม่มี C# แล้ว
 คำขอที่ยังไม่รองรับจบด้วยข้อความบอกเหตุใน [`refusal.rs`](src-tauri/src/app/handoff/refusal.rs)
 
