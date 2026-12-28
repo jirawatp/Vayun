@@ -23,7 +23,7 @@ const MAX_DEPTH: usize = 32;
 
 // Store values only. No retained handles or native pointers cross threads.
 #[derive(Clone, PartialEq, Eq)]
-pub(in crate::native_agent::desktop) struct Receiver(Vec<Layer>);
+pub(in crate::native_agent::desktop) struct Receiver(pub(super) Vec<Layer>);
 
 impl Receiver {
     // A text control must also be the current hit when transparent
@@ -44,12 +44,12 @@ impl Receiver {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Layer {
-    hwnd: usize,
+pub(super) struct Layer {
+    pub(super) hwnd: usize,
     root: usize,
     parent: usize,
-    pid: u32,
-    thread: u32,
+    pub(super) pid: u32,
+    pub(super) thread: u32,
     class: String,
     available: bool,
     rect: [i32; 4],
@@ -179,7 +179,7 @@ impl BackgroundWindow {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     const POINT_ON_SCREEN: [i32; 2] = [-12, 21];
@@ -208,6 +208,10 @@ mod tests {
             client: [0, 0, 100, 100],
             point: [38, 21],
         }
+    }
+
+    pub(in crate::native_agent::desktop::win32::background) fn ends_in(hwnd: usize) -> Receiver {
+        Receiver((1..=hwnd).map(layer).collect())
     }
 
     fn path(middle: Layer) -> Result<Receiver> {
