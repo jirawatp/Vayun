@@ -48,6 +48,172 @@ impl Desktop {
     }
 }
 
+// Never hand an observation to the foreground driver. Only the pixels or
+// numbered OCR labels that were returned to the client may be addressed.
+pub(super) struct Observed {
+    app: String,
+    proof: super::driver::Directed,
+    text: Option<visual::Index>,
+    size: [u32; 2],
+    image_shared: bool,
+    hash: [u8; 32],
+}
+
+impl Observed {
+    fn point(&self, data: &Value) -> Result<([i32; 2], bool)> {
+        use super::protocol::Input;
+        if data["app"].as_str() != Some(self.app.as_str()) || data["kind"] != "click" {
+            return Err(STALE);
+        }
+        let resolved;
+        let (action, sensitive) = if let Some(element) = data.get("element") {
+            let id = element.as_u64().ok_or(STALE)?;
+            let text = self.text.as_ref().ok_or(STALE)?;
+            let (projected, None) = visual::project(data, text.point(id)?)? else {
+                return Err(STALE);
+            };
+            resolved = projected;
+            (&resolved, text.sensitive(id)?)
+        } else if self.image_shared {
+            (data, true)
+        } else {
+            return Err(STALE);
+        };
+        let Action::Write(
+            Some(_),
+            Input::Click {
+                x,
+                y,
+                count: 1,
+                button: "left",
+            },
+        ) = Action::parse(action)?
+        else {
+            return Err(STALE);
+        };
+        if x < 0 || y < 0 || x as u32 >= self.size[0] || y as u32 >= self.size[1] {
+            return Err(STALE);
+        }
+        self.proof.check()?;
+        Ok(([x, y], sensitive))
+    }
+}
+
+impl Desktop {
+    pub(in crate::native_agent) fn directed_target(&self, data: &Value) -> Result<(String, bool)> {
+        let ([x, y], sensitive) = self.directed.as_ref().ok_or(STALE)?.point(data)?;
+        Ok((format!("window pixel ({x}, {y})"), sensitive))
+    }
+
+    pub(in crate::native_agent) fn perform_directed(
+        &mut self,
+        data: &Value,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<Value>> {
+        let previous = self.directed.take();
+        self.invalidate();
+        if self.shared.is_some() || !input_monitor::armed() {
+            return Err(background_drive::DIRECTED_REFUSAL);
+        }
+        check_cancel(cancel)?;
+        input_monitor::before_dispatch()?;
+        if !background_drive::allows(data) {
+            let previous = previous.ok_or(STALE)?;
+            let (point, _) = previous.point(data)?;
+            let driver = self.driver.as_mut().ok_or(STALE)?;
+            let result = driver.click_directed(previous.proof, point, cancel);
+            let after = self.finish_request(result, cancel)?;
+            check_cancel(cancel)?;
+            input_monitor::before_dispatch()?;
+            // A posted click proves delivery only. Never treat a pixel
+            // difference as success of the requested task or retry it.
+            let note = if after.image.fingerprint() != &previous.hash {
+                "The background window changed after dispatch. Read again to verify the result."
+            } else {
+                "No visible change after dispatch. Do not repeat the click. Read again to verify."
+            };
+            return Ok(vec![serde_json::json!({"type":"text","text":note})]);
+        }
+        let result = self.directed_read(data, false, cancel)?;
+        Ok(result.blocks(data["view"] == "tree"))
+    }
+
+    pub(in crate::native_agent) fn background_image(
+        &mut self,
+        data: &Value,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(String, super::WindowImage)> {
+        self.invalidate();
+        if self.shared.is_some()
+            || !input_monitor::armed()
+            || data["view"] != "image"
+            || !background_drive::allows(data)
+        {
+            return Err(STALE);
+        }
+        check_cancel(cancel)?;
+        input_monitor::before_dispatch()?;
+        let app = data["app"].as_str().ok_or(STALE)?;
+        let out = self.directed_read(data, true, cancel)?;
+        let image = super::WindowImage::checked(app, out.png, &out.bytes)?;
+        Ok((out.label, image))
+    }
+
+    fn directed_read(&mut self, data: &Value, pin: bool, cancel: &Arc<AtomicBool>) -> Result<Readout> {
+        let Action::Read(Some(app)) = Action::parse(data)? else {
+            return Err(STALE);
+        };
+        self.open_driver(cancel, Driver::connect_directed)?;
+        let result = self
+            .driver
+            .as_mut()
+            .ok_or(STALE)?
+            .capture_directed(app, self.background_pin.as_deref(), cancel);
+        let (Frame { image, png, bytes }, proof) = self.finish_request(result, cancel)?;
+        check_cancel(cancel)?;
+        input_monitor::before_dispatch()?;
+        let serial = self.serial.checked_add(1).ok_or(STALE)?;
+        let size = [image.width, image.height];
+        let text = if data["view"] == "image" {
+            None
+        } else {
+            Some(visual::Index::new(ocr::lines(&bytes, size)?, size)?)
+        };
+        let mut label = text
+            .as_ref()
+            .map(|i| i.render_background(app, serial, image.fingerprint()))
+            .unwrap_or_default();
+        let image_shared = data["view"] != "tree";
+        if image_shared {
+            if !label.is_empty() {
+                label.push('\n');
+            }
+            label.push_str(&format!(
+                "Background window of {}, {}x{} px. Use window pixels.",
+                Value::from(app),
+                size[0],
+                size[1]
+            ));
+        }
+        check_cancel(cancel)?;
+        proof.check()?;
+        input_monitor::before_dispatch()?;
+        self.serial = serial;
+        if pin && self.background_pin.is_none() {
+            self.background_pin = Some(Box::new(proof.pin()));
+        }
+        self.directed = Some(Box::new(Observed {
+            app: app.to_owned(),
+            proof,
+            text,
+            size,
+            image_shared,
+            hash: *image.fingerprint(),
+        }));
+        Ok(Readout { label, png, bytes })
+    }
+}
+
 fn caption(text: Option<String>, app: &str, [w, h]: [u32; 2], only_text: bool) -> String {
     let mut label = text.unwrap_or_default();
     if !only_text {

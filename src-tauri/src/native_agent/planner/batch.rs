@@ -5,11 +5,14 @@ use super::*;
 use crate::mcp_native::{LocalProposal, VisualBatch};
 use std::sync::Arc;
 
+#[cfg(test)]
+mod region;
+
 pub(super) fn rules(capacity: usize) -> String {
     format!(
-        r#"For 1 to {capacity} predictable steps in this same image you may instead propose one JSON object:
-{{"run_plan":{{"app":"exact app name","steps":[{{"kind":"click","title":"Select Open","label":"Open","expect":{{"kind":"tree_text","text":"Ready"}}}}]}}}}
-Each step needs title, kind and expect. Inputs need an exact, unique, stable label visible now. Never supply target numbers, coordinates or code. Use click, double_click, key or type with text for the latter two, or scroll with direction and optional pages. For wait give seconds (0 < seconds <= 10), no label. Expect tree_text with newly visible text or screen_change without text, including after a wait. Mark sensitive actions risky:true. Never target future content. Each read and input still needs consent. Stop on any mismatch."#
+        r#"For 1 to {capacity} predictable steps in this image you may propose:
+{{"run_plan":{{"app":"exact app name","steps":[{{"kind":"click","title":"Open","label":"Open","expect":{{"kind":"tree_text","text":"Ready"}}}}]}}}}
+Require title, kind, expect. Inputs need an exact unique stable label visible now. No future targets, element IDs, coordinates or code. Use click, double_click, scroll (direction, optional pages), key or type (text), or wait (0 < seconds <= 10, no label). Expect tree_text with newly visible text, screen_change without text, or region_change without text if click, double_click or scroll changes pixels at the label. Mark sensitive actions risky:true. Each read and input needs consent. Stop on any mismatch."#
     )
 }
 
@@ -76,6 +79,10 @@ impl Planner {
         self.batch.as_ref().is_some_and(|b| matches!(b.stage, Stage::Origin))
     }
 
+    pub(in crate::native_agent) fn reads_region(&self) -> bool {
+        self.batch.as_ref().is_some_and(|b| b.plan.reads_region())
+    }
+
     pub(in crate::native_agent) fn pending_risk(&self) -> Option<bool> {
         match self.batch.as_ref()?.stage {
             Stage::Input(risky) => Some(risky),
@@ -137,11 +144,23 @@ impl Planner {
         Ok(Turn::Action(read.clone()))
     }
 
+    #[cfg(test)]
     pub(in crate::native_agent) fn local_check(
         &mut self,
         text: &str,
         initial: Option<(u64, [u8; 32])>,
         cancelled: &Arc<AtomicBool>,
+    ) -> Result<Turn, &'static str> {
+        self.check_observation(text, initial, cancelled, &[], |_| Err(INVALID))
+    }
+
+    pub(in crate::native_agent) fn check_observation(
+        &mut self,
+        text: &str,
+        initial: Option<(u64, [u8; 32])>,
+        cancelled: &Arc<AtomicBool>,
+        png: &[u8],
+        point: impl FnOnce(&Value) -> Result<[i32; 2], &'static str>,
     ) -> Result<Turn, &'static str> {
         self.check_budget()?;
         let remaining = std::mem::take(&mut self.remaining);
@@ -168,7 +187,13 @@ impl Planner {
         // Never store or send the OCR output, including model-supplied
         // labels or expected text. The next proposal contains a row ID
         // resolved only for this approved observation.
-        let next = batch.plan.observe(text, initial)?;
+        let next = batch.plan.observe_pixels(text, initial, png, point)?;
+        if interrupted(cancelled) {
+            return Err(STOPPED);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(LIMIT);
+        }
         pending["feedback"] = json!(if first {
             "Plan targets checked locally."
         } else {

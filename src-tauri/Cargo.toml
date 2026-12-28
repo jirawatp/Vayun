@@ -38,6 +38,8 @@ serde_json = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+png = "=0.18.1"
+vayun-vision = { path = "../native/vision" }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 auto-launch = "0.6"

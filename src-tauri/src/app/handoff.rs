@@ -786,10 +786,21 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             if !dry && preview.is_none() && visual.is_none() {
                 return None;
             }
+            if dry && visual.is_some() && settings.background_input && super::directed_background_enabled() {
+                let dir = bridge_dir(overlay.path().resource_dir().ok());
+                return background_bar::select(
+                    &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
+                );
+            }
             if native_default {
                 let mode = requested_mode(command, pending_mode)?;
                 if matches!(mode.as_str(), "act" | "guide") {
                     let dir = bridge_dir(overlay.path().resource_dir().ok());
+                    if let Some(launch) = cloud_bar::select(
+                        &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
+                    ) {
+                        return Some(launch);
+                    }
                     return native_bar::select(&dir, settings, command, pending_mode, &mode,
                         fake, core.agent.duplex.requested_or_active());
                 }
@@ -839,6 +850,8 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     })
 }
 
+mod background_bar;
+mod cloud_bar;
 mod native_bar;
 
 fn requested_mode(command: &Value, pending: Option<&str>) -> Option<String> {

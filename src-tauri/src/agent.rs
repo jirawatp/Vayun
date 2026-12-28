@@ -326,7 +326,7 @@ impl Agent {
                     if config
                         .args
                         .iter()
-                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual" | "--local-dry" | "--local-act" | "--policy-image"))
+                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual" | "--local-dry" | "--local-act" | "--policy-image" | "--cloud-bar" | "--background-visual"))
                     {
                         Worker::UiLocal(config)
                     } else {
@@ -359,7 +359,9 @@ impl Agent {
         // voice is idle. Recheck after selection, including the state lost
         // to a deferred restart. The prior dry task guard below still
         // prevents a recap from spilling into another worker.
-        if worker.local_dry() && (was_live || self.duplex.requested_or_active()) {
+        let silent_bar = matches!(&worker, Worker::UiLocal(config)
+            if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config));
+        if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
             worker = Worker::Process;
         }
         // Local recap is a continuation of an eligible overlay request.
@@ -564,15 +566,17 @@ impl Agent {
             }
             let mut running = self.running.lock().unwrap();
             let Some(active) = running.as_mut() else { return };
-            let cloud =
+            let cloud_handoff =
                 matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config));
+            let cloud = cloud_handoff
+                || matches!(&active.worker, Worker::UiLocal(config) if crate::native_agent::supports_cloud(config));
             let remote = active.worker.visual_handoff()
                 || active.worker.dry_handoff()
                 || matches!(&active.worker, Worker::Handoff(config)
                     if crate::native_agent::supports_local(config) || config.args.iter().any(|arg| arg=="--local-preview"));
             let revoke = match scope {
                 Revoke::Cloud => cloud,
-                Revoke::Handoff => cloud || remote,
+                Revoke::Handoff => cloud_handoff || remote,
                 Revoke::Planners => cloud || remote || matches!(&active.worker, Worker::UiLocal(_)),
                 Revoke::Drive => true,
             };
@@ -1010,6 +1014,21 @@ mod handoff_tests {
         agent.cancel_cloud();
         assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
         assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn cloud_bar_owns_only_its_own_revocation() {
+        let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
+        let mut launch = cloud();
+        launch.args[1] = "--cloud-bar".into();
+        let commands = active(&agent, Worker::UiLocal(launch), 1);
+        agent.cancel_handoff();
+        assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
+        agent.cancel_cloud();
+        agent.cancel_cloud();
+        assert_eq!(commands.try_recv().unwrap(), json!({"dir":"command","type":"stop","task":"current"}));
+        assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
     #[test]

@@ -2,6 +2,8 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
+mod background;
+
 const SAMPLE: &[u8] = include_bytes!("../../../../../assets/appearance/setup-custom.png");
 const GOAL: &str = "Read the active window.";
 const LABEL: &str = "Image: window 1040x1180 px";

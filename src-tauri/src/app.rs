@@ -408,7 +408,7 @@ fn defer_dormant_drive(agent: &Agent, settings: &Settings, fake: bool) -> bool {
 }
 
 // Background input is a saved Windows preference. A background task
-// command is separate and never opts into this read-only worker.
+// command is separate and never opts into these MCP workers.
 fn background_reads(
     settings: &Settings,
     demo: bool,
@@ -425,6 +425,12 @@ fn background_reads(
         && !policy
         && settings.pause_on_input
         && !settings.voice_approvals
+}
+
+fn directed_background_enabled() -> bool {
+    cfg!(all(windows, feature = "native-runtime"))
+        && std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ").is_none()
+        && std::env::var_os("VAYUN_NATIVE_BACKGROUND_INPUT").is_some_and(|v| v == "1")
 }
 
 fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
@@ -445,14 +451,20 @@ fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
         let dir = bridge_dir(app.path().resource_dir().ok());
         return Some(crate::native_agent::private_drive::launch(&dir, name));
     }
-    let background = std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ").or_else(|| {
+    let read_override = std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ");
+    let directed = read_override.is_none() && directed_background_enabled();
+    let background = read_override.or_else(|| {
         cfg!(all(windows, feature = "native-runtime")).then(|| std::ffi::OsString::from("1"))
     });
     if settings.background_input && background_reads(
         &settings, demo, policy, silent_mcp, background.as_deref(),
     ) {
         let dir = bridge_dir(app.path().resource_dir().ok());
-        return Some(crate::native_agent::background_drive::launch(&dir));
+        return Some(if directed {
+            crate::native_agent::background_drive::directed_launch(&dir)
+        } else {
+            crate::native_agent::background_drive::launch(&dir)
+        });
     }
     let silent = silent_mcp && (!settings.early_start || !core.agent.duplex.requested_or_active());
     foreground_launch(&settings, demo, policy, silent, || bridge_dir(app.path().resource_dir().ok()))
@@ -677,7 +689,13 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         // One-shot policy requests cannot acquire saved app or front-window context.
         command.line
     } else {
-        crate::language::with_language(with_app_notes(&core, command.line), language)
+        let skip_notes = cfg!(all(windows, feature = "native-runtime"))
+            && command.remote.is_none()
+            && (key_variable(&admission.model.provider).is_some()
+                || admission.mode == crate::settings::OverlayMode::Background);
+        // Cloud and background requests cannot inherit a window title or saved notes.
+        let body = if skip_notes { command.line } else { with_app_notes(&core, command.line) };
+        crate::language::with_language(body, language)
     };
     let queued = if let Some((_, pending)) = &command.remote {
         Queued::RemoteStart { line, generation: pending.generation, drive_epoch }

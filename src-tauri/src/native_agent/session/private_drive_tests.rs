@@ -143,6 +143,99 @@ fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_
 }
 
 #[test]
+fn directed_profile_keeps_read_only_and_other_workers_separate() {
+    let dir = std::path::Path::new("absent");
+    let config = background_drive::directed_launch(dir);
+    assert!(background_drive::requested(&config));
+    let supported = cfg!(all(windows, feature = "native-runtime"));
+    assert_eq!(background_drive::valid(&config), supported);
+    for flag in [
+        "--background-read",
+        "--private-drive",
+        "--no-pause-on-input",
+        "--cloud-bar",
+        "--local-act",
+    ] {
+        let mut other = config.clone();
+        other.args.push(flag.into());
+        assert!(!background_drive::valid(&other));
+    }
+    for (code, allowed) in [
+        ("computer.app('Notes').click(at=(10,20))", true),
+        ("computer.app('Notes').element(1).click()", true),
+        ("computer.click(at=(10,20))", false),
+        ("computer.app('Notes').type_text('hello')", false),
+        ("computer.app('Notes').press_key('a')", false),
+        ("computer.app('Notes').click(ClickOption(count=2), at=(10,20))", false),
+    ] {
+        let data = action::decode(code).unwrap_or_else(|| panic!("invalid fixture {code}"));
+        assert!(!background_drive::permits(&background_drive::launch(dir), &data));
+        assert_eq!(background_drive::permits(&config, &data), supported && allowed);
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn directed_requires_a_fresh_approved_image_and_its_driver_proof() {
+    let mut f = Fixture::new(background_drive::directed_launch(std::path::Path::new("absent")));
+    f.send(drive("act"));
+    let click = "computer.app('Notes').click(at=(10,20))";
+    assert_eq!(f.send(step("before", click))[0]["outcome"], "not_run");
+    let id = f.question("read", "computer.app('Notes').read(view='image')");
+    f.send(deny(&id));
+    assert_eq!(f.send(step("denied", click))[0]["outcome"], "not_run");
+    // Even a task-level timestamp cannot manufacture the driver's binding.
+    f.engine.task.as_mut().unwrap().observation = Some(("Notes".into(), Instant::now()));
+    assert_eq!(f.send(step("missing", click))[0]["outcome"], "not_run");
+    assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+    let id = f.question("next", "computer.app('Notes').read(view='image')");
+    let trace = f.send(json!({"type":"input_settings","pause_on_input":false}));
+    assert_eq!(trace.last().unwrap()["type"], "failed");
+    assert!(f.send(deny(&id)).is_empty());
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
+    let mut config = launch();
+    config.args = vec!["--native-agent".into(), "--background-visual".into()];
+    config.env = crate::model_ref::ModelRef::parse("ollama/offline-check")
+        .unwrap()
+        .env()
+        .into();
+    assert!(crate::native_agent::follow_up_model(&config).is_none());
+    let start = json!({"dir":"command","type":"start","task":"p","mode":"act","text":"inspect Notes","background":true,"ui":["confirm_picture"]});
+    let mut f = Fixture::new(config);
+    assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
+    f.engine.local_bar = Some(Arc::new(|_| panic!("unexpected note read")));
+    f.engine.captures = None;
+    for (key, value) in [
+        ("background", json!(false)),
+        ("mode", json!("guide")),
+        ("type", json!("follow_up")),
+        ("notes", json!({"Notes":["private"]})),
+        ("type", json!("drive")),
+        ("previous_summary", json!("unknown")),
+    ] {
+        let mut invalid = start.clone();
+        invalid[key] = value;
+        assert_eq!(f.send(invalid).last().unwrap()["type"], "failed");
+    }
+    let trace = f.send(start);
+    let event = trace.last().unwrap();
+    assert_eq!(event["type"], "confirm");
+    assert!(event["id"].as_str().unwrap().starts_with("native-private-"));
+    assert!(event["question"].as_str().unwrap().contains("background window"));
+    assert!(!f.engine.bar_plans(f.engine.task.as_ref().unwrap()));
+    assert!(!f
+        .engine
+        .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"tree","full":true})));
+    let trace = f.send(json!({"type":"set_mode","dir":"command","mode":"act","background":false}));
+    assert_eq!(trace.last().unwrap()["type"], "failed");
+    assert!(f.send(deny(&event["id"])).is_empty());
+}
+
+#[test]
 fn background_approval_describes_covered_pixels_and_revokes_on_scope_changes() {
     let mut f = Fixture::new(background_drive::launch(std::path::Path::new("absent")));
     f.send(drive("act"));

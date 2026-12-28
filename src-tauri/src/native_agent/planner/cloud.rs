@@ -1,5 +1,6 @@
-//! Cloud Handoff uses the task provider's built-in address and normal credential.
-//! Neither the socket client nor model output can override the destination.
+//! The bar and the experimental MCP Handoff share a text-only transport.
+//! Each origin is admitted separately. Neither can override the built-in
+//! address or supply credentials through a task, command or model output.
 use super::{decode, interrupted, parse_json, proposal, receive, Turn, INVALID, STOPPED, UNAVAILABLE};
 use crate::{backend::Invocation, keys, login_env, providers};
 use reqwest::{header::HeaderValue, Client, Url};
@@ -32,12 +33,17 @@ pub(super) fn route(launch: &Invocation) -> Option<(Route, &str)> {
     let [(provider_var, id), (model_var, model)] = launch.env.as_slice() else {
         return None;
     };
+    let bar = cfg!(all(windows, feature = "native-runtime"))
+        && launch.args.get(1).is_some_and(|arg| arg == "--cloud-bar")
+        && crate::native_agent::reply::language(launch).is_some();
     if !launch.program.as_os_str().is_empty()
-        || !(launch.args == ["--native-agent", "--cloud-handoff"]
+        || !(bar
+            || launch.args == ["--native-agent", "--cloud-handoff"]
             || launch.args == ["--native-agent", "--no-pause-on-input", "--cloud-handoff"])
         || provider_var != "VAYUN_PROVIDER"
         || model_var != "VAYUN_MODEL"
         || !crate::decision::valid_model(model)
+        || model.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("sk-"))
     {
         return None;
     }
@@ -87,7 +93,10 @@ impl Route {
     pub(super) async fn ask(&self, client: &Client, body: Value, cancelled: &AtomicBool) -> Result<Turn, &'static str> {
         // Resolve on the approved turn. Never put the credential in the
         // invocation, client defaults, conversation, error or task events.
-        let key = credential(self.provider).ok_or(UNAVAILABLE)?;
+        if interrupted(cancelled) {
+            return Err(STOPPED);
+        }
+        let key = credential(self.provider).ok_or("The selected cloud model needs an API key.")?;
         if interrupted(cancelled) {
             return Err(STOPPED);
         }

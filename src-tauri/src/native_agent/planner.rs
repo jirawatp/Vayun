@@ -61,6 +61,7 @@ pub(super) struct Planner {
     runtime: runtime::Runtime,
     destination: Destination,
     visual: bool,
+    background: bool,
     allow_batch: bool,
     batch: Option<batch::Active>,
     dry: bool,
@@ -101,7 +102,10 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
             .map(|(_, value)| value.as_str())
     };
     if invocation.args.iter().any(|arg| {
-        matches!(arg.as_str(), "--fake" | "--private-app" | "--cloud-handoff") || arg.starts_with("--private-app=")
+        matches!(
+            arg.as_str(),
+            "--fake" | "--private-app" | "--cloud-handoff" | "--cloud-bar"
+        ) || arg.starts_with("--private-app=")
     }) {
         return Err(LOCAL);
     }
@@ -204,7 +208,11 @@ impl Planner {
         if runtime::Handle::try_current().is_ok() {
             return Err(LOCAL);
         }
-        let visual = invocation.args.iter().any(|flag| flag == "--local-visual");
+        let background = invocation
+            .args
+            .iter()
+            .any(|arg| arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag) == visual::BACKGROUND);
+        let visual = background || invocation.args.iter().any(|flag| flag == "--local-visual");
         let dry = invocation.args.iter().any(|flag| flag == "--local-dry");
         if (visual && visual_model(invocation).is_none()) || (dry && overlay_model(invocation, "--local-dry").is_none())
         {
@@ -219,8 +227,8 @@ impl Planner {
         };
         let mut conversation = Conversation::new(goal)?;
         if super::reply::marked(invocation) {
-            // The marker is never accepted on Drive, a custom server or a hosted route.
-            super::follow_up_model(invocation).ok_or(LOCAL)?;
+            // Only the selected bar worker may attach its saved language.
+            super::reply::accepts_marker(invocation).ok_or(LOCAL)?;
             conversation.reply = Some(super::reply::name(invocation).ok_or(LOCAL)?);
         }
         let runtime = runtime::Builder::new_current_thread()
@@ -236,6 +244,7 @@ impl Planner {
             runtime,
             destination,
             visual,
+            background,
             allow_batch: false,
             batch: None,
             dry,
@@ -251,7 +260,10 @@ impl Planner {
         goal: &str,
         recap: Option<Box<Recap>>,
     ) -> Result<Self, &'static str> {
-        if recap.is_some() && super::follow_up_model(invocation).is_none() {
+        if recap.is_some()
+            && (invocation.args.get(1).is_some_and(|flag| flag == visual::BACKGROUND)
+                || super::follow_up_model(invocation).is_none())
+        {
             return Err(LOCAL);
         }
         let mut planner = Self::new(invocation, goal)?;
@@ -270,7 +282,7 @@ impl Planner {
     // request has no actions or desktop history and needs fresh consent.
     pub(super) fn editable(&mut self) -> Option<(&mut String, Option<&Recap>)> {
         self.check_budget().ok()?;
-        if !matches!(self.destination, Destination::Local(_)) {
+        if self.background || !matches!(self.destination, Destination::Local(_)) {
             return None;
         }
         if !self.dry && !self.conversation.history.back().is_some_and(unexecuted) {
@@ -282,7 +294,7 @@ impl Planner {
     // Called only after the full-panel sharing question has been approved.
     // A later revision replaces this selection, including an empty one.
     pub(super) fn set_notes(&mut self, notes: Option<Box<Value>>) {
-        self.conversation.notes = notes;
+        self.conversation.notes = if self.background { None } else { notes };
     }
 
     /// A queued approval cannot freeze an earlier sharing policy.
@@ -356,7 +368,13 @@ impl Planner {
             }
             return Err(STOPPED);
         }
+        if (self.background || matches!(self.destination, Destination::Cloud(_)))
+            && (self.conversation.notes.is_some() || self.conversation.previous.is_some())
+        {
+            return Err(UNSAFE_TEXT);
+        }
         let body = self.conversation.request(&self.model, feedback)?;
+        let mut approved_size = None;
         let body = if self.dry {
             if feedback.is_some() || image.is_some() || !matches!(self.destination, Destination::Local(_)) {
                 return Err(LOCAL);
@@ -375,15 +393,21 @@ impl Planner {
                 return Err(LOCAL);
             }
             let previous = self.conversation.history.back().map(|h| &h["action"]);
-            let (wire, frame) = visual::prepare(
-                body,
-                previous,
-                image,
-                self.conversation.previous.is_some(),
-                self.conversation.notes.is_some(),
-                self.conversation.reply,
-                self.batch_capacity(remaining),
-            )?;
+            let (wire, frame) = if self.background {
+                let (wire, frame) = visual::prepare_background(body, previous, image, self.conversation.reply)?;
+                approved_size = frame.as_ref().map(visual::Frame::size);
+                (wire, frame)
+            } else {
+                visual::prepare(
+                    body,
+                    previous,
+                    image,
+                    self.conversation.previous.is_some(),
+                    self.conversation.notes.is_some(),
+                    self.conversation.reply,
+                    self.batch_capacity(remaining),
+                )?
+            };
             Request::LocalVisual(wire, frame)
         } else if image.is_some() {
             return Err(READ_FIRST);
@@ -398,6 +422,9 @@ impl Planner {
                 .await
                 .map_err(|_| LIMIT)?
         })?;
+        if self.background && !visual::background_turn(&turn, &self.conversation.history, approved_size) {
+            return Err(INVALID);
+        }
         if self.dry {
             if matches!(turn, Turn::Action(_) | Turn::Batch(_)) {
                 return Err(INVALID);

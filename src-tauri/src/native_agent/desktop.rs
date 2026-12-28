@@ -97,6 +97,10 @@ pub(super) struct Desktop {
     #[cfg(windows)]
     seen: Option<Observation>,
     #[cfg(windows)]
+    directed: Option<Box<background::Observed>>,
+    #[cfg(windows)]
+    background_pin: Option<Box<driver::Pin>>,
+    #[cfg(windows)]
     document: Option<Foreground>,
     #[cfg(windows)]
     serial: u64,
@@ -160,6 +164,10 @@ impl Desktop {
             #[cfg(windows)]
             seen: None,
             #[cfg(windows)]
+            directed: None,
+            #[cfg(windows)]
+            background_pin: None,
+            #[cfg(windows)]
             document: None,
             #[cfg(windows)]
             serial: 0,
@@ -222,6 +230,16 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
+    pub(super) fn directed_target(&self, _: &Value) -> Result<(String, bool)> {
+        Err(super::background_drive::DIRECTED_REFUSAL)
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn perform_directed(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+        Err(super::background_drive::DIRECTED_REFUSAL)
+    }
+
+    #[cfg(not(windows))]
     pub(super) fn read_background(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
         Err(super::background_drive::REFUSAL)
     }
@@ -236,10 +254,19 @@ impl Desktop {
         }
     }
 
+    pub(super) fn reset_background(&mut self) {
+        self.invalidate();
+        #[cfg(windows)]
+        {
+            self.background_pin = None;
+        }
+    }
+
     pub(super) fn invalidate(&mut self) {
         #[cfg(windows)]
         {
             self.seen = None;
+            self.directed = None;
             self.document = None;
         }
     }
@@ -252,6 +279,16 @@ impl Desktop {
     #[cfg(not(windows))]
     pub(super) fn foreground(&self, _: &str) -> Result<String> {
         Err("No Windows foreground target.")
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn batch_read(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<(String, Vec<u8>)> {
+        Err("The native desktop driver is unavailable.")
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn batch_point(&self, _: &Value) -> Result<[i32; 2]> {
+        Err("The native desktop driver is unavailable.")
     }
 
     #[cfg(not(windows))]
@@ -295,6 +332,11 @@ impl Desktop {
     #[cfg(not(windows))]
     pub(super) fn wait_for_bar(_: &AtomicBool) -> Result<()> {
         Err("Local visual tasks require Windows.")
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn background_image(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
+        Err("Local background tasks require Windows.")
     }
 
     #[cfg(not(windows))]
@@ -420,6 +462,25 @@ impl Desktop {
             seen.window.check()?;
         }
         Ok((self.serial, *seen.image.fingerprint()))
+    }
+
+    pub(super) fn batch_point(&self, action: &Value) -> Result<[i32; 2]> {
+        self.seen.as_ref().ok_or(STALE)?.point(action)
+    }
+
+    // The crop and the text must refer to the same approved capture. Consume
+    // the PNG here without creating an image block or asking for another frame.
+    pub(super) fn batch_read(&mut self, data: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, Vec<u8>)> {
+        let previous = self.seen.take();
+        check_cancel(cancelled)?;
+        let Action::Read(Some(app)) = Action::parse(data)? else {
+            return Err(STALE);
+        };
+        if self.shared.is_some() || data["view"] != "tree" || data["full"] != true {
+            return Err(STALE);
+        }
+        let result = self.read(Foreground::get()?, Some(app), data, previous, None, cancelled);
+        self.finish_request(result, cancelled).map(|out| (out.label, out.bytes))
     }
 
     fn connect(&mut self, cancelled: &Arc<AtomicBool>) -> Result<&mut Driver> {

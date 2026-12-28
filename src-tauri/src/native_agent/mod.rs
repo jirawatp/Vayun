@@ -43,6 +43,9 @@ pub(crate) type NotePolicy = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
 
 pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
+    if background_drive::bar(launch) {
+        return None;
+    }
     planner::overlay_model(launch, launch.args.get(1)?)
 }
 
@@ -203,6 +206,14 @@ impl Backend {
         let done = closed.clone();
         // Check the original invocation before stripping unused variables.
         // No matching credential or capture lease is permitted in Private mode.
+        if background_drive::bar(launch)
+            && (local_bar.is_none() || dry_handoff || captures.is_some() || visual_model(launch).is_none())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if !session::cloud_bar::admitted(launch, local_bar.is_some(), dry_handoff, captures.is_some()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let captures = if background_drive::requested(launch) {
             if !background_drive::valid(launch) || local_bar.is_some() {
                 return Err(io::ErrorKind::PermissionDenied.into());
@@ -266,7 +277,7 @@ impl Backend {
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
-                let mut engine = session::Engine::new(config, emit);
+                let mut engine = session::Engine::with_sink(config, emit);
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
                     engine.voice = session;

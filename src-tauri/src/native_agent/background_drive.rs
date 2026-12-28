@@ -1,10 +1,13 @@
-//! Explicit Windows MCP opt-in for a single approved application capture.
+//! Explicit Windows MCP profiles. A capture on the read-only route never grants input.
 //! This profile has no global input, planner, stream or scope-changing flag.
 use super::{private_drive, Invocation};
 use serde_json::Value;
 use std::path::Path;
 
 const FLAG: &str = "--background-read";
+const DIRECTED: &str = "--background-directed";
+pub(super) const DIRECTED_REFUSAL: &str =
+    "Read one named background window first. Only a separately approved left click in that image is supported.";
 pub(super) const REFUSAL: &str = "Windows background reads require one named app. This route cannot send input.";
 
 pub(crate) fn launch(dir: &Path) -> Invocation {
@@ -16,15 +19,44 @@ pub(crate) fn launch(dir: &Path) -> Invocation {
     }
 }
 
+pub(crate) fn directed_launch(dir: &Path) -> Invocation {
+    let mut config = launch(dir);
+    config.args[1] = DIRECTED.into();
+    config
+}
+
+pub(super) fn directed(config: &Invocation) -> bool {
+    cfg!(all(windows, feature = "native-runtime"))
+        && config.program.as_os_str().is_empty()
+        && config.env.is_empty()
+        && config.args == ["--native-agent", DIRECTED]
+}
+
+pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
+    if !valid(config) {
+        return false;
+    }
+    allows(action)
+        || (directed(config)
+            && action["kind"] == "click"
+            && action["app"].as_str().is_some_and(private_drive::valid_name)
+            && super::desktop::Desktop::supports(action))
+}
+
+pub(crate) fn bar(config: &Invocation) -> bool {
+    config.args.iter().any(|a| a == "--background-visual")
+}
+
 pub(crate) fn requested(config: &Invocation) -> bool {
     config
         .args
         .iter()
-        .any(|arg| arg == FLAG || arg.starts_with("--background-read="))
+        .any(|arg| matches!(arg.split_once('=').map_or(arg.as_str(), |(k, _)| k), FLAG | DIRECTED))
 }
 
 pub(super) fn valid(config: &Invocation) -> bool {
-    config.program.as_os_str().is_empty() && config.env.is_empty() && config.args == ["--native-agent", FLAG]
+    directed(config)
+        || (config.program.as_os_str().is_empty() && config.env.is_empty() && config.args == ["--native-agent", FLAG])
 }
 
 pub(super) fn allows(action: &Value) -> bool {

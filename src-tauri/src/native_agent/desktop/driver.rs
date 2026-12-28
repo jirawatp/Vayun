@@ -22,6 +22,8 @@ use std::{
 };
 
 mod background;
+mod directed;
+pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
 const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
@@ -75,11 +77,16 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
     (ms > 0).then_some((ms, deadline)).ok_or(super::stream::TIMEOUT)
 }
 
+enum WriteGuard {
+    Foreground(Guard),
+    Directed(directed::Submission),
+}
+
 struct Packet {
     background_tick: Option<u32>,
     capture: Option<Arc<CaptureScope>>,
     line: Vec<u8>,
-    guard: Option<Guard>,
+    guard: Option<WriteGuard>,
     cancel: Option<Arc<AtomicBool>>,
     deadline: Instant,
 }
@@ -101,10 +108,15 @@ enum Access {
     // Neither the picker nor the connection benchmark captures pixels.
     Metadata,
     Background,
+    Directed,
     Foreground,
 }
 
 impl Access {
+    fn window_only(self) -> bool {
+        matches!(self, Self::Background | Self::Directed)
+    }
+
     fn accepts(self, hello: &Value) -> bool {
         let Some(capabilities) = hello["capabilities"].as_array() else {
             return false;
@@ -119,7 +131,9 @@ impl Access {
             && supports(&["cancel", "requestDedup", "nativeOperations"])
             && (self == Self::Metadata
                 || supports(&["nativeWindowCatalogue", "nativeWindowTitleSelection", "nativeCapture"]))
-            && (self != Self::Background || supports(&["nativeDirectory", "nativeCaptureKinds"]))
+            && (!self.window_only() || supports(&["nativeDirectory", "nativeCaptureKinds"]))
+            && (self != Self::Directed
+                || (supports(&["nativeDirectedFallbackV1"]) && directed::contract(hello).is_some()))
             && (self != Self::Foreground
                 || supports(&[
                     "nativeGlobalWindowClickV1",
@@ -135,6 +149,7 @@ impl Access {
 
 pub(super) struct Driver {
     access: Access,
+    click_contract: Option<&'static str>,
     until: Option<Instant>,
     scope: Option<Arc<CaptureScope>>,
     // Closing this job kills our driver and its private helpers, including on
@@ -157,7 +172,11 @@ fn write_loop(
     while let Ok(packet) = queue.recv() {
         let sent = (|| {
             if let Some(guard) = packet.guard {
-                guard.check().map_err(|_| BLOCKED)?;
+                match guard {
+                    WriteGuard::Foreground(g) => g.check(),
+                    WriteGuard::Directed(g) => g.check(),
+                }
+                .map_err(|_| BLOCKED)?;
             }
             if let Some(scope) = packet.capture {
                 scope.verify()?;
@@ -310,6 +329,7 @@ impl Driver {
         drop(child);
         let mut driver = Self {
             access,
+            click_contract: None,
             until,
             scope: None,
             _job: job,
@@ -328,6 +348,9 @@ impl Driver {
         )?;
         if !access.accepts(&hello) {
             return Err("The Windows driver did not negotiate the required protocol 6 capabilities.");
+        }
+        if access == Access::Directed {
+            driver.click_contract = directed::contract(&hello);
         }
         Ok(driver)
     }
@@ -361,7 +384,13 @@ impl Driver {
         self.finish(&operation, cancel)
     }
 
-    fn call(&mut self, method: &str, params: Value, guard: Option<Guard>, cancel: &Arc<AtomicBool>) -> Result<Value> {
+    fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+        guard: Option<WriteGuard>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value> {
         match self.request(method, params, guard, cancel)? {
             Response::Result(result) => Ok(result),
             Response::Names(_) => Err(INVALID),
@@ -372,7 +401,7 @@ impl Driver {
         &mut self,
         method: &str,
         params: Value,
-        guard: Option<Guard>,
+        guard: Option<WriteGuard>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Response> {
         // Give a useful stage without copying an untrusted error, caption,
@@ -383,8 +412,9 @@ impl Driver {
             "begin" => "The driver could not open the requested window read.",
             "inspect" if self.until.is_some() => "The driver could not read the application list.",
             "inspect" if params["query"]["kind"] == "applications" => "The driver rejected the exact title lookup.",
+            "inspect" if params["query"]["kind"] == "inputContext" => "The driver could not verify directed input.",
             "inspect" => "The driver rejected the window catalogue query.",
-            "capture" if self.access == Access::Background => "The driver could not capture the approved window.",
+            "capture" if self.access.window_only() => "The driver could not capture the approved window.",
             "capture" => "The driver could not capture the approved foreground window.",
             "finish" => "The driver could not close the current operation.",
             _ => INVALID,
@@ -409,12 +439,25 @@ impl Driver {
         &mut self,
         method: &str,
         params: Value,
-        guard: Option<Guard>,
+        guard: Option<WriteGuard>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Response> {
         check_cancel(cancel)?;
         let hello = method == "hello";
         if self.access == Access::Background && !background::permits(method, &params) {
+            return Err(INVALID);
+        }
+        if self.access == Access::Directed
+            && !directed::permits(&self.session, self.click_contract, method, &params, guard.as_ref())
+        {
+            return Err(INVALID);
+        }
+        if !matches!(
+            (self.access, &guard),
+            (_, None)
+                | (Access::Foreground, Some(WriteGuard::Foreground(_)))
+                | (Access::Directed, Some(WriteGuard::Directed(_)))
+        ) {
             return Err(INVALID);
         }
         if self.retired || hello != self.session.is_empty() || (method == "execute") != guard.is_some() {
@@ -433,7 +476,7 @@ impl Driver {
         };
         // Background reads have no stream lease. Pin the approved input
         // tick across native lookup, queueing and the final pipe write.
-        let background_tick = if self.access == Access::Background {
+        let background_tick = if self.access.window_only() {
             super::super::input_monitor::before_dispatch()?;
             Some(super::super::input_monitor::observed_tick().ok_or(BLOCKED)?)
         } else {
@@ -456,7 +499,10 @@ impl Driver {
             return Err(INVALID);
         }
         line.push(b'\n');
-        let mut motion = guard.as_ref().and_then(|g| g.motion);
+        let mut motion = match &guard {
+            Some(WriteGuard::Foreground(g)) => g.motion,
+            _ => None,
+        };
         self.requests
             .try_send(Packet {
                 background_tick,
@@ -621,7 +667,10 @@ impl Driver {
             cancel,
         )?;
         self.finish(&operation, cancel)?;
-        if self.access == Access::Background && !super::protocol::complete(&pixels) {
+        if self.access.window_only()
+            && (!super::protocol::complete(&pixels)
+                || pixels.get("windowScopeChanged").is_some_and(|value| value != false))
+        {
             return Err(INVALID);
         }
         Image::unpack(pixels, target)
@@ -645,13 +694,9 @@ impl Driver {
             self.retired = true;
             return Err(reason);
         }
-        let reply = self.call("execute", params, Some(guard), cancel).map_err(|reason| {
-            if reason == BLOCKED {
-                BLOCKED
-            } else {
-                UNKNOWN
-            }
-        })?;
+        let reply = self
+            .call("execute", params, Some(WriteGuard::Foreground(guard)), cancel)
+            .map_err(|reason| if reason == BLOCKED { BLOCKED } else { UNKNOWN })?;
         // An RPC can succeed even if the driver declined or only partially
         // dispatched the input. Never absorb user input during cleanup.
         let dispatched = confirmed(&reply, &target);

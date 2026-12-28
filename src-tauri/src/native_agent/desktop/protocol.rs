@@ -329,6 +329,11 @@ pub(super) struct Frame {
 }
 
 impl Image {
+    #[cfg(windows)]
+    pub(super) fn capture_id(&self) -> &str {
+        &self.capture
+    }
+
     #[cfg(test)]
     pub(super) fn decode(response: Value, target: &Value) -> Result<(Self, String)> {
         let Frame { image, png, .. } = Self::unpack(response, target)?;

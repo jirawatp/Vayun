@@ -218,3 +218,80 @@ fn cancel_during_a_cloud_request_discards_the_answer_and_seals_the_planner() {
         Err(LIMIT)
     ));
 }
+
+#[test]
+fn cloud_bar_cannot_override_the_endpoint_or_adopt_a_handoff_marker() {
+    let mut worker = launch("openai");
+    worker.args[1] = "--cloud-bar".into();
+    assert_eq!(route(&worker).is_some(), cfg!(all(windows, feature = "native-runtime")));
+    for extra in [
+        "--cloud-handoff",
+        "--reply-language=auto",
+        "--reply-language=other",
+        "--no-pause-on-input",
+    ] {
+        worker.args.push(extra.into());
+        assert!(route(&worker).is_none());
+        worker.args.pop();
+    }
+    worker
+        .env
+        .push((providers::ADDRESS_VARIABLE.into(), "https://example.invalid".into()));
+    assert!(route(&worker).is_none());
+    for provider in ["ollama", "lmstudio", "custom", "demo"] {
+        let mut local = launch(provider);
+        local.args[1] = "--cloud-bar".into();
+        assert!(Planner::new(&local, "inspect A").is_err());
+    }
+    let mut remote = launch("openai");
+    remote.args.push("--reply-language=th".into());
+    assert!(route(&remote).is_none());
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn cloud_bar_limits_requests_preserves_language_and_rejects_context_without_io() {
+    use super::super::{MAX_TURNS, UNSAFE_TEXT};
+    let mut worker = launch("openai");
+    worker.args[1] = "--cloud-bar".into();
+    worker.args.push("--reply-language=th".into());
+    let plan = || Planner::new(&worker, "inspect A").unwrap();
+    let mut planner = plan();
+    let mut read = json!({"action":{"version":1,"kind":"read","app":"A"}});
+    let first = planner.next_with(
+        None,
+        None,
+        &AtomicBool::new(false),
+        async |_, destination, request, _| {
+            let (Destination::Cloud(_), super::super::Request::Json(body)) = (destination, request) else {
+                panic!("expected cloud text only")
+            };
+            let messages = &body["messages"];
+            assert!(messages[0]["content"].as_str().unwrap().contains("in Thai"));
+            let user = parse_json(messages[1]["content"].as_str().unwrap().as_bytes()).unwrap();
+            assert_eq!(user, json!({"goal":"inspect A","recent_steps":[]}));
+            Ok(Turn::Action(read["action"].clone()))
+        },
+    );
+    assert!(matches!(first, Ok(Turn::Action(_))));
+    assert_eq!(MAX_TURNS, 16);
+    for _ in 1..MAX_TURNS - 1 {
+        reply(&mut planner, Some("caption"), read.clone()).unwrap();
+    }
+    assert!(matches!(reply(&mut planner, Some("caption"), read.take()), Err(LIMIT)));
+    assert!(matches!(
+        reply(&mut planner, None, json!({"done":"ignored"})),
+        Err(LIMIT)
+    ));
+
+    let mut planner = plan();
+    planner.set_notes(Some(Box::new(json!({"A":["private note"]}))));
+    assert!(matches!(
+        reply(&mut planner, None, json!({"done":"ignored"})),
+        Err(UNSAFE_TEXT)
+    ));
+    let mut planner = plan();
+    let cancelled = AtomicBool::new(true);
+    let stopped = planner.next_with(None, None, &cancelled, async |_, _, _, _| panic!("cancelled request"));
+    assert!(matches!(stopped, Err(STOPPED)));
+}

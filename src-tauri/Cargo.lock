@@ -4377,6 +4377,7 @@ dependencies = [
  "objc2-avf-audio",
  "objc2-foundation",
  "objc2-speech",
+ "png",
  "regex",
  "regex-syntax",
  "reqwest",
@@ -4392,6 +4393,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "vayun-vision",
  "windows 0.61.3",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4399,6 +4401,10 @@ dependencies = [
  "windows-numerics 0.3.1",
  "windows-sys 0.101.0",
 ]
+
+[[package]]
+name = "vayun-vision"
+version = "0.1.0"
 
 [[package]]
 name = "version-compare"

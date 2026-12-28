@@ -1,12 +1,14 @@
-//! Read-only interlocks for a single native caption resolved by the driver.
+//! Non-activating interlocks for a single native caption resolved by the driver.
 //! No activation, accessibility lookup or foreground fallback.
-use super::{bounds, check_integrity, frame, process_name, uncloaked, Image, Result, STALE};
+use super::{
+    bounds, check_integrity, frame, process_name, uncloaked, GetForegroundWindow, Image, IsWindowEnabled, Result, STALE,
+};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetAncestor, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GA_ROOT,
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::native_agent::desktop) struct BackgroundWindow {
     hwnd: usize,
     pid: u32,
@@ -85,6 +87,27 @@ impl BackgroundWindow {
         same_rectangle(image.rect, self.rect, self.extended)?;
         if &Self::get(&self.title, &self.process)? != self {
             return Err(STALE);
+        }
+        Ok(())
+    }
+
+    pub(in crate::native_agent::desktop) fn check_directed(&self, image: &Image) -> Result<()> {
+        self.check(image)?;
+        // SAFETY: Re-query the current foreground without activating either
+        // window. A disabled owner may have a modal child taking its input.
+        let mut owner = 0;
+        unsafe {
+            let front = GetForegroundWindow();
+            if front.is_null()
+                || front as usize == self.hwnd
+                || GetWindowThreadProcessId(front, &mut owner) == 0
+                || owner == 0
+                || owner == self.pid
+                || IsWindowEnabled(self.hwnd as _) == 0
+                || GetForegroundWindow() != front
+            {
+                return Err(STALE);
+            }
         }
         Ok(())
     }

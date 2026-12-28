@@ -56,7 +56,7 @@ pub(super) fn consume(launch: &Invocation, message: &mut Value) -> Option<()> {
     if !marked(launch) {
         return Some(());
     }
-    super::follow_up_model(launch)?;
+    accepts_marker(launch)?;
     verify(language(launch)?, message)?;
     message.as_object_mut()?.remove("language")?;
     Some(())
@@ -64,12 +64,22 @@ pub(super) fn consume(launch: &Invocation, message: &mut Value) -> Option<()> {
 
 pub(crate) fn bind(mut launch: Invocation, selected: Language) -> Option<Invocation> {
     if let Some(tag) = selected.tag() {
-        // Only a validated built-in loopback worker may gain this marker.
-        // No environment change, no subprocess and no arbitrary string.
-        super::follow_up_model(&launch)?;
+        accepts_marker(&launch)?;
         launch.args.push(format!("{PREFIX}{tag}"));
     }
     Some(launch)
+}
+
+// A saved language can accompany either approved bar route. The cloud
+// transport gets no local follow-up privileges, even with this marker.
+pub(super) fn accepts_marker(launch: &Invocation) -> Option<()> {
+    if launch.args.get(1).is_some_and(|flag| flag == "--cloud-bar") {
+        super::supports_cloud(launch).then_some(())
+    } else if super::background_drive::bar(launch) {
+        super::visual_model(launch).map(|_| ())
+    } else {
+        super::follow_up_model(launch).map(|_| ())
+    }
 }
 
 pub(super) fn marked(launch: &Invocation) -> bool {
@@ -77,17 +87,15 @@ pub(super) fn marked(launch: &Invocation) -> bool {
 }
 
 pub(super) fn language(launch: &Invocation) -> Option<Language> {
+    let supported = |flag: &str| {
+        matches!(
+            flag,
+            "--local-visual" | "--local-preview" | "--local-dry" | "--local-act"
+        ) || (cfg!(all(windows, feature = "native-runtime")) && matches!(flag, "--cloud-bar" | "--background-visual"))
+    };
     match launch.args.as_slice() {
-        [base, flag]
-            if base == "--native-agent"
-                && matches!(flag.as_str(), "--local-visual" | "--local-preview" | "--local-dry" | "--local-act") =>
-        {
-            Some(Language::Auto)
-        }
-        [base, flag, marker]
-            if base == "--native-agent"
-                && matches!(flag.as_str(), "--local-visual" | "--local-preview" | "--local-dry" | "--local-act") =>
-        {
+        [base, flag] if base == "--native-agent" && supported(flag) => Some(Language::Auto),
+        [base, flag, marker] if base == "--native-agent" && supported(flag) => {
             let tag = marker.strip_prefix(PREFIX)?;
             LANGUAGES
                 .iter()

@@ -1,5 +1,5 @@
-//! Local OCR reads for a visual plan. They each require an independent
-//! operation approval and never submit their text or image to a model.
+//! Local OCR and pixel checks for a visual plan. Each read requires an
+//! independent approval and never submits its text or image to a model.
 use super::*;
 
 impl Task {
@@ -33,7 +33,12 @@ pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, se
             } else {
                 "verify the last input"
             };
-            Some(format!("Capture the foreground window of {app} once and read visible text on this PC to {reason}? This check sends no image or recognized text to the model."))
+            let pixels = if planner.reads_region() {
+                " Use up to 25 × 25 pixels around each action point for a local before-and-after comparison."
+            } else {
+                ""
+            };
+            Some(format!("Capture the foreground window of {app} once and read visible text on this PC to {reason}?{pixels} This check sends no image or recognized text to the model."))
         }
         Some(risky) if data.get("element").is_some() && !location.is_empty() && data["kind"] != READ => {
             let warning = caution(None, code, sensitive || risky);
@@ -91,6 +96,7 @@ impl<F: Fn(String)> Engine<F> {
         cfg!(windows)
             && self.local_bar.is_some()
             && self.visual()
+            && !self.background_bar()
             && !self.private
             && !self.fake
             && !self.scoped_drive
@@ -118,17 +124,12 @@ impl<F: Fn(String)> Engine<F> {
             }
             let app = data["app"].as_str().ok_or(INVALID)?;
             let initial = planner.needs_origin().then(|| desktop.batch_origin(app)).transpose()?;
-            let blocks = desktop.perform(data, None, cancelled)?;
+            let (text, png) = desktop.batch_read(data, cancelled)?;
             if interrupted(cancelled) || !input_monitor::armed() {
                 return Err(INTERRUPTED);
             }
-            let [block] = blocks.as_slice() else {
-                return Err(EXPIRED);
-            };
-            if block["type"] != "text" {
-                return Err(EXPIRED);
-            }
-            let turn = planner.local_check(block["text"].as_str().ok_or(EXPIRED)?, initial, cancelled)?;
+            let turn =
+                planner.check_observation(&text, initial, cancelled, &png, |action| desktop.batch_point(action))?;
             task.observation = Some((app.to_owned(), Instant::now()));
             Ok(turn)
         })();

@@ -29,6 +29,31 @@ or follow-up. A text-only local Act request can share recent actions, including
 typed text, and short window captions with the selected local server. Visual
 Act requires a separate opt-in and approval for each image.
 
+The isolated Windows package also supports fresh, typed foreground Act
+requests using the selected built-in OpenAI, OpenRouter, DeepSeek, Google or
+Anthropic task provider. A local approval names the model before its key is
+read for a request. Up to 16 paid requests can include the task, recent
+actions including typed content, short app captions and the selected reply
+language. These requests exclude screenshots, OCR, previous tasks and saved
+notes. A desktop read or input requires separate approval. The Decision
+Model credential is never a substitute for the task credential. The
+experimental Cloud Handoff switch is independent.
+
+The [directed background option](rust-migration.md#directed-background-input-on-windows)
+can capture a covered window. A silent MCP client can receive approved images
+or OCR. A local Background task can send an approved image to Ollama or LM
+Studio, whose server may retain or forward it. The two routes have distinct
+permissions. Each supported left click requires a new prompt. Two local
+verification images of the same window are used for that click. Only a status
+is returned from those checks. A subsequent image requires new approval.
+The process keeps window identifiers and geometry for comparison, never
+writes these images to disk, and requests no global input or focus change.
+
+A foreground visual plan can compare a small region of two separately
+approved OCR frames in memory. Only the RGB pixels within 12 pixels of
+the verified point on each axis are retained between checks. The region
+and its OCR text stay local. This adds no capture or network destination.
+
 Local pause words are off by default. In this development build,
 `VAYUN_LOCAL_PAUSE=1` offers a tray control for a local foreground task waiting
 for approval. Opening the microphone requires a physical F8 in a visible native

@@ -1,6 +1,7 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
 mod batch;
+pub(super) mod cloud_bar;
 mod demo_drive;
 mod dry;
 mod follow_up;
@@ -184,8 +185,18 @@ pub(super) struct Engine<F> {
     mode: String,
 }
 
+// Test fixtures use many distinct closures. Erase their type once so
+// rustc does not generate another full desktop/session engine per fixture.
+// Production and the backend integration tests keep the direct callback.
+#[cfg(test)]
+impl<'a> Engine<Box<dyn Fn(String) + 'a>> {
+    pub(super) fn new(invocation: Invocation, emit: impl Fn(String) + 'a) -> Self {
+        Self::with_sink(invocation, Box::new(emit))
+    }
+}
+
 impl<F: Fn(String)> Engine<F> {
-    pub(super) fn new(invocation: Invocation, emit: F) -> Self {
+    pub(super) fn with_sink(invocation: Invocation, emit: F) -> Self {
         let fake = invocation.args.iter().any(|v| v == "--fake");
         let scoped_drive = private_drive::requested(&invocation);
         let background_read = background_drive::requested(&invocation);
@@ -320,8 +331,15 @@ impl<F: Fn(String)> Engine<F> {
         self.invocation.args.iter().any(|flag| flag == "--local-act")
     }
 
+    fn background_bar(&self) -> bool {
+        background_drive::bar(&self.invocation)
+    }
+
     fn visual(&self) -> bool {
-        self.invocation.args.iter().any(|flag| flag == "--local-visual")
+        self.invocation
+            .args
+            .iter()
+            .any(|flag| matches!(flag.as_str(), "--local-visual" | "--background-visual"))
     }
 
     fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, ()> {
@@ -401,7 +419,11 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 ""
             };
-            format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
+            if self.background_bar() {
+                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include the goal, recent actions and the latest approved image even if covered. The server may retain or forward data. Every image and left click needs separate approval.")
+            } else {
+                format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
+            }
         } else if self.text_act() {
             let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
@@ -529,7 +551,7 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         // A presentation hint for the bar. The random id is still single-use.
-        let prefix = if self.scoped_drive || self.policy_image() {
+        let prefix = if self.scoped_drive || self.policy_image() || self.cloud_bar() || self.background_bar() {
             "native-private"
         } else if self.dry_plan()
             || task.notes.is_some()
@@ -586,6 +608,7 @@ impl<F: Fn(String)> Engine<F> {
             && !self.dry_handoff
             && !self.scoped_drive
             && !self.background_read
+            && !self.background_bar()
             && std::env::var_os("VAYUN_LOCAL_PAUSE").is_some_and(|v| v == "1");
         let context = Context {
             consent,
@@ -704,8 +727,13 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let keep = match kind {
+            "set_mode" | "input_settings" | "private_mode" if self.background_bar() => {
+                self.end(&mut task, RESTRICTED);
+                false
+            }
             "input_settings"
                 if (self.visual()
+                    || self.cloud_bar()
                     || self.text_act()
                     || self.scoped_drive
                     || self.background_read
@@ -851,6 +879,11 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
+        if self.background_bar() {
+            if let Some(desktop) = &mut self.desktop {
+                desktop.reset_background();
+            }
+        }
         // Keep Demo, remote Handoff and Drive on their original paths.
         // Their planners do not receive any saved context.
         let notes = if self.local_bar.is_some() {
@@ -859,6 +892,14 @@ impl<F: Fn(String)> Engine<F> {
             Ok(None)
         };
         let notes_ok = notes.is_ok();
+        // Core validated this exact flag against saved Background mode.
+        // Remove it only here, so missing or forged origins cannot inherit it.
+        let background_ok = !self.background_bar()
+            || (self.local_bar.is_some()
+                && self.captures.is_none()
+                && !self.dry_handoff
+                && message["type"] == "start"
+                && message.as_object_mut().and_then(|m| m.remove("background")) == Some(Value::Bool(true)));
         let language_ok = super::reply::consume(&self.invocation, &mut message).is_some();
         let msg = &message;
         let follow_mode = std::mem::take(&mut self.follow_mode);
@@ -905,7 +946,9 @@ impl<F: Fn(String)> Engine<F> {
         }
         let continuing = msg["type"] == "follow_up" && (self.visual() || self.text_act() || self.preview_only());
         if !language_ok
+            || !background_ok
             || !notes_ok
+            || !self.valid_cloud_bar_start(msg)
             || self.private
             || !supported_mode(mode)
             || (continuing && !follow_mode)
@@ -959,7 +1002,7 @@ impl<F: Fn(String)> Engine<F> {
             if clean != goal {
                 self.end(&mut task, "Remove sensitive data from the task before planning.");
                 false
-            } else if self.cloud.is_some_and(|provider| !(self.key_available)(provider)) {
+            } else if !self.cloud_bar() && self.cloud.is_some_and(|provider| !(self.key_available)(provider)) {
                 self.end(&mut task, NO_KEY);
                 false
             } else if interrupted(cancelled) {
@@ -1092,7 +1135,7 @@ impl<F: Fn(String)> Engine<F> {
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        if (self.visual() || self.text_act()) && !input_monitor::armed() {
+        if (self.visual() || self.text_act() || self.cloud_bar()) && !input_monitor::armed() {
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -1216,7 +1259,12 @@ impl<F: Fn(String)> Engine<F> {
         }
         if self.background_read {
             let Some(data) = action::decode(source).filter(|a| self.within_scope(a)) else {
-                return self.refuse(task, Some(id), background_drive::REFUSAL);
+                let reason = if background_drive::directed(&self.invocation) {
+                    background_drive::DIRECTED_REFUSAL
+                } else {
+                    background_drive::REFUSAL
+                };
+                return self.refuse(task, Some(id), reason);
             };
             return self.offer(task, Some(id.into()), Some(msg), data, cancelled);
         }
@@ -1315,8 +1363,18 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn within_scope(&self, action: &Value) -> bool {
+        if self.background_bar() {
+            return !self.private
+                && self.local_bar.is_some()
+                && self.captures.is_none()
+                && super::visual_model(&self.invocation).is_some()
+                && action["app"].as_str().is_some_and(private_drive::valid_name)
+                && action.get("element").is_none()
+                && ((background_drive::allows(action) && action["view"] == "image")
+                    || (action["kind"] == "click" && Desktop::supports(action)));
+        }
         if self.background_read {
-            return !self.private && background_drive::valid(&self.invocation) && background_drive::allows(action);
+            return !self.private && background_drive::permits(&self.invocation, action);
         }
         !self.scoped_drive
             || (!self.private
@@ -1357,7 +1415,18 @@ impl<F: Fn(String)> Engine<F> {
         {
             return self.refuse(task, id.as_deref(), EXPIRED);
         }
-        let (location, sensitive_label) = if data.get("element").is_some() {
+        let directed = self.background_bar() || (self.background_read && background_drive::directed(&self.invocation));
+        let (location, sensitive_label) = if directed && !read {
+            match self
+                .desktop
+                .as_ref()
+                .ok_or(EXPIRED)
+                .and_then(|d| d.directed_target(&data))
+            {
+                Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
+                Err(reason) => return self.refuse(task, id.as_deref(), reason),
+            }
+        } else if data.get("element").is_some() {
             match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| d.target(&data)) {
                 Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
                 Err(reason) => return self.refuse(task, id.as_deref(), reason),
@@ -1385,8 +1454,8 @@ impl<F: Fn(String)> Engine<F> {
             self.preview(task, id.as_deref(), &format!("{title}{location}"));
             return true;
         }
-        let title = if self.background_read {
-            "Background window · read".into()
+        let title = if self.background_read || self.background_bar() {
+            format!("Background window · {kind}")
         } else {
             format!("Foreground window · {kind}")
         };
@@ -1434,11 +1503,24 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
             }
+        } else if directed && !read {
+            let warning = caution(step, &code, sensitive_label);
+            let recipient = if self.background_bar() {
+                "local model"
+            } else {
+                "MCP client"
+            };
+            format!("{warning}Allow one left click in the background window of {target}? {code}{location}. Check this window locally before and after the click. Share the result status with the {recipient}.")
         } else if read && self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
             };
-            format!("Capture the foreground window of {target} and send this one image to {provider}/{model} on this PC? The server may retain or forward it.")
+            let scope = if self.background_bar() {
+                "background"
+            } else {
+                "foreground"
+            };
+            format!("Capture the {scope} window of {target} and send this one image to {provider}/{model} on this PC? The server may retain or forward it.")
         } else if read {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
@@ -1472,6 +1554,11 @@ impl<F: Fn(String)> Engine<F> {
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
         let approved = Instant::now();
+        if self.background_bar()
+            && (task.drive() || task.checking_plan() || op.stream.is_some() || !self.within_scope(&op.data))
+        {
+            return self.refuse(task, id, RESTRICTED);
+        }
         if self.background_read
             && (!task.drive() || !input_monitor::armed() || op.stream.is_some() || !self.within_scope(&op.data))
         {
@@ -1519,15 +1606,19 @@ impl<F: Fn(String)> Engine<F> {
         if interrupted(cancelled) {
             return self.refuse(task, id, INTERRUPTED);
         }
-        if self.visual() {
+        if self.visual() || self.cloud_bar() || self.text_act() {
             if !input_monitor::armed() || !matches!(task.route, Route::Model(_)) || task.mode != "act" {
                 return self.refuse(task, id, RESTRICTED);
             }
             // Only wait out our own overlay. The desktop must still verify
             // the named foreground window and recheck all evidence for inputs.
-            if let Err(reason) = Desktop::wait_for_bar(cancelled) {
-                return self.refuse(task, id, reason);
+            if !self.background_bar() {
+                if let Err(reason) = Desktop::wait_for_bar(cancelled) {
+                    return self.refuse(task, id, reason);
+                }
             }
+        }
+        if self.visual() {
             if task.checking_plan() {
                 if !self.bar_plans(task) || id.is_some() || op.stream.is_some() {
                     return self.refuse(task, id, RESTRICTED);
@@ -1537,8 +1628,13 @@ impl<F: Fn(String)> Engine<F> {
                 }
             }
             if read {
+                let background = self.background_bar();
                 let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
-                let observed = desktop.local_image(&op.data, cancelled);
+                let observed = if background {
+                    desktop.background_image(&op.data, cancelled)
+                } else {
+                    desktop.local_image(&op.data, cancelled)
+                };
                 if interrupted(cancelled) {
                     return self.interrupted_result(task, id);
                 }
@@ -1551,9 +1647,18 @@ impl<F: Fn(String)> Engine<F> {
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
             }
         }
-        let result = if self.background_read {
+        let result = if self.background_bar() {
+            let Some(driver) = self.desktop.as_mut() else {
+                return self.refuse(task, id, EXPIRED);
+            };
+            driver.perform_directed(&op.data, cancelled)
+        } else if self.background_read {
             let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
-            driver.read_background(&op.data, cancelled)
+            if background_drive::directed(&self.invocation) {
+                driver.perform_directed(&op.data, cancelled)
+            } else {
+                driver.read_background(&op.data, cancelled)
+            }
         } else if self.scoped_drive {
             let Some(shared) = private_drive::scope(&self.invocation) else {
                 return self.refuse(task, id, private_drive::REFUSAL);
@@ -1609,7 +1714,7 @@ impl<F: Fn(String)> Engine<F> {
                     return true;
                 }
             }
-            if !self.background_read {
+            if !self.background_read || background_drive::directed(&self.invocation) {
                 task.observation = Some((target.into(), Instant::now()));
             }
         }

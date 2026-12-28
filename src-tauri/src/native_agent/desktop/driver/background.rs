@@ -1,5 +1,5 @@
-//! A dedicated read connection. Resolve the exact app and caption on both
-//! sides of a single window capture. Never activate, list apps or dispatch.
+//! Read-only connection policy and exact-window capture. A directed session
+//! reuses these reads without extending the read-only connection's permissions.
 use super::super::protocol::{complete, private_directory};
 use super::super::win32::BackgroundWindow;
 use super::{check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Path, Result, Value, MAX_DIMENSION};
@@ -77,9 +77,9 @@ fn verified(reply: &Value, session: &str, kind: &str) -> bool {
 
 // Opaque identifiers are tied to this driver session. Keep the catalogue's
 // application token too, since a Shell lookup can reclassify the same HWND.
-#[derive(PartialEq)]
-struct Target {
-    binding: Value,
+#[derive(Clone, PartialEq)]
+pub(super) struct Target {
+    pub(super) binding: Value,
     application: String,
     title: String,
     app_foreground: bool,
@@ -186,20 +186,43 @@ impl Driver {
         app_name: &str,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Frame, BackgroundWindow)> {
-        if self.access != Access::Background || self.scope.is_some() || !usable(app_name, 256) {
+        if self.access != Access::Background {
+            return Err(UNVERIFIED);
+        }
+        let (frame, window, _) = self.capture_exact(app_name, None, cancel)?;
+        Ok((frame, window))
+    }
+
+    pub(super) fn capture_exact(
+        &mut self,
+        app_name: &str,
+        prior: Option<(&Target, &BackgroundWindow)>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(Frame, BackgroundWindow, Target)> {
+        if !self.access.window_only() || self.scope.is_some() || !usable(app_name, 256) {
             return Err(UNVERIFIED);
         }
         let before = self.resolve_background(app_name, cancel)?;
         check_cancel(cancel)?;
         let (target, process) = &before;
         let window = BackgroundWindow::get(&target.title, process)?;
+        // Never take even a verification image from a replacement window.
+        if (self.access == Access::Directed && target.app_foreground)
+            || prior.is_some_and(|old| old != (target, &window))
+        {
+            return Err(UNVERIFIED);
+        }
         let frame = self.capture_bound(&target.binding, cancel)?;
         if self.resolve_background(app_name, cancel)? != before {
             return Err(UNVERIFIED);
         }
-        window.check(&frame.image)?;
+        if self.access == Access::Directed {
+            window.check_directed(&frame.image)?;
+        } else {
+            window.check(&frame.image)?;
+        }
         check_cancel(cancel)?;
-        Ok((frame, window))
+        Ok((frame, window, before.0))
     }
 }
 

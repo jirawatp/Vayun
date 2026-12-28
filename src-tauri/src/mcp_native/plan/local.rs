@@ -1,5 +1,7 @@
 //! Checked proposals for the local visual planner. The session owns
 //! permissions, reads and input. This object has no desktop or transport.
+mod region;
+
 use super::{action, only, text, tree, Observation, Step};
 use serde_json::Value;
 use std::time::Duration;
@@ -21,14 +23,20 @@ pub(crate) struct VisualBatch(Option<Box<Batch>>);
 
 struct Batch {
     app: String,
-    steps: std::vec::IntoIter<Step>,
+    steps: std::vec::IntoIter<LocalStep>,
     check: Option<Check>,
+}
+
+struct LocalStep {
+    step: Step,
+    region: bool,
 }
 
 struct Check {
     before: Observation,
     expected: Option<String>,
     after_wait: bool,
+    region: Option<region::Sample>,
 }
 
 fn safe_field(s: &str) -> bool {
@@ -39,7 +47,7 @@ fn safe_field(s: &str) -> bool {
         && !s.contains("/9j/")
 }
 
-fn parse_step(value: &Value, app: &str) -> Option<Step> {
+fn parse_step(value: &Value, app: &str) -> Option<LocalStep> {
     let fields = value.as_object()?;
     let wait = match value["kind"].as_str()? {
         "wait" => true,
@@ -72,13 +80,28 @@ fn parse_step(value: &Value, app: &str) -> Option<Step> {
     // Only a wait has no target. Step::parse also rejects extra fields
     // for each kind and bounds the wait duration.
     if wait {
-        return Step::parse(app, value);
+        return Some(LocalStep {
+            step: Step::parse(app, value)?,
+            region: false,
+        });
     }
     // Zero cannot name a visual row and is replaced only after matching
     // the approved OCR observations.
     let mut item = value.clone();
     item["element"] = 0.into();
-    Step::parse(app, &item)
+    // The local planner can verify a point from the approved OCR row.
+    // Keep the wire parser strict: a digest alone cannot verify a region.
+    let region = item["expect"]["kind"] == "region_change";
+    if region {
+        if !matches!(item["kind"].as_str()?, "click" | "double_click" | "scroll") || !only(&item["expect"], &["kind"]) {
+            return None;
+        }
+        item["expect"]["kind"] = "screen_change".into();
+    }
+    Some(LocalStep {
+        step: Step::parse(app, &item)?,
+        region,
+    })
 }
 
 impl VisualBatch {
@@ -108,20 +131,42 @@ impl VisualBatch {
     /// discarding model-supplied titles. No model text becomes a prompt.
     pub(crate) fn flag_sensitive(&mut self, sensitive: fn(&str) -> bool) {
         if let Some(batch) = self.0.as_mut() {
-            for step in batch.steps.as_mut_slice() {
+            for LocalStep { step, .. } in batch.steps.as_mut_slice() {
                 step.risky |= sensitive(&step.title) || step.target.as_ref().is_some_and(|(_, label)| sensitive(label));
             }
         }
     }
 
-    /// The first approved OCR read must reproduce the exact frame shown
-    /// to the model. Later reads verify one completed input or wait at a time.
+    /// A check can also be the starting frame for the next input. The
+    /// owner must describe both uses before it asks for that single read.
+    pub(crate) fn reads_region(&self) -> bool {
+        self.0.as_ref().is_some_and(|batch| {
+            batch.check.as_ref().is_some_and(|c| c.region.is_some())
+                || batch.steps.as_slice().first().is_some_and(|s| s.region)
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn observe(
         &mut self,
         text: &str,
         initial: Option<(u64, [u8; 32])>,
     ) -> Result<Option<LocalProposal>, &'static str> {
+        self.observe_pixels(text, initial, &[], |_| Err(INVALID))
+    }
+
+    /// The first approved OCR read must reproduce the exact frame shown
+    /// to the model. Later reads verify one completed input or wait at a time.
+    /// The PNG and point resolver belong to this same approved observation.
+    pub(crate) fn observe_pixels(
+        &mut self,
+        text: &str,
+        initial: Option<(u64, [u8; 32])>,
+        png: &[u8],
+        point: impl FnOnce(&Value) -> Result<[i32; 2], &'static str>,
+    ) -> Result<Option<LocalProposal>, &'static str> {
         let mut batch = self.0.take().ok_or(INVALID)?;
+        let mut prior = None;
         let observed = match (batch.check.take(), initial) {
             (None, Some((serial, digest))) => {
                 let first = Observation::local_visual(text, &batch.app, serial).ok_or(INVALID)?;
@@ -133,9 +178,13 @@ impl VisualBatch {
             (Some(check), None) => {
                 let failure = if check.after_wait { WAIT_UNVERIFIED } else { UNVERIFIED };
                 let after = Observation::local_visual(text, &batch.app, check.before.window).ok_or(failure)?;
+                if check.region.is_some() && check.before.visual == after.visual {
+                    return Err(region::UNCHANGED);
+                }
                 if !check.before.changed(&after, check.expected.as_deref()) {
                     return Err(failure);
                 }
+                prior = check.region;
                 after
             }
             _ => return Err(INVALID),
@@ -146,25 +195,34 @@ impl VisualBatch {
             .steps
             .as_mut_slice()
             .iter_mut()
-            .all(|step| step.delay.is_some() || observed.bind_local(step))
+            .all(|LocalStep { step, .. }| step.delay.is_some() || observed.bind_local(step))
         {
             return Err(INVALID);
         }
-        let Some(step) = batch.steps.next() else {
+        let Some(LocalStep { step, region }) = batch.steps.next() else {
+            if let Some(prior) = prior {
+                region::check(Some(prior), None, png, observed.visual.ok_or(INVALID)?)?;
+            }
             return Ok(None);
         };
+        let mut center = None;
         let proposal = if let Some(delay) = step.delay {
             LocalProposal::Wait(delay)
         } else {
             let (id, _) = step.target.ok_or(INVALID)?;
             let mut action = action::decode(&step.code).ok_or(INVALID)?;
             action["element"] = id.into();
+            if region {
+                center = Some(point(&action)?);
+            }
             LocalProposal::Input(action, step.risky)
         };
+        let region = region::check(prior, center, png, observed.visual.ok_or(INVALID)?)?;
         batch.check = Some(Check {
             before: observed,
             expected: step.expected,
             after_wait: step.delay.is_some(),
+            region,
         });
         self.0 = Some(batch);
         Ok(Some(proposal))
@@ -205,6 +263,48 @@ mod tests {
 
     fn batch(steps: Vec<Value>) -> VisualBatch {
         VisualBatch::parse(&plan(steps), "Notes", 7).unwrap()
+    }
+
+    #[test]
+    fn region_checks_require_a_bound_pointer_action_and_an_approved_picture() {
+        let region = json!({"kind":"region_change"});
+        for fields in [
+            json!({"kind":"click"}),
+            json!({"kind":"double_click"}),
+            json!({"kind":"scroll","direction":"down"}),
+        ] {
+            let mut item = click("Open");
+            item["expect"] = region.clone();
+            item.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let mut b = batch(vec![item.clone()]);
+            assert!(b.reads_region());
+            assert!(b.observe(&frame(0xaa, ROWS), INITIAL).is_err());
+            assert!(!b.reads_region());
+            item["element"] = 3.into();
+            // MCP callers cannot claim to supply local evidence.
+            assert!(Step::parse("Notes", &item).is_none());
+        }
+        for change in [
+            json!({"kind":"type","text":"hello"}),
+            json!({"kind":"key","text":"enter"}),
+            json!({"at":[20,20]}),
+            json!({"x":20, "y":20}),
+            json!({"expect":{"kind":"region_change","text":"Open"}}),
+            json!({"expect":{"kind":"region_change","radius":12}}),
+            json!({"expect":{"kind":"region_change","threshold":1}}),
+        ] {
+            let mut item = click("Open");
+            item["expect"] = region.clone();
+            item.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            assert!(VisualBatch::parse(&plan(vec![click("Search"), item]), "Notes", 2).is_none());
+        }
+        let mut item = wait();
+        item["expect"] = region;
+        assert!(VisualBatch::parse(&plan(vec![item]), "Notes", 1).is_none());
     }
 
     #[test]
