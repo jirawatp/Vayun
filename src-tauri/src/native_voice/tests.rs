@@ -224,7 +224,11 @@ fn failed_model_load_never_emits_ready_or_interrupts_the_task() {
     assert!(!session.active());
     assert!(!token.load(Ordering::Acquire));
     ingress.shutdown();
-    assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    // One message only. The thread lets go of its sender a moment after it.
+    assert!(matches!(
+        rx.recv_timeout(std::time::Duration::from_secs(3)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
 }
 
 #[test]

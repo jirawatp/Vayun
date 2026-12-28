@@ -99,7 +99,17 @@ def _bench(desk, monkeypatch, *args):
     return out, [json.loads(line) for line in (out / "runs.jsonl").read_text().splitlines()]
 
 
+def _lets_it_read_everything(close):
+    """The benchmark kills its bridge right after the last stop, so on a busy machine that line was never read."""
+    def patient(bridge):
+        bridge.process.stdin.close()
+        bridge.process.wait(timeout=20)
+        close(bridge)
+    return patient
+
+
 def test_a_sentence_is_said_judged_and_profiled_run_by_run(desk, monkeypatch):
+    monkeypatch.setattr(spoken.VoiceBridge, "close", _lets_it_read_everything(spoken.VoiceBridge.close))
     out, runs = _bench(desk, monkeypatch, "--tasks", "sum", "--runs", "2")
     assert [(r["task"], r["run"], r["ok"], r["valid"], r["brain_calls"]) for r in runs] == [
         ("sum", 0, True, True, 1), ("sum", 1, True, True, 1)]
