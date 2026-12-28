@@ -9,8 +9,13 @@
     "changed: whether it did anything. An instruction changes no hold: true means that the agent took it.",
     "holder: what holds the run, or null. free: whether a next step may start.",
     "cut: whether work under way must end. epoch: how many full holds so far: work begun before one can tell.",
-    "says: the event the app gets, or null. grace: whether input around it is not taken for the person's (hands-off-cases.json)."
+    "says: the event the app gets, or null. grace: whether input around it is not taken for the person's (hands-off-cases.json).",
+    "This is the arbiter alone. It lets voice_resume_after_hands clear the button's pause too, so its sender must look first:",
+    "  bridge/openskydive_bridge/session.py sends it only while the holder is user_input, and takes its grace away again.",
+    "When speech is over, session.py first looks at your hands: on the desk, they take the hold (user_input) and it is not let go.",
+    "spoken_resume: [holder, changed, grace] when the person says to go on, as session.py does it. Follow this one for voice."
   ],
+  "spoken_resume": [[null, false, false], ["speaking", true, false], ["voice_pause", true, false], ["user_input", true, false], ["pause_button", false, false]],
   "priorities": {"stop": 100, "user_input": 50, "pause_button": 40, "resume_button": 50, "speaking": 40, "voice_pause": 40, "voice_resume": 40, "voice_resume_after_hands": 50, "instruction": 30},
   "cases": [
     {"name": "a new run is free", "steps": [["begin", null, null, true, false, 0, null, false]]},
@@ -36,7 +41,6 @@
     {"name": "the button takes over a spoken pause", "steps": [["voice_pause", true, "voice_pause", false, true, 1, "paused", false], ["pause_button", true, "pause_button", false, true, 2, "paused", false], ["user_input", false, "pause_button", false, true, 2, null, false], ["voice_resume", false, "pause_button", false, true, 2, null, false], ["speaking", false, "pause_button", false, true, 2, null, false], ["resume_button", true, null, true, false, 2, "resumed", true]]},
     {"name": "the button lets a spoken pause go", "steps": [["voice_pause", true, "voice_pause", false, true, 1, "paused", false], ["resume_button", true, null, true, false, 1, "resumed", true]]},
     {"name": "a spoken resume with nothing held", "steps": [["voice_resume", false, null, true, false, 0, null, false], ["voice_resume_after_hands", false, null, true, false, 0, null, false]]},
-    {"name": "words after your hands are as strong as the button", "steps": [["pause_button", true, "pause_button", false, true, 1, "paused", false], ["voice_resume_after_hands", true, null, true, false, 1, "resumed", true]]},
     {"name": "an instruction changes no hold", "steps": [["instruction", true, null, true, false, 0, null, false], ["pause_button", true, "pause_button", false, true, 1, "paused", false], ["instruction", true, "pause_button", false, true, 1, null, false], ["resume_button", true, null, true, false, 1, "resumed", true]]}
   ]
 }

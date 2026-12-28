@@ -5,6 +5,7 @@ fails until it follows. Each file says in its first field how to read it."""
 
 import json
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -15,6 +16,7 @@ from openskydive_bridge.hands_off import HandsOff
 from openskydive_bridge.plan_runner import PlanRun, _Stop
 from openskydive_bridge.redact import Redactor, scrub_tree
 from openskydive_bridge.scope import EveryApp, OneApp
+from openskydive_bridge.session import Session
 from openskydive_bridge.task_policy import TaskPolicy
 
 FOLDER = Path(__file__).parents[2] / "qa" / "windows-runtime"
@@ -86,7 +88,7 @@ def test_a_hold_goes_as_in_the_table(case):
     for number, (do, *expected) in enumerate(case["steps"], 1):
         said.clear()
         graces.clear()
-        changed = None
+        changed, before = None, held.holder
         match do:
             case "begin":
                 begin()
@@ -99,9 +101,26 @@ def test_a_hold_goes_as_in_the_table(case):
             case _:
                 changed = held.signal(SIGNALS[do], running=state["running"])
         assert len(said) <= 1 and len(graces) <= 1
+        # The arbiter alone would let it clear the button's pause. No case may teach that.
+        assert do != "voice_resume_after_hands" or not changed or before == "user_input"
         holder = HOLDERS.get(held.holder, held.holder)
         seen = [changed, holder, held.free, held._held.is_set(), held.epoch, said[0] if said else None, bool(graces)]
         assert seen == expected, (number, do)
+
+
+@pytest.mark.parametrize("holder, changed, grace", HOLD["spoken_resume"])
+def test_a_spoken_resume_goes_as_in_the_table(holder, changed, grace):
+    now = 100.0
+    hands = HandsOff(lambda: 0.0, lambda: now)  # input at this moment
+    held = Arbiter()
+    held.begin(lambda kind, **fields: None, on_resume=hands.started)
+    if holder is not None:
+        assert held.signal(SIGNALS[holder])
+    session = MagicMock(_arbiter=held, _hands_off=hands)
+    assert Session._voice_hands(session).resume() is changed
+    assert HOLDERS.get(held.holder, held.holder) == (None if changed else holder)
+    now += 0.25  # soon after it, where a grace would still take input for the resume's own
+    assert hands.user_active() is not grace
 
 
 # --- hands_off.py ---------------------------------------------------------------------------------------------------
