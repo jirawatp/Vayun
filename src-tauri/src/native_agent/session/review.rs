@@ -2,7 +2,7 @@
 //! previous target and approval. Time passing alone never resumes a task.
 use super::super::drive_notice::{inspect_notice, Notice};
 use super::*;
-use crate::mcp_native::{CONTROLS, RECOGNIZED};
+use crate::mcp_native::{CONTROLS, PIXELS, RECOGNIZED};
 
 pub(super) const LOOK: &str =
     "Observe the same application again after the user resumes. Do not repeat the previous action.";
@@ -75,7 +75,7 @@ fn complete(content: &[Value]) -> bool {
                 .skip_while(|line| *line != "Tree: full")
                 .any(|line| line.starts_with('\t'));
         }
-        if next == Some(RECOGNIZED) {
+        if next.is_some_and(|line| line == RECOGNIZED || line == PIXELS) {
             next = lines.next();
         }
         header.contains("; Visual: ")
@@ -120,7 +120,12 @@ mod tests {
         let text = |text: &str| [json!({"type":"text","text":text})];
         let controls = format!("Window 1, App: \"Notes\"\n{CONTROLS} More.\nTree: full\n0 window Notes\n\t1 button Go");
         let lines = format!("Window 1, App: \"Notes\"; Visual: 00\n{RECOGNIZED}\nTree: full\n1 visual Go");
-        for whole in [&controls, &lines, &lines.replace(&format!("{RECOGNIZED}\n"), "")] {
+        for whole in [
+            &controls,
+            &lines,
+            &lines.replace(RECOGNIZED, PIXELS),
+            &lines.replace(&format!("{RECOGNIZED}\n"), ""),
+        ] {
             assert!(complete(&text(whole)), "{whole}");
         }
         for part in [

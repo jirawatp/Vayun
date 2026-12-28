@@ -5,29 +5,27 @@ use super::*;
 use crate::native_agent::{desktop::UNREADABLE, planner};
 
 /// What one approved read gives away.
-macro_rules! text {
-    () => {
-        "the names, values and places of its controls, or the text recognized in it if the app reports none"
-    };
+struct Words {
+    text: &'static str,
+    /// What a finished action keeps of the control it was for.
+    names: &'static str,
+    kept: &'static str,
 }
-const LATEST: &str = concat!("and the text of the latest approved window: ", text!());
-const KEPT: &str = "No pictures. Password fields give no value, and known kinds of keys are taken out first.";
+const CONTROLS: Words = Words {
+    text: "the names, values and places of its controls, or the text recognized in it if the app reports none",
+    names: "names of controls",
+    kept: "No pictures. Password fields give no value, and known kinds of keys are taken out first.",
+};
+/// With **Visible pixels only** no control is asked for its text or its kind.
+const SEEN: Words = Words {
+    text: "only the text recognized in its picture on this PC, with its places",
+    names: "lines of that text",
+    kept: "No pictures. Known kinds of keys are taken out first.",
+};
 const EDITOR: &str =
     " Check locally for an already focused, unmasked text box and its position. This read cannot send input.";
 
-/// What the usual follow-up and change questions say of the requests.
-const DETAIL: &str = concat!(
-    "Requests can include recent actions, typed text, names of controls ",
-    "and the text of the latest approved window: ",
-    text!(),
-    ". No pictures. Each read and input needs separate approval."
-);
 const COVERED: &str = " A background window is read even if it is covered.";
-const GUIDE: &str = concat!(
-    "One read needs separate approval. It sends ",
-    text!(),
-    ". No pictures. Show up to 16 suggestions without sending input."
-);
 
 impl<F: Fn(String)> Engine<F> {
     /// An approved read of this worker's task sends the model a list.
@@ -54,18 +52,40 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    pub(super) fn lists_detail(&self, task: &Task) -> String {
-        match (self.local_guide(task), self.background_planner()) {
-            (true, _) => GUIDE.into(),
-            (_, true) => format!("{DETAIL}{COVERED}"),
-            _ => DETAIL.into(),
+    fn words(&self) -> &'static Words {
+        if self.door.closed() {
+            &SEEN
+        } else {
+            &CONTROLS
         }
+    }
+
+    /// The part of the first question that says what every request may have.
+    fn latest(&self) -> String {
+        format!("and the text of the latest approved window: {}", self.words().text)
+    }
+
+    /// What the usual follow-up and change questions say of the requests.
+    pub(super) fn lists_detail(&self, task: &Task) -> String {
+        let Words { text, names, .. } = self.words();
+        if self.local_guide(task) {
+            return format!(
+                "One read needs separate approval. It sends {text}. No pictures. Show up to 16 suggestions without \
+                 sending input."
+            );
+        }
+        let covered = if self.background_planner() { COVERED } else { "" };
+        format!(
+            "Requests can include recent actions, typed text, {names} and the text of the latest approved window: \
+             {text}. No pictures. Each read and input needs separate approval.{covered}"
+        )
     }
 
     /// The first question for a model on this PC.
     pub(super) fn lists_question(&self, task: &Task) -> Option<String> {
         let (provider, model) =
             planner::keyless_model(&self.invocation).filter(|(_, model)| self.scrubber.text(model) == **model)?;
+        let (Words { names, kept, .. }, latest) = (self.words(), self.latest());
         let from_client = self.text_handoff || self.background_handoff;
         let what = if from_client { "the MCP task" } else { "this task" };
         let app = match &self.one_app {
@@ -85,19 +105,19 @@ impl<F: Fn(String)> Engine<F> {
             }
             format!(
                 "Let {provider}/{model} on this PC plan {what} in one background window? Up to {MAX_TURNS} requests can \
-                 include the task, {HISTORY} recent actions with the names of their controls, {LATEST}, even if the \
-                 window is covered. {KEPT} {} Each read and each input needs separate approval.",
+                 include the task, {HISTORY} recent actions with the names of their controls, {latest}, even if the \
+                 window is covered. {kept} {} Each read and each input needs separate approval.",
                 self.covered_inputs()
             )
         } else if task.mode == "guide" {
             format!(
                 "Let {provider}/{model} on this PC suggest up to 16 steps for {what}? Up to two requests can include the \
-                 task {LATEST}. {KEPT} The read needs separate approval. No input."
+                 task {latest}. {kept} The read needs separate approval. No input."
             )
         } else {
             format!(
                 "Let {provider}/{model} on this PC plan {what}? Up to {MAX_TURNS} requests can include the task, \
-                 {HISTORY} recent actions with typed text and names of controls, {LATEST}. {KEPT} Each read and each \
+                 {HISTORY} recent actions with typed text and {names}, {latest}. {kept} Each read and each \
                  input needs separate approval."
             )
         };
@@ -123,26 +143,27 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn hosted_lists(&self, task: &Task, what: &str, before: &str) -> Option<String> {
         let to = self.recipient()?;
         let (name, link, paid) = (&to.name, to.link(), if to.metered { "paid " } else { "" });
+        let (Words { names, kept, .. }, latest) = (self.words(), self.latest());
         Some(if self.background_planner() {
             if !self.background_origin() {
                 return None;
             }
             format!(
                 "Allow {name} to plan this {what}{link} in one background window? Up to {MAX_TURNS} {paid}requests may \
-                 send the task{before}, the last {HISTORY} actions with the names of their controls, {LATEST}, even if \
-                 the window is covered. {KEPT} {} Each read and each input needs separate approval.",
+                 send the task{before}, the last {HISTORY} actions with the names of their controls, {latest}, even if \
+                 the window is covered. {kept} {} Each read and each input needs separate approval.",
                 self.covered_inputs()
             )
         } else if task.mode == "guide" {
             format!(
                 "Let {name} suggest up to 16 steps for this {what}{link}? Up to two {paid}requests may send the \
-                 task{before} {LATEST}. {KEPT} Reading the window needs separate approval. No input."
+                 task{before} {latest}. {kept} Reading the window needs separate approval. No input."
             )
         } else {
             format!(
                 "Allow {name} to plan this {what}{link}? Up to {MAX_TURNS} {paid}requests may send the task{before}, \
-                 the last {HISTORY} actions (including typed text and names of controls), {LATEST}. {KEPT} Each read \
-                 and each input needs separate approval."
+                 the last {HISTORY} actions (including typed text and {names}), {latest}. {kept} Each read and each \
+                 input needs separate approval."
             )
         })
     }
@@ -171,16 +192,16 @@ impl<F: Fn(String)> Engine<F> {
             true => EDITOR,
             false => "",
         };
+        let Words { text, kept, .. } = self.words();
         Some(format!(
-            "Read {window} and send its text to {to}: {}? {KEPT} {fate}{editor}",
-            text!()
+            "Read {window} and send its text to {to}: {text}? {kept} {fate}{editor}"
         ))
     }
 
     /// The same words behind a step that first gets to the window.
     pub(super) fn list_sharing(&self) -> Option<String> {
         let (to, _) = self.lists_go_to()?;
-        Some(format!("send its text, no picture, to {to}: {}", text!()))
+        Some(format!("send its text, no picture, to {to}: {}", self.words().text))
     }
 
     /// Runs one approved read. The list goes with the next request and is dropped there.

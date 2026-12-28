@@ -481,7 +481,7 @@ impl Desktop {
         let observed = self.directed.as_ref().ok_or(STALE)?;
         match &observed.text {
             Some(Numbers::Controls(list)) => Ok(list.brief(&observed.app, &observed.image)),
-            Some(Numbers::Lines(lines)) => Ok(lines.brief(&observed.app, &observed.image)),
+            Some(Numbers::Lines(lines)) => Ok(lines.brief(&observed.app, &observed.image, self.door)),
             None => Err(STALE),
         }
     }
@@ -579,7 +579,7 @@ impl Desktop {
             Ok(index) => {
                 let mut text = index.render_background(app, serial, image.fingerprint());
                 if self.driver.as_ref().is_some_and(Driver::lists) {
-                    text = visual::noted(&text);
+                    text = visual::noted(&text, self.door);
                 }
                 Ok((Numbers::Lines(index), text))
             }

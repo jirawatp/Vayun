@@ -971,8 +971,8 @@ impl Desktop {
                 let seen = self.seen.as_ref().ok_or(STALE)?;
                 Ok(match (&seen.controls, &seen.lines) {
                     (Some(list), _) => list.brief(app, &seen.image),
-                    (_, Some(lines)) => lines.brief(app, &seen.image),
-                    _ => brief::nothing(app, &seen.image),
+                    (_, Some(lines)) => lines.brief(app, &seen.image, self.door),
+                    _ => brief::nothing(app, &seen.image, self.door),
                 })
             });
         if result.is_err() {
@@ -1080,8 +1080,8 @@ impl Desktop {
                 match scan {
                     Ok(index) => {
                         let mut text = index.render(name, self.serial, image.fingerprint());
-                        if recognized {
-                            text = visual::noted(&text);
+                        if recognized || self.door.closed() {
+                            text = visual::noted(&text, self.door);
                         }
                         lines = Some(index);
                         if only_text {

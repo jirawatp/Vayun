@@ -6,6 +6,8 @@ mod background_bench;
 pub(crate) mod background_drive;
 pub(crate) mod classic;
 mod commitment;
+#[cfg(any(windows, test))]
+pub(crate) use commitment::commits;
 pub(crate) mod conversation;
 mod desktop;
 mod drive_notice;

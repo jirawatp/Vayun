@@ -13,6 +13,13 @@ use std::sync::LazyLock;
 static WORDS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[[\pL\pN_]&&\p{Age=15.0}]+").expect("Python word characters"));
 
+/// Whether words on the screen or in the title of a step speak of something
+/// that commits the person. For a stricter check only, never for permission.
+#[cfg(any(windows, test))]
+pub(crate) fn commits(text: &str) -> bool {
+    risky_words(text) || label::risky_visual(text)
+}
+
 pub(super) fn word_char(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_alphanumeric() || c == '_'

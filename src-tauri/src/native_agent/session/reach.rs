@@ -42,6 +42,11 @@ pub(super) fn details(data: &Value) -> (bool, String) {
     (risky, notes.iter().map(|note| format!(" {note}")).collect())
 }
 
+/// The check for a password field asks the app about it. With **Visible pixels
+/// only** nobody asks, so the person is told to look.
+const UNSEEN_FIELD: &str =
+    " Vayun cannot tell whether this field hides its text. Check that the cursor is not in a password field.";
+
 /// A list bounded in names and bytes, as data and never as instructions.
 fn listed(names: impl Iterator<Item = String>) -> String {
     let (mut shown, mut size, mut more) = (Vec::new(), 0, 0);
@@ -63,6 +68,15 @@ fn listed(names: impl Iterator<Item = String>) -> String {
 }
 
 impl<F: Fn(String)> Engine<F> {
+    /// What the question for typed text adds when no app is asked about its field.
+    pub(super) fn field_note(&self, data: &Value) -> &'static str {
+        if self.door.closed() && data["kind"] == "type" {
+            UNSEEN_FIELD
+        } else {
+            ""
+        }
+    }
+
     fn keeps_to_one_app(&self) -> bool {
         self.scoped_drive || self.private_scope().is_some()
     }

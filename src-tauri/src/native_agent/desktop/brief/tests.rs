@@ -80,12 +80,19 @@ fn what_does_not_fit_is_left_out_and_said_so() {
 #[test]
 fn recognized_text_and_an_empty_window_say_what_they_are() {
     let words = Index::new(vec![("Save".into(), [20, 20, 80, 30])], [320, 280]).unwrap();
-    let brief = words.brief("Notes", &image());
+    let brief = words.brief("Notes", &image(), Door::Open);
     assert!(brief.text().contains("no usable controls. This text was recognized"));
     assert_eq!(brief.text().lines().nth(1), Some("1 line \"Save\" [20,20,80,30]"));
     assert!(brief.row(&json!(1)).is_some() && !brief.empty());
-    let nothing = nothing("Notes", &image());
-    assert!(nothing.empty() && nothing.text().contains("no text was recognized"));
+    let empty = nothing("Notes", &image(), Door::Open);
+    assert!(empty.empty() && empty.text().contains("no usable controls. No text was recognized"));
+    // Nobody asked the app, so the text does not say what it reports.
+    for text in [
+        words.brief("Notes", &image(), Door::Closed).text(),
+        nothing("Notes", &image(), Door::Closed).text(),
+    ] {
+        assert!(!text.contains("reports") && text.contains("did not ask the app") && text.contains("recognized"));
+    }
 }
 
 #[test]

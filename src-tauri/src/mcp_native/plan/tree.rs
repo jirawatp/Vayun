@@ -137,6 +137,8 @@ pub(super) struct Observation {
     native: bool,
     /// Nothing of a covered window goes to a decision model.
     pub(super) covered: bool,
+    /// The worker keeps to the picture, so the picture is all the evidence.
+    pub(super) pixels: bool,
 }
 
 const MAX_TREE_CHARS: usize = 512_000;
@@ -244,7 +246,8 @@ impl Observation {
     fn read_visual(raw: String, window: u64, digest: [u8; 32], keep_raw: bool) -> Option<Self> {
         let mut rows = raw.lines().skip(1);
         let mut mark = rows.next()?;
-        if mark == super::RECOGNIZED {
+        let pixels = mark == super::PIXELS;
+        if pixels || mark == super::RECOGNIZED {
             mark = rows.next()?;
         }
         if mark != "Tree: full" || raw.contains('\r') {
@@ -298,6 +301,7 @@ impl Observation {
             toggles,
             native: false,
             covered: false,
+            pixels,
         })
     }
 
@@ -421,6 +425,7 @@ impl Observation {
             toggles,
             native,
             covered,
+            pixels: false,
         })
     }
 

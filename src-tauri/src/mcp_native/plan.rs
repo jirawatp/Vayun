@@ -27,6 +27,13 @@ pub(crate) const GUIDE: &str = "Not run: the user is being guided. The step was 
 pub(crate) const RECOGNIZED: &str =
     "Source: text recognized in the window's picture (OCR). The app reports no complete list of its controls.";
 
+/// The same with **Visible pixels only**: nobody asked the app, and a plan gets
+/// the rules for a window that is known from its picture alone.
+pub(crate) const PIXELS: &str = "Source: text recognized in the window's picture (OCR). \"Visible pixels only\" is on, so no app is asked for its controls.";
+/// Why such a plan did not start, with what would.
+const TEXT_NEEDED: &str = "Nothing ran. \"Visible pixels only\" is on, and a changed picture does not prove that a step which submits, sends, pays, deletes or confirms went through. Give such a step, and the keys Return and Space, an expect of kind tree_text with the text that must appear.";
+const LABELS: &str = "Nothing ran. \"Visible pixels only\" is on, so there are no controls, roles or states. A label is exactly the recognized text of the last read, and a switch needs an expect of kind tree_text.";
+
 /// Starts the line under the header when the numbers are real controls.
 pub(crate) const CONTROLS: &str = "Source: the controls that the app reports to Windows (UI Automation).";
 
@@ -131,6 +138,8 @@ struct Step {
     target: Option<(u64, String)>,
     code: String,
     risky: bool,
+    /// Its own words say that it submits something, or it presses a button.
+    commits: bool,
     key: risk::Key,
     delay: Option<Duration>,
     // None means screen_change. An unchecked step is never allowed.
@@ -178,6 +187,8 @@ impl Step {
         };
         let mut fields = vec!["kind", "title", "risky", "expect"];
         let mut risky = item.get("risky").map_or(Some(false), Value::as_bool)?;
+        let title = text(&item["title"], 180)?;
+        let commits = risk::commits(kind, item["text"].as_str().unwrap_or_default(), title, risky);
         let mut target = None;
         let mut delay = None;
         let code = if kind == "wait" {
@@ -219,10 +230,11 @@ impl Step {
         }
         Some(Self {
             kind: kind.into(),
-            title: text(&item["title"], 180)?.into(),
+            title: title.into(),
             target,
             code,
             risky,
+            commits,
             key: risk::Key::of(kind, item["text"].as_str().unwrap_or_default()),
             delay,
             expected,
@@ -306,7 +318,12 @@ impl Plan {
                 "incomplete"
             });
             result["reason"] = json!(reason.unwrap_or("check_not_met"));
-            result["note"] = json!(REVIEW);
+            let pixels = self.before.as_ref().is_some_and(|seen| seen.pixels) && self.records.is_empty();
+            result["note"] = json!(match reason {
+                Some("needs_tree_text") => TEXT_NEEDED,
+                Some("element_label") if pixels => LABELS,
+                _ => REVIEW,
+            });
         }
         result
     }
@@ -427,6 +444,10 @@ impl Plan {
                     if let Item::Action(step) = step {
                         if !obs.bind(step) {
                             return Next::Done(self.report(Some("element_label")));
+                        }
+                        // The options of a visual choice always expect text.
+                        if self.preview.is_none() && risk::unproven(step, obs) {
+                            return Next::Done(self.report(Some("needs_tree_text")));
                         }
                     }
                 }

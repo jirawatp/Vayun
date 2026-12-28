@@ -370,6 +370,52 @@ fn keys_in_a_window_are_gone_before_its_text_leaves() {
     }
 }
 
+/// With pixels only, no question of any worker promises names or values of
+/// controls, and each says what goes instead.
+#[test]
+fn no_question_speaks_of_controls_with_visible_pixels_only() {
+    const SEEN: &str = "only the text recognized in its picture on this PC";
+    const LINE: &str = "Controls\n1 line \"Save\" [20,20,80,30]";
+    let mut asked_with = 0;
+    for (args, model) in ACTS.into_iter().filter(|(args, _)| !covered(args)) {
+        let mut case = case(
+            args,
+            model,
+            None,
+            vec![read_notes(), click(1), finish()],
+            vec![Ok(LINE), Ok("Clicked"), Ok(LINE)],
+        );
+        case.engine.door = crate::accessibility::Door::Closed;
+        let (first, question) = case.start("act");
+        let (read, reading) = asked(&case.yes(&first));
+        let (press, pressing) = asked(&case.yes(&read));
+        let (check, checking) = asked(&case.yes(&press));
+        assert!(pressing.contains("line \"Save\""), "{pressing}");
+        for question in [question, reading, checking] {
+            assert!(
+                question.contains(SEEN) && question.contains("No pictures."),
+                "{args:?} {question}"
+            );
+            assert!(
+                !question.contains("control") && !question.contains("Password fields"),
+                "{args:?} {question}"
+            );
+            asked_with += 1;
+        }
+        assert_eq!(case.yes(&check).last().unwrap()["type"], "done");
+    }
+    assert!(asked_with >= 9);
+    // A suggestion only, a follow-up and a window that has to come forward.
+    let mut case = case(&["--local-preview"], LOCAL, None, vec![], vec![]);
+    case.engine.door = crate::accessibility::Door::Closed;
+    let (_, question) = case.start("guide");
+    assert!(question.contains(SEEN) && !question.contains("control"), "{question}");
+    assert!(case
+        .engine
+        .list_sharing()
+        .is_some_and(|text| text.contains(SEEN) && !text.contains("control")));
+}
+
 #[test]
 fn a_guide_reads_one_list_and_sends_no_input() {
     let steps = json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]});

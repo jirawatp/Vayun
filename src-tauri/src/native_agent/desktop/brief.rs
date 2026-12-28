@@ -8,6 +8,8 @@ use super::{
     visual::Index,
 };
 use super::{Result, Value};
+#[cfg(any(windows, test))]
+use crate::accessibility::Door;
 
 /// A covered window has nothing else for such a model, so the task ends.
 pub(in crate::native_agent) const UNREADABLE: &str = "This background window reports no controls, and no text was recognized in it. Choose a model that can see images, or do this task in front. No input was sent.";
@@ -186,20 +188,32 @@ impl List {
     }
 }
 
+/// Why there are no controls. With **Visible pixels only** nobody asked for
+/// them, so the model is not told that the app has none.
+#[cfg(any(windows, test))]
+fn without(door: Door, text: &str) -> String {
+    let reason = if door.closed() {
+        "Vayun works from pictures only and did not ask the app for its controls."
+    } else {
+        "The app reports no usable controls."
+    };
+    format!("{reason} {text}")
+}
+
 #[cfg(any(windows, test))]
 impl Index {
-    pub(super) fn brief(&self, app: &str, image: &Image) -> WindowList {
+    pub(super) fn brief(&self, app: &str, image: &Image, door: Door) -> WindowList {
         let line = |(at, (text, rect)): (usize, &(String, [u32; 4]))| Line {
             number: at as u64 + 1,
             what: what("line", &elements::clean(text, false), rect.map(|side| side as i32)),
             state: String::new(),
             active: false,
         };
-        let source = "The app reports no usable controls. This text was recognized in its picture.";
+        let source = without(door, "This text was recognized in its picture.");
         compose(
             app,
             image,
-            source,
+            &source,
             "",
             true,
             self.0.iter().enumerate().map(line).collect(),
@@ -210,9 +224,9 @@ impl Index {
 /// A window in front that has neither. Its title and the keyboard are all
 /// there is to work with.
 #[cfg(any(windows, test))]
-pub(super) fn nothing(app: &str, image: &Image) -> WindowList {
-    let source = "The app reports no usable controls, and no text was recognized in its picture.";
-    compose(app, image, source, "", true, Vec::new())
+pub(super) fn nothing(app: &str, image: &Image, door: Door) -> WindowList {
+    let source = without(door, "No text was recognized in its picture either.");
+    compose(app, image, &source, "", true, Vec::new())
 }
 
 #[cfg(test)]

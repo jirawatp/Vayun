@@ -12,7 +12,7 @@ pub(super) fn rules(capacity: usize) -> String {
     format!(
         r#"For 1 to {capacity} predictable steps in this image you may propose:
 {{"run_plan":{{"app":"exact app name","steps":[{{"kind":"click","title":"Open","label":"Open","expect":{{"kind":"tree_text","text":"Ready"}}}}]}}}}
-Require title, kind, expect. Inputs need an exact unique stable label visible now. No future targets, element IDs, coordinates or code. Use click, double_click, scroll (direction, optional pages), key or type (text), or wait (0 < seconds <= 10, no label). Expect tree_text with newly visible text, screen_change without text, or region_change without text if click, double_click or scroll changes pixels at the label. Mark sensitive actions risky:true. Each read and input needs consent. Stop on any mismatch."#
+Require title, kind, expect. Inputs need an exact unique stable label visible now. No future targets, element IDs, coordinates or code. Use click, double_click, scroll (direction, optional pages), key or type (text), or wait (0 < seconds <= 10, no label). Expect tree_text with newly visible text, screen_change without text, or region_change without text if click, double_click or scroll changes pixels at the label. Changed pixels never prove a submission: a click or key that sends, submits, pays, deletes or confirms needs tree_text. Mark sensitive actions risky:true. Each read and input needs consent. Stop on any mismatch."#
     )
 }
 

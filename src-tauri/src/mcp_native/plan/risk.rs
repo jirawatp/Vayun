@@ -189,6 +189,41 @@ pub(super) fn of(step: &Step, past: &Past, seen: &Observation) -> Option<Risk> {
     past.why(Act::of(step, seen), None, |id| seen.secret(id))
 }
 
+/// Whether words of a step or of the screen speak of sending, paying, deleting
+/// or confirming, by the lists that word the questions.
+#[cfg(any(windows, test))]
+fn speaks_of_it(text: &str) -> bool {
+    crate::native_agent::commits(text)
+}
+
+/// Only the Windows app keeps to pixels. Without the lists nothing is ruled out.
+#[cfg(not(any(windows, test)))]
+fn speaks_of_it(_: &str) -> bool {
+    true
+}
+
+/// Whether a step may submit something: a click by its words, a key also
+/// because Return and Space press a button. `marked` by its own author.
+pub(super) fn commits(kind: &str, text: &str, title: &str, marked: bool) -> bool {
+    let key = text.trim().to_lowercase();
+    let pressed = key.rsplit('+').next().unwrap_or_default().trim();
+    match kind {
+        "click" | "double_click" => marked || speaks_of_it(title),
+        "key" => {
+            marked || speaks_of_it(title) || matches!(pressed, "return" | "enter" | "kp_enter" | "space" | "spacebar")
+        }
+        _ => false,
+    }
+}
+
+/// A changed picture says that something happened. It never says that a
+/// submission went through, and with pixels only there is no other evidence.
+pub(super) fn unproven(step: &Step, seen: &Observation) -> bool {
+    let presses = matches!(step.kind.as_str(), "click" | "double_click" | "key");
+    let named = || step.target.as_ref().is_some_and(|(_, label)| speaks_of_it(label));
+    seen.pixels && step.expected.is_none() && presses && (step.commits || named())
+}
+
 /// Whether a recognised line may belong to a password field. A picture has no roles, so
 /// its caption or its dots must do. PIN is written in capitals: "Pin to Start" is not one.
 /// Its ends are told from English letters only, as other languages write on without a space.

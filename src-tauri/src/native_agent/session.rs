@@ -2257,7 +2257,7 @@ impl<F: Fn(String)> Engine<F> {
             let Some(prompt) = batch::question(task, &data, &code, &location, sensitive_label) else {
                 return self.refuse(task, None, INVALID);
             };
-            prompt
+            format!("{prompt}{}", self.field_note(&data))
         } else if let Some(prompt) = self.reach_question(task, &data) {
             prompt
         } else if read && task.drive() {
@@ -2348,7 +2348,8 @@ impl<F: Fn(String)> Engine<F> {
             let (sensitive_point, unknown) = Desktop::at_point(self.desktop.as_ref(), &data);
             let (risky, notes) = reach::details(&data);
             let warning = caution(step, &code, sensitive_label || sensitive_point || risky);
-            format!("{warning}Allow this one action on the observed window? {code}{location}{unknown}{notes}")
+            let field = self.field_note(&data);
+            format!("{warning}Allow this one action on the observed window? {code}{location}{unknown}{notes}{field}")
         };
         // Match the private form's byte limit after adding the prompt. The
         // action parser separately limits the input in UTF-16 code units.

@@ -17,7 +17,7 @@ mod forms;
 mod plan;
 #[cfg(any(windows, test))]
 pub(crate) use plan::{visual_status, COVERED};
-pub(crate) use plan::{LocalProposal, VisualBatch, CONTROLS, RECOGNIZED};
+pub(crate) use plan::{LocalProposal, VisualBatch, CONTROLS, PIXELS, RECOGNIZED};
 pub(crate) use plan::{DRY, GUIDE};
 mod rpc;
 pub(crate) mod scrub;

@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::time::Duration;
 
 const INVALID: &str = "The plan no longer matches the approved window. Review the task before continuing.";
+const UNPROVEN: &str = "“Visible pixels only” is on, and the plan would take a changed picture as proof that something was submitted. No input was sent.";
 const UNVERIFIED: &str = "An input may have run. Its result could not be verified. Review the task before continuing.";
 const WAIT_UNVERIFIED: &str =
     "The expected change after waiting could not be verified. Review the task before continuing.";
@@ -209,6 +210,15 @@ impl VisualBatch {
         {
             return Err(INVALID);
         }
+        // Checked with the first frame, so before any input of this plan.
+        if batch
+            .steps
+            .as_slice()
+            .iter()
+            .any(|s| risk::unproven(&s.step, &observed))
+        {
+            return Err(UNPROVEN);
+        }
         let Some(LocalStep { step, region }) = batch.steps.next() else {
             if let Some(prior) = prior {
                 region::check(Some(prior), None, png, observed.visual.ok_or(INVALID)?)?;
@@ -253,6 +263,46 @@ mod tests {
     fn frame(byte: u8, rows: &str) -> String {
         let hash = format!("{byte:02x}").repeat(32);
         format!("Window 12, App: \"Notes\"; Visual: {hash}\nTree: full\n{rows}")
+    }
+
+    /// The same frame from a worker that keeps to pixels.
+    fn pixels(byte: u8, rows: &str) -> String {
+        frame(byte, rows).replace("\nTree: full", &format!("\n{}\nTree: full", super::super::PIXELS))
+    }
+
+    #[test]
+    fn with_pixels_only_a_submission_needs_text_and_ends_the_plan_before_any_input() {
+        const FORM: &str = "1 visual Search\n3 visual Send\n4 visual ส่งข้อความ";
+        let checked = |mut item: Value| {
+            item["expect"] = json!({"kind":"tree_text","text":"Sent"});
+            item
+        };
+        let region = |mut item: Value| {
+            item["expect"] = json!({"kind":"region_change"});
+            item
+        };
+        let mut marked = click("Search");
+        marked["risky"] = json!(true);
+        let enter =
+            json!({"kind":"key","text":"Return","title":"Go on","label":"Search","expect":{"kind":"screen_change"}});
+        for item in [click("Send"), click("ส่งข้อความ"), marked, enter, region(click("Send"))] {
+            // It counts wherever it is in the plan.
+            for steps in [vec![item.clone()], vec![click("Search"), item.clone()]] {
+                let mut b = batch(steps.clone());
+                assert_eq!(b.observe(&pixels(0xaa, FORM), INITIAL).err(), Some(UNPROVEN), "{item}");
+                assert_eq!(b.observe(&pixels(0xaa, FORM), INITIAL).err(), Some(INVALID));
+                // Without the mode it gets a warning and the check it asked for.
+                if item["expect"]["kind"] == "screen_change" {
+                    assert!(batch(steps).observe(&frame(0xaa, FORM), INITIAL).is_ok());
+                }
+            }
+            if item["expect"]["kind"] == "screen_change" {
+                assert!(batch(vec![checked(item)]).observe(&pixels(0xaa, FORM), INITIAL).is_ok());
+            }
+        }
+        for harmless in [click("Search"), wait()] {
+            assert!(batch(vec![harmless]).observe(&pixels(0xaa, FORM), INITIAL).is_ok());
+        }
     }
 
     fn click(label: &str) -> Value {
