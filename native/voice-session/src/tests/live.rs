@@ -1101,7 +1101,7 @@ fn a_failed_recognition_decides_nothing() {
     for at_start in [false, true] {
         let mut v = Voice::running();
         (v.ear.fails, v.ear.fails_at_start) = (!at_start, at_start);
-        v.utter("please use the other file");
+        v.utter_for("please use the other file", 8.0); // longer than anything that is kept here for a while
         assert_eq!(v.app.held, Held::Voice, "it may have been stop");
         assert_eq!(v.audio_sent(), 0, "and none of it leaves");
         assert_eq!(v.marked("live_spotter_failed").len(), 1);

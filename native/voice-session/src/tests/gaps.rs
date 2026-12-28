@@ -223,6 +223,37 @@ fn a_noise_over_the_next_task_holds_it_only_until_the_old_sentence_ends() {
     assert_eq!(v.app.held, Held::No);
 }
 
+#[test]
+fn a_word_too_short_to_answer_which_one_leaves_the_question_open() {
+    let mut v = Voice::running();
+    v.speak("把那个文件删掉");
+    v.says([
+        ear_with("change", "把那个文件删掉", json!({"needs_which": true})),
+        done(),
+        done(),
+    ]);
+    v.speak("好");
+    v.says([ear("change", "好"), done()]);
+    assert!(v.steers().is_empty() && v.app.held == Held::Voice);
+    v.speak("桌面上的第二个");
+    v.says([ear("change", "桌面上的第二个"), done()]);
+    assert_eq!(v.steers(), ["把那个文件删掉，桌面上的第二个"]);
+}
+
+#[test]
+fn a_task_that_begins_while_the_person_speaks_is_told_before_their_sentence_ends() {
+    let mut v = Voice::on();
+    v.begin();
+    v.go_on(1.0);
+    let before = v.sent.len();
+    v.start("Export this report");
+    v.go_on(0.2);
+    v.end();
+    let sent = &v.sent[before..];
+    let at = |wanted: fn(&Send) -> bool| sent.iter().position(wanted).unwrap();
+    assert!(at(|s| matches!(s, Send::Task(task) if task.running)) < at(|s| *s == Send::SpeechEnd));
+}
+
 // --- a connection that never opens, and a reply that never comes -----------------------------------------------------
 
 #[test]
@@ -288,6 +319,32 @@ fn after_a_change_with_no_reply_and_a_stop_continue_is_refused_and_says_why() {
     v.says([ear("resume", "继续"), done()]);
     assert_eq!(v.app.held, Held::Voice, "not on with the old plan");
     assert_eq!(v.last_intent().3, strings::UNDELIVERED_ZH);
+}
+
+#[test]
+fn blocks_lost_before_a_sentence_is_handed_over_keep_all_of_it_here() {
+    for connected in [true, false] {
+        let mut v = Voice::off(Limits::default(), able());
+        if !connected {
+            v.line = Line::Hangs;
+        }
+        v.turn_on(false);
+        v.start("Export this report");
+        v.begin();
+        v.with(|s, w, _| s.fell_behind(w));
+        assert_eq!(
+            (v.app.held, v.reasons().last()),
+            (Held::Voice, Some(&strings::SLOW_NETWORK))
+        );
+        v.line = Line::Opens;
+        v.go_on(8.0);
+        v.end();
+        assert_eq!(v.audio_sent(), 0, "its pieces are never joined");
+        assert_eq!(v.app.held, Held::Voice);
+        // It is said again when it happens again.
+        v.with(|s, w, _| s.fell_behind(w));
+        assert_eq!(v.marked("live_input_behind").len(), 2);
+    }
 }
 
 // --- voice goes off --------------------------------------------------------------------------------------------------

@@ -290,6 +290,59 @@ fn a_call_that_is_not_what_the_tool_says_runs_nothing() {
 // --- the clock and what is kept ---------------------------------------------------------------------------------------
 
 #[test]
+fn every_call_gets_one_result_whatever_became_of_it() {
+    const SAID: &str = "改成发给李四";
+    let states: [fn(&mut Voice); 7] = [
+        |_| {},
+        |v| _ = v.start("Export this report"),
+        |v| {
+            v.start("Export this report");
+            v.app.takes = Some(false);
+        },
+        |v| {
+            v.start("Export this report");
+            v.app.takes = None;
+        },
+        |v| {
+            v.start("Export this report");
+            v.app.pause();
+        },
+        |v| {
+            v.start("Export this report");
+            v.app.held = Held::Other;
+        },
+        |v| {
+            v.start("Export this report");
+            v.ask("c1");
+        },
+    ];
+    let mut kinds: Vec<String> = vayun_realtime::port::KINDS.map(String::from).into();
+    kinds.push("something else".into());
+    for (state, set) in states.iter().enumerate() {
+        for heard_words in ["", SAID, "好", "继续"] {
+            for kind in &kinds {
+                for evidence in [heard_words, "delete everything"] {
+                    for more in [json!({}), json!({"needs_which": true}), json!({"complete": false})] {
+                        let mut v = Voice::on();
+                        v.turn_on(true);
+                        set(&mut v);
+                        v.speak(heard_words);
+                        let before = v.sent.len();
+                        v.says([ear_with(kind, evidence, more.clone())]);
+                        v.wait(3.5);
+                        let results = v.sent[before..].iter().filter(|s| {
+                            matches!(s, Send::ToolResult { call_id, .. } | Send::Respond { call_id, .. } if call_id == "c1")
+                        });
+                        let case = (state, heard_words, kind, evidence, more);
+                        assert_eq!(results.count(), 1, "{case:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_clock_that_goes_back_or_is_no_number_stands_still() {
     let mut v = Voice::running();
     v.speak("改成发给李四");
