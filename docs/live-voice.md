@@ -250,9 +250,10 @@ answers without a gap can still confuse playback.
 3. **Choose the desktop task model** in **Settings → Models**, as in the [quick start](../README.md#run-your-first-desktop-task).
    It is separate from the ear: the ear hears you, and the desktop task model does the work. Under
    **How tasks run**, **Cloud model** (the default; **Your model** for a local or custom server) uses the model you
-   entered. **Streaming** (experimental) uses one Gemini Live session to hear you and to act: it is faster, but it may
-   get steps wrong, or say that a step is done when it is not. On Windows, setup offers it too. It is not available on Linux yet. It needs a Gemini API key, and shares one session with your voice only when the ear is **Gemini**
-   (in the Windows build without Python, voice and tasks always have a session each).
+   entered. **Streaming** (experimental) lets Gemini Live act. It may get steps wrong, or say that a step is done when
+   it is not. It needs a Gemini API key and is not available on Linux yet. On macOS, with **Gemini** as the ear, one
+   session hears you and acts, which is faster. On Windows, setup offers it too, but voice and tasks have a session
+   each, and each step of a task opens a new one. Whether that is faster than a cloud model has not been measured.
    **Qwen Omni (realtime)**, under **Another realtime model**, needs the DashScope variables above. A change applies
    from the next task, and turns Cloud voice off: turn it on again in the panel, or close and open the bar.
 4. **Choose the mode** in the panel: **Act** (⌘1 / Ctrl+1) or **Background** (⌘2 / Ctrl+2). In Act, the app a task
@@ -318,13 +319,13 @@ desktop agent still uses its own model and sharing settings.
   The key is read only when a connection opens, goes only into the request header, and is scrubbed from
   everything the bridge sends or logs.
 - From source, the `live` extra: `pip install -e "bridge[live]"` (`websockets`).
-- Gemini speaks when you ask it a question and no task runs, when it asks you something back (which one you meant, or, with one session for the voice and the actions, whether it heard a number right), when a step needs
+- Gemini speaks when you ask it a question and no task runs, when it asks you something back (which one you meant, or, with one session for the voice and the actions on macOS, whether it heard a number right), when a step needs
   your OK, and when a task ends with a result. GPT Realtime speaks only to answer a question and to ask which one you meant. To
   small talk, and next to their calls, they say nothing you hear; the run log keeps only how long that was. The answer
   comes from what the model knows: it does not look at your screen, and it can start nothing. Whether you asked it or somebody else in
   the room is the model's judgement. A question said while a task runs pauses the task, as before, and is not answered.
 - **The speaker button** by the panel's status mutes spoken replies at once, also during a reply. Cloud voice still hears you.
-  Everything it would say is on screen, except the answer to a question, which is not asked for while muted. With one session, a number that was heard only once is then shown as "Heard: 1500" and the task goes
+  Everything it would say is on screen, except the answer to a question, which is not asked for while muted. With one session for the voice and the actions, a number that was heard only once is then shown as "Heard: 1500" and the task goes
   on without a question. A step that needs your OK still asks on screen. The button keeps its setting.
 - GPT Realtime (`voice_provider` `openai`): `OPENAI_API_KEY` in the bridge's environment, the same `live` extra.
   It uses `gpt-realtime-2.1` on OpenAI's Realtime WebSocket with `gpt-4o-mini-transcribe` (GPT-Live-1.2 itself is

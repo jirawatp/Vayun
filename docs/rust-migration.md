@@ -444,7 +444,8 @@ Each worker checks cancellation again before using a result.
 - **Streaming** takes the same typed requests through [Gemini Live](../src-tauri/src/native_agent/planner/realtime/gemini.rs)
   when no voice is on. That model replies with speech only. So it returns its JSON as the argument of one declared
   function, which runs nothing, and speech without that call is refused. This wire has run against prepared
-  messages only, never against Google.
+  messages only, never against Google. Each proposal opens a session of its own. The one session for voice and actions
+  that the bridge had is left out on purpose.
 - `VAYUN_BRAIN=qwen4-local` (`chat_wire.py`) has no Rust route of its own. The app sets that variable itself, from
   Settings, and never to this value, so only a bridge started by hand can use it. Its job, a model on this PC that sees
   the window, is that of the [local visual planner](#local-visual-act-on-windows), with Ollama or

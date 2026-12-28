@@ -607,6 +607,16 @@ describe("how tasks run", () => {
     expect(row("gemini-live").compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("does not call Streaming faster on Windows, where voice and tasks have a session each", async () => {
+    api.os = "windows";
+    await open("models");
+    expect(hint("gemini-live")).toMatch(/^It may get steps wrong\. Voice and tasks have a session each\. Google gets/);
+    without("gemini-live", ["GEMINI_API_KEY"]);
+    await open("models");
+    expect(hint("gemini-live")).toContain("session each. Needs a Gemini API key.");
+    expect(hint("gemini-live")).not.toContain("Faster");
+  });
+
   it("switches between all three, one at a time, and saves each pick", async () => {
     await open("models");
     for (const value of ["gemini-live", "configured", "qwen-omni", "gemini-live", "qwen-omni", "configured"]) {

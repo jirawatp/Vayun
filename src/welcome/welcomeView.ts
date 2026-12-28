@@ -16,7 +16,7 @@ export interface Permissions {
   screen: boolean;
 }
 
-/** Streaming: one Gemini Live session hears the person and does the tasks. */
+/** Streaming: Gemini Live does the tasks. Only Windows offers it here, where the voice has a session of its own. */
 export interface StreamingApi {
   chosen(): Promise<boolean>;
   /** Keeps the voice, and whether Streaming does the tasks, in one save. */
@@ -318,7 +318,7 @@ function voicePage(
   const dictation = voiceOption("dictation", ...free);
   const cloud = voiceOption("cloud", "Cloud voice (preview)", cloudAbout(api.windows ? TALK_ONLY : FULL_REACH));
   if (api.windows) void askReach(api, null).then((reach) => setText(cloud.node.querySelector(".hint") as HTMLElement, cloudAbout(reach)));
-  const stream = voiceOption("streaming", "Streaming (experimental)", "Gemini Live does your tasks. Faster, may get steps wrong.");
+  const stream = voiceOption("streaming", "Streaming (experimental)", "Gemini Live does your tasks. It may get steps wrong. Voice and tasks have a session each.");
   const list = el("select", { "aria-label": "Voice provider" }, VOICES.map(({ id, label }) => el("option", { value: id }, [label])));
   const goes = el("p", { class: "hint" });
   const error = el("p", { class: "alert", role: "alert" });

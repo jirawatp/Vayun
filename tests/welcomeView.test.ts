@@ -499,7 +499,8 @@ describe("Streaming on the voice step", () => {
 
   it("needs the Gemini key, says what Google gets, and keeps voice and tasks together", async () => {
     await open();
-    expect(root.textContent).not.toContain("hears you and acts"); // voice and tasks have a session each
+    expect(root.textContent).toContain("Voice and tasks have a session each.");
+    expect(root.textContent).not.toMatch(/hears you and acts|Faster/);
     await pick("streaming");
     expect(voice.asked).toEqual(["gemini"]);
     expect(root.textContent).toContain("window text and screenshots");

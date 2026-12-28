@@ -1364,7 +1364,10 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   each request to the task model's provider (and to the Qwen brain), and a language hint to GPT Realtime, OpenRouter
   or Gemini when you turn Cloud voice on. On Automatic nothing is sent. A task another agent starts through MCP goes
   without it. The choice is kept in `settings.json`.
-- **Streaming: one Gemini Live session for the voice and the actions** (experimental) is off by default. Only
+- **Streaming: Gemini Live for the actions** (experimental) is off by default. On Windows it never shares a session
+  with the voice. Each step of a task opens one that gets [what the question names](#window-pictures-for-hosted-models)
+  and none of your speech. On macOS one session serves the voice and the actions with **Gemini** as the voice, and what
+  this item says about that session holds there only. Only
   **Settings → Models → How tasks run → Streaming**, or **Streaming** on the voice page of setup on Windows, turns it on in the app, never another agent, a shortcut or something
   said. It cannot be picked without a Gemini API key or on Linux, and it is never used in Private mode or Demo. While it is picked,
   the app hands `GEMINI_API_KEY` from your environment, login shell or keychain to the bridge it starts, for typed tasks
