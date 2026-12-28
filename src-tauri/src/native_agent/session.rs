@@ -1,6 +1,8 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
 mod batch;
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod cautions;
 pub(super) mod cloud_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod current;
@@ -1959,8 +1961,9 @@ impl<F: Fn(String)> Engine<F> {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
-            let warning = caution(step, &code, sensitive_label);
-            format!("{warning}Allow this one action on the observed window? {code}{location}")
+            let (sensitive_point, unknown) = Desktop::at_point(self.desktop.as_ref(), &data);
+            let warning = caution(step, &code, sensitive_label || sensitive_point);
+            format!("{warning}Allow this one action on the observed window? {code}{location}{unknown}")
         };
         // Match the private form's byte limit after adding the prompt. The
         // action parser separately limits the input in UTF-16 code units.

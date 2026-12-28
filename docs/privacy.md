@@ -647,10 +647,12 @@ do not use this selector.
 Some Windows Rust input questions include a warning about a possibly
 sensitive action. The check runs locally on the proposed input and
 step title. A numbered OCR target can also use the matching line from
-the already approved window read. A step of a plan also uses the steps
-before it and whether the read shows a password field. The question of a
-local plan gives that reason in fixed words. The check does not read other
-windows, request another capture or add the OCR line to the prompt. When the
+the already approved window read. A click or drag at plain coordinates
+uses the lines around its points in that same read, and its question says
+when no text is known there. A step of a plan also uses the steps before
+it and whether the read shows a password field. The question of a local
+plan gives that reason in fixed words. The check does not read other windows,
+request another capture or add the OCR line to the prompt. When the
 MCP client handles approval, the same warning can appear in its form.
 On the bar, a warned action needs full-panel review. No extra data
 file, service or permission is needed. Review the action
