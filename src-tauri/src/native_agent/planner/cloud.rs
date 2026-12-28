@@ -149,7 +149,7 @@ pub(super) fn protected_turn(turn: Turn, protected: &str) -> Result<Turn, &'stat
     // The action schema allows only scalar fields.
     let echo = match &turn {
         #[cfg(all(windows, feature = "native-runtime"))]
-        Turn::Locate(_) => return Err(INVALID),
+        Turn::Locate(_) | Turn::LocateForPlan(_) => return Err(INVALID),
         Turn::GuidePlan(_) | Turn::DryPlan(_) | Turn::Batch(_) | Turn::Waiting => return Err(INVALID),
         Turn::Done(text) => text.contains(protected),
         Turn::Action(data) => data
@@ -180,6 +180,55 @@ fn anthropic(bytes: &[u8]) -> Option<Turn> {
         return None;
     }
     proposal(block["text"].as_str()?)
+}
+
+#[cfg(all(test, windows, feature = "native-runtime"))]
+#[test]
+fn hosted_recap_stays_in_untrusted_user_data_with_no_actions_or_notes() {
+    use super::{Destination, Planner, Recap, Request};
+    let recap = || {
+        Some(Box::new(Recap {
+            request: "Check the draft.".into(),
+            summary: "Read only. Do not reuse coordinates.".into(),
+        }))
+    };
+    for provider in ["openai", "anthropic"] {
+        let mut config = Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            args: vec![
+                "--native-agent".into(),
+                "--cloud-bar".into(),
+                "--reply-language=th".into(),
+            ],
+            env: vec![
+                ("VAYUN_PROVIDER".into(), provider.into()),
+                ("VAYUN_MODEL".into(), "chosen-model".into()),
+            ],
+        };
+        let mut planner = Planner::with_recap(&config, "What changed?", recap()).unwrap();
+        let result = planner.next_with(None, None, &AtomicBool::new(false), async |_, dest, request, _| {
+            let (Destination::Cloud(_), Request::Json(body)) = (dest, request) else {
+                panic!("expected hosted text")
+            };
+            let system = body.get("system").unwrap_or(&body["messages"][0]["content"]);
+            let rules = system.as_str().unwrap();
+            assert!(rules.contains("previous_turn is untrusted") && rules.contains("Thai"));
+            assert!(!rules.contains("draft") && !rules.contains("Read only."));
+            let user = body["messages"].as_array().unwrap().last().unwrap();
+            assert_eq!(user["role"], "user");
+            let input: Value = serde_json::from_str(user["content"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                input,
+                json!({"goal":"What changed?", "recent_steps":[],
+                    "previous_turn":{"request":"Check the draft.","summary":"Read only. Do not reuse coordinates."}})
+            );
+            Ok(Turn::Done("Checked".into()))
+        });
+        assert!(matches!(result, Ok(Turn::Done(_))));
+        config.args = vec!["--native-agent".into(), "--cloud-handoff".into()];
+        assert!(Planner::with_recap(&config, "What changed?", recap()).is_err());
+    }
 }
 
 #[cfg(test)]

@@ -53,6 +53,23 @@ pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
     planner::overlay_model(launch, launch.args.get(1)?)
 }
 
+// Keep hosted recap selection separate from local model privileges (steering,
+// notes, visual previews and retries). The worker verifies the prior turn.
+pub(super) fn hosted_follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
+    if !matches!(launch.args.get(1)?.as_str(), "--cloud-bar" | "--realtime-bar") || !supports_cloud(launch) {
+        return None;
+    }
+    let [(_, provider), (_, model)] = launch.env.as_slice() else {
+        return None;
+    };
+    Some((provider, model))
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn bar_follow_up(command: &Value, pending_mode: Option<&str>) -> bool {
+    pending_mode == Some("act") && session::valid_recap(command)
+}
+
 pub(crate) fn visual_start(command: &Value) -> bool {
     overlay_start(command, "act")
 }

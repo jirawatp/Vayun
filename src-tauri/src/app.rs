@@ -732,6 +732,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
             && (admission.private_mode || std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"))
+                || admission.brain().is_some()
                 || key_variable(&admission.model.provider).is_some()
                 || admission.mode == crate::settings::OverlayMode::Background);
         // Exclude saved notes and front-window context from Classic, Private, cloud and background tasks.

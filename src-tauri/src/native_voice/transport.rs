@@ -161,6 +161,15 @@ pub fn open_voice(
     options: Options,
     resolve: impl FnOnce() -> Option<Credential>,
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
+    let deadline = voice_deadline(consent, &budget, &options)?;
+    let key = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
+    let socket = connect(&Endpoint::openai(), &key, deadline, &|| options.cancel.is_cancelled())
+        .map_err(ConnFault::Transport)?;
+    drop(key);
+    VoiceConnection::open(socket, consent, setup, budget, options)
+}
+
+fn voice_deadline(consent: Consent, budget: &Budget, options: &Options) -> Result<Instant, ConnFault> {
     if !consent.cloud_voice {
         return Err(ConnFault::Voice(Fault::NoConsent));
     }
@@ -170,12 +179,29 @@ pub fn open_voice(
     if options.cancel.is_cancelled() {
         return Err(ConnFault::Cancelled);
     }
-    let deadline = Instant::now() + options.limits.setup_timeout.min(Duration::from_secs(15));
-    let key = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
-    let socket = connect(&Endpoint::openai(), &key, deadline, &|| options.cancel.is_cancelled())
-        .map_err(ConnFault::Transport)?;
+    Ok(Instant::now() + options.limits.setup_timeout.min(Duration::from_secs(15)))
+}
+
+// The selected account is fixed for the life of this worker. The resolver
+// checks the workspace before accessing its key, also on reconnect.
+pub(super) fn open_qwen_voice(
+    consent: Consent,
+    setup: Setup,
+    budget: Budget,
+    options: Options,
+    resolve: impl FnOnce() -> Option<(Endpoint, Credential)>,
+) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
+    if consent.screen {
+        return Err(ConnFault::Voice(Fault::NoConsent));
+    }
+    let deadline = voice_deadline(consent, &budget, &options)?;
+    let (endpoint, key) = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
+    if !matches!(endpoint.service(), super::realtime::connection::Service::Qwen(_)) {
+        return Err(ConnFault::WrongEndpoint);
+    }
+    let socket = connect(&endpoint, &key, deadline, &|| options.cancel.is_cancelled()).map_err(ConnFault::Transport)?;
     drop(key);
-    VoiceConnection::open(socket, consent, setup, budget, options)
+    VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options)
 }
 
 /// Opens the WebSocket to `endpoint` with the key the app authorized for it. Call only after the person's consent
@@ -485,6 +511,35 @@ mod tests {
                 Budget::new(cap),
                 Options::new(cancel),
                 || panic!("credential lookup before consent")
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn qwen_never_checks_the_workspace_without_audio_only_consent_and_a_budget() {
+        use super::super::realtime::connection::Cancel;
+        for (cloud_voice, screen, cap, stopped) in [
+            (false, false, 1.0, false),
+            (true, true, 1.0, false),
+            (true, false, 0.0, false),
+            (true, false, 1.0, true),
+        ] {
+            let cancel = Cancel::default();
+            if stopped {
+                cancel.cancel();
+            }
+            assert!(open_qwen_voice(
+                Consent { cloud_voice, screen },
+                Setup {
+                    instructions: String::new(),
+                    tools: vec![],
+                    language_prompt: None,
+                    task: None
+                },
+                Budget::new(cap),
+                Options::new(cancel),
+                || panic!("no workspace or key lookup"),
             )
             .is_err());
         }

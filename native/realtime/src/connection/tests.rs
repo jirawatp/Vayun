@@ -438,6 +438,176 @@ fn small_refusals_send_nothing_and_keep_the_session() {
     assert!(connection.is_open());
 }
 
+fn open_qwen(
+    reached: Endpoint,
+    expected: &Endpoint,
+    consent: Consent,
+    budget: f64,
+) -> (Harness, Result<VoiceConnection<Mock>, ConnFault>) {
+    let (harness, mock, options) = Harness::new(reached);
+    harness.push(json!({"type": "session.created"}));
+    harness.push(json!({"type": "session.updated"}));
+    let budget = Budget::new(budget);
+    let opened = VoiceConnection::open_qwen(mock, expected, consent, setup(), budget, options);
+    (harness, opened)
+}
+
+fn qwen_voice(budget: f64) -> (Harness, VoiceConnection<Mock>) {
+    let (harness, opened) = open_qwen(qwen_endpoint(), &qwen_endpoint(), VOICE_ON, budget);
+    (harness, opened.unwrap())
+}
+
+/// The sentence is heard and its call passed on; its reply has not ended.
+fn qwen_call(harness: &Harness, connection: &mut VoiceConnection<Mock>) {
+    say(connection);
+    harness.push(json!({"type": "input_audio_buffer.committed", "item_id": "i1"}));
+    harness.push(json!({"type": "response.created", "response": {"id": "r1"}}));
+    harness.push(call_event());
+    harness.push(
+        json!({"type": "conversation.item.input_audio_transcription.completed", "item_id": "i1",
+                        "transcript": "stop"}),
+    );
+    let events = connection.pump().unwrap();
+    assert_eq!(names(&events), ["progress", "heard", "call"]);
+}
+
+#[test]
+fn qwen_voice_opens_only_on_exactly_the_workspace_expected() {
+    let (harness, opened) = open_qwen(qwen_endpoint(), &qwen_endpoint(), VOICE_ON, 1.0);
+    assert!(opened.unwrap().is_open());
+    assert_eq!(harness.kinds(), ["session.update"]);
+
+    let other_workspace = Endpoint::qwen(Region::CnBeijing, "ws-2b").unwrap();
+    let other_region = Endpoint::qwen(Region::ApSoutheast1, "ws-1a").unwrap();
+    for (reached, expected) in [
+        (other_workspace, qwen_endpoint()),
+        (other_region, qwen_endpoint()),
+        (Endpoint::openai(), qwen_endpoint()),
+        (qwen_endpoint(), Endpoint::openai()),
+        (Endpoint::openai(), Endpoint::openai()),
+    ] {
+        let (harness, opened) = open_qwen(reached, &expected, VOICE_ON, 1.0);
+        assert_eq!(opened.err(), Some(ConnFault::WrongEndpoint));
+        assert!(harness.kinds().is_empty() && harness.closed());
+    }
+}
+
+#[test]
+fn qwen_voice_sends_nothing_without_consent_a_budget_or_with_the_screen_shared() {
+    let shared = Consent {
+        cloud_voice: true,
+        screen: true,
+    };
+    for (consent, budget, fault) in [
+        (
+            Consent::default(),
+            1.0,
+            ConnFault::Voice(voice::Fault::NoConsent),
+        ),
+        (shared, 1.0, ConnFault::Voice(voice::Fault::AudioOnly)),
+        (VOICE_ON, 0.0, ConnFault::Capped),
+    ] {
+        let (harness, opened) = open_qwen(qwen_endpoint(), &qwen_endpoint(), consent, budget);
+        assert_eq!(opened.err(), Some(fault));
+        assert!(harness.kinds().is_empty() && harness.closed());
+    }
+    let (_, mut connection) = qwen_voice(1.0);
+    connection.speech_start().unwrap();
+    connection.audio(&[1u8; 640]).unwrap();
+    assert!(connection.frame(&[0xFF, 0xD8, 0xFF]).unwrap().is_empty());
+}
+
+#[test]
+fn a_qwen_sentence_is_answered_aloud_only_after_its_tool_result() {
+    let (harness, mut connection) = qwen_voice(1.0);
+    qwen_call(&harness, &mut connection);
+    connection.respond("c1", "Nothing runs. Say so.").unwrap();
+    harness.push(done_event());
+    assert_eq!(names(&connection.pump().unwrap()), ["usage", "done"]);
+    assert_eq!(
+        harness.kinds(),
+        [
+            "session.update",
+            "input_audio_buffer.append",
+            "input_audio_buffer.commit",
+            "response.create",
+            "conversation.item.create",
+            "response.create"
+        ]
+    );
+    harness.push(json!({"type": "response.created", "response": {"id": "r2"}}));
+    harness.push(json!({"type": "response.audio.delta", "response_id": "r2", "delta": "AQI="}));
+    harness.push(json!({"type": "response.done", "response": {"id": "r2"}}));
+    let events = connection.pump().unwrap();
+    assert_eq!(names(&events), ["audio", "usage", "done"]);
+    assert_eq!(events[0], LiveEvent::Audio(vec![1, 2]));
+    let first = brain::qwen_price(&done_event()["response"]["usage"], Region::CnBeijing).unwrap();
+    let spent = connection.budget().spent();
+    assert!(
+        (spent - (first + 0.05)).abs() < 1e-12,
+        "the reply with no usage is charged too: {spent}"
+    );
+}
+
+#[test]
+fn a_qwen_reply_of_unknown_cost_counts_against_the_cap() {
+    let (harness, mut connection) = qwen_voice(0.05);
+    qwen_call(&harness, &mut connection);
+    connection.respond("c1", "Nothing runs. Say so.").unwrap();
+    let sent = harness.kinds();
+    harness.push(json!({"type": "response.done", "response": {"id": "r1"}}));
+    assert_eq!(connection.pump().err(), Some(ConnFault::Capped));
+    assert!(connection.budget().exhausted() && harness.closed());
+    assert_eq!(harness.kinds(), sent, "its spoken answer is not asked for");
+
+    let (harness, mut connection) = qwen_voice(1.0);
+    qwen_call(&harness, &mut connection);
+    let mut unclear = done_event();
+    unclear["response"]["usage"]["input_tokens_details"] = json!({"audio_tokens": 11});
+    harness.push(unclear);
+    let fault = ConnFault::Voice(voice::Fault::Malformed);
+    assert_eq!(connection.pump().err(), Some(fault));
+    assert_eq!(connection.budget().spent(), 0.05, "charged as it closes");
+    assert!(harness.closed() && !connection.is_open());
+}
+
+#[test]
+fn qwen_errors_and_cancellation_close_without_the_provider_text_or_more_audio() {
+    let (harness, mock, options) = Harness::new(qwen_endpoint());
+    harness.push(
+        json!({"type": "error", "error": {"type": "invalid_request_error", "message": "private"}}),
+    );
+    let budget = Budget::new(1.0);
+    let expected = qwen_endpoint();
+    let fault =
+        VoiceConnection::open_qwen(mock, &expected, VOICE_ON, setup(), budget, options).err();
+    assert_eq!(fault, Some(ConnFault::Setup(SetupFault::Refused)));
+    assert!(harness.closed() && !format!("{fault:?}").contains("private"));
+
+    let (harness, mut connection) = qwen_voice(1.0);
+    harness.push(json!({"type": "error", "error": {"code": "private", "message": "private"}}));
+    let fault = connection.pump().unwrap_err();
+    assert_eq!(fault, ConnFault::Voice(voice::Fault::Provider));
+    assert!(harness.closed() && !format!("{fault:?}").contains("private"));
+
+    let (harness, mut connection) = qwen_voice(1.0);
+    connection.speech_start().unwrap();
+    harness.cancel.cancel();
+    let fault = connection.audio(&[1u8; 640]).err();
+    assert_eq!(fault, Some(ConnFault::Cancelled));
+    assert_eq!(harness.kinds(), ["session.update"]);
+    assert!(harness.closed());
+}
+
+#[test]
+fn qwen_is_renewed_before_its_own_time_limit_not_openais() {
+    let (harness, connection) = qwen_voice(1.0);
+    harness.advance(voice::RENEW_AFTER);
+    assert!(!connection.renew_due());
+    harness.advance(voice::QWEN_RENEW_AFTER - voice::RENEW_AFTER);
+    assert!(connection.renew_due());
+}
+
 fn brain(provider: Provider, endpoint: Endpoint) -> (Harness, BrainConnection<Mock>) {
     let (harness, mock, options) = Harness::new(endpoint);
     harness.push(json!({"type": "session.updated"}));

@@ -3,14 +3,17 @@
 use super::{Recap, Scrubber, Value};
 use crate::native_agent::preview_goal;
 
-pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> {
+// Shared with the bar selector. This checks the wire shape only. No
+// credential, profile or previous task lookup belongs in the selector.
+pub(super) fn fields(command: &Value) -> Option<[&str; 3]> {
     let [feature] = command["ui"].as_array()?.as_slice() else {
         return None;
     };
+    let task = super::field(command, "task", 256)?;
     if feature != "confirm_picture"
         || command["dir"] != "command"
         || command["type"] != "follow_up"
-        || command["task"].as_str()?.trim() != command["task"].as_str()?
+        || task.trim() != task
         || !command.as_object()?.keys().all(|key| {
             matches!(
                 key.as_str(),
@@ -28,11 +31,13 @@ pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> 
     let goal = command["text"].as_str()?;
     let request = command["previous_request"].as_str()?;
     let summary = command["previous_summary"].as_str()?;
-    if goal.len() + request.len() + summary.len() > 4096
-        || ![goal, request, summary].iter().copied().all(preview_goal)
-        || scrubber.text(request) != request
-        || scrubber.text(summary) != summary
-    {
+    let fields = [goal, request, summary];
+    (goal.len() + request.len() + summary.len() <= 4096 && fields.iter().copied().all(preview_goal)).then_some(fields)
+}
+
+pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> {
+    let [_, request, summary] = fields(command)?;
+    if scrubber.text(request) != request || scrubber.text(summary) != summary {
         return None;
     }
     Some(Box::new(Recap {

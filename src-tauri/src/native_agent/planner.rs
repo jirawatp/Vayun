@@ -58,6 +58,8 @@ Do not claim success without confirming evidence."#;
 pub(super) enum Turn {
     #[cfg(all(windows, feature = "native-runtime"))]
     Locate(super::locator::Request),
+    #[cfg(all(windows, feature = "native-runtime"))]
+    LocateForPlan(super::locator::Request),
     Action(Value),
     DryPlan(Vec<String>),
     GuidePlan(Vec<String>),
@@ -76,6 +78,7 @@ pub(super) struct Planner {
     background_gestures: bool,
     background_editor: visual::Editor,
     local_guide: bool,
+    hosted_recap: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     lookup: bool,
     allow_batch: bool,
@@ -316,6 +319,7 @@ impl Planner {
             background_gestures,
             background_editor,
             local_guide: false,
+            hosted_recap: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             lookup: false,
             allow_batch: false,
@@ -333,14 +337,19 @@ impl Planner {
         goal: &str,
         recap: Option<Box<Recap>>,
     ) -> Result<Self, &'static str> {
-        if recap.is_some()
-            && (super::background_drive::planner(invocation) || super::follow_up_model(invocation).is_none())
-        {
+        let hosted_recap = recap.is_some() && super::hosted_follow_up_model(invocation).is_some();
+        if recap.is_some() && !hosted_recap && super::follow_up_model(invocation).is_none() {
             return Err(LOCAL);
         }
         let mut planner = Self::new(invocation, goal)?;
+        planner.hosted_recap = hosted_recap;
         planner.conversation.previous = recap;
         Ok(planner)
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn completed_request(&self) -> &str {
+        &self.conversation.goal
     }
 
     pub(super) fn enable_local_guide(&mut self) {
@@ -460,10 +469,10 @@ impl Planner {
             }
             return Err(STOPPED);
         }
-        if (self.background
-            || self.conversation.private_app.is_some()
-            || !matches!(self.destination, Destination::Local(_)))
-            && (self.conversation.notes.is_some() || self.conversation.previous.is_some())
+        let restricted = self.background || self.conversation.private_app.is_some();
+        let hosted = !matches!(self.destination, Destination::Local(_));
+        if ((restricted || hosted) && self.conversation.notes.is_some())
+            || ((restricted || (hosted && !self.hosted_recap)) && self.conversation.previous.is_some())
         {
             return Err(UNSAFE_TEXT);
         }
@@ -602,11 +611,17 @@ impl Planner {
             })?,
         };
         #[cfg(all(windows, feature = "native-runtime"))]
-        if let Turn::Locate(query) = &turn {
-            // No further responses, history, desktop actions or batches
-            // from this planner. Only the session can request consent.
+        if let Turn::Locate(query) | Turn::LocateForPlan(query) = &turn {
             if !lookup || !lookup::bound(&self.conversation.goal, query) || interrupted(cancelled) {
                 return Err(INVALID);
+            }
+            // Only a distinct request to continue may retain the planner.
+            // No search gives it desktop history or a lease to send input.
+            if matches!(turn, Turn::LocateForPlan(_)) {
+                if query.watch.is_some() || query.click() {
+                    return Err(INVALID);
+                }
+                self.remaining = remaining - 1;
             }
             return Ok(turn);
         }

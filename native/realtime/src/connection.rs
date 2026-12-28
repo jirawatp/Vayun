@@ -449,10 +449,38 @@ impl<T: Transport> VoiceConnection<T> {
         if link.transport.endpoint().service() != Service::OpenAi {
             return Err(link.fail(ConnFault::WrongEndpoint));
         }
+        Self::begin(link, budget, || Session::open(consent, setup))
+    }
+
+    /// The same on Qwen, audio only, billed at the prices of `expected`'s region. The transport must have reached
+    /// exactly `expected`, workspace included; consent that shares the screen is refused ([`voice::Fault::AudioOnly`]).
+    pub fn open_qwen(
+        transport: T,
+        expected: &Endpoint,
+        consent: Consent,
+        setup: Setup,
+        budget: Budget,
+        options: Options,
+    ) -> Result<Self, ConnFault> {
+        let mut link = Link::new(transport, options);
+        link.check()?;
+        match expected.service() {
+            Service::Qwen(region) if link.transport.endpoint() == expected => {
+                Self::begin(link, budget, || Session::open_qwen(region, consent, setup))
+            }
+            _ => Err(link.fail(ConnFault::WrongEndpoint)),
+        }
+    }
+
+    fn begin(
+        mut link: Link<T>,
+        budget: Budget,
+        open: impl FnOnce() -> Result<(Session, Wire), voice::Fault>,
+    ) -> Result<Self, ConnFault> {
         if budget.exhausted() {
             return Err(link.fail(ConnFault::Capped));
         }
-        let (mut session, first) = match Session::open(consent, setup) {
+        let (mut session, first) = match open() {
             Ok(opened) => opened,
             Err(fault) => return Err(link.fail(ConnFault::Voice(fault))),
         };
@@ -475,9 +503,9 @@ impl<T: Transport> VoiceConnection<T> {
         self.link.open
     }
 
-    /// Whether the session should be closed between sentences and opened again ([`voice::RENEW_AFTER`]).
+    /// Whether the session should be closed between sentences and opened again ([`Session::renew_after`]).
     pub fn renew_due(&self) -> bool {
-        self.link.now().saturating_duration_since(self.opened) >= voice::RENEW_AFTER
+        self.link.now().saturating_duration_since(self.opened) >= self.session.renew_after()
     }
 
     /// When the next words-wait ends, for the caller's wake-up.
@@ -568,7 +596,7 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]).
+    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]); never on Qwen.
     pub fn frame(&mut self, jpeg: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         let steps = self.session.frame(jpeg);

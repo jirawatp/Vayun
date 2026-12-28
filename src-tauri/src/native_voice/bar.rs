@@ -8,20 +8,54 @@ use crate::{
 use serde_json::Value;
 use std::path::Path;
 
-const TAG: &str = "--realtime-voice";
+const OPENAI: &str = "--realtime-voice";
+const QWEN: &str = "--realtime-voice-qwen";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Provider {
+    OpenAi,
+    Qwen,
+}
+
+impl Provider {
+    pub(super) fn id(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Qwen => "qwen",
+        }
+    }
+
+    // Rebuild the complete switch instead of forwarding any untrusted fields.
+    pub(crate) fn opening(self, sound: bool) -> &'static str {
+        match (self, sound) {
+            (Self::OpenAi, true) => r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"}"#,
+            (Self::OpenAi, false) => {
+                r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai","voice_sound":false}"#
+            }
+            (Self::Qwen, true) => r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"qwen"}"#,
+            (Self::Qwen, false) => {
+                r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"qwen","voice_sound":false}"#
+            }
+        }
+    }
+}
 
 pub(crate) fn select(dir: &Path, settings: &Settings, command: &Value, demo: bool) -> Option<Invocation> {
     let source = voice_setup::in_use(settings);
+    let (provider, tag) = match source {
+        VoiceSource::OpenAi => (Provider::OpenAi, OPENAI),
+        VoiceSource::Qwen => (Provider::Qwen, QWEN),
+        _ => return None,
+    };
     if demo
         || settings.model.is_demo()
         || settings.private_mode
-        || source != VoiceSource::OpenAi
         || !voice_setup::cloud_available(source)
         || !voice_setup::audio_only(settings, source)
         || command["type"] != "set_live_voice"
         || command["dir"] != "command"
         || command["on"] != true
-        || command["voice_provider"] != "openai"
+        || command["voice_provider"] != provider.id()
         || command.as_object()?.iter().any(|(k, v)| match k.as_str() {
             "dir" | "type" | "on" | "voice_provider" => false,
             "voice_sound" => !v.is_boolean(),
@@ -37,7 +71,7 @@ pub(crate) fn select(dir: &Path, settings: &Settings, command: &Value, demo: boo
     Some(Invocation {
         program: Default::default(),
         cwd: dir.to_owned(),
-        args: vec!["--native-agent".into(), TAG.into()],
+        args: vec!["--native-agent".into(), tag.into()],
         env: settings
             .language
             .tag()
@@ -48,27 +82,30 @@ pub(crate) fn select(dir: &Path, settings: &Settings, command: &Value, demo: boo
 }
 
 pub(crate) fn selected(config: &Invocation) -> bool {
-    config.program.as_os_str().is_empty()
-        && config.args == ["--native-agent", TAG]
-        && match config.env.as_slice() {
-            [] => true,
-            [(key, tag)] => {
-                key == "VAYUN_LANGUAGE"
-                    && !tag.is_empty()
-                    && tag.len() <= 32
-                    && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            }
-            _ => false,
-        }
+    provider(config).is_some()
 }
 
-// Rebuild the one supported control packet, even for a page that sent
-// duplicate fields. No ambient task, provider or device settings cross over.
-pub(crate) fn opening(sound: bool) -> &'static str {
-    if sound {
-        r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"}"#
-    } else {
-        r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai","voice_sound":false}"#
+pub(crate) fn provider(config: &Invocation) -> Option<Provider> {
+    let [native, tag] = config.args.as_slice() else {
+        return None;
+    };
+    if !config.program.as_os_str().is_empty() || native != "--native-agent" {
+        return None;
+    }
+    let valid = match config.env.as_slice() {
+        [] => true,
+        [(key, tag)] => {
+            key == "VAYUN_LANGUAGE"
+                && !tag.is_empty()
+                && tag.len() <= 32
+                && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }
+        _ => false,
+    };
+    match tag.as_str() {
+        OPENAI if valid => Some(Provider::OpenAi),
+        QWEN if valid => Some(Provider::Qwen),
+        _ => None,
     }
 }
 
@@ -80,7 +117,7 @@ mod tests {
     fn only_the_picked_provider_and_audio_can_request_this_worker() {
         let mut settings = Settings::default();
         settings.model.provider = "ollama".into();
-        let command = serde_json::from_str(opening(false)).unwrap();
+        let command = serde_json::from_str(Provider::OpenAi.opening(false)).unwrap();
         let dir = Path::new("fixture");
         assert!(select(dir, &settings, &command, false).is_none());
         settings.voice_source = Some(VoiceSource::OpenAi);
@@ -109,5 +146,19 @@ mod tests {
         settings.private_mode = false;
         settings.voice_source = Some(VoiceSource::Qwen);
         assert!(select(dir, &settings, &command, false).is_none());
+        for sound in [true, false] {
+            let mut packet: Value = serde_json::from_str(Provider::Qwen.opening(sound)).unwrap();
+            let mut config = select(dir, &settings, &packet, false).unwrap();
+            assert_eq!(provider(&config), Some(Provider::Qwen));
+            assert_eq!(packet["voice_sound"] != false, sound);
+            config.env.push(("address".into(), "example.invalid".into()));
+            assert!(!selected(&config));
+            packet["voice_screen"] = json!(true);
+            assert!(select(dir, &settings, &packet, false).is_none());
+            packet["voice_screen"] = json!(false);
+            settings.private_mode = true;
+            assert!(select(dir, &settings, &packet, false).is_none());
+            settings.private_mode = false;
+        }
     }
 }

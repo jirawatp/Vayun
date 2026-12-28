@@ -182,7 +182,7 @@ pub fn dragged(from: Spot, dx: f64, dy: f64, areas: &[Area], width: f64, height:
     clamp_spot(snapped, area, width, height)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
 

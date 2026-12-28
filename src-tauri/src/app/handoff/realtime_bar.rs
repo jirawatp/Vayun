@@ -18,7 +18,6 @@ pub(super) fn select(
 ) -> Option<Invocation> {
     if fake
         || live
-        || pending.is_some()
         || settings.model.is_demo()
         || settings.brain() != Some(Brain::QwenOmni)
         || settings.mode != OverlayMode::Act
@@ -29,7 +28,7 @@ pub(super) fn select(
         || settings.mic_on
         || settings.voice_on == Some(true)
         || settings.voice_approvals
-        || !native_agent::visual_start(reply::request(settings.language, command)?.as_ref())
+        || !super::cloud_bar_request(settings, command, pending)
     {
         return None;
     }

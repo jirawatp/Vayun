@@ -4,6 +4,9 @@ use crate::model_ref::ModelRef;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(target_arch = "x86_64")]
+mod qwen;
+
 #[derive(Default)]
 struct Lookup {
     reads: AtomicUsize,
@@ -52,7 +55,10 @@ fn other_sources_cannot_advertise_realtime_or_consult_credentials() {
         VoiceSource::Dictation,
         VoiceSource::Gemini,
         VoiceSource::OpenRouter,
+        #[cfg(not(target_arch = "x86_64"))]
         VoiceSource::Qwen,
+        #[cfg(not(target_arch = "x86_64"))]
+        VoiceSource::OpenAi,
     ] {
         assert!(!available(source));
         assert!(key(source, &selected(source), &|_| panic!(), &vault).is_err());

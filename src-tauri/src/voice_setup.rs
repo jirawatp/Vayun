@@ -23,12 +23,12 @@ pub const NO_ANSWER: &str = "Could not locate the local speech model folder. Che
 pub const CLOUD_UNAVAILABLE: &str = "Realtime cloud voice is not available in this build.";
 #[cfg(all(windows, feature = "native-runtime", target_arch = "x86_64"))]
 pub const CLOUD_UNAVAILABLE: &str =
-    "This build supports OpenAI Realtime voice only. Check your OpenAI key and local speech models in Settings.";
+    "This build supports audio-only conversations with OpenAI Realtime and Qwen. Check voice setup in Settings.";
 
 /// Transport availability alone grants no permission to listen or use a key.
 pub fn cloud_available(source: VoiceSource) -> bool {
     if cfg!(all(windows, feature = "native-runtime")) {
-        cfg!(target_arch = "x86_64") && source == VoiceSource::OpenAi
+        cfg!(target_arch = "x86_64") && matches!(source, VoiceSource::OpenAi | VoiceSource::Qwen)
     } else {
         source != VoiceSource::Dictation
     }
@@ -55,7 +55,7 @@ pub fn cloud_models(bridge_dir: &Path) -> Result<Models, String> {
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use packaged::openai::key as provider_key;
+pub(crate) use packaged::cloud::key as provider_key;
 
 #[cfg(not(all(windows, feature = "native-runtime")))]
 pub(crate) fn provider_key(
@@ -75,9 +75,7 @@ pub(crate) fn provider_on_open(
 ) -> Result<Option<VoiceSource>, String> {
     #[cfg(all(windows, feature = "native-runtime"))]
     {
-        packaged::openai::check_open(settings, shell, vault, || {
-            models_for(bridge_dir, Some(VoiceSource::OpenAi))
-        })
+        packaged::cloud::check_open(settings, shell, vault, || packaged::detector_status(bridge_dir))
     }
     #[cfg(not(all(windows, feature = "native-runtime")))]
     {
@@ -116,18 +114,21 @@ pub fn on_open(
     vault: &dyn KeyVault,
     models: impl FnOnce() -> Result<Models, String>,
 ) -> Result<Option<VoiceSource>, String> {
-    recheck(|| starting(&settings(), shell, vault), models)
+    recheck(settings, |current| starting(current, shell, vault), models)
 }
 
 fn recheck(
-    start: impl Fn() -> Option<VoiceSource>,
+    settings: impl Fn() -> Settings,
+    start: impl Fn(&Settings) -> Option<VoiceSource>,
     models: impl FnOnce() -> Result<Models, String>,
 ) -> Result<Option<VoiceSource>, String> {
-    let Some(source) = start() else {
+    let Some(source) = start(&settings()) else {
         return Ok(None);
     };
     let Models { missing_bytes, problem } = models()?;
-    let still = start() == Some(source);
+    // A change of voice must cancel this request before any lookup for the new provider.
+    let current = settings();
+    let still = in_use(&current) == source && start(&current) == Some(source);
     Ok((missing_bytes == 0 && problem.is_none() && still).then_some(source))
 }
 
@@ -164,6 +165,10 @@ pub struct VoiceKey {
     pub variables: Vec<&'static str>,
     /// Demo runs no model, so cloud voice is off in it whatever key there is.
     pub demo: bool,
+    /// Present only for audio-only providers. A valid key can still be selected
+    /// while saved screen or spoken approval options prevent starting a session.
+    #[serde(rename = "audioOnlyBlocked", skip_serializing_if = "Option::is_none")]
+    pub audio_only_blocked: Option<bool>,
 }
 
 pub fn key(
@@ -177,12 +182,12 @@ pub fn key(
         .copied()
         .filter(|name| keys::find_key(name, shell, vault).is_none())
         .collect();
-    key_status(source, settings, missing)
-}
-
-fn key_status(source: VoiceSource, settings: &Settings, missing: Vec<&'static str>) -> VoiceKey {
     let task_key = key_variable(&settings.model.provider);
     let given = in_use(settings) == source || needs(source).iter().all(|name| task_key == Some(name));
+    key_status(source, settings, missing, given)
+}
+
+fn key_status(source: VoiceSource, settings: &Settings, missing: Vec<&'static str>, given: bool) -> VoiceKey {
     let (state, variables) = match (missing.is_empty(), given) {
         (false, _) => (KeyState::Missing, missing),
         (true, true) => (KeyState::Ready, needs(source).to_vec()),
@@ -192,6 +197,7 @@ fn key_status(source: VoiceSource, settings: &Settings, missing: Vec<&'static st
         state,
         variables,
         demo: settings.model.is_demo(),
+        audio_only_blocked: None,
     }
 }
 

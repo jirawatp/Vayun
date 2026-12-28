@@ -164,7 +164,7 @@ pub fn find_clashes(bindings: &Bindings) -> Vec<Clash> {
     by_keys.into_values().filter(|clash| clash.actions.len() > 1).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
 

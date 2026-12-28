@@ -27,6 +27,61 @@ fn configured(provider: &str, base: Option<&str>) -> Invocation {
     }
 }
 
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn only_a_hosted_bar_turn_can_send_a_recap_and_it_never_inherits_input_or_notes() {
+    let mut launch = configured("openai", None);
+    launch.env[1].1 = "chosen-model".into();
+    launch.args = vec!["--native-agent".into(), "--cloud-handoff".into()];
+    let recap = || {
+        Some(Box::new(Recap {
+            request: "Check one window".into(),
+            summary: "Reported ready".into(),
+        }))
+    };
+    assert!(Planner::with_recap(&launch, "Continue", recap()).is_err());
+    launch.args[1] = "--cloud-bar".into();
+    let mut plan = Planner::with_recap(&launch, "Continue", recap()).unwrap();
+    let stop = AtomicBool::new(false);
+    let result = plan.next_with(None, None, &stop, async |_, dest, req, _| {
+        let (Destination::Cloud(_), Request::Json(body)) = (dest, req) else {
+            panic!("only the selected provider");
+        };
+        let data: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            data,
+            json!({
+                "goal":"Continue","recent_steps":[],
+                "previous_turn":{"request":"Check one window","summary":"Reported ready"}
+            })
+        );
+        assert!(body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted background"));
+        Ok(Turn::Action(
+            json!({"version":1,"kind":"click","app":"Notes","x":1,"y":2}),
+        ))
+    });
+    assert!(matches!(result, Err(READ_FIRST)));
+    let mut plan = Planner::with_recap(&launch, "Continue", recap()).unwrap();
+    plan.set_notes(Some(Box::new(json!({"Notes":["private"]}))));
+    assert!(matches!(
+        plan.next_with(None, None, &stop, async |_, _, _, _| panic!(
+            "notes cannot leave the bar"
+        )),
+        Err(UNSAFE_TEXT)
+    ));
+    let mut direct = Planner::new(&launch, "Continue").unwrap();
+    direct.conversation.previous = recap();
+    assert!(matches!(
+        direct.next_with(None, None, &stop, async |_, _, _, _| panic!(
+            "a fresh goal has no recap grant"
+        )),
+        Err(UNSAFE_TEXT)
+    ));
+}
+
 #[test]
 fn local_handoff_selection_is_limited_to_native_loopback_configurations() {
     let supports = super::super::supports_local;

@@ -148,7 +148,7 @@ pub(super) fn choose(app: &AppHandle) {
     SHOWING.store(false, Ordering::Release);
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::Input::{IMDT_MOUSE, IMO_INJECTED, IMO_SYSTEM, IMO_UNAVAILABLE};

@@ -11,6 +11,10 @@
 //! * Only such a reply is played; speech next to calls never is. Speech onset cancels it.
 //! * Speech goes up at 24 kHz, upsampled here; the reply is 24 kHz PCM.
 //!
+//! [`Session::open_qwen`] is the same session on Qwen's realtime API (`live_qwen.QwenLive`), audio only. It differs in
+//! its setup and event names, in the speech (16 kHz, as the device gives it) and in what a reply costs: its region's
+//! prices, or a fixed charge when it does not say. No picture is ever sent there.
+//!
 //! The transport (and the key, which goes only into its `Authorization` header) is the caller's. No provider error
 //! text is kept: only its kind.
 
@@ -20,7 +24,10 @@ use std::time::Duration;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 
-use super::port::{Call, CloseReason, LiveEvent, Progress, SetupFault, Tool, Usage, WAITS_FOR_WORDS};
+use super::brain::{qwen_price, Provider, Region};
+use super::port::{
+    Call, CloseReason, LiveEvent, Progress, SetupFault, Tool, Usage, WAITS_FOR_WORDS,
+};
 use super::rules::{rules, TaskState, TaskView};
 use super::wire::{cost_usd, count, transcription_usd, Upsampler, Wire};
 
@@ -39,6 +46,12 @@ pub const WORDS_WAIT: Duration = Duration::from_millis(1500);
 pub const KEEP_ALIVE: Duration = Duration::from_secs(120);
 /// A Realtime session ends at 60 minutes: one kept open is renewed between sentences before that.
 pub const RENEW_AFTER: Duration = Duration::from_secs(50 * 60);
+/// DashScope ends one at 120 minutes.
+pub const QWEN_RENEW_AFTER: Duration = Duration::from_secs(110 * 60);
+const QWEN_TRANSCRIBE_MODEL: &str = "qwen3-asr-flash-realtime";
+const QWEN_VOICE: &str = "Tina";
+/// The device's own rate: nothing is resampled for Qwen.
+const QWEN_RATE: u32 = 16_000;
 const MAX_FRAME_BYTES: usize = 192 * 1024;
 /// One second of 16 kHz PCM16 in one block at most: the device sends 20 ms frames.
 const MAX_AUDIO_BYTES: usize = 32_000;
@@ -71,7 +84,8 @@ pub struct Consent {
 pub struct Setup {
     pub instructions: String,
     pub tools: Vec<Tool>,
-    /// The person's language, as a prompt that describes the speaker (no language code: it translated).
+    /// The person's language, as a prompt that describes the speaker (no language code: it translated). Not sent to
+    /// Qwen, where a language hint turned speech in another language into the wrong words (`live_qwen`).
     pub language_prompt: Option<String>,
     pub task: Option<TaskView>,
 }
@@ -95,6 +109,8 @@ pub enum Step {
 pub enum Fault {
     /// Cloud voice was not turned on.
     NoConsent,
+    /// The screen was shared with Qwen, which only hears: nothing was sent.
+    AudioOnly,
     /// The setup has not finished.
     NotReady,
     /// The session failed or was closed: open a new one.
@@ -109,7 +125,7 @@ pub enum Fault {
     Superseded,
     /// The provider reported an error (its text is not kept): the session is closed.
     Provider,
-    /// The provider sent what could not be read: the session is closed.
+    /// The provider sent what could not be read, or Qwen a reply nobody asked for: the session is closed.
     Malformed,
 }
 
@@ -202,7 +218,11 @@ enum IdKind {
 
 // Bound both the number and size of ids. On exhaustion, require a fresh
 // connection instead of evicting an id while a late event can still arrive.
-fn remember(ids: &mut HashSet<(IdKind, String)>, kind: IdKind, value: &Value) -> Result<Option<String>, Fault> {
+fn remember(
+    ids: &mut HashSet<(IdKind, String)>,
+    kind: IdKind,
+    value: &Value,
+) -> Result<Option<String>, Fault> {
     let Some(id) = value
         .as_str()
         .filter(|v| !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control))
@@ -215,7 +235,25 @@ fn remember(ids: &mut HashSet<(IdKind, String)>, kind: IdKind, value: &Value) ->
     Ok(ids.insert((kind, id.to_owned())).then(|| id.to_owned()))
 }
 
+/// A server event's kind under the name [`Session`] reads it by, which is OpenAI's. Each provider's own names only:
+/// the other's are unknown events, which change nothing.
+fn common_name(provider: Provider, kind: &str) -> &str {
+    if provider == Provider::OpenAi {
+        return kind;
+    }
+    match kind {
+        "response.audio.delta" => "response.output_audio.delta",
+        "response.audio_transcript.delta" => "response.output_audio_transcript.delta",
+        "response.text.delta" => "response.output_text.delta",
+        "response.output_audio.delta"
+        | "response.output_audio_transcript.delta"
+        | "response.output_text.delta" => "",
+        _ => kind,
+    }
+}
+
 pub struct Session {
+    provider: Provider,
     consent: Consent,
     phase: Phase,
     instructions: String,
@@ -239,10 +277,28 @@ impl Session {
     /// A session and its first `session.update`, to send once the connection is open. Then feed every event to
     /// [`Self::setup`] until it is ready.
     pub fn open(consent: Consent, setup: Setup) -> Result<(Self, Wire), Fault> {
+        Self::open_on(Provider::OpenAi, consent, setup)
+    }
+
+    /// The same on Qwen, billed at `region`'s prices. It only hears: consent that shares the screen is refused, so
+    /// that nobody takes a picture for it.
+    pub fn open_qwen(
+        region: Region,
+        consent: Consent,
+        setup: Setup,
+    ) -> Result<(Self, Wire), Fault> {
+        Self::open_on(Provider::Qwen(region), consent, setup)
+    }
+
+    fn open_on(provider: Provider, consent: Consent, setup: Setup) -> Result<(Self, Wire), Fault> {
         if !consent.cloud_voice {
             return Err(Fault::NoConsent);
         }
+        if consent.screen && provider != Provider::OpenAi {
+            return Err(Fault::AudioOnly);
+        }
         let session = Self {
+            provider,
             consent,
             phase: Phase::Setup,
             instructions: setup.instructions,
@@ -259,21 +315,50 @@ impl Session {
             told_question: String::new(),
             up: Upsampler::default(),
         };
-        let transcription = match setup.language_prompt {
-            Some(prompt) => json!({"model": TRANSCRIBE_MODEL, "prompt": prompt}),
-            None => json!({"model": TRANSCRIBE_MODEL}),
-        };
-        let format = json!({"type": "audio/pcm", "rate": RATE});
         let mut settings = session.settings(session.configured);
-        settings.insert("output_modalities".into(), json!(["audio"]));
-        settings.insert(
-            "audio".into(),
-            json!({
-                "input": {"format": format, "turn_detection": null, "transcription": transcription},
-                "output": {"format": format, "voice": VOICE},
-            }),
-        );
-        Ok((session, Wire::new("session.update", json!({"session": settings}))))
+        match provider {
+            Provider::OpenAi => {
+                let transcription = match setup.language_prompt {
+                    Some(prompt) => json!({"model": TRANSCRIBE_MODEL, "prompt": prompt}),
+                    None => json!({"model": TRANSCRIBE_MODEL}),
+                };
+                let format = json!({"type": "audio/pcm", "rate": RATE});
+                settings.insert("output_modalities".into(), json!(["audio"]));
+                settings.insert(
+                    "audio".into(),
+                    json!({
+                        "input": {"format": format, "turn_detection": null, "transcription": transcription},
+                        "output": {"format": format, "voice": VOICE},
+                    }),
+                );
+            }
+            Provider::Qwen(_) => {
+                let hears = json!({"type": "pcm", "sample_rate": QWEN_RATE, "channels": 1, "sample_format": "s16le",
+                                   "packing": "interleaved", "channel_layout": "mono"});
+                let speaks = json!({"type": "pcm", "sample_rate": RATE});
+                settings.insert("modalities".into(), json!(["text", "audio"]));
+                settings.insert(
+                    "input_audio_transcription".into(),
+                    json!({"model": QWEN_TRANSCRIBE_MODEL}),
+                );
+                settings.insert(
+                    "audio".into(),
+                    json!({"input": {"format": hears}, "output": {"voice": QWEN_VOICE, "format": speaks}}),
+                );
+            }
+        }
+        Ok((
+            session,
+            Wire::new("session.update", json!({"session": settings})),
+        ))
+    }
+
+    /// How long a connection stays open before it is renewed between sentences.
+    pub fn renew_after(&self) -> Duration {
+        match self.provider {
+            Provider::OpenAi => RENEW_AFTER,
+            Provider::Qwen(_) => QWEN_RENEW_AFTER,
+        }
     }
 
     /// One event before the session is ready: `Ok(true)` once it is.
@@ -320,11 +405,26 @@ impl Session {
 
     fn settings(&self, state: Option<TaskState>) -> Map<String, Value> {
         let (instructions, tools) = rules(&self.instructions, &self.tools, state);
-        let tools: Vec<Value> = tools
-            .into_iter()
-            .map(|t| json!({"type": "function", "name": t.name, "description": t.description, "parameters": t.parameters}))
-            .collect();
-        let settings = json!({"type": "realtime", "instructions": instructions, "tool_choice": "auto", "tools": tools});
+        let tools = tools.into_iter();
+        let settings = match self.provider {
+            Provider::OpenAi => {
+                let tools: Vec<Value> = tools
+                    .map(|t| {
+                        json!({"type": "function", "name": t.name, "description": t.description,
+                               "parameters": t.parameters})
+                    })
+                    .collect();
+                json!({"type": "realtime", "instructions": instructions, "tool_choice": "auto", "tools": tools})
+            }
+            // Manual turns are said again with every update, as `live_qwen` does.
+            Provider::Qwen(_) => {
+                let tools: Vec<Value> = tools
+                    .map(|t| json!({"name": t.name, "description": t.description, "parameters": t.parameters}))
+                    .map(|function| json!({"type": "function", "function": function}))
+                    .collect();
+                json!({"instructions": instructions, "turn_detection": null, "tools": tools})
+            }
+        };
         settings.as_object().cloned().unwrap_or_default()
     }
 
@@ -346,7 +446,7 @@ impl Session {
     }
 
     fn reduce(&mut self, event: &Value, out: &mut Vec<Step>) -> Result<(), Fault> {
-        let kind = event["type"].as_str().unwrap_or_default();
+        let kind = common_name(self.provider, event["type"].as_str().unwrap_or_default());
         match kind {
             "error" if harmless(event) => return Ok(()),
             "error" => return Err(Fault::Provider),
@@ -355,7 +455,11 @@ impl Session {
                 return Ok(());
             }
             "input_audio_buffer.committed" => {
-                if let Some(turn) = self.pending.iter_mut().find(|t| t.item.is_none() && !t.continuation) {
+                if let Some(turn) = self
+                    .pending
+                    .iter_mut()
+                    .find(|t| t.item.is_none() && !t.continuation)
+                {
                     if let Some(id) = remember(&mut self.ids, IdKind::Item, &event["item_id"])? {
                         turn.item = Some(id);
                         emit(out, LiveEvent::Progress(Progress::Committed));
@@ -367,6 +471,17 @@ impl Session {
             | "conversation.item.input_audio_transcription.failed" => {
                 return self.words(event, kind.ends_with("completed"), out);
             }
+            // Qwen was asked for manual turns only. A reply that nothing waits for means it is not taking them, and
+            // no turn would be billed for it (`live_qwen`: "overlapping replies"). A repeated id changes nothing.
+            "response.created"
+                if self.provider != Provider::OpenAi
+                    && self.pending.iter().all(|t| t.response.is_some()) =>
+            {
+                return match remember(&mut self.ids, IdKind::Response, &event["response"]["id"])? {
+                    Some(_) => Err(Fault::Malformed),
+                    None => Ok(()),
+                };
+            }
             _ => {}
         }
         if self.pending.is_empty() {
@@ -375,7 +490,8 @@ impl Session {
         match kind {
             "response.created" => {
                 if let Some(turn) = self.pending.iter_mut().find(|t| t.response.is_none()) {
-                    turn.response = remember(&mut self.ids, IdKind::Response, &event["response"]["id"])?;
+                    turn.response =
+                        remember(&mut self.ids, IdKind::Response, &event["response"]["id"])?;
                 }
             }
             "response.done" => {
@@ -386,12 +502,31 @@ impl Session {
                 let usage = &response["usage"];
                 let turn = &mut self.pending[at];
                 turn.done = true;
-                turn.usage = usage.as_object().filter(|u| !u.is_empty()).map(|_| Usage {
-                    usd: cost_usd(usage),
-                    input_tokens: usage.get("input_tokens").map(count),
-                    output_tokens: usage.get("output_tokens").map(count),
-                    transcription: false,
-                });
+                match self.provider {
+                    Provider::OpenAi => {
+                        turn.usage = usage.as_object().filter(|u| !u.is_empty()).map(|_| Usage {
+                            usd: cost_usd(usage),
+                            input_tokens: usage.get("input_tokens").map(count),
+                            output_tokens: usage.get("output_tokens").map(count),
+                            transcription: false,
+                        });
+                    }
+                    Provider::Qwen(region) => {
+                        // Never free: it costs what one with no usage does until its counts say otherwise. Counts
+                        // that do not add up close the session, and `close` still bills that much.
+                        turn.usage = Some(uncounted(UNREPORTED_REPLY_USD));
+                        if usage.get("input_tokens").is_some()
+                            && usage.get("output_tokens").is_some()
+                        {
+                            turn.usage = Some(Usage {
+                                usd: qwen_price(usage, region).ok_or(Fault::Malformed)?,
+                                input_tokens: Some(count(&usage["input_tokens"])),
+                                output_tokens: Some(count(&usage["output_tokens"])),
+                                transcription: false,
+                            });
+                        }
+                    }
+                }
                 if at == 0 {
                     if turn.awaits_words() {
                         out.push(Step::WaitForWords {
@@ -446,10 +581,19 @@ impl Session {
     }
 
     fn words(&mut self, event: &Value, completed: bool, out: &mut Vec<Step>) -> Result<(), Fault> {
-        let usd = transcription_usd(&event["usage"]);
+        let usd = match self.provider {
+            Provider::OpenAi => transcription_usd(&event["usage"]),
+            Provider::Qwen(_) => 0.0, // those are OpenAI's prices: `live_qwen` bills the reply alone
+        };
         let item = remember(&mut self.ids, IdKind::Transcript, &event["item_id"])?;
-        let Some(item) = item.as_deref() else { return Ok(()) };
-        let Some(at) = self.pending.iter().position(|t| t.item.as_deref() == Some(item)) else {
+        let Some(item) = item.as_deref() else {
+            return Ok(());
+        };
+        let Some(at) = self
+            .pending
+            .iter()
+            .position(|t| t.item.as_deref() == Some(item))
+        else {
             bill_late_words(usd, out);
             return Ok(());
         };
@@ -517,7 +661,9 @@ impl Session {
             }
             _ => None,
         };
-        let name = event["name"].as_str().filter(|s| !s.is_empty() && s.len() <= 128);
+        let name = event["name"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128);
         let (Some(args), Some(name)) = (args, name) else {
             push_result(out, &call_id, UNREADABLE);
             return Ok(());
@@ -530,7 +676,10 @@ impl Session {
         // A call for a sentence the person has spoken over goes on too: the caller decides what of it still counts.
         if std::mem::replace(&mut turn.accepted_call, true) {
             push_result(out, &call.call_id, ONE_CALL);
-        } else if WAITS_FOR_WORDS.contains(&call.name.as_str()) && turn.transcript.is_none() && !turn.continuation {
+        } else if WAITS_FOR_WORDS.contains(&call.name.as_str())
+            && turn.transcript.is_none()
+            && !turn.continuation
+        {
             turn.held = Some(call); // the call can beat the transcript: it waits for the words that decide it
         } else if at == 0 {
             emit(out, LiveEvent::Call(call));
@@ -601,7 +750,11 @@ impl Session {
     pub fn interrupt_playback(&mut self) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if let Some(turn) = self.pending.back_mut().filter(|t| t.audio_started && !t.interrupted) {
+        if let Some(turn) = self
+            .pending
+            .back_mut()
+            .filter(|t| t.audio_started && !t.interrupted)
+        {
             turn.interrupted = true;
             if !turn.done {
                 send(&mut out, "response.cancel", json!({}));
@@ -637,7 +790,11 @@ impl Session {
         }
         let mut out = Vec::new();
         if self.speaking {
-            let up = self.up.push(pcm16_16k);
+            let up = match self.provider {
+                Provider::OpenAi => self.up.push(pcm16_16k),
+                // Whole samples only, as the upsampler takes them: an odd byte would garble all that follows.
+                Provider::Qwen(_) => pcm16_16k[..pcm16_16k.len() & !1].to_vec(),
+            };
             if !up.is_empty() {
                 send(
                     &mut out,
@@ -652,14 +809,21 @@ impl Session {
 
     /// Whether a picture may go with the sentence now.
     pub fn accepts_frame(&self) -> bool {
-        self.consent.screen && self.phase == Phase::Ready && self.speaking && self.has_audio && !self.sent_frame
+        self.consent.screen
+            && self.phase == Phase::Ready
+            && self.speaking
+            && self.has_audio
+            && !self.sent_frame
     }
 
     /// One JPEG of the screen a sentence, while it is said, with the person's permission to share the screen.
     pub fn frame(&mut self, jpeg: &[u8]) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if self.accepts_frame() && jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) && jpeg.len() <= MAX_FRAME_BYTES {
+        if self.accepts_frame()
+            && jpeg.starts_with(&[0xFF, 0xD8, 0xFF])
+            && jpeg.len() <= MAX_FRAME_BYTES
+        {
             self.sent_frame = true;
             let url = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
             let content = json!([{"type": "input_image", "image_url": url}]);
@@ -705,7 +869,10 @@ impl Session {
 
     fn request_reply(&mut self, id: TurnId, out: &mut Vec<Step>) -> Result<(), Fault> {
         self.refresh_state(out);
-        let current = self.pending.back().is_some_and(|t| t.id == id && !t.interrupted);
+        let current = self
+            .pending
+            .back()
+            .is_some_and(|t| t.id == id && !t.interrupted);
         if self.speaking || !current {
             return Err(Fault::Superseded);
         }
@@ -722,21 +889,23 @@ impl Session {
         );
     }
 
-    /// What came before, said by this machine, as untrusted context.
+    /// What came before, said by this machine, as untrusted context. Qwen is told nothing of it, as in `live_qwen`.
     pub fn context(&mut self, summary: &str) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if !summary.is_empty() {
+        if !summary.is_empty() && self.provider == Provider::OpenAi {
             Self::item_text(&mut out, &format!("{CONTEXT_HEAD}\n{summary}"));
         }
         Ok(out)
     }
 
-    /// A line of status that asks for no reply.
+    /// A line of status that asks for no reply. Not sent to Qwen either.
     pub fn note(&mut self, text: &str) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        Self::item_text(&mut out, text);
+        if self.provider == Provider::OpenAi {
+            Self::item_text(&mut out, text);
+        }
         Ok(out)
     }
 
@@ -757,7 +926,11 @@ impl Session {
             self.told_progress = progress.to_owned();
             Self::item_text(out, &format!("{PROGRESS_NOTE}{progress}"));
         }
-        let words = task.question.as_deref().filter(|_| state.confirm).unwrap_or_default();
+        let words = task
+            .question
+            .as_deref()
+            .filter(|_| state.confirm)
+            .unwrap_or_default();
         if words.is_empty() {
             self.told_question.clear();
         } else if words != self.told_question {
@@ -770,7 +943,11 @@ impl Session {
         let Some(task) = &self.task else { return };
         let state = Some(TaskState::of(task));
         if state != self.configured {
-            send(out, "session.update", json!({"session": self.settings(state)}));
+            send(
+                out,
+                "session.update",
+                json!({"session": self.settings(state)}),
+            );
             self.configured = state;
         }
     }
@@ -780,7 +957,11 @@ impl Session {
         self.ready()?;
         let state = self.task.as_ref().map(TaskState::of);
         let mut out = Vec::new();
-        send(&mut out, "session.update", json!({"session": self.settings(state)}));
+        send(
+            &mut out,
+            "session.update",
+            json!({"session": self.settings(state)}),
+        );
         self.configured = state;
         Ok(out)
     }
@@ -808,10 +989,11 @@ impl Session {
         Ok(out)
     }
 
-    /// Ends the session. Replies that ended while their call waited for words are billed all the same.
+    /// Ends the session. Replies that ended while their call waited for words are billed all the same; one that never
+    /// ended is the caller's to count. On Qwen this holds after the session failed by itself too.
     pub fn close(&mut self) -> Vec<Step> {
         let mut out = Vec::new();
-        if self.phase == Phase::Ready {
+        if self.phase == Phase::Ready || self.provider != Provider::OpenAi {
             for turn in &self.pending {
                 bill(turn, &mut out);
             }
@@ -848,6 +1030,16 @@ fn bill_late_words(usd: f64, out: &mut Vec<Step>) {
     }
 }
 
+/// The cost of a reply that came with no token counts.
+fn uncounted(usd: f64) -> Usage {
+    Usage {
+        usd,
+        input_tokens: None,
+        output_tokens: None,
+        transcription: false,
+    }
+}
+
 fn bill(turn: &Turn, out: &mut Vec<Step>) {
     if let Some(usage) = &turn.usage {
         emit(
@@ -859,15 +1051,9 @@ fn bill(turn: &Turn, out: &mut Vec<Step>) {
         );
     } else if turn.usd > 0.0 {
         // The transcript's cost alone would pass for the reply's, which the caller counts as one with none.
-        let usd = turn.usd + UNREPORTED_REPLY_USD;
         emit(
             out,
-            LiveEvent::Usage(Usage {
-                usd,
-                input_tokens: None,
-                output_tokens: None,
-                transcription: false,
-            }),
+            LiveEvent::Usage(uncounted(turn.usd + UNREPORTED_REPLY_USD)),
         );
     }
 }

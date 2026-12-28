@@ -68,7 +68,7 @@ impl Playback {
         queue.pop_front()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
     fn try_recv(&self) -> Result<Packet, mpsc::TryRecvError> {
         self.recv_timeout(std::time::Duration::ZERO)
             .ok_or(mpsc::TryRecvError::Empty)
@@ -123,7 +123,7 @@ impl Duplex {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
     pub fn receive(&self, line: &str, send: SendLine) -> bool {
         self.receive_current(line, send, &|| true)
     }
@@ -235,7 +235,7 @@ impl Stream {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
     use std::time::Duration;

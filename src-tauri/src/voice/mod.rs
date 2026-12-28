@@ -210,7 +210,7 @@ pub fn voice_stop(voice: tauri::State<'_, Voice>) {
     voice.stop();
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
 

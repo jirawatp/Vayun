@@ -57,6 +57,15 @@ and result follow the user's normal history preference. No screenshot
 or coordinates are sent back to the planner by this search. A later
 follow-up can share a previous summary under a new approval.
 
+For a longer local task the first model response may instead propose
+`locate_for_plan`. A third prompt after capture names the selected
+on-device planner and the estimated point. Approving it sends the request,
+app, description and window-relative pixel coordinates to the local model
+server once. That server can retain or forward them. The search image,
+OCR and point are excluded from later model requests. Any subsequent
+image requires a new approval and capture. The estimate cannot be used
+as a desktop observation or a click authorization.
+
 This path opens the 11 pinned model files from an existing local folder,
 checks sizes and SHA-256 on the handles it will use and reads tensors from
 the checkpoint. No model files, verification cache or screenshots are
@@ -105,22 +114,27 @@ for the configured Beijing or Singapore workspace. Vayun resolves
 `DASHSCOPE_API_KEY` for this destination. Up to 16 paid requests may
 include the task, chosen reply language, four recent actions with typed
 text and short window captions. Each uses a separate connection.
-Screenshots, OCR, voice, notes, previous tasks and MCP are excluded.
+Screenshots, OCR, voice, notes and MCP are excluded. A fresh task
+does not include earlier requests.
 Every desktop read and input still needs separate approval.
 
 On Windows x64 the native OpenAI voice worker connects to
 `wss://api.openai.com/v1/realtime` using the OpenAI key from the app's
 usual environment or key store. The Decision Model key is separate.
-Choosing GPT Realtime and turning on the bar's voice switch authorizes
+The Qwen voice option uses the same regional DashScope workspace
+address and key described above, independently of the selected task
+planner. A workspace or region change cannot redirect an active worker
+when it reconnects. Switching the selected voice clears the saved switch.
+Choosing GPT Realtime or Qwen and turning on the bar's voice switch authorizes
 paid audio. A saved on switch can reopen the session when you open the
 bar. Turn it off to stop. Private mode, Demo, remote tasks, screen
 sharing and spoken approvals are excluded. Starting a task ends this
 conversation. A voice reply cannot press a button or approve a request.
 
 The device starts after the local speech detector and the service are
-ready. OpenAI receives the conversation instructions, the selected
-language hint, speech including a short audio lead-in, and replies to
-voice tools. Background voices can trigger the detector. Playback goes
+ready. The selected provider receives conversation instructions, speech
+including a short audio lead-in and voice tool replies. Only OpenAI
+receives a separate language hint. Background voices can trigger the detector. Playback goes
 to the local speaker unless muted. Muting playback leaves the microphone
 on. Windows can download the pinned Silero detector from the existing
 speech model source on request. This conversation needs no local
@@ -153,6 +167,15 @@ language. These requests exclude screenshots, OCR, previous tasks and saved
 notes. A desktop read or input requires separate approval. The Decision
 Model credential is never a substitute for the task credential. The
 experimental Cloud Handoff switch is independent.
+
+After a successful foreground Act task in the personal bar, a separate
+approval can send the latest request and its summary with a new typed
+question to the same hosted provider and model, including Qwen Omni.
+These fields can contain text from the earlier task. The worker holds
+one digest in memory to check them against its completed task. It does
+not grant access to earlier images, notes, input permissions or action
+history. The new turn has its own limit of 16 paid requests. A changed
+worker or an interrupted task requires a fresh request.
 
 The [directed background option](rust-migration.md#directed-background-input-on-windows)
 can capture a covered window. A silent MCP client can receive approved images

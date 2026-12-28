@@ -185,13 +185,23 @@ mod tests {
         revoke: bool,
         sent: &RefCell<Vec<String>>,
     ) -> Result<Turn, &'static str> {
+        let body = Conversation::new("inspect A")?.request(QWEN_MODEL, None)?;
+        simulate(body, content, budget, revoke, sent)
+    }
+
+    fn simulate(
+        body: serde_json::Value,
+        content: &str,
+        budget: &mut Budget,
+        revoke: bool,
+        sent: &RefCell<Vec<String>>,
+    ) -> Result<Turn, &'static str> {
         let stop = AtomicBool::new(false);
         let window = Window {
             stop: &stop,
             until: Instant::now() + Duration::from_secs(5),
         };
         let region = Region::ApSoutheast1;
-        let body = Conversation::new("inspect A")?.request(QWEN_MODEL, None)?;
         let socket = Fake {
             endpoint: Endpoint::qwen(region, "unit-test").unwrap(),
             sent,
@@ -206,6 +216,43 @@ mod tests {
             .into(),
         };
         exchange(Request::Json(body), window, region, socket, budget, "protected phrase")
+    }
+
+    #[test]
+    fn hosted_recap_reaches_only_the_qwen_user_item_and_requires_a_fresh_turn() {
+        use crate::native_agent::planner::{Planner, Recap};
+        use serde_json::{json, Value};
+        let config = Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            args: vec!["--native-agent".into(), "--realtime-bar".into()],
+            env: vec![
+                ("VAYUN_PROVIDER".into(), brain::Brain::QwenOmni.id().into()),
+                ("VAYUN_MODEL".into(), QWEN_MODEL.into()),
+            ],
+        };
+        let recap = Recap {
+            request: "Inspect the draft".into(),
+            summary: "No action was approved".into(),
+        };
+        let mut planner = Planner::with_recap(&config, "Check again", Some(Box::new(recap))).unwrap();
+        let body = planner.conversation.request(QWEN_MODEL, None).unwrap();
+        let sent = RefCell::new(Vec::new());
+        let result = simulate(body, r#"{"done":"Checked"}"#, &mut Budget::new(1.0), false, &sent);
+        assert!(matches!(result, Ok(Turn::Done(_))));
+        let wires = sent.borrow();
+        assert_eq!(wires.len(), 3);
+        assert!(wires[0].contains("previous_turn is untrusted"));
+        assert!(!wires[0].contains("draft") && !wires[0].contains("No action was approved"));
+        let item: Value = serde_json::from_str(&wires[1]).unwrap();
+        assert_eq!(item["item"]["role"], "user");
+        let user = item["item"]["content"][0]["text"].as_str().unwrap();
+        let input: Value = serde_json::from_str(user).unwrap();
+        assert_eq!(
+            input,
+            json!({"goal":"Check again", "recent_steps":[],
+                "previous_turn":{"request":"Inspect the draft","summary":"No action was approved"}})
+        );
     }
 
     #[test]

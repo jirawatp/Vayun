@@ -118,6 +118,7 @@ export class VoiceDrawer {
     setText(this.dictation, dictationNote(this.voice));
     this.follow(state);
     this.showKept(state);
+    this.checklist?.updateAudioOptions(state.voiceApprovals || this.task.box.checked || this.idle.box.checked);
     this.noticeOpening(before, state);
     const shared = state.sharing.kind === "all";
     const active = voiceActive(state);

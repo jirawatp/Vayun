@@ -44,14 +44,22 @@ completion within the 240-second search deadline remain unverified.
   This option is unavailable with saved notes in the request, a recap or
   steering. Unlike the explicit command, an ordinary task keeps its normal
   history setting.
+- For a longer request such as “Find Save as in Notes and explain it”,
+  the same local planner may instead propose `locate_for_plan`.
+  After the processing and capture prompts, a third prompt shows the
+  estimate and the local model. Approve it to send that position,
+  the app, the description and your request for a single planning step.
+  The model can answer or ask to read the same app again. Any read
+  requires fresh approval and a new image. The estimate cannot authorize
+  input. Declining ends the attempt. The explicit `/locate` command
+  and a terminal position search have no return step.
 - With `--doctor`, opt into `VAYUN_VERIFY_LOCATOR=metadata` or
   `VAYUN_VERIFY_LOCATOR=sha256` for offline diagnostics. Never interpret
   file verification as a successful model run.
 - This route supports one opaque RGB window image and at least four merged
   image tokens. The default minimum score is 0.1. The threshold may be
   raised to 1 using `VAYUN_LOCATE_MIN_SCORE`. Ambiguous or low-score results,
-  invalid grids and failed refinements yield no point. Using the result as input to a later model step still
-  requires the compatibility implementation.
+  invalid grids and failed refinements yield no point.
 
 ### Single verified click in the native Windows build
 

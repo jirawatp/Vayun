@@ -11,6 +11,8 @@ export interface VoiceKey {
   state: "ready" | "found" | "missing";
   variables: string[];
   demo: boolean;
+  /** Present only when this build supports audio without pictures or spoken approvals. */
+  audioOnlyBlocked?: boolean;
 }
 
 /** Mirrors `Models` in src-tauri/src/voice_setup.rs. */
@@ -82,6 +84,8 @@ export class VoiceChecklist {
   private source: CloudSource | null = null;
   private key: Checked<VoiceKey> = null;
   private models: Checked<VoiceModels> = null;
+  private audioConflict: boolean | null = null;
+  private keyCheck = 0;
   private modelCheck = 0;
   /** How much of the download is done, from 0 to 100, or null when none goes on. */
   private percent: number | null = null;
@@ -105,6 +109,8 @@ export class VoiceChecklist {
     this.source = source !== null && keptSource(source) !== null ? source : null;
     this.key = null;
     this.models = null;
+    this.audioConflict = null;
+    this.keyCheck++;
     this.modelCheck++;
     if (this.percent === null) this.modelsItem.replaceChildren();
     this.downloadError = "";
@@ -112,6 +118,19 @@ export class VoiceChecklist {
     if (this.source === null) return;
     void this.checkKey();
     if (this.percent === null) void this.checkModels();
+  }
+
+  /** Keep the selected provider's controls live without polling the keychain. */
+  updateAudioOptions(conflict: boolean): void {
+    // Do not clear a saved restriction on an initial draw with default controls.
+    if ((this.audioConflict ?? false) === conflict) return;
+    this.audioConflict = conflict;
+    if (known(this.key)?.audioOnlyBlocked !== undefined) this.drawTitle(false);
+  }
+
+  private get blocked(): boolean {
+    const saved = known(this.key)?.audioOnlyBlocked;
+    return saved !== undefined && (this.audioConflict ?? saved);
   }
 
   /** `false` once one thing is known to be missing, `null` while a check is out or failed. */
@@ -123,14 +142,15 @@ export class VoiceChecklist {
   /** Whether the key, and whether the models, are still to be set up; `null` where that is not known. */
   private gaps(): (boolean | null)[] {
     const [key, models] = [known(this.key), known(this.models)];
-    return [key && (key.state !== "ready" || key.demo), models && (models.missingBytes !== 0 || models.problem !== null)];
+    return [key && (key.state !== "ready" || key.demo), models && (models.missingBytes !== 0 || models.problem !== null), this.blocked];
   }
 
   private async checkKey(): Promise<void> {
     const asked = this.source;
     if (asked === null) return;
+    const check = ++this.keyCheck;
     const key = await this.api.key(asked.id as VoiceSource).then((is) => ({ is }), (error: unknown) => ({ failed: reasonOf(error) }));
-    if (this.source !== asked) return;
+    if (this.keyCheck !== check) return;
     this.key = key;
     this.drawKey("");
   }
@@ -146,12 +166,13 @@ export class VoiceChecklist {
     this.drawModels();
   }
 
-  private drawTitle(): void {
+  private drawTitle(notify = true): void {
     const left = this.gaps().filter((gap) => gap === true).length;
-    setText(this.title, this.key === null || this.models === null ? "Checking what cloud voice needs"
+    setText(this.title, this.blocked ? "This voice supports audio only. Clear both screen options and turn off “Approve confirmations by voice” in Settings."
+      : this.key === null || this.models === null ? "Checking what cloud voice needs"
       : left > 0 ? `Cloud voice is off. ${left} ${left === 1 ? "thing" : "things"} left to set up`
       : this.ready === null ? "Couldn't check all that cloud voice needs" : "Cloud voice is ready");
-    this.changed();
+    if (notify) this.changed();
   }
 
   private drawKey(error: string): void {
@@ -171,7 +192,11 @@ export class VoiceChecklist {
         action("Use this key", () => void this.change(() => this.choose(id as VoiceSource)))];
     }
     const provider = PROVIDER_LIST.find(({ keyVariable }) => keyVariable === variables[0]);
-    if (provider === undefined) return [`Set ${variables.join(", ")} in your shell, then start Vayun again.`];
+    if (provider === undefined) {
+      const help = id === "qwen" && variables.includes("DASHSCOPE_REGION")
+        ? " Use cn-beijing or ap-southeast-1 to match your Model Studio workspace." : "";
+      return [`Set ${variables.join(", ")} in your shell, then start Vayun again.${help}`];
+    }
     return this.keyField(id as VoiceSource, provider.keyVariable as string, keyName, provider.keyPage);
   }
 
@@ -223,7 +248,7 @@ export class VoiceChecklist {
     if (missingBytes === 0) return ["Speech models are on this computer"];
     const source = this.source && keptSource(this.source);
     if (source === null) return [];
-    const detail = source === "openai" && missingBytes < 1e6
+    const detail = (source === "openai" || source === "qwen") && missingBytes < 1e6
       ? `Needs a local speech detector, ${Math.ceil(missingBytes / 1000)} KB from GitHub. It detects when you speak.`
       : `Needs local speech models, ${Math.round(missingBytes / 1e6)} MB from GitHub. They hear “stop” without the cloud.`;
     return [detail, action("Download", () => void this.download(source))];

@@ -1,5 +1,5 @@
-//! A new foreground Act task from the person's bar can use their saved
-//! task model. This selector is never called by the MCP Handoff route.
+//! Foreground Act from the person's bar can use their saved task model.
+//! This selector is never called by the MCP Handoff route.
 use super::{supported_profile, Invocation, Path, Settings, Value};
 use crate::native_agent::{self, reply};
 use crate::settings::OverlayMode;
@@ -15,12 +15,11 @@ pub(super) fn select(
     if !cfg!(all(windows, feature = "native-runtime"))
         || fake
         || live
-        || pending.is_some()
         || settings.mode != OverlayMode::Act
         || !settings.pause_on_input
         || settings.voice_approvals
         || !supported_profile(settings)
-        || !native_agent::visual_start(reply::request(settings.language, command)?.as_ref())
+        || !super::cloud_bar_request(settings, command, pending)
     {
         return None;
     }
@@ -75,6 +74,82 @@ mod tests {
             let remote = handoff(dir, &profile, false, experimental, &request).unwrap();
             assert_eq!(remote.args, ["--native-agent", "--cloud-handoff"]);
             assert!(reply::bind(remote, Language::Thai).is_none());
+        }
+    }
+
+    #[test]
+    fn cloud_and_realtime_recap_reselect_only_the_saved_typed_foreground_profile() {
+        use crate::settings::TaskModel;
+        let dir = Path::new("");
+        let act = r#"{"dir":"command","type":"set_mode","mode":"act","background":false}"#;
+        for realtime in [false, true] {
+            let mut profile = settings(if realtime {
+                "ollama/local"
+            } else {
+                "openai/chosen-model"
+            });
+            if realtime {
+                profile.task_model = TaskModel::QwenOmni;
+            }
+            profile.language = Language::Thai;
+            let choose = |profile: &Settings, request: &Value, pending: Option<&str>, live| {
+                if realtime {
+                    super::super::realtime_bar::select(dir, profile, request, pending, false, live)
+                } else {
+                    select(dir, profile, request, pending, false, live)
+                }
+            };
+            let mut first = start();
+            first["language"] = json!("th");
+            let prior = choose(&profile, &first, None, false).unwrap();
+            let recap = json!({"dir":"command","type":"follow_up","task":"t","text":"แล้วต่อไปล่ะ",
+                "previous_request":"inspect A","previous_summary":"Ready","ui":["confirm_picture"],"language":"th"});
+            let valid = |s: &Settings, m: &Value| choose(s, m, Some(act), false);
+            assert!(valid(&profile, &recap).is_some_and(|next| next == prior));
+            assert!(valid(&profile, &first).is_none());
+            assert!(choose(&profile, &recap, None, false).is_none());
+            assert!(choose(&profile, &recap, Some(act), true).is_none());
+            for pending in [
+                "act",
+                r#"{"dir":"command","type":"set_mode","mode":"guide"}"#,
+                r#"{"dir":"command","type":"set_mode","mode":"act","background":true}"#,
+                r#"{"dir":"command","type":"set_mode","mode":"act","steer":false}"#,
+            ] {
+                assert!(choose(&profile, &recap, Some(pending), false).is_none());
+            }
+            for (field, value) in [
+                ("previous_summary", json!("")),
+                ("previous_request", Value::Null),
+                ("language", json!("en")),
+                ("steer", json!(true)),
+                ("background", json!(false)),
+                ("notes", json!({})),
+                ("mode", json!("act")),
+            ] {
+                let mut invalid = recap.clone();
+                invalid[field] = value;
+                assert!(valid(&profile, &invalid).is_none());
+            }
+            for restricted in [
+                Settings {
+                    private_mode: true,
+                    ..profile.clone()
+                },
+                Settings {
+                    background_input: true,
+                    ..profile.clone()
+                },
+                Settings {
+                    voice_approvals: true,
+                    ..profile.clone()
+                },
+                Settings {
+                    mic_on: true,
+                    ..profile.clone()
+                },
+            ] {
+                assert!(valid(&restricted, &recap).is_none());
+            }
         }
     }
 

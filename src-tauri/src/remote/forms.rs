@@ -142,6 +142,7 @@ impl RemoteHub {
     }
 }
 
+#[cfg(any(feature = "qa-shell", not(feature = "qa-agent")))]
 #[test]
 fn local_plan_questions_do_not_reach_the_owners_form_or_status() {
     let mut event = json!({"dir":"event","type":"confirm","task":"t",

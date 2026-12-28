@@ -48,18 +48,18 @@ afterEach(() => {
   clearMocks();
 });
 
-it("sends the previewed voice to both speech asset commands without choosing or starting it", async () => {
+it.each(["openai", "qwen"] as const)("sends the previewed %s voice to both speech asset commands without choosing or starting it", async (source) => {
   const requests: [string, unknown][] = [];
   app("windows", [], (command, args) => {
     requests.push([command, args]);
     return undefined;
   });
   const { tauriVoiceSetup } = await import("../src/transport/tauriVoiceSetup");
-  await tauriVoiceSetup.models("openai");
-  await tauriVoiceSetup.download("openai");
+  await tauriVoiceSetup.models(source);
+  await tauriVoiceSetup.download(source);
   expect(requests).toEqual([
-    ["voice_models", { source: "openai" }],
-    ["download_voice_models", { source: "openai" }],
+    ["voice_models", { source }],
+    ["download_voice_models", { source }],
   ]);
 });
 

@@ -38,7 +38,7 @@ const STEADY: Duration = Duration::from_secs(10);
 /// Microphone frames taken before the network is looked at again.
 const BURST: usize = 16;
 
-pub(super) const RECONNECTING: &str = "Reconnecting to GPT Realtime…";
+pub(super) const RECONNECTING: &str = "Reconnecting to the voice service…";
 pub(super) const SAY_AGAIN: &str = "Didn't catch that. Say it again.";
 pub(super) const SOUND_OFF: &str = "Sound is off. Turn it on to hear the answer.";
 const TYPE_IT: &str = "voice only talks here, type it to run it";
@@ -62,6 +62,7 @@ const IGNORED: &str = "Ignored: not one call in reply to what the user said last
 /// What a conversation needs of this computer. The detector is created and used on the conversation's thread.
 pub(super) trait Studio: Send + Sync + 'static {
     type Socket: Transport;
+    fn provider(&self) -> super::Provider;
     /// The local speech detector. Without one nothing is heard, and nothing is connected.
     fn detector(&self) -> Option<Box<dyn Detector>>;
     /// What all voices spent in the last hour, and the last reply's cost. None when it cannot be told.

@@ -203,6 +203,11 @@ fn field<'a>(command: &'a Value, key: &str, max: usize) -> Option<&'a str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
 }
 
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn valid_recap(command: &Value) -> bool {
+    follow_up::fields(command).is_some()
+}
+
 /// One literal emitted by run_plan, never a general list-windows capability.
 fn plan_window(source: &str) -> Option<String> {
     let raw = source
@@ -225,6 +230,8 @@ pub(super) struct Engine<F> {
     current_fixture: Option<current::Fixture>,
     #[cfg(all(test, windows, feature = "native-runtime"))]
     locator_fixture: Option<locator::Fixture>,
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    position_fixture: Option<locator::PositionFixture>,
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) planner_locator: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -252,6 +259,8 @@ pub(super) struct Engine<F> {
     demo_policy: demo_drive::Policy,
     // Consume a mode only once, even on malformed follow-ups.
     follow_mode: bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    completed: Option<cloud_bar::Completion>,
     // A private Drive keeps its original one-app selection for its
     // entire lifetime. 'private' is a separate hard revocation latch.
     scoped_drive: bool,
@@ -291,6 +300,8 @@ impl<F: Fn(String)> Engine<F> {
             current_fixture: None,
             #[cfg(all(test, windows, feature = "native-runtime"))]
             locator_fixture: None,
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            position_fixture: None,
             #[cfg(all(windows, feature = "native-runtime"))]
             planner_locator: false,
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -316,6 +327,8 @@ impl<F: Fn(String)> Engine<F> {
             fake,
             ui_demo_confirm_all,
             follow_mode: false,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            completed: None,
             scoped_drive,
             background_read,
             private,
@@ -568,6 +581,12 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             };
             question
+        } else if self.cloud_bar() && matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+            let Some(question) = self.hosted_recap_question() else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            question
         } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
             let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
@@ -759,6 +778,10 @@ impl<F: Fn(String)> Engine<F> {
     fn done(&mut self, task: &mut Task, summary: &str) {
         self.invalidate(task);
         let clean = self.scrubber.text(summary);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.cloud_bar() {
+            self.completed = self.completed_turn(task, &clean);
+        }
         self.event(task, "done", json!({"summary":clean,"steps":task.steps}));
     }
 
@@ -877,6 +900,10 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn accept(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.completed.is_some() && !self.awaiting_hosted_follow_up(&msg) {
+            self.completed = None;
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.task.as_ref().is_some_and(Task::locating) {
             self.locator_command(&msg, cancelled);
@@ -1153,6 +1180,8 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
+        // Consume the previous turn even on malformed or interrupted requests.
+        let hosted = self.take_hosted_follow_up(&message);
         // Check the original envelope before any optional fields are removed.
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.locator_click || self.locator_watch || super::locator::marked(&message) {
@@ -1214,7 +1243,8 @@ impl<F: Fn(String)> Engine<F> {
             }
             return;
         }
-        let continuing = msg["type"] == "follow_up" && (self.visual() || self.text_act() || self.preview_only());
+        let continuing =
+            msg["type"] == "follow_up" && (hosted || self.visual() || self.text_act() || self.preview_only());
         if !language_ok
             || !background_ok
             || (self.visual_handoff
@@ -1240,7 +1270,7 @@ impl<F: Fn(String)> Engine<F> {
                     )
                     || !super::private_bar::scope(&self.invocation).is_some_and(|app| self.scrubber.text(app) == app)))
             || !notes_ok
-            || !self.valid_cloud_bar_start(msg)
+            || !self.valid_cloud_bar_start(msg, hosted)
             || self.private
             || !supported_mode(mode)
             || (continuing && !follow_mode)
@@ -1488,7 +1518,9 @@ impl<F: Fn(String)> Engine<F> {
         }
         match next {
             #[cfg(all(windows, feature = "native-runtime"))]
-            Ok(Turn::Locate(query)) => self.propose_lookup(task, query),
+            Ok(Turn::Locate(query)) => self.propose_lookup(task, query, false),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            Ok(Turn::LocateForPlan(query)) => self.propose_lookup(task, query, true),
             Ok(Turn::Batch(_)) => self.refuse(task, None, INVALID),
             Ok(Turn::Waiting) => {
                 if !self.bar_plans(task)

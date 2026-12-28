@@ -84,10 +84,19 @@ struct Stage {
     /// `connect` waits like a system call that a cancellation cannot interrupt.
     held: Arc<AtomicBool>,
     no_detector: bool,
+    qwen: bool,
 }
 
 impl Studio for Stage {
     type Socket = Socket;
+
+    fn provider(&self) -> Provider {
+        if self.qwen {
+            Provider::Qwen
+        } else {
+            Provider::OpenAi
+        }
+    }
 
     fn detector(&self) -> Option<Box<dyn Detector>> {
         if self.no_detector {
@@ -128,6 +137,15 @@ impl Studio for Stage {
             cloud_voice: true,
             screen: false,
         };
+        if self.qwen {
+            let endpoint = Endpoint::qwen(Region::ApSoutheast1, "example").unwrap();
+            let socket = Socket {
+                endpoint: endpoint.clone(),
+                server: self.server.clone(),
+            };
+            return VoiceConnection::open_qwen(socket, &endpoint, consent, setup(prompt), budget, options)
+                .map_err(refusal);
+        }
         let socket = Socket {
             endpoint: Endpoint::openai(),
             server: self.server.clone(),
@@ -369,7 +387,87 @@ fn only_a_strict_local_opt_in_loads_or_connects_anything() {
     msg["voice_answers"] = json!(false);
     msg["voice_sound"] = json!(false);
     msg["language"] = json!("th");
-    assert_eq!(request(&msg), Ok((false, language_prompt("th"))));
+    assert_eq!(request(Provider::OpenAi, &msg), Ok((false, language_prompt("th"))));
+}
+
+#[test]
+fn qwen_rejects_a_different_workspace_on_reconnect_before_looking_up_the_key() {
+    let local = Local {
+        bridge: PathBuf::new(),
+        provider: Provider::Qwen,
+        workspace: OnceLock::new(),
+    };
+    let [_, region, workspace] = crate::brain::NEEDS;
+    local
+        .workspace
+        .set(Endpoint::qwen(Region::ApSoutheast1, "first").unwrap())
+        .unwrap();
+    for (area, name) in [
+        ("cn-beijing", "first"),
+        ("ap-southeast-1", "second"),
+        ("other", "first"),
+        ("cn-beijing", "invalid.example"),
+    ] {
+        assert!(local
+            .qwen(|var| {
+                if var == region {
+                    return Some(area.into());
+                }
+                if var == workspace {
+                    return Some(name.into());
+                }
+                panic!("workspace changed")
+            })
+            .is_none());
+    }
+}
+
+#[test]
+fn qwen_only_accepts_the_saved_provider_and_streams_speech_at_device_rate() {
+    let mut rig = Rig::new(Stage {
+        qwen: true,
+        ..Default::default()
+    });
+    rig.send(on());
+    assert_eq!(rig.off()["reason"], UNSUPPORTED);
+    assert_eq!(rig.connects(), 0);
+    let switch = serde_json::from_str(Provider::Qwen.opening(true)).unwrap();
+    rig.send(switch);
+    rig.until(|e| e["type"] == "voice_ready");
+    assert!(rig
+        .seen
+        .iter()
+        .filter(|e| e["type"] == "live_voice")
+        .all(|e| e["voice_provider"] == "qwen"));
+    rig.send(pcm(QUIET));
+    rig.until(|e| e["type"] == "voice_listening");
+    rig.say();
+    rig.sent("response.create", 1);
+    {
+        let server = rig.stage.server.lock().unwrap();
+        let audio: Vec<_> = server
+            .sent
+            .iter()
+            .filter(|e| e["type"] == "input_audio_buffer.append")
+            .collect();
+        assert_eq!(audio.len(), 2);
+        for (data, value) in audio.iter().zip([START, SPEECH]) {
+            // Compare every byte to the original device frame, including
+            // the zero samples after the leading speech marker.
+            assert_eq!(data["audio"], pcm(value)["pcm"]);
+        }
+    }
+    rig.serve(sentence(1, "question", small_cost()));
+    rig.sent("response.create", 2);
+    rig.serve([
+        json!({"type":"response.created","response":{"id":"reply"}}),
+        json!({"type":"response.audio.delta","response_id":"reply","delta":STANDARD.encode(vec![1;9600])}),
+    ]);
+    rig.until(|e| e["type"] == "voice_audio");
+    rig.send(json!({"dir":"command","type":"set_live_voice","on":false}));
+    assert_eq!(rig.off()["voice_provider"], "qwen");
+    assert_eq!(rig.connects(), 1);
+    assert!(!rig.seen.iter().any(|e| e.to_string().contains("private words")));
 }
 
 #[test]
@@ -516,6 +614,7 @@ fn unread_or_unreadable_microphone_audio_fails_closed_without_waiting() {
         let (frames, unread) = mpsc::sync_channel(1);
         let cancel = Cancel::default();
         let mut backend = Backend {
+            provider: Provider::OpenAi,
             mailbox: Mailbox::default(),
             closed: Arc::default(),
             prompt: None,

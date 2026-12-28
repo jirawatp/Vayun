@@ -608,3 +608,404 @@ fn too_many_sentences_without_a_reply_fail_closed() {
     assert_eq!(session.speech_end().err(), Some(Fault::Backlog));
     assert_eq!(session.speech_start().err(), Some(Fault::Closed));
 }
+
+// --- Qwen ------------------------------------------------------------------------------------------------------------
+
+fn qwen_in(region: Region, task: Option<TaskView>) -> Session {
+    let (mut session, _) = Session::open_qwen(region, on(), setup(task)).unwrap();
+    assert_eq!(
+        session.setup(&json!({"type": "session.created"})),
+        Ok(false)
+    );
+    assert_eq!(session.setup(&json!({"type": "session.updated"})), Ok(true));
+    session
+}
+
+fn qwen() -> Session {
+    qwen_in(Region::CnBeijing, None)
+}
+
+fn delta(kind: &str, response: &str, delta: &str) -> Value {
+    json!({"type": kind, "response_id": response, "delta": delta})
+}
+
+#[test]
+fn qwen_is_set_up_for_manual_turns_of_16_khz_speech_with_no_language_hint() {
+    let spoken = Setup {
+        language_prompt: Some("The speaker speaks Thai.".into()),
+        ..setup(None)
+    };
+    let (mut session, wire) = Session::open_qwen(Region::CnBeijing, on(), spoken).unwrap();
+    let tool = intent_tool();
+    let expected = json!({"type": "session.update", "session": {
+        "instructions": "BASE",
+        "turn_detection": null,
+        "tools": [{"type": "function", "function": {
+            "name": tool.name, "description": tool.description, "parameters": tool.parameters}}],
+        "modalities": ["text", "audio"],
+        "input_audio_transcription": {"model": "qwen3-asr-flash-realtime"},
+        "audio": {
+            "input": {"format": {"type": "pcm", "sample_rate": 16000, "channels": 1, "sample_format": "s16le",
+                                 "packing": "interleaved", "channel_layout": "mono"}},
+            "output": {"voice": "Tina", "format": {"type": "pcm", "sample_rate": 24000}},
+        },
+    }});
+    assert_eq!(
+        serde_json::from_str::<Value>(wire.as_str()).unwrap(),
+        expected
+    );
+    assert_eq!(session.speech_start().err(), Some(Fault::NotReady));
+
+    let refused =
+        json!({"type": "error", "error": {"type": "invalid_request_error", "message": "private"}});
+    assert_eq!(session.setup(&refused), Err(SetupFault::Refused));
+    assert_eq!(session.speech_start().err(), Some(Fault::Closed));
+}
+
+#[test]
+fn qwen_refuses_a_shared_screen_and_never_sends_a_picture() {
+    let consent = |cloud_voice, screen| Consent {
+        cloud_voice,
+        screen,
+    };
+    let open = |consent| Session::open_qwen(Region::CnBeijing, consent, setup(None)).err();
+    assert_eq!(open(consent(true, true)), Some(Fault::AudioOnly));
+    assert_eq!(open(consent(false, true)), Some(Fault::NoConsent));
+    assert_eq!(open(consent(false, false)), Some(Fault::NoConsent));
+
+    let mut session = qwen();
+    session.speech_start().unwrap();
+    session.audio(&pcm(&[1, 2])).unwrap();
+    assert!(!session.accepts_frame());
+    assert!(session.frame(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap().is_empty());
+}
+
+#[test]
+fn qwen_is_sent_the_devices_own_samples_only_inside_a_sentence() {
+    let mut session = qwen();
+    let samples = pcm(&[0, 300, -600, 900]);
+    assert!(
+        session.audio(&samples).unwrap().is_empty(),
+        "no audio before speech starts"
+    );
+    session.speech_start().unwrap();
+    assert!(
+        session.audio(&[9]).unwrap().is_empty(),
+        "a lone byte is no speech"
+    );
+    assert_eq!(session.speech_end().err(), Some(Fault::NoSpeech));
+
+    session.speech_start().unwrap();
+    assert_eq!(
+        session.audio(&vec![0; MAX_AUDIO_BYTES + 1]).err(),
+        Some(Fault::TooLarge)
+    );
+    let mut odd = samples.clone();
+    odd.push(7);
+    assert_eq!(
+        sent(&session.audio(&odd).unwrap()),
+        [json!({"type": "input_audio_buffer.append", "audio": STANDARD.encode(&samples)})],
+        "not resampled, and whole samples only"
+    );
+    assert_eq!(
+        types(&session.speech_end().unwrap()),
+        ["input_audio_buffer.commit", "response.create"]
+    );
+    assert!(
+        session.audio(&samples).unwrap().is_empty(),
+        "nothing after the sentence"
+    );
+}
+
+#[test]
+fn a_qwen_call_follows_its_words_and_only_the_answer_to_its_result_is_played() {
+    let mut session = qwen();
+    say(&mut session);
+    assert_eq!(
+        events(&committed(&mut session, "item1")),
+        [LiveEvent::Progress(Progress::Committed)]
+    );
+    created(&mut session, "r1");
+    assert!(
+        receive(&mut session, delta("response.audio.delta", "r1", "AQI=")).is_empty(),
+        "speech next to calls is never played"
+    );
+    assert!(
+        receive(&mut session, intent("r1", "c1")).is_empty(),
+        "held until the words come"
+    );
+    let openai_priced = json!({"type": "duration", "seconds": 60});
+    assert_eq!(
+        events(&words(&mut session, "item1", "open notes", openai_priced)),
+        [
+            LiveEvent::Heard {
+                text: "open notes".into(),
+                one_hearing: false,
+            },
+            the_call(
+                "c1",
+                "intent",
+                json!({"kind": "request", "evidence": "open notes"})
+            ),
+        ]
+    );
+    assert_eq!(
+        types(&session.respond("c1", "Not done. Say so.").unwrap()),
+        ["conversation.item.create"],
+        "the reply with the call has not ended"
+    );
+    let counts = json!({"input_tokens": 1000, "output_tokens": 100});
+    let price = qwen_price(&counts, Region::CnBeijing).unwrap();
+    let steps = done(&mut session, "r1", counts);
+    assert_eq!(
+        events(&steps),
+        [
+            usage(price, Some(1000), Some(100), false),
+            LiveEvent::TurnDone
+        ],
+        "OpenAI's transcription prices are not Qwen's"
+    );
+    assert_eq!(types(&steps), ["response.create"]);
+
+    created(&mut session, "r2");
+    for kind in ["response.audio_transcript.delta", "response.text.delta"] {
+        assert_eq!(
+            events(&receive(&mut session, delta(kind, "r2", "ok"))),
+            [LiveEvent::Said("ok".into())]
+        );
+    }
+    assert_eq!(
+        events(&receive(
+            &mut session,
+            delta("response.audio.delta", "r2", "AQI=")
+        )),
+        [LiveEvent::Audio(vec![1, 2])]
+    );
+    let bad = delta("response.audio.delta", "r2", "not base64!");
+    assert_eq!(session.receive(&bad).err(), Some(Fault::Malformed));
+}
+
+#[test]
+fn each_provider_is_read_by_its_own_event_names_only() {
+    let qwens = [
+        "response.audio.delta",
+        "response.audio_transcript.delta",
+        "response.text.delta",
+    ];
+    let openais = [
+        "response.output_audio.delta",
+        "response.output_audio_transcript.delta",
+        "response.output_text.delta",
+    ];
+    for (mut session, others) in [(qwen(), openais), (ready(), qwens)] {
+        session.respond("c1", "Say hello.").unwrap();
+        created(&mut session, "r1");
+        for kind in others {
+            assert!(
+                receive(&mut session, delta(kind, "r1", "AQI=")).is_empty(),
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qwen_is_billed_at_its_regions_prices() {
+    let counts = json!({"input_tokens": 100, "input_tokens_details": {"audio_tokens": 40},
+                        "output_tokens": 10, "output_tokens_details": {"audio_tokens": 4}});
+    for (region, micros) in [
+        (
+            Region::CnBeijing,
+            60.0 * 0.212 + 40.0 * 0.848 + 6.0 * 0.636 + 4.0 * 1.696,
+        ),
+        (
+            Region::ApSoutheast1,
+            60.0 * 0.23 + 40.0 * 0.93 + 6.0 * 0.7 + 4.0 * 1.87,
+        ),
+    ] {
+        let mut session = qwen_in(region, None);
+        say(&mut session);
+        created(&mut session, "r1");
+        let got = events(&done(&mut session, "r1", counts.clone()));
+        let LiveEvent::Usage(billed) = &got[0] else {
+            panic!("{got:?}")
+        };
+        assert!(
+            (billed.usd - micros / 1e6).abs() < 1e-12,
+            "{region:?}: {}",
+            billed.usd
+        );
+        assert_eq!(
+            (billed.input_tokens, billed.output_tokens),
+            (Some(100), Some(10))
+        );
+        assert_eq!(got[1..], [LiveEvent::TurnDone]);
+    }
+}
+
+#[test]
+fn a_qwen_reply_that_does_not_say_what_it_cost_is_never_free() {
+    for missing in [
+        Value::Null,
+        json!({}),
+        json!({"input_tokens": 1000}),
+        json!({"output_tokens": 1000}),
+        json!("many"),
+    ] {
+        let mut session = qwen();
+        say(&mut session);
+        created(&mut session, "r1");
+        let got = events(&done(&mut session, "r1", missing.clone()));
+        let expected = [
+            usage(UNREPORTED_REPLY_USD, None, None, false),
+            LiveEvent::TurnDone,
+        ];
+        assert_eq!(got, expected, "{missing}");
+    }
+    for unclear in [
+        json!({"input_tokens": 10, "output_tokens": 5, "output_tokens_details": {"audio_tokens": 6}}),
+        json!({"input_tokens": -1, "output_tokens": 5}),
+        json!({"input_tokens": 1.5, "output_tokens": 5}),
+        json!({"input_tokens": "10", "output_tokens": 5}),
+        json!({"input_tokens": 10, "output_tokens": null}),
+    ] {
+        let mut session = qwen();
+        say(&mut session);
+        created(&mut session, "r1");
+        let end = json!({"type": "response.done", "response": {"id": "r1", "usage": unclear}});
+        assert_eq!(
+            session.receive(&end).err(),
+            Some(Fault::Malformed),
+            "{unclear}"
+        );
+        assert_eq!(
+            events(&session.close()),
+            [usage(UNREPORTED_REPLY_USD, None, None, false)],
+            "closed, and still charged"
+        );
+        assert!(session.close().is_empty(), "once");
+        assert_eq!(session.speech_start().err(), Some(Fault::Closed));
+    }
+}
+
+#[test]
+fn speech_cuts_a_qwen_reply_at_once_and_it_is_still_billed() {
+    let mut session = qwen();
+    session.respond("c1", "Say hello.").unwrap();
+    created(&mut session, "r1");
+    let audio = delta("response.audio.delta", "r1", "AQI=");
+    receive(&mut session, audio.clone());
+    assert_eq!(
+        types(&session.interrupt_playback().unwrap()),
+        ["response.cancel"]
+    );
+    assert!(
+        receive(&mut session, audio).is_empty(),
+        "late audio is dropped"
+    );
+    assert!(session.speech_start().unwrap().is_empty(), "cancelled once");
+    assert_eq!(
+        events(&done(&mut session, "r1", Value::Null)),
+        [
+            usage(UNREPORTED_REPLY_USD, None, None, false),
+            LiveEvent::TurnDone
+        ]
+    );
+
+    let mut session = qwen();
+    say(&mut session);
+    committed(&mut session, "item1");
+    created(&mut session, "r1");
+    assert!(receive(&mut session, intent("r1", "c1")).is_empty());
+    session.respond("c0", "An older answer.").unwrap();
+    assert_eq!(types(&session.speech_start().unwrap()), ["response.cancel"]);
+    let counts = json!({"input_tokens": 10, "output_tokens": 1});
+    let price = qwen_price(&counts, Region::CnBeijing).unwrap();
+    assert_eq!(
+        done(&mut session, "r1", counts),
+        [Step::WaitForWords {
+            turn: TurnId(1),
+            after: WORDS_WAIT
+        }]
+    );
+    let steps = session.words_timed_out(TurnId(1)).unwrap();
+    assert_eq!(
+        events(&steps),
+        [
+            the_call(
+                "c1",
+                "intent",
+                json!({"kind": "request", "evidence": "open notes"})
+            ),
+            usage(price, Some(10), Some(1), false),
+            LiveEvent::TurnDone,
+        ],
+        "with no words, for the caller to refuse"
+    );
+    assert!(sent(&steps).is_empty(), "nothing is said over the person");
+}
+
+#[test]
+fn qwen_closes_on_an_error_or_a_reply_nobody_asked_for() {
+    let error =
+        json!({"type": "error", "error": {"code": "private_code", "message": "private words"}});
+    let nothing_to_cancel =
+        json!({"type": "error", "error": {"code": "response_cancel_not_active"}});
+    let mut session = qwen();
+    assert!(receive(&mut session, nothing_to_cancel).is_empty());
+    let fault = session.receive(&error).unwrap_err();
+    assert_eq!(fault, Fault::Provider);
+    assert!(!format!("{fault:?}").contains("private"));
+    assert_eq!(session.speech_start().err(), Some(Fault::Closed));
+
+    let unasked =
+        |response: &str| json!({"type": "response.created", "response": {"id": response}});
+    assert_eq!(qwen().receive(&unasked("r1")).err(), Some(Fault::Malformed));
+    let mut session = qwen();
+    say(&mut session);
+    created(&mut session, "r1");
+    assert!(
+        created(&mut session, "r1").is_empty(),
+        "a repeated event changes nothing"
+    );
+    assert_eq!(
+        session.receive(&unasked("r2")).err(),
+        Some(Fault::Malformed)
+    );
+}
+
+#[test]
+fn qwen_is_told_the_task_as_status_and_nothing_of_the_history() {
+    let running = TaskView {
+        running: true,
+        progress: Some("Step 2 of 3".into()),
+        ..TaskView::default()
+    };
+    let mut session = qwen_in(Region::CnBeijing, Some(running.clone()));
+    let status = sent(&session.speech_start().unwrap());
+    assert_eq!(status.len(), 1, "configured for this state already");
+    assert_eq!(
+        status[0]["item"]["content"][0]["text"],
+        format!("{PROGRESS_NOTE}Step 2 of 3")
+    );
+    session.set_task(Some(TaskView {
+        paused: true,
+        ..running
+    }));
+    let changed = sent(&session.speech_start().unwrap());
+    let alive = sent(&session.keep_alive().unwrap());
+    assert_eq!((changed.len(), alive.len()), (1, 1));
+    assert_eq!(changed, alive);
+    assert_eq!(alive[0]["type"], "session.update");
+    let update = alive[0]["session"].as_object().unwrap();
+    assert_eq!(update.len(), 3, "instructions, manual turns and tools");
+    assert_eq!(update.get("turn_detection"), Some(&Value::Null));
+    assert_eq!(update["tools"][0]["function"]["name"], "intent");
+    let told = update["instructions"].as_str().unwrap();
+    assert!(
+        told.starts_with("BASE") && told.contains("Current task state: paused"),
+        "{told}"
+    );
+    assert!(session.context("Earlier: opened Notes").unwrap().is_empty());
+    assert!(session.note("Task started").unwrap().is_empty());
+}

@@ -1,11 +1,11 @@
 //! The Windows speech worker and this setup code share model paths and a
 //! cross-process cache lock. Status only reads metadata. The explicit Download
 //! command fetches missing files and never writes to a configured override.
+#[cfg(feature = "native-runtime")]
+pub(crate) mod cloud;
 mod download;
 #[cfg(feature = "native-runtime")]
 mod local;
-#[cfg(feature = "native-runtime")]
-pub(crate) mod openai;
 
 use super::{Models, Progress, NO_ANSWER};
 use std::ffi::OsString;

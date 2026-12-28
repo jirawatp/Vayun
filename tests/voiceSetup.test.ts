@@ -60,20 +60,21 @@ describe("the checklist", () => {
     expect(api.downloads).toBe(0);
   });
 
-  it("checks and downloads only the detector for the OpenAI preview before choosing that voice", async () => {
+  it.each(["openai", "qwen"] as const)("checks and downloads only the detector for the %s preview before choosing that voice", async (source) => {
     api.missing = { missingBytes: 643_854, problem: null };
-    list.show(CLOUD_SOURCES.openai);
+    list.show(CLOUD_SOURCES[source]);
     await settle();
-    expect(api.checkedModels).toEqual(["gemini", "openai"]);
+    expect(api.checkedModels).toEqual(["gemini", source]);
     expect(api.source).toBe("dictation");
     expect(text("[data-part=voice-models]")).toContain("speech detector, 644 KB from GitHub");
     expect(text("[data-part=voice-models]")).not.toContain("stop");
     expect(api.downloads).toBe(0);
     button("Download").click();
-    expect(api.downloadedFor).toEqual(["openai"]);
+    expect(api.downloadedFor).toEqual([source]);
     api.finish();
     await settle();
-    expect(api.checkedModels.at(-1)).toBe("openai");
+    expect(api.checkedModels.at(-1)).toBe(source);
+    expect(api.source).toBe("dictation");
     expect(list.ready).toBe(false);
   });
 
@@ -162,7 +163,50 @@ describe("the checklist", () => {
     list.show(CLOUD_SOURCES.qwen);
     await settle();
     expect(text("[data-part=voice-key]")).toContain("Set DASHSCOPE_REGION, DASHSCOPE_WORKSPACE_ID in your shell");
+    expect(text("[data-part=voice-key]")).toContain("cn-beijing or ap-southeast-1");
     expect(document.querySelector("input[type=password]")).toBeNull();
+  });
+
+  it("requires a separate choice before a configured Qwen workspace is ready", async () => {
+    api.keys.qwen = { state: "found", variables: ["DASHSCOPE_API_KEY", "DASHSCOPE_REGION", "DASHSCOPE_WORKSPACE_ID"], demo: false };
+    api.missing = { missingBytes: 0, problem: null };
+    api.source = "openai";
+    list.show(CLOUD_SOURCES.qwen);
+    await settle();
+    expect([list.ready, api.source]).toEqual([false, "openai"]);
+    button("Use this key").click();
+    await settle();
+    expect([list.ready, api.source]).toEqual([true, "qwen"]);
+    expect(api.stored).toEqual([]);
+  });
+
+  it("explains an audio-only restriction even with a ready key and detector", async () => {
+    api.keys.qwen = { state: "ready", variables: [], demo: false, audioOnlyBlocked: true };
+    api.missing = { missingBytes: 0, problem: null };
+    list.show(CLOUD_SOURCES.qwen);
+    await settle();
+    expect(list.ready).toBe(false);
+    expect(text("strong")).toContain("audio only");
+    expect(text("strong")).toContain("Approve confirmations by voice");
+  });
+
+  it("discards a stale Qwen key result after switching away and back", async () => {
+    let late = (): void => {};
+    const current = api.key;
+    api.missing = { missingBytes: 0, problem: null };
+    api.key = () => new Promise((done) => {
+      late = () => done({ state: "ready", variables: [], demo: false });
+    });
+    list.show(CLOUD_SOURCES.qwen);
+    api.key = current;
+    list.show(CLOUD_SOURCES.openai);
+    list.show(CLOUD_SOURCES.qwen);
+    await settle();
+    late();
+    await settle();
+    expect(list.ready).toBe(false);
+    expect(text("[data-part=voice-key]")).toContain("DASHSCOPE_WORKSPACE_ID");
+    expect(api.source).toBe("dictation");
   });
 
   it("ignores a late answer for a voice picked earlier", async () => {
@@ -265,6 +309,29 @@ describe("the Voice drawer", () => {
     drawer.update(opened);
     await settle();
     expect(api.asked.length).toBeGreaterThan(before);
+  });
+
+  it.each(["qwen", "openai"] as const)("keeps %s selectable and blocks only starting until audio-only choices are restored", async (id) => {
+    api.missing = { missingBytes: 0, problem: null };
+    api.keys[id] = { state: "found", variables: [], demo: false, audioOnlyBlocked: true };
+    const shown = { ...opened, voicePictures: { [id]: { task: true, idle: false } } };
+    drawer.update(shown);
+    source(id).click();
+    await settle();
+    expect(button("Turn on cloud voice").disabled).toBe(true);
+    expect(checklist().textContent).toContain("audio only");
+    button("Use this key").click();
+    await settle();
+    expect(api.source).toBe(id);
+    const reads = api.asked.length;
+    drawer.update({ ...opened, voiceApprovals: true });
+    expect(button("Turn on cloud voice").disabled).toBe(true);
+    drawer.update({ ...opened, voicePictures: { [id]: { task: false, idle: true } } });
+    expect(button("Turn on cloud voice").disabled).toBe(true);
+    drawer.update(opened);
+    expect(button("Turn on cloud voice").disabled).toBe(false);
+    expect(api.asked.length).toBe(reads);
+    expect(intents).toEqual([]);
   });
 
   it("does not put the kept voice over one picked before the answer came, or after", async () => {

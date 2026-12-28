@@ -157,7 +157,7 @@ pub(super) fn stopped(id: &str) -> String {
     .to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
     use serde_json::{json, Value};

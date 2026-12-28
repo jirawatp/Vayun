@@ -173,7 +173,7 @@ pub fn play_file(path: &Path, sink: FrameSink, stop: Arc<AtomicBool>) -> Result<
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
 

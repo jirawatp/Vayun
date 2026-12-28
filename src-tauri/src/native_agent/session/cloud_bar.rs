@@ -1,7 +1,36 @@
 //! The in-process worker receives origin capabilities from Agent, never
-//! from a field on a command. Only a fresh direct request gets bar consent.
+//! from a field on a command. A follow-up must match this worker's last
+//! completed turn. The proof carries no prior permission or observation.
 use super::{Engine, Invocation, Value};
 use crate::native_agent;
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) struct Completion([u8; 32]);
+
+#[cfg(all(windows, feature = "native-runtime"))]
+impl Completion {
+    // Retain a single digest rather than a second copy of the conversation.
+    // Lengths make boundaries unambiguous, even for multiline summaries.
+    fn new(launch: &Invocation, task: &str, request: &str, summary: &str) -> Option<Self> {
+        let (provider, model) = native_agent::hosted_follow_up_model(launch)?;
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        for part in [provider, model, task, request, summary] {
+            hash.update(&(part.len() as u64).to_be_bytes());
+            hash.update(part.as_bytes());
+        }
+        Some(Self(hash.finish().as_ref().try_into().ok()?))
+    }
+
+    fn matches(&self, launch: &Invocation, command: &Value) -> Option<bool> {
+        let proof = Self::new(
+            launch,
+            command["task"].as_str()?,
+            command["previous_request"].as_str()?,
+            command["previous_summary"].as_str()?,
+        )?;
+        Some(self.0 == proof.0)
+    }
+}
 
 // Check the complete invocation before the worker strips unused variables.
 // Neither cloud origin has access to a Drive capture lease or Dry worker.
@@ -30,24 +59,92 @@ impl<F: Fn(String)> Engine<F> {
             .any(|flag| matches!(flag.as_str(), "--cloud-bar" | "--realtime-bar"))
     }
 
-    pub(super) fn valid_cloud_bar_start(&self, command: &Value) -> bool {
-        if !self.cloud_bar() {
-            return self.local_bar.is_none() || !self.invocation.args.iter().any(|flag| flag == "--cloud-handoff");
-        }
-        // Engine::new resolved only the built-in route. Do not read the
-        // provider credential while preparing or displaying the prompt.
+    fn direct_hosted(&self) -> bool {
         self.cloud.is_some()
             && self.local_bar.is_some()
             && !self.dry_handoff
+            && !self.visual_handoff
+            && !self.background_handoff
+            && !self.classic
+            && !self.fake
+            && !self.private
             && self.captures.is_none()
-            && native_agent::visual_start(command)
-            && self
-                .invocation
-                .env
-                .get(1)
-                .is_some_and(|(_, model)| self.scrubber.text(model) == model.as_str())
+            && native_agent::hosted_follow_up_model(&self.invocation)
+                .is_some_and(|(provider, model)| self.cloud == Some(provider) && self.scrubber.text(model) == model)
+    }
+
+    pub(super) fn valid_cloud_bar_start(&self, command: &Value, hosted: bool) -> bool {
+        if !self.cloud_bar() {
+            return self.local_bar.is_none() || !self.invocation.args.iter().any(|flag| flag == "--cloud-handoff");
+        }
+        // Neither path resolves a credential. Check the entire command
+        // after consuming the bar's verified language marker.
+        self.direct_hosted()
+            && (native_agent::visual_start(command) || (hosted && super::follow_up::fields(command).is_some()))
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn completed_turn(&self, task: &super::Task, summary: &str) -> Option<Completion> {
+        let super::Route::Model(planner) = &task.route else {
+            return None;
+        };
+        if task.mode != "act" || task.paused || task.waiting.is_some() || !self.direct_hosted() {
+            return None;
+        }
+        Completion::new(&self.invocation, &task.id, planner.completed_request(), summary)
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn awaiting_hosted_follow_up(&self, msg: &Value) -> bool {
+        // The only allowed sequence is done -> set_mode(act) -> follow_up.
+        // Settings, a stop, another mode or an intervening command revoke it.
+        if self.task.is_some() || msg["dir"] != "command" {
+            return false;
+        }
+        if self.follow_mode {
+            return msg["type"] == "follow_up" && self.mode == "act";
+        }
+        msg["type"] == "set_mode"
+            && msg["mode"] == "act"
+            && msg.get("background").is_none_or(|v| v == false)
+            && msg.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "dir" | "type" | "mode" | "background"))
+            })
+    }
+
+    pub(super) fn take_hosted_follow_up(&mut self, command: &Value) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        {
+            self.completed.take().is_some_and(|proof| {
+                self.follow_mode
+                    && self.awaiting_hosted_follow_up(command)
+                    && proof.matches(&self.invocation, command) == Some(true)
+            })
+        }
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        {
+            let _ = command;
+            false
+        }
+    }
+
+    pub(super) fn hosted_recap_question(&self) -> Option<String> {
+        if !self.direct_hosted() {
+            return None;
+        }
+        let (provider, model) = native_agent::hosted_follow_up_model(&self.invocation)?;
+        Some(format!(
+            "Send this follow-up, the previous request and summary over the network to {provider}/{model}? \
+             Up to 16 paid requests may also share the last four actions (including typed text) and short app captions. \
+             No screenshots or OCR. Each desktop action needs separate approval."
+        ))
     }
 }
+
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod recap;
 
 #[cfg(test)]
 mod tests {

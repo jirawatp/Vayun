@@ -1,4 +1,4 @@
-//! Local pause words for a foreground task and a separate audio-only OpenAI worker.
+//! Local pause words for a foreground task and a separate audio-only Realtime worker.
 //! Both require a pending Duplex request. Neither can answer a card or resume a task.
 pub use vayun_realtime as realtime;
 #[cfg(windows)]

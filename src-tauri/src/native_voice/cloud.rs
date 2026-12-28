@@ -1,8 +1,8 @@
-//! A spoken conversation with GPT Realtime, for a person who turned cloud voice on. It talks, and only that: it has no
+//! A Realtime conversation, for a person who turned cloud voice on. It talks, and only that: it has no
 //! task, sees no screen, and whatever the model says was asked for, nothing is started, changed or approved here.
 //!
 //! * Core selects this worker, never a command: not in Private mode, for a remote client or in the demo. A strict
-//!   `set_live_voice` for `openai` starts it. Until then no key is read, no model loaded and nothing connected.
+//!   `set_live_voice` for the selected provider starts it. Until then no key is read, no model loaded and nothing connected.
 //! * `voice_ready`, on which `voice::duplex` opens the microphone, comes after the local Silero detector loaded and the
 //!   service accepted the session. Audio leaves this computer only between the detector's start and end.
 //! * Every other control of the person or the app revokes it at once, on the caller's thread: the switch, a pause or
@@ -19,8 +19,10 @@ mod talk;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;
 
+use super::bar::Provider;
 use super::realtime::{
-    connection::{Cancel, ConnFault, Credential, Options, TransportFault, VoiceConnection},
+    brain::Region,
+    connection::{Cancel, ConnFault, Credential, Endpoint, Options, TransportFault, VoiceConnection},
     port::{self, SetupFault},
     voice::{Consent, Setup, KEY_VARIABLE},
     wire::Budget,
@@ -36,12 +38,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use talk::{converse, Line, Studio};
 
-const PROVIDER: &str = "openai";
+const QWEN_MISSING: &str = "Check the DashScope workspace, region and key. Turn voice on again to retry.";
 const MAX_COMMAND: usize = 256 * 1024;
 /// Three seconds of the microphone, for a slow send. Past it a sentence would have a gap: voice goes off instead.
 const FRAMES: usize = 150;
@@ -50,15 +52,16 @@ const CONVERSATIONS: usize = 2;
 /// How long one look at the network may keep the microphone and the speaker waiting.
 const POLL: Duration = Duration::from_millis(10);
 
-const CONNECTING: &str = "Connecting to GPT Realtime…";
+const CONNECTING: &str = "Connecting to the voice service…";
 const CAPPED: &str = "Cloud voice turned off: it reached $5.00 in the last hour";
 const NO_KEY: &str = "GPT Realtime needs an OpenAI API key. Add one in Settings, then turn voice on again.";
-const REFUSED: &str = "GPT Realtime refused the session. Check the OpenAI key and its access, then try again.";
-const NOT_CONNECTED: &str = "Could not connect to GPT Realtime. Turn voice on again to retry.";
+const REFUSED: &str =
+    "The voice service refused the session. Check the selected provider key and its access, then try again.";
+const NOT_CONNECTED: &str = "Could not connect to the voice service. Turn voice on again to retry.";
 const NO_DETECTOR: &str = "Cloud voice needs the Silero speech model on this computer (docs/live-voice.md)";
 const NO_AUDIO: &str = "Voice is off: the microphone sent no sound.";
-const LOST: &str = "Voice is off: the connection to GPT Realtime keeps failing.";
-const UNUSABLE: &str = "Voice is off: GPT Realtime reported a problem. Turn it on again to retry.";
+const LOST: &str = "Voice is off: the connection to the voice service keeps failing.";
+const UNUSABLE: &str = "Voice is off: the voice service reported a problem. Turn it on again to retry.";
 const CUT_OFF: &str = "Voice stopped. Turn it on again.";
 const BEHIND: &str = "Voice is off: the network was too slow for your words.";
 const BAD_AUDIO: &str = "Voice is off: the microphone sent sound that could not be read.";
@@ -129,11 +132,11 @@ fn event(kind: &'static str, fields: Value) -> String {
     event.to_string()
 }
 
-fn state(on: bool, connected: bool, spent: f64, reason: &str) -> String {
+fn state(provider: Provider, on: bool, connected: bool, spent: f64, reason: &str) -> String {
     let spent = (spent * 1e4).round() / 1e4;
     event(
         "live_voice",
-        json!({"on": on, "connected": connected, "spent_usd": spent, "reason": reason, "voice_provider": PROVIDER}),
+        json!({"on": on, "connected": connected, "spent_usd": spent, "reason": reason, "voice_provider": provider.id()}),
     )
 }
 
@@ -160,8 +163,8 @@ fn ledger_file() -> Option<PathBuf> {
 }
 
 /// From where the app keeps its keys, never from a command. Each copy made here is overwritten.
-fn credential() -> Option<Credential> {
-    let mut key = keys::find_key(KEY_VARIABLE, &login_env::lookup, &keys::SystemVault)?.into_bytes();
+fn credential(key: String) -> Option<Credential> {
+    let mut key = key.into_bytes();
     let found = std::str::from_utf8(&key)
         .ok()
         .and_then(|key| Credential::new(key.trim().to_owned()));
@@ -189,9 +192,26 @@ fn refusal(fault: ConnFault) -> &'static str {
 
 struct Local {
     bridge: PathBuf,
+    provider: Provider,
+    workspace: OnceLock<Endpoint>,
 }
 
 impl Local {
+    // Never consult the voice model or the control message for a hostname.
+    // A reconfiguration during a retry requires a new voice worker.
+    fn qwen(&self, lookup: impl Fn(&str) -> Option<String>) -> Option<(Endpoint, Credential)> {
+        if self.provider != Provider::Qwen {
+            return None;
+        }
+        let [key, region, workspace] = crate::brain::NEEDS;
+        let region = Region::parse(&lookup(region)?)?;
+        let endpoint = Endpoint::qwen(region, &lookup(workspace)?)?;
+        if self.workspace.get_or_init(|| endpoint.clone()) != &endpoint {
+            return None;
+        }
+        Some((endpoint, credential(lookup(key)?)?))
+    }
+
     fn account<T>(&self, act: impl FnOnce(&mut windows::Ledger) -> T) -> Option<T> {
         let mut account = ACCOUNT.lock().unwrap_or_else(|e| e.into_inner());
         if account.is_none() {
@@ -203,6 +223,10 @@ impl Local {
 
 impl Studio for Local {
     type Socket = transport::WinHttpSocket;
+
+    fn provider(&self) -> Provider {
+        self.provider
+    }
 
     fn detector(&self) -> Option<Box<dyn Detector>> {
         Some(Box::new(windows::open_vad(&self.bridge)?))
@@ -231,17 +255,23 @@ impl Studio for Local {
             screen: false,
         };
         let missing = Cell::new(false);
-        let resolve = || {
-            let key = credential();
-            missing.set(key.is_none());
-            key
+        let lookup = |name: &str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
+        let result = match self.provider {
+            Provider::OpenAi => transport::open_voice(consent, setup(prompt), budget, options, || {
+                let key = lookup(KEY_VARIABLE).and_then(credential);
+                missing.set(key.is_none());
+                key
+            }),
+            Provider::Qwen => transport::open_qwen_voice(consent, setup(prompt), budget, options, || {
+                let route = self.qwen(lookup);
+                missing.set(route.is_none());
+                route
+            }),
         };
-        transport::open_voice(consent, setup(prompt), budget, options, resolve).map_err(|fault| {
-            if missing.get() {
-                NO_KEY
-            } else {
-                refusal(fault)
-            }
+        result.map_err(|fault| match (missing.get(), self.provider) {
+            (true, Provider::OpenAi) => NO_KEY,
+            (true, Provider::Qwen) => QWEN_MISSING,
+            _ => refusal(fault),
         })
     }
 }
@@ -251,6 +281,7 @@ impl Studio for Local {
 /// The worker for one opted-in person. `bridge` is the packaged bridge folder and `language` the tag picked in Settings.
 /// `emit` and `on_exit` are called only from the worker's own thread, `on_exit` once.
 pub(crate) fn start(
+    provider: Provider,
     bridge: PathBuf,
     language: Option<String>,
     emit: impl Fn(String) + Send + Sync + 'static,
@@ -261,7 +292,11 @@ pub(crate) fn start(
     // replacements, including a rapid off/on with the same saved profile.
     static RUNNING: std::sync::LazyLock<Arc<AtomicUsize>> = std::sync::LazyLock::new(|| Arc::new(AtomicUsize::new(0)));
     Ok(Box::new(launch(
-        Local { bridge },
+        Local {
+            bridge,
+            provider,
+            workspace: OnceLock::new(),
+        },
         prompt,
         emit,
         on_exit,
@@ -276,6 +311,7 @@ fn launch<S: Studio>(
     on_exit: impl FnOnce() + Send + 'static,
     running: Arc<AtomicUsize>,
 ) -> io::Result<Backend> {
+    let provider = studio.provider();
     let mailbox = Mailbox::default();
     let closed = Arc::new(AtomicBool::new(false));
     let (mail, done) = (mailbox.clone(), closed.clone());
@@ -287,6 +323,7 @@ fn launch<S: Studio>(
         on_exit();
     })?;
     Ok(Backend {
+        provider,
         mailbox,
         closed,
         prompt,
@@ -327,7 +364,7 @@ fn direct<S: Studio>(studio: &Arc<S>, mailbox: &Mailbox, emit: &impl Fn(String),
         match note {
             Note::Control(Control::On(opening)) => {
                 if let Some(ended) = current.take() {
-                    emit(state(false, false, ended.spent, ""));
+                    emit(state(studio.provider(), false, false, ended.spent, ""));
                 }
                 if opening.cancel.is_cancelled() {
                     // Its queued Off/Revoke owns the final notification.
@@ -344,24 +381,24 @@ fn direct<S: Studio>(studio: &Arc<S>, mailbox: &Mailbox, emit: &impl Fn(String),
                     cancel: opening.cancel.clone(),
                     spent: 0.0,
                 });
-                emit(state(true, false, 0.0, CONNECTING));
+                emit(state(studio.provider(), true, false, 0.0, CONNECTING));
                 if !begin(studio, mailbox, running, opening) {
                     current = None;
-                    emit(state(false, false, 0.0, BUSY));
+                    emit(state(studio.provider(), false, false, 0.0, BUSY));
                 }
             }
             Note::Control(Control::Off) => {
                 let spent = current.take().map_or(0.0, |ended| ended.spent);
-                emit(state(false, false, spent, ""));
+                emit(state(studio.provider(), false, false, spent, ""));
             }
             Note::Control(Control::Revoke(reason)) => {
                 if let Some(ended) = current.take() {
-                    emit(state(false, false, ended.spent, reason));
+                    emit(state(studio.provider(), false, false, ended.spent, reason));
                 }
             }
             Note::Control(Control::Refuse(reason)) => {
                 current = None;
-                emit(state(false, false, 0.0, reason));
+                emit(state(studio.provider(), false, false, 0.0, reason));
             }
             Note::Control(Control::Say(line)) => emit(line),
             Note::Event(id, out) => {
@@ -375,13 +412,13 @@ fn direct<S: Studio>(studio: &Arc<S>, mailbox: &Mailbox, emit: &impl Fn(String),
                         reason,
                     } => {
                         live.spent = spent;
-                        emit(state(true, connected, spent, reason));
+                        emit(state(studio.provider(), true, connected, spent, reason));
                     }
                     Out::Say(line) => emit(line),
                     Out::Ended(reason) => {
                         let spent = live.spent;
                         current = None;
-                        emit(state(false, false, spent, reason));
+                        emit(state(studio.provider(), false, false, spent, reason));
                     }
                 }
             }
@@ -441,6 +478,7 @@ struct Live {
 
 /// Core calls this under its own locks: nothing here waits, reads a key or a file, or emits.
 struct Backend {
+    provider: Provider,
     mailbox: Mailbox,
     closed: Arc<AtomicBool>,
     prompt: Option<&'static str>,
@@ -452,13 +490,13 @@ struct Backend {
 
 /// The switch as the overlay sends it: the sound it asks for and the speaker's language, or why it is not taken. A field
 /// this voice does not know, an address or a key among them, refuses the request.
-fn request(msg: &Value) -> Result<(bool, Option<&'static str>), &'static str> {
+fn request(provider: Provider, msg: &Value) -> Result<(bool, Option<&'static str>), &'static str> {
     let fields = msg.as_object().ok_or(UNSUPPORTED)?;
     let (mut sound, mut prompt) = (true, None);
     for (name, value) in fields {
         let known = match name.as_str() {
             "dir" | "type" | "on" => true,
-            "voice_provider" => value == PROVIDER,
+            "voice_provider" => value == provider.id(),
             "voice_sound" => {
                 sound = value.as_bool().ok_or(UNSUPPORTED)?;
                 true
@@ -480,7 +518,7 @@ fn request(msg: &Value) -> Result<(bool, Option<&'static str>), &'static str> {
             return Err(UNSUPPORTED);
         }
     }
-    if msg["on"] != true || msg["voice_provider"] != PROVIDER {
+    if msg["on"] != true || msg["voice_provider"] != provider.id() {
         return Err(UNSUPPORTED);
     }
     Ok((sound, prompt))
@@ -518,7 +556,7 @@ impl Backend {
 
     fn open(&mut self, msg: &Value) -> io::Result<()> {
         self.cancel();
-        let (sound, prompt) = match request(msg) {
+        let (sound, prompt) = match request(self.provider, msg) {
             _ if self.private => return self.control(Control::Refuse(PRIVATE)),
             Err(reason) => return self.control(Control::Refuse(reason)),
             Ok(asked) => asked,

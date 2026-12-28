@@ -326,5 +326,5 @@ fn window_image(line: &str, id: &str, app: &str) -> Option<String> {
     png
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests;

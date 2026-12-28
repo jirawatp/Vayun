@@ -41,6 +41,13 @@ enum Revoke {
 }
 
 impl Worker {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn cloud_bar(&self) -> bool {
+        matches!(self, Self::UiLocal(config)
+            if config.args.get(1).is_some_and(|s| matches!(s.as_str(), "--cloud-bar" | "--realtime-bar"))
+            && crate::native_agent::supports_cloud(config))
+    }
+
     fn local_dry(&self) -> bool {
         matches!(self, Self::UiLocal(config) if config.args.iter().any(|a| a=="--local-dry"))
     }
@@ -78,6 +85,15 @@ fn without_saved_context(line: &str) -> Option<String> {
     Some(command.to_string())
 }
 
+#[cfg(all(windows, feature = "native-runtime"))]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum CloudTurn {
+    #[default]
+    Other,
+    Bar,
+    Revoked,
+}
+
 #[derive(Default)]
 struct Admission {
     task: Option<String>,
@@ -85,6 +101,8 @@ struct Admission {
     local_overlay: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     local_turn: u64,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    cloud_turn: CloudTurn,
     local_dry: bool,
     stop_sent: bool,
     drive: bool,
@@ -127,6 +145,20 @@ fn deferred_mode(command: &serde_json::Value) -> Option<String> {
         next["background"] = background.as_bool()?.into();
     }
     Some(next.to_string())
+}
+
+// Check the original envelope before deferred_mode drops unrelated fields.
+// A mode from MCP, background, steering or an old command is not authority
+// to share a previous bar turn with a provider.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn cloud_act_mode(line: &str) -> Option<&'static str> {
+    let mode = crate::mcp_native::parse_json(line.as_bytes())?;
+    (mode["dir"] == "command"
+        && mode["type"] == "set_mode"
+        && mode["mode"] == "act"
+        && mode.get("background").is_none_or(|v| v == false)
+        && mode.as_object()?.len() == 3 + usize::from(mode.get("background").is_some()))
+    .then_some("act")
 }
 
 pub struct Agent {
@@ -246,6 +278,22 @@ impl Agent {
             }
             return;
         }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if admission.cloud_turn != CloudTurn::Other && kind == "follow_up" {
+            if command["steer"] == true {
+                admission.pending_mode = None;
+                drop(admission);
+                if let Some(task) = command["task"].as_str() {
+                    (self.sink)(
+                        serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
+                    );
+                }
+                return;
+            }
+            if !idle {
+                return;
+            }
+        }
         // A change typed during a run can arrive after its terminal event.
         // It must never select or start a worker, or consume a later set_mode.
         // Let an existing voice bridge settle its pending spoken instruction.
@@ -266,6 +314,11 @@ impl Agent {
             return;
         }
         if idle && self.handoff.is_some() && kind == "set_mode" {
+            #[cfg(all(windows, feature = "native-runtime"))]
+            if admission.cloud_turn != CloudTurn::Other && (remote || cloud_act_mode(line).is_none()) {
+                admission.pending_mode = None;
+                return;
+            }
             admission.pending_mode = deferred_mode(&command);
             return;
         }
@@ -365,13 +418,17 @@ impl Agent {
         .unwrap_or(Worker::Process);
         #[cfg(all(windows, feature = "native-runtime"))]
         let line = if opening {
-            if !matches!(&worker, Worker::UiLocal(config) if crate::native_voice::bar::selected(config)) {
+            let provider = match &worker {
+                Worker::UiLocal(config) => crate::native_voice::bar::provider(config),
+                _ => None,
+            };
+            let Some(provider) = provider else {
                 drop(admission);
                 self.duplex.stop();
-                (self.sink)(r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Choose OpenAI audio only outside Private mode and finish the current task before using voice."}"#.to_owned());
+                (self.sink)(r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Choose OpenAI or Qwen audio only outside Private mode and finish the current task before using voice."}"#.to_owned());
                 return;
-            }
-            crate::native_voice::bar::opening(command["voice_sound"] != false)
+            };
+            provider.opening(command["voice_sound"] != false)
         } else {
             line
         };
@@ -400,6 +457,10 @@ impl Agent {
         // voice is idle. Recheck after selection, including the state lost
         // to a deferred restart. The prior dry task guard below still
         // prevents a recap from spilling into another worker.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let cloud_follow_up = idle && kind == "follow_up" && (admission.cloud_turn != CloudTurn::Other || worker.cloud_bar());
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let cloud_follow_up = false;
         let silent_bar = matches!(&worker, Worker::UiLocal(config)
             if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config)
                 || crate::native_agent::private_bar::requested(config) || crate::native_agent::classic::requested(config));
@@ -425,6 +486,29 @@ impl Agent {
                     .is_some_and(|active| active.is_up() && active.worker == worker))
         {
             worker = Worker::Process;
+        }
+        // A recap can only return to the exact live local worker that owns
+        // the prior turn. Its session independently verifies the done event
+        // and both recap fields. Never fall through to a replacement worker.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if cloud_follow_up && (remote
+            || admission.cloud_turn != CloudTurn::Bar
+            || !admission.local_overlay
+            || admission.stop_sent
+            || !worker.cloud_bar()
+            || admission.pending_mode.as_deref().and_then(cloud_act_mode).is_none()
+            || crate::mcp_native::parse_json(line.as_bytes()).is_none())
+        {
+            admission.pending_mode = None;
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"failed","task":task,
+                    "reason":"Start a new request without the previous cloud turn.","detail":"nothing changed"})
+                    .to_string(),
+                );
+            }
+            return;
         }
         // A stopped overlay can reappear under a new task id. A declined
         // request must never be handed to a process as follow-up context.
@@ -471,6 +555,7 @@ impl Agent {
             #[cfg(all(windows, feature = "native-runtime"))]
             {
                 admission.local_turn = admission.local_turn.wrapping_add(1);
+                admission.cloud_turn = if !remote && worker.cloud_bar() { CloudTurn::Bar } else { CloudTurn::Other };
             }
             admission.task = command["task"].as_str().map(str::to_owned);
             admission.stop_sent = false;
@@ -515,7 +600,7 @@ impl Agent {
             drop(running);
             return self.withdraw();
         }
-        if idle && (route || self.handoff.is_none()) {
+        if idle && !cloud_follow_up && (route || self.handoff.is_none()) {
             if let Err(error) = self.ensure_running(&mut running, worker, || (self.invocation)()) {
                 drop(running);
                 if opening && self.duplex.stop() {
@@ -628,6 +713,13 @@ impl Agent {
         let drive = scope == Revoke::Drive;
         let failure = {
             let mut admission = self.admission.lock().unwrap();
+            #[cfg(all(windows, feature = "native-runtime"))]
+            if admission.cloud_turn == CloudTurn::Bar && matches!(scope, Revoke::Cloud | Revoke::Planners) {
+                // This also covers changes while idle, including a quick
+                // switch back to an identical profile before the next turn.
+                admission.cloud_turn = CloudTurn::Revoked;
+                admission.pending_mode = None;
+            }
             let Some(task) = admission.task.as_deref() else { return };
             if admission.stop_sent || !self.is_busy() {
                 return;
@@ -788,12 +880,12 @@ impl Agent {
             }
         };
         #[cfg(all(windows, feature = "native-runtime"))]
-        if crate::native_voice::bar::selected(invocation) {
+        if let Some(provider) = crate::native_voice::bar::provider(invocation) {
             if !matches!(worker, Worker::UiLocal(_)) || !self.duplex.requested_or_active() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
             let backend = crate::native_voice::cloud::start(
-                invocation.cwd.clone(), invocation.env.first().map(|(_, value)| value.clone()), on_line, on_exit,
+                provider, invocation.cwd.clone(), invocation.env.first().map(|(_, value)| value.clone()), on_line, on_exit,
             )?;
             return Ok(Running { backend, worker, alive, listens: false });
         }
@@ -1087,7 +1179,7 @@ mod handoff_tests {
         let select = move |cmd: &Value, _: Option<&str>| {
             bar::select(std::path::Path::new("absent-test-runtime"), &settings, cmd, false)
         };
-        let on = bar::opening(false);
+        let on = bar::Provider::OpenAi.opening(false);
         let config = select(&serde_json::from_str(on).unwrap(), None).unwrap();
         let (agent, events) = test_agent(|| panic!("voice cannot use a process"));
         let agent = agent.with_overlay(select);
@@ -1145,6 +1237,89 @@ mod handoff_tests {
         agent.cancel_cloud();
         assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
         assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn cloud_recap_stays_on_the_admitted_bar_mailbox_and_never_restarts_it() {
+        const ACT: &str = r#"{"dir":"command","type":"set_mode","mode":"act"}"#;
+        let mut config = cloud();
+        config.args[1] = "--cloud-bar".into();
+        let selected = config.clone();
+        let (agent, events) = test_agent(|| panic!("no process fallback"));
+        let agent = agent.with_handoff(|_| None).with_overlay(move |cmd, _| {
+            let mut worker = selected.clone();
+            if cmd["text"] == "switch" {
+                worker.env[1].1 = "another-model".into();
+            }
+            Some(worker)
+        });
+        let commands = active(&agent, Worker::UiLocal(config), 4);
+        let ended = || agent.tracker.lock().unwrap().received(r#"{"type":"done","task":"current"}"#);
+        let first = json!({"dir":"command","type":"start","mode":"act","task":"current",
+            "text":"Read Notes","ui":["confirm_picture"]});
+        let recap = json!({"dir":"command","type":"follow_up","task":"current","text":"What next?",
+            "previous_request":"Read Notes","previous_summary":"Ready","ui":["confirm_picture"]});
+        let follow = recap.to_string();
+        ended();
+        // Even an identical running configuration is insufficient without
+        // the originating local request.
+        agent.send(ACT);
+        agent.send(&follow);
+        expect(&events, "current", "failed");
+        agent.send(&first.to_string());
+        assert_eq!(commands.try_recv().unwrap(), first);
+        let mut steer = recap.clone();
+        steer["steer"] = json!(true);
+        agent.send(&steer.to_string());
+        assert_eq!(events.try_recv().unwrap()["state"], "not_taken");
+        assert!(agent.is_busy() && commands.try_recv().is_err());
+        ended();
+        for mode in [
+            r#"{"dir":"command","type":"set_mode","mode":"act","extra":true}"#,
+            r#"{"dir":"command","type":"set_mode","mode":"act","background":true}"#,
+            r#"{"dir":"command","type":"set_mode","mode":"guide","mode":"act"}"#,
+        ] {
+            agent.send(mode);
+            agent.send(&follow);
+            expect(&events, "current", "failed");
+        }
+        agent.send_remote(ACT);
+        agent.send(&follow);
+        expect(&events, "current", "failed");
+        agent.send(ACT);
+        agent.send_remote(&follow);
+        expect(&events, "current", "failed");
+        agent.send(ACT);
+        agent.send(&steer.to_string());
+        assert_eq!(events.try_recv().unwrap()["state"], "not_taken");
+        agent.send(&follow);
+        expect(&events, "current", "failed");
+        for (key, value) in [("task", "other"), ("text", "switch")] {
+            let mut other = recap.clone();
+            other[key] = json!(value);
+            agent.send(ACT);
+            agent.send(&other.to_string());
+            expect(&events, other["task"].as_str().unwrap(), "failed");
+        }
+        assert!(!agent.is_busy() && commands.try_recv().is_err());
+        agent.send(ACT);
+        agent.send(&follow);
+        assert_eq!(commands.try_recv().unwrap()["type"], "set_mode");
+        assert_eq!(commands.try_recv().unwrap(), recap);
+        ended();
+        agent.send(&follow);
+        expect(&events, "current", "failed");
+        agent.cancel_planner();
+        agent.send(ACT);
+        agent.send(&follow);
+        expect(&events, "current", "failed");
+        assert!(!agent.is_busy() && commands.try_recv().is_err());
+        agent.restart();
+        agent.send(ACT);
+        agent.send(&follow);
+        expect(&events, "current", "failed");
+        assert!(agent.running.lock().unwrap().is_none());
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]

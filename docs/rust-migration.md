@@ -196,6 +196,13 @@ The worker drops the planner, keeps its original deadline and returns the
 result to the person. An explicit `/locate` request remains local from the
 start and is refused at MCP admission before the overlay can offer Retry.
 
+An independent [continuation](../src-tauri/src/native_agent/session/locator/continuation.rs)
+for longer local tasks holds the planner until the person approves
+sharing a possible position. The estimate is included once, under the
+same time and turn limits. Only a final answer or a read proposal for
+that same application can follow it. Any later input needs a new approved
+read and the normal action review. No watch or click uses this path.
+
 The separate [watch option](local-model.md#repeated-clicks-in-the-native-windows-build)
 binds a typed request or first-turn local proposal to one terminal task.
 Three confirmations cover local processing, capture and bounded input.
@@ -235,7 +242,7 @@ and CPU measurements regressed, so this payload remains unqualified.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry tasks. Other local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
-| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only OpenAI conversations. The compatibility session still connects the other voice providers and handles spoken desktop requests. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only OpenAI and Qwen conversations. The compatibility session still connects the other voice providers and handles spoken desktop requests. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
 ### What still requires Python on Windows
@@ -310,7 +317,7 @@ Each worker checks cancellation again before using a result.
 
 - A fresh typed foreground Act task can use the saved Qwen Omni task model
   with pause on input enabled. Leave the visual override unset. No demo,
-  voice, early start, background input, Private mode, follow-up or MCP task
+  voice, early start, background input, Private mode or MCP task
   can select this worker. Only after local approval does the planner resolve
   DashScope credentials and use the workspace in `DASHSCOPE_REGION` and
   `DASHSCOPE_WORKSPACE_ID`. It sends text only and starts a fresh connection
@@ -334,15 +341,22 @@ Each worker checks cancellation again before using a result.
   response identifier and usable token counts. Missing or unparseable
   usage closes the conversation. Prices are snapshots from the compatibility
   worker. The caller must apply the same budget throughout the task.
+- After a completed task the same bar worker can accept one typed
+  follow-up in foreground Act. It verifies a digest of its last completed
+  request, summary, task ID, provider and model. Context transfer needs
+  fresh approval. This applies to the native hosted text bar and Qwen
+  Omni. It never admits MCP origin, interrupted tasks or a different worker.
 - The [offline transport checks](../qa/windows-runtime/migration-11.md)
   use synthetic frames. Live interoperability is unverified. OpenAI voice
   has an explicit library constructor that checks consent and budget before
   credential resolution.
 - The [native Windows voice worker](../src-tauri/src/native_voice/cloud.rs)
-  links OpenAI Realtime to the existing Duplex microphone and speaker.
+  links OpenAI Realtime and Qwen to the existing Duplex microphone and
+  speaker. DashScope receives 16 kHz input and returns 24 kHz audio.
+  Its workspace is pinned across reconnects.
   It uses Silero for speech boundaries and the shared hourly spending
   ledger. An idle personal bar can request audio after the user selects
-  OpenAI. The task planner, screen sharing, spoken approvals and other
+  OpenAI or Qwen. The task planner, screen sharing, spoken approvals and other
   voice providers remain outside this worker. See [privacy](privacy.md#native-windows-development-package)
   for consent, data transmission and costs.
 
@@ -503,7 +517,7 @@ A Windows checkout with a `.venv` now checks the interpreter path and
 standard package directories there. Even a broken virtual environment
 takes precedence over the bundle. This is a metadata check, not an
 import test. Other platforms retain the original setup. The Windows native build
-checks the Silero model separately for OpenAI audio. Local dictation
+checks the Silero model separately for OpenAI and Qwen audio. Local dictation
 and pause words still require the full local model set.
 
 In the Windows package, Rust checks the task provider and model, compares

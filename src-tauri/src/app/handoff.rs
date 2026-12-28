@@ -441,6 +441,22 @@ fn visual_request(command: &Value, pending_mode: Option<&str>, live_voice: bool)
     pending_mode.is_none() && !live_voice && crate::native_agent::visual_start(command)
 }
 
+// Validate Core's language marker before checking either grammar. A recap
+// requires a fresh foreground Act selection. Agent and the worker still hold
+// the identity and completion evidence, never the page or its settings.
+fn cloud_bar_request(settings: &Settings, command: &Value, pending: Option<&str>) -> bool {
+    let Some(plain) = crate::native_agent::reply::request(settings.language, command) else {
+        return false;
+    };
+    match pending {
+        None => crate::native_agent::visual_start(&plain),
+        #[cfg(all(windows, feature = "native-runtime"))]
+        Some(line) => crate::native_agent::bar_follow_up(&plain, crate::agent::cloud_act_mode(line)),
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        Some(_) => false,
+    }
+}
+
 // A follow-up has no mode field. Only the immediately preceding set_mode
 // can supply it. Agent also requires the same task and local worker.
 fn local_follow_up(

@@ -1,16 +1,21 @@
-//! Terminal image searches. Single and repeated clicks have independent
+//! Local image searches. Single and repeated clicks have independent
 //! opt-ins and their own approval states. Neither returns to the planner.
 mod click;
+mod continuation;
 mod watch;
 use super::*;
 use crate::native_agent::locator::{self as local, Request};
 
 pub(super) enum Stage {
+    Continue(Box<continuation::Step>),
     Process(Request),
     Capture(Request),
     Single(click::Step),
     Watch(Box<watch::Step>),
 }
+
+#[cfg(test)]
+pub(super) type PositionFixture = fn(&Request, &AtomicBool) -> Result<[i32; 2], &'static str>;
 
 #[cfg(test)]
 pub(super) type Fixture = fn(&Request, &AtomicBool) -> Result<String, &'static str>;
@@ -36,7 +41,7 @@ impl<F: Fn(String)> Engine<F> {
         !self.locator_click && !self.locator_watch && self.planner_locator && self.initial_visual_task(task)
     }
 
-    pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request) -> bool {
+    pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request, continuing: bool) -> bool {
         let Route::Model(planner) = &task.route else {
             self.end(task, RESTRICTED);
             return false;
@@ -55,10 +60,14 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, RESTRICTED);
             return false;
         }
-        // The planner is dropped before either approval. No output or
-        // declined decision can then restart it or request an action.
         self.desktop = None;
-        task.route = Route::Locator(Some(deadline));
+        let old = std::mem::replace(&mut task.route, Route::Locator(Some(deadline)));
+        if continuing && query.watch.is_none() {
+            let Route::Model(planner) = old else { unreachable!() };
+            return self.begin_continuation(task, planner, query);
+        }
+        // A terminal search or watch never preserves the planner.
+        drop(old);
         if query.watch.is_some() {
             return self.begin_watch(task, query);
         }
@@ -188,6 +197,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.simple(&task, "thinking");
         match stage {
+            Stage::Continue(step) => self.continue_search(task, *step, issued, deadline, cancelled),
             Stage::Watch(step) => self.watch_command(task, *step, issued, deadline, cancelled),
             Stage::Single(step) => self.click_command(task, step, issued, deadline, cancelled),
             Stage::Process(request) => {
@@ -243,6 +253,7 @@ impl<F: Fn(String)> Engine<F> {
 
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests {
+    mod continuation;
     use super::*;
     use crate::native_agent::Message;
     use std::{cell::RefCell, rc::Rc};
