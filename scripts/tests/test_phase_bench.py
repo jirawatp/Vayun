@@ -251,7 +251,8 @@ class Session(unittest.TestCase):
                 await asyncio.sleep(0)  # Ending the programs takes a moment, and the kit has to wait for it.
                 ended.append(True)
 
-        with patch.object(kit, "WATCH_S", 0.01), patch.object(Computer, "headroom", side_effect=[None, Refused("Low")]):
+        with (patch.object(kit, "WATCH_S", 0.01), patch.object(kit, "RUN_LIMIT_S", 2),
+              patch.object(Computer, "headroom", side_effect=[None, Refused("Low")])):
             with self.assertRaises(Refused):
                 self.run_session(["mcp-drive"], measure=long)
         self.assertEqual(ended, [True])
