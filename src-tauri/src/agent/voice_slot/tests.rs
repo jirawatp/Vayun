@@ -235,7 +235,11 @@ fn neither_worker_ends_the_other() {
         .backend
         .send("no command");
     assert!(broken.is_err());
-    let failed = bench.next();
+    // A touch on this computer pauses the real worker in between.
+    let mut failed = bench.next();
+    if failed["type"] == "paused" {
+        failed = bench.next();
+    }
     assert_eq!((&failed["type"], &failed["task"]), (&json!("failed"), &json!("two")));
     bench.quiet();
     assert!(bench.agent.voice.is_up() && !bench.agent.is_busy());

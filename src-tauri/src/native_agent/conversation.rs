@@ -208,7 +208,7 @@ impl Seat {
 /// Whether a new worker with this launch can go on from the bar's last turn.
 /// Core asks this before it refuses a follow-up on a changed model or mode.
 /// The worker checks it again and asks the person first.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) fn remembers(launch: &Invocation, command: &Value) -> bool {
     can_go_on(&SHARED, launch, command)
 }
@@ -221,7 +221,7 @@ fn can_go_on(shelf: &Shelf, launch: &Invocation, command: &Value) -> bool {
 }
 
 /// As if a worker with this launch had finished the turn.
-#[cfg(test)]
+#[cfg(all(test, windows, feature = "native-runtime"))]
 pub(crate) fn finished(launch: &Invocation, task: &str, mode: &str, request: &str, summary: &str) {
     Seat::shared().keep(launch, task, Vec::new(), Exchange::new(mode, request, summary, &[]));
 }
