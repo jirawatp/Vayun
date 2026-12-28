@@ -4,6 +4,14 @@
 
 ## Try full-duplex voice (experimental)
 
+> In the isolated Windows x64 `native-runtime` development build, Gemini
+> Live, GPT Realtime and Qwen support conversation only. Select a voice,
+> disable picture sharing and spoken approvals, then turn on Cloud voice
+> on the idle bar. Starting a desktop task ends the conversation. The
+> [native package](privacy.md#native-windows-development-package) uses a
+> local speech detector and the shared hourly cost estimate. The task
+> controls below still require the compatibility worker.
+
 > **Preview.** Cloud voice and voice approval both start off. Adding a key does not turn either on.
 > A voice you explicitly left on can [start again](privacy.md#cloud-voice) when the bar opens.
 

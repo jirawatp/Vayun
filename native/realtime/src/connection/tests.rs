@@ -438,6 +438,172 @@ fn small_refusals_send_nothing_and_keep_the_session() {
     assert!(connection.is_open());
 }
 
+fn gemini_voice(budget: f64) -> (Harness, VoiceConnection<Mock>) {
+    let (harness, mock, options) = Harness::new(Endpoint::gemini());
+    harness.push(json!({"setupComplete": {}}));
+    let budget = Budget::new(budget);
+    let opened = VoiceConnection::open_gemini(mock, VOICE_ON, setup(), budget, options);
+    (harness, opened.unwrap())
+}
+
+/// Gemini's messages have no type: the name of each one's only field, or of the realtime input in it.
+fn gemini_sent(harness: &Harness) -> Vec<String> {
+    let state = harness.state.lock().unwrap();
+    let only = |value: &Value| value.as_object().unwrap().keys().next().unwrap().clone();
+    let messages = state.sent.iter().map(|text| {
+        let message: Value = serde_json::from_str(text).unwrap();
+        match only(&message).as_str() {
+            "realtimeInput" => only(&message["realtimeInput"]),
+            name => name.to_owned(),
+        }
+    });
+    messages.collect()
+}
+
+fn gemini_done() -> Value {
+    json!({"serverContent": {"turnComplete": true},
+           "usageMetadata": {"promptTokenCount": 10, "responseTokenCount": 2}})
+}
+
+#[test]
+fn a_gemini_question_goes_up_and_only_its_owed_reply_comes_back_as_audio() {
+    let (harness, mut connection) = gemini_voice(1.0);
+    assert_eq!(gemini_sent(&harness), ["setup"]);
+    say(&mut connection);
+    let said = ["setup", "activityStart", "audio", "activityEnd"];
+    assert_eq!(gemini_sent(&harness), said);
+    harness.push(json!({"voiceActivity": {"type": "ACTIVITY_START"}}));
+    harness.push(json!({"serverContent": {"inputTranscription": {"text": "why"}}}));
+    harness.push(json!({"toolCall": {"functionCalls": [
+        {"id": "c1", "name": "intent", "args": {"kind": "question", "evidence": "why"}}]}}));
+    let events = connection.pump().unwrap();
+    assert_eq!(names(&events), ["progress", "heard", "call"]);
+    connection.respond("c1", "answer it").unwrap();
+    assert_eq!(gemini_sent(&harness).last().unwrap(), "toolResponse");
+    harness.push(gemini_done());
+    harness.push(json!({"serverContent": {"modelTurn": {"parts": [
+        {"inlineData": {"mimeType": "audio/pcm;rate=24000", "data": "AQACAA=="}}]}}}));
+    harness.push(gemini_done());
+    let events = connection.pump().unwrap();
+    assert_eq!(names(&events), ["usage", "done", "audio", "usage", "done"]);
+    assert_eq!(events[2], LiveEvent::Audio(vec![1, 0, 2, 0]));
+    let expected = 2.0 * (10.0 * 3.0 + 2.0 * 12.0) / 1e6;
+    assert!((connection.budget().spent() - expected).abs() < 1e-12);
+    assert!(connection.keep_alive_after() < voice::KEEP_ALIVE);
+}
+
+#[test]
+fn gemini_and_the_other_services_never_share_a_connection() {
+    for reached in [Endpoint::openai(), qwen_endpoint()] {
+        let (harness, mock, options) = Harness::new(reached);
+        let budget = Budget::new(1.0);
+        let fault = VoiceConnection::open_gemini(mock, VOICE_ON, setup(), budget, options).err();
+        assert_eq!(fault, Some(ConnFault::WrongEndpoint));
+        assert!(harness.closed() && gemini_sent(&harness).is_empty());
+    }
+    let (harness, mock, options) = Harness::new(Endpoint::gemini());
+    let fault = VoiceConnection::open(mock, VOICE_ON, setup(), Budget::new(1.0), options).err();
+    assert_eq!(fault, Some(ConnFault::WrongEndpoint));
+    assert!(harness.closed() && gemini_sent(&harness).is_empty());
+    let (_, opened) = open_qwen(Endpoint::gemini(), &Endpoint::gemini(), VOICE_ON, 1.0);
+    assert_eq!(opened.err(), Some(ConnFault::WrongEndpoint));
+    let (_, mock, options) = Harness::new(Endpoint::gemini());
+    let fault = BrainConnection::open(mock, Provider::OpenAi, "x", &[], options).err();
+    assert_eq!(fault, Some(ConnFault::WrongEndpoint), "no task model");
+    let endpoint = Endpoint::gemini();
+    assert_eq!(endpoint.host(), "generativelanguage.googleapis.com");
+    assert!(!endpoint.path().contains(['?', '=']), "no key in it");
+}
+
+#[test]
+fn gemini_is_told_nothing_but_speech() {
+    let (harness, mut connection) = gemini_voice(1.0);
+    connection.set_task(Some(TaskView {
+        running: true,
+        question: Some("allow?".into()),
+        ..TaskView::default()
+    }));
+    connection.speech_start().unwrap();
+    connection.audio(&[1; 640]).unwrap();
+    assert!(connection.context("saved text").unwrap().is_empty());
+    assert!(connection.note("status").unwrap().is_empty());
+    let picture = connection.frame(&[0xFF, 0xD8, 0xFF]).unwrap();
+    assert!(picture.is_empty());
+    let sent = gemini_sent(&harness);
+    assert_eq!(sent, ["setup", "activityStart", "audio"]);
+    for consent in [
+        Consent::default(),
+        Consent {
+            cloud_voice: true,
+            screen: true,
+        },
+    ] {
+        let (harness, mock, options) = Harness::new(Endpoint::gemini());
+        let budget = Budget::new(1.0);
+        assert!(VoiceConnection::open_gemini(mock, consent, setup(), budget, options).is_err());
+        assert!(harness.closed() && gemini_sent(&harness).is_empty());
+    }
+}
+
+#[test]
+fn gemini_stops_at_the_cap_on_cancellation_and_on_frames_that_are_not_strict_objects() {
+    let (harness, mut connection) = gemini_voice(0.000_01);
+    say(&mut connection);
+    harness.push(gemini_done());
+    assert_eq!(connection.pump().err(), Some(ConnFault::Capped));
+    assert!(harness.closed() && connection.budget().exhausted());
+
+    let (harness, mut connection) = gemini_voice(1.0);
+    connection.speech_start().unwrap();
+    harness.cancel.cancel();
+    let fault = connection.audio(&[1; 640]).err();
+    assert_eq!(fault, Some(ConnFault::Cancelled));
+    assert_eq!(gemini_sent(&harness), ["setup", "activityStart"]);
+
+    let large = format!(r#"{{"pad":"{}"}}"#, "a".repeat(MAX_FRAME));
+    for raw in ["no", "[1]", "7", r#"{"goAway":{},"goAway":{}}"#, &large] {
+        let (harness, mut connection) = gemini_voice(1.0);
+        harness.push_raw(raw);
+        let fault = connection.pump().unwrap_err();
+        assert!(matches!(fault, ConnFault::Malformed | ConnFault::TooLarge));
+        assert!(harness.closed());
+    }
+}
+
+#[test]
+fn a_gemini_noise_ends_by_its_timer_and_go_away_asks_for_a_new_connection() {
+    let (harness, mut connection) = gemini_voice(1.0);
+    say(&mut connection);
+    assert!(connection.pump().unwrap().is_empty());
+    harness.advance(voice::gemini::UNHEARD_WAIT);
+    let events = connection.pump().unwrap();
+    assert_eq!(names(&events), ["progress", "usage", "done"]);
+    assert_eq!(events[0], LiveEvent::Progress(Progress::NoSpeech));
+    assert!(connection.next_deadline().is_none() && !connection.renew_due());
+    harness.push(json!({"goAway": {"timeLeft": "50s"}}));
+    assert_eq!(names(&connection.pump().unwrap()), ["going"]);
+    assert!(connection.renew_due());
+}
+
+#[test]
+fn a_gemini_setup_that_is_refused_or_silent_is_not_retried() {
+    let (harness, mock, options) = Harness::new(Endpoint::gemini());
+    let refused = Err(TransportFault::Refused);
+    harness.state.lock().unwrap().incoming.push_back(refused);
+    let budget = Budget::new(1.0);
+    let fault = VoiceConnection::open_gemini(mock, VOICE_ON, setup(), budget, options).err();
+    let refused = ConnFault::Transport(TransportFault::Refused);
+    assert_eq!(fault, Some(refused));
+    assert_eq!(gemini_sent(&harness), ["setup"]);
+
+    let (harness, mock, options) = Harness::new(Endpoint::gemini());
+    harness.push(json!({"type": "session.updated"}));
+    let budget = Budget::new(1.0);
+    let fault = VoiceConnection::open_gemini(mock, VOICE_ON, setup(), budget, options).err();
+    assert_eq!(fault, Some(ConnFault::SetupTimedOut));
+    assert!(harness.closed());
+}
+
 fn open_qwen(
     reached: Endpoint,
     expected: &Endpoint,

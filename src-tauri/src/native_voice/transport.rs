@@ -1,11 +1,13 @@
-//! A blocking secure WebSocket over WinHTTP for the two known realtime endpoints
-//! ([`Endpoint::openai`], [`Endpoint::qwen`]); nothing else can be reached through it.
+//! A blocking secure WebSocket over WinHTTP for the three known realtime services
+//! ([`Endpoint::openai`], [`Endpoint::qwen`], [`Endpoint::gemini`]); nothing else can be reached through it.
 //!
 //! * TLS on port 443 with the system's defaults: certificate checks and protocol versions are not touched.
 //! * Redirects are never followed (policy and feature both off), so the key goes only to the known host; a redirect
 //!   answer fails the connect. Cookies and automatic Windows authentication are off, so no local credential is sent.
-//! * The key is sent only in the upgrade's `Authorization` header and the header buffer is overwritten after.
-//! * WinHTTP uses per-operation timeouts. Messages must be bounded, strict UTF-8 text.
+//! * The key is sent only in the upgrade's `Authorization` header, or Gemini's `x-goog-api-key`, never in an address,
+//!   and the header buffer is overwritten after.
+//! * WinHTTP uses per-operation timeouts. Messages must be bounded, strict UTF-8 text. Only Gemini may send that text
+//!   in binary messages, as it does.
 //! * Faults are kinds only: no system error, response text or key is kept or logged. Nothing is retried.
 //!
 //! One reader thread owns the receives so [`Transport::recv`] can honour its deadline; WinHTTP allows one send and
@@ -20,8 +22,9 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketCompleteUpgrade, WinHttpWebSocketReceive,
-    WinHttpWebSocketSend, WinHttpWebSocketShutdown, WINHTTP_ACCESS_TYPE_NO_PROXY as ACCESS_TYPE_NO_PROXY,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketCompleteUpgrade,
+    WinHttpWebSocketQueryCloseStatus, WinHttpWebSocketReceive, WinHttpWebSocketSend, WinHttpWebSocketShutdown,
+    WINHTTP_ACCESS_TYPE_NO_PROXY as ACCESS_TYPE_NO_PROXY,
     WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH as AUTOLOGON_SECURITY_LEVEL_HIGH,
     WINHTTP_DISABLE_AUTHENTICATION as DISABLE_AUTHENTICATION, WINHTTP_DISABLE_COOKIES as DISABLE_COOKIES,
     WINHTTP_DISABLE_REDIRECTS as DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE as FLAG_SECURE,
@@ -38,8 +41,10 @@ use windows_sys::Win32::Networking::WinHttp::{
 };
 
 use super::realtime::{
-    connection::{ConnFault, Credential, Endpoint, Options, Transport, TransportFault, VoiceConnection, MAX_FRAME},
-    voice::{Consent, Fault, Setup},
+    connection::{
+        ConnFault, Credential, Endpoint, Options, Service, Transport, TransportFault, VoiceConnection, MAX_FRAME,
+    },
+    voice::{gemini, Consent, Fault, Setup},
     wire::Budget,
 };
 
@@ -204,6 +209,45 @@ pub(super) fn open_qwen_voice(
     VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options)
 }
 
+/// Gemini Live, audio only and always the one model whose prices are known. `model` is what the person's environment
+/// names, if anything: another one is refused before a key is read, a socket opened or a word sent.
+pub(super) fn open_gemini_voice(
+    model: Option<&str>,
+    consent: Consent,
+    setup: Setup,
+    budget: Budget,
+    options: Options,
+    resolve: impl FnOnce() -> Option<Credential>,
+) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
+    if consent.screen {
+        return Err(ConnFault::Voice(Fault::AudioOnly));
+    }
+    if gemini::model(model).is_none() {
+        return Err(ConnFault::Voice(Fault::UnpricedModel));
+    }
+    let deadline = voice_deadline(consent, &budget, &options)?;
+    let key = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
+    let socket = connect(&Endpoint::gemini(), &key, deadline, &|| options.cancel.is_cancelled())
+        .map_err(ConnFault::Transport)?;
+    drop(key);
+    VoiceConnection::open_gemini(socket, consent, setup, budget, options)
+}
+
+/// The one header that carries the key. It is written into a buffer of its final size, so that overwriting it after the
+/// send leaves no earlier copy behind.
+fn key_header(service: Service, credential: &Credential) -> Vec<u16> {
+    let name = match service {
+        Service::Gemini => "x-goog-api-key: ",
+        Service::OpenAi | Service::Qwen(_) => "Authorization: Bearer ",
+    };
+    let parts = [name, credential.secret(), "\r\n"];
+    let mut header = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
+    for part in parts {
+        header.extend(part.encode_utf16());
+    }
+    header
+}
+
 /// Opens the WebSocket to `endpoint` with the key the app authorized for it. Call only after the person's consent
 /// and the app's gate; nothing here reads settings or keys.
 pub(crate) fn connect(
@@ -278,11 +322,7 @@ pub(crate) fn connect(
     }
 
     check()?;
-    let mut header: Vec<u16> = "Authorization: Bearer "
-        .encode_utf16()
-        .chain(credential.secret().encode_utf16())
-        .chain("\r\n".encode_utf16())
-        .collect();
+    let mut header = key_header(endpoint.service(), credential);
     let length = u32::try_from(header.len()).map_err(|_| TransportFault::Failed)?;
     // SAFETY: an open request handle; the header buffer is live for the call and its length is given in u16 units.
     let sent = check().map(|()| unsafe { WinHttpSendRequest(request.0, header.as_ptr(), length, null(), 0, 0, 0) });
@@ -333,9 +373,10 @@ pub(crate) fn connect(
     let (tx, rx) = mpsc::sync_channel(QUEUE);
     let stopping = Arc::new(AtomicBool::new(false));
     let reader = (socket.clone(), stopping.clone());
+    let binary = endpoint.service() == Service::Gemini;
     std::thread::Builder::new()
         .name("vayun-realtime-recv".into())
-        .spawn(move || read(&reader.0, &reader.1, &tx, MAX_FRAME))
+        .spawn(move || read(&reader.0, &reader.1, &tx, MAX_FRAME, binary))
         .map_err(|_| TransportFault::Failed)?;
     Ok(WinHttpSocket {
         endpoint: endpoint.clone(),
@@ -347,10 +388,85 @@ pub(crate) fn connect(
     })
 }
 
+/// One message as its pieces arrive: bounded, strict UTF-8.
+struct Assembly {
+    bytes: Vec<u8>,
+    /// Whether the pieces so far are binary ones; None between messages.
+    binary: Option<bool>,
+    max: usize,
+    /// Gemini sends its JSON in binary messages. From any other service they are refused.
+    takes_binary: bool,
+}
+
+impl Assembly {
+    fn new(max: usize, takes_binary: bool) -> Self {
+        Self {
+            bytes: Vec::new(),
+            binary: None,
+            max,
+            takes_binary,
+        }
+    }
+
+    /// The whole text once its last piece is here.
+    fn take(&mut self, kind: WINHTTP_WEB_SOCKET_BUFFER_TYPE, got: &[u8]) -> Result<Option<String>, TransportFault> {
+        let (binary, last) = match kind {
+            UTF8_FRAGMENT => (false, false),
+            UTF8_MESSAGE => (false, true),
+            BINARY_FRAGMENT if self.takes_binary => (true, false),
+            BINARY_MESSAGE if self.takes_binary => (true, true),
+            BINARY_FRAGMENT | BINARY_MESSAGE => return Err(TransportFault::NotText),
+            CLOSE => return Err(TransportFault::Closed),
+            _ => return Err(TransportFault::Failed),
+        };
+        if *self.binary.get_or_insert(binary) != binary {
+            return Err(TransportFault::NotText);
+        }
+        if self.bytes.len() + got.len() > self.max {
+            return Err(TransportFault::TooLarge);
+        }
+        self.bytes.extend_from_slice(got);
+        if !last {
+            return Ok(None);
+        }
+        self.binary = None;
+        String::from_utf8(std::mem::take(&mut self.bytes))
+            .map(Some)
+            .map_err(|_| TransportFault::NotText)
+    }
+}
+
+/// How a close is told apart on Gemini, which answers the upgrade first and judges the key and the setup after: a value
+/// it does not take (1007), or a key or model that may not be used (1008).
+fn refuses(status: u16) -> bool {
+    matches!(status, 1007 | 1008)
+}
+
+/// Whether the server closed because it refused the session. The reason it gave is overwritten unread.
+fn closed_as_refused(socket: &Socket) -> bool {
+    let mut status: u16 = 0;
+    let mut reason = [0u8; 123]; // the most a close frame can carry
+    let mut length: u32 = 0;
+    // SAFETY: the WebSocket handle stays open while `socket` is referenced, and its receive just returned the close; the
+    // buffers are live and writable, the reason's for its stated length.
+    let error = unsafe {
+        WinHttpWebSocketQueryCloseStatus(
+            socket.socket.0,
+            &mut status,
+            reason.as_mut_ptr().cast(),
+            reason.len() as u32,
+            &mut length,
+        )
+    };
+    reason.fill(0);
+    std::hint::black_box(&reason);
+    error == 0 && refuses(status)
+}
+
 /// The reader thread: whole, bounded, strict UTF-8 messages to the owner until the first fault or close.
-fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, max: usize) {
+fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, max: usize, takes_binary: bool) {
     let mut chunk = vec![0u8; CHUNK];
-    let mut message = Vec::new();
+    let mut message = Assembly::new(max, takes_binary);
     while !stopping.load(Ordering::Acquire) {
         let mut read: u32 = 0;
         let mut kind: WINHTTP_WEB_SOCKET_BUFFER_TYPE = CLOSE;
@@ -366,38 +482,29 @@ fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, 
             )
         };
         if stopping.load(Ordering::Acquire) {
-            message.fill(0);
+            message.bytes.fill(0);
             return;
         }
         let fault = if error != 0 {
             Some(TransportFault::Failed)
         } else {
             let got = (read as usize).min(CHUNK);
-            match kind {
-                UTF8_FRAGMENT | UTF8_MESSAGE if message.len() + got > max => Some(TransportFault::TooLarge),
-                UTF8_FRAGMENT => {
-                    message.extend_from_slice(&chunk[..got]);
+            match message.take(kind, &chunk[..got]) {
+                Ok(None) => None,
+                Ok(Some(text)) => {
+                    if tx.send(Ok(text)).is_err() {
+                        return; // the owner is gone
+                    }
                     None
                 }
-                UTF8_MESSAGE => {
-                    message.extend_from_slice(&chunk[..got]);
-                    match String::from_utf8(std::mem::take(&mut message)) {
-                        Ok(text) => {
-                            if tx.send(Ok(text)).is_err() {
-                                return; // the owner is gone
-                            }
-                            None
-                        }
-                        Err(_) => Some(TransportFault::NotText),
-                    }
+                Err(TransportFault::Closed) if takes_binary && closed_as_refused(socket) => {
+                    Some(TransportFault::Refused)
                 }
-                BINARY_MESSAGE | BINARY_FRAGMENT => Some(TransportFault::NotText),
-                CLOSE => Some(TransportFault::Closed),
-                _ => Some(TransportFault::Failed),
+                Err(fault) => Some(fault),
             }
         };
         if let Some(fault) = fault {
-            message.fill(0);
+            message.bytes.fill(0);
             let _ = tx.send(Err(fault));
             return;
         }
@@ -543,6 +650,75 @@ mod tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn gemini_never_looks_up_a_key_for_another_model_a_shared_screen_or_a_closed_gate() {
+        use super::super::realtime::connection::Cancel;
+        for (model, cloud_voice, screen, cap, stopped) in [
+            (Some("another-model"), true, false, 1.0, false),
+            (None, false, false, 1.0, false),
+            (None, true, true, 1.0, false),
+            (None, true, false, 0.0, false),
+            (Some(gemini::MODEL), true, false, 1.0, true),
+        ] {
+            let cancel = Cancel::default();
+            if stopped {
+                cancel.cancel();
+            }
+            let setup = Setup {
+                instructions: String::new(),
+                tools: vec![],
+                language_prompt: None,
+                task: None,
+            };
+            let consent = Consent { cloud_voice, screen };
+            let options = Options::new(cancel);
+            let opened = open_gemini_voice(model, consent, setup, Budget::new(cap), options, || {
+                panic!("no key lookup")
+            });
+            assert!(opened.is_err());
+        }
+    }
+
+    #[test]
+    fn the_key_goes_only_into_the_header_of_its_own_service() {
+        let secret = "x".repeat(16);
+        let key = Credential::new(secret.clone()).unwrap();
+        let sent = |service| String::from_utf16(&key_header(service, &key)).unwrap();
+        assert_eq!(sent(Service::Gemini), format!("x-goog-api-key: {secret}\r\n"));
+        assert_eq!(sent(Service::OpenAi), format!("Authorization: Bearer {secret}\r\n"));
+        let header = key_header(Service::Gemini, &key);
+        assert_eq!(header.capacity(), header.len(), "no copy was left behind as it grew");
+        assert!(!Endpoint::gemini().path().contains(['?', '=']));
+    }
+
+    #[test]
+    fn only_gemini_may_send_its_text_in_binary_messages_and_never_mixed() {
+        let mut gemini = Assembly::new(8, true);
+        assert_eq!(gemini.take(BINARY_FRAGMENT, "{\"é".as_bytes().split_at(3).0), Ok(None));
+        assert_eq!(
+            gemini.take(BINARY_MESSAGE, &"é\":1}".as_bytes()[1..]),
+            Ok(Some("{\"é\":1}".into()))
+        );
+        assert_eq!(gemini.take(UTF8_MESSAGE, b"{}"), Ok(Some("{}".into())));
+        assert_eq!(gemini.take(BINARY_FRAGMENT, b"12345678"), Ok(None));
+        assert_eq!(gemini.take(BINARY_FRAGMENT, b"9"), Err(TransportFault::TooLarge));
+        let mut mixed = Assembly::new(8, true);
+        assert_eq!(mixed.take(BINARY_FRAGMENT, b"{"), Ok(None));
+        assert_eq!(mixed.take(UTF8_MESSAGE, b"}"), Err(TransportFault::NotText));
+        assert_eq!(
+            Assembly::new(8, true).take(BINARY_MESSAGE, &[0xFF]),
+            Err(TransportFault::NotText)
+        );
+        assert_eq!(Assembly::new(8, true).take(CLOSE, &[]), Err(TransportFault::Closed));
+        for kind in [BINARY_FRAGMENT, BINARY_MESSAGE] {
+            assert_eq!(Assembly::new(8, false).take(kind, b"{}"), Err(TransportFault::NotText));
+        }
+        let mut other = Assembly::new(8, false);
+        assert_eq!(other.take(UTF8_FRAGMENT, b"{"), Ok(None));
+        assert_eq!(other.take(UTF8_MESSAGE, b"}"), Ok(Some("{}".into())));
+        assert!(refuses(1007) && refuses(1008) && !refuses(1000) && !refuses(1011));
     }
 
     #[test]

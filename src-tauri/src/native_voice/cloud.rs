@@ -24,7 +24,7 @@ use super::realtime::{
     brain::Region,
     connection::{Cancel, ConnFault, Credential, Endpoint, Options, TransportFault, VoiceConnection},
     port::{self, SetupFault},
-    voice::{Consent, Setup, KEY_VARIABLE},
+    voice::{gemini, Consent, Fault, Setup, KEY_VARIABLE},
     wire::Budget,
 };
 use super::{transport, windows, Frame, FRAME};
@@ -55,6 +55,8 @@ const POLL: Duration = Duration::from_millis(10);
 const CONNECTING: &str = "Connecting to the voice service…";
 const CAPPED: &str = "Cloud voice turned off: it reached $5.00 in the last hour";
 const NO_KEY: &str = "GPT Realtime needs an OpenAI API key. Add one in Settings, then turn voice on again.";
+const GEMINI_NO_KEY: &str = "Gemini Live needs a Gemini API key. Add one in Settings, then turn voice on again.";
+const UNPRICED: &str = "Voice here uses gemini-4-live only. Remove VAYUN_LIVE_MODEL, then turn voice on again.";
 const REFUSED: &str =
     "The voice service refused the session. Check the selected provider key and its access, then try again.";
 const NOT_CONNECTED: &str = "Could not connect to the voice service. Turn voice on again to retry.";
@@ -186,6 +188,7 @@ fn refusal(fault: ConnFault) -> &'static str {
     match fault {
         ConnFault::Capped => CAPPED,
         ConnFault::Transport(TransportFault::Refused) | ConnFault::Setup(SetupFault::Refused) => REFUSED,
+        ConnFault::Voice(Fault::UnpricedModel) => UNPRICED,
         _ => NOT_CONNECTED,
     }
 }
@@ -267,10 +270,20 @@ impl Studio for Local {
                 missing.set(route.is_none());
                 route
             }),
+            Provider::Gemini => {
+                // Only ever a reason to refuse: it picks no model, address or key.
+                let model = login_env::lookup(gemini::MODEL_VARIABLE);
+                transport::open_gemini_voice(model.as_deref(), consent, setup(prompt), budget, options, || {
+                    let key = lookup(gemini::KEY_VARIABLE).and_then(credential);
+                    missing.set(key.is_none());
+                    key
+                })
+            }
         };
         result.map_err(|fault| match (missing.get(), self.provider) {
             (true, Provider::OpenAi) => NO_KEY,
             (true, Provider::Qwen) => QWEN_MISSING,
+            (true, Provider::Gemini) => GEMINI_NO_KEY,
             _ => refusal(fault),
         })
     }

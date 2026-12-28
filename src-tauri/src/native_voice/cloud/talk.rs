@@ -7,7 +7,7 @@ use super::{event, Activity, Detector, CAPPED, CUT_OFF, LOST, NO_AUDIO, NO_DETEC
 use crate::native_voice::realtime::{
     connection::{Cancel, ConnFault, Transport, VoiceConnection},
     port::{Call, LiveEvent, Progress, INTENT},
-    voice::{Fault, KEEP_ALIVE},
+    voice::Fault,
     wire::Budget,
 };
 use crate::native_voice::Frame;
@@ -593,7 +593,7 @@ impl<S: Studio> Talk<'_, S> {
         if connection.renew_due() {
             return Err(End::Renew);
         }
-        if now.saturating_duration_since(self.used_at) >= KEEP_ALIVE {
+        if now.saturating_duration_since(self.used_at) >= connection.keep_alive_after() {
             return self.act(connection, VoiceConnection::keep_alive);
         }
         Ok(())

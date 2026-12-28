@@ -125,7 +125,17 @@ The Qwen voice option uses the same regional DashScope workspace
 address and key described above, independently of the selected task
 planner. A workspace or region change cannot redirect an active worker
 when it reconnects. Switching the selected voice clears the saved switch.
-Choosing GPT Realtime or Qwen and turning on the bar's voice switch authorizes
+Gemini Live connects directly to
+`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`.
+The `GEMINI_API_KEY` credential goes in the upgrade's `x-goog-api-key`
+header. The native voice worker checks the price table before connecting
+and accepts only the configured default `gemini-4-live` for this provider.
+Google receives the conversation instructions, audio for detected speech
+and replies from the conversation tools. The service can return
+transcriptions of both speakers. These are processed in memory and
+excluded from the app's events and logs.
+
+Choosing Gemini, GPT Realtime or Qwen and turning on the bar's voice switch authorizes
 paid audio. A saved on switch can reopen the session when you open the
 bar. Turn it off to stop. Private mode, Demo, remote tasks, screen
 sharing and spoken approvals are excluded. Starting a task ends this
@@ -145,7 +155,7 @@ beside the app's MCP file. It contains times and amounts. Turning voice
 off and on does not reset that estimate. The app stops at an estimated
 US$5 per hour, with a conservative allowance for missing reports.
 Actual billed charges may exceed that estimate.
-Neither route follows redirects or uses Windows login credentials.
+All three connections reject redirects and disable automatic Windows authentication.
 The transport writes no recordings or task files. Reported usage can
 lag a bill, especially if the connection drops during a reply.
 

@@ -5,6 +5,8 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(target_arch = "x86_64")]
+mod gemini;
+#[cfg(target_arch = "x86_64")]
 mod qwen;
 
 #[derive(Default)]
@@ -53,6 +55,7 @@ fn other_sources_cannot_advertise_realtime_or_consult_credentials() {
     let vault = Lookup::default();
     for source in [
         VoiceSource::Dictation,
+        #[cfg(not(target_arch = "x86_64"))]
         VoiceSource::Gemini,
         VoiceSource::OpenRouter,
         #[cfg(not(target_arch = "x86_64"))]

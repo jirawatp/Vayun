@@ -26,6 +26,14 @@ impl Wire {
         }
     }
 
+    /// One client message of a protocol whose messages have no `type`, such as Gemini Live's: `kind` only names it here.
+    pub(crate) fn untyped(kind: &'static str, message: Value) -> Self {
+        Self {
+            kind,
+            text: message.to_string(),
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         self.kind
     }
@@ -49,7 +57,12 @@ impl fmt::Debug for Wire {
 pub fn count(value: &Value) -> u64 {
     value
         .as_u64()
-        .or_else(|| value.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as u64))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .map(|n| n as u64)
+        })
         .unwrap_or(0)
 }
 
@@ -119,7 +132,11 @@ impl Budget {
     /// A cap that is not a finite number of dollars, zero or more, spends nothing.
     pub fn new(cap: f64) -> Self {
         Self {
-            cap: if cap.is_finite() && cap >= 0.0 { cap } else { 0.0 },
+            cap: if cap.is_finite() && cap >= 0.0 {
+                cap
+            } else {
+                0.0
+            },
             spent: 0.0,
         }
     }
@@ -217,13 +234,17 @@ mod tests {
     #[test]
     fn upsampling_makes_three_samples_of_two_with_no_seam_between_blocks() {
         let mut up = Upsampler::default();
-        assert_eq!(samples(&up.push(&pcm(&[0, 300, 600, 900]))), [0, 0, 100, 300, 500, 700]);
+        assert_eq!(
+            samples(&up.push(&pcm(&[0, 300, 600, 900]))),
+            [0, 0, 100, 300, 500, 700]
+        );
         assert_eq!(
             samples(&up.push(&pcm(&[1200]))),
             [900, 1100],
             "the block goes on from the last sample"
         );
-        let whole = samples(&Upsampler::default().push(&pcm(&[-32768, 32767, 5, -7, 100, 101, -1, 0])));
+        let whole =
+            samples(&Upsampler::default().push(&pcm(&[-32768, 32767, 5, -7, 100, 101, -1, 0])));
         let mut split = Upsampler::default();
         let mut parts = samples(&split.push(&pcm(&[-32768, 32767, 5])));
         parts.extend(samples(&split.push(&pcm(&[-7, 100, 101]))));
@@ -251,10 +272,23 @@ mod tests {
                                     "cached_tokens_details": {"audio_tokens": 400, "text_tokens": 500}},
             "output_tokens": 300, "output_token_details": {"audio_tokens": 200},
         });
-        let expected = (100.0 * 0.40 + 600.0 * 32.0 + 400.0 * 0.40 + 100.0 * 4.0 + 200.0 * 64.0 + 100.0 * 24.0) / 1e6;
-        assert!((cost_usd(&usage) - expected).abs() < 1e-12, "{}", cost_usd(&usage));
+        let expected = (100.0 * 0.40
+            + 600.0 * 32.0
+            + 400.0 * 0.40
+            + 100.0 * 4.0
+            + 200.0 * 64.0
+            + 100.0 * 24.0)
+            / 1e6;
+        assert!(
+            (cost_usd(&usage) - expected).abs() < 1e-12,
+            "{}",
+            cost_usd(&usage)
+        );
         assert_eq!(cost_usd(&json!({})), 0.0);
-        assert_eq!(cost_usd(&json!({"input_tokens": -5, "output_tokens": "many"})), 0.0);
+        assert_eq!(
+            cost_usd(&json!({"input_tokens": -5, "output_tokens": "many"})),
+            0.0
+        );
     }
 
     #[test]
@@ -279,8 +313,13 @@ mod tests {
     fn transcriptions_are_priced_by_tokens_or_seconds() {
         let tokens = json!({"input_tokens": 120, "input_token_details": {"audio_tokens": 100}, "output_tokens": 10});
         assert!((transcription_usd(&tokens) - (300.0 + 25.0 + 50.0) / 1e6).abs() < 1e-12);
-        assert!((transcription_usd(&json!({"type": "duration", "seconds": 60})) - 0.003).abs() < 1e-12);
-        assert_eq!(transcription_usd(&json!({"type": "duration", "seconds": -3})), 0.0);
+        assert!(
+            (transcription_usd(&json!({"type": "duration", "seconds": 60})) - 0.003).abs() < 1e-12
+        );
+        assert_eq!(
+            transcription_usd(&json!({"type": "duration", "seconds": -3})),
+            0.0
+        );
         assert_eq!(transcription_usd(&Value::Null), 0.0);
     }
 
@@ -311,7 +350,10 @@ mod tests {
             json!({"audio": "c2VjcmV0", "type": "spoofed"}),
         );
         let sent: Value = serde_json::from_str(wire.as_str()).unwrap();
-        assert_eq!(sent, json!({"type": "input_audio_buffer.append", "audio": "c2VjcmV0"}));
+        assert_eq!(
+            sent,
+            json!({"type": "input_audio_buffer.append", "audio": "c2VjcmV0"})
+        );
         assert!(!format!("{wire:?}").contains("c2VjcmV0"));
         assert_eq!(wire.kind(), "input_audio_buffer.append");
     }

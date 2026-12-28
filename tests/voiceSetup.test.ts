@@ -60,7 +60,7 @@ describe("the checklist", () => {
     expect(api.downloads).toBe(0);
   });
 
-  it.each(["openai", "qwen"] as const)("checks and downloads only the detector for the %s preview before choosing that voice", async (source) => {
+  it.each(["gemini", "openai", "qwen"] as const)("checks and downloads only the detector for the %s preview before choosing that voice", async (source) => {
     api.missing = { missingBytes: 643_854, problem: null };
     list.show(CLOUD_SOURCES[source]);
     await settle();
@@ -311,7 +311,7 @@ describe("the Voice drawer", () => {
     expect(api.asked.length).toBeGreaterThan(before);
   });
 
-  it.each(["qwen", "openai"] as const)("keeps %s selectable and blocks only starting until audio-only choices are restored", async (id) => {
+  it.each(["gemini", "qwen", "openai"] as const)("keeps %s selectable and blocks only starting until audio-only choices are restored", async (id) => {
     api.missing = { missingBytes: 0, problem: null };
     api.keys[id] = { state: "found", variables: [], demo: false, audioOnlyBlocked: true };
     const shown = { ...opened, voicePictures: { [id]: { task: true, idle: false } } };

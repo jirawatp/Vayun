@@ -1,4 +1,4 @@
-//! The native Windows bar supports OpenAI Realtime and Qwen audio.
+//! The native Windows bar supports Gemini Live, OpenAI Realtime and Qwen audio.
 //! Checking readiness never opens Duplex or contacts a provider.
 use crate::keys::{self, KeyVault};
 use crate::settings::{Settings, VoiceSource};
@@ -6,8 +6,14 @@ use crate::voice_setup::{self as setup, cloud_available as available, KeyState, 
 use vayun_realtime::{
     brain::Region,
     connection::{Credential, Endpoint},
-    voice::KEY_VARIABLE,
+    voice::{gemini, KEY_VARIABLE},
 };
+
+// The shared spending limit needs known rates. Only check the voice
+// override for Gemini, without consulting the vault or the task model.
+fn priced(source: VoiceSource, shell: &dyn Fn(&str) -> Option<String>) -> bool {
+    source != VoiceSource::Gemini || gemini::model(shell(gemini::MODEL_VARIABLE).as_deref()).is_some()
+}
 
 // Validate only local syntax using the same rules as the transport.
 // Return names, never the key, workspace or endpoint.
@@ -16,6 +22,7 @@ fn missing(source: VoiceSource, shell: &dyn Fn(&str) -> Option<String>, vault: &
     let mut gaps = Vec::new();
     let [qwen_key, region_var, workspace_var] = crate::brain::NEEDS;
     let variable = match source {
+        VoiceSource::Gemini => gemini::KEY_VARIABLE,
         VoiceSource::OpenAi => KEY_VARIABLE,
         VoiceSource::Qwen => qwen_key,
         _ => return setup::needs(source).to_vec(),
@@ -56,6 +63,11 @@ pub(crate) fn key(
             audio_only_blocked: None,
         });
     }
+    if !priced(source, shell) {
+        return Err(
+            "Gemini Live cannot track spending for that voice model. Clear VAYUN_LIVE_MODEL to use the default.".into(),
+        );
+    }
     // Keep the existing environment/keychain lookup and Found vs Ready
     // distinction. Never borrow a separate decision provider credential.
     let selected = setup::in_use(settings) == source;
@@ -79,6 +91,7 @@ pub(crate) fn check_open(
             && !current.private_mode
             && !current.model.is_demo()
             && setup::audio_only(current, source)
+            && priced(source, shell)
             && missing(source, shell, vault).is_empty())
         .then_some(source)
     };

@@ -17,6 +17,9 @@
 //!
 //! The transport (and the key, which goes only into its `Authorization` header) is the caller's. No provider error
 //! text is kept: only its kind.
+//!
+//! [`gemini`] is the voice on the Gemini Live API, whose messages share nothing with these two: a reducer of its own,
+//! with the same steps and faults.
 
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
@@ -109,8 +112,10 @@ pub enum Step {
 pub enum Fault {
     /// Cloud voice was not turned on.
     NoConsent,
-    /// The screen was shared with Qwen, which only hears: nothing was sent.
+    /// The screen was shared with Qwen or Gemini, which only hear, or a task with Gemini: nothing was sent.
     AudioOnly,
+    /// A model with no known price was asked for: its spend could not be held to the cap, so nothing was sent.
+    UnpricedModel,
     /// The setup has not finished.
     NotReady,
     /// The session failed or was closed: open a new one.
@@ -359,6 +364,11 @@ impl Session {
             Provider::OpenAi => RENEW_AFTER,
             Provider::Qwen(_) => QWEN_RENEW_AFTER,
         }
+    }
+
+    /// How long an idle connection waits before [`Self::keep_alive`].
+    pub fn keep_alive_after(&self) -> Duration {
+        KEEP_ALIVE
     }
 
     /// One event before the session is ready: `Ok(true)` once it is.
@@ -1058,6 +1068,7 @@ fn bill(turn: &Turn, out: &mut Vec<Step>) {
     }
 }
 
+pub mod gemini;
 #[cfg(test)]
 mod replay;
 #[cfg(test)]

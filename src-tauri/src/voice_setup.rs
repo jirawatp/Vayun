@@ -23,12 +23,12 @@ pub const NO_ANSWER: &str = "Could not locate the local speech model folder. Che
 pub const CLOUD_UNAVAILABLE: &str = "Realtime cloud voice is not available in this build.";
 #[cfg(all(windows, feature = "native-runtime", target_arch = "x86_64"))]
 pub const CLOUD_UNAVAILABLE: &str =
-    "This build supports audio-only conversations with OpenAI Realtime and Qwen. Check voice setup in Settings.";
+    "This build supports audio-only conversations with Gemini Live, OpenAI Realtime and Qwen. Check voice setup in Settings.";
 
 /// Transport availability alone grants no permission to listen or use a key.
 pub fn cloud_available(source: VoiceSource) -> bool {
     if cfg!(all(windows, feature = "native-runtime")) {
-        cfg!(target_arch = "x86_64") && matches!(source, VoiceSource::OpenAi | VoiceSource::Qwen)
+        cfg!(target_arch = "x86_64") && matches!(source, VoiceSource::Gemini | VoiceSource::OpenAi | VoiceSource::Qwen)
     } else {
         source != VoiceSource::Dictation
     }

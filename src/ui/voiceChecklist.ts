@@ -248,7 +248,7 @@ export class VoiceChecklist {
     if (missingBytes === 0) return ["Speech models are on this computer"];
     const source = this.source && keptSource(this.source);
     if (source === null) return [];
-    const detail = (source === "openai" || source === "qwen") && missingBytes < 1e6
+    const detail = (source === "gemini" || source === "openai" || source === "qwen") && missingBytes < 1e6
       ? `Needs a local speech detector, ${Math.ceil(missingBytes / 1000)} KB from GitHub. It detects when you speak.`
       : `Needs local speech models, ${Math.round(missingBytes / 1e6)} MB from GitHub. They hear “stop” without the cloud.`;
     return [detail, action("Download", () => void this.download(source))];

@@ -10,11 +10,13 @@ use std::path::Path;
 
 const OPENAI: &str = "--realtime-voice";
 const QWEN: &str = "--realtime-voice-qwen";
+const GEMINI: &str = "--realtime-voice-gemini";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Provider {
     OpenAi,
     Qwen,
+    Gemini,
 }
 
 impl Provider {
@@ -22,6 +24,7 @@ impl Provider {
         match self {
             Self::OpenAi => "openai",
             Self::Qwen => "qwen",
+            Self::Gemini => "gemini",
         }
     }
 
@@ -36,6 +39,10 @@ impl Provider {
             (Self::Qwen, false) => {
                 r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"qwen","voice_sound":false}"#
             }
+            (Self::Gemini, true) => r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"gemini"}"#,
+            (Self::Gemini, false) => {
+                r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"gemini","voice_sound":false}"#
+            }
         }
     }
 }
@@ -45,6 +52,7 @@ pub(crate) fn select(dir: &Path, settings: &Settings, command: &Value, demo: boo
     let (provider, tag) = match source {
         VoiceSource::OpenAi => (Provider::OpenAi, OPENAI),
         VoiceSource::Qwen => (Provider::Qwen, QWEN),
+        VoiceSource::Gemini => (Provider::Gemini, GEMINI),
         _ => return None,
     };
     if demo
@@ -105,6 +113,7 @@ pub(crate) fn provider(config: &Invocation) -> Option<Provider> {
     match tag.as_str() {
         OPENAI if valid => Some(Provider::OpenAi),
         QWEN if valid => Some(Provider::Qwen),
+        GEMINI if valid => Some(Provider::Gemini),
         _ => None,
     }
 }
@@ -113,6 +122,43 @@ pub(crate) fn provider(config: &Invocation) -> Option<Provider> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // Holds before and after `voice_setup::cloud_available` offers Gemini here.
+    #[test]
+    fn gemini_is_a_worker_of_its_own_that_only_talks() {
+        let dir = Path::new("fixture");
+        let mut settings = Settings::default();
+        settings.model.provider = "ollama".into();
+        settings.voice_source = Some(VoiceSource::Gemini);
+        let offered = voice_setup::cloud_available(VoiceSource::Gemini).then_some(Provider::Gemini);
+        let picked =
+            |settings: &Settings, packet: &Value| select(dir, settings, packet, false).as_ref().and_then(provider);
+        for sound in [true, false] {
+            let mut packet: Value = serde_json::from_str(Provider::Gemini.opening(sound)).unwrap();
+            assert_eq!(packet["voice_sound"] != false, sound);
+            assert_eq!(picked(&settings, &packet), offered);
+            for field in ["voice_screen", "voice_answers", "model", "address"] {
+                let mut bad = packet.clone();
+                bad[field] = json!(true);
+                assert_eq!(picked(&settings, &bad), None, "{field}");
+            }
+            settings.private_mode = true;
+            assert_eq!(picked(&settings, &packet), None);
+            settings.private_mode = false;
+            packet["voice_provider"] = json!("openai");
+            assert_eq!(picked(&settings, &packet), None, "another provider's switch");
+        }
+        let mut config = Invocation {
+            program: Default::default(),
+            cwd: dir.to_owned(),
+            args: vec!["--native-agent".into(), GEMINI.into()],
+            env: vec![],
+        };
+        assert_eq!(provider(&config), Some(Provider::Gemini));
+        config.env.push(("VAYUN_LIVE_MODEL".into(), "another-model".into()));
+        assert_eq!(provider(&config), None);
+    }
+
     #[test]
     fn only_the_picked_provider_and_audio_can_request_this_worker() {
         let mut settings = Settings::default();

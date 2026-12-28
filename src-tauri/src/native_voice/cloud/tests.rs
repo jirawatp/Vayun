@@ -39,6 +39,9 @@ impl Transport for Socket {
         if event["type"] == "session.update" {
             server.incoming.push_back(json!({"type": "session.updated"}));
         }
+        if event.get("setup").is_some() {
+            server.incoming.push_back(json!({"setupComplete": {}}));
+        }
         server.sent.push(event);
         Ok(())
     }
@@ -85,6 +88,7 @@ struct Stage {
     held: Arc<AtomicBool>,
     no_detector: bool,
     qwen: bool,
+    gemini: bool,
 }
 
 impl Studio for Stage {
@@ -93,6 +97,8 @@ impl Studio for Stage {
     fn provider(&self) -> Provider {
         if self.qwen {
             Provider::Qwen
+        } else if self.gemini {
+            Provider::Gemini
         } else {
             Provider::OpenAi
         }
@@ -145,6 +151,13 @@ impl Studio for Stage {
             };
             return VoiceConnection::open_qwen(socket, &endpoint, consent, setup(prompt), budget, options)
                 .map_err(refusal);
+        }
+        if self.gemini {
+            let socket = Socket {
+                endpoint: Endpoint::gemini(),
+                server: self.server.clone(),
+            };
+            return VoiceConnection::open_gemini(socket, consent, setup(prompt), budget, options).map_err(refusal);
         }
         let socket = Socket {
             endpoint: Endpoint::openai(),
@@ -468,6 +481,114 @@ fn qwen_only_accepts_the_saved_provider_and_streams_speech_at_device_rate() {
     assert_eq!(rig.off()["voice_provider"], "qwen");
     assert_eq!(rig.connects(), 1);
     assert!(!rig.seen.iter().any(|e| e.to_string().contains("private words")));
+}
+
+/// Waits until Gemini was sent this many messages with something at this place.
+fn told_gemini(rig: &Rig, place: &str, times: usize) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let server = rig.stage.server.lock().unwrap();
+        if server.sent.iter().filter(|m| m.pointer(place).is_some()).count() >= times {
+            return;
+        }
+        drop(server);
+        assert!(Instant::now() < deadline, "{place} x{times} was not sent");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn gemini_talking() -> Rig {
+    let mut rig = Rig::new(Stage {
+        gemini: true,
+        ..Default::default()
+    });
+    rig.send(serde_json::from_str(Provider::Gemini.opening(true)).unwrap());
+    rig.until(|e| e["type"] == "voice_ready");
+    rig
+}
+
+#[test]
+fn gemini_streams_only_the_sentence_and_plays_only_the_answer_it_owes() {
+    let mut rig = gemini_talking();
+    rig.send(pcm(QUIET));
+    rig.until(|e| e["type"] == "voice_listening");
+    rig.say();
+    told_gemini(&rig, "/realtimeInput/activityEnd", 1);
+    {
+        let server = rig.stage.server.lock().unwrap();
+        let audio: Vec<_> = server
+            .sent
+            .iter()
+            .filter_map(|m| m.pointer("/realtimeInput/audio"))
+            .collect();
+        assert_eq!(audio.len(), 2, "a quiet frame is never sent");
+        for (sent, marker) in audio.iter().zip([START, SPEECH]) {
+            assert_eq!(sent["data"], pcm(marker)["pcm"], "the device's own 16 kHz samples");
+            assert_eq!(sent["mimeType"], "audio/pcm;rate=16000");
+        }
+        assert!(server.sent.iter().all(|m| m.get("clientContent").is_none()));
+    }
+    let part = |byte: u8| {
+        json!({"serverContent": {"modelTurn": {"parts": [{"inlineData": {
+            "mimeType": "audio/pcm;rate=24000", "data": STANDARD.encode(vec![byte; 9_600])}}]}}})
+    };
+    let done = json!({"serverContent": {"turnComplete": true},
+                      "usageMetadata": {"promptTokenCount": 100, "responseTokenCount": 10}});
+    rig.serve([
+        json!({"voiceActivity": {"type": "ACTIVITY_START"}}),
+        json!({"toolCall": {"functionCalls": [{"id": "c1", "name": "intent",
+               "args": {"kind": "question", "evidence": "private words"}}]}}),
+        json!({"serverContent": {"inputTranscription": {"text": "private words"}}}),
+        part(7),
+    ]);
+    told_gemini(&rig, "/toolResponse/functionResponses/0/scheduling", 1);
+    rig.serve([done.clone(), part(1), done]);
+    let audio = rig.until(|e| e["type"] == "voice_audio");
+    let audio = STANDARD.decode(audio["pcm"].as_str().unwrap()).unwrap();
+    assert_eq!(audio, vec![1; 9_600], "never the speech next to the call");
+    rig.send(json!({"dir": "command", "type": "set_live_voice", "on": false}));
+    assert_eq!(rig.off()["voice_provider"], "gemini");
+    assert_eq!(rig.connects(), 1);
+    let seen = format!("{:?}", rig.seen);
+    assert!(!seen.contains("private words") && !seen.contains("openai"));
+    assert!(!rig.stage.charges.lock().unwrap().is_empty());
+}
+
+#[test]
+fn gemini_takes_no_other_providers_switch_and_no_extra_field() {
+    let mut rig = Rig::new(Stage {
+        gemini: true,
+        ..Default::default()
+    });
+    rig.send(on());
+    assert_eq!(rig.off()["reason"], UNSUPPORTED);
+    for (field, value, reason) in [
+        ("voice_screen", json!(true), TALK_ONLY),
+        ("voice_answers", json!(true), TALK_ONLY),
+        ("model", json!("another-model"), UNSUPPORTED),
+        ("address", json!("https://example.invalid"), UNSUPPORTED),
+    ] {
+        let mut msg: Value = serde_json::from_str(Provider::Gemini.opening(true)).unwrap();
+        msg[field] = value;
+        rig.send(msg);
+        assert_eq!(rig.off()["reason"], reason, "{field}");
+    }
+    assert_eq!(rig.connects(), 0);
+    assert_eq!(refusal(ConnFault::Voice(Fault::UnpricedModel)), UNPRICED);
+}
+
+#[test]
+fn gemini_going_away_is_renewed_between_sentences_on_the_same_provider() {
+    let mut rig = gemini_talking();
+    rig.serve([json!({"goAway": {"timeLeft": "50s"}})]);
+    told_gemini(&rig, "/setup", 2);
+    rig.until(|e| e["type"] == "live_voice" && e["connected"] == true);
+    assert!(rig
+        .seen
+        .iter()
+        .filter(|e| e["type"] == "live_voice")
+        .all(|e| e["voice_provider"] == "gemini" && e["on"] == true));
+    assert_eq!(rig.seen.iter().filter(|e| e["type"] == "voice_ready").count(), 1);
 }
 
 #[test]

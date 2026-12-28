@@ -5,9 +5,9 @@
 //! run a call: every [`LiveEvent::Call`] and every [`crate::brain::BrainCall`] is passed back for the caller's gate.
 //! Nothing is retried: a failed connection is closed and the caller decides whether to open a new one.
 //!
-//! Only two endpoints exist ([`Endpoint::openai`], [`Endpoint::qwen`]); a transport names the one it reached and an
-//! owner refuses any other. The key is a [`Credential`] the caller hands to its transport's connect, never to these
-//! owners, and never in a debug form.
+//! Only three services exist ([`Endpoint::openai`], [`Endpoint::qwen`], [`Endpoint::gemini`]); a transport names the
+//! one it reached and an owner refuses any other. The key is a [`Credential`] the caller hands to its transport's
+//! connect, never to these owners, and never in a debug form.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::brain::{self, BrainFault, BrainWire, Provider, Region, Reply};
 use crate::port::{CloseReason, LiveEvent, SetupFault, Tool};
 use crate::rules::TaskView;
-use crate::voice::{self, Consent, Session, Setup, Step, TurnId};
+use crate::voice::{self, gemini, Consent, Session, Setup, Step, TurnId};
 use crate::wire::{Budget, Wire};
 
 /// The largest text frame either way: a voice reply's audio delta is at most 384 KiB of base64.
@@ -39,10 +39,12 @@ const MAX_NOTE: usize = 64 * 1024;
 pub enum Service {
     OpenAi,
     Qwen(Region),
+    /// Gemini Live, for the voice only.
+    Gemini,
 }
 
-/// One of the known realtime addresses, split for a transport. It can be made only from [`voice::URL`] or a
-/// validated [`brain::endpoint`].
+/// One of the known realtime addresses, split for a transport. It can be made only from [`voice::URL`],
+/// [`gemini::URL`] or a validated [`brain::endpoint`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
     service: Service,
@@ -59,6 +61,11 @@ impl Endpoint {
     /// A Model Studio workspace's address, or None for a workspace ID that is not one.
     pub fn qwen(region: Region, workspace: &str) -> Option<Self> {
         Self::from_url(Service::Qwen(region), &brain::endpoint(region, workspace)?)
+    }
+
+    /// The Gemini Live address, for the voice. It never carries the key.
+    pub fn gemini() -> Self {
+        Self::from_url(Service::Gemini, gemini::URL).expect("the Gemini URL is a known constant")
     }
 
     /// The endpoint a task model's provider needs, or None if it needs a workspace and none valid is given.
@@ -123,7 +130,7 @@ impl Credential {
         }
     }
 
-    /// The key, only for the transport's `Authorization` header.
+    /// The key, only for the transport's own header: `Authorization`, or `x-goog-api-key` for Gemini.
     pub fn secret(&self) -> &str {
         std::str::from_utf8(&self.0).unwrap_or_default()
     }
@@ -297,6 +304,16 @@ pub fn parse_event(text: &str, max: usize) -> Result<Value, ConnFault> {
     }
 }
 
+/// One untrusted server message of Gemini Live as a strict JSON object: its messages have no `type`.
+pub fn parse_message(text: &str, max: usize) -> Result<Value, ConnFault> {
+    if text.len() > max {
+        return Err(ConnFault::TooLarge);
+    }
+    crate::parse_json(text.as_bytes())
+        .filter(Value::is_object)
+        .ok_or(ConnFault::Malformed)
+}
+
 // --- the link both owners share ------------------------------------------------------------------------------------
 
 struct Link<T: Transport> {
@@ -305,6 +322,7 @@ struct Link<T: Transport> {
     cancel: Cancel,
     clock: Clock,
     open: bool,
+    parse: fn(&str, usize) -> Result<Value, ConnFault>,
 }
 
 impl<T: Transport> Link<T> {
@@ -315,6 +333,7 @@ impl<T: Transport> Link<T> {
             cancel: options.cancel,
             clock: options.clock,
             open: true,
+            parse: parse_event,
         }
     }
 
@@ -373,7 +392,7 @@ impl<T: Transport> Link<T> {
         self.check()?;
         match self.transport.recv(deadline) {
             Ok(None) => Ok(None),
-            Ok(Some(text)) => match parse_event(&text, self.limits.max_frame) {
+            Ok(Some(text)) => match (self.parse)(&text, self.limits.max_frame) {
                 Ok(event) => Ok(Some(event)),
                 Err(fault) => Err(self.fail(fault)),
             },
@@ -425,10 +444,111 @@ impl<T: Transport> Drop for Link<T> {
 
 // --- the voice ------------------------------------------------------------------------------------------------------
 
+/// The reducer of one connection, fixed when it opens.
+enum Voice {
+    Realtime(Box<Session>),
+    Gemini(Box<gemini::Session>),
+}
+
+type Steps = Result<Vec<Step>, voice::Fault>;
+
+macro_rules! each {
+    ($voice:expr, $session:ident => $act:expr) => {
+        match $voice {
+            Voice::Realtime($session) => $act,
+            Voice::Gemini($session) => $act,
+        }
+    };
+}
+
+impl Voice {
+    fn setup(&mut self, event: &Value) -> Result<bool, SetupFault> {
+        each!(self, s => s.setup(event))
+    }
+
+    fn renew_after(&self) -> Duration {
+        each!(self, s => s.renew_after())
+    }
+
+    fn keep_alive_after(&self) -> Duration {
+        each!(self, s => s.keep_alive_after())
+    }
+
+    fn receive(&mut self, event: &Value) -> Steps {
+        each!(self, s => s.receive(event))
+    }
+
+    fn words_timed_out(&mut self, turn: TurnId) -> Steps {
+        each!(self, s => s.words_timed_out(turn))
+    }
+
+    fn speech_start(&mut self) -> Steps {
+        each!(self, s => s.speech_start())
+    }
+
+    fn audio(&mut self, pcm16_16k: &[u8]) -> Steps {
+        each!(self, s => s.audio(pcm16_16k))
+    }
+
+    fn speech_end(&mut self) -> Steps {
+        each!(self, s => s.speech_end())
+    }
+
+    fn interrupt_playback(&mut self) -> Steps {
+        each!(self, s => s.interrupt_playback())
+    }
+
+    fn keep_alive(&mut self) -> Steps {
+        each!(self, s => s.keep_alive())
+    }
+
+    fn tool_result(&mut self, call_id: &str, result: &str) -> Steps {
+        each!(self, s => s.tool_result(call_id, result))
+    }
+
+    fn respond(&mut self, call_id: &str, result: &str) -> Steps {
+        each!(self, s => s.respond(call_id, result))
+    }
+
+    fn close(&mut self) -> Vec<Step> {
+        each!(self, s => s.close())
+    }
+
+    // Gemini only talks: a picture, saved text, a note or a task has no way to it.
+
+    fn frame(&mut self, jpeg: &[u8]) -> Steps {
+        match self {
+            Self::Realtime(s) => s.frame(jpeg),
+            Self::Gemini(_) => Ok(Vec::new()),
+        }
+    }
+
+    fn context(&mut self, summary: &str) -> Steps {
+        match self {
+            Self::Realtime(s) => s.context(summary),
+            Self::Gemini(_) => Ok(Vec::new()),
+        }
+    }
+
+    fn note(&mut self, text: &str) -> Steps {
+        match self {
+            Self::Realtime(s) => s.note(text),
+            Self::Gemini(_) => Ok(Vec::new()),
+        }
+    }
+
+    fn set_task(&mut self, task: Option<TaskView>) {
+        match self {
+            Self::Realtime(s) => s.set_task(task),
+            Self::Gemini(_) => {}
+        }
+    }
+}
+
 /// A voice session on its connection: sentences in, typed [`LiveEvent`]s out, usage charged to its budget.
 pub struct VoiceConnection<T: Transport> {
     link: Link<T>,
-    session: Session,
+    session: Voice,
     budget: Budget,
     timers: Vec<(TurnId, Instant)>,
     opened: Instant,
@@ -449,7 +569,10 @@ impl<T: Transport> VoiceConnection<T> {
         if link.transport.endpoint().service() != Service::OpenAi {
             return Err(link.fail(ConnFault::WrongEndpoint));
         }
-        Self::begin(link, budget, || Session::open(consent, setup))
+        Self::begin(link, budget, || {
+            let (session, first) = Session::open(consent, setup)?;
+            Ok((Voice::Realtime(Box::new(session)), first))
+        })
     }
 
     /// The same on Qwen, audio only, billed at the prices of `expected`'s region. The transport must have reached
@@ -466,16 +589,40 @@ impl<T: Transport> VoiceConnection<T> {
         link.check()?;
         match expected.service() {
             Service::Qwen(region) if link.transport.endpoint() == expected => {
-                Self::begin(link, budget, || Session::open_qwen(region, consent, setup))
+                Self::begin(link, budget, || {
+                    let (session, first) = Session::open_qwen(region, consent, setup)?;
+                    Ok((Voice::Realtime(Box::new(session)), first))
+                })
             }
             _ => Err(link.fail(ConnFault::WrongEndpoint)),
         }
     }
 
+    /// The same on Gemini Live, on a transport connected to [`Endpoint::gemini`]: audio only, always [`gemini::MODEL`],
+    /// billed at its prices. Consent that shares the screen, or a task, is refused ([`voice::Fault::AudioOnly`]).
+    pub fn open_gemini(
+        transport: T,
+        consent: Consent,
+        setup: Setup,
+        budget: Budget,
+        options: Options,
+    ) -> Result<Self, ConnFault> {
+        let mut link = Link::new(transport, options);
+        link.parse = parse_message;
+        link.check()?;
+        if link.transport.endpoint() != &Endpoint::gemini() {
+            return Err(link.fail(ConnFault::WrongEndpoint));
+        }
+        Self::begin(link, budget, || {
+            let (session, first) = gemini::Session::open(consent, setup)?;
+            Ok((Voice::Gemini(Box::new(session)), first))
+        })
+    }
+
     fn begin(
         mut link: Link<T>,
         budget: Budget,
-        open: impl FnOnce() -> Result<(Session, Wire), voice::Fault>,
+        open: impl FnOnce() -> Result<(Voice, Wire), voice::Fault>,
     ) -> Result<Self, ConnFault> {
         if budget.exhausted() {
             return Err(link.fail(ConnFault::Capped));
@@ -503,9 +650,15 @@ impl<T: Transport> VoiceConnection<T> {
         self.link.open
     }
 
-    /// Whether the session should be closed between sentences and opened again ([`Session::renew_after`]).
+    /// Whether the session should be closed between sentences and opened again ([`Session::renew_after`]), or Gemini
+    /// said that it will close it.
     pub fn renew_due(&self) -> bool {
         self.link.now().saturating_duration_since(self.opened) >= self.session.renew_after()
+    }
+
+    /// How long the connection may carry nothing before [`Self::keep_alive`]: the services differ.
+    pub fn keep_alive_after(&self) -> Duration {
+        self.session.keep_alive_after()
     }
 
     /// When the next words-wait ends, for the caller's wake-up.
@@ -596,7 +749,7 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]); never on Qwen.
+    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]); never on Qwen or Gemini.
     pub fn frame(&mut self, jpeg: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         let steps = self.session.frame(jpeg);
