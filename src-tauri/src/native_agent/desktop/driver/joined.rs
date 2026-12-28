@@ -16,7 +16,7 @@ use super::*;
 use crate::desktop_driver::testbed::{wine, Alone, Program, AT, SIZE};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use windows_sys::Win32::{
-    Foundation::{POINT, WAIT_TIMEOUT},
+    Foundation::{POINT, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -36,6 +36,23 @@ const UP: &str = "0x202 ";
 const DROP: &str = "0x1f ";
 /// A move with our left button down.
 const HELD: &str = "0x200 0x1 ";
+const CLIENT: &str = "--driver-test-client";
+
+/// Runs before libtest looks at the arguments, see `testbed.rs`. Plays an app
+/// with a driver, until it is killed.
+#[used]
+#[link_section = ".CRT$XCU"]
+static EARLY: extern "C" fn() = early;
+
+extern "C" fn early() {
+    if std::env::args().nth(1).as_deref() == Some(CLIENT) {
+        input_monitor::arm_for_test();
+        let driver = Driver::start(&std::env::current_exe().unwrap(), &Arc::default()).unwrap();
+        println!("{}", driver.process.id());
+        thread::sleep(LONG);
+        std::process::exit(0);
+    }
+}
 
 struct Scene {
     desktop: Desktop,
@@ -514,4 +531,25 @@ fn a_driver_that_dies_in_a_drag_leaves_no_window_with_the_mouse() {
     // Asked once, by the app: the driver was already gone.
     assert_eq!(count(&lines, DROP), 1, "{lines:?}");
     assert_eq!(scene.app.ask("capture"), "0");
+}
+
+/// Sends no input, so this one may run on any desktop.
+#[test]
+fn the_driver_ends_with_an_app_that_is_killed() {
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .arg(CLIENT)
+        .creation_flags(0x0800_0000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(app.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let driver = process(line.trim().parse().unwrap(), PROCESS_SYNCHRONIZE).expect("a running driver");
+    // SAFETY: an open handle and a time, here and below.
+    let wait = |time| unsafe { WaitForSingleObject(driver.as_raw_handle(), time) };
+    assert_eq!(wait(0), WAIT_TIMEOUT);
+    app.kill().unwrap();
+    app.wait().unwrap();
+    assert_eq!(wait(5000), WAIT_OBJECT_0);
 }
