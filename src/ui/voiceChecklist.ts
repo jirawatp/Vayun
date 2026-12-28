@@ -1,6 +1,7 @@
 import type { VoiceProvider } from "../core/protocol";
 import { PROVIDER_LIST } from "../core/providers";
 import { el, setText } from "./dom";
+import { onlyTalks, reachOf, type VoiceReach } from "./voiceReach";
 
 /** Mirrors `VoiceSource` in src-tauri/src/settings.rs. */
 export type VoiceSource = "dictation" | "gemini" | "openai" | "openrouter" | "qwen";
@@ -11,8 +12,10 @@ export interface VoiceKey {
   state: "ready" | "found" | "missing";
   variables: string[];
   demo: boolean;
-  /** Present only when this build supports audio without pictures or spoken approvals. */
+  /** Present only when this build supports audio without pictures or spoken approvals (`voiceReach.ts`). */
   audioOnlyBlocked?: boolean;
+  /** Sent by a Windows build that can begin a task before the sentence ends. */
+  earlyStart?: boolean;
 }
 
 /** Mirrors `Models` in src-tauri/src/voice_setup.rs. */
@@ -24,6 +27,8 @@ export interface VoiceModels {
 
 /** What setting up cloud voice needs from the core. Every call rejects with a message a person can read. */
 export interface VoiceSetupApi {
+  /** Set on Windows, where the voice of one build only talks: the boxes wait for its answer (`voiceReach.ts`). */
+  windows?: boolean;
   /** The selected voice, or dictation if none was selected. */
   chosen(): Promise<VoiceSource>;
   key(source: VoiceSource): Promise<VoiceKey>;
@@ -54,7 +59,7 @@ export const CLOUD_SOURCES: Record<VoiceProvider, CloudSource> = {
   gemini: { id: "gemini", label: "Gemini", note: "", maker: "Gemini", keyName: "Gemini", billing: "Left on, it listens whenever you open the bar. Billed to your Gemini key. Speak over a reply to interrupt." },
   openai: { id: "openai", label: "GPT Realtime", note: "", maker: "OpenAI", keyName: "OpenAI", billing: "Left on, it listens whenever you open the bar. Billed to your OpenAI key. Speak over a reply to interrupt." },
   openrouter: { id: "openrouter", label: "OpenRouter", note: "GPT Realtime", maker: "OpenRouter and OpenAI", keyName: "OpenRouter", billing: "Left on, it listens whenever you open the bar. Each sentence goes to OpenRouter and OpenAI for conversation and again for transcription. Both are billed to your OpenRouter key." },
-  qwen: { id: "qwen", label: "Qwen", note: "Voice only", maker: "Qwen", keyName: "DashScope", billing: "Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt. Silent screen tasks are unavailable." },
+  qwen: { id: "qwen", label: "Qwen", note: "", maker: "Qwen", keyName: "DashScope", billing: "Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt." },
   "gpt-live": { id: "gpt-live", label: "GPT-Live-1.2", note: "Preview", maker: "OpenAI", keyName: "OpenAI", billing: "Billed by time, up to 60 seconds per session. $0.05/min for audio or $0.07/min with video." },
 };
 
@@ -126,6 +131,16 @@ export class VoiceChecklist {
     if ((this.audioConflict ?? false) === conflict) return;
     this.audioConflict = conflict;
     if (known(this.key)?.audioOnlyBlocked !== undefined) this.drawTitle(false);
+  }
+
+  /** What the voice shown can do, as far as the app has said. */
+  get reach(): VoiceReach {
+    return reachOf(known(this.key), this.api.windows === true);
+  }
+
+  /** The app said that the voice shown only talks. */
+  get onlyTalks(): boolean {
+    return onlyTalks(known(this.key));
   }
 
   private get blocked(): boolean {

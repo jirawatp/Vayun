@@ -9,6 +9,7 @@ import { el, setShown, setText } from "../ui/dom";
 import { wordmark } from "../ui/brand";
 import { ProviderList } from "./providerList";
 import { CLOUD_SOURCES, VoiceChecklist, type CloudSource, type VoiceSetupApi, type VoiceSource } from "../ui/voiceChecklist";
+import { askReach, FULL_REACH, TALK_ONLY, type VoiceReach } from "../ui/voiceReach";
 
 export interface Permissions {
   accessibility: boolean;
@@ -300,6 +301,10 @@ function withoutCloud(api: WelcomeApi): [title: string, about: string] {
   return ["Dictation", `${where} Free.`];
 }
 
+/** What cloud voice is for, as far as the app has said what it can do. */
+const cloudAbout = ({ tasks }: VoiceReach): string =>
+  `${tasks ? "Change a task while it runs." : "Talk with a cloud model in the bar."} The provider bills you.`;
+
 const speechGoes = ({ maker }: CloudSource): string => `When you turn it on, your speech goes to ${maker}.`;
 
 /** How the person talks. Picking cloud voice keeps the choice and turns no microphone on here. */
@@ -311,8 +316,9 @@ function voicePage(
   back: HTMLElement[],
 ): HTMLElement[] {
   const dictation = voiceOption("dictation", ...free);
-  const cloud = voiceOption("cloud", "Cloud voice (preview)", "Change a task while it runs. The provider bills you.");
-  const stream = voiceOption("streaming", "Streaming (experimental)", "One Gemini session hears you and acts. Faster, may get steps wrong.");
+  const cloud = voiceOption("cloud", "Cloud voice (preview)", cloudAbout(api.windows ? TALK_ONLY : FULL_REACH));
+  if (api.windows) void askReach(api, null).then((reach) => setText(cloud.node.querySelector(".hint") as HTMLElement, cloudAbout(reach)));
+  const stream = voiceOption("streaming", "Streaming (experimental)", "Gemini Live does your tasks. Faster, may get steps wrong.");
   const list = el("select", { "aria-label": "Voice provider" }, VOICES.map(({ id, label }) => el("option", { value: id }, [label])));
   const goes = el("p", { class: "hint" });
   const error = el("p", { class: "alert", role: "alert" });

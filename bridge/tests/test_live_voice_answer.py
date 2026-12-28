@@ -176,6 +176,22 @@ async def test_an_answer_the_overlay_refuses_is_not_done(monkeypatch):
     await app.session.close()
 
 
+async def test_a_refusal_the_overlay_explains_answers_nothing_and_voice_goes_on(monkeypatch):
+    # The page's `voice_refused` line: this session waits its short wait as before, and the button still answers.
+    monkeypatch.setattr(session_module, "VOICE_ANSWER_WAIT_S", 0.05)
+    app = await asking(refuse=True)
+    await app.speak("可以")
+    said = asyncio.create_task(app.backend.says(ear(True, "可以"), LiveEvent("turn_done")))
+    await until(app, "voice_answer")
+    await app.send("voice_refused", task="t1", what="answer", id="c1", why="look")
+    await said
+    assert results(app) == ["not done: answer it on the screen"]
+    assert app.session._open_question() == ("c1", "") and app.live.on
+    await app.send("answer", task="t1", id="c1", allow=True)
+    await until(app, "done")
+    await app.session.close()
+
+
 async def test_an_answer_with_no_yes_or_no_answers_nothing():
     app = await asking()
     await app.speak("嗯")

@@ -4,7 +4,10 @@ import { isVoiceEar, type VoiceEar, type VoiceProvider } from "../core/protocol"
 import { el, setAttr, setShown, setText } from "./dom";
 import { VOICE_UNAVAILABLE, type VoiceInfo } from "./voice";
 import { CLOUD_SOURCES, keptSource, reasonOf, VoiceChecklist, type CloudSource, type VoiceSource } from "./voiceChecklist";
+import { FULL_REACH } from "./voiceReach";
 
+/** Added where the voice of this build only talks, so that nobody waits for it to act. */
+export const ONLY_TALKS = "On this computer it only talks: it cannot start, change or answer a task.";
 export const CLOUD_PRIVATE = "Cloud voice is off in Private mode";
 
 /** Who receives the speech sent to a cloud provider. */
@@ -226,12 +229,15 @@ export class VoiceDrawer {
   private describe(source: CloudSource): void {
     const preview = source.id === "gpt-live";
     setText(this.heading, `Speech goes to ${source.maker}`);
-    setText(this.billing, source.billing);
+    setText(this.billing, this.ear !== null && this.checklist?.onlyTalks ? `${source.billing} ${ONLY_TALKS}` : source.billing);
     setShown(this.preview, preview);
     setShown(this.consent.node, preview);
     const hints = pictureHints(source);
     this.task.say(hints.task);
     this.idle.say(hints.idle);
+    // No picture goes to a voice that only talks. A box ticked earlier stays, to be cleared.
+    const { tasks } = (this.ear !== null && this.checklist?.reach) || FULL_REACH;
+    for (const { node, box } of [this.task, this.idle]) setShown(node, tasks || box.checked);
   }
 
   /** Whether something the person has to do comes before the switch. The checklist shows unless all is there; never while

@@ -2200,7 +2200,7 @@ describe("cloud voice picture switches", () => {
   it("offers GPT-Live as a full voice ear next to the GPT-Live-1.2 preview, and names OpenAI as the destination", () => {
     show(state([{ type: "ui/open" }]));
     expect([...root.querySelectorAll("[data-source]")].map((s) => s.textContent)).toEqual([
-      "Dictation", "Gemini", "GPT Realtime", "OpenRouterGPT Realtime", "QwenVoice only", "GPT-Live-1.2Preview",
+      "Dictation", "Gemini", "GPT Realtime", "OpenRouterGPT Realtime", "Qwen", "GPT-Live-1.2Preview",
     ]);
     expect(source("local").getAttribute("aria-pressed")).toBe("true");
     provider("openai");
@@ -2821,7 +2821,7 @@ describe("the Voice drawer", () => {
     expect(part("cloud-switch").hidden).toBe(true);
     (root.querySelector("[data-source=qwen]") as HTMLButtonElement).click();
     expect(part("voice-local").hidden).toBe(true);
-    expect(text("[data-part=voice-billing]")).toBe("Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt. Silent screen tasks are unavailable.");
+    expect(text("[data-part=voice-billing]")).toBe("Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt.");
     expect(text("[data-part=cloud-switch]")).toBe("Turn on cloud voice");
   });
 

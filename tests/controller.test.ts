@@ -987,7 +987,7 @@ describe("cloud voice", () => {
     transport.deliver({ type: "voice_steer", task: "t1", text: "use my work email" });
     on();
     transport.deliver({ type: "voice_steer", task: "t9", text: "use my work email" });
-    expect(transport.sent.map((c) => c.type)).toEqual(["start"]);
+    expect(transport.sent.slice(1)).toEqual([{ type: "voice_refused", task: "t9", what: "steer", why: "gone" }]);
   });
 
   describe("spoken answers to a question", () => {
@@ -1053,10 +1053,13 @@ describe("cloud voice", () => {
       approvals(true);
       transport.deliver({ type: "voice_answer", task: "t1", id: "c0", allow: true }); // a question no longer open
       transport.deliver({ type: "voice_answer", task: "t9", id: "c1", allow: true });
-      expect(transport.sent.map((c) => c.type)).toEqual(["start"]);
+      const refused = { type: "voice_refused", task: "t1", what: "answer", id: "c1" };
+      expect(transport.sent.slice(1)).toEqual([
+        { ...refused, why: "off" }, { ...refused, id: "c0", why: "gone" }, { ...refused, task: "t9", why: "gone" },
+      ]);
       controller.handle({ type: "answer", allow: false });
       transport.deliver({ type: "voice_answer", task: "t1", id: "c1", allow: true }); // answered already
-      expect(transport.sent.map((c) => c.type)).toEqual(["start", "answer"]);
+      expect(transport.sent.slice(4)).toEqual([{ type: "answer", task: "t1", id: "c1", allow: false }, { ...refused, why: "gone" }]);
     });
 
     it("answers nothing once voice is off or in Private mode", () => {
@@ -1077,13 +1080,14 @@ describe("cloud voice", () => {
       qwenOn();
       asked("c2", "data:image/png;base64,iVBORw0KGgo=");
       transport.deliver({ type: "voice_answer", task: "t1", id: "c2", allow: true });
-      expect(transport.sent.map((c) => c.type)).toEqual(["start"]);
+      expect(transport.sent.slice(1)).toEqual([{ type: "voice_refused", task: "t1", what: "answer", id: "c2", why: "look" }]);
       controller.handle({ type: "picture", id: "c2", shown: true });
       controller.handle({ type: "seen", id: "c2", part: "picture" });
       controller.handle({ type: "seen", id: "c2", part: "question" });
       transport.deliver({ type: "voice_steer", task: "t1", text: "use my work email" });
       transport.deliver({ type: "voice_answer", task: "t1", id: "c2", allow: true });
-      expect(transport.sent.map((c) => c.type)).toEqual(["start", "follow_up"]);
+      expect(transport.sent.slice(2).map((c) => c.type)).toEqual(["follow_up", "voice_refused"]);
+      expect(transport.sent.at(-1)).toMatchObject({ id: "c2", why: "busy" });
       transport.deliver({ type: "voice_answer", task: "t1", id: "c2", allow: false }); // a no still goes
       expect(transport.sent.at(-1)).toEqual({ type: "answer", task: "t1", id: "c2", allow: false });
     });
