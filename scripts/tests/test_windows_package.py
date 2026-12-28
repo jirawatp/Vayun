@@ -167,13 +167,11 @@ class WindowsPackage(unittest.TestCase):
         post = hooks.split("!macro NSIS_HOOK_POSTINSTALL", 1)[1].split("!macroend", 1)[0]
         retired = {"app_link", "remote_control", "remote_state", "mcp_forms", "mcp_plan", "mcp_server", "decision_model"}
         expected = {rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}.py"' for name in retired | WINDOWS_OMITTED}
-        # The last package with an interpreter held these modules.
+        # The last package with an interpreter held these modules. The bridge of macOS and Linux can change since then.
         frozen = json.loads((root / "qa/windows-python-modules.json").read_text(encoding="utf-8"))["bundle"]["resources"]
         modules = {path.rsplit("/", 1)[1] for path in frozen.values() if path}
         self.assertEqual(len(modules), 98)
         self.assertFalse(modules & {name + ".py" for name in retired | WINDOWS_OMITTED})
-        source = {path.name for path in (root / "bridge/openskydive_bridge").glob("*.py")}
-        self.assertEqual(modules | {name + ".py" for name in WINDOWS_OMITTED}, source)
         expected.update(rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}"' for name in modules)
         rules = runpy.run_path(str(SCRIPTS / "prune_runtime.py"))
         paths = {"DLLs/" + name for name in rules["WINDOWS_TEST_EXTENSIONS"]}
@@ -208,6 +206,10 @@ class WindowsPackage(unittest.TestCase):
             r"openskydive_bridge\__pycache__\*.cpython-312.pyc", r"runtime\python*.exe", r"runtime\python3*.dll",
             r"runtime\vcruntime140*.dll", r"runtime\DLLs\*.pyd", r"runtime\DLLs\*.dll"))
         self.assertEqual(sum("*" in line for line in expected), 6)
+        # pywin32 came with the runtime, and prune_runtime.py kept this program, which starts Python inside itself.
+        self.assertIn(("win32", "win32api.pyd"), rules["PYWIN32_NEEDED"])
+        self.assertFalse([part for part in rules["PYWIN32_UNUSED"] if part in (("win32",), ("win32", "pythonservice.exe"))])
+        expected.add(r'Delete "$INSTDIR\bridge\runtime\Lib\site-packages\win32\pythonservice.exe"')
         speech = runpy.run_path(str(SCRIPTS / "prepare_windows_speech.py"))
         self.assertEqual(len(speech["RETIRED"]), 20)
         self.assertFalse(set(speech["RETIRED"]) & set(speech["RETAINED"]))

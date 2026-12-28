@@ -26,6 +26,8 @@
   Delete "$INSTDIR\bridge\runtime\DLLs\*.pyd"
   Delete "$INSTDIR\bridge\runtime\DLLs\*.dll"
   RMDir "$INSTDIR\bridge\runtime\DLLs"
+  ; pywin32's service host starts Python inside itself. It is the one other program that can.
+  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\win32\pythonservice.exe"
   ; Only the retired CPython 3.12 Windows x64 OpenCC 1.4.2 package.
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\DELVEWHEEL"
   Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\INSTALLER"

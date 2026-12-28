@@ -823,8 +823,8 @@ folder, by name:
 
 - Vayun's own Python files in `bridge\openskydive_bridge`.
 - The four driver programs and two lists in `bridge\windows-driver`, and the helper in `bridge\screen-stream-win`.
-- In `bridge\runtime`, the Python programs and libraries (`python*.exe`, `python3*.dll`, `vcruntime140*.dll`) and the
-  extension modules in `DLLs`. Without them this folder can no longer run anything.
+- In `bridge\runtime`, the Python programs and libraries (`python*.exe`, `python3*.dll`, `vcruntime140*.dll`), the
+  extension modules in `DLLs` and pywin32's service program. Without them this folder can no longer run anything.
 
 It leaves the rest of `bridge\runtime` (the standard library and installed packages), because you may have installed
 PyTorch there for the [local model](local-model.md#with-the-installed-app). No part of Vayun reads that folder now,
