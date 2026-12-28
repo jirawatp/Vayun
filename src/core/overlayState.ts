@@ -503,7 +503,7 @@ function steer(state: OverlayState, typed: string): OverlayState {
  * The bridge's answer to a new instruction. Once taken, a question that was open is gone: the bridge answered it no
  * for the agent to plan again, so its Allow can no longer be pressed. A pause stays as it was.
  */
-function steered(state: OverlayState, said: SteerState): OverlayState {
+function steered(state: OverlayState, said: SteerState, whole = false): OverlayState {
   const { steering } = state;
   if (said === "read") {
     // The agent reads every instruction it has taken at once, before its next step.
@@ -514,6 +514,8 @@ function steered(state: OverlayState, said: SteerState): OverlayState {
     return { ...state, steering: last, instructions };
   }
   if (steering === null || steering.state !== "sending") return state;
+  // The questions that follow are about the whole sentence, so it takes the place of its first words.
+  if (whole && said === "taken") return { ...state, request: steering.text, steering: null };
   const answered = { ...steering, state: said };
   if (said === "not_taken") return { ...state, ...giveBack(state, answered.text), steering: answered };
   const next = { ...state, steering: answered, instructions: [...state.instructions, answered] };
@@ -813,7 +815,7 @@ function reduceTaskEvent(
     case "pointer":
       return state;
     case "steer":
-      return steered(state, event.state);
+      return steered(state, event.state, event.whole);
     case "task_model":
       return { ...state, taskModel: { model: event.model, brain: event.brain } };
     case "undone":

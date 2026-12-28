@@ -44,6 +44,14 @@ describe("parseEvent", () => {
     expect(read({ type: "resumed", task: "t5", withdrawn: true })).toEqual({ type: "resumed", task: "t5" });
   });
 
+  it("keeps the whole mark of an instruction only when it is true, and of no other event", () => {
+    const read = (event: object) => parseEvent(JSON.stringify({ dir: "event", ...event }));
+    const taken = { type: "steer", task: "t5", state: "taken" };
+    expect(read({ ...taken, whole: true })).toEqual({ ...taken, whole: true });
+    for (const whole of [false, "true", 1]) expect(read({ ...taken, whole })).toEqual(taken);
+    expect(read({ type: "resumed", task: "t5", whole: true })).toEqual({ type: "resumed", task: "t5" });
+  });
+
   it("keeps what a guide that follows along adds, and of no other event", () => {
     const read = (event: object) => parseEvent(JSON.stringify({ dir: "event", ...event }));
     const guide = { type: "guide", task: "t1", n: 1, total: 2, title: "Click File", shape: "none", x: 0, y: 0, w: 0, h: 0, label: "Click File" };

@@ -850,6 +850,20 @@ describe("changing course while the task works", () => {
     expect(state.steps).toHaveLength(2); // the history counts steps, not instructions
   });
 
+  it("takes the whole of a spoken sentence as the request itself, and what was typed meanwhile as its changes", () => {
+    const whole: OverlayInput = { type: "steer", task: "t1", state: "taken", whole: true };
+    const state = run([{ type: "ui/steer", text: "Export this report and mail it" }, whole], submitted());
+    expect(state).toMatchObject({ phase: "thinking", request: "Export this report and mail it", steering: null, instructions: [] });
+    const paused = run([{ type: "paused", task: "t1", reason: "Paused", resumable: true }, { type: "ui/steer", text: "All of it" }, whole], submitted());
+    expect(paused).toMatchObject({ phase: "paused", resumeTo: "thinking", request: "All of it" });
+    const typed: OverlayInput[] = [{ type: "ui/steer", text: "Use blue" }, { type: "steer", task: "t1", state: "taken" }];
+    const both = run([...typed, { type: "ui/steer", text: "All of it" }, whole], submitted());
+    expect(both.request).toBe("All of it");
+    expect(both.instructions.map((given) => given.text)).toEqual(["Use blue"]);
+    // Nothing was sent, so nothing is the whole of it.
+    expect(reduce(submitted(), whole).request).toBe("Export this report");
+  });
+
   it("ignores a steer event for another task, or with nothing sent", () => {
     const state = working();
     expect(reduce(state, { type: "steer", task: "t1", state: "taken" })).toBe(state);

@@ -27,6 +27,7 @@
 {"dir":"event","type":"stopped","task":"t1"}
 {"dir":"event","type":"stopped","task":"t5","withdrawn":true}
 {"dir":"event","type":"steer","task":"t1","state":"taken"}
+{"dir":"event","type":"steer","task":"t5","state":"taken","whole":true}
 {"dir":"event","type":"steer","task":"t1","state":"read"}
 {"dir":"event","type":"steer","task":"t1","state":"not_taken"}
 {"dir":"command","type":"start","task":"t1","text":"Export this report as a PDF","mode":"act"}
