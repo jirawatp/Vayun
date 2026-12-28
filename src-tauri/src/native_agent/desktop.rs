@@ -228,7 +228,7 @@ pub(super) fn apps_at_start(bridge: &Path, cancelled: &Arc<AtomicBool>) -> Resul
     Driver::running_applications(&driver_program(bridge)?, Duration::from_secs(5), cancelled)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 pub(crate) const WINDOWS_DRIVER_BUILD: &str = "windows-driver/os_adapter/windows/.build";
 
 /// The program to start as the computer-use driver.
