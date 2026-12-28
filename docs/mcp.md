@@ -132,15 +132,19 @@ or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image.
 `app`, they are desktop coordinates.
 
 On Windows `type` accepts up to 2000 UTF-16 units and `\n` for a line break. Vayun types longer
-text in parts of up to 200 units, checks the window and field before each part and stops at the
-first doubt. The question says that a line break can act like Return. It must show the whole text,
-so text that needs more than 4096 bytes there has to be split into several actions. macOS and Linux
+text in parts of up to 200 units. A part also ends after each of the first 20 line breaks, because
+Return can move on to another field. Before each part Vayun checks the window, the field and that you
+did not touch the mouse or keyboard since the part before, also with pause on input off. It stops at
+the first doubt, for example when the app shows a list of suggestions over its window.
+The question says that a line break can act like Return. It must show the whole text, so text that
+needs more than 4096 bytes there has to be split into several actions. macOS and Linux
 keep one line of up to 200 units. `key` takes one key or one chord with `ctrl`, `alt`, `shift` or `win`,
 including `Escape` and `F1` to `F24`. The question names a shortcut that closes, sends, deletes or leaves
 the window, and any other shortcut that is not known to be harmless. Ctrl+Alt+Delete is always refused.
 Escape goes to the app for that one approved step, and your Esc Esc stop works again right after it.
-No text goes into a field that Windows reports as a password field. An app that hides this from
-Windows can still get it, so never send a password as `type` text.
+No text goes into a field that Windows reports as a password field at that moment. An app that hides
+this from Windows, or changes the field while text arrives, can still get it. So never send a password
+as `type` text.
 
 Existing clients can still send a single supported SDK call with literal arguments in `code`,
 such as `computer.app("Notes").element(7).click()`. Rust validates both formats before

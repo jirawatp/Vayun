@@ -85,6 +85,8 @@ pub(super) fn pick(windows: &[Window], name: &str, titles: &[String], private: b
 /// The few window calls, so that the order of them is tested without Windows.
 pub(super) trait Screen {
     fn unchanged(&self, window: &Window) -> bool;
+    /// The program behind the window no longer takes messages.
+    fn hung(&self, hwnd: usize) -> bool;
     fn restore(&self, hwnd: usize);
     /// Ask Windows for the foreground. `joined` first joins this thread's
     /// input to the window in front, for that one call.
@@ -98,6 +100,11 @@ pub(super) fn show(screen: &impl Screen, window: &Window, mut check: impl FnMut(
         check()?;
         if !screen.unchanged(window) {
             return Err(GONE);
+        }
+        // Raising a window waits for its program, and a joined input queue
+        // also for the program in front. Neither wait has a limit.
+        if screen.hung(window.hwnd) || (joined && screen.hung(screen.front())) {
+            return Ok(false);
         }
         screen.restore(window.hwnd);
         screen.raise(window.hwnd, joined);
@@ -119,7 +126,7 @@ mod system {
             System::Threading::{AttachThreadInput, GetCurrentThreadId},
             UI::WindowsAndMessaging::{
                 BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindow, GetWindowTextW,
-                GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, GW_OWNER,
+                GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, GW_OWNER,
                 SW_RESTORE,
             },
         },
@@ -181,6 +188,11 @@ mod system {
     impl Screen for Desktop {
         fn unchanged(&self, window: &Window) -> bool {
             describe(window.hwnd as HWND).is_some_and(|now| now.pid == window.pid && now.program == window.program)
+        }
+
+        fn hung(&self, hwnd: usize) -> bool {
+            // SAFETY: a value-only query. No window counts as one that answers.
+            unsafe { IsHungAppWindow(hwnd as HWND) != 0 }
         }
 
         fn restore(&self, hwnd: usize) {
@@ -350,9 +362,13 @@ mod tests {
         // Which try Windows lets through, if any.
         granted: Option<bool>,
         front: RefCell<usize>,
+        hung: usize,
     }
 
     impl Screen for Fake {
+        fn hung(&self, hwnd: usize) -> bool {
+            self.hung == hwnd
+        }
         fn unchanged(&self, _: &Window) -> bool {
             self.alive
         }
@@ -376,7 +392,22 @@ mod tests {
             alive,
             granted,
             front: RefCell::new(9),
+            hung: 0,
         }
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_never_waited_for() {
+        let target = window(1, "a", "b");
+        let mut screen = fake(true, Some(false));
+        screen.hung = 1;
+        assert_eq!(show(&screen, &target, || Ok(())), Ok(false));
+        assert!(screen.calls.borrow().is_empty());
+        // The one in front hangs, so its input queue is not joined.
+        let mut screen = fake(true, Some(true));
+        screen.hung = 9;
+        assert_eq!(show(&screen, &target, || Ok(())), Ok(false));
+        assert_eq!(*screen.calls.borrow(), ["restore 1", "raise 1 false"]);
     }
 
     #[test]

@@ -36,7 +36,7 @@ pub(super) fn details(data: &Value) -> (bool, String) {
     }
     if data["kind"] == PASTE {
         notes.push(
-            "Vayun puts this text on the clipboard for about a second, then returns what was there. Other programs can read it in that time.".into(),
+            "Vayun puts this text on the clipboard until the app has read it, at most ten seconds, then returns what was there. Other programs can read it in that time.".into(),
         );
     }
     (risky, notes.iter().map(|note| format!(" {note}")).collect())

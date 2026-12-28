@@ -320,14 +320,16 @@ says who receives what.
   In Private mode no other name is returned. The Windows desktop opens the app
   without arguments. The app then does whatever it does when you open it yourself,
   which can include going online.
-- **Typing.** Before text goes into a field, Vayun asks Windows and its accessibility
-  service whether that field hides what is typed. If it does, nothing is typed. Only
-  that yes or no is read. Where Windows cannot tell, typing goes on and a paste is refused.
+- **Typing.** Before each part of a text goes into a field, Vayun asks Windows and its
+  accessibility service whether that field hides what is typed. If it does, that part
+  and the rest are not typed. Only that yes or no is read. Where Windows cannot tell,
+  typing goes on and a paste is refused.
 - **Pasting.** A local or cloud planner can propose to paste its text. Vayun copies the
-  current clipboard into memory, puts the text there for about a second and then
-  returns the earlier content. The text is marked so that Windows clipboard history,
-  cloud clipboard and monitors that respect the marks skip it. Another program can
-  still read it in that time. If the clipboard holds something that could not be
+  current clipboard into memory and puts the text there. It returns the earlier
+  content once the app answers Windows again, usually after about a second and at
+  most after ten. The text is marked so that Windows clipboard history, cloud
+  clipboard and monitors that respect the marks skip it. Another program can still
+  read it in that time. If the clipboard holds something that could not be
   returned, it stays there and the paste is refused. Nothing is written to disk and
   the earlier content is not sent anywhere. If Vayun is ended by force during the
   paste, the earlier content is lost.

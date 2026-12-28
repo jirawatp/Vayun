@@ -175,14 +175,14 @@ mod system {
 
     /// Text never goes into a field that hides it. Windows can fail to say
     /// what has the focus. A paste then stops, because its text would be on
-    /// the clipboard for nothing.
-    pub(in crate::native_agent::desktop) fn not_password(window: &Foreground, paste: bool) -> Result<()> {
-        match password(window) {
+    /// the clipboard for nothing. The result says whether Windows answered.
+    pub(in crate::native_agent::desktop) fn not_password(window: &Foreground, paste: bool, ask: bool) -> Result<bool> {
+        match password(window, ask) {
             Some(true) => Err("Vayun does not type into a password field. Fill it in yourself. No input was sent."),
             None if paste => Err(
                 "Vayun could not check that this is not a password field. Type the text instead. No input was sent.",
             ),
-            _ => Ok(()),
+            known => Ok(known.is_some()),
         }
     }
 }

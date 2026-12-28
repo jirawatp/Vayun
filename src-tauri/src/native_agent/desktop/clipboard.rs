@@ -1,10 +1,35 @@
 //! Lend the clipboard to one approved paste and give back what was there.
 //! Nothing is replaced when a saved format could not be put back.
 use super::Result;
+use std::time::Duration;
 
 pub(super) const KEPT: &str =
     "The clipboard holds something that could not be put back, so it was not used. Type the text instead. No input was sent.";
 pub(super) const BUSY: &str = "Another program is using the clipboard. No input was sent.";
+pub(super) const SLOW: &str =
+    "The app did not answer after the paste. It may still paste, also something else from the clipboard. Do not repeat it. Inspect the window.";
+/// Each try waits up to a second for the app itself. Windows does not wait at
+/// all for one that hangs, so there is a pause between them.
+const TRIES: usize = 4;
+
+/// Windows gives no receipt for a paste. The app needs a moment to read the
+/// text, or it would paste the earlier content that comes back. So wait after
+/// every dispatch that may have reached it, also one without a clear result.
+/// False when the app still did not answer after a bounded time.
+pub(super) fn settle(dispatched: Result<()>, mut answers: impl FnMut() -> bool, pause: impl Fn(Duration)) -> bool {
+    if dispatched.is_err_and(|reason| reason.ends_with("No input was sent.")) {
+        return true;
+    }
+    pause(Duration::from_millis(350));
+    let read = (0..TRIES).any(|n| {
+        if n > 0 {
+            pause(Duration::from_millis(500));
+        }
+        answers()
+    });
+    pause(Duration::from_millis(100));
+    read
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Returned {
@@ -85,11 +110,11 @@ mod system {
         w,
         Win32::{
             Foundation::{GlobalFree, HANDLE, HWND},
-            Graphics::Gdi::{CopyEnhMetaFileW, DeleteEnhMetaFile, DeleteObject},
+            Graphics::Gdi::{CopyEnhMetaFileW, DeleteEnhMetaFile, DeleteMetaFile, DeleteObject},
             System::{
                 DataExchange::{
-                    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
-                    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+                    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardOwner,
+                    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData, METAFILEPICT,
                 },
                 Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
                 Ole::OleDuplicateData,
@@ -118,11 +143,33 @@ mod system {
         }
     }
 
+    // Formats drawn by their owner and private ones have no safe copy. All
+    // others do. Windows adds a palette to every copied picture by itself, so
+    // refusing that one would refuse every picture.
+    fn kept(format: u32) -> bool {
+        format != 0x80 && !(0x200..=0x3ff).contains(&format)
+    }
+
+    /// Returns the picture handle inside a metafile block to the system.
+    fn drop_metafile(block: HANDLE) {
+        // SAFETY: the block is a live copy of CF_METAFILEPICT that the caller
+        // owns. It is read only when it is large enough for the structure.
+        unsafe {
+            if GlobalSize(block) < std::mem::size_of::<METAFILEPICT>() {
+                return;
+            }
+            let picture = GlobalLock(block).cast::<METAFILEPICT>();
+            if !picture.is_null() {
+                let inner = picture.read_unaligned().hMF;
+                GlobalUnlock(block);
+                DeleteMetaFile(inner);
+            }
+        }
+    }
+
     impl Copy {
         fn take(format: u32) -> Option<Self> {
-            // Formats drawn by their owner, private ones, pictures made of
-            // several handles and palettes have no safe copy.
-            if format == 0x80 || (0x200..=0x3ff).contains(&format) || matches!(kind(format), 3 | 9) {
+            if !kept(format) {
                 return None;
             }
             // SAFETY: the clipboard is open on this thread. The handle it
@@ -134,7 +181,6 @@ mod system {
                 }
                 match kind(format) {
                     14 => CopyEnhMetaFileW(data, std::ptr::null()),
-                    2 => OleDuplicateData(data, 2, GMEM_MOVEABLE),
                     other => OleDuplicateData(data, u16::try_from(other).ok()?, GMEM_MOVEABLE),
                 }
             };
@@ -142,7 +188,8 @@ mod system {
         }
 
         fn size(&self) -> usize {
-            if matches!(kind(self.0), 2 | 14) {
+            // These are handles of the graphics system, not memory blocks.
+            if matches!(kind(self.0), 2 | 9 | 14) {
                 0
             } else {
                 // SAFETY: a live global memory handle that this value owns.
@@ -170,13 +217,16 @@ mod system {
             // call for its kind.
             unsafe {
                 match kind(self.0) {
-                    2 => {
+                    2 | 9 => {
                         DeleteObject(self.1);
                     }
                     14 => {
                         DeleteEnhMetaFile(self.1);
                     }
-                    _ => {
+                    other => {
+                        if other == 3 {
+                            drop_metafile(self.1);
+                        }
                         GlobalFree(self.1);
                     }
                 }
@@ -284,6 +334,11 @@ mod system {
                 if formats.len() > FORMATS || size > BYTES {
                     return Err(KEPT);
                 }
+            }
+            // The list also ends early on an error. Then something is missing.
+            // SAFETY: a value-only query while the clipboard is open here.
+            if usize::try_from(unsafe { CountClipboardFormats() }) != Ok(formats.len()) {
+                return Err(KEPT);
             }
             // Nobody else can write while it is open here. Rendering a format
             // can change the number, so read it after the last one.
@@ -426,6 +481,59 @@ mod system {
         }
     }
 
+    #[cfg(test)]
+    #[test]
+    fn a_picture_with_the_formats_that_windows_adds_can_be_saved() {
+        // CF_BITMAP, CF_DIB and CF_DIBV5 come with CF_PALETTE. An enhanced
+        // metafile comes with CF_METAFILEPICT.
+        for format in [1, 2, 3, 8, 9, 13, 14, 15, 17, 0x82, 0x83, 0x8e, 0xc123] {
+            assert!(kept(format), "{format}");
+        }
+        for format in [0x80, 0x200, 0x300, 0x3ff] {
+            assert!(!kept(format), "{format}");
+        }
+    }
+
+    // Copies and frees a palette and a metafile without the clipboard.
+    #[cfg(test)]
+    #[test]
+    fn picture_handles_are_copied_and_freed_by_their_kind() {
+        use windows_sys::Win32::Graphics::Gdi::{
+            CloseMetaFile, CreateMetaFileW, CreatePalette, GetObjectType, LOGPALETTE, OBJ_METAFILE, OBJ_PAL,
+        };
+        // SAFETY: every handle is created here, checked and freed once. The
+        // palette description has the one entry that it announces.
+        unsafe {
+            let palette = CreatePalette(&LOGPALETTE {
+                palVersion: 0x300,
+                palNumEntries: 1,
+                ..Default::default()
+            });
+            assert!(!palette.is_null());
+            let copy = Copy(9, OleDuplicateData(palette, 9, GMEM_MOVEABLE));
+            assert!(copy.1 != palette && copy.size() == 0);
+            assert_eq!(GetObjectType(copy.1), OBJ_PAL as u32);
+            let inner = copy.1;
+            drop(copy);
+            assert_eq!(GetObjectType(inner), 0);
+            DeleteObject(palette);
+
+            let owner = Owner::new().unwrap();
+            let picture = METAFILEPICT {
+                mm: 8,
+                xExt: 10,
+                yExt: 10,
+                hMF: CloseMetaFile(CreateMetaFileW(std::ptr::null())),
+            };
+            let inner = picture.hMF;
+            assert_eq!(GetObjectType(inner), OBJ_METAFILE as u32);
+            let bytes = std::slice::from_raw_parts((&raw const picture).cast::<u8>(), std::mem::size_of_val(&picture));
+            // Freeing the block alone would leave its picture behind.
+            drop(Copy(3, owner.global(bytes).unwrap()));
+            assert_eq!(GetObjectType(inner), 0);
+        }
+    }
+
     // It uses the desktop's one clipboard, so it does not run by itself.
     #[cfg(test)]
     #[test]
@@ -549,6 +657,32 @@ mod tests {
             lend(&mut board("back"), "text", || true, |_| true, || ()),
             Some(Returned::Failed)
         );
+    }
+
+    #[test]
+    fn the_earlier_content_waits_until_the_app_has_read_the_text() {
+        let pauses = RefCell::new(0);
+        let run = |dispatched, after: usize| {
+            let mut asked = 0;
+            pauses.replace(0);
+            let read = settle(
+                dispatched,
+                || {
+                    asked += 1;
+                    asked > after
+                },
+                |_| *pauses.borrow_mut() += 1,
+            );
+            (read, asked, *pauses.borrow())
+        };
+        assert_eq!(run(Ok(()), 0), (true, 1, 2));
+        // A slow app gets more time, and a hung one ends the wait.
+        assert_eq!(run(Ok(()), 2), (true, 3, 4));
+        assert_eq!(run(Ok(()), 99), (false, TRIES, TRIES + 1));
+        // The keys may be out, so the text stays there for the same time.
+        assert_eq!(run(Err("Input may have been sent."), 0), (true, 1, 2));
+        // Nothing was sent, so nothing can paste.
+        assert_eq!(run(Err(BUSY), 99), (true, 0, 0));
     }
 
     #[test]

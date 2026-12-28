@@ -56,6 +56,11 @@ const NO_TITLE: &str = "The foreground window has no usable native title.";
 #[cfg(windows)]
 const OURS: &str = "Vayun has focus. Return to the target window before requesting a read.";
 
+/// The message has to say that nothing was sent, so that a client can wait.
+#[cfg(any(windows, test))]
+pub(super) const RESTARTING: &str =
+    "The desktop driver was stopped. Wait 30 seconds before requesting another read. No input was sent.";
+
 /// A read by name failed only because another window, or none, is in front.
 pub(super) fn behind(reason: &str) -> bool {
     #[cfg(windows)]
@@ -706,7 +711,7 @@ impl Desktop {
     ) -> Result<&mut Driver> {
         if self.driver.is_none() {
             if self.last_start.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-                return Err("Desktop driver was stopped. Wait 30 seconds before requesting another read.");
+                return Err(RESTARTING);
             }
             check_cancel(cancelled)?;
             self.last_start = Some(Instant::now());
@@ -938,16 +943,23 @@ impl Desktop {
             return Err("Window pixels or geometry changed since the approved read. Read it again.");
         }
         let focus = focus.map(|xy| image.physical(xy, true)).transpose()?;
-        if let Input::Type(_) | Input::Paste(_) = input {
-            reach::not_password(&guard.window, matches!(input, Input::Paste(_)))?;
+        if let Input::Paste(_) = input {
+            reach::not_password(&guard.window, true, true)?;
         }
         if let Input::Type(text) = input {
-            text::send(text, |part, text| {
+            let mut ask = true;
+            text::send(text, win32::input_tick, |after, text| {
                 let Dispatch::Driver(intent, None) = image.intent(target.clone(), Input::Type(text), app.is_some())?
                 else {
                     return Err(STALE);
                 };
-                let guard = if part == 0 { guard.clone() } else { guard.again(cancel)? };
+                // The text itself can move the focus on, so every part looks
+                // at the field again.
+                let guard = match after {
+                    None => guard.clone(),
+                    Some(tick) => guard.again(tick, cancel)?,
+                };
+                ask = reach::not_password(&guard.window, false, ask)?;
                 super::input_monitor::before_dispatch()?;
                 let result = driver.dispatch(intent, guard.with_focus_target(focus), cancel);
                 super::input_monitor::after_dispatch(result.is_ok());
@@ -974,17 +986,15 @@ impl Desktop {
             }
         };
         super::input_monitor::after_dispatch(result.is_ok());
+        let mut read = true;
         let returned = loan.map(|loan| {
-            if result.is_ok() {
-                // Windows gives no receipt for a paste. The app needs a moment
-                // to read the text before the earlier content returns.
-                std::thread::sleep(Duration::from_millis(350));
-                win32::responsive(&window);
-                std::thread::sleep(Duration::from_millis(100));
-            }
+            read = clipboard::settle(result, || win32::responsive(&window), std::thread::sleep);
             loan.give_back()
         });
         result?;
+        if !read {
+            return Err(clipboard::SLOW);
+        }
         let text = returned.map_or_else(|| SENT.to_owned(), |r| format!("{SENT} {}", r.note()));
         Ok(vec![json!({"type":"text","text":text})])
     }

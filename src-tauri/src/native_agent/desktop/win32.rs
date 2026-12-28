@@ -360,7 +360,7 @@ impl Foreground {
     }
 }
 
-fn input_tick() -> Result<u32> {
+pub(super) fn input_tick() -> Result<u32> {
     let mut input = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
@@ -413,7 +413,9 @@ fn check_control(focus: HWND, root: usize, [x, y]: [i32; 2], typing: bool) -> Re
 }
 
 /// Whether the focused control hides its text. None when Windows does not say.
-pub(super) fn password(window: &Foreground) -> Option<bool> {
+/// `ask` is false once accessibility gave no answer for this field. A program
+/// that hangs would otherwise cost a thread and the full wait at every part.
+pub(super) fn password(window: &Foreground, ask: bool) -> Option<bool> {
     let focus = window.focus as HWND;
     let mut name = [0u16; 64];
     // SAFETY: reads only the class and style of the focused control. Windows
@@ -431,7 +433,7 @@ pub(super) fn password(window: &Foreground) -> Option<bool> {
     if class.is_some_and(|class| hides_text(&class.to_ascii_lowercase(), style)) {
         return Some(true);
     }
-    accessible_password()
+    ask.then(accessible_password).flatten()
 }
 
 fn hides_text(class: &str, style: i32) -> bool {
@@ -644,16 +646,18 @@ impl Guard {
     }
 
     /// The guard for the next part of one approved text. The last input must
-    /// be the part before it, in the same field of the same window.
-    pub(super) fn again(&self, cancel: &AtomicBool) -> Result<Self> {
+    /// be the part before it, whose counter is `tick`, in the same field of
+    /// the same window. That is newer proof than the read, so its age starts
+    /// again and a long text does not stop halfway only because it is long.
+    pub(super) fn again(&self, tick: u32, cancel: &AtomicBool) -> Result<Self> {
         check_cancel(cancel)?;
-        let tick = super::super::input_monitor::observed_tick().ok_or(BUSY)?;
         let window = Foreground::get()?;
         if !self.window.same_field(&window) || input_tick()? != tick {
             return Err(BUSY);
         }
         let guard = Self {
             window,
+            captured: Instant::now(),
             tick,
             ..self.clone()
         };

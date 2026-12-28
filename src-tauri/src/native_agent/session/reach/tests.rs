@@ -452,6 +452,17 @@ fn a_failure_before_any_input_leaves_the_task_and_an_uncertain_one_ends_it() {
     }
 }
 
+#[test]
+fn a_client_can_wait_for_the_driver_to_start_again() {
+    let restarting = crate::native_agent::desktop::RESTARTING;
+    let mut case = Case::drive("act", vec![], vec![Err(restarting), Ok("Notes text")]);
+    let (first, _) = asked(&case.step("a", READ_NOTES));
+    let reply = case.answer(&first, true).pop().unwrap();
+    assert_eq!((&reply["outcome"], &reply["note"]), (&json!("not_run"), &json!(restarting)));
+    let (again, _) = asked(&case.step("b", READ_NOTES));
+    assert_eq!(case.answer(&again, true).last().unwrap()["outcome"], "ran");
+}
+
 // A text planner that lists, opens, waits and reads. Its replies depend only
 // on how many steps the request already holds.
 fn planner(body: &Value) -> Vec<u8> {

@@ -116,6 +116,7 @@ pub(super) fn open(
         other => return Ok(Opened::Not(other)),
     };
     let before: Vec<usize> = shell.windows().iter().map(|w| w.hwnd).collect();
+    let was_front = shell.front();
     check()?;
     shell.open(&entry)?;
     // From here on the app may be opening, so no error says it is not.
@@ -125,15 +126,23 @@ pub(super) fn open(
         let fresh = || windows.iter().filter(|w| !before.contains(&w.hwnd));
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
         let front = shell.front();
+        let belongs = |w: &&Window| {
+            entry.program.as_ref().is_some_and(|p| same(p, &w.program))
+                || same(&w.title, &entry.name)
+                || same(&w.title, name)
+        };
         if let Some(found) = fresh()
-            .find(|w| {
-                entry.program.as_ref().is_some_and(|p| same(p, &w.program))
-                    || same(&w.title, &entry.name)
-                    || same(&w.title, name)
-            })
+            .find(belongs)
             // A launcher can start another program. The read that follows
             // still checks the name of this window.
             .or_else(|| fresh().find(|w| w.hwnd == front))
+            // An app that runs only once shows the window it already has.
+            .or_else(|| {
+                windows
+                    .iter()
+                    .filter(|w| w.hwnd == front && front != was_front)
+                    .find(belongs)
+            })
         {
             return Ok(Opened::Window(found.clone()));
         }
@@ -451,6 +460,7 @@ mod tests {
         // What shows after the app was opened, and after how many polls.
         shows: (usize, Window),
         front: usize,
+        front_before: usize,
     }
 
     impl Shell for Fake {
@@ -472,7 +482,11 @@ mod tests {
             all
         }
         fn front(&self) -> usize {
-            self.front
+            if self.opened.borrow().is_empty() {
+                self.front_before
+            } else {
+                self.front
+            }
         }
     }
 
@@ -483,7 +497,23 @@ mod tests {
             polls: Cell::new(0),
             shows: (after, shows),
             front: 0,
+            front_before: 0,
         }
+    }
+
+    #[test]
+    fn an_app_that_runs_only_once_may_show_the_window_it_already_has() {
+        let mut shell = fake(usize::MAX, window(7, "x", "chrome"));
+        shell.front = 1;
+        assert!(matches!(open(&shell, "chrome", || Ok(()), || false), Ok(Opened::Window(w)) if w.hwnd == 1));
+        // It was in front all the time, so that says nothing.
+        let mut same = fake(usize::MAX, window(7, "x", "chrome"));
+        (same.front, same.front_before) = (1, 1);
+        assert_eq!(open(&same, "chrome", || Ok(()), || false), Err(NO_WINDOW));
+        // The window of another app came forward.
+        let mut other = fake(usize::MAX, window(7, "x", "chrome"));
+        other.front = 1;
+        assert_eq!(open(&other, "Paint", || Ok(()), || false), Err(NO_WINDOW));
     }
 
     #[test]
