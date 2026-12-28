@@ -857,7 +857,7 @@ elsewhere with the experiment `VAYUN_LOCAL_VISUAL_AGENT=1`, Vayun can use a
 When using Dictation, the local Act and Dry run planners get the submitted transcript.
 It does not start the microphone or receive audio. Cloud voice can stay on beside
 it and still sends what you say to its own provider. Only a voice whose switch was
-clicked a moment ago and that does not listen yet ends as the task starts.
+clicked in the same moment, and that has not begun to open, ends as the task starts.
 The first prompt names the model and asks to share the goal and up to
 12 recent steps, including proposed typing and captions. Each image
 request asks separately to capture and send **one named foreground window**.

@@ -183,9 +183,10 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
 - **Voice settings.** A saved voice, microphone, spoken approval or early start
   has no say. A conversation that listens stays on while a bar task, MCP Drive
   or MCP Handoff runs, and can hold it. The task starts once voice has
-  answered, or pauses for you after two seconds without an answer. If voice was
-  switched on a moment ago and does not listen yet, a bar task or MCP Drive ends it
-  first, and an MCP Handoff to a local model is refused. A new key for
+  answered, or pauses for you after two seconds without an answer. One that still
+  connects stays on too, but no task waits for it. Only a switch that was clicked in
+  the same moment, before voice began to open, is ended by a bar task or MCP Drive,
+  and an MCP Handoff to a local model is refused then. A new key for
   the voice in use, another voice source, another reply language and a change
   to Demo end the conversation. Changing a voice setting ends no task.
 - **Saved mode.** The mode of the request counts, not the saved one.
