@@ -142,7 +142,11 @@ impl Ask<'_> {
     /// Whether the text and fields of the request are ones a worker reads,
     /// in whatever mode.
     fn readable(&self) -> bool {
-        let Some(plain) = native_agent::reply::request(self.saved.language, self.command) else {
+        // Saved notes are no part of the request.
+        let Some(command) = native_agent::app_notes::without_notes(self.command) else {
+            return false;
+        };
+        let Some(plain) = native_agent::reply::request(self.saved.language, &command) else {
             return false;
         };
         if self.follow_up() {
@@ -253,11 +257,13 @@ fn on_this_pc(ask: &Ask<'_>, mode: OverlayMode) -> Route {
     };
     let act = mode == OverlayMode::Act;
     let pictures = act && ask.pictures("VAYUN_LOCAL_VISUAL_AGENT", why::PICTURES_VALUE)?;
-    // The launcher may ask for the older worker that shows one step.
+    // The launcher may ask for the older worker that shows one step. In
+    // Private mode a dry run looks at nothing, so it never gets that one.
     let single = !act
         && ask
             .switch("VAYUN_LOCAL_PREVIEW")
-            .map_or(Ok(false), |on| on.then_some(true).ok_or(why::PREVIEW))?;
+            .map_or(Ok(false), |on| on.then_some(true).ok_or(why::PREVIEW))?
+        && !(ask.saved.private_mode && mode == OverlayMode::Dry);
     let launch = if !single && native_text_mode(name, pictures) {
         native_bar::select(ask.dir, settings, ask.command, ask.pending, name, false, false)
     } else {
@@ -270,7 +276,8 @@ fn on_this_pc(ask: &Ask<'_>, mode: OverlayMode) -> Route {
         };
         bar_selection(settings, ask.command, ask.pending, options, || Some(ask.dir.to_owned()))
     };
-    ask.accept(launch, why::REQUEST)
+    let notes = ask.command.get("notes").is_some() && ask.readable();
+    ask.accept(launch, if notes { why::NOTES } else { why::REQUEST })
 }
 
 /// One picked app. Act and Guide keep to it, with pictures or captions, and a
@@ -343,20 +350,21 @@ fn in_background(ask: &Ask<'_>, chosen: bool) -> Route {
     background_input(ask)?;
     ask.local_model()?;
     ask.needs_pictures(if chosen { why::NEEDS_PICTURES } else { missing })?;
-    if ask.follow_up() {
-        return Err(why::BACKGROUND_FOLLOW_UP);
-    }
-    if ask.command.get("background").is_some_and(|flag| flag != true) {
+    if !ask.follow_up() && ask.command.get("background").is_some_and(|flag| flag != true) {
         return Err(why::REQUEST);
     }
     let settings = Settings {
         background_input: true,
         ..quiet(ask.saved, OverlayMode::Background)
     };
-    let mut command = ask.command.clone();
-    command["background"] = true.into();
+    // Core adds saved notes before it knows the worker. This one takes none,
+    // and Agent drops them from the line as well.
+    let mut command = native_agent::app_notes::without_notes(ask.command).ok_or(why::REQUEST)?;
+    if !ask.follow_up() {
+        command["background"] = true.into();
+    }
     let flag = background_bar::profile(ask.var);
-    let launch = background_bar::select_with(ask.dir, &settings, &command, None, false, false, flag);
+    let launch = background_bar::select_with(ask.dir, &settings, &command, ask.pending, false, false, flag);
     ask.accept(launch, why::REQUEST)
 }
 
@@ -481,16 +489,17 @@ pub(crate) fn handoff(ask: &Ask<'_>) -> Route {
         return Err(why::REALTIME_HANDOFF);
     }
     if ask.saved.private_mode {
-        ask.saved
+        let app = ask
+            .saved
             .shared_app()
             .filter(|app| !app.is_empty())
             .ok_or(why::NO_PRIVATE_APP)?;
-        // A dry run looks at no window, so it stays inside any one app.
-        if mode != OverlayMode::Dry {
-            return Err(why::PRIVATE_HANDOFF);
-        }
         if !local(ask.saved) {
             return Err(why::PRIVATE_MODEL);
+        }
+        // A dry run looks at no window, so it stays inside any one app.
+        if mode != OverlayMode::Dry {
+            return handoff_private(ask, &settings, mode, app);
         }
     }
     let route = with_preview(Routing::Local, (ask.var)("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref());
@@ -508,6 +517,22 @@ pub(crate) fn handoff(ask: &Ask<'_>) -> Route {
         None => text::handoff(ask.dir, &settings, ask.command, true, false),
     };
     ask.accept(launch, why::REQUEST)
+}
+
+/// Another agent's Act or Guide in Private mode keeps to the picked app and
+/// shares short captions of it, whatever the model could see.
+fn handoff_private(ask: &Ask<'_>, settings: &Settings, mode: OverlayMode, app: &str) -> Route {
+    if mode == OverlayMode::Act {
+        if ask.saved.background_input {
+            return Err(why::PRIVATE_BACKGROUND);
+        }
+        ask.on("VAYUN_PRIVATE_VISUAL_AGENT", why::PRIVATE_OFF)?;
+    } else {
+        ask.on("VAYUN_NATIVE_HANDOFF_PREVIEW", why::HANDOFF_PREVIEW)?;
+    }
+    ask.local_model()?;
+    let launch = text::handoff(ask.dir, settings, ask.command, true, false).ok_or(why::REQUEST)?;
+    text::confine(launch, app).ok_or(why::PRIVATE_APP)
 }
 
 fn handoff_act(ask: &Ask<'_>, mut settings: Settings) -> Route {
@@ -629,5 +654,7 @@ pub(crate) fn drive(ask: &Ask<'_>, call: DriveCall) -> Route {
     Ok(paced(launch, ask.saved))
 }
 
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod end_to_end;
 #[cfg(test)]
 mod tests;

@@ -184,8 +184,9 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
 - **Saved mode.** The mode of the request counts, not the saved one.
 - **Private mode.** Act, Guide and Dry run keep to the picked app. Without
   pictures Act and Guide share captions of that app only. The next request can
-  continue the last one after a new question. MCP Drive keeps to the same app.
-  MCP Handoff accepts Dry run only.
+  continue the last one after a new question. MCP Drive and MCP Handoff keep to
+  the same app. A Handoff in Act or Guide always uses captions, and its
+  questions appear only on this computer.
 - **Send input directly to controls.** With this setting an Act task always uses
   the [background worker](#directed-background-input-on-windows), so it never
   takes the real mouse or keyboard. A model without pictures or a hosted model
@@ -976,9 +977,11 @@ Ollama or LM Studio task model.
   Dry run looks at no window. Changing the scope, the mode or an input
   setting retires the task. A change of the request in mid-task is not
   taken. A follow-up in the same mode asks before it shares the previous
-  request and summary. No stream, notes, batch, cloud provider or MCP caller
-  may enter this route. The one-image launcher policy remains separate
-  and read-only. `VAYUN_PRIVATE_VISUAL_AGENT=0` turns Private Act off.
+  request and summary. No stream, notes, batch or cloud provider may enter
+  this route. An MCP `run_task` gets a worker of its own for the same app. It
+  shares captions and takes no follow-up. The one-image launcher policy remains
+  separate and read-only. `VAYUN_PRIVATE_VISUAL_AGENT=0` turns Private Act off,
+  also for MCP.
 - With Private mode off, `VAYUN_AGENT=classic` selects a single-step
   foreground bar for fresh local Act, Guide and Dry requests. Act shares
   captions unless `VAYUN_LOCAL_VISUAL_AGENT=1` explicitly enables images.
@@ -1040,7 +1043,9 @@ disabled selection takes precedence.
   preference on. Use a keyless local Ollama or LM Studio task model that
   accepts images. The model can propose an image read and a left click using
   that image. The worker pins window identity across the task. There is
-  no batch, recap, note sharing, voice, steering or remote start. The
+  no batch, note sharing, voice, steering or remote start. The next request
+  can continue the last one. It asks again, naming the previous request and
+  summary, and starts with no picture, pinned window or used edit. The
   next step after input is a separate approval to verify by image.
   The local planner can also propose a right or double click, scroll or
   drag within that image and the edits described below.
@@ -1146,7 +1151,8 @@ After dispatch the planner must obtain a new approved image. It gets
 a generic status in the recent step history. The input value, key and
 driver receipt are removed there. Both the task and images can contain
 sensitive text. Only the selected local Ollama or LM Studio endpoint
-receives them. No previous task, notes, stream, custom endpoint,
+receives them. A follow-up from the bar can add the previous request and
+summary after its own question. No notes, stream, custom endpoint,
 remote caller, voice, Private mode or checked batch can join this
 profile. Disable the bar editor by setting its variable to `0` and
 restarting the isolated desktop.

@@ -332,6 +332,14 @@ fn private_tasks_need_no_variable_and_keep_the_exact_app() {
         assert_eq!(refused(&visual, ask(start("act")), &vars), Some(why::PRIVATE_OFF));
         assert!(refused(&visual, ask(start("dry")), &vars).is_none());
     }
+    // A dry run stays away from the window, whatever the launcher asks for.
+    let vars = [("VAYUN_LOCAL_PREVIEW", "1")];
+    let dry = args(pick(bar, &visual, &ask(start("dry")), None, &vars));
+    assert_eq!(dry, ["--local-dry", thai]);
+    assert_eq!(
+        refused(&visual, ask(start("dry")), &[("VAYUN_LOCAL_PREVIEW", "0")]),
+        Some(why::PREVIEW)
+    );
     // Text or options that no worker reads are a refusal of their own.
     let mut early = ask(start("act"));
     early["early"] = json!(true);
@@ -437,12 +445,48 @@ fn background_tasks_follow_the_settings_and_never_take_the_real_mouse() {
     let mut open = act.clone();
     open["background"] = json!(false);
     assert_eq!(pick(bar, &direct, &open, None, &[]).err(), Some(why::REQUEST));
-    for (settings, background) in [(&sees, true), (&direct, false)] {
+    // The next request goes to the worker of the last one, notes or not.
+    for (settings, background) in [(&sees, true), (&direct, true), (&direct, false)] {
         let pending = set_mode("act", background);
-        assert_eq!(
-            pick(bar, settings, &follow_up(), Some(&pending), &[]).err(),
-            Some(why::BACKGROUND_FOLLOW_UP)
-        );
+        let fresh = args(pick(bar, settings, &covered, None, &[]));
+        let mut next = follow_up();
+        for notes in [false, true] {
+            if notes {
+                next["notes"] = json!({"Mail":["a"]});
+            }
+            assert_eq!(args(pick(bar, settings, &next, Some(&pending), &[])), fresh);
+        }
+        for (key, value) in [
+            ("background", json!(true)),
+            ("steer", json!(true)),
+            ("previous_summary", json!("")),
+        ] {
+            let mut odd = follow_up();
+            odd[key] = value;
+            let refused = pick(bar, settings, &odd, Some(&pending), &[]).err();
+            assert_eq!(refused, Some(why::REQUEST), "{key}");
+        }
+    }
+}
+
+#[test]
+fn notes_that_cannot_go_along_are_named_and_not_the_request() {
+    let settings = saved("ollama/llama3.2");
+    for mode in ["act", "guide", "dry"] {
+        let mut request = start(mode);
+        request["text"] = json!("Look at Mail");
+        request["notes"] = json!({"Mail":["a"]});
+        assert!(pick(bar, &settings, &request, None, &[]).is_ok());
+        // Every note is a valid one, but the request names too many apps.
+        let names: Vec<_> = (0..10).map(|app| format!("App{app}")).collect();
+        request["text"] = json!(names.join(" "));
+        for app in &names {
+            request["notes"][app] = json!(vec!["ก".repeat(200); 5]);
+        }
+        request["notes"].as_object_mut().unwrap().remove("Mail");
+        assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::NOTES));
+        request["text"] = json!("x".repeat(5000));
+        assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::REQUEST));
     }
 }
 
@@ -633,12 +677,54 @@ fn another_agents_task_names_what_keeps_it_out() {
         private_app: Some("Notes".into()),
         ..sees.clone()
     };
-    for (mode, reason) in [
-        ("act", Some(why::PRIVATE_HANDOFF)),
-        ("guide", Some(why::PRIVATE_HANDOFF)),
-        ("dry", None),
+    for (mode, confined) in [("act", true), ("guide", true), ("dry", false)] {
+        // Pictures stay out, also with a model that accepts them.
+        let launch = args(pick(handoff, &private, &start(mode), None, &[]));
+        assert_eq!(launch == ["--handoff-text", "Notes"], confined, "{mode}: {launch:?}");
+        assert_eq!(launch == ["--local-dry"], !confined);
+    }
+    for (vars, mode, reason) in [
+        (("VAYUN_PRIVATE_VISUAL_AGENT", "0"), "act", why::PRIVATE_OFF),
+        (("VAYUN_NATIVE_HANDOFF_PREVIEW", "0"), "guide", why::HANDOFF_PREVIEW),
+        (("VAYUN_NATIVE_HANDOFF", "0"), "guide", why::HANDOFF_OFF),
     ] {
-        assert_eq!(pick(handoff, &private, &start(mode), None, &[]).err(), reason);
+        assert_eq!(pick(handoff, &private, &start(mode), None, &[vars]).err(), Some(reason));
+    }
+    for (settings, mode, reason) in [
+        (
+            Settings {
+                private_app: None,
+                ..private.clone()
+            },
+            "act",
+            why::NO_PRIVATE_APP,
+        ),
+        (
+            Settings {
+                private_app: Some("--fake".into()),
+                ..private.clone()
+            },
+            "guide",
+            why::PRIVATE_APP,
+        ),
+        (
+            Settings {
+                background_input: true,
+                ..private.clone()
+            },
+            "act",
+            why::PRIVATE_BACKGROUND,
+        ),
+        (
+            Settings {
+                model: ModelRef::parse("openai/offline-check").unwrap(),
+                ..private.clone()
+            },
+            "act",
+            why::PRIVATE_MODEL,
+        ),
+    ] {
+        assert_eq!(pick(handoff, &settings, &start(mode), None, &[]).err(), Some(reason));
     }
     let direct = Settings {
         background_input: true,

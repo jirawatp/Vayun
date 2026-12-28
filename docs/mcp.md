@@ -195,6 +195,8 @@ foreground window captions after approval. No image or OCR goes to the
 model. Guide shows suggestions without sending input. Act asks before
 each input. Start a new request for another task. Saved bar notes and
 previous turns stay out of this worker. Cloud Handoff remains experimental.
+In the isolated native build Private mode does not turn this off. Guide and Act
+then use only captions of the picked app, and every question appears in Vayun.
 
 For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
 process before launch. In Act mode the app can ask Ollama, LM Studio or an

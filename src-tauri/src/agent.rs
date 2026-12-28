@@ -31,7 +31,7 @@ type Handoff = dyn Fn(&serde_json::Value) -> Route + Send + Sync;
 type OverlayRoute = dyn Fn(&serde_json::Value, Option<&str>) -> Route + Send + Sync;
 #[cfg(all(windows, feature = "native-runtime"))]
 const NOT_CONTINUED: &str =
-    "This task cannot go on: the model, the mode or a setting changed since. Send it as a new request.";
+    "This task cannot go on: the model, the mode or a setting changed since. Dismiss it, then send a new request.";
 #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 const NO_WORKER: &str =
     "No worker in this Windows build takes this request. Check the model and mode in Settings, then send it again.";
@@ -124,6 +124,11 @@ impl Worker {
             if crate::native_agent::background_drive::valid_handoff(&profile(config)))
     }
 
+    fn background_bar(&self) -> bool {
+        matches!(self, Self::UiLocal(config)
+            if crate::native_agent::background_drive::bar(&profile(config)))
+    }
+
     fn dry_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if config.args.iter().any(|a| a == "--local-dry"))
     }
@@ -142,7 +147,8 @@ fn without_background(line: &str) -> Option<String> {
 }
 
 // Core can attach stored app preferences to a start before it knows
-// which worker will run it. Remote visual, text and Dry plans have no access to them.
+// which worker will run it. Remote visual, text and Dry plans and the
+// background worker of the bar have no access to them.
 // Drop only these local fields. Every other field is checked by the
 // strict start parser, including the supported UI contract.
 fn without_saved_context(line: &str) -> Option<String> {
@@ -785,9 +791,8 @@ impl Agent {
         #[cfg(all(windows, feature = "native-runtime"))]
         let line = shown.as_deref().unwrap_or(line);
         let isolated;
-        let line = if remote
-            && starts
-            && (worker.visual_handoff() || worker.dry_handoff() || worker.text_handoff())
+        let line = if (worker.background_bar()
+            || (remote && starts && (worker.visual_handoff() || worker.dry_handoff() || worker.text_handoff())))
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);

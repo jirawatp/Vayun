@@ -26,15 +26,23 @@ fn worker(flag: &str) -> Invocation {
 }
 
 fn engine<'a>(launch: &Invocation, events: &'a Events) -> Engine<impl Fn(String) + 'a> {
+    let handed_over = launch.args[1] == crate::native_agent::TEXT_HANDOFF;
     let (config, app) = match private_bar::plain(launch) {
         Some((config, app)) => (config, Some(app)),
-        None => (launch.clone(), None),
+        None => {
+            let mut config = launch.clone();
+            let app = handed_over.then(|| config.args.pop()).flatten();
+            (config, app)
+        }
     };
     let mut engine = Engine::new(config, move |line| {
         events.borrow_mut().push(serde_json::from_str(&line).unwrap())
     });
     engine.key_available = |_| panic!("a local task has no key");
-    engine.local_bar = Some(Arc::new(|_| panic!("Private mode reads no notes")));
+    if !handed_over {
+        engine.local_bar = Some(Arc::new(|_| panic!("Private mode reads no notes")));
+    }
+    engine.text_handoff = handed_over;
     engine.one_app = app;
     engine
 }
@@ -126,14 +134,19 @@ fn a_confined_text_task_takes_no_other_origin_mode_context_or_app() {
             assert_eq!(send(&mut e, &events, start(mode)).last().unwrap()["type"], "failed");
         }
         let e = engine(&worker(flag), &events);
-        let read = json!({"version":1,"kind":"read","app":APP});
+        // As the session offers it: a local picture, of which only the caption goes on.
+        let read = json!({"version":1,"kind":"read","app":APP,"view":"image"});
         let click = json!({"version":1,"kind":"click","app":APP,"x":1,"y":2});
-        assert!(e.within_scope(&read));
-        assert_eq!(e.within_scope(&click), mode == "act");
+        assert!(!e.within_scope(&json!({"version":1,"kind":"read","app":APP})));
+        assert!(e.within_scope(&read) && e.within_scope(&click));
+        let mut viewed = click.clone();
+        viewed["view"] = json!("image");
+        assert!(!e.within_scope(&viewed));
         for (key, value) in [
             ("app", json!("Mail")),
             ("app", json!("สมุดจด")),
-            ("view", json!("image")),
+            ("view", json!("tree")),
+            ("view", json!("both")),
             ("full", json!(true)),
         ] {
             let mut other = read.clone();
@@ -142,6 +155,239 @@ fn a_confined_text_task_takes_no_other_origin_mode_context_or_app() {
         }
         assert!(!e.within_scope(&json!({"version":1,"kind":"list_apps"})));
     }
+}
+
+/// Answers with a read of the picked app, then with a click in it or a guide.
+fn plan(body: &Value) -> Vec<u8> {
+    let data: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        (&data["goal"], &data["private_app"]),
+        (&json!("What is open?"), &json!(APP))
+    );
+    assert_eq!(data.as_object().unwrap().len(), 3);
+    let rules = body["messages"][0]["content"].as_str().unwrap();
+    let content = if data["recent_steps"] == json!([]) {
+        json!({"action":{"version":1,"kind":"read","app":APP}})
+    } else if rules.contains("Guide the user") {
+        assert_eq!(data["recent_steps"][0]["feedback"], "Caption");
+        json!({"app":APP,"guide":[{"kind":"click","target":"File"}]})
+    } else {
+        assert_eq!(data["recent_steps"][0]["feedback"], "Caption");
+        json!({"action":{"version":1,"kind":"click","app":APP,"x":3,"y":4}})
+    };
+    serde_json::to_vec(&json!({"choices":[{"finish_reason":"stop",
+        "message":{"role":"assistant","content":content.to_string()}}]}))
+    .unwrap()
+}
+
+/// The worker of an MCP request in Private mode, as its constructor makes it.
+fn handed_over() -> Invocation {
+    let mut launch = worker("--local-act");
+    launch.args = vec![
+        "--native-agent".into(),
+        crate::native_agent::TEXT_HANDOFF.into(),
+        APP.into(),
+    ];
+    launch
+}
+
+#[test]
+fn a_confined_text_task_asks_for_its_read_and_then_for_its_next_step() {
+    let bar = PLAIN.map(|(flag, mode)| (Some(flag), mode));
+    for (flag, mode) in bar.into_iter().chain([(None, "guide"), (None, "act")]) {
+        let events = Events::default();
+        let launch = flag.map_or_else(handed_over, worker);
+        let mut e = engine(&launch, &events);
+        e.dry_response = Some(plan);
+        let mut monitor = input_monitor::Monitor::new(&worker("--local-act"));
+        let flag = token();
+        let mut say = |e: &mut Engine<_>, command| {
+            let cancelled = flag.clone();
+            monitor.accept(e, crate::native_agent::Message { command, cancelled });
+            events.take().pop().unwrap()
+        };
+        let allow =
+            |ask: &Value, allow: bool| json!({"dir":"command","type":"answer","task":"p","id":ask["id"],"allow":allow});
+        let ask = say(&mut e, start(mode));
+        let read = say(&mut e, allow(&ask, true));
+        assert_eq!(read["type"], "confirm", "{mode}: {read}");
+        assert_ne!(read["id"], ask["id"]);
+        let question = read["question"].as_str().unwrap();
+        assert!(question.contains(APP) && question.contains("nly a short"), "{question}");
+        // Stand in for the approved read. No window is opened here.
+        let mut task = e.task.take().unwrap();
+        assert!(matches!(task.waiting.take().unwrap().kind, Approval::Operation(op)
+            if op.data["view"] == "image" && op.data["app"] == APP && op.stream.is_none()));
+        task.observation = Some((APP.to_owned(), Instant::now()));
+        task.steps = 1;
+        assert_eq!(e.plan(&mut task, Some("Caption"), None, &flag), mode == "act");
+        let next = events.take();
+        if mode == "guide" {
+            assert_eq!(next.iter().filter(|event| event["type"] == "guide").count(), 1);
+            assert_eq!(next.last().unwrap()["type"], "done");
+        } else {
+            let click = next.last().unwrap();
+            assert_eq!(click["type"], "confirm", "{click}");
+            e.task = Some(task);
+            assert_eq!(say(&mut e, allow(click, false))["type"], "stopped");
+        }
+        assert!(e.desktop.is_none());
+    }
+}
+
+#[test]
+fn a_confined_preview_shows_a_suggested_input_and_can_never_send_it() {
+    let events = Events::default();
+    let mut e = engine(&worker("--local-preview"), &events);
+    let mut monitor = input_monitor::Monitor::new(&worker("--local-act"));
+    let cancelled = token();
+    let first = crate::native_agent::Message {
+        command: start("guide"),
+        cancelled: cancelled.clone(),
+    };
+    monitor.accept(&mut e, first);
+    assert_eq!(events.take().last().unwrap()["type"], "confirm");
+    let mut task = e.task.take().unwrap();
+    (task.waiting, task.observation) = (None, Some((APP.to_owned(), Instant::now())));
+    let click = json!({"version":1,"kind":"click","app":APP,"x":1,"y":2});
+    assert!(!e.offer(&mut task, None, None, click.clone(), &cancelled));
+    let shown = events.take();
+    assert_eq!((&shown[0]["type"], shown.len()), (&json!("guide"), 2), "{shown:?}");
+    assert_eq!(shown[1]["type"], "done");
+    assert!(shown[1]["summary"].as_str().unwrap().contains("No input was sent"));
+    assert!(task.waiting.is_none());
+    let forced = Operation {
+        stream: None,
+        id: None,
+        title: "Click".into(),
+        code: action::render(&click).unwrap(),
+        data: click,
+    };
+    assert!(!e.execute(&mut task, forced, &cancelled));
+    assert_eq!(events.take().last().unwrap()["type"], "failed");
+    let mut other = json!({"version":1,"kind":"click","app":"Mail","x":1,"y":2});
+    let mut task = Task::new("q", "guide", Route::PlannerConsent(String::new(), None), None);
+    task.observation = Some(("Mail".to_owned(), Instant::now()));
+    assert!(!e.offer(&mut task, None, None, other.take(), &cancelled));
+    assert_eq!(events.take().last().unwrap()["reason"], private_drive::REFUSAL);
+    assert!(e.desktop.is_none());
+}
+
+#[test]
+fn a_task_of_another_agent_keeps_to_the_picked_app_and_ends_on_any_change() {
+    for mode in ["act", "guide"] {
+        let events = Events::default();
+        let asked = |e: &mut Engine<_>| send(e, &events, start(mode)).pop().unwrap();
+        let mut e = engine(&handed_over(), &events);
+        let ask = asked(&mut e);
+        assert_eq!(ask["type"], "confirm", "{ask}");
+        // A question that names the Private app stays on this computer.
+        assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
+        let question = ask["question"].as_str().unwrap();
+        assert!(question.contains(&format!("the selected Private app “{APP}”")));
+        for part in [
+            "MCP task",
+            "ollama/offline-check",
+            "the app name",
+            "No images or OCR",
+            "step titles",
+        ] {
+            assert!(question.contains(part), "{part}: {question}");
+        }
+        assert!(!question.contains("Client forms"));
+        let read = json!({"version":1,"kind":"read","app":APP,"view":"image"});
+        let click = json!({"version":1,"kind":"click","app":APP,"x":1,"y":2});
+        assert!(e.within_scope(&read) && e.within_scope(&click));
+        // The mode, not the scope, holds a Guide back from input.
+        let task = e.task.take().unwrap();
+        assert!(!e.text_operation(&task, &click));
+        e.task = Some(task);
+        for other in ["Mail", "สมุดจด", ""] {
+            for mut action in [read.clone(), click.clone()] {
+                action["app"] = json!(other);
+                assert!(!e.within_scope(&action), "{action}");
+            }
+        }
+        let mut tree = read.clone();
+        tree["view"] = json!("tree");
+        assert!(!e.within_scope(&tree) && !e.within_scope(&json!({"version":1,"kind":"list_apps"})));
+        for control in [
+            json!({"type":"private_mode","on":false}),
+            json!({"type":"private_mode","on":true}),
+            json!({"type":"set_mode","mode":mode}),
+            json!({"type":"input_settings","pause_on_input":true,"background":true}),
+            json!({"type":"follow_up","task":"p","text":"Open Mail","steer":true}),
+        ] {
+            let mut e = engine(&handed_over(), &events);
+            let ask = asked(&mut e);
+            let mut control = control;
+            control["dir"] = json!("command");
+            assert_eq!(send(&mut e, &events, control).last().unwrap()["type"], "failed");
+            let late = json!({"dir":"command","type":"answer","task":"p","id":ask["id"],"allow":true});
+            assert!(send(&mut e, &events, late).is_empty() && e.task.is_none() && e.desktop.is_none());
+        }
+        // Without its own origin, or with the bar's as well, it has no task.
+        for both in [true, false] {
+            let mut e = engine(&handed_over(), &events);
+            e.text_handoff = both;
+            e.local_bar = both.then(|| Arc::new(|_: &Value| false) as crate::native_agent::NotePolicy);
+            assert_eq!(asked(&mut e)["type"], "failed");
+        }
+        let mut dry = start("dry");
+        dry["text"] = json!("x");
+        assert_eq!(
+            send(&mut engine(&handed_over(), &events), &events, dry).pop().unwrap()["type"],
+            "failed"
+        );
+        // It has no second turn, so nothing of the first can reach another app.
+        let mut e = engine(&handed_over(), &events);
+        send(&mut e, &events, json!({"dir":"command","type":"set_mode","mode":mode}));
+        assert_eq!(send(&mut e, &events, follow_up()).pop().unwrap()["type"], "failed");
+    }
+}
+
+#[test]
+fn only_an_admitted_mcp_request_starts_the_confined_text_worker_with_one_usable_name() {
+    let begin = |launch: &Invocation| Backend::start_text_handoff(launch, |_| {}, || {}).is_ok();
+    let launch = handed_over();
+    assert!(begin(&launch));
+    assert!(Backend::start(&launch, |_| {}, || {}).is_err());
+    let notes: crate::native_agent::NotePolicy = Arc::new(|_| panic!());
+    assert!(Backend::start_scoped(&launch, |_| {}, || {}, None, Some(notes)).is_err());
+    for name in [
+        "",
+        " Notes",
+        "--fake",
+        "--handoff-text",
+        "A\u{202e}B",
+        r"C:\Notes",
+        "Notes\nMail",
+    ] {
+        let mut other = launch.clone();
+        other.args[2] = name.into();
+        assert!(!begin(&other), "{name}");
+    }
+    for extra in ["Mail", "--reply-language=th", "--no-pause-on-input"] {
+        let mut other = launch.clone();
+        other.args.push(extra.into());
+        assert!(!begin(&other), "{extra}");
+    }
+    let mut hosted = launch;
+    hosted.env[0].1 = "openai".into();
+    assert!(!begin(&hosted));
+}
+
+fn recapped(body: &Value) -> Vec<u8> {
+    let data: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        data,
+        json!({"goal":"And now?","recent_steps":[],"private_app":APP,
+            "previous_turn":{"request":"What is open?","summary":"A list."}})
+    );
+    let read = json!({"action":{"version":1,"kind":"read","app":APP}}).to_string();
+    serde_json::to_vec(&json!({"choices":[{"finish_reason":"stop",
+        "message":{"role":"assistant","content":read}}]}))
+    .unwrap()
 }
 
 #[test]
@@ -163,9 +409,29 @@ fn a_private_follow_up_asks_again_with_the_app_and_needs_its_mode() {
         assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
         let question = ask["question"].as_str().unwrap();
         assert!(question.contains("previous request and summary"));
-        assert!(question.contains(&format!("only the selected app “{APP}”")));
-        let answer = json!({"dir":"command","type":"answer","task":"p","id":ask["id"],"allow":false});
-        assert_eq!(send(&mut e, &events, answer).last().unwrap()["type"], "stopped");
+        assert!(question.contains(&format!("only the selected app “{APP}”, and its name is shared")));
+        let answer =
+            |ask: &Value, allow: bool| json!({"dir":"command","type":"answer","task":"p","id":ask["id"],"allow":allow});
+        assert_eq!(
+            send(&mut e, &events, answer(ask, false)).last().unwrap()["type"],
+            "stopped"
+        );
+        // The previous turn goes along only after this question, with the app.
+        if flag != "--private-visual" {
+            e.dry_response = Some(recapped);
+            let mut monitor = input_monitor::Monitor::new(&worker("--local-act"));
+            let mut say = |e: &mut Engine<_>, command| {
+                let cancelled = token();
+                monitor.accept(e, crate::native_agent::Message { command, cancelled });
+                events.take().pop()
+            };
+            assert!(say(&mut e, choose.clone()).is_none());
+            let ask = say(&mut e, follow_up()).unwrap();
+            let read = say(&mut e, answer(&ask, true)).unwrap();
+            assert_eq!(read["type"], "confirm", "{flag}: {read}");
+            assert_eq!(say(&mut e, answer(&read, false)).unwrap()["type"], "stopped");
+            e.dry_response = Some(|_| panic!("nothing was approved"));
+        }
         // Notes never come along, and a change of Private mode ends it for good.
         let mut noted = follow_up();
         noted["notes"] = json!({"Mail":["a"]});

@@ -62,10 +62,8 @@ texts! {
     PRIVATE_APP = "The app picked for Private mode has a name this build cannot use. Pick it again in Settings → Privacy and safety.";
     PRIVATE_MODEL = "Private mode works only with a local Ollama or LM Studio model. Choose one in Settings → Models, or turn Private mode off.";
     PRIVATE_BACKGROUND = "Private mode cannot act in the background. Choose Act and turn off “Send input directly to controls”, or turn Private mode off.";
-    PRIVATE_HANDOFF = "Private mode is on. Another agent can use the picked app step by step or ask for a dry run, but it cannot hand over an Act or Guide task.";
     NEEDS_PICTURES = "Background tasks need a local model that accepts images, such as qwen3-vl or gemma3. Choose one in Settings → Models. If yours accepts images, set VAYUN_LOCAL_VISUAL_AGENT to 1 and restart Vayun.";
     BACKGROUND_MODEL = "Background tasks need a local Ollama or LM Studio model that accepts images. Choose one in Settings → Models, or choose Act.";
-    BACKGROUND_FOLLOW_UP = "A background task cannot be continued. Send it as a new request.";
     DIRECT_INPUT = "“Send input directly to controls” is on, and this model can only use the real mouse and keyboard. Turn the setting off, or choose a local model that accepts images.";
     MCP_OFF = "Tasks from other agents are off. Turn on “Let other agents use Vayun (MCP)” in Settings first.";
     CLASSIC = "Classic takes only new requests from the bar. Remove VAYUN_AGENT and restart Vayun for other tasks.";
@@ -80,6 +78,7 @@ texts! {
     VOICE_REQUEST = "Cloud voice could not start with these settings. Open the voice panel and turn it on again.";
 
     // The request.
+    NOTES = "Your saved notes for apps cannot go with this request. Shorten or remove them in Settings → Notes for one app, or write the request without the name of the app.";
     REQUEST = "This request has text or options that no worker here takes. Write it again as plain text of up to 4 KB.";
     SCRIPT = "The Demo plays its script only in Act, Guide or Dry run mode. Choose one of them.";
     LOCATE = "/locate and /watch run only as a new Act request in the form “/locate App | target”, with a local Ollama or LM Studio model and VAYUN_NATIVE_LOCATOR set to 1. Private and Background tasks cannot use them.";

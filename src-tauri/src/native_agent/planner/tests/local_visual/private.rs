@@ -122,9 +122,9 @@ fn an_approved_private_recap_goes_along_with_the_one_app_and_nothing_else() {
             "previous_turn":{"request":"prior task","summary":"prior summary"}})
     );
     assert!(sent["messages"][0]["content"].as_str().unwrap().contains("private_app"));
-    // The background worker still keeps no earlier turn.
+    // A background task of an MCP client still keeps no earlier turn.
     let mut background = spec();
-    background.args = vec!["--native-agent".into(), "--background-visual".into()];
+    background.args = vec!["--native-agent".into(), "--handoff-background".into()];
     assert!(Planner::with_recap(&background, GOAL, recap()).is_err());
 }
 

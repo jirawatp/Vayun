@@ -56,6 +56,13 @@ pub(super) fn handoff(
     native_agent::text_handoff_profile(&launch).then_some(launch)
 }
 
+/// Keep such a worker to the app picked for Private mode, or give none.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn confine(mut launch: Invocation, app: &str) -> Option<Invocation> {
+    launch.args.push(app.to_owned());
+    native_agent::text_handoff_profile(&launch).then_some(launch)
+}
+
 #[cfg(all(test, windows, feature = "native-drive"))]
 mod tests {
     use super::*;

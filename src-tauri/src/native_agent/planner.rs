@@ -498,7 +498,7 @@ impl Planner {
         let restricted = self.background || self.conversation.private_app.is_some();
         let hosted = !matches!(self.destination, Destination::Local(_));
         if ((restricted || hosted) && self.conversation.notes.is_some())
-            || ((self.background || (hosted && !self.hosted_recap)) && self.conversation.previous.is_some())
+            || ((hosted && !self.hosted_recap) && self.conversation.previous.is_some())
         {
             return Err(UNSAFE_TEXT);
         }
@@ -604,6 +604,7 @@ impl Planner {
                     body,
                     previous,
                     image,
+                    self.conversation.previous.is_some(),
                     self.conversation.reply,
                     self.background_gestures,
                     &self.background_editor,

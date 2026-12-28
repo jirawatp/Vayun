@@ -191,6 +191,7 @@ pub(super) fn prepare_background(
     mut body: Value,
     previous: Option<&Value>,
     image: Option<WindowImage>,
+    recap: bool,
     reply: Option<&'static str>,
     gestures: bool,
     editor: &Editor,
@@ -207,7 +208,7 @@ pub(super) fn prepare_background(
     } else {
         return Err(LOCAL);
     };
-    body["messages"][0]["content"] = super::instructions(&rules, false, false, reply);
+    body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
     prepare_image(body, previous, image, 0)
 }
 

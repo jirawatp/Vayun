@@ -133,6 +133,14 @@ pub(crate) fn bar(config: &Invocation) -> bool {
     })
 }
 
+/// The model that may get the person's previous turn again, after a question.
+/// Only the bar has such a turn. A task of an MCP client is never continued.
+pub(super) fn recap_model(config: &Invocation) -> Option<(&str, &str)> {
+    use super::desktop::DirectedProfile::{Bar, BarEditor};
+    (cfg!(all(windows, feature = "native-runtime")) && !handoff(config) && matches!(profile(config)?, Bar | BarEditor))
+        .then(|| super::visual_model(config))?
+}
+
 pub(super) fn gestures(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
         && matches!(

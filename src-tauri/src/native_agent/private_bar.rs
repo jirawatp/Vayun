@@ -11,7 +11,7 @@ const PLAIN: [(&str, &str); 2] = [
     ("--local-act", "--private-text"),
 ];
 
-fn usable(app: &str) -> bool {
+pub(super) fn usable(app: &str) -> bool {
     private_drive::valid_name(app) && !app.contains(['/', '\\'])
 }
 

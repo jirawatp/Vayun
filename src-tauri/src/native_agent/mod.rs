@@ -55,7 +55,9 @@ pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
 
 /// The local model that may get a previous turn again.
 pub(crate) fn recap_model(launch: &Invocation) -> Option<(&str, &str)> {
-    follow_up_model(launch).or_else(|| private_bar::recap_model(launch))
+    follow_up_model(launch)
+        .or_else(|| private_bar::recap_model(launch))
+        .or_else(|| background_drive::recap_model(launch))
 }
 
 // Keep hosted recap selection separate from local model privileges (steering,
@@ -91,8 +93,19 @@ pub(crate) fn text_handoff_requested(launch: &Invocation) -> bool {
 }
 
 pub(crate) fn text_handoff_profile(launch: &Invocation) -> bool {
+    // In Private mode the picked app follows the marker. It is data, and only
+    // the worker that starts with it can use it.
+    let scope = match launch.args.as_slice() {
+        [native, flag, scope @ ..] if native == "--native-agent" && flag == TEXT_HANDOFF => scope,
+        _ => return false,
+    };
+    let confined = match scope {
+        [] => true,
+        [app] => cfg!(feature = "native-runtime") && private_bar::usable(app),
+        _ => false,
+    };
     cfg!(all(windows, feature = "native-drive"))
-        && launch.args == ["--native-agent", TEXT_HANDOFF]
+        && confined
         && planner::keyless_model(launch)
             .is_some_and(|(id, _)| crate::providers::find(id).is_some_and(|p| p.key_variable.is_none()))
 }
@@ -429,6 +442,9 @@ impl Backend {
         let mut one_app = None;
         if let Some((local, app)) = private_bar::plain(&config) {
             (config, one_app) = (local, Some(app));
+        } else if text_handoff {
+            // Checked above: the marker, and at most one usable app behind it.
+            one_app = config.args.drain(2..).next();
         }
         config
             .env

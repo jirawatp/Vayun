@@ -35,6 +35,16 @@ pub(super) fn profile(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> &'sta
     )
 }
 
+/// The mode chosen for the next request is Act, here or in the background.
+fn acts(line: &str) -> bool {
+    crate::mcp_native::parse_json(line.as_bytes()).is_some_and(|mode| {
+        mode["dir"] == "command"
+            && mode["type"] == "set_mode"
+            && mode["mode"] == "act"
+            && mode.get("background").is_none_or(Value::is_boolean)
+    })
+}
+
 pub(super) fn select_with(
     dir: &Path,
     settings: &Settings,
@@ -47,7 +57,6 @@ pub(super) fn select_with(
     if !cfg!(all(windows, feature = "native-runtime"))
         || fake
         || live
-        || pending.is_some()
         || settings.mode != OverlayMode::Background
         || !settings.background_input
         || !settings.pause_on_input
@@ -58,18 +67,22 @@ pub(super) fn select_with(
         || settings.early_start
         || settings.brain().is_some()
         || !matches!(settings.model.provider.as_str(), "ollama" | "lmstudio")
-        || command["background"] != true
-        || command["type"] != "start"
-        || command["mode"] != "act"
     {
         return None;
     }
     // Check every remaining field with the foreground grammar. Preserve
     // the original wire command for the independent worker admission.
-    let mut request = command.clone();
-    request.as_object_mut()?.remove("background")?;
-    let plain = reply::request(settings.language, &request)?;
-    if !native_agent::visual_start(&plain) {
+    let admitted = match pending {
+        None => {
+            let mut request = command.clone();
+            request["type"] == "start"
+                && request.as_object_mut()?.remove("background")? == true
+                && native_agent::visual_start(&*reply::request(settings.language, &request)?)
+        }
+        // The worker asks before it reuses the last request and answer.
+        Some(line) => acts(line) && super::plain_recap(&*reply::request(settings.language, command)?),
+    };
+    if !admitted {
         return None;
     }
     let mut launch = native_agent::invocation(dir, settings, false, false);

@@ -503,6 +503,12 @@ impl<F: Fn(String)> Engine<F> {
             .or_else(|| super::private_bar::scope(&self.invocation))
     }
 
+    /// A confined caption-only task comes from the bar or from an MCP
+    /// request, by its own constructor. It is never both or neither.
+    fn confined_origin(&self) -> bool {
+        self.local_bar.is_some() != self.text_handoff
+    }
+
     fn private_bar(&self) -> bool {
         super::private_bar::requested(&self.invocation)
     }
@@ -621,7 +627,7 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             };
             question
-        } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+        } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) && !self.background_planner() {
             let Some((provider, model)) = super::recap_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -640,7 +646,7 @@ impl<F: Fn(String)> Engine<F> {
                 "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it."
             };
             let app = match self.private_scope() {
-                Some(app) => format!(" Private mode: only the selected app “{app}”."),
+                Some(app) => format!(" Private mode: only the selected app “{app}”, and its name is shared."),
                 None => String::new(),
             };
             format!("Include the previous request and summary with this follow-up to {provider}/{model} on this PC?{app} Up to 16 requests. The local service may retain or forward data. {detail}")
@@ -745,6 +751,12 @@ impl<F: Fn(String)> Engine<F> {
                 .map(|v| v.as_array().unwrap().len())
                 .sum::<usize>();
             format!("Include {count} saved app note(s) for apps named in this request with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
+        } else {
+            question
+        };
+        // The usual question of a background task states all the rest.
+        let question = if self.background_planner() && matches!(task.route, Route::PlannerConsent(_, Some(_))) {
+            format!("Include the previous request and summary with this follow-up. {question}")
         } else {
             question
         };
@@ -972,7 +984,9 @@ impl<F: Fn(String)> Engine<F> {
             self.follow_mode = kind == "set_mode"
                 && self.task.is_none()
                 && msg["dir"] == "command"
-                && msg.get("background").is_none_or(|b| b == false);
+                && msg
+                    .get("background")
+                    .is_none_or(|b| b == false || (b == true && self.background_planner()));
         }
         if kind == "set_live_voice" {
             (self.emit)(
@@ -1275,12 +1289,16 @@ impl<F: Fn(String)> Engine<F> {
             self.background_origin() && super::visual_start(&message)
         } else {
             !self.background_planner()
-                || (self.background_origin() && message["type"] == "start" && {
-                    // The worker, not this flag, holds the profile. An Act
-                    // request comes here too while direct input is chosen.
-                    let flag = message.as_object_mut().and_then(|m| m.remove("background"));
-                    flag.is_none_or(|value| value == true)
-                })
+                || (self.background_origin()
+                    && if message["type"] == "follow_up" {
+                        // Its mode came just before it, and it has no flag.
+                        message.get("background").is_none()
+                    } else {
+                        // The worker, not this flag, holds the profile. An Act
+                        // request comes here too while direct input is chosen.
+                        let flag = message.as_object_mut().and_then(|m| m.remove("background"));
+                        message["type"] == "start" && flag.is_none_or(|value| value == true)
+                    })
         };
         let language_ok = super::reply::consume(&self.invocation, &mut message).is_some();
         let msg = &message;
@@ -1332,8 +1350,11 @@ impl<F: Fn(String)> Engine<F> {
                     || self.captures.is_some()
                     || !super::classic::start(&self.invocation, msg)))
             || (self.one_app.is_some()
-                && (!matches!((mode, self.text_act()), ("guide", false) | ("act", true))
-                    || self.local_bar.is_none()
+                && (!match mode {
+                    "act" => self.text_act() || self.text_handoff,
+                    "guide" => !self.text_act(),
+                    _ => false,
+                } || !self.confined_origin()
                     || self.captures.is_some()
                     || self.dry_handoff
                     || task.notes.is_some()
@@ -1551,7 +1572,7 @@ impl<F: Fn(String)> Engine<F> {
         planner.revalidate_notes(self.local_bar.as_ref());
         #[cfg(test)]
         if let Some(fixture) = self.dry_response {
-            if self.text_handoff {
+            if self.text_handoff || self.one_app.is_some() {
                 let next = planner.text_handoff_fixture(feedback, fixture, cancelled);
                 return self.planned(task, next, cancelled);
             }
@@ -1814,11 +1835,15 @@ impl<F: Fn(String)> Engine<F> {
 
     fn within_scope(&self, action: &Value) -> bool {
         if let Some(app) = &self.one_app {
+            // A read is captured here and only its caption goes to the model.
+            // Any other view could bring text of the window along. An input
+            // has none, and outside Act it is only shown, never sent.
+            let view = (action["kind"] == READ).then_some("image");
             return !self.private
-                && self.local_bar.is_some()
+                && self.confined_origin()
                 && self.captures.is_none()
-                && (self.text_act() || action["kind"] == READ)
-                && ["view", "element", "full"].iter().all(|key| action.get(*key).is_none())
+                && action.get("view").map(Value::as_str) == view.map(Some)
+                && ["element", "full"].iter().all(|key| action.get(*key).is_none())
                 && private_drive::allowed(app, action);
         }
         if self.private_bar() {
