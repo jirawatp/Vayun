@@ -1358,6 +1358,10 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     if settings.private_mode || !settings.keep_history {
         core.history.restrict();
     }
+    if settings.private_mode {
+        // A running worker is told below. This also holds without one.
+        crate::native_agent::conversation::forget();
+    }
     #[cfg(all(windows, feature = "native-runtime"))]
     if before.voice_source != settings.voice_source
         || before.language != settings.language

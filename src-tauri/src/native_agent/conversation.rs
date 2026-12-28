@@ -220,8 +220,7 @@ fn can_go_on(shelf: &Shelf, launch: &Invocation, command: &Value) -> bool {
     can && command["steer"] != true && open(shelf).as_ref().is_some_and(|kept| kept.is(command))
 }
 
-/// For a switch to Private mode while no worker runs that would hear of it.
-#[allow(dead_code)]
+/// For a switch to Private mode, also while no worker runs to hear of it.
 pub(crate) fn forget() {
     *open(&SHARED) = None;
 }
