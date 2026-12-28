@@ -42,9 +42,13 @@ In this package the following restrictions apply.
   Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
   input has a separate confirmation. Guide stops at a proposed input.
   The experimental cloud Handoff flag remains off by default.
-- A saved background preference permits only background reads over an
-  otherwise eligible, silent MCP connection. `VAYUN_NATIVE_BACKGROUND_READ=0`
-  disables that route. Background input remains unavailable here.
+- Fresh typed foreground Act requests can use the selected built-in cloud
+  task provider with separate local consent. The Decision Model key is
+  independent. Cloud Handoff remains experimental.
+- A saved background preference permits reads over an otherwise eligible
+  silent MCP connection. `VAYUN_NATIVE_BACKGROUND_READ=0` disables that
+  route. [Directed input](#directed-background-input-on-windows) requires
+  an independent opt-in.
 - A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to one approved
   foreground image and one text reply. It must match the selected Private app
   and the selected keyless local server. A tree, additional action, unrelated
@@ -111,8 +115,10 @@ sequence for one window. The
 [general agent](../bridge/openskydive_bridge/jiuwen_agent.py) offers
 `run_plan` and conditional local tools. The bar now supports a
 [checked subset](#checked-plans-on-the-windows-bar) of those plans.
-Background operation, region checks in plans, conditional local tools and the full
-general agent loop still require other paths.
+The isolated candidate also supports a checked `region_change` on foreground
+visual plans and the restricted background route below. Conditional local
+tools such as GUI-Actor locate and watch-and-click, other background input
+types and the full general agent loop still require other paths.
 
 Before switching that profile, check permission for every read and
 input, freshness of the target, interruption between steps, per-task
@@ -668,6 +674,39 @@ reuse, decision-provider evidence or permission to act on the OCR rows.
 Changing background access in either direction revokes the active Drive.
 Real window capture remains unverified. See the
 [offline refusal measurement](../qa/windows-runtime/background-read.md).
+
+### Directed background input on Windows
+
+Only the isolated `native-runtime` build has this experimental path.
+Enable the saved Windows background input preference, keep pause on input
+on and set `VAYUN_NATIVE_BACKGROUND_INPUT=1`. Leave
+`VAYUN_NATIVE_BACKGROUND_READ` unset. Its explicit read-only or disabled
+selection takes precedence. The installer defaults have not changed.
+
+- MCP requires a fresh silent Drive. Request an image of one named window,
+  then a single left click in that window's image coordinates. An OCR
+  element can only refer to a numbered label from the approved read.
+  A text-only read grants no raw pixel target.
+- For a typed task from the bar, also select Background mode and set
+  `VAYUN_LOCAL_VISUAL_AGENT=1`. Use a keyless local Ollama or LM Studio
+  task model. The model can propose an image read and a left click using
+  that image. The worker pins window identity across the task. There is
+  no batch, recap, note sharing, voice, steering or remote start. The
+  next step after input is a separate approval to verify by image.
+
+Every read and click asks separately. Before a click, the driver client
+checks the same window, geometry, image digest, human input and fresh
+capture ID. It requires a ready surface pointer on a no-global-input
+connection. It never requests activation, a preparatory action or a global
+fallback. Missing evidence ends the attempt. A second local capture
+checks for a visible change after dispatch. A difference does not establish
+task success. Do not replay uncertain input.
+
+For a foreground visual plan, `region_change` compares a clipped 25 by
+25 pixel patch centered on the verified OCR target of a click, double
+click or scroll. The check uses existing approved PNGs. No caller-supplied
+point, background region check, extra polling or external MCP plan is
+accepted for this feature. See the [test report](../qa/windows-runtime/surface.md).
 
 ### Windows foreground Drive
 

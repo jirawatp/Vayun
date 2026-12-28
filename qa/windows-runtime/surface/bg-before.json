@@ -1,0 +1,114 @@
+{
+  "variant": "rust",
+  "process_create_ms": 26486.526,
+  "trace": "background_drive_global_click",
+  "denied": 31,
+  "executed": 0,
+  "ready_ms": 26522.2037,
+  "launch_through_first_denial_ms": 26522.7927,
+  "drive_ms": 0.2275,
+  "cold_denial_ms": 0.2043,
+  "warm_denial_ms": {
+    "samples": [
+      0.1819,
+      0.1054,
+      0.1295,
+      0.127,
+      0.114,
+      0.1095,
+      0.1111,
+      0.1096,
+      0.0997,
+      0.0886,
+      0.0887,
+      0.0883,
+      0.0888,
+      0.1128,
+      0.0905,
+      0.0888,
+      0.0883,
+      0.0877,
+      0.0877,
+      0.0887,
+      0.0872,
+      0.0874,
+      0.0875,
+      0.088,
+      0.0887,
+      0.0884,
+      0.0877,
+      0.0923,
+      0.0879,
+      0.0865
+    ],
+    "median": 0.0887,
+    "p95": 0.1295
+  },
+  "warm_batch_ms": 3.7768,
+  "finish_ms": 1.7507,
+  "close_ms": 30.724,
+  "snapshots": {
+    "cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 31.25,
+      "private": 3350528,
+      "ws": 18755584,
+      "peak_ws_sum": 18755584,
+      "peak_commit_sum": 3407872,
+      "read_bytes": 1139,
+      "write_bytes": 316,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 31.25,
+      "private": 3350528,
+      "ws": 18759680,
+      "peak_ws_sum": 18759680,
+      "peak_commit_sum": 3407872,
+      "read_bytes": 4340,
+      "write_bytes": 6547,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    }
+  },
+  "cpu_ms": {
+    "cold": 31.25,
+    "warm": 0.0
+  },
+  "leftover_processes": 0,
+  "process_check": "failed",
+  "unexpected_launches": {
+    "cold": {
+      "total": 5,
+      "active": 3,
+      "expected": 3,
+      "terminated": 0
+    },
+    "warm": {
+      "total": 5,
+      "active": 3,
+      "expected": 3,
+      "terminated": 0
+    },
+    "closed": {
+      "total": 5,
+      "active": 1,
+      "expected": 3,
+      "terminated": 0
+    }
+  }
+}

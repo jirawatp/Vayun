@@ -2,6 +2,14 @@
 
 # Local execution and performance
 
+## Native Agent and background input
+
+The [Windows comparison](../qa/windows-runtime/surface.md) separates MCP cold
+start, warm calls and shutdown from synthetic Agent planning and blocked
+background input. Process-count failures invalidate a benchmark even when
+the expected replies arrive. A successful protocol negotiation alone does
+not qualify a window for input.
+
 ## Windows desktop startup
 
 See the [packaged Settings and frame tests](../qa/local-frames/README.md)

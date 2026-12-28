@@ -1,0 +1,30 @@
+{
+  "binary_sha256": "8829e7f7a4a41f1ef3866976c92960273e39fbbd63146643e222cd0d033496a0",
+  "commands": [
+    {
+      "version": 6,
+      "id": 0,
+      "method": "hello",
+      "params": {
+        "globalInputAllowed": false
+      }
+    }
+  ],
+  "elapsed_ms": 359.033,
+  "exit": 0,
+  "globalInputAllowed": false,
+  "capabilities": {
+    "nativeClickPipelineV3": true,
+    "nativeClickPipelineV2": false,
+    "nativeClickPipelineV1": true,
+    "nativeDirectedFallbackV1": true,
+    "nativeCapture": true,
+    "nativeWindowCatalogue": true,
+    "nativeDirectory": true,
+    "nativeCaptureKinds": true,
+    "nativeWindowTitleSelection": true,
+    "nativeOperations": true,
+    "requestDedup": true,
+    "cancel": true
+  }
+}
