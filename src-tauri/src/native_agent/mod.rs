@@ -151,7 +151,7 @@ struct Message {
 
 pub(crate) struct Backend {
     #[cfg(all(windows, feature = "native-runtime"))]
-    voice: crate::native_voice::Ingress,
+    voice: Option<crate::native_voice::Ingress>,
     tx: Option<mpsc::SyncSender<Message>>,
     planning_task: Option<String>,
     token: Arc<AtomicBool>,
@@ -229,7 +229,15 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         #[cfg(all(windows, feature = "native-runtime"))]
-        let (voice, session) = {
+        // MCP and silent workers never need a second sender, an audio
+        // mutex or a callback allocation. No model or device is opened here.
+        let (voice, session) = if local_bar.is_some()
+            && launch
+                .args
+                .get(1)
+                .is_some_and(|flag| matches!(flag.as_str(), "--local-visual" | "--local-act" | "--local-preview"))
+            && std::env::var_os("VAYUN_LOCAL_PAUSE").is_some_and(|v| v == "1")
+        {
             let voice = crate::native_voice::Ingress::default();
             let wake = tx.clone();
             let session = voice.session(move |cancelled| {
@@ -238,7 +246,9 @@ impl Backend {
                     cancelled,
                 });
             });
-            (voice, session)
+            (Some(voice), session)
+        } else {
+            (None, Default::default())
         };
         #[cfg(all(windows, feature = "native-runtime"))]
         if policy_image::requested(launch)
@@ -307,7 +317,9 @@ impl Backend {
         self.closed.store(true, Ordering::Release);
         self.token.store(true, Ordering::Release);
         #[cfg(all(windows, feature = "native-runtime"))]
-        self.voice.shutdown();
+        if let Some(voice) = self.voice.take() {
+            voice.shutdown();
+        }
         self.tx.take();
     }
 }
@@ -329,7 +341,11 @@ impl AgentBackend for Backend {
             ));
         };
         #[cfg(all(windows, feature = "native-runtime"))]
-        if self.voice.intercept(&command, &mut self.token) {
+        if self
+            .voice
+            .as_ref()
+            .is_some_and(|voice| voice.intercept(&command, &mut self.token))
+        {
             return Ok(());
         }
         let kind = command["type"].as_str();
@@ -369,6 +385,29 @@ impl AgentBackend for Backend {
         }
         Ok(())
     }
+}
+
+#[cfg(all(windows, test, feature = "native-runtime"))]
+#[test]
+fn mcp_worker_does_not_allocate_an_audio_session_or_hold_the_mailbox_open() {
+    let (tx, rx) = mpsc::channel();
+    let launch = invocation(
+        std::path::Path::new(""),
+        &crate::settings::Settings::default(),
+        true,
+        false,
+    );
+    let worker = Backend::start(
+        &launch,
+        |_| panic!("unexpected request"),
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+    assert!(worker.voice.is_none());
+    drop(worker);
+    rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
 }
 
 impl Drop for Backend {

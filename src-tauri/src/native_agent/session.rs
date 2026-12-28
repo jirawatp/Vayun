@@ -576,8 +576,11 @@ impl<F: Fn(String)> Engine<F> {
     #[cfg(all(windows, feature = "native-runtime"))]
     fn handle_voice(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) -> bool {
         use crate::native_voice::{Context, Outcome};
-        let consent = (self.voice.active() || msg["type"] == "set_live_voice")
-            && self.local_bar.is_some()
+        if !self.voice.active() && msg["type"] != "set_live_voice" {
+            // Ignore a late wake or device frame from a retired listener.
+            return msg.is_null() || matches!(msg["type"].as_str(), Some("voice_pcm" | "voice_device_failed"));
+        }
+        let consent = self.local_bar.is_some()
             && !self.fake
             && self.cloud.is_none()
             && !self.dry_handoff
