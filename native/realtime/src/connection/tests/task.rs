@@ -145,6 +145,39 @@ fn begin(connection: &mut VoiceConnection<Mock>) {
 }
 
 #[test]
+fn the_table_says_what_each_service_does() {
+    for service in SERVICES {
+        let (harness, mut connection) = open(service, SHARED, Some(idle()));
+        connection.share_idle_screen(true);
+        went(&harness);
+        connection.context("said earlier").unwrap();
+        connection.note("a line of status").unwrap();
+        let notes = notes(&went(&harness)).len();
+        assert!(notes == 0 || notes == 2, "both or neither");
+        connection.say("Read this").unwrap();
+        let say = !went(&harness).is_empty();
+        begin(&mut connection);
+        connection.picture(Picture::Idle, &jpeg(1)).unwrap();
+        connection.speech_end().unwrap();
+        let idle_picture = !pictures(&went(&harness)).is_empty();
+        connection.set_task(Some(working()));
+        begin(&mut connection);
+        connection.picture(Picture::Task, &jpeg(2)).unwrap();
+        let sent = went(&harness);
+        let does = Capabilities {
+            task: told(&sent).len() == 1 && self::notes(&sent).len() == 1,
+            task_picture: !pictures(&sent).is_empty(),
+            idle_picture,
+            say,
+            notes: notes == 2,
+        };
+        assert_eq!(does, service.capabilities(), "{service:?}");
+    }
+    let everywhere = Service::Qwen(Region::ApSoutheast1).capabilities();
+    assert_eq!(everywhere, QWEN.capabilities());
+}
+
+#[test]
 fn a_session_opened_with_no_task_takes_nothing_but_a_text_to_read_out_on_two_services() {
     for service in [Service::Gemini, Service::OpenRouter] {
         let (harness, mut connection) = open(service, VOICE_ON, None);

@@ -24,6 +24,21 @@ pub enum Picture {
     Idle,
 }
 
+/// What a service's voice takes beside speech and tool results. Consent is asked for all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// The task: its rules and tools, the state when it changed, and the progress and question before a sentence.
+    pub task: bool,
+    /// [`Picture::Task`].
+    pub task_picture: bool,
+    /// [`Picture::Idle`].
+    pub idle_picture: bool,
+    /// It reads out a text of this computer.
+    pub say: bool,
+    /// Saved text (`context`) and lines of status (`note`), neither answered.
+    pub notes: bool,
+}
+
 pub(super) struct Brief {
     screen: bool,
     idle_screen: bool,

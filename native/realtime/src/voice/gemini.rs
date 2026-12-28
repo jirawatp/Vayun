@@ -24,9 +24,9 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 
 use super::{
-    emit, remember, uncounted, Brief, Consent, Fault, IdKind, Phase, Picture, Setup, Step, Steps,
-    TurnId, CONTEXT_HEAD, MAX_ARGUMENTS, MAX_AUDIO_BYTES, MAX_FRAME_BYTES, MAX_PENDING, ONE_CALL,
-    UNREADABLE, UNREPORTED_REPLY_USD, WORDS_WAIT,
+    emit, remember, uncounted, Brief, Capabilities, Consent, Fault, IdKind, Phase, Picture, Setup,
+    Step, Steps, TurnId, CONTEXT_HEAD, MAX_ARGUMENTS, MAX_AUDIO_BYTES, MAX_FRAME_BYTES,
+    MAX_PENDING, ONE_CALL, UNREADABLE, UNREPORTED_REPLY_USD, WORDS_WAIT,
 };
 use crate::port::{
     Call, LiveEvent, Progress, SetupFault, Tool, Usage, ANSWER, INTENT, RESUME, STOP,
@@ -51,6 +51,13 @@ pub const UNHEARD_WAIT: Duration = Duration::from_secs(2);
 pub const WORDS_SETTLE: Duration = Duration::from_millis(300);
 /// The reply after [`Session::respond`] came about 0.7 s after the tool result. It is not sure to come.
 pub const REPLY_WAIT: Duration = Duration::from_secs(4);
+pub(crate) const TAKES: Capabilities = Capabilities {
+    task: true,
+    task_picture: true,
+    idle_picture: true,
+    say: true,
+    notes: true,
+};
 const COMPRESS_AT: u32 = 8_000;
 const COMPRESS_TO: u32 = 5_000;
 const SPEECH_FORMAT: &str = "audio/pcm;rate=16000";

@@ -22,7 +22,7 @@
 //! [`Session::written_down`]: no call is passed on without the words of its own sentence, and a transcript in the
 //! session's events is never one.
 //!
-//! On OpenRouter and Gemini a session opened with no task only talks: it
+//! What each service takes is in [`Capabilities`]. On OpenRouter and Gemini a session opened with no task only talks: it
 //! is never told one afterwards, nor any saved text or status, and nothing of the screen goes there.
 //!
 //! The transport (and the key, which goes only into its `Authorization` header) is the caller's. No provider error
@@ -44,7 +44,7 @@ use super::port::{
 use super::rules::{rules, TaskView};
 use super::wire::{cost_usd, count, transcription_usd, Upsampler, Wire};
 use brief::Brief;
-pub use brief::{Picture, MAX_STATUS};
+pub use brief::{Capabilities, Picture, MAX_STATUS};
 
 pub const MODEL: &str = "gpt-realtime-2.1";
 /// The fastest of three measured, and the transcript the caller judges.
@@ -106,6 +106,25 @@ enum Host {
     OpenRouter,
     Qwen(Region),
 }
+
+impl Host {
+    /// What it takes, as [`crate::connection::Service::capabilities`] tells the app.
+    const fn capabilities(self) -> Capabilities {
+        Capabilities {
+            task: true,
+            task_picture: true,
+            idle_picture: true,
+            say: false,
+            // Saved text never goes into Qwen's session, as in `live_qwen`.
+            notes: !matches!(self, Self::Qwen(_)),
+        }
+    }
+}
+
+pub(crate) const OPENAI: Capabilities = Host::OpenAi.capabilities();
+pub(crate) const OPENROUTER: Capabilities = Host::OpenRouter.capabilities();
+/// The same in every region.
+pub(crate) const QWEN: Capabilities = Host::Qwen(Region::CnBeijing).capabilities();
 
 /// Only a person's opted-in choices, never command or model data.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1048,7 +1067,7 @@ impl Session {
 
     /// Whether saved text and status may go: never on Qwen, as in `live_qwen`, nor where the session only talks.
     fn takes_notes(&self) -> bool {
-        !matches!(self.host, Host::Qwen(_)) && self.brief.takes_task()
+        self.host.capabilities().notes && self.brief.takes_task()
     }
 
     /// What came before, said by this machine, as untrusted context: the person's own words, nothing of the screen.

@@ -23,7 +23,9 @@ use serde_json::Value;
 use crate::brain::{self, BrainFault, BrainWire, Provider, Region, Reply};
 use crate::port::{CloseReason, LiveEvent, SetupFault, Tool};
 use crate::rules::TaskView;
-use crate::voice::{self, gemini, words, Consent, Picture, Session, Setup, Step, TurnId};
+use crate::voice::{
+    self, gemini, words, Capabilities, Consent, Picture, Session, Setup, Step, TurnId,
+};
 use crate::wire::{Budget, Wire};
 
 /// The largest text frame either way: a voice reply's audio delta is at most 384 KiB of base64.
@@ -50,6 +52,20 @@ pub enum Service {
     Gemini,
     /// GPT Realtime relayed by OpenRouter, for the voice only.
     OpenRouter,
+}
+
+impl Service {
+    /// What this service's voice takes: the one place to ask, instead of telling the services apart. The person's consent
+    /// is needed all the same, and a session on OpenRouter or Gemini that was opened with no task ([`Setup::task`]) only
+    /// talks: it takes none of it but a text to read out.
+    pub const fn capabilities(self) -> Capabilities {
+        match self {
+            Self::OpenAi => voice::OPENAI,
+            Self::Qwen(_) => voice::QWEN,
+            Self::Gemini => gemini::TAKES,
+            Self::OpenRouter => voice::OPENROUTER,
+        }
+    }
 }
 
 /// One of the known realtime addresses, split for a transport. It can be made only from [`voice::URL`],
@@ -972,7 +988,8 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// What the person said before, as context the model does not answer. Never sent to Qwen.
+    /// What the person said before, as context the model does not answer. Not sent where notes are not taken
+    /// ([`Service::capabilities`]).
     pub fn context(&mut self, summary: &str) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         if summary.len() > MAX_NOTE {
@@ -982,8 +999,8 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// A line of status the model does not answer: only what the person agreed to have told. Never sent
-    /// to Qwen.
+    /// A line of status the model does not answer: only what the person agreed to have told. Not sent where notes are not
+    /// taken.
     pub fn note(&mut self, text: &str) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         if text.len() > MAX_NOTE {
