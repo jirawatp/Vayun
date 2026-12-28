@@ -21,7 +21,7 @@
 //! | `capture`   | pictures of one window                                  |
 //! | `input`     | the desktop's cursor and keyboard                       |
 //! | `directed`  | messages to one covered window                          |
-//! | `elements`  | reads inside a window                                   |
+//! | `elements`  | the controls in a window, and actions on one of them    |
 //! | `stream`    | the second mode, `--desktop-stream`                     |
 //!
 //! Windows calls sit behind traits, so everything else is tested anywhere.
@@ -82,6 +82,7 @@ fn capabilities() -> Vec<&'static str> {
         capture::CAPABILITIES,
         input::CAPABILITIES,
         directed::CAPABILITIES,
+        elements::CAPABILITIES,
     ]
     .concat()
 }

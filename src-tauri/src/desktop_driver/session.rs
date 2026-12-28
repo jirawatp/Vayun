@@ -36,6 +36,7 @@ pub(crate) struct Context {
     #[allow(dead_code, reason = "used by the global input part")]
     pub(crate) input: input::State,
     pub(crate) directed: directed::State,
+    pub(crate) elements: elements::State,
     /// The thread that listens to Windows. `None` in tests without a desktop.
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(crate) observer: Option<std::sync::Arc<super::observer::Observer>>,
@@ -51,13 +52,15 @@ impl Context {
             capture: capture::State::default(),
             input: input::State::default(),
             directed: directed::State::default(),
+            elements: elements::State::default(),
             #[cfg(all(windows, feature = "native-runtime"))]
             observer: None,
         }
     }
 }
 
-/// One approved input, prepared by `input::begin` or `directed::begin`.
+/// One approved input, prepared by the `begin` of `input`, `directed` or
+/// `elements`.
 ///
 /// `execute` runs at most once. Whatever it presses it also releases before it
 /// returns, on every path. Drop must release whatever is still held, because
@@ -116,6 +119,7 @@ enum Intent {
     Read,
     Global(String),
     Directed { binding: Binding, kind: String },
+    Element(Binding),
 }
 
 const RETIRED: Failure = Failure::new(
@@ -177,6 +181,14 @@ impl Session {
                         kind,
                     })
                 }
+                // An element is named by its list, not by a point in a picture.
+                Target::Window(binding) if intent["kind"] == elements::KIND => {
+                    fields(intent, &["kind", "parameters"], &[])?;
+                    match extra {
+                        [None, None] => Ok(Intent::Element(binding.clone())),
+                        _ => Err(Failure::invalid("an element action has no pointer contracts")),
+                    }
+                }
                 _ => Err(Failure::invalid("input needs the picture its point was taken from")),
             },
             _ => Err(Failure::invalid("the mode must be read or write")),
@@ -230,6 +242,7 @@ impl Session {
                 .windows
                 .resolve(binding)
                 .and_then(|_| directed::begin(&mut self.cx, binding, kind, parameters, request)),
+            Intent::Element(binding) => elements::begin(&mut self.cx, binding, parameters, request),
             Intent::Read => Err(Failure::invalid("a read has nothing to prepare")),
         };
         match area {
@@ -237,7 +250,11 @@ impl Session {
                 area,
                 lease,
                 click: matches!(intent, Intent::Directed { kind, .. } if kind == "click"),
-                primitive: matches!(intent, Intent::Global(_)).then(|| "global".to_owned()),
+                primitive: match intent {
+                    Intent::Global(_) => Some("global".to_owned()),
+                    Intent::Element(_) => Some(elements::PRIMITIVE.to_owned()),
+                    _ => None,
+                },
                 executed: false,
             }),
             Err(failure) => {
@@ -326,6 +343,24 @@ impl Session {
         Ok(reply)
     }
 
+    fn elements(&mut self, params: &Value, request: &Request) -> Result<Value> {
+        let map = fields(params, &["operation", "target", "read"], &[])?;
+        let request = self.enter(map, &map["target"], request)?;
+        let Self { open, cx, .. } = self;
+        let Some(Operation {
+            target: Target::Window(binding),
+            write: None,
+            ..
+        }) = open
+        else {
+            return Err(Failure::invalid("elements need a read of one window"));
+        };
+        let mut reply = elements::read(cx, binding, &map["read"], &request)?;
+        request.check()?;
+        reply["target"] = map["target"].clone();
+        Ok(reply)
+    }
+
     fn execute(&mut self, params: &Value, request: &Request) -> Result<Value> {
         let map = fields(params, &["operation", "step", "command"], &[])?;
         integer(map, "step", 1, 1)?;
@@ -333,8 +368,9 @@ impl Session {
         let request = self.enter(map, &command["target"], request)?;
         let Self { open, cx, .. } = self;
         let Some(open) = open else { return Err(RETIRED) };
-        let unit = match open.target {
+        let unit = match &open.target {
             Target::Global => "global_input",
+            Target::Window(binding) if binding.capture.is_none() => elements::UNIT,
             _ => "pointer_sequence",
         };
         let write = open
@@ -439,6 +475,7 @@ impl Runtime for Session {
             Method::Inspect => self.inspect(params, request),
             Method::Capture => self.capture(params, request),
             Method::Execute => self.execute(params, request),
+            Method::Elements => self.elements(params, request),
             Method::Finish => return self.finish(params),
         };
         if result.as_ref().is_err_and(Failure::stops) {
