@@ -97,16 +97,21 @@ impl Opening {
     }
 }
 
-/// Nothing of a conversation is left. What its connections said last is paid for here, and nobody else reads it.
+/// Nothing of a conversation is left.
 fn finish(studio: &impl Studio, line: &Line) {
+    pay(studio, line);
+    line.hub.stand_up(line.id);
+    line.pulse.leave();
+}
+
+/// Nobody reads any more what its connections say. What they said last is paid for here.
+fn pay(studio: &impl Studio, line: &Line) {
     line.cancels.cancel_all();
     for news in line.inbox.close() {
         if let News::Event(LiveEvent::Usage(usage)) = news {
             studio.charge(usage.usd);
         }
     }
-    line.hub.stand_up(line.id);
-    line.pulse.leave();
 }
 
 /// The conversation the page was told of.
@@ -262,13 +267,18 @@ impl<S: Studio, E: Fn(String)> Director<S, E> {
         let conversation = move || {
             let _room = room;
             let talk = std::panic::AssertUnwindSafe(|| converse(&studio, &line, &asked));
-            let reason = std::panic::catch_unwind(talk).unwrap_or_else(|_| {
-                // It may have held the task for a sentence. Nobody is left to end that but the person.
-                line.hub.let_go(line.id);
-                CUT_OFF
-            });
-            finish(&*studio, &line);
-            line.mailbox.end(line.id, reason);
+            let talked = std::panic::catch_unwind(talk);
+            // It may have held the task for a sentence. Nobody is left to end that but the person.
+            let waits = talked.is_err() && line.pulse.waits();
+            if talked.is_err() {
+                line.hub.let_go(line.id, waits);
+            }
+            if waits {
+                pay(&*studio, &line); // the rest once the time for its request is over
+            } else {
+                finish(&*studio, &line);
+            }
+            line.mailbox.end(line.id, talked.unwrap_or(CUT_OFF));
         };
         thread::Builder::new()
             .name("vayun-cloud-talk".into())
@@ -284,7 +294,7 @@ impl<S: Studio, E: Fn(String)> Director<S, E> {
                 if current.line.pulse.beat() == beat {
                     // The task it no longer hears for waits for the person.
                     self.hub.pause(current.line.id);
-                    self.hub.let_go(current.line.id);
+                    self.hub.let_go(current.line.id, current.line.pulse.waits());
                     let spent = self.part();
                     self.tell(false, spent, CUT_OFF);
                 }
@@ -298,7 +308,7 @@ impl<S: Studio, E: Fn(String)> Director<S, E> {
             let most = if line.pulse.waits() { START_WAIT + GRACE } else { GRACE };
             let goes_on = now.saturating_duration_since(*since) < most;
             if !goes_on {
-                line.hub.let_go(line.id);
+                line.hub.let_go(line.id, false);
                 finish(studio, line);
             }
             goes_on

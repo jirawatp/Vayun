@@ -115,10 +115,22 @@ impl Hub {
         }
     }
 
-    /// For a conversation that cannot do it itself any more.
-    pub(super) fn let_go(&self, id: u64) {
-        if let Some(worker) = self.worker_of(id) {
-            worker.let_go(false);
+    /// For a conversation that cannot do it itself any more. It answers for no task from now on, also if it goes on
+    /// again. `waits`: a request it sent may still begin, and a "stop" said to that is lost. So the hub stays with the
+    /// worker, and whatever begins waits for the person.
+    pub(super) fn let_go(&self, id: u64, waits: bool) {
+        let worker = {
+            let mut seat = self.seat();
+            if seat.id != id {
+                return;
+            }
+            seat.inbox = None;
+            seat.worker.clone()
+        };
+        let Some(worker) = worker else { return };
+        worker.let_go(false);
+        if waits {
+            worker.attach(self.feed());
         }
     }
 
@@ -146,7 +158,7 @@ impl Hub {
 #[derive(Default)]
 pub(super) struct Pulse {
     beat: AtomicU64,
-    /// Off, but a request it sent may still begin.
+    /// A request it sent may still begin.
     waits: AtomicBool,
     left: AtomicBool,
 }
@@ -260,6 +272,29 @@ mod tests {
         assert!(!task.free(), "said by another one");
         hub.stand_up(1);
         assert!(task.free());
+    }
+
+    #[test]
+    fn a_request_of_a_conversation_that_broke_waits_until_its_time_is_over() {
+        for waits in [true, false] {
+            let (hub, (control, task)) = (Hub::new(Mailbox::default(), ALL), Fixture::new());
+            let inbox = Inbox::default();
+            hub.sit(1, inbox.clone());
+            hub.set_ready(1, true);
+            control.attach(hub.feed());
+            let own = worker(&inbox);
+            hub.let_go(2, waits);
+            hub.let_go(1, waits);
+            task.begin("t1", "", true, true);
+            assert_eq!(!task.free(), waits);
+            assert!(!own.open_gate());
+            assert!(matches!(next(&inbox), Input::Nothing), "it is asked nothing");
+            assert_eq!(task.gate_over(), waits);
+            task.end();
+            hub.stand_up(1);
+            task.begin("t2", "", true, true);
+            assert!(task.free(), "nobody is waited for any more");
+        }
     }
 
     #[test]

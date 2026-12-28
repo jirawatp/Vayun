@@ -252,6 +252,7 @@ impl<'a, S: Studio> Talk<'a, S> {
             self.device(NO_AUDIO);
         }
         self.play(now);
+        self.line.pulse.set_waits(self.desk.waits(now));
     }
 
     // --- the core -----------------------------------------------------------------------------------------------------
@@ -404,8 +405,11 @@ impl<'a, S: Studio> Talk<'a, S> {
             Event::Cut => Out::Cut(line),
             _ => Out::Say(line),
         };
-        // The page may act on it before this thread goes on.
+        // The page may act on it before this thread goes on, if it ever does.
         let at = self.studio.now();
+        if sent.is_some() {
+            self.line.pulse.set_waits(true);
+        }
         let shown = self.post(out);
         if let Some(words) = sent.filter(|_| shown.is_none()) {
             self.desk.request_sent(at, &words);

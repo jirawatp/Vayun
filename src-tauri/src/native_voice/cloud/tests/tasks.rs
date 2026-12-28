@@ -416,6 +416,55 @@ fn a_stop_said_to_a_request_on_its_way_finds_its_task() {
 }
 
 #[test]
+fn a_request_whose_conversation_broke_waits_for_the_person() {
+    for hangs in [false, true] {
+        let mut work = requested();
+        let stage = work.rig.stage.clone();
+        // "Stop" may be in what it never heard.
+        if hangs {
+            work.hangs();
+            for _ in 0..200 {
+                work.rig.send(pcm(STOP));
+            }
+        } else {
+            work.rig.send(pcm(PANIC));
+        }
+        assert_eq!(work.rig.off()["reason"], CUT_OFF);
+        work.task.begin("t1", REQUEST, true, true);
+        assert!(!work.task.free());
+        // Nor does it answer for the task once it goes on.
+        hold(&stage.hangs, false);
+        work.rig.quiet(Duration::from_millis(200));
+        assert!(!work.task.free());
+        work.task.gate_over();
+        assert_eq!(work.view.holder(), Some(Holder::Button));
+        work.task.resume();
+        assert!(work.task.free(), "the button ends it");
+    }
+}
+
+#[test]
+fn what_a_broken_conversation_did_not_read_is_paid_at_once() {
+    let mut work = requested();
+    let stage = work.rig.stage.clone();
+    work.says(SPEECH);
+    ended(&work.rig, Provider::OpenAi, 2);
+    work.hangs();
+    work.rig.send(pcm(PANIC));
+    called(&work.rig, Provider::OpenAi, 2, &[]);
+    work.rig.quiet(Duration::from_millis(100));
+    let before = stage.charges.lock().unwrap().len();
+    hold(&stage.hangs, false);
+    work.rig.off();
+    let rooms = work.rig.backend.rooms.clone();
+    assert!(settled(&rooms, WAIT));
+    assert_eq!(stage.charges.lock().unwrap().len(), before + 1);
+    // Its request is waited for all the same.
+    work.task.begin("t1", REQUEST, true, true);
+    assert!(!work.task.free());
+}
+
+#[test]
 fn a_task_that_waited_too_long_for_voice_is_paused_for_the_person() {
     let stage = Stage::default();
     let mut work = Work::listening(stage.clone(), Shares::default());
