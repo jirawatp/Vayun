@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::sync::RwLock;
 
 // MIN_SECRET_LENGTH in redact.py: a one-letter key must not blank every such letter.
-const SHORTEST: usize = 8;
+pub(super) const SHORTEST: usize = 8;
 // No caller sends a longer key, and every text is searched for each one.
 const LONGEST: usize = 4096;
 // A replaced key stays hidden. Far more keys than one run of the app meets.

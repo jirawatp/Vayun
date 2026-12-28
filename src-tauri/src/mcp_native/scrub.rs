@@ -8,6 +8,8 @@ use std::sync::{LazyLock, OnceLock};
 use icu_normalizer::ComposingNormalizerBorrowed as Normalizer;
 use regex::{Captures, Regex};
 
+#[cfg(test)]
+mod cases;
 mod known;
 mod wire;
 pub(crate) use known::remember;
@@ -135,10 +137,13 @@ fn configured() -> Vec<String> {
         .iter()
         .copied()
         .chain(["DASHSCOPE_API_KEY"])
-        .filter_map(|var| std::env::var(var).ok())
-        .map(|value| value.trim().to_owned())
-        .filter(|value| value.chars().count() >= 8)
+        .filter_map(|var| usable(&std::env::var(var).ok()?))
         .collect()
+}
+
+fn usable(value: &str) -> Option<String> {
+    let value = value.trim();
+    (value.chars().count() >= known::SHORTEST).then(|| value.to_owned())
 }
 
 impl Scrubber {
