@@ -386,3 +386,125 @@ mod tests {
         }
     }
 }
+
+/// A real driver process, started the way the app does it. The test program
+/// takes both parts: `current_exe` is the driver here as well.
+#[cfg(all(test, feature = "native-runtime"))]
+mod with_a_driver_process {
+    use super::*;
+    use crate::desktop_driver::TestWindow;
+    use std::time::{Duration, Instant};
+
+    fn connect(access: Access) -> (Driver, Arc<AtomicBool>) {
+        super::super::super::super::input_monitor::arm_for_test();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let exe = std::env::current_exe().unwrap();
+        let driver = Driver::connect_until(&exe, &cancel, access, None).unwrap();
+        (driver, cancel)
+    }
+
+    /// Other tests open and close windows meanwhile. A query that sees one end
+    /// or finds no window in front is refused, so ask again as a person would.
+    fn resolve(driver: &mut Driver, app: &str, cancel: &Arc<AtomicBool>) -> (Target, String) {
+        let end = Instant::now() + Duration::from_secs(20);
+        let mut front = TestWindow::front();
+        loop {
+            match driver.resolve_background(app, cancel) {
+                Ok(found) => return found,
+                Err(reason) => {
+                    assert!(reason == UNVERIFIED && !driver.retired && Instant::now() < end, "{reason}");
+                    std::thread::sleep(Duration::from_millis(50));
+                    front = front.take().or_else(TestWindow::front);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_kind_of_session_is_accepted_and_can_read_nothing() {
+        for access in [
+            Access::Metadata,
+            Access::Background,
+            Access::Directed,
+            Access::Foreground,
+            Access::LocatorClick,
+            Access::Watch,
+        ] {
+            let (mut driver, cancel) = connect(access);
+            assert_eq!(driver.click_contract, (access == Access::Directed).then_some("v3"));
+            if matches!(access, Access::Metadata | Access::Background | Access::Foreground) {
+                driver.empty_read(&cancel).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn one_window_is_found_by_name_and_by_title_and_followed() {
+        let mut window = TestWindow::open("Entwurf – ฉบับร่าง 1");
+        let app = window.app.clone();
+        let (mut driver, cancel) = connect(Access::Background);
+        let (first, process) = resolve(&mut driver, &app, &cancel);
+        assert_eq!(process, app);
+        assert_eq!(first.title, "Entwurf – ฉบับร่าง 1");
+        assert!(!first.app_foreground);
+        assert_eq!(first.binding["session"], driver.session);
+        // The same window keeps its tokens, also under another title.
+        assert!(resolve(&mut driver, &app, &cancel).0 == first);
+        window.tell("title", "Entwurf 2");
+        let (renamed, _) = resolve(&mut driver, &app, &cancel);
+        assert_eq!(renamed.title, "Entwurf 2");
+        assert_eq!(renamed.binding, first.binding);
+        // Another window with the same title is another window.
+        window.tell("reopen", "Entwurf 2");
+        let (other, _) = resolve(&mut driver, &app, &cancel);
+        assert_eq!(other.title, "Entwurf 2");
+        for key in ["instance", "rootWindow", "surface"] {
+            assert_ne!(other.binding[key], first.binding[key], "{key}");
+        }
+        assert!(driver.resolve_background("no such program", &cancel).is_err());
+        assert!(!driver.retired);
+    }
+
+    #[test]
+    fn two_windows_of_one_program_are_ambiguous() {
+        let mut window = TestWindow::open("Entwurf 3");
+        let (mut driver, cancel) = connect(Access::Background);
+        let (found, _) = resolve(&mut driver, &window.app, &cancel);
+        window.tell("add", "Entwurf 3");
+        assert_eq!(
+            driver.resolve_background(&window.app, &cancel).err(),
+            Some(UNVERIFIED)
+        );
+        let mut root = found.binding;
+        for key in ["instance", "rootWindow", "surface"] {
+            root[key] = Value::Null;
+        }
+        let operation = driver.begin(&root, None, &cancel).unwrap();
+        let mut ask = |query: Value| {
+            let params = json!({"operation":operation, "target":root, "query":query});
+            driver.call("inspect", params, None, &cancel).unwrap()
+        };
+        let rows = ask(json!({"kind":"windowCatalogue", "appName":window.app}));
+        assert_eq!(rows["windows"].as_array().unwrap().len(), 2);
+        let titled = ask(json!({"kind":"applications", "windowTitle":"Entwurf 3"}));
+        assert_eq!(titled["windowTitle"]["complete"], false);
+        driver.finish(&operation, &cancel).unwrap();
+    }
+
+    #[test]
+    fn the_private_mode_list_names_running_programs() {
+        super::super::super::super::input_monitor::arm_for_test();
+        let window = TestWindow::open("Entwurf 4");
+        let names = Driver::running_applications(&std::env::current_exe().unwrap()).unwrap();
+        assert!(names.contains(&window.app));
+        assert!(!names.iter().any(|name| name.contains("Entwurf")), "names, no titles");
+    }
+
+    #[test]
+    fn a_stopped_request_retires_the_driver() {
+        let (mut driver, cancel) = connect(Access::Background);
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        assert!(driver.empty_read(&cancel).is_err());
+        assert!(driver.retired);
+    }
+}

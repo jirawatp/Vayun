@@ -404,8 +404,11 @@ fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, picker: b
 
 fn driver_command(exe: &Path, dir: &Path) -> Command {
     let mut command = Command::new(exe);
+    // The same program, but only its driver mode.
+    #[cfg(feature = "native-runtime")]
+    command.arg(crate::desktop_driver::DRIVER);
     // No inherited provider secrets or Python search paths. The driver
-    // resolves its helpers relative to its own assembly.
+    // in C# resolves its helpers relative to its own assembly.
     command
         .current_dir(dir)
         .env_clear()
@@ -547,7 +550,11 @@ impl Driver {
 
     fn connect_until(exe: &Path, cancelled: &Arc<AtomicBool>, access: Access, until: Option<Instant>) -> Result<Self> {
         let dir = exe.parent().ok_or(UNAVAILABLE)?;
-        if !exe.is_absolute() || !exe.is_file() || !dir.join("computer-use-capture.exe").is_file() {
+        if !exe.is_absolute() || !exe.is_file() {
+            return Err("The Windows driver program is missing.");
+        }
+        #[cfg(not(feature = "native-runtime"))]
+        if !dir.join("computer-use-capture.exe").is_file() {
             return Err("The packaged Windows driver or its window capture helper is missing.");
         }
         let mut command = driver_command(exe, dir);
@@ -1276,6 +1283,22 @@ mod tests {
         let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
         let setting = cmd.get_envs().find(|(key, _)| *key == "COMPUTER_USE_POINTER");
         assert_eq!(setting.and_then(|(_, v)| v), Some(std::ffi::OsStr::new("0")));
+    }
+
+    #[test]
+    fn only_the_rust_driver_needs_an_argument_and_neither_inherits_the_environment() {
+        let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
+        let arguments: Vec<_> = cmd.get_args().collect();
+        if cfg!(feature = "native-runtime") {
+            assert_eq!(arguments, ["--desktop-driver"]);
+        } else {
+            assert!(arguments.is_empty());
+        }
+        // Names only. A failure must not print a value.
+        let kept: Vec<_> = cmd.get_envs().map(|(key, _)| key.to_owned()).collect();
+        assert!(kept
+            .iter()
+            .all(|key| !key.to_string_lossy().to_ascii_uppercase().contains("KEY")));
     }
 
     #[test]

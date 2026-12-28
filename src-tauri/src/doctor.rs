@@ -365,7 +365,7 @@ fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
 
 /// Verify the standalone Windows helper without requiring an interpreter,
 /// a provider catalogue or any installed Python modules.
-#[cfg(any(windows, test))]
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 pub(crate) fn verify_driver(bridge: &Path) -> bool {
     native::verify_driver(bridge)
 }

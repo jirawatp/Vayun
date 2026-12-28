@@ -52,6 +52,7 @@ pub(super) fn full_checks(dir: &Path, background: bool, input: Inputs<'_>) -> Ve
     evaluate(input, Evidence::Imports(report), ping::send)
 }
 
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 pub(super) fn verify_driver(dir: &Path) -> bool {
     #[cfg(all(windows, feature = "native-runtime"))]
     let result = package::standalone(dir, package::DriverCheck::Contents);

@@ -154,13 +154,27 @@ pub(super) struct Desktop {
 
 #[cfg(windows)]
 pub(crate) fn running_applications(bridge: &Path) -> Result<Vec<String>> {
-    Driver::running_applications(&verified_driver_path(bridge)?)
+    Driver::running_applications(&driver_program(bridge)?)
 }
 
 #[cfg(any(windows, test))]
 pub(crate) const WINDOWS_DRIVER_BUILD: &str = "windows-driver/os_adapter/windows/.build";
 
-#[cfg(any(windows, test))]
+/// The program to start as the computer-use driver.
+#[cfg(windows)]
+fn driver_program(bridge: &Path) -> Result<std::path::PathBuf> {
+    // This very program has the driver as a second mode. There is no other
+    // file to look for, to verify or to be replaced.
+    #[cfg(feature = "native-runtime")]
+    {
+        let _ = bridge;
+        std::env::current_exe().map_err(|_| "Vayun could not find its own program to start the Windows driver.")
+    }
+    #[cfg(not(feature = "native-runtime"))]
+    verified_driver_path(bridge)
+}
+
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 fn driver_path(bridge: &Path) -> std::path::PathBuf {
     const DRIVER: &str = "computer-use-driver.exe";
     // A checkout may use the SDK's development build. An incomplete
@@ -181,7 +195,7 @@ fn driver_path(bridge: &Path) -> std::path::PathBuf {
 // Verify the four binaries once per launch, never per request. The debug
 // checkout has no package manifest of its own. Its SDK path is selected
 // only if neither deployment directory is present.
-#[cfg(any(windows, test))]
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 fn verified_driver_path(bridge: &Path) -> Result<std::path::PathBuf> {
     let exe = driver_path(bridge);
     #[cfg(all(debug_assertions, not(all(windows, feature = "native-runtime"))))]
@@ -229,7 +243,7 @@ impl Desktop {
         let exe = std::env::current_exe().map_err(|_| FAILED)?;
         let root = exe.parent().ok_or(FAILED)?.join("bridge");
         let cancelled = Arc::new(AtomicBool::new(false));
-        let mut driver = Driver::connect(&verified_driver_path(&root)?, &cancelled, false)?;
+        let mut driver = Driver::connect(&driver_program(&root)?, &cancelled, false)?;
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
         let mut send = |data: &[u8]| output.write_all(data).and_then(|_| output.flush()).map_err(|_| FAILED);
@@ -413,7 +427,7 @@ impl Desktop {
         }
         super::input_monitor::before_dispatch()?;
         let window = select()?;
-        let exe = verified_driver_path(&self.bridge)?;
+        let exe = driver_program(&self.bridge)?;
         self.last_start = Some(Instant::now());
         let frame = capture(&exe, &window, app, cancelled)?;
         let image = WindowImage::checked(app, frame.png, &frame.bytes)?;
@@ -633,7 +647,7 @@ impl Desktop {
             }
             check_cancel(cancelled)?;
             self.last_start = Some(Instant::now());
-            self.driver = Some(start(&verified_driver_path(&self.bridge)?, cancelled)?);
+            self.driver = Some(start(&driver_program(&self.bridge)?, cancelled)?);
         }
         self.driver.as_mut().ok_or(STALE)
     }

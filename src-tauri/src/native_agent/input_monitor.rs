@@ -214,6 +214,13 @@ impl Monitor {
     }
 }
 
+/// Lets a test of the driver client begin as an active task does.
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(super) fn arm_for_test() {
+    arm(false);
+    arm(true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
