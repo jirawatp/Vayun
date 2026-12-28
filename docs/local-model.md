@@ -45,10 +45,10 @@ same approved frame when needed. No provider or interpreter runs the search.
 Synthetic offline tests cover the search stages and approval flow. Real model agreement and
 completion within the 240-second search deadline remain unverified.
 
-- Use the standard local foreground Act profile with Ollama or LM Studio
-  selected, pause on input enabled, and no live voice, voice approvals,
-  dictation, early start, background input, task policy or Private mode.
-  Use a new typed task with no follow-up context. Set
+- Use Act with Ollama or LM Studio selected, without a task policy, Private
+  mode or **Send input directly to controls**. The microphone and any voice
+  conversation have to be off, because these requests take typed words only.
+  Use a new task with no follow-up context. Set
   `VAYUN_NATIVE_LOCATOR=1` and leave `VAYUN_LOCAL_VISUAL_AGENT` unset or at `1`.
 - Point `VAYUN_LOCATE_WEIGHTS` at an existing folder of the 11 pinned files
   on a fixed disk. Without it the search checks the pinned snapshot path
