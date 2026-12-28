@@ -149,7 +149,8 @@ impl Click {
             return Err(Failure::invalid("a click needs the picture of one window"));
         };
         let image: Arc<Image> = cx.captures.find(&binding)?;
-        let window = cx.windows.resolve(&binding)?;
+        let window = cx.windows.whole(cx.windows.resolve(&binding)?)?;
+        window.shows(image.inner)?;
         let point = image
             .geometry
             .point(pixel)

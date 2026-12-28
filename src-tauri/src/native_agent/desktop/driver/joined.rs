@@ -69,13 +69,17 @@ struct Scene {
 
 impl Scene {
     fn open(covered: bool) -> Option<Self> {
+        Self::with("app", covered)
+    }
+
+    fn with(role: &str, covered: bool) -> Option<Self> {
         real_input().then(|| {
             let alone = Alone::wait();
             // Wine counts a window that appears under the pointer as input. The
             // shield of a drag is one.
             // SAFETY: plain values.
             unsafe { SetCursorPos(5, 5) };
-            let mut app = Program::named("app");
+            let mut app = Program::named(role);
             assert_eq!(app.ask("picture 7"), "1");
             let mut scene = Self {
                 desktop: Desktop::new(Path::new("not used")),
@@ -333,6 +337,50 @@ fn the_window_in_front_gets_every_kind_of_approved_input() {
     assert!(driver != 0 && ended(driver));
 }
 
+/// Calculator and Settings: a frame, and in it the window of another program.
+#[test]
+fn a_store_app_is_clicked_through_its_frame_and_nothing_else_there_is() {
+    for covered in [false, true] {
+        let Some(mut scene) = Scene::with("frame", covered) else {
+            return;
+        };
+        let mut inner = Program::start(&format!("content {}", scene.app.number()));
+        let mut guest = Program::start(&format!("guest {}", scene.app.number()));
+        let picture = scene.picture();
+        let click = |x, y| json!({"x": x, "y": y});
+        let app = scene.action("click", click(50, 100));
+        let lines = scene.again(|scene| {
+            inner.seen();
+            scene.perform(&picture)?;
+            scene.settled();
+            scene.perform(&app)?;
+            Ok(scene.settled())
+        });
+        assert_eq!(lines, [""; 0], "the frame gets nothing");
+        assert_eq!(inner.seen(), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"], "{covered}");
+        // The title belongs to the frame.
+        let title = scene.action("click", click(50, 20));
+        assert_eq!(scene.send(&title), ["0x201 0x1 50,20 10", "0x202 0x0 50,20 00"]);
+        // A window of a third program in the same frame.
+        let other = scene.action("click", click(250, 20));
+        scene.again(|scene| {
+            scene.perform(&picture)?;
+            assert!(scene.perform(&other).is_err());
+            assert_eq!(scene.settled(), [""; 0]);
+            Ok(())
+        });
+        assert_eq!(guest.seen(), [""; 0]);
+        // Another app in the same place is not the one of the picture.
+        scene.again(|scene| {
+            scene.perform(&picture)?;
+            inner = Program::start(&format!("content {}", scene.app.number()));
+            assert!(scene.perform(&app).is_err());
+            Ok(())
+        });
+        assert_eq!(inner.seen(), [""; 0]);
+    }
+}
+
 #[test]
 fn a_changed_window_gets_nothing() {
     const PIXELS: &str = "Window pixels or geometry changed since the approved read. Read it again.";
@@ -574,7 +622,10 @@ fn the_driver_ends_with_an_app_that_is_killed() {
 fn text_with_a_new_line_long_text_and_rare_keys_arrive_complete() {
     let Some(mut scene) = Scene::open(false) else { return };
     let characters = |lines: Vec<String>| -> Vec<String> {
-        lines.iter().filter_map(|line| line.strip_prefix("0x102 ").map(str::to_owned)).collect()
+        lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("0x102 ").map(str::to_owned))
+            .collect()
     };
     let text = scene.action("type", json!({"text": "a\nb"}));
     assert_eq!(characters(scene.send(&text)), ["0x61", "0xd", "0x62"]);
@@ -595,5 +646,8 @@ fn a_window_with_a_twin_of_another_program_still_gets_its_own_click() {
     assert_eq!(scene.send(&click), ["0x201 0x1 50,60 10", "0x202 0x0 50,60 00"]);
     let cancel = scene.cancel.clone();
     let mut driver = Driver::start(&std::env::current_exe().unwrap(), &cancel).unwrap();
-    assert_eq!(driver.captions(&scene.app.app, &cancel).unwrap(), [scene.app.title.clone()]);
+    assert_eq!(
+        driver.captions(&scene.app.app, &cancel).unwrap(),
+        [scene.app.title.clone()]
+    );
 }

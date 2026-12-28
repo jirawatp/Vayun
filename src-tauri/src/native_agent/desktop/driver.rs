@@ -102,7 +102,7 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
 }
 
 enum WriteGuard {
-    Foreground(Guard),
+    Foreground(Box<Guard>),
     Directed(directed::Submission),
     Control(directed::control::Submission),
 }
@@ -1222,7 +1222,7 @@ impl Driver {
             return Err(reason);
         }
         let reply = self
-            .call("execute", params, Some(WriteGuard::Foreground(guard)), cancel)
+            .call("execute", params, Some(WriteGuard::Foreground(Box::new(guard))), cancel)
             .map_err(outcome)?;
         // An RPC can succeed even if the driver declined or only partially
         // dispatched the input. Never absorb user input during cleanup.

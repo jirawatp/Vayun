@@ -82,8 +82,8 @@ restart each other.
   no drag.
 - Rights are tested again directly before the first event.
 - A click or a key goes only to a control of the approved window's own process.
-  Store apps such as Calculator show another process inside their frame, so
-  they can be read and not used. C# looked only at the window.
+  C# looked only at the window. The one window with two programs that can be
+  used is the frame of a [store app](#store-apps).
 
 **It fails differently.**
 
@@ -207,6 +207,28 @@ python -m unittest discover -s scripts/tests
 Every test name of [round 17](migration-17.md) remains with the same
 result under Wine; 314 names are new since then, not all of them for the driver.
 
+## Store apps
+
+Calculator, Settings and other store apps show a window of their own process
+inside a frame that belongs to `ApplicationFrameHost.exe`. The approval names
+the frame. The app inside counts as part of it only if all of this is true:
+
+- the frame has the class `ApplicationFrameWindow`, and its process is the
+  `ApplicationFrameHost.exe` of the Windows system folder, by its full path;
+- exactly one visible window of the class `Windows.UI.Core.CoreWindow` lies
+  directly in the frame, and it belongs to another process.
+
+A picture remembers which window and which process that was, with the time the
+process started. A click from the picture, and every check before an input,
+needs the same frame and the same app again. The rights of both processes are
+tested. Any other window with two processes stays refused, and so does a
+third program inside the frame. The app and the driver each look for
+themselves ([`store_app.rs`](../../src-tauri/src/store_app.rs),
+[`whole.rs`](../../src-tauri/src/desktop_driver/directory/whole.rs)).
+
+One case stays refused that C# allowed: a gesture in a covered store app while
+another store app is in front, because one process owns both frames.
+
 ## What needs real Windows
 
 No speed, memory or size was measured on Windows, and nothing was compared
@@ -217,6 +239,8 @@ with the C# driver side by side. The Phase 2 gate stays open.
    window that [allows pictures](driver-cases.md#what-real-windows-can-do-differently-from-wine).
    Then: maximized, snapped, borderless and store apps, mixed scaling,
    Windows 10 and 11, no graphics card, remote desktop, HDR.
+   Calculator and Settings: read, click, type and scroll, in front and
+   covered. The tests build such a frame from two ordinary programs.
 2. **Time.** Read, picture and click must fit in the one second a watched
    button allows. Compare `--probe-driver` with the last C# build.
 3. **Input in front.** Swapped buttons, first of all in a drag. Displays left

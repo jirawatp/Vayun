@@ -7,7 +7,7 @@
 //! these checks too, but in another process and a little earlier.
 use super::system::{Point, System};
 use crate::desktop_driver::{
-    directory::{events::Watch, identity::Window, system::Hwnd, Windows},
+    directory::{events::Watch, system::Hwnd, whole::Whole, Windows},
     request::Request,
     screen::{require_awake, require_interactive, Desktop, Layout, Rect},
     session::Context,
@@ -31,12 +31,12 @@ pub(super) struct Eyes {
 
 /// The window that has the foreground and is meant to get the input.
 pub(super) struct Front {
-    window: Window,
+    window: Whole,
     rect: Rect,
 }
 
 impl Front {
-    pub(super) const fn new(window: Window, rect: Rect) -> Self {
+    pub(super) const fn new(window: Whole, rect: Rect) -> Self {
         Self { window, rect }
     }
 
@@ -69,7 +69,7 @@ impl Eyes {
     /// The window in front right now, for input that names no window.
     pub(super) fn front(&self, windows: &Windows) -> Result<Front> {
         let hwnd = self.system.foreground().ok_or(refuse("no window has the foreground"))?;
-        let window = windows.identify(hwnd)?;
+        let window = windows.whole(windows.identify(hwnd)?)?;
         let rect = self.system.rect(hwnd).ok_or(refuse("the window has no position"))?;
         Ok(Front::new(window, rect))
     }
@@ -91,7 +91,7 @@ impl Eyes {
         if !self.system.shown(hwnd) || !self.system.enabled(hwnd) {
             return Err(refuse("the window is hidden, minimised or blocked by a dialog"));
         }
-        if !self.system.drivable(front.window.pid()) {
+        if !front.window.programs().all(|pid| self.system.drivable(pid)) {
             return Err(refuse("the window belongs to a program with higher rights"));
         }
         Ok(())
@@ -124,9 +124,10 @@ impl Eyes {
         if !place.layout.shows(point) {
             return Err(refuse("the point is on no display"));
         }
-        let pid = place.front.window.pid();
-        let inside =
-            |window: Hwnd| self.system.root(window) == Some(place.front.hwnd()) && self.system.pid(window) == pid;
+        let inside = |window: Hwnd| {
+            self.system.root(window) == Some(place.front.hwnd())
+                && place.front.window.owns(window, self.system.pid(window))
+        };
         let queue = self.system.queue().ok_or(refuse("the input queue could not be read"))?;
         if !queue.capture.is_none_or(inside) {
             return Err(refuse("another window has captured the mouse"));
@@ -174,7 +175,7 @@ impl Eyes {
         if focus != Some(*window) && !(begun && focus.is_none()) {
             return Err(refuse("the keyboard focus changed"));
         }
-        let same = *pid == reader.front.window.pid()
+        let same = reader.front.window.owns(*window, *pid)
             && self.system.pid(*window) == *pid
             && self.system.root(*window) == Some(reader.front.hwnd())
             && !watch.ended();

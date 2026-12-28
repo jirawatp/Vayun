@@ -163,7 +163,7 @@ impl Driver {
             return Err(UNABLE);
         }
         guard.check()?;
-        self.once(target, mark, act, |_| WriteGuard::Foreground(guard), cancel)
+        self.once(target, mark, act, |_| WriteGuard::Foreground(Box::new(guard)), cancel)
     }
 
     pub(super) fn once(

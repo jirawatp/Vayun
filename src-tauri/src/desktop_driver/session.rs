@@ -135,6 +135,12 @@ const RETIRED: Failure = Failure::new(
 );
 
 impl Session {
+    /// For tests that change what the session knows.
+    #[cfg(test)]
+    pub(super) fn context(&mut self) -> &mut Context {
+        &mut self.cx
+    }
+
     pub(super) fn new(id: String, global_input: bool, cx: Context) -> Self {
         Self {
             id,

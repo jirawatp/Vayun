@@ -339,6 +339,12 @@ mod tests {
         fn same_text(&self, _: &[u16], _: &[u16]) -> bool {
             unreachable!()
         }
+        fn app_inside(&self, _: Hwnd) -> Option<Hwnd> {
+            unreachable!()
+        }
+        fn inside(&self, _: Hwnd, _: Hwnd) -> bool {
+            unreachable!()
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ pub(crate) mod events;
 pub(crate) mod identity;
 mod names;
 pub(crate) mod system;
+pub(crate) mod whole;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod win32;
 

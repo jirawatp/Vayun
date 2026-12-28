@@ -51,6 +51,10 @@ pub(crate) trait System: Send + Sync {
     fn label(&self, application_id: &str) -> Option<String>;
     /// Windows' own case folding, unit by unit.
     fn same_text(&self, left: &[u16], right: &[u16]) -> bool;
+    /// The window of the app, if this is the frame of a store app.
+    fn app_inside(&self, frame: Hwnd) -> Option<Hwnd>;
+    /// `child` is somewhere in `window`.
+    fn inside(&self, window: Hwnd, child: Hwnd) -> bool;
 }
 
 /// A desktop made of values, for tests on every system. Other parts can use it too.
@@ -82,6 +86,7 @@ pub(crate) mod fake {
         pub(crate) shadow: bool,
         pub(crate) cloaked: Option<bool>,
         pub(crate) root: Hwnd,
+        pub(crate) parent: Option<Hwnd>,
         pub(crate) application_id: Option<String>,
     }
 
@@ -93,6 +98,8 @@ pub(crate) mod fake {
         pub(crate) windows: HashMap<Hwnd, FakeWindow>,
         pub(crate) processes: HashMap<u32, FakeProcess>,
         pub(crate) labels: HashMap<String, String>,
+        /// The app in the frame of a store app.
+        pub(crate) apps: HashMap<Hwnd, Hwnd>,
         /// Runs once, just after the caption of this window was read this often.
         #[allow(clippy::type_complexity)]
         pub(crate) after_caption: Option<(Hwnd, u32, Box<dyn FnOnce(&mut Desk) + Send>)>,
@@ -167,12 +174,21 @@ pub(crate) mod fake {
                 shadow: false,
                 cloaked: Some(false),
                 root: hwnd,
+                parent: None,
                 application_id: None,
             };
             let mut desk = self.desk();
             desk.windows.insert(hwnd, window);
             desk.order.push(hwnd);
             hwnd
+        }
+
+        /// A window of this program inside another one.
+        pub(crate) fn inside(&self, id: isize, parent: isize, pid: u32) {
+            let root = self.read(Hwnd(parent), |w| w.root).unwrap();
+            self.window(id, pid, "");
+            self.desk().order.retain(|other| other.0 != id);
+            self.change(Hwnd(id), |w| (w.root, w.parent) = (root, Some(Hwnd(parent))));
         }
 
         pub(crate) fn change(&self, hwnd: Hwnd, change: impl FnOnce(&mut FakeWindow)) {
@@ -256,6 +272,17 @@ pub(crate) mod fake {
         fn same_text(&self, left: &[u16], right: &[u16]) -> bool {
             let fold = |text: &[u16]| String::from_utf16_lossy(text).to_uppercase();
             fold(left) == fold(right)
+        }
+        fn app_inside(&self, frame: Hwnd) -> Option<Hwnd> {
+            let desk = self.desk();
+            desk.apps
+                .get(&frame)
+                .copied()
+                .filter(|app| desk.windows.contains_key(app))
+        }
+        fn inside(&self, window: Hwnd, child: Hwnd) -> bool {
+            let parent = self.read(child, |w| w.parent).flatten();
+            parent.is_some_and(|parent| parent == window || System::inside(self, window, parent))
         }
     }
 }

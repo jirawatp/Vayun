@@ -195,7 +195,7 @@ fn picture(cx: &mut Context, binding: &Binding, screen: &Screen, dpi: u32) -> St
     let geometry = Geometry::new([100, 100], [800, 600], 1280).unwrap();
     let layout = screen.layout().unwrap();
     cx.captures
-        .add(binding, geometry, layout, area([100, 100, 800, 600]), dpi)
+        .add(binding, geometry, layout, area([100, 100, 800, 600]), dpi, None)
         .unwrap()
 }
 
@@ -249,6 +249,73 @@ fn a_click_is_one_press_and_one_release_in_the_controls_own_units() {
     let changes = reply["impact"]["desktopChanges"].as_object().unwrap();
     assert!(changes.values().all(|change| change == "no"), "{changes:?}");
     assert_eq!(bench.screen.0.borrow().log, ["lease", "release"]);
+}
+
+/// The frame of a store app, with the app of another program in `CHILD`.
+fn store_app() -> Bench {
+    let mut bench = Bench::new();
+    bench.directory.process(8, "CalculatorApp");
+    bench.directory.inside(CHILD.0, APP.0, 8);
+    bench.directory.desk().apps.insert(APP, CHILD);
+    bench.fake.child(CHILD, APP, [110, 110, 300, 200]);
+    bench.fake.change(CHILD, |window| (window.pid, window.thread) = (8, 80));
+    bench.fake.gui(80, |_| {});
+    let cx = bench.session.context();
+    let target = Target::parse(&bench.target, "s");
+    let Ok(Target::Window(binding)) = target else {
+        panic!("a bound window");
+    };
+    let whole = cx.windows.whole(cx.windows.resolve(&binding).unwrap()).unwrap();
+    let old = cx.captures.find(&binding).unwrap();
+    let (geometry, layout) = (old.geometry, old.layout.clone());
+    let picture = cx
+        .captures
+        .add(&binding, geometry, layout, old.window, old.dpi, whole.inner());
+    bench.target["capture"] = picture.unwrap().into();
+    bench
+}
+
+#[test]
+fn a_covered_store_app_gets_messages_through_its_frame() {
+    let mut bench = store_app();
+    let reply = bench.click("left", 1).unwrap();
+    assert_eq!(messages(&bench), ["send left 41 1 10,20", "send left-up 41 0 10,20"]);
+    assert_eq!(reply["dispatch"], "dispatched");
+    // Only the app itself. Whatever else another program puts there gets nothing.
+    type Change = fn(&Bench);
+    let changes: [(&str, Change); 5] = [
+        ("another program", |bench| {
+            bench.directory.process(9, "other");
+            bench.fake.change(CHILD, |window| window.pid = 9);
+        }),
+        ("no store app any more", |bench| bench.directory.desk().apps.clear()),
+        ("the app ended", |bench| bench.directory.destroy(CHILD)),
+        ("the process number was used again", |bench| {
+            bench.directory.desk().processes.get_mut(&8).unwrap().created = Some(1);
+        }),
+        ("higher rights", |bench| {
+            bench.fake.change(CHILD, |window| window.permitted = Some(false));
+        }),
+    ];
+    for (name, change) in changes {
+        let mut bench = store_app();
+        change(&bench);
+        assert!(bench.click("left", 1).is_err(), "{name}");
+        assert_eq!(messages(&bench), [""; 0], "{name}");
+    }
+    // The picture showed the frame before the app was in it.
+    let mut bench = store_app();
+    bench.directory.desk().apps.clear();
+    let picture = {
+        let cx = bench.session.context();
+        let Ok(Target::Window(binding)) = Target::parse(&bench.target, "s") else {
+            panic!("a bound window");
+        };
+        picture(cx, &binding, &bench.screen.clone(), 96)
+    };
+    bench.target["capture"] = picture.into();
+    bench.directory.desk().apps.insert(APP, CHILD);
+    assert_eq!(code(bench.click("left", 1)), Code::StaleTarget);
 }
 
 #[test]

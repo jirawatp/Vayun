@@ -258,6 +258,14 @@ impl System for Live {
         // SAFETY: both pointers are valid for the lengths passed with them.
         unsafe { CompareStringOrdinal(left.as_ptr(), l, right.as_ptr(), r, 1) == CSTR_EQUAL }
     }
+
+    fn app_inside(&self, frame: Hwnd) -> Option<Hwnd> {
+        crate::store_app::content(frame.0 as usize).map(|app| Hwnd(app.window as isize))
+    }
+
+    fn inside(&self, window: Hwnd, child: Hwnd) -> bool {
+        crate::store_app::inside(window.0 as usize, child.0 as usize)
+    }
 }
 
 #[cfg(test)]

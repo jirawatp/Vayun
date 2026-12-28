@@ -168,6 +168,26 @@ fn soon(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 #[test]
+fn a_picture_of_a_store_app_remembers_which_app_it_shows() {
+    let mut scene = Scene::new();
+    scene.fake.process(6, "CalculatorApp");
+    scene.fake.inside(41, WINDOW.0, 6);
+    scene.fake.desk().apps.insert(WINDOW, Hwnd(41));
+    let id = scene.take(1280).unwrap()["image"]["id"].as_str().unwrap().to_owned();
+    let known = scene.cx.captures.find(&scene.binding.with_capture(&id)).unwrap();
+    let whole = scene.cx.windows.resolve(&scene.binding).unwrap();
+    let whole = scene.cx.windows.whole(whole).unwrap();
+    assert!(known.inner.is_some() && known.inner == whole.inner());
+    // Another app came into the frame while the picture was taken.
+    let fake = scene.fake.clone();
+    scene.on_grab(move |_, _| {
+        fake.desk().apps.clear();
+        Ok(pixels(AREA))
+    });
+    assert_eq!(scene.take(1280).unwrap_err().code, Code::StaleTarget);
+}
+
+#[test]
 fn a_picture_names_its_window_its_size_and_its_place() {
     let mut scene = Scene::new();
     let mut reply = scene.take(1280).unwrap();

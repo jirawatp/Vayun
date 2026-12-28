@@ -59,7 +59,8 @@ const fn unavailable(reason: &'static str) -> Failure {
 }
 
 /// Whether a picture of this window may be taken and can show it. Unknown is
-/// no, except for `Surface::protected`. Asked again after the pixels, because a program can change both.
+/// no, except for `Surface::protected`. Asked again after the pixels, because a
+/// program can change both.
 pub(crate) fn readable(system: &dyn System, surface: &dyn Surface, window: Hwnd) -> Result<()> {
     if !system.visible(window) || surface.minimized(window) {
         return Err(unavailable("The window is hidden or minimized."));
@@ -115,7 +116,8 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     let settle = cx.last_input.settle(request)?;
     require_interactive(&*desktop, request)?;
 
-    let window = cx.windows.resolve(binding)?;
+    let whole = cx.windows.whole(cx.windows.resolve(binding)?)?;
+    let window = whole.window().clone();
     let system = cx.windows.system().clone();
     let eyes = cx.capture.eyes()?;
     let surface = eyes.surface.clone();
@@ -135,6 +137,7 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     if !same || surface.minimized(hwnd) || surface.bounds(hwnd) != Some(physical) {
         return Err(Failure::stale("the window moved or changed size during the capture"));
     }
+    whole.validate()?;
     readable(&*system, &*surface, hwnd)?;
     if desktop.layout()? != layout {
         return Err(Failure::stale("the displays changed during the capture"));
@@ -142,7 +145,9 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     let [width, height] = physical.size().unwrap_or_default();
     Geometry::new([physical.left, physical.top], [width, height], max)?;
     let dpi = if surface.dpi(hwnd) == dpi { dpi } else { 0 };
-    let id = cx.captures.add(binding, taken.geometry, layout, physical, dpi)?;
+    let id = cx
+        .captures
+        .add(binding, taken.geometry, layout, physical, dpi, whole.inner())?;
 
     let [width, height] = taken.geometry.size();
     let mut reply = json!({"kind": "capture", "binding": binding.value(),

@@ -128,7 +128,7 @@ impl Desk {
         };
         let geometry = Geometry::new([100, 100], [800, 600], 1280).unwrap();
         let layout = cx.desktop.layout().unwrap();
-        let picture = cx.captures.add(&binding, geometry, layout, PLACE, 96).unwrap();
+        let picture = cx.captures.add(&binding, geometry, layout, PLACE, 96, None).unwrap();
         binding.capture = Some(picture);
         Self {
             cx,
@@ -245,6 +245,68 @@ fn a_click_is_one_batch_and_a_double_click_two() {
     assert_eq!(desk.sent(), ["@300,300 L+ L-"; 2]);
     assert_eq!(desk.clock.waits(), [ms(60)]);
     assert!(desk.cx.last_input.settle(&desk.clock.request(ms(900)).0).unwrap());
+}
+
+/// The window as the frame of a store app, whose program owns `CHILD`.
+fn store_app() -> Desk {
+    let mut desk = Desk::new();
+    desk.world.directory.process(6, "CalculatorApp");
+    desk.world.directory.inside(CHILD.0, WINDOW.0, 6);
+    desk.world.directory.desk().apps.insert(WINDOW, CHILD);
+    edit(&desk.world, CHILD, |window| window.pid = 6);
+    let window = desk.cx.windows.resolve(&desk.binding).unwrap();
+    let inner = desk.cx.windows.whole(window).unwrap().inner();
+    let old = desk.cx.captures.find(&desk.binding).unwrap();
+    let (geometry, layout) = (old.geometry, old.layout.clone());
+    let picture = desk.cx.captures.add(&desk.binding, geometry, layout, PLACE, 96, inner);
+    desk.binding.capture = Some(picture.unwrap());
+    desk
+}
+
+#[test]
+fn a_store_app_gets_every_input_through_its_frame() {
+    let mut desk = store_app();
+    confirmed(desk.run("click", &desk.click("left", 1)));
+    for (kind, parameters) in [
+        ("scroll", scroll("down", 1.0)),
+        ("drag", drag()),
+        ("insert", insert("a")),
+        ("key", key("Return")),
+    ] {
+        confirmed(store_app().run(kind, &parameters));
+    }
+    // The title of the frame belongs to the frame's own program.
+    let mut desk = store_app();
+    confirmed(desk.run("click", &desk.click_at("left", 1, 200, 10)));
+    // Any other window with two programs stays refused, and so does an app
+    // that is not the one in the picture.
+    let changes: &[Change] = &[
+        ("no store app", |w| w.directory.desk().apps.clear(), Code::StaleTarget),
+        (
+            "a third program",
+            |w| edit(w, CHILD, |w| w.pid = 5),
+            Code::InputUnavailable,
+        ),
+        ("the app ended", |w| w.directory.destroy(CHILD), Code::StaleTarget),
+        (
+            "higher rights",
+            |w| w.input.state().elevated.push(6),
+            Code::InputUnavailable,
+        ),
+    ];
+    for (what, change, code) in changes {
+        let mut desk = store_app();
+        let click = desk.click("left", 1);
+        let mut operation = desk.begin("click", &click).ok().unwrap();
+        change(&desk.world);
+        refused(desk.execute(&mut *operation), *code);
+        assert!(desk.sent().is_empty(), "{what} between");
+        let mut desk = store_app();
+        change(&desk.world);
+        let click = desk.click("left", 1);
+        refused(desk.run("click", &click), *code);
+        assert!(desk.sent().is_empty(), "{what} before");
+    }
 }
 
 /// IntentTests.cs: a click that Windows accepts in part.

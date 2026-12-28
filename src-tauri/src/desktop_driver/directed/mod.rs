@@ -27,7 +27,7 @@ mod win32;
 
 use super::{
     capture::registry::Image,
-    directory::{binding::Binding, identity::Window},
+    directory::{binding::Binding, whole::Whole},
     request::Request,
     session::{Context, WriteOperation},
     wire::{integer, number, text, Code, Dispatch, Failure, Receipt, Result},
@@ -112,7 +112,7 @@ impl Kind {
 
 struct Gesture {
     world: World,
-    root: Window,
+    root: Whole,
     image: Arc<Image>,
     kind: Kind,
     /// Screen points at the time of the picture.
@@ -133,12 +133,13 @@ pub(super) fn begin(
     parameters: &Map<String, Value>,
     request: &Request,
 ) -> Result<Box<dyn WriteOperation>> {
-    let root = cx.windows.resolve(binding)?;
+    let root = cx.windows.whole(cx.windows.resolve(binding)?)?;
     let world = world(cx, request)?;
     // First, so that nothing that happens from here on goes unseen.
     let impact = Impact::start(&*world.win, &world.events, root.hwnd(), request);
     let (kind, pixels) = Kind::parse(kind, parameters)?;
     let image = cx.captures.find(binding)?;
+    root.shows(image.inner)?;
     let points = pixels
         .into_iter()
         .map(|pixel| image.geometry.point(pixel))
