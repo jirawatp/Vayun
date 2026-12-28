@@ -6,6 +6,8 @@ use crate::agent::Agent;
 use crate::backend::Invocation;
 use crate::native_agent::holds::VoiceFeed;
 
+mod stories;
+
 const REQUEST: &str = "open the notes";
 const SILENT: Shares = Shares {
     answers: true,
@@ -142,12 +144,30 @@ impl House {
     }
 
     /// A sentence without a word that this computer knows, and what the service makes of it.
-    fn says(&mut self, words: &str, mut call: Value) {
+    fn says(&mut self, words: &str, call: Value) {
         self.hears(&[START, SPEECH, END]);
+        let n = self.spoke();
+        self.makes_of(n, words, call);
+    }
+
+    /// The sentence went to the service. Its number there.
+    fn spoke(&mut self) -> usize {
         self.said += 1;
-        let n = self.said;
-        self.stage.sent("input_audio_buffer.commit", n);
-        (call["evidence"], call["complete"], call["needs_which"]) = (words.into(), true.into(), false.into());
+        self.stage.sent("input_audio_buffer.commit", self.said);
+        self.said
+    }
+
+    /// What the service writes down of sentence `n`, and the call that it makes for it.
+    fn makes_of(&self, n: usize, words: &str, mut call: Value) {
+        if call.get("evidence").is_none() {
+            call["evidence"] = words.into();
+        }
+        // A whole sentence that says what it means, unless the test says otherwise.
+        for (name, usual) in [("complete", true), ("needs_which", false)] {
+            if call.get(name).is_none() {
+                call[name] = usual.into();
+            }
+        }
         let (item, response) = (format!("i{n}"), format!("r{n}"));
         self.stage.serve([
             json!({"type": "input_audio_buffer.committed", "item_id": item}),
