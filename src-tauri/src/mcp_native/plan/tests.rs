@@ -348,6 +348,23 @@ fn native_rows_bind_only_their_visible_text_without_parsing_control_syntax() {
 }
 
 #[test]
+fn a_key_after_tab_is_marked_where_nothing_reports_the_focus() {
+    let keys = ["tab", "return"].map(|text| {
+        json!({"kind":"key","text":text,"title":"Press it","element":1,"label":"One",
+            "expect":{"kind":"screen_change"}})
+    });
+    let code = |text: &str| format!(r#"computer.app("Notes").element(1).press_key("{text}")"#);
+    let other = TREE.replace("Ready", "Changed");
+    // A control in a tree takes its own keys. A line in a picture may stand beside any field.
+    for (before, after, risky) in [(visual(DIGEST), visual(OTHER), true), (TREE.to_owned(), other, false)] {
+        let mut plan = initial(keys.to_vec(), &before, "act");
+        step(plan.advance(Some(&reply(WINDOWS))), &code("tab"), false);
+        step(plan.advance(Some(&reply(""))), READ, false);
+        step(plan.advance(Some(&reply(&after))), &code("return"), risky);
+    }
+}
+
+#[test]
 fn native_status_roles_are_closed_and_malformed_visual_headers_never_become_legacy() {
     let tree = visual(DIGEST);
     for label in ["Ready", "SAVED", "Loading", "Error", "พร้อม", "กำลังโหลด"] {
