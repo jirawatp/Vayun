@@ -346,7 +346,7 @@ async def exercise(process, launched, rust, sample, read_job, plan=None):
                 leftover_processes=0)
 
 
-async def trial(rust, sample, plan=None):
+async def trial(rust, sample, plan=None, *, pipe_only=False):
     import asyncio
     import subprocess
     import tempfile
@@ -358,17 +358,21 @@ async def trial(rust, sample, plan=None):
             require(rust and plan in ("single", "batch"), "Choose a Rust test host for plan timings")
             env["VAYUN_BENCH_PLANNER"] = plan
             argv[argv.index(TEST)] = PLAN_TEST
+        # stdin/out are explicit pipes in both modes. Avoid creating a hidden
+        # console in the paired diagnostic, keeping the same job and counts.
+        flags = subprocess.DETACHED_PROCESS if pipe_only else subprocess.CREATE_NO_WINDOW
         read_job = worker_job()
         launch = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
             *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW, limit=4096)
+            creationflags=flags, limit=4096)
         created = elapsed(launch)
         try:
+            spawned = read_job()
             async with asyncio.timeout(60):
                 report = await exercise(process, launch, rust is not None, sample, read_job, plan)
             require(not any(home.iterdir()), "Unexpected worker files")
-            return dict(process_create_ms=created, **report)
+            return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned, **report)
         finally:
             if process.returncode is None:
                 process.kill()
@@ -386,6 +390,7 @@ def main():
     choice.add_argument("--rust", type=Path, metavar="EXE")
     parser.add_argument("--out", type=Path, help="New JSON report path")
     parser.add_argument("--plan", choices=("single", "batch"), help="Use the synthetic four-input Rust scenario")
+    parser.add_argument("--pipe-only", action="store_true", help="Do not allocate a hidden console for this worker")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
     variant = args.plan or ("reference" if args.reference else "rust")
@@ -393,7 +398,7 @@ def main():
     path = args.out or BUILD / f"local-visual-{variant}.json"
     require(path.parent.is_dir() and path.suffix.lower() == ".json" and not path.exists(), "Choose a new JSON path")
     fixture()
-    data = asyncio.run(trial(args.rust, sample, args.plan))
+    data = asyncio.run(trial(args.rust, sample, args.plan, pipe_only=args.pipe_only))
     if data.get("process_check") == "failed":
         path = path.with_suffix(".failed.json")
     with path.open("x", encoding="utf-8") as output:

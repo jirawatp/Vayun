@@ -85,6 +85,29 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
     def job(self):
         return Mock(side_effect=[(2, 2, 0), (2, 2, 0), (2, 1, 0)])
 
+    async def test_piped_launch_reports_unexpected_processes_at_spawn(self):
+        import subprocess
+        from qa import bench_private_drive as drive
+
+        for suite in (bench, drive):
+            read = Mock(return_value=(4, 2, 0))
+            process = SimpleNamespace(returncode=0)
+            with (tempfile.TemporaryDirectory() as folder,
+                  patch.object(suite, "BUILD", Path(folder)),
+                  patch.object(suite, "command", return_value=({}, ["simulated"])),
+                  patch.object(suite, "worker_job", return_value=read),
+                  patch.object(suite, "exercise", new_callable=AsyncMock,
+                               return_value={"process_check": "failed"}) as exercise,
+                  patch.object(subprocess, "DETACHED_PROCESS", 8, create=True),
+                  patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=process) as create):
+                report = await suite.trial(Path("host"), None, pipe_only=True)
+                self.assertEqual(create.await_count, 1)
+                self.assertEqual(create.await_args.kwargs["creationflags"], 8)
+                self.assertIs(exercise.await_args.args[4], read)
+                self.assertEqual(report["job_at_spawn"], (4, 2, 0))
+                self.assertTrue(report["pipe_only"])
+                self.assertEqual(report["process_check"], "failed")
+
     async def test_only_a_sampled_console_can_explain_a_third_process(self):
         await bench.check_job(lambda: (3, 3, 0), 1)
         with patch("asyncio.sleep", new_callable=AsyncMock) as delay:

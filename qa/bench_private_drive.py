@@ -282,21 +282,23 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
                 cpu_ms=dict(cold=cpu, warm=warm_cpu), leftover_processes=0, **audit.report())
 
 
-async def trial(rust, sample, case=PRIVATE):
+async def trial(rust, sample, case=PRIVATE, *, pipe_only=False):
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         home = Path(tmp)
         env, argv = command(home, rust, case)
+        flags = subprocess.DETACHED_PROCESS if pipe_only else subprocess.CREATE_NO_WINDOW
         read_job = worker_job()
         launch = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
             *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW, limit=4096)
+            creationflags=flags, limit=4096)
         created = elapsed(launch)
         try:
+            spawned = read_job()
             async with asyncio.timeout(60):
                 report = await exercise(process, launch, rust is not None, sample, read_job, case)
             require(not any(home.iterdir()), "Unexpected worker files")
-            return dict(process_create_ms=created, **report)
+            return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned, **report)
         finally:
             if process.returncode is None:
                 process.kill()
@@ -309,6 +311,7 @@ def main(case=PRIVATE, description=__doc__):
     choice.add_argument("--reference", action="store_true")
     choice.add_argument("--rust", type=Path, metavar="EXE")
     parser.add_argument("--out", type=Path, required=True, help="New JSON report")
+    parser.add_argument("--pipe-only", action="store_true", help="Do not allocate a hidden console for this worker")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
     from qa.bench_mcp_handoff import sample
@@ -317,7 +320,7 @@ def main(case=PRIVATE, description=__doc__):
     require(args.out.parent.is_dir() and args.out.suffix.lower() == ".json" and not args.out.exists(),
             "Choose a new JSON path")
     variant = "reference" if args.reference else "rust"
-    data = asyncio.run(trial(args.rust, sample, case))
+    data = asyncio.run(trial(args.rust, sample, case, pipe_only=args.pipe_only))
     with args.out.open("x", encoding="utf-8") as output:
         json.dump(dict(variant=variant, **data), output, indent=2)
         output.write("\n")

@@ -1,0 +1,120 @@
+{
+  "variant": "rust",
+  "process_create_ms": 25857.5694,
+  "pipe_only": true,
+  "job_at_spawn": [
+    4,
+    2,
+    0
+  ],
+  "trace": "background_drive_global_click",
+  "denied": 31,
+  "executed": 0,
+  "ready_ms": 25870.1042,
+  "launch_through_first_denial_ms": 25870.7407,
+  "drive_ms": 0.2577,
+  "cold_denial_ms": 0.1984,
+  "warm_denial_ms": {
+    "samples": [
+      0.1659,
+      0.0985,
+      0.0995,
+      0.0967,
+      0.0879,
+      0.0847,
+      0.0888,
+      0.085,
+      0.0843,
+      0.0846,
+      0.0839,
+      0.0829,
+      0.0831,
+      0.0839,
+      0.083,
+      0.0823,
+      0.0832,
+      0.083,
+      0.0831,
+      0.0885,
+      0.0856,
+      0.0855,
+      0.0759,
+      0.0842,
+      0.1083,
+      0.1233,
+      0.1089,
+      0.1163,
+      0.1048,
+      0.1139
+    ],
+    "median": 0.08525,
+    "p95": 0.1233
+  },
+  "warm_batch_ms": 3.6452,
+  "finish_ms": 2.2803,
+  "close_ms": 4.7345,
+  "snapshots": {
+    "cold": {
+      "processes": 1,
+      "threads": 5,
+      "handles": 127,
+      "cpu_ms": 15.625,
+      "private": 1789952,
+      "ws": 9711616,
+      "peak_ws_sum": 9711616,
+      "peak_commit_sum": 1810432,
+      "read_bytes": 629,
+      "write_bytes": 316,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 0
+    },
+    "warm": {
+      "processes": 1,
+      "threads": 5,
+      "handles": 127,
+      "cpu_ms": 15.625,
+      "private": 1789952,
+      "ws": 9715712,
+      "peak_ws_sum": 9715712,
+      "peak_commit_sum": 1810432,
+      "read_bytes": 3830,
+      "write_bytes": 6547,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 0
+    }
+  },
+  "cpu_ms": {
+    "cold": 15.625,
+    "warm": 0.0
+  },
+  "leftover_processes": 0,
+  "process_check": "failed",
+  "unexpected_launches": {
+    "cold": {
+      "total": 4,
+      "active": 2,
+      "expected": 2,
+      "terminated": 0
+    },
+    "warm": {
+      "total": 4,
+      "active": 2,
+      "expected": 2,
+      "terminated": 0
+    },
+    "closed": {
+      "total": 4,
+      "active": 1,
+      "expected": 2,
+      "terminated": 0
+    }
+  }
+}
