@@ -12,8 +12,8 @@ use std::time::Duration;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, GetDeviceCaps, ReleaseDC,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DESKTOPHORZRES, DESKTOPVERTRES, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ, SRCCOPY,
+    SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DESKTOPHORZRES,
+    DESKTOPVERTRES, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows_sys::Win32::System::Power::{
     PowerSettingRegisterNotification, DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, POWERBROADCAST_SETTING,
@@ -161,13 +161,13 @@ fn display_is_on() -> bool {
     asked && DISPLAY.is_on(FIRST_ANSWER)
 }
 
-/// The size, when a copy of it stays within the limits.
-fn size(width: i32, height: i32) -> Option<(usize, u32, u32)> {
-    if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&height) {
-        return None;
-    }
-    let pixels = width as usize * height as usize;
-    (pixels <= MAX_PIXELS).then_some((pixels * 4, width as u32, height as u32))
+/// The size of a copy within the limits: that of the display, or half of it, as for an 8K one. The picture that leaves
+/// is smaller than either.
+fn size(width: i32, height: i32) -> Option<(i32, i32)> {
+    [1, 2].map(|by| (width / by, height / by)).into_iter().find(|(w, h)| {
+        let sides = 1..=MAX_SIDE;
+        sides.contains(w) && sides.contains(h) && *w as usize * *h as usize <= MAX_PIXELS
+    })
 }
 
 struct Screen(HDC);
@@ -206,12 +206,12 @@ fn copy() -> Option<(Vec<u8>, u32, u32)> {
             GetDeviceCaps(screen.0, DESKTOPVERTRES as i32),
         )
     };
-    let (bytes, width, height) = size(caps.0, caps.1)?;
+    let (width, height) = size(caps.0, caps.1)?;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: caps.0,
-            biHeight: -caps.1, // from the top
+            biWidth: width,
+            biHeight: -height, // from the top
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB,
@@ -228,24 +228,31 @@ fn copy() -> Option<(Vec<u8>, u32, u32)> {
     if bits.is_null() {
         return None;
     }
-    // SAFETY: both contexts are open and the bitmap is of this size. The bitmap is taken out again before it is deleted.
+    // SAFETY: both contexts are open and the bitmap is of the size that is drawn. It is taken out again before it is
+    // deleted.
     let copied = unsafe {
         let before: HGDIOBJ = SelectObject(memory.0, bitmap.0);
         if before.is_null() {
             return None;
         }
-        let copied = BitBlt(memory.0, 0, 0, caps.0, caps.1, screen.0, 0, 0, SRCCOPY);
+        let copied = if (width, height) == caps {
+            BitBlt(memory.0, 0, 0, width, height, screen.0, 0, 0, SRCCOPY)
+        } else {
+            SetStretchBltMode(memory.0, HALFTONE);
+            SetBrushOrgEx(memory.0, 0, 0, null_mut()); // asked for after HALFTONE
+            StretchBlt(memory.0, 0, 0, width, height, screen.0, 0, 0, caps.0, caps.1, SRCCOPY)
+        };
         GdiFlush();
         SelectObject(memory.0, before);
         copied != 0
     };
     // SAFETY: the bitmap lives and has exactly this many bytes at this address: 32 bits a pixel need no padding. Nothing
     // draws into it any more.
-    let pixels = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), bytes) };
+    let pixels = unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), width as usize * height as usize * 4) };
     let taken = copied.then(|| pixels.to_vec());
     pixels.fill(0);
     std::hint::black_box(&pixels);
-    Some((taken?, width, height))
+    Some((taken?, width as u32, height as u32))
 }
 
 #[cfg(test)]
@@ -254,18 +261,21 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn a_display_past_the_limits_is_refused_before_anything_is_allocated() {
-        assert_eq!(size(3840, 2160), Some((3840 * 2160 * 4, 3840, 2160)));
-        for (width, height) in [
-            (0, 1080),
-            (1920, 0),
-            (-1920, 1080),
-            (8193, 1),
-            (1, 8193),
-            (8192, 4096),
-            (i32::MAX, i32::MAX),
+    fn a_display_past_the_limits_is_halved_or_refused_before_anything_is_allocated() {
+        for (display, copy) in [
+            ((3840, 2160), Some((3840, 2160))),
+            ((7680, 2160), Some((7680, 2160))),
+            ((6016, 3384), Some((3008, 1692))),
+            ((7680, 4320), Some((3840, 2160))),
+            ((0, 1080), None),
+            ((1920, 0), None),
+            ((-1920, 1080), None),
+            ((16_386, 2), None),
+            ((1, 8193), None),
+            ((16_384, 8192), None),
+            ((i32::MAX, i32::MAX), None),
         ] {
-            assert_eq!(size(width, height), None, "{width}x{height}");
+            assert_eq!(size(display.0, display.1), copy, "{display:?}");
         }
     }
 
