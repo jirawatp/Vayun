@@ -151,16 +151,24 @@ impl<S: Studio, E: Fn(String)> Director<S, E> {
         }
     }
 
-    /// The worker is gone. Its conversations still have to let go of the task and to pay.
-    pub(super) fn linger(&mut self) {
+    /// The worker is gone. Its conversations still have to let go of the task and to pay. `tells`: the page hears of it
+    /// from here, and not from the exit.
+    pub(super) fn linger(&mut self, tells: bool) {
         if let Some(current) = &self.current {
             current.line.inbox.control(Order::Closed(CUT_OFF));
+            let spent = self.part();
+            if tells {
+                self.tell(false, spent, CUT_OFF);
+            }
         }
-        self.part();
         while !self.leaving.is_empty() {
             thread::sleep(LOOK);
             self.look();
         }
+    }
+
+    /// Whatever became of them, no task is held for this worker any more.
+    pub(super) fn close(&self) {
         self.hub.close();
     }
 

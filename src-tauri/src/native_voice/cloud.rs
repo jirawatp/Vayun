@@ -381,11 +381,20 @@ fn launch<S: Studio>(
     thread::Builder::new().name("vayun-cloud-voice".into()).spawn(move || {
         let mut director = Director::new(Arc::new(studio), mail.clone(), desk, emit);
         let worker = std::panic::AssertUnwindSafe(|| director.run());
-        let _ = std::panic::catch_unwind(worker);
+        let broke = std::panic::catch_unwind(worker).is_err();
         done.store(true, Ordering::Release);
         mail.close();
-        on_exit();
-        director.linger();
+        let mut on_exit = Some(on_exit);
+        if let Some(exit) = on_exit.take_if(|_| broke) {
+            exit();
+        }
+        // A "stop" said to a request that is on its way still counts, so the exit, which gives up the task, comes after.
+        let end = std::panic::AssertUnwindSafe(|| director.linger(!broke));
+        let _ = std::panic::catch_unwind(end);
+        director.close();
+        if let Some(exit) = on_exit {
+            exit();
+        }
     })?;
     Ok(Backend {
         provider,
@@ -551,7 +560,7 @@ impl Backend {
         let Some(frame) = Frame::parse(msg) else {
             // The task waits first, and then voice goes off.
             live.inbox.listen(false);
-            return self.order(Order::Device(BAD_AUDIO.into()));
+            return self.deaf(BAD_AUDIO.into());
         };
         if live.inbox.frame(frame) {
             return Ok(());
@@ -572,7 +581,17 @@ impl Backend {
                 told
             }
         };
-        self.order(Order::Device(reason))
+        self.deaf(reason)
+    }
+
+    /// Nothing more is heard. The conversation holds the task and says so. One that hangs does neither, and no later
+    /// sound would show that, so it is looked at now.
+    fn deaf(&mut self, reason: String) -> io::Result<()> {
+        self.order(Order::Device(reason))?;
+        match self.live.as_ref().map(|live| live.id) {
+            Some(id) => self.control(Control::Watch(id)),
+            None => Ok(()),
+        }
     }
 }
 

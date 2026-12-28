@@ -126,9 +126,13 @@ fn a_conversation_that_is_ended_learns_nothing_more_and_the_task_goes_on() {
     bench.says("live_voice");
     assert!(voice.open_question().is_none_or(|open| open.text.is_none()));
     assert!(!voice.may_leave() && voice.progress().is_none() && voice.shot().is_none());
-    assert!(bench.agent.is_busy() && !bench.agent.voiced());
+    assert!(
+        bench.agent.is_busy() && bench.agent.voiced(),
+        "a request may be on its way"
+    );
     // Its thread goes, with nothing held. The question still stands.
     talk.exit.unwrap()();
+    assert!(!bench.agent.voiced());
     let answer = json!({"dir":"command","type":"answer","task":"one","id":id,"allow":true});
     bench.agent.send(&answer.to_string());
     while bench.next()["type"] != "step_result" {}
@@ -212,6 +216,30 @@ fn a_conversation_that_still_connects_is_not_ended_by_a_task() {
     // Its microphone goes to the conversation alone.
     (talk.emit)(TALKING.to_owned());
     assert_eq!(bench.next()["on"], true);
+}
+
+#[test]
+fn a_task_that_starts_while_voice_opens_does_not_end_it() {
+    let mut bench = bench(true);
+    let open = std::mem::replace(&mut bench.agent.voice.open, Box::new(cloud));
+    let (opening, opens) = mpsc::sync_channel(1);
+    bench.agent.voice.open = Box::new(move |provider, config, emit, exit| {
+        opening.send(()).unwrap();
+        // The task is asked for now, and finds the switch still pending.
+        std::thread::sleep(Duration::from_millis(100));
+        open(provider, config, emit, exit)
+    });
+    bench.agent.duplex.request();
+    std::thread::scope(|threads| {
+        threads.spawn(|| bench.agent.send(ON));
+        opens.recv_timeout(Duration::from_secs(3)).unwrap();
+        bench.drive("one");
+    });
+    assert!(bench.agent.voice.is_up() && bench.agent.voiced());
+    let voice = bench.worker();
+    assert_eq!(bench.note(), "one begun: ");
+    assert!(voice.stop());
+    bench.says("stopped");
 }
 
 // Its worker stays until the next switch. That alone says nothing of who asked.

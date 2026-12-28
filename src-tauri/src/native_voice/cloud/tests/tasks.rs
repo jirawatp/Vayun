@@ -243,6 +243,26 @@ fn a_device_that_fails_pauses_the_task_before_voice_goes_off() {
 }
 
 #[test]
+fn a_microphone_that_fails_while_the_conversation_hangs_leaves_the_task_to_the_person() {
+    for msg in [
+        command("voice_device_failed"),
+        json!({"dir": "command", "type": "voice_pcm", "pcm": "AA=="}),
+    ] {
+        let stage = Stage::default();
+        let mut work = Work::running(stage.clone(), Shares::default());
+        work.hangs();
+        // No later sound can show that nobody listens.
+        work.rig.send(msg);
+        assert_eq!(work.rig.off()["reason"], CUT_OFF);
+        assert!(work.view.paused());
+        hold(&stage.hangs, false);
+        let rooms = work.rig.backend.rooms.clone();
+        eventually("it did not end", || rooms.count() == 0);
+        assert!(work.view.paused());
+    }
+}
+
+#[test]
 fn sound_nobody_read_in_time_holds_the_task_and_voice_goes_on() {
     let stage = Stage::default();
     let mut work = Work::running(stage.clone(), Shares::default());

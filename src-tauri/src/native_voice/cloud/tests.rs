@@ -1124,7 +1124,12 @@ fn unreadable_microphone_audio_ends_voice() {
 #[test]
 fn the_worker_exits_once_when_dropped_or_given_an_unreadable_command() {
     for malformed in [false, true] {
-        let Rig { mut backend, exits, .. } = Rig::talking();
+        let Rig {
+            mut backend,
+            exits,
+            events,
+            ..
+        } = Rig::talking();
         if malformed {
             assert!(backend.send("not json").is_err());
             assert!(backend.send(&on().to_string()).is_err());
@@ -1136,6 +1141,12 @@ fn the_worker_exits_once_when_dropped_or_given_an_unreadable_command() {
         }
         thread::sleep(Duration::from_millis(20));
         assert_eq!(exits.load(Ordering::Acquire), 1);
+        let off: Vec<_> = events
+            .try_iter()
+            .filter(|event| event["type"] == "live_voice" && event["on"] == false)
+            .map(|event| event["reason"].clone())
+            .collect();
+        assert_eq!(off, [CUT_OFF], "the page hears once that voice is off");
     }
 }
 

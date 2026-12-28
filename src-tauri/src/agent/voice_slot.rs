@@ -125,8 +125,10 @@ impl Slot {
             .is_some_and(|c| c.is_up() && c.on.load(Ordering::SeqCst))
     }
 
-    /// Whether a conversation that controls tasks is on or connecting.
+    /// Whether a conversation that controls tasks is on or connecting. One that
+    /// is just being opened has its seat once the slot is free again.
     pub(super) fn controls_tasks(&self) -> bool {
+        let _opened = self.running.lock().unwrap();
         self.seat.lock().unwrap().controls_tasks
     }
 
@@ -168,6 +170,9 @@ pub(super) struct Seat {
     /// The generation of the conversation that sits here.
     number: u64,
     feed: Option<VoiceFeed>,
+    /// It was told to end, and is there only for a "stop" said to a request
+    /// that is on its way. It learns nothing more.
+    parting: bool,
     task: Option<TaskControl>,
     controls_tasks: bool,
 }
@@ -177,6 +182,9 @@ impl Seat {
     pub(super) fn worker(&mut self, control: TaskControl) {
         if let Some(feed) = &self.feed {
             control.attach(feed.clone());
+            if self.parting {
+                control.mute();
+            }
         }
         self.task = Some(control);
     }
@@ -189,7 +197,8 @@ impl Seat {
         if let (Some(task), Some(feed)) = (&self.task, &feed) {
             task.attach(feed.clone());
         }
-        (self.number, self.feed, self.controls_tasks) = (number, feed, true);
+        (self.number, self.feed) = (number, feed);
+        (self.parting, self.controls_tasks) = (false, true);
     }
 
     /// It says itself how long a request of its own can still arrive.
@@ -197,23 +206,25 @@ impl Seat {
         self.feed.as_ref().is_some_and(|feed| feed.ready.load(Ordering::SeqCst))
     }
 
-    /// Only the conversation with this number, or whoever sits here. It keeps
-    /// its hold until it lets go, but learns nothing more.
+    /// The conversation with this number is gone. None: whoever sits here has
+    /// to go. It keeps its hold until it lets go, but learns nothing more.
     fn leave(&mut self, number: Option<u64>) {
         if number.is_some_and(|number| number != self.number) {
             return;
         }
-        self.controls_tasks = false;
-        if self.feed.take().is_some() {
-            if let Some(task) = &self.task {
-                task.mute();
-            }
+        (self.parting, self.controls_tasks) = (true, false);
+        if let Some(task) = self.task.as_ref().filter(|_| self.feed.is_some()) {
+            task.mute();
+        }
+        if number.is_some() {
+            self.feed = None;
         }
     }
 
     /// The feed never waits and never calls back.
     fn tell(&self, mut note: TaskNote) {
-        let Some(feed) = self.feed.as_ref().filter(|_| self.hears_requests()) else {
+        let hears = !self.parting && self.hears_requests();
+        let Some(feed) = self.feed.as_ref().filter(|_| hears) else {
             return;
         };
         if let TaskNote::Ended { done: Some(summary), .. } = &mut note {

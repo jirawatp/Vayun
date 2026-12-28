@@ -339,6 +339,39 @@ fn a_stop_said_before_the_task_begins_lets_it_ask_and_do_nothing() {
 }
 
 #[test]
+fn a_stop_said_before_a_setting_changed_still_finds_its_task() {
+    // The first task of the app, one for the same worker, and one for a worker with the new settings.
+    for (worker, replaced) in [(false, false), (true, false), (true, true)] {
+        let mut house = House::listening(Stage::default(), SILENT, DEMO);
+        if worker {
+            house.start("t0", "read the calendar");
+            house.question();
+            house.tell(json!({"type": "stop", "task": "t0"}));
+            house.event("stopped");
+        }
+        house.says(REQUEST, json!({"kind": "request"}));
+        house.event("voice_request");
+        house.hears(&[START, STOP, END]);
+        house.intent("pause");
+        house.agent.cancel_realtime_voice();
+        house.goes_off();
+        if replaced {
+            house.agent.restart();
+        }
+        house.quiet(Duration::from_millis(100));
+        assert!(house.agent.voiced(), "the request may still come");
+        house.seen.clear();
+        house.start("t1", REQUEST);
+        house.until(|e| e["type"] == "paused" || e["type"] == "stopped");
+        house.quiet(Duration::from_millis(1_200));
+        none_of(&house.seen, &["confirm", "step"]);
+        let rooms = house.rooms.clone();
+        eventually("it goes on", || rooms.count() == 0);
+        eventually("it is still there", || !house.agent.voiced());
+    }
+}
+
+#[test]
 fn a_task_long_after_the_switch_went_off_waits_for_nobody() {
     let mut house = House::listening(Stage::default(), SILENT, DEMO);
     house.says(REQUEST, json!({"kind": "request"}));
