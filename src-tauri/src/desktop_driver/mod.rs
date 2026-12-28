@@ -16,6 +16,7 @@
 //! | `request`   | deadline, cancel, and the time of our last input        |
 //! | `session`   | operations: who may do what, in which order             |
 //! | `directory` | which windows exist, and proof that one is still itself |
+//! | `observer`  | hears which windows end, and the lid and the display    |
 //! | `screen`    | the desktop: unlocked, awake, layout, right to input    |
 //! | `rights`    | whether another program has more rights than this one   |
 //! | `capture`   | pictures of one window                                  |

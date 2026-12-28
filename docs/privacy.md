@@ -474,6 +474,15 @@ Windows draws its capture border around a window for the moment in which the
 driver takes a picture of it. Vayun never asks Windows to leave it out. The
 driver refuses a window whose program keeps it out of captures.
 
+In a build with `native-runtime` the driver is a second process of
+`vayun.exe` and starts no other program. It gets no key and no setting,
+only the paths of the Windows, temporary and user profile folders. It
+writes no file and no log and uses no network. It drops each picture after it handed it
+to the app, and keeps only the place and size of the last 64. It ends with
+the app. While it drags in a covered window, a blue cover lies over that
+window. If the driver ends in the middle of such a drag, the app asks that
+one window once to drop the press.
+
 The Windows Settings check for an optional local model reads package
 names and the shipped Python search path configuration. Unrecognized
 installations retain the full runtime probe. The offline
