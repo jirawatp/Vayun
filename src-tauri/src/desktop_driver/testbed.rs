@@ -12,39 +12,96 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
     ptr::{null, null_mut},
     sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc, LazyLock, Mutex,
     },
-    time::Duration,
 };
 use windows_sys::{
     core::{w, PCWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM},
+        Graphics::{
+            Dwm::DwmFlush,
+            Gdi::{
+                BeginPaint, EndPaint, GetDC, GetPixel, InvalidateRect, ReleaseDC, SetDIBitsToDevice, UpdateWindow,
+                BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, PAINTSTRUCT,
+            },
+        },
         System::{
             LibraryLoader::{GetModuleHandleW, GetProcAddress},
             Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
         },
         UI::{
-            Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus},
+            Input::KeyboardAndMouse::{
+                GetCapture, GetKeyState, ReleaseCapture, SendInput, SetCapture, SetFocus, INPUT, INPUT_MOUSE,
+            },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, PeekMessageW, PostQuitMessage,
-                RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW, ShowWindow,
-                TranslateMessage, CS_DBLCLKS, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-                SW_SHOWNOACTIVATE, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, PostMessageW,
+                PostQuitMessage, RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW,
+                ShowWindow, TranslateMessage, CS_DBLCLKS, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
+                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW,
+                WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
         },
     },
 };
 
-/// Real input goes to whatever is in front. Only on the virtual display of
-/// Wine is that never a person's window.
 pub(crate) fn wine() -> bool {
     // SAFETY: two fixed names. The library is always loaded and the function
     // is only looked for, never called.
     unsafe { GetProcAddress(GetModuleHandleW(w!("ntdll.dll")), c"wine_get_version".as_ptr().cast()).is_some() }
+}
+
+/// Set by one step of `.github/workflows/windows-desktop.yml` and by nothing
+/// else: the tests may take over the desktop they run on.
+const SWITCH: &str = "VAYUN_TESTS_USE_THIS_DESKTOP";
+const WORD: &str = "hosted-runner";
+
+/// Nobody sits at a runner that GitHub hosts, and it is thrown away after the
+/// job. A runner of one's own can be somebody's computer.
+fn hosted(variable: impl Fn(&str) -> Option<String>) -> Result<bool, &'static str> {
+    let is = |name, value: &str| variable(name).as_deref() == Some(value);
+    let runner =
+        is("GITHUB_ACTIONS", "true") && is("RUNNER_ENVIRONMENT", "github-hosted") && is("RUNNER_OS", "Windows");
+    match variable(SWITCH) {
+        None => Ok(false),
+        Some(word) if word == WORD && runner => Ok(true),
+        Some(_) => Err("VAYUN_TESTS_USE_THIS_DESKTOP is only for the hosted runner of windows-desktop.yml."),
+    }
+}
+
+static HOSTED: LazyLock<bool> =
+    LazyLock::new(|| hosted(|name| std::env::var(name).ok()).unwrap_or_else(|reason| panic!("{reason}")));
+
+/// Whether a test may move the pointer, type and open windows in front. All of
+/// it goes to whatever is there, so never where a person works: only on the
+/// virtual display of Wine and on a hosted runner whose job asks for it.
+pub(crate) fn real_input() -> bool {
+    let allowed = wine() || *HOSTED;
+    if !allowed {
+        println!("SKIPPED: this test uses the real mouse and keyboard, see qa/windows-runtime/rust-driver.md.");
+    }
+    allowed
+}
+
+/// Windows keeps a window back for a while after somebody used another one,
+/// except if its own program made the last input. So make one that does
+/// nothing. A desktop that is not ours keeps its window in front.
+pub(crate) fn to_front(window: HWND) -> bool {
+    // SAFETY: a borrowed window number, one complete record and its size.
+    unsafe {
+        SetForegroundWindow(window);
+        if GetForegroundWindow() != window && !wine() && *HOSTED {
+            let nothing = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
+            SendInput(1, &nothing, size_of::<INPUT>() as i32);
+            SetForegroundWindow(window);
+        }
+        GetForegroundWindow() == window
+    }
 }
 
 /// Only one test at a time may use the display. The next one would open its
@@ -73,8 +130,14 @@ impl Drop for Alone {
     }
 }
 
-/// A window with this property gets a painted picture, see `capture/painted.rs`.
+/// In Wine a window with this property gets a painted picture, see
+/// `capture/painted.rs`. The window itself shows the same one.
 pub(super) const PICTURE: PCWSTR = w!("VayunTestPicture");
+
+/// What the picture with this number shows at a place, in red, green, blue.
+pub(crate) const fn pixel(x: u32, y: u32, number: u32) -> [u8; 3] {
+    [x as u8, y as u8, number as u8]
+}
 
 /// Where the window of the role `app` is, and how large.
 pub(crate) const AT: [i32; 2] = [200, 160];
@@ -101,12 +164,69 @@ static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Whether the window takes the mouse with a press, as a button does. Wine
 /// moves the mouse when a window gives it back, and that counts as input.
 static HOLDS: AtomicBool = AtomicBool::new(false);
+/// The number of the picture the window paints. Zero: none.
+static SHOWS: AtomicU32 = AtomicU32::new(0);
+/// Where the last mouse message was.
+static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Tells the window's thread that a command is waiting.
+const COMMAND: u32 = WM_APP;
+
+/// The picture for a real compositor.
+fn paint(window: HWND) {
+    let (number, [width, height]) = (SHOWS.load(Ordering::Relaxed), SIZE);
+    let row = |y| (0..width as u32).flat_map(move |x| pixel(x, y, number).into_iter().rev().chain([0]));
+    let pixels: Vec<u8> = (0..height as u32).flat_map(row).collect();
+    let format = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            // Negative: the first row is the top one.
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut place = PAINTSTRUCT::default();
+    // SAFETY: a window of this thread. The pixels are as many as the format
+    // says and outlive the call.
+    unsafe {
+        let device = BeginPaint(window, &mut place);
+        let (wide, rows) = (width as u32, height as u32);
+        SetDIBitsToDevice(
+            device,
+            0,
+            0,
+            wide,
+            rows,
+            0,
+            0,
+            0,
+            rows,
+            pixels.as_ptr().cast(),
+            &format,
+            DIB_RGB_COLORS,
+        );
+        EndPaint(window, &place);
+    }
+}
 
 unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let (x, y) = (lparam as i16, (lparam >> 16) as i16);
     // SAFETY: calls with plain values about the window that got the message.
     unsafe {
-        let line = if message == WM_CANCELMODE || (WM_MOUSEMOVE..=WM_MOUSEHWHEEL).contains(&message) {
+        let mouse = (WM_MOUSEMOVE..=WM_MOUSEHWHEEL).contains(&message);
+        let last = if mouse {
+            LAST.swap(lparam as u32, Ordering::Relaxed)
+        } else {
+            0
+        };
+        let line = if message == WM_MOUSEMOVE && last == lparam as u32 {
+            // Windows also says so when a window under the pointer comes or
+            // goes. Nothing moved.
+            None
+        } else if message == WM_CANCELMODE || mouse {
             let held = [1, 2].map(|key| u8::from(GetKeyState(key) < 0));
             Some(format!(
                 "{message:#x} {:#x} {x},{y} {}{}",
@@ -122,6 +242,10 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
             WM_LBUTTONDOWN | WM_RBUTTONDOWN if HOLDS.load(Ordering::Relaxed) => drop(SetCapture(window)),
             WM_LBUTTONUP | WM_RBUTTONUP if HOLDS.load(Ordering::Relaxed) => drop(ReleaseCapture()),
             WM_DESTROY => PostQuitMessage(0),
+            WM_PAINT if SHOWS.load(Ordering::Relaxed) != 0 => {
+                paint(window);
+                return 0;
+            }
             _ => {}
         }
         DefWindowProcW(window, message, wparam, lparam)
@@ -177,7 +301,7 @@ fn open(title: &[u16], role: &str) -> HWND {
         }
         if extended == 0 {
             ShowWindow(window, SW_SHOW);
-            SetForegroundWindow(window);
+            to_front(window);
         } else {
             ShowWindow(window, SW_SHOWNOACTIVATE);
         }
@@ -200,17 +324,31 @@ fn obey(window: HWND, line: &str) -> String {
             "seen" => return std::mem::take(&mut *SEEN.lock().unwrap()).join(";"),
             "capture" => return GetCapture().addr().to_string(),
             "front" => {
-                SetForegroundWindow(window);
+                let front = to_front(window);
                 SetFocus(window);
-                return u8::from(GetForegroundWindow() == window).to_string();
+                return u8::from(front).to_string();
             }
             "hold" => i32::from(HOLDS.swap(true, Ordering::Relaxed)),
             "title" => SetWindowTextW(window, wide(rest).as_ptr()),
-            "picture" => SetPropW(
-                window,
-                PICTURE,
-                std::ptr::without_provenance_mut(numbers.first().map_or(0, |seed| *seed as usize)),
-            ),
+            "picture" => {
+                let number = numbers.first().map_or(0, |number| *number as u32);
+                SHOWS.store(number, Ordering::Relaxed);
+                InvalidateRect(window, null(), 0);
+                UpdateWindow(window);
+                if wine() {
+                    SetPropW(window, PICTURE, std::ptr::without_provenance_mut(number as usize))
+                } else {
+                    // The next picture of the screen already has it.
+                    i32::from(DwmFlush() == 0)
+                }
+            }
+            "pixel" => {
+                let device = GetDC(window);
+                let [x, y] = [0, 1].map(|at| numbers.get(at).copied().unwrap_or_default());
+                let colour = GetPixel(device, x, y);
+                ReleaseDC(window, device);
+                return format!("{:?}", &colour.to_le_bytes()[..3]);
+            }
             "move" => {
                 let same = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
                 match numbers[..] {
@@ -227,29 +365,58 @@ fn obey(window: HWND, line: &str) -> String {
 fn play(title: &str, role: &str) {
     let window = open(&wide(title), role);
     let (lines, commands) = mpsc::channel();
+    let address = window.addr();
     std::thread::spawn(move || {
+        let wake = || {
+            // SAFETY: a window number and no pointers.
+            unsafe { PostMessageW(std::ptr::without_provenance_mut(address), COMMAND, 0, 0) };
+        };
         for line in BufReader::new(std::io::stdin()).lines().map_while(std::io::Result::ok) {
             if lines.send(line).is_err() {
                 return;
             }
+            wake();
         }
+        drop(lines);
+        wake();
     });
-    println!("{}", window.addr());
-    loop {
-        match commands.recv_timeout(Duration::from_millis(2)) {
-            Ok(line) => println!("{}", obey(window, &line)),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        }
-        let mut message = MSG::default();
-        // SAFETY: a valid, exclusive buffer, filled before it is dispatched.
-        unsafe {
-            while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
+    println!("{address}");
+    let mut message = MSG::default();
+    // It sleeps until there is something: a program that looks only now and
+    // then gets several moves of the mouse as one.
+    // SAFETY: a valid, exclusive buffer, filled before it is dispatched.
+    while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
+        if message.message == COMMAND {
+            match commands.try_recv() {
+                Ok(line) => println!("{}", obey(window, &line)),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => return,
             }
+            continue;
+        }
+        // SAFETY: as above.
+        unsafe {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
     }
+}
+
+/// A drag does not jump: its moves lie on the line between two points, in this
+/// order, and there are several. Which ones arrive is only certain in Wine.
+/// Windows makes one of two that nobody fetched in between.
+pub(crate) fn on_the_way(lines: &[String], start: &str, [from, to]: [[i32; 2]; 2]) {
+    let place = |line: &String| {
+        let (x, y) = line.strip_prefix(start)?.split(' ').next()?.split_once(',')?;
+        Some([x.parse::<i32>().ok()?, y.parse::<i32>().ok()?])
+    };
+    let moves: Vec<_> = lines.iter().filter_map(place).collect();
+    let [width, height] = [to[0] - from[0], to[1] - from[1]];
+    // The distance from the line, times its length: a pixel for rounding.
+    let straight =
+        |[x, y]: &[i32; 2]| ((x - from[0]) * height - (y - from[1]) * width).abs() <= 2 * width.abs().max(height.abs());
+    let onward = moves.is_sorted_by_key(|[x, _]| (x - from[0]) * width.signum());
+    assert!(moves.len() > 2 && moves.iter().all(straight) && onward, "{lines:?}");
 }
 
 /// The program that plays the target, as its own process.
@@ -309,7 +476,7 @@ impl Program {
 
     /// `seen` gives everything it got since the last time and `capture` says who
     /// holds its mouse. `front`, `hold`, `title X`, `move X,Y` and `picture N` do
-    /// that.
+    /// that. `pixel X,Y` is what the window really shows there.
     pub(crate) fn ask(&mut self, what: &str) -> String {
         writeln!(self.child.stdin.as_mut().unwrap(), "{what}").unwrap();
         self.answer()
@@ -331,6 +498,52 @@ impl Drop for Program {
         let _ = self.child.wait();
         if let Some(copy) = &self.copy {
             let _ = std::fs::remove_file(copy);
+        }
+    }
+}
+
+#[test]
+fn the_desktop_is_only_used_on_a_hosted_runner_that_asks_for_it() {
+    let runner = [
+        ("GITHUB_ACTIONS", "true"),
+        ("RUNNER_ENVIRONMENT", "github-hosted"),
+        ("RUNNER_OS", "Windows"),
+        (SWITCH, WORD),
+    ];
+    let ask = |known: &[(&str, &str)]| {
+        hosted(|name| {
+            let found = known.iter().find(|(known, _)| *known == name);
+            found.map(|(_, value)| (*value).to_owned())
+        })
+    };
+    assert_eq!(ask(&runner), Ok(true));
+    // Nobody asked: at home, and in every other job.
+    assert_eq!(ask(&[]), Ok(false));
+    assert_eq!(ask(&runner[..3]), Ok(false));
+    // Asked for in the wrong place. The switch alone never does it.
+    assert!(ask(&runner[3..]).is_err());
+    for (at, other) in [(0, "false"), (1, "self-hosted"), (2, "Linux"), (3, "1"), (3, "")] {
+        let mut changed = runner;
+        changed[at].1 = other;
+        assert!(ask(&changed).is_err(), "{changed:?}");
+        let (without, _) = changed.split_at(at);
+        let rest = [without, &runner[at + 1..]].concat();
+        assert_ne!(ask(&rest), Ok(true));
+    }
+}
+
+#[test]
+fn the_window_shows_the_picture_that_the_tests_expect() {
+    if !real_input() {
+        return;
+    }
+    let _alone = Alone::wait();
+    let mut app = Program::start("app");
+    for number in [7, 8] {
+        app.ask(&format!("picture {number}"));
+        for [x, y] in [[0, 0], [1, 0], [0, 1], [299, 260], [399, 299]] {
+            let shown = app.ask(&format!("pixel {x},{y}"));
+            assert_eq!(shown, format!("{:?}", pixel(x, y, number)), "{x},{y}");
         }
     }
 }

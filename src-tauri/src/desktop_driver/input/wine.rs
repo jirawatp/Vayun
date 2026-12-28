@@ -1,6 +1,7 @@
-//! Real input into a window of this test, on the virtual display of Wine.
-//! Never on real Windows: a person may be using that desktop. What Wine does
-//! is no proof of what Windows does.
+//! Real input into a window of this test, on the virtual display of Wine and on
+//! a hosted runner with Windows, see `testbed::real_input`. Never where a
+//! person may be using the desktop. What Wine does is no proof of what Windows
+//! does.
 use super::*;
 use crate::desktop_driver::{
     capture::registry::Geometry,
@@ -8,7 +9,7 @@ use crate::desktop_driver::{
     observer::Observer,
     request::{self, Cancel},
     screen,
-    testbed::{wine, Alone, AT, SIZE},
+    testbed::{on_the_way, real_input, to_front, wine, Alone, AT, SIZE},
     wire::{token, Code, Dispatch},
     DRIVER,
 };
@@ -34,10 +35,9 @@ use windows_sys::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
-                PostQuitMessage, RegisterClassW, SetForegroundWindow, TranslateMessage, CS_DBLCLKS, MSG, WM_APP,
-                WM_CHAR, WM_DESTROY, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOPMOST,
-                WS_POPUP, WS_VISIBLE,
+                PostQuitMessage, RegisterClassW, TranslateMessage, CS_DBLCLKS, MSG, WM_APP, WM_CHAR, WM_DESTROY,
+                WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -83,7 +83,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
     unsafe {
         match message {
             FRONT => {
-                SetForegroundWindow(window);
+                to_front(window);
                 SetFocus(window);
             }
             CLOSE => drop(DestroyWindow(window)),
@@ -270,7 +270,7 @@ impl Desk {
 
 #[test]
 fn a_window_gets_exactly_the_approved_input() {
-    if !wine() {
+    if !real_input() {
         return;
     }
     let _alone = Alone::wait();
@@ -288,7 +288,10 @@ fn a_window_gets_exactly_the_approved_input() {
     let drag = json!({"fromX": AT[0] + 10, "fromY": AT[1] + 20, "toX": AT[0] + 250, "toY": AT[1] + 140});
     let dragged = desk.sent("drag", &drag);
     assert_eq!((&*dragged[0], &**dragged.last().unwrap()), ("L+ 10,20", "L- 250,140"));
-    assert!(dragged.contains(&"@ 130,80".to_owned()), "{dragged:?}");
+    on_the_way(&dragged, "@ ", [[10, 20], [250, 140]]);
+    if wine() {
+        assert!(dragged.contains(&"@ 130,80".to_owned()), "{dragged:?}");
+    }
     let (receipt, stopped) = desk.run("drag", &drag, Some(Duration::from_millis(150)));
     assert_eq!((receipt.dispatch, receipt.clean), (Dispatch::Partial, true));
     assert_eq!(stopped[0], "L+ 10,20");
