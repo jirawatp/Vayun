@@ -32,7 +32,13 @@ impl Script {
     }
 
     pub(super) fn act(&mut self, action: &serde_json::Value) -> Result<Vec<serde_json::Value>> {
-        let text = self.next(action)?;
+        let result = self.next(action);
+        // As the driver does: an input counts as sent unless its refusal says otherwise.
+        let refused = result.is_err_and(|reason| reason.ends_with("No input was sent."));
+        if action["kind"] != "read" && !refused {
+            super::super::input_monitor::dispatching();
+        }
+        let text = result?;
         Ok(vec![serde_json::json!({"type":"text","text":text})])
     }
 

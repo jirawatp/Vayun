@@ -62,6 +62,7 @@ impl<F: Fn(String)> Engine<F> {
         let kind = msg["type"].as_str().unwrap_or_default();
         let allowed = match kind {
             "stop" | "pause" | "resume" => true,
+            "input_settings" => msg["background"] != true,
             "answer" => {
                 msg["dir"] == "command"
                     && msg["allow"].is_boolean()

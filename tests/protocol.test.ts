@@ -44,6 +44,14 @@ describe("parseEvent", () => {
     expect(read({ type: "resumed", task: "t5", withdrawn: true })).toEqual({ type: "resumed", task: "t5" });
   });
 
+  it("keeps what a guide that follows along adds, and of no other event", () => {
+    const read = (event: object) => parseEvent(JSON.stringify({ dir: "event", ...event }));
+    const guide = { type: "guide", task: "t1", n: 1, total: 2, title: "Click File", shape: "none", x: 0, y: 0, w: 0, h: 0, label: "Click File" };
+    expect(read({ ...guide, next: "guide-1", acted: true })).toEqual({ ...guide, next: "guide-1", acted: true });
+    for (const next of ["", 1, null, {}]) expect(read({ ...guide, next, acted: "yes" })).toEqual(guide);
+    expect(read({ type: "resumed", task: "t1", next: "guide-1", acted: true })).toEqual({ type: "resumed", task: "t1" });
+  });
+
   it("returns null for a line that is not JSON", () => {
     expect(parseEvent("Traceback (most recent call last):")).toBeNull();
   });

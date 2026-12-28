@@ -258,8 +258,10 @@ fn only_act_mode_and_only_a_window_that_is_behind_leads_to_the_extra_question() 
     let mut case = Case::drive("act", vec![], vec![Err("Window capture failed.")]);
     let (first, _) = asked(&case.step("a", READ_NOTES));
     let events = case.answer(&first, true);
-    assert!(events.iter().any(|event| event["outcome"] == "failed"));
-    assert!(case.engine.task.is_none());
+    // A failed read sent nothing, so the client may read again.
+    assert_eq!(events.last().unwrap()["outcome"], "not_run");
+    assert!(!events.iter().any(|event| event["type"] == "confirm"));
+    assert!(case.engine.task.as_ref().unwrap().observation.is_none());
 }
 
 #[test]

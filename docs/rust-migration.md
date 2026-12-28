@@ -123,7 +123,8 @@ In this package the following restrictions apply.
 - The local bar can offer text-only foreground Act, Guide preview and Dry.
   Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
   input has a separate confirmation. Local Guide can display up to 16
-  suggestions after one approved caption. It cannot send input.
+  suggestions after one approved caption, and circle the next control after
+  a separate question. It cannot send input.
   The experimental cloud Handoff flag remains off by default.
   The [Private visual and Classic options](#private-visual-tasks-and-classic-on-windows)
   also require a fresh local request. Their restrictions are independent.
@@ -356,7 +357,10 @@ Each worker checks cancellation again before using a result.
   follow-up in foreground Act. It verifies a digest of its last completed
   request, summary, task ID, provider and model. Context transfer needs
   fresh approval. This applies to the native hosted text bar and Qwen
-  Omni. It never admits MCP origin, interrupted tasks or a different worker.
+  Omni. It never admits MCP origin or interrupted tasks. Another worker can
+  only take over what the last bar worker recorded, for example after a change
+  of model. It asks first and names the model that had the conversation.
+  Core still refuses such a change until it asks `conversation::remembers`.
 - The [offline transport checks](../qa/windows-runtime/migration-11.md)
   use synthetic frames. Live interoperability is unverified. OpenAI voice
   has an explicit library constructor that checks consent and budget before
@@ -855,23 +859,35 @@ checks still apply. [Offline comparison](../qa/windows-runtime/notes.md).
 
 ### Changing a local instruction
 
-The Windows bar can now revise an active Dry run, Guide or Act task
-on the corresponding local worker. Send a typed change while paused
-or waiting for a decision. An accepted correction replaces the pending
-prompt and clears the last observation. If paused, it stays paused.
-Review the new disclosure in the panel before allowing the local model
-to use the change. It names the destination and identifies any recap
-and recent actions. For visual Act or the single suggestion
-preview, replacing a discarded proposal needs a separately approved
-fresh window read. A text-only Dry run asks to send the revised text. Old answers cannot approve it.
+The Windows bar can revise an active Dry run, Guide or Act task on its own
+worker at any moment, also with a cloud model, in one background window
+or in the selected Private app. A change that comes while the model works
+cuts that request. The request still counts, and its answer is dropped. An
+accepted correction replaces the pending prompt and clears the last
+observation. If paused, the task stays paused. Review the new question in
+the panel: it shows the change in full and names the model, the destination,
+any recap and the recent actions. After you allow it, a visual or text Act
+needs a separately approved fresh window read before the next step. Old
+answers cannot approve it.
 
 The original request plus up to eight corrections and any prior recap
 must fit in 4,096 UTF-8 bytes. A running planner keeps its original
 deadline, remaining calls and action history. The bar reports the change
 as read only after a successful model reply. A late or unsupported
-change cannot start another worker. An interruption with uncertain
-input stops or pauses the original work for review. This feature is
-limited to local overlay tasks. It does not change Drive or Handoff.
+change cannot start another worker. It does not change Drive or Handoff,
+and an MCP client cannot send one.
+
+### Pause on input switched off
+
+A native worker takes `--no-pause-on-input` right after `--native-agent`.
+Anywhere else, or twice, it is an unknown argument. The marker changes no
+other permission of a worker. With it, using the mouse or keyboard does not
+pause a task. Every step still compares the desktop's input counter just
+before its input is sent, and an input at that moment holds the step back.
+Live frames of a window are only offered while a touch can stop them.
+Changing the switch, or another approval switch, during a bar or Handoff
+task drops its open question and waits for Resume. In Drive only the open
+step is dropped. Pause, Stop and Esc do not depend on the switch.
 
 ### Local overlay follow-ups
 
@@ -886,8 +902,13 @@ input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.
 
 Each turn asks again before using the previous request and summary.
-Only these two fields accompany the new goal, up to 4,096 UTF-8 bytes
-in total across all three. The prior turn is untrusted text. There is no
+These two fields and the new goal hold up to 4,096 UTF-8 bytes in total.
+The [worker's own record](../src-tauri/src/native_agent/conversation.rs)
+adds the earlier turns of the conversation and the title and app of each
+step that ran, up to eight turns and 6 KiB. It is used only when the task
+ID, request and summary in the command match its last turn, so the page
+cannot supply it. The question says when it goes along. The
+prior turns are untrusted text. There is no
 reused action, input permission, frame or target. A previous summary is
 never a successful verification. The new planner starts with empty
 action history and a fresh budget. An unsafe or malformed recap on
@@ -993,7 +1014,15 @@ list of 1 to 16 suggestions. Only the same app can receive suggestions.
 The validator checks the entire list before displaying it. Click targets
 use a fixed vocabulary of common English and Thai control names. Other
 suggestions use generic labels. Captions cannot establish a control's
-position. The bar draws no marks and the user performs all the steps.
+position, so the list itself has no marks. If it names a control, the
+bar asks once more whether Vayun may follow along in that app for up to
+five minutes. It then looks at the window on this PC, circles the next
+control and goes to the next step when the user clicks in the circle.
+The circle needs the exact name as one label of its own, once in the
+window, on the main screen. A window that another one covers is not
+read, so an entry of an open classic menu gets no circle. **Next** in the
+bar is there for every step, and is the only way past one without a named
+control. The user still performs all the steps.
 A new task or follow-up needs fresh consent. Classic, MCP Guide, Dry
 and Act keep their own policies.
 
@@ -1448,9 +1477,9 @@ also use the [checked plan subset](#checked-plans-on-the-windows-bar).
 The local model can propose a plan after an approved foreground image.
 Vayun asks locally for each check and input, including when the client
 supports forms. The client receives task status and the summary. The
-approval text, OCR rows and comparison pixels stay local. Changing mode,
-changing input settings or entering Private mode ends the task. A pause
-discards the pending plan. Neither an MCP field nor a planner reply
+approval text, OCR rows and comparison pixels stay local. Changing mode or
+entering Private mode ends the task. A pause or a changed input setting
+discards the pending plan and waits for Resume. Neither an MCP field nor a planner reply
 can enable this worker or supply an existing approval.
 
 The separate bar flag `VAYUN_LOCAL_VISUAL_AGENT` cannot enable this
@@ -1492,9 +1521,11 @@ Cloud Handoff without the preview flag and unsupported Handoff modes
 still use the previous backend. The local and cloud text planners
 ask for model consent and separate desktop approvals. Pausing revokes
 a pending proposal. Resume asks for consent again or a fresh read of
-the same app. An interruption with no safe checkpoint ends the task.
-An attempted change of goal during a task is declined. The user can
-review the existing task before resuming or stop and submit a new one.
+the same app. A pause while the model works drops that request, which
+still counts, and Resume asks before another one. A single look, a search
+with captured pixels and an edit of a background text box that were under
+way end the task, because their one permission is used up.
+A changed goal needs its own approval, as described above.
 These two text planners see captions, so they cannot assess visual completion.
 See [the local checks](../qa/status-handoff/README.md),
 [cloud preflight and startup measurements](../qa/cold-cloud/README.md)
@@ -1679,9 +1710,12 @@ removal. Each phase keeps one fixed reference through all its fixes.
   original release. Use the same machine, workloads, settings, pacing and test limits.
   Repeat cold, warm, idle, active, cancel, stop and reconnect runs. Publish [measurements](performance.md),
   variability, failed runs, package size and the protocol used to collect each metric.
-- Performance must never worsen. Check median and tail latency separately for startup, observation,
+- After the migration of a phase, optimize speed and resource use. The end build must be better than the
+  original in every metric below, not only as good. The one exception is a value that cannot get better,
+  such as zero external requests, and it must then be equal. Name each such value in the report.
+- Performance: check median and tail latency separately for startup, observation,
   frame age, input, approval display and stop. Compare throughput on identical completed work.
-- Resource use must never increase. Check CPU time and utilization, RAM (steady, peak and after stop,
+- Resource use: check CPU time and utilization, RAM (steady, peak and after stop,
   including committed memory and working set), GPU utilization and memory, handles, threads, disk space,
   disk I/O and network requests and bytes across the entire process tree. Check for growth over cycles.
 - Each metric must pass independently for every workload against the original build of that phase.

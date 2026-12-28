@@ -427,7 +427,7 @@ impl<F: Fn(String)> Engine<F> {
                 return Some(self.ask_front(task, op.id.clone(), &op.data, cancelled));
             }
         }
-        Some(self.refuse(task, op.id.as_deref(), reason))
+        Some(self.not_sent(task, op.id.as_deref(), reason, cancelled))
     }
 
     /// An input that can leave its window has no fixed next read.

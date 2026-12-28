@@ -320,6 +320,18 @@ Guide can send one approved caption to the selected local model to
 prepare up to 16 display-only suggestions. This route sends no pixels
 or OCR to the model and cannot type or click for the user.
 
+When a suggestion names a common control, Vayun asks whether it may
+follow along. Without a yes only the list is shown. With one, for up to
+five minutes, Vayun takes pictures of that app's window while it is in
+front and reads their text with Windows on this PC. It looks for the
+next control, draws a circle around it, and watches where the pointer is
+and whether a mouse button was pressed to see when you click there. It
+does not read which keys you press. The pictures, their text and the
+places stay in memory, are dropped after each look and are not sent to
+the model, to another program or to a file. A circle goes when the
+window, your input or 15 seconds may have made its place wrong. Pause
+ends the looking, and going on asks again. No input is sent.
+
 A foreground visual plan can compare a small region of two separately
 approved OCR frames in memory. Only the RGB pixels within 12 pixels of
 the verified point on each axis are retained between checks. The region
@@ -406,6 +418,22 @@ timestamp and pointer position without recording keys. Windows reports an
 aggregate timestamp. Simultaneous human and automated keystrokes during
 dispatch cannot always be distinguished. No additional endpoint, permission
 or persistent user file is introduced by this worker.
+
+A pause, a touch or a change can cut a model request of this worker. Vayun
+cannot tell whether the service had received it, so the request counts
+towards the limit of 40 and its late answer is dropped. Resume never sends
+it again by itself: Vayun asks for a new look at the window, or, when no
+window was read yet, asks again to send the same data and says how many
+requests are left. If a step could have sent input when it was cut, the model
+is told not to repeat it. If a step was refused before any input, the model
+gets the reason in fixed words and may propose a new read, at most three
+times in a row.
+
+A change you type or say while a bar task runs is shown in full in a new
+question that names the model. It reaches the model only after you allow it,
+together with the task and the recent steps named there. This now also
+covers a cloud model, and tasks in one background window or in the selected
+Private app. An MCP client cannot change a running task this way.
 
 The manual [Windows check](../qa/foreground/README.md) uses an isolated
 temporary profile under `build/`. Its test window records its own geometry,
@@ -809,8 +837,21 @@ The [local overlay follow-up](rust-migration.md#local-overlay-follow-ups)
 asks again before sending the previous request and summary along with
 your new goal. This goes to the same local service. The two prior text
 fields can contain sensitive information. The new turn sends no previous
-images, action log, notes or permission. It uses the existing conversation
-recap sent by the overlay. There is no new storage or destination.
+images, window text, notes or permission.
+
+The bar's worker keeps the last conversation in memory so that a later
+request can go on from all of it. It keeps each request, how it ended, its
+mode and the title and app of each step that ran, for up to eight requests
+and 6 KB of text. Beyond what a request or its result says, it keeps no typed
+text and no window text, and never a picture. Nothing is written to disk. The question for the next
+request says when earlier requests or step titles go along. If you changed
+the model since, the question also names the model that had the conversation,
+and the new model gets nothing before you answer. A no, a stop, a failed task,
+a request in the bar that does not go on from it or a switch to Private mode forgets it,
+and so does closing Vayun. A web page in the overlay can only name the last
+request and its result. It cannot add to them or change them. Private,
+background, Classic, Drive and MCP tasks keep no conversation. There is no
+new destination.
 The [offline comparison](../qa/bench_local_follow_up.py) uses fixed
 synthetic text, no approval or provider and a temporary empty profile.
 Its JSON contains timings and process counters, without conversation text.

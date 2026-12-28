@@ -355,11 +355,11 @@ fn settings_and_rejections_revoke_the_pending_prompt() {
         if change["type"] == "answer" {
             change["id"] = prompt["id"].clone();
         }
+        let kept = change["pause_on_input"] == false;
         engine.accept(change, &token());
-        assert!(matches!(
-            drain(&events).last().unwrap()["type"].as_str(),
-            Some("failed" | "stopped" | "done")
-        ));
+        let last = drain(&events).pop().unwrap();
+        assert_eq!(last["type"] == "thinking", kept);
+        assert!(kept || matches!(last["type"].as_str(), Some("failed" | "stopped" | "done")));
         engine.accept(answer(&prompt), &token());
         assert!(drain(&events).is_empty() && !engine.has_driver());
     }

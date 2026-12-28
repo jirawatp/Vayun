@@ -1,13 +1,17 @@
 //! A typed change stays inside its current overlay task. Never authorize
 //! an old proposal, replay an interrupted action, or restart the budget.
 use super::*;
-use crate::native_agent::{follow_up_model, preview_goal, reply};
+use crate::native_agent::{
+    follow_up_model, hosted_follow_up_model, planner::Resumed, preview_goal, reply, visual_model,
+};
 
 #[derive(Default)]
 pub(super) struct Changes {
     count: u8,
     consent: bool,
     unread: bool,
+    // The words the person has not agreed to share yet. Shown to them only.
+    words: String,
 }
 
 impl Changes {
@@ -22,11 +26,20 @@ impl Changes {
 
     pub(super) fn consented(&mut self) {
         self.consent = false;
+        self.words.clear();
     }
 }
 
+// Every bar worker with a model of its own. Classic has a fixed set of steps,
+// and a remote client has no bar.
+fn model(launch: &Invocation) -> Option<(&str, &str)> {
+    follow_up_model(launch)
+        .or_else(|| hosted_follow_up_model(launch))
+        .or_else(|| visual_model(launch))
+}
+
 fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
-    follow_up_model(launch)?;
+    model(launch)?;
     let tag = reply::language(launch)?.tag();
     if msg["dir"] != "command"
         || msg["type"] != "follow_up"
@@ -43,7 +56,9 @@ fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
         return None;
     }
     let text = msg["text"].as_str()?;
-    preview_goal(text).then_some(text)
+    // It is shown in the question, so nothing may reorder its letters there.
+    let hidden = |c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    (preview_goal(text) && !text.contains(hidden)).then_some(text)
 }
 
 impl<F: Fn(String)> Engine<F> {
@@ -51,13 +66,12 @@ impl<F: Fn(String)> Engine<F> {
         if self.local_bar.is_none()
             || self.fake
             || self.private
-            || self.cloud.is_some()
+            || (self.cloud.is_some() && !self.direct_hosted())
+            || self.scoped_drive
+            || self.policy_image()
             || task.id != msg["task"].as_str()?
             || task.changes.count >= 8
-            || !(task.paused
-                || task.waiting.is_some()
-                || task.plan_delay().is_some()
-                || (self.dry_plan() && task.steps == 0))
+            || !task.planning()
         {
             return None;
         }
@@ -80,6 +94,10 @@ impl<F: Fn(String)> Engine<F> {
         }
         *goal = revised;
         task.notes = selected;
+        if !task.changes.words.is_empty() {
+            task.changes.words.push('\n');
+        }
+        task.changes.words.push_str(text);
         task.changes.count += 1;
         task.changes.unread = true;
         task.changes.consent = true;
@@ -87,7 +105,10 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn change(&mut self, task: &mut Task, msg: Value, cancelled: &AtomicBool) -> bool {
-        if interrupted(cancelled) || self.amend(task, msg).is_none() {
+        let words = msg["text"].clone();
+        let taken = !interrupted(cancelled) && self.amend(task, msg).is_some();
+        task.tell_voice(&words, taken);
+        if !taken {
             self.event(task, "steer", json!({"state":"not_taken"}));
             return self.pause_for_review(
                 task,
@@ -95,13 +116,15 @@ impl<F: Fn(String)> Engine<F> {
             );
         }
         self.clear(task, "not_run", INTERRUPTED);
+        // The list was for the task as it was.
+        task.walk = None;
         self.event(task, "steer", json!({"state":"taken"}));
         task.paused || self.consent(task)
     }
 
     pub(super) fn change_question(&self, task: &Task) -> Option<String> {
-        let (provider, model) = follow_up_model(&self.invocation)?;
-        if self.local_bar.is_none() || self.scrubber.text(model) != model {
+        let (provider, name) = model(&self.invocation)?;
+        if self.local_bar.is_none() || self.scrubber.text(name) != name {
             return None;
         }
         let recap = match &task.route {
@@ -114,38 +137,56 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             ""
         };
-        let detail = if self.visual() {
+        let words = &task.changes.words;
+        let change = format!("The task now also says: “{words}”.");
+        if self.direct_hosted() {
+            let question = self.hosted_question(task)?;
+            return Some(format!("{change} The requests already made count. {question}"));
+        }
+        let detail = if self.background_planner() {
+            "Recent actions can include typed text. The latest approved image of the background window goes along even if covered. Each image and input needs separate approval."
+        } else if self.private_bar() {
+            "Only the selected Private app is used. The app name, recent actions with typed text and the latest approved image of it can go along. Each read and input needs separate approval."
+        } else if self.visual() {
             "Recent actions can include typed text and the latest approved window image. Each read and input needs separate approval."
         } else if self.text_act() {
             "Recent actions can include typed text and short app captions. No screenshots or OCR. Each read and input needs separate approval."
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
         };
-        Some(format!("Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{model} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies. {detail}"))
+        Some(format!("{change} Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{name} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies. {detail}"))
     }
 
     pub(super) fn review_change(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
+        task.changes.consented();
+        let guide = self.local_guide(task);
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        if self.dry_plan() {
+        // The change replaces the notes too, also with none.
+        if !self.invocation.args.iter().any(|flag| flag == "--local-dry") {
+            planner.set_notes(task.notes.take());
+        } else {
             // A correction or resume gets one freshly approved text request.
             // There is no observation to repeat and no operation to approve.
-            task.changes.consented();
+            return self.plan(task, None, None, cancelled);
+        }
+        if guide {
+            planner.forget_steps();
+            (task.steps, task.guided) = (0, 0);
             return self.plan(task, None, None, cancelled);
         }
         // Replace the discarded proposal. Even an approved correction
         // cannot send an old image or execute an earlier input.
-        let read = match planner.reobserve() {
-            Ok(read) => read,
+        match planner.resume() {
+            Ok(Resumed::Read(read)) => self.offer(task, None, None, read, cancelled),
+            // No window was looked at yet, and this yes covers the request.
+            Ok(Resumed::Ask) => self.plan(task, None, None, cancelled),
             Err(reason) => {
                 self.end(task, reason);
-                return false;
+                false
             }
-        };
-        planner.set_notes(task.notes.take());
-        task.changes.consented();
-        self.offer(task, None, None, read, cancelled)
+        }
     }
 
     pub(super) fn read_changes(&self, task: &mut Task) {
@@ -179,7 +220,9 @@ mod tests {
             ],
         };
         let mut engine = Engine::new(reply::bind(launch, Language::Thai).unwrap(), move |line| {
-            assert!(!line.contains("เปลี่ยน") && !line.contains("Draft A") && !line.contains("Earlier task"));
+            assert!(!line.contains("Draft A") && !line.contains("Earlier task"));
+            // Only the question about sharing the change shows its words.
+            assert!(!line.contains("เปลี่ยน") || line.contains(r#""type":"confirm""#));
             events.borrow_mut().push(serde_json::from_str(&line).unwrap());
         });
         engine.local_bar = Some(Arc::new(|_| true));

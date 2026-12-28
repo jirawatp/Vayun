@@ -106,9 +106,19 @@ fn text_handoff_denies_other_origins_extra_fields_and_replayed_authority() {
         if change["type"] == "answer" {
             change["id"] = prompt["id"].clone();
         }
+        // The switches for input grant nothing. The task waits, unanswered.
+        let kept = change["type"] == "input_settings";
         e.accept(change, &flag);
-        assert_eq!(events.take().last().unwrap()["type"], "failed");
+        assert_eq!(
+            events.take().last().unwrap()["type"],
+            if kept { "thinking" } else { "failed" }
+        );
         e.accept(answer(&prompt, true), &flag);
+        if kept {
+            assert!(events.take().is_empty() && e.task.as_ref().unwrap().paused);
+            e.accept(json!({"dir":"command","type":"stop","task":"t"}), &flag);
+            events.take();
+        }
         assert!(events.take().is_empty() && e.task.is_none() && !e.has_driver());
     }
 }

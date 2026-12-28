@@ -133,6 +133,11 @@ fn no_partial_tree_other_app_blocker_or_window_change_can_prove_a_result() {
         step(plan.advance(Some(&reply(""))), READ, false);
         assert_eq!(done(plan.advance(Some(&reply(&tree))))["verified"], 0);
     }
+    // The native workers confirm the one approved window in either form.
+    for windows in ["app=0 window=0 foreground", "app=0 window=0 background"] {
+        let mut plan = initial(vec![click()], TREE, "act");
+        step(plan.advance(Some(&reply(windows))), CLICK, false);
+    }
     for windows in ["No visible windows observed for Notes", "app=0 window=2 'Other'", ""] {
         let mut plan = initial(vec![click()], TREE, "act");
         assert_eq!(done(plan.advance(Some(&reply(windows))))["outcome"], "not_run");

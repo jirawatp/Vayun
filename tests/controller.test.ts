@@ -647,6 +647,25 @@ describe("Controller", () => {
     expect(transport.sent).toHaveLength(1);
   });
 
+  it("tells an agent that follows along which step is done", () => {
+    controller.handle({ type: "open" });
+    controller.handle({ type: "setMode", mode: "guide" });
+    controller.handle({ type: "submit", text: "How do I export?" });
+    const mark = { type: "guide", task: "t1", total: 2, shape: "none", x: 0, y: 0, w: 0, h: 0, label: "" } as const;
+    transport.deliver({ ...mark, n: 1, title: "First" });
+    transport.deliver({ ...mark, n: 2, title: "Second" });
+    transport.deliver({ ...mark, n: 2, title: "Second", next: "guide-2" });
+    transport.deliver({ ...mark, n: 1, title: "First", next: "guide-1" });
+    controller.handle({ type: "guideNext" });
+    expect(transport.sent.at(-1)).toEqual({ type: "answer", task: "t1", id: "guide-1", allow: true });
+    controller.handle({ type: "guideNext" });
+    expect(transport.sent.at(-1)).toEqual({ type: "answer", task: "t1", id: "guide-2", allow: true });
+    expect(last().phase).toBe("done");
+    const sent = transport.sent.length;
+    controller.handle({ type: "guideNext" });
+    expect(transport.sent).toHaveLength(sent);
+  });
+
   it("puts heard words in the bar", () => {
     controller.handle({ type: "open" });
     controller.hear("export this");

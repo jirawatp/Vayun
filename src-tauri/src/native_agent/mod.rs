@@ -6,6 +6,7 @@ mod background_bench;
 pub(crate) mod background_drive;
 pub(crate) mod classic;
 mod commitment;
+pub(crate) mod conversation;
 mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
@@ -19,6 +20,11 @@ pub(crate) use desktop::synthetic_observation;
 pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
+// A reference table. The engine asks for every read and input instead.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod gate;
+mod holds;
 mod input_monitor;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod locator;
@@ -169,7 +175,7 @@ pub(crate) fn invocation(
         invocation.args.push("--fake".into());
     }
     if !settings.pause_on_input {
-        invocation.args.push("--no-pause-on-input".into());
+        invocation.args.push(KEEP_ON.into());
     }
     if settings.private_mode
         || settings.brain().is_some()
@@ -203,12 +209,24 @@ pub(crate) fn selected(launch: &Invocation) -> bool {
     launch.program.as_os_str().is_empty() && launch.args.first().is_some_and(|arg| arg == "--native-agent")
 }
 
+/// The person's switch for pausing on their own input. It is a setting, not
+/// a kind of worker, so a profile is checked without it. Core puts it right
+/// after the first argument. Anywhere else, or twice, it is an unknown flag.
+pub(crate) const KEEP_ON: &str = "--no-pause-on-input";
+
+pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
+    if launch.args.get(1).is_none_or(|arg| arg != KEEP_ON) || launch.args[2..].iter().any(|arg| arg == KEEP_ON) {
+        return std::borrow::Cow::Borrowed(launch);
+    }
+    let mut plain = launch.clone();
+    plain.args.remove(1);
+    std::borrow::Cow::Owned(plain)
+}
+
 /// Only select an in-process local task if the planner would accept this
 /// exact destination. No client, credential lookup or network probe here.
 pub(crate) fn supports_local(launch: &Invocation) -> bool {
-    selected(launch)
-        && launch.args.iter().skip(1).all(|arg| arg == "--no-pause-on-input")
-        && planner::endpoint(launch).is_ok()
+    selected(launch) && launch.args.iter().skip(1).all(|arg| arg == KEEP_ON) && planner::endpoint(launch).is_ok()
 }
 
 pub(crate) fn supports_cloud(launch: &Invocation) -> bool {
@@ -238,7 +256,8 @@ pub(crate) struct Backend {
     locating: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     planner_locator: bool,
-    token: Arc<AtomicBool>,
+    // Holds the flag of the work under way, and who holds the task.
+    token: Arc<holds::Controls>,
     closed: Arc<AtomicBool>,
     aside: aside::Signal,
 }
@@ -269,7 +288,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        if !dry_handoff_config(launch) {
+        if !dry_handoff_config(&profile(launch)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::DryHandoff)
@@ -290,7 +309,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let origin = if background_drive::handoff(launch) {
+        let origin = if background_drive::handoff(&profile(launch)) {
             WorkerOrigin::BackgroundHandoff
         } else {
             WorkerOrigin::VisualHandoff
@@ -306,6 +325,9 @@ impl Backend {
         local_bar: Option<NotePolicy>,
         origin: WorkerOrigin,
     ) -> io::Result<Self> {
+        let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
+        let plain = profile(launch);
+        let launch = plain.as_ref();
         let text_handoff = origin == WorkerOrigin::TextHandoff;
         if text_handoff_requested(launch) != text_handoff
             || (text_handoff && (local_bar.is_some() || captures.is_some() || !text_handoff_profile(launch)))
@@ -424,6 +446,9 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let is_classic = classic.is_some();
+        let controls = Arc::new(holds::Controls::default());
+        controls.connect(tx.clone());
+        let shared = controls.clone();
         let mut config = classic.or(handoff).unwrap_or_else(|| original.clone());
         config
             .env
@@ -433,10 +458,13 @@ impl Backend {
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
+                monitor.pause_on_input(pausing);
                 let emit: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(emit);
                 let lines = emit.clone();
                 let mut engine = session::Engine::with_sink(config, move |line| lines(line));
                 engine.aside = Some(aside::Aside::new(signal, emit));
+                engine.controls = shared;
+                engine.seat = conversation::Seat::shared();
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
                     engine.voice = session;
@@ -489,15 +517,21 @@ impl Backend {
             locating: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             planner_locator,
-            token: Arc::new(AtomicBool::new(false)),
+            token: controls,
             closed,
             aside,
         })
     }
 
+    /// For a voice worker of this task worker, never for a remote client.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn control(&self) -> holds::TaskControl {
+        holds::TaskControl::new(self.token.clone())
+    }
+
     fn shutdown(&mut self) {
         self.closed.store(true, Ordering::Release);
-        self.token.store(true, Ordering::Release);
+        self.token.close();
         #[cfg(all(windows, feature = "native-runtime"))]
         if let Some(voice) = self.voice.take() {
             voice.shutdown();
@@ -530,7 +564,7 @@ impl AgentBackend for Backend {
         if self
             .voice
             .as_ref()
-            .is_some_and(|voice| voice.intercept(&command, &mut self.token))
+            .is_some_and(|voice| voice.intercept(&command, &mut self.token.token()))
         {
             return Ok(());
         }
@@ -542,8 +576,7 @@ impl AgentBackend for Backend {
             // A new admission must revoke a previously approved one-shot
             // lookup even if this worker is still hashing or computing.
             if self.locating {
-                self.token.store(true, Ordering::Release);
-                self.token = Arc::new(AtomicBool::new(false));
+                self.token.revoke();
             }
             // Also revoke the first approved local-model answer if a
             // search is proposed during a normal opt-in bar request.
@@ -565,8 +598,7 @@ impl AgentBackend for Backend {
             || (matches!(kind, Some("stop" | "pause")) && !stale)
             || matches!(kind, Some("private_mode" | "set_mode" | "input_settings"))
         {
-            self.token.store(true, Ordering::Release);
-            self.token = Arc::new(AtomicBool::new(false));
+            self.token.revoke();
         }
         if self
             .tx
@@ -574,7 +606,7 @@ impl AgentBackend for Backend {
             .ok_or(io::ErrorKind::BrokenPipe)?
             .try_send(Message {
                 command,
-                cancelled: self.token.clone(),
+                cancelled: self.token.token().clone(),
             })
             .is_err()
         {
@@ -739,7 +771,7 @@ fn an_answer_about_esc_or_the_bar_reaches_a_waiting_step_and_not_its_mailbox() {
                 .unwrap();
         }
     }
-    assert!(rx.try_recv().is_err() && !backend.token.load(Ordering::Acquire));
+    assert!(rx.try_recv().is_err() && !backend.token.token().load(Ordering::Acquire));
     backend.send(r#"{"dir":"command","type":"stop","task":"t"}"#).unwrap();
     assert_eq!(rx.recv().unwrap().command["type"], "stop");
 }

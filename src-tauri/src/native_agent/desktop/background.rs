@@ -199,6 +199,18 @@ impl Desktop {
         }
     }
 
+    /// For run_plan. The window of the last approved text read, if it is still
+    /// that window. No other window is looked up.
+    pub(in crate::native_agent) fn background_window(&self, app: &str, profile: DirectedProfile) -> Result<String> {
+        let observed = self.directed.as_ref().ok_or(STALE)?;
+        if self.shared.is_some() || observed.app != app || observed.text.is_none() {
+            return Err(STALE);
+        }
+        observed.proof.check_origin(profile, self.background_pin.as_deref())?;
+        observed.proof.check()?;
+        Ok(format!("app=0 window={} background", self.serial))
+    }
+
     pub(in crate::native_agent) fn perform_directed(
         &mut self,
         data: &Value,

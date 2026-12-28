@@ -8,6 +8,12 @@ const ARROW = { w: 36, h: 56 };
 const LABEL_GAP = 4; // between the arrow's tail and the label
 const LABEL_ROOM = 48; // the height a label needs under its arrow; with less, both go above the mark
 
+/** The place of a mark on this page. An agent that follows along gives pixels of the main screen, which this page covers. */
+function onPage(guide: GuideMark): GuideMark {
+  const scale = guide.next === undefined ? 1 : window.devicePixelRatio || 1;
+  return { ...guide, x: guide.x / scale, y: guide.y / scale, w: guide.w / scale, h: guide.h / scale };
+}
+
 /** The ring, an arrow pointing at it with the label at its tail, and a spotlight that dims the rest after a while. */
 function guideMarks(guide: GuideMark): HTMLElement[] {
   const box = { left: `${guide.x}px`, top: `${guide.y}px`, width: `${guide.w}px`, height: `${guide.h}px` };
@@ -40,6 +46,6 @@ export function createInkView(root: HTMLElement): (state: ForwardedState) => voi
     const key = guide === null ? "" : JSON.stringify(guide);
     if (key === drawn) return;
     drawn = key;
-    root.replaceChildren(...(guide === null ? [] : guideMarks(guide)));
+    root.replaceChildren(...(guide === null ? [] : guideMarks(onPage(guide))));
   };
 }

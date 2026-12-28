@@ -159,7 +159,7 @@ fn hosted_recap_rejects_tampering_stale_mode_and_intervening_commands() {
 }
 
 #[test]
-fn hosted_recap_honours_the_saved_language_and_does_not_grant_steering() {
+fn hosted_recap_honours_the_saved_language_and_a_change_needs_a_new_paid_consent() {
     let events = Events::default();
     let token = Arc::new(AtomicBool::new(false));
     let mut e = worker(true, &events);
@@ -176,10 +176,39 @@ fn hosted_recap_honours_the_saved_language_and_does_not_grant_steering() {
         &token,
     );
     let trace = events.take();
-    assert!(trace.iter().any(|v| v["type"] == "steer" && v["state"] == "not_taken"));
+    assert!(trace.iter().any(|v| v["type"] == "steer" && v["state"] == "taken"));
+    let question = trace.last().unwrap()["question"].as_str().unwrap();
+    for part in [
+        "“Different goal”",
+        "over the network",
+        "paid requests",
+        "previous request and summary",
+        "Up to 40",
+        "already made count",
+    ] {
+        assert!(question.contains(part), "{part}: {question}");
+    }
     let task = e.task.as_ref().unwrap();
-    assert!(task.paused && task.waiting.is_none());
-    assert!(matches!(&task.route, Route::PlannerConsent(goal, Some(_)) if goal == "What changed?"));
+    assert!(!task.paused && task.waiting.is_some());
+    assert!(matches!(&task.route, Route::PlannerConsent(goal, Some(_))
+        if goal == "What changed?\n\nChanged while it ran: Different goal"));
+    // Saved notes may come with a change, and the new question names them.
+    let noted = json!({"dir":"command","type":"follow_up","task":"bar","text":"Use Paint",
+        "steer":true,"language":"th","ui":["confirm_picture"],"notes":{"Paint":["Small brush"],"Mail":["None"]}});
+    e.accept(noted, &token);
+    let trace = events.take();
+    assert!(trace.iter().any(|v| v["type"] == "steer" && v["state"] == "taken"));
+    let question = trace.last().unwrap()["question"].as_str().unwrap();
+    assert!(question.contains("“Different goal\nUse Paint”") && question.contains("Include 1 saved app note(s)"));
+    // A change of the wrong shape, or for a worker without a bar, is refused.
+    for (key, value) in [("language", json!("ja")), ("mode", json!("act")), ("notes", json!(["B"]))] {
+        let mut bad = json!({"dir":"command","type":"follow_up","task":"bar","text":"Other",
+            "steer":true,"language":"th","ui":["confirm_picture"]});
+        bad[key] = value;
+        e.accept(bad, &token);
+        assert!(events.take().iter().any(|v| v["state"] == "not_taken"));
+        assert!(e.task.as_ref().unwrap().paused);
+    }
 }
 
 #[test]

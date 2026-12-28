@@ -22,6 +22,7 @@ pub(super) mod keys;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
 mod reach;
+mod spot;
 #[cfg(any(windows, test))]
 mod text;
 #[cfg(windows)]
@@ -37,6 +38,7 @@ use driver::Driver;
 pub(in crate::native_agent) use first::FirstWindow;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(in crate::native_agent) use locator::{Candidate, Verified, Watch};
+pub(in crate::native_agent) use spot::Spot;
 #[cfg(windows)]
 use win32::{Foreground, Guard};
 
@@ -378,6 +380,11 @@ impl Desktop {
 
     #[cfg(not(windows))]
     pub(super) fn directed_target(&self, _: &Value, _: DirectedProfile) -> Result<(String, bool)> {
+        Err(super::background_drive::DIRECTED_REFUSAL)
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn background_window(&self, _: &str, _: DirectedProfile) -> Result<String> {
         Err(super::background_drive::DIRECTED_REFUSAL)
     }
 

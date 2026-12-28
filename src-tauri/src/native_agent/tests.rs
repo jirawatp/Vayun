@@ -6,6 +6,8 @@ type Events = Arc<Mutex<Vec<Value>>>;
 
 #[cfg(windows)]
 mod dry;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod pause_off;
 
 #[cfg(windows)]
 #[test]
@@ -1606,8 +1608,8 @@ fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     assert_eq!(receive()["type"], "stopped");
     assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
 
-    // A pause during model I/O has no pending user decision to resume.
-    // It must terminate instead of retrying the possibly transmitted request.
+    // A pause during model I/O has no pending user decision to resume. The
+    // request may have been received, so only a new yes may send another.
     backend.send(&start.to_string()).unwrap();
     assert_eq!(receive()["type"], "thinking");
     let ask = receive();
@@ -1615,12 +1617,18 @@ fn local_planner_needs_two_separate_permissions_before_it_can_read() {
     backend.send(&answer(&ask["id"], true).to_string()).unwrap();
     let _stalled = accept();
     backend.send(r#"{"dir":"command","type":"pause","task":"t"}"#).unwrap();
-    assert_eq!(receive()["type"], "failed");
+    assert_eq!(receive()["type"], "paused");
+    backend.send(&answer(&ask["id"], true).to_string()).unwrap();
     backend.send(r#"{"dir":"command","type":"resume","task":"t"}"#).unwrap();
-    backend.send(&start.to_string()).unwrap();
-    assert_eq!(receive()["type"], "thinking");
+    assert_eq!(receive()["type"], "resumed");
     let next = receive();
     assert_eq!(next["type"], "confirm");
+    assert_ne!(next["id"], ask["id"]);
+    let question = next["question"].as_str().unwrap();
+    let first = ask["question"].as_str().unwrap();
+    assert!(question.contains("may have been received") && question.contains("39 of 40 requests are left"));
+    assert!(question.ends_with(first), "the same request needs the same disclosure");
+    assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));
     backend.send(&answer(&next["id"], false).to_string()).unwrap();
     assert_eq!(receive()["type"], "stopped");
     assert!(matches!(listener.accept(),Err(e) if e.kind()==io::ErrorKind::WouldBlock));

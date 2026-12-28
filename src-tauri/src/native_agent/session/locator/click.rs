@@ -127,9 +127,7 @@ impl<F: Fn(String)> Engine<F> {
                 task.route = Route::Locator(Some(limit));
                 if self.confirmation(&mut task, Approval::Locator(Stage::Single(step)), question) {
                     // Preserve the initial consent deadline across all four stages.
-                    if let Some(prompt) = &mut task.waiting {
-                        prompt.issued = issued;
-                    }
+                    task.keep_deadline(issued);
                     self.task = Some(task);
                 }
             }

@@ -27,6 +27,15 @@ pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
 const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
+// Only the pipe writer's own checks, before it writes, say BLOCKED.
+fn outcome(reason: &'static str) -> &'static str {
+    if reason == BLOCKED {
+        super::super::input_monitor::withheld();
+        BLOCKED
+    } else {
+        UNKNOWN
+    }
+}
 const BLOCKED: &str = "Window, focus or input state changed before dispatch. No input was sent.";
 // Windows remembered per driver session.
 const KNOWN: usize = 32;
@@ -38,7 +47,8 @@ const TIMEOUT_MS: u64 = 6_000;
 pub(super) struct CaptureScope {
     until: Instant,
     revoked: Arc<AtomicBool>,
-    tick: u32,
+    /// None while the person works on with the pause on input off.
+    tick: Option<u32>,
     window: Foreground,
 }
 
@@ -48,10 +58,11 @@ impl CaptureScope {
     }
 
     fn until(until: Instant, revoked: Arc<AtomicBool>, window: &Foreground) -> Result<Arc<Self>> {
+        let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
         let scope = Arc::new(Self {
             until,
             revoked,
-            tick: super::super::input_monitor::observed_tick().ok_or(BLOCKED)?,
+            tick: (!super::super::input_monitor::lenient()).then_some(tick),
             window: window.clone(),
         });
         scope.active()?;
@@ -69,7 +80,10 @@ impl CaptureScope {
     fn verify(&self) -> Result<()> {
         self.active()?;
         self.window.check()?;
-        if !super::super::input_monitor::unchanged(self.tick) {
+        if self
+            .tick
+            .is_some_and(|tick| !super::super::input_monitor::unchanged(tick))
+        {
             return Err(BLOCKED);
         }
         self.active()
@@ -769,7 +783,9 @@ impl Driver {
         // tick across native lookup, queueing and the final pipe write.
         let background_tick = if self.access.window_only() {
             super::super::input_monitor::before_dispatch()?;
-            Some(super::super::input_monitor::observed_tick().ok_or(BLOCKED)?)
+            let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
+            // A read with the pause off may run while the person types elsewhere.
+            (guard.is_some() || !super::super::input_monitor::lenient()).then_some(tick)
         } else {
             None
         };
@@ -1094,7 +1110,7 @@ impl Driver {
         }
         let reply = self
             .call("execute", params, Some(WriteGuard::Foreground(guard)), cancel)
-            .map_err(|reason| if reason == BLOCKED { BLOCKED } else { UNKNOWN })?;
+            .map_err(outcome)?;
         // An RPC can succeed even if the driver declined or only partially
         // dispatched the input. Never absorb user input during cleanup.
         let dispatched = confirmed(&reply, &target);
