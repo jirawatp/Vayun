@@ -11,11 +11,14 @@ The launcher build now clears both desktop resource maps with the isolated
 Tauri overlay and checks the PE header, build paths and profiler marker in
 PowerShell. It needs no checkout interpreter. Run
 `scripts/tests/test_windows_artifact.ps1` for synthetic checks without
-launching a binary. The compatibility desktop build with `-WithRuntime`
-still needs the driver and speech staging checks in its bundled interpreter.
+launching a binary. The [standard Windows build](building.md#windows-setup-exe)
+needs no interpreter either.
 See the [Windows measurements](../qa/compact-drive/README.md).
 
-**Status — Phase 1 in progress.** The current app and installer stay in place.
+**Status — the Windows package holds no Python and no C#. The exit gates of Phase 1 and Phase 2 are not passed yet.**
+The standard installer is built with `native-runtime` and
+[ten native files](privacy.md#windows-package-contents). No clean Windows VM has run it
+yet, and the comparisons with the original versions are not recorded. macOS and Linux keep the Python bridge.
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Complete functionality, privacy checks and dependency removal in that order
 for each phase. Freeze the original build immediately before each phase.
@@ -25,9 +28,9 @@ the installed build until every performance and resource gate passes.
 
 ### Isolated native Windows development package
 
-The new `native-runtime` Cargo feature includes `native-drive`. It builds a
-separate Windows development package. The release installer still carries the
-compatibility runtime. The [native package report](../qa/windows-runtime/native-package.md)
+The `native-runtime` Cargo feature includes `native-drive`. The standard Windows
+installer is built with it. This section is about a second, separate Windows
+package for tests in an empty virtual machine. The [native package report](../qa/windows-runtime/native-package.md)
 tracks the two independently. The [03 and 04 measurements](../qa/windows-runtime/surface-04.md)
 include separate cold and warm results and the process-count failures.
 The [04 and 05 comparison](../qa/windows-runtime/surface-05.md) covers
@@ -44,7 +47,7 @@ Both Windows build entry points now accept `-NativeRuntime -Name native-runtime-
 and the reviewed local dependency set. The app script stages the desktop.
 The EXE script stages and bundles an isolated QA installer. Give it
 `-FromStage` to verify and use a previous stage instead. `-BuildInputs`
-refreshes frontend, MCP, screen-stream and native library outputs offline
+refreshes frontend, MCP and native library outputs offline
 before staging. It cannot accompany `-FromStage`. These routes reject
 `-Install`, compatibility options, mismatched versions and invalid stage
 names. See the [offline checks](../qa/windows-runtime/migration-11.md).
@@ -54,15 +57,13 @@ Each invocation limits a single process tree and checks resource headroom.
 After bootstrapping it, native checks and builds can run under the same
 limits without the checkout interpreter. Do not run jobs in parallel.
 
-The [dependency stager](../scripts/stage-windows-native-deps.ps1) can reuse
-a reviewed native snapshot on a local disk. For example, inside one limited
-PowerShell job, `-SourceName native-runtime-07 -Name native-deps-01`
-stages six driver files and two speech libraries in `build/native-deps-01`.
-The native packager's `-DepsName native-deps-01` selects those eight inputs.
-It verifies the closed inventory, driver revision, file lengths and SHA-256
-pins. The remaining resources must still be provided by the current build.
-This option requires an existing approved snapshot. It cannot provision an
-empty machine or rebuild the third-party driver from source.
+The two pinned speech libraries come from
+[`provision-windows-native-deps.ps1`](../scripts/provision-windows-native-deps.ps1). With `-Name native-deps-01` it
+writes them to `build/native-deps-01`, from the pinned wheel or from a copy given with `-Wheel`. The native
+packager's `-DepsName native-deps-01` selects those two inputs. An empty machine needs nothing else for them.
+The [dependency stager](../scripts/stage-windows-native-deps.ps1) can copy the same two files out of a
+reviewed native snapshot on a local disk instead, without a network. Both check the closed inventory, file lengths and
+SHA-256 pins. The remaining resources must still be provided by the current build.
 
 After staging the ordinary Windows release inputs and WebView distribution,
 run the offline [packager](../scripts/build-windows-native-runtime.ps1)
@@ -82,7 +83,7 @@ command nor the audit installs an application or modifies a client.
 
 For a fresh native build the [notice writer](../scripts/windows-native-library-notices.ps1)
 uses the offline Rust and npm graphs plus the reviewed native components.
-The driver notice and ONNX Runtime [licence](https://github.com/microsoft/onnxruntime/blob/v1.28.2/LICENSE)
+The attribution for the adapted Windows driver code and the ONNX Runtime [licence](https://github.com/microsoft/onnxruntime/blob/v1.28.2/LICENSE)
 and [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt)
 are pinned in the checkout. The build writes a new
 `THIRD_PARTY_LICENSES.txt` and a separate `native-notices.sha256`
@@ -92,16 +93,16 @@ name and dependency selection. The independent
 [Rust audit](../native/phase-check/README.md#offline-windows-package-checks)
 also checks the closed inventory. Archived package 07 predates the
 new receipt. [Package 11](../qa/windows-runtime/migration-11.md#native-windows-build)
-passed the full inventory check and produced an isolated QA installer.
-It still needs live qualification in a clean VM.
+passed the full inventory check of its time, with 17 files and the C# driver, and produced an isolated QA installer.
+No package with the ten-file inventory has been built on Windows yet, and none was qualified in a clean VM.
 
 For clean Windows VM qualification, the [separate installer entry point](../scripts/build-windows-native-installer.ps1)
 takes the same stage and optional dependency name. Its default is to
 prepare a configuration and desktop copy only. Pass `-Bundle` to
 request an NSIS build in a fresh work folder for that stage. Both paths
 require the native inventory audit and both receipts first. The
-packager removes inherited resource keys and maps exactly the 16 assets
-from the verified stage. It places the verified desktop executable in
+packager removes inherited resource keys and maps exactly the 9 assets
+from the verified stage, besides `vayun.exe` itself. It places the verified desktop executable in
 a separate Cargo target folder. It checks the generated NSIS file list,
 source paths, hook and installer identity before reporting a candidate.
 The local Tauri CLI, cached NSIS
@@ -112,14 +113,13 @@ disposable VM. Do not use it to upgrade an existing installation. The
 installer product name and identifier include the stage name to keep
 the uninstall entry separate. The pre-install hook refuses a nonempty
 destination. The application itself retains the normal runtime identity,
-so this installer needs a disposable machine with no personal data. The standard installer remains unchanged. The generated NSIS
+so this installer needs a disposable machine with no personal data. The generated NSIS
 contents and behavior still need verification on a clean Windows VM.
 
 In this package the following restrictions apply.
 
 - A rejected request stops in Rust. The application cannot spawn a Python
-  task worker, follow `VAYUN_BRIDGE_DIR` or select the checkout driver.
-  Missing or modified Windows driver files fail verification.
+  task worker, follow `VAYUN_BRIDGE_DIR` or select a driver outside its own executable.
 - The local bar can offer text-only foreground Act, Guide preview and Dry.
   Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
   input has a separate confirmation. Local Guide can display up to 16
@@ -222,19 +222,15 @@ No timing gate is claimed for this implementation.
 
 ### Phase 1 progress on Windows
 
-Use the path taken by each task to judge progress. The installed
-`07b38d43` package contains 108 first-party Python sources and the
-[development build](../qa/windows-runtime/voice-unicode.md) contains 98.
-Twelve installed modules were removed and two were added. The Windows
-manifest also omits the new checkout-only voice ledger. Some retained names are
-adapters over Rust. These counts exclude the runtime and are not
-a percentage of features migrated.
+Use the path taken by each task to judge progress. The Windows installer
+no longer holds a Python source, an interpreter or an extension module.
+The `07b38d43` package had 108 first-party Python sources and the last
+[development build](../qa/windows-runtime/voice-unicode.md) with a bridge had 98.
+[`qa/windows-python-modules.json`](../qa/windows-python-modules.json) keeps
+that last list for the comparison tools and the installer's cleanup.
 
-The [Windows packaging check](../qa/windows-runtime/agent-deps.md)
-also tracks the removal of the Milvus client, pandas and grpcio from
-the development runtime. This saves 50,595,901 bytes per unpacked copy.
-Both agents still build with the offline probe. Their construction time
-and CPU measurements regressed, so this payload remains unqualified.
+The [Windows packaging check](../qa/windows-runtime/agent-deps.md) of the
+earlier package records the removal of the Milvus client, pandas and grpcio.
 
 | Path in the development build | Current state |
 |---|---|
@@ -243,20 +239,23 @@ and CPU measurements regressed, so this payload remains unqualified.
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry, Act and Guide tasks. Visual and background planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Typed Act and Guide](#local-text-on-windows) use captions by default. [Visual Act](#local-visual-act-on-windows) has a separate opt-in. Other general agent sessions still use Python. |
 | [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only Gemini, OpenAI, OpenRouter and Qwen conversations. The compatibility session still handles spoken desktop requests. |
-| [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
+| [Installer and distribution](#phase-1--remove-all-python) | The standard installer has no interpreter, extension or fallback, and an update removes the earlier ones ([details](privacy.md#windows-upgrades)). A clean Windows run is still required. |
 
 ### What still requires Python on Windows
 
 The native MCP server can discover tools without Python. The task selected
 after discovery determines which runtime is required. The Windows bridge
 source count excludes the interpreter and third-party dependencies.
-Track the remaining routes directly before removing the runtime.
 
-| Area | What keeps Python in the Windows package |
+The standard installer no longer has that runtime. There, a request that no Rust route
+accepts is refused with a reason. The first two rows below therefore name
+what a build from source without `native-runtime` still sends to Python.
+
+| Area | What still uses Python in a build without `native-runtime` |
 |---|---|
 | Agent, Drive and Handoff | [Task selection](../src-tauri/src/agent.rs) can still select a process for unsupported profiles and follow-ups. [Handoff](../src-tauri/src/app/handoff.rs) enables only a subset by default. The [general worker](../bridge/openskydive_bridge/__main__.py) still runs Jiuwen or Classic, including actions beyond the native preview. |
 | Voice and live sessions | [Live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker. The [Windows adapter](../bridge/windows/speech_detect.py) passes audio to Rust and dispatches events back to the session. |
-| Diagnostics and distribution | [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) still check Python components. The [runtime build](../scripts/bundle-runtime.ps1) provides them. Remove the interpreter, extension modules and fallback paths together and verify a clean Windows installation without Python. |
+| Diagnostics and distribution | None in the package. [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) check only native files there. The checks for Python components remain in the source for a Cargo build without the feature. |
 
 ### Why an MCP connection can still need the interpreter
 
@@ -460,30 +459,23 @@ Creating an idle session does not load the library. Windows builds omit
 
 ### Standalone Windows driver
 
-The [Rust client](../src-tauri/src/native_agent/desktop.rs) resolves the
-protocol 6 driver in `bridge/windows-driver/os_adapter/windows/.build`.
-The Windows app can check its manifests and start it without Python.
-The client verifies the four binaries at launch, before opening the pipe.
-A development checkout may use its virtual environment only when both
-packaged directories are absent. A bad package cannot select another driver.
+The desktop driver is a mode of `vayun.exe`. The app starts its own executable a
+second time and speaks protocol 6 with it over a pipe. No separate driver file, manifest or interpreter is looked up
+at run time, so a damaged or swapped file beside the app cannot select another driver.
 
-The remaining agent uses the same files. The
-[Windows packaging step](../scripts/prepare_windows_driver.py) extracts
-the six resources from the pinned SDK wheel, keeps its existing Windows
-binary and reader checks and removes the alternate cache path from the
-packaged SDK resolver. The checkout SDK and other platforms are unchanged.
-The driver is still C# and the wheel still supplies its binaries at build
-time. [Offline measurements](../qa/windows-runtime/driver-split.md) cover
-the driver protocol, including an isolated run without the runtime tree.
+Earlier packages held a C# driver of six files in `bridge/windows-driver`,
+taken from the pinned SDK wheel. The [offline measurements](../qa/windows-runtime/driver-split.md) of that package
+cover the driver protocol, including an isolated run without the runtime tree. An update removes
+[those files](privacy.md#windows-upgrades). The build refuses a managed (.NET) image and the old
+driver's names.
 
 ### Windows portable Demo
 
 The [standalone preview](building.md#windows-demo-preview) has a separate entry point and
 a restricted Tauri command table. Its in-process Rust worker simulates the same export.
-No Python, C# desktop helper or model is needed in this folder. A separate
+No Python, desktop driver or model is needed in this folder. A separate
 [worker comparison](../qa/windows-runtime/portable.md) covers the first request and
 two warm tasks on the same test host. It does not qualify the full desktop installer.
-The full application retains the other Python routes and both C# helper groups.
 
 ### Windows setup and scripted tasks
 
@@ -1115,8 +1107,8 @@ The default Windows Cargo features include `native-drive`. A normal desktop
 launch selects Rust for foreground Drive, including sessions with Decision and
 Vision enabled. `VAYUN_NATIVE_DRIVE=0` on the desktop process returns to the
 legacy bridge. `1` selects the default. Leave `VAYUN_NATIVE_AGENT` unset.
-The optional build switch `-NativeDrive` also selects the compact release
-profile used for [the measurements](../qa/visual-drive/README.md).
+The standard Windows build uses the compact release profile
+[`native-release.toml`](../src-tauri/native-release.toml) of [the measurements](../qa/visual-drive/README.md).
 
 The app selects a worker once, when admitting an idle task. MCP must be
 enabled with a configured model. Background input, microphone, automatic
@@ -1162,12 +1154,12 @@ notice pauses the task again. This also covers one-app Private Drive.
 Plain images are opaque and the detector only recognizes specific English
 and Thai text. It does not guarantee detection on all screens.
 
-The release worker starts the [standalone driver](#standalone-windows-driver)
-from `bridge/windows-driver`. It never runs an interpreter to find or
-start it. An incomplete package is an error.
+The release worker starts the [desktop driver](#standalone-windows-driver)
+from the app's own executable. It never runs an interpreter to find or
+start it.
 
 The [Windows worker](../src-tauri/src/native_agent/desktop.rs) connects
-directly to the bundled driver. It uses Win32 checks and local Windows OCR
+directly to that driver. It uses Win32 checks and local Windows OCR
 on approved window pixels. Neither Python nor an accessibility tree is needed
 for the foreground task. The caller plans the steps. The existing Rust
 [plan checker](../src-tauri/src/mcp_native/plan.rs) verifies the same window
@@ -1190,15 +1182,13 @@ Existing Python and TypeScript tests can remain development references outside t
 
 ## Current Windows stack
 
-The full package still needs four application languages. Which processes
+The package holds programs in two application languages, Rust and TypeScript. Which processes
 start depends on the task. In particular, starting MCP does not imply
-that the Python agent or either desktop helper is running.
+that the desktop driver is running.
 
 | Language | Responsibilities in the full Windows app |
 | --- | --- |
-| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, [task model diagnostics](../src-tauri/src/doctor/native.rs), keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [pixel comparisons](../native/vision/src/lib.rs), [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs), [local speech](../native/speech/) and [voice setup](../src-tauri/src/voice_setup/packaged.rs). |
-| Python 3.12 | [Agent sessions](../bridge/openskydive_bridge/session.py) for remaining profiles, including the full Jiuwen and classic agents, background interaction, voice sessions, some Handoff paths, optional inference and [runtime import checks](../bridge/openskydive_bridge/runtime_probe.py). [Backend selection](../src-tauri/src/backend.rs) still starts the packaged interpreter when needed. |
-| C# | The bundled Windows driver and its window capture helper behind [protocol 6](../src-tauri/src/native_agent/desktop/driver.rs), plus a separate [region capture helper](../bridge/native/screen-stream-win/ScreenStream.cs). The Rust worker can use the driver without starting Python. |
+| Rust | [Tauri 2 core](../src-tauri/src/app.rs), settings, [task model diagnostics](../src-tauri/src/doctor/native.rs), keys, hotkeys, history, [MCP stdio](../src-tauri/src/mcp_mode.rs), [loopback](../src-tauri/src/remote.rs), [Decision and Vision](../src-tauri/src/decision.rs), [plans](../src-tauri/src/mcp_native/plan.rs), eligible [task workers](../src-tauri/src/native_agent/), Windows OCR, [pixel comparisons](../native/vision/src/lib.rs), [frame selection](../src-tauri/src/native_agent/desktop/stream.rs), [audio devices](../src-tauri/src/voice/windows.rs), [local speech](../native/speech/), [voice setup](../src-tauri/src/voice_setup/packaged.rs) and the [desktop driver](#standalone-windows-driver). |
 | TypeScript | [Overlay and Lumi](../src/ui/), [Settings](../src/settings/) and [approval presentation](../src/core/overlayState.ts). Vite builds JavaScript, HTML and CSS for WebView2. |
 
 The Rust frame sampler pulls at most three frames during one approved
@@ -1215,10 +1205,12 @@ Synthetic tests use a real Windows file mapping without starting a helper.
 A display region can include other windows. It cannot replace the
 window-only capture authorized by the bar.
 [Measurements and remaining checks](../qa/windows-runtime/region-reader.md)
-cover the copy and validation costs. Python and the C# helper still own
-production region streaming.
+cover the copy and validation costs.
 
-Other targets have [Swift and a C shim for macOS](../bridge/native/screen-stream/)
+The speech libraries `onnxruntime.dll` and `sherpa-onnx-c-api.dll` are prebuilt C and C++ code from the
+pinned [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) wheel.
+
+Other targets have the Python agent, [Swift and a C shim for macOS](../bridge/native/screen-stream/)
 and [C for Linux X11](../bridge/native/screen-stream-linux/).
 PowerShell, shell scripts, Node.js, Python test utilities and installer
 scripts also appear in the repository. They have different roles from
@@ -1256,9 +1248,8 @@ This source transition precedes final performance tuning. The
 [earlier measurements](performance.md#mcp-timings-inside-rust) remain a record
 of the pre-transition gates. The [Windows comparison](../qa/cutover/README.md)
 separates first use from warm operations. The original latency and resource
-limits still apply to release decisions. Some [agent, voice and diagnostic
-paths](#what-still-requires-python-on-windows) still require Python.
-The Windows driver can start independently of the interpreter.
+limits still apply to release decisions. The Windows app has no interpreter. See
+[what a build without `native-runtime` still uses](#what-still-requires-python-on-windows).
 
 The server handles one active operation per connection. Status, stop and cancellation
 remain available. It accepts newline-delimited client messages up to 256 KiB. Each
@@ -1482,12 +1473,11 @@ the switch to return to the standard backend. This is not enabled by an update.
   four-minute planning deadline. Private mode, task policies and voice require
   the standard backend. See [privacy](privacy.md#optional-rust-agent-on-windows).
 - The [driver adapter](../src-tauri/src/native_agent/desktop.rs) communicates
-  directly with the packaged C# driver over protocol 6. One observation can
+  directly with the desktop driver over protocol 6. One observation can
   authorize at most one input. A different window, changed pixels, stale
   observation, obstruction, focus change or manual input during validation
   stops dispatch. An ambiguous result is never retried. The preview uses the
-  [standalone C# helper files](#standalone-windows-driver) even when
-  the interpreter never starts.
+  [driver inside `vayun.exe`](#standalone-windows-driver).
 
 The [Windows measurements](../qa/native-agent/README.md) cover protocol and
 resource costs only. Validate focus restoration after local consent, overlay
@@ -1499,8 +1489,8 @@ action parity before removing the remaining Python backend.
 
 ### Remaining driver work
 
-Keep the TypeScript UI and WebView. Wrap the existing C# desktop and region capture helpers
-in Rust adapters. Preserve their protocols, process lifetimes and permission boundaries.
+Keep the TypeScript UI and WebView. Rust programs replace the C# desktop and region capture helpers.
+Preserve their protocols, process lifetimes and permission boundaries.
 Replace the Python extension boundary of the Rust accessibility reader with a native Rust interface.
 
 Keep `vayun.exe --mcp`, `--mcp --print-config`, tool filters and [client configuration](mcp.md).
@@ -1542,9 +1532,17 @@ realtime dependencies here. Port diagnostics and remove the Python bundle from W
 
 **Exit gate.** Verify all supported paths in a clean VM without Python, including `--doctor`,
 optional features and every child process. Any embedded interpreter, Python extension or runtime
-fallback blocks Phase 2. Keep both C# helpers and the existing WebView UI working through this gate.
+fallback blocks Phase 2. Keep the existing WebView UI working through this gate.
+
+**State of this gate.** The build refuses a package with a Python file, an extension module, an archive or a program
+that is not native x64 code, and CI checks the packaging scripts on Windows. Still open: a build and an
+installation on a clean Windows VM, an upgrade from a version with Python there, every child process and loaded module,
+and the comparison with the original version.
 
 ## Phase 2 — Remove all C#
+
+The installer, its build and the repository hold no C# source or program of Vayun's own any more. The same build checks
+refuse one. The exit gate below still needs a run on Windows.
 
 The current `observe` and [plan checks](../src-tauri/src/mcp_native/plan/tree.rs) rely on the
 accessibility tree. Even an image request can use Windows UI Automation to resolve an application.
@@ -1552,7 +1550,7 @@ The driver can also query a focused control during typing or a control under the
 Test the entire path with a diagnostic adapter that fails on any accessibility call, from discovery
 through post-action verification. An image-only response does not establish how the image was obtained.
 
-Replace both C# helpers behind Rust adapters. Keep TypeScript, the WebView and an accessibility
+Rust programs replace both C# helpers. Keep TypeScript, the WebView and an accessibility
 adapter for element IDs, label checks and tree expectations. Offer **visible pixels only** mode where
 permitted. Capture only the approved region and verify window geometry and identity.
 Disable accessibility tree reads, DOM access, hidden controls and background input in this mode.
@@ -1562,8 +1560,8 @@ A pixel change cannot prove a successful submission. Require fresh evidence of t
 Stop on occlusion, stale frames, focus or scale changes, ambiguous targets and protected surfaces.
 Respect app and project access rules. Pause for challenges or rate limits and return control to the user.
 
-Today [screen streaming](../bridge/openskydive_bridge/screen_stream.py) on Windows supplies regional
-frames for local checks. [MCP visual choices](../src-tauri/src/mcp_native/plan/choice.rs) request snapshots.
+The Python bridge's [screen streaming](../bridge/openskydive_bridge/screen_stream.py) supplies regional
+frames for local checks on macOS and Linux. [MCP visual choices](../src-tauri/src/mcp_native/plan/choice.rs) request snapshots.
 Start capture on demand. Keep only the latest complete frame in a bounded buffer and drop superseded
 frames. Bound dimensions, bytes, capture rate, wait time and concurrent encodes. Require a fresh
 sequence after input. Release buffers on idle, pause, revocation, stop or client loss. Never record
@@ -1580,14 +1578,13 @@ observation and consumes it once. It has no equivalent persistent inference sess
 
 The [first Windows experiment](mcp.md#local-frame-streaming-on-windows)
 samples the approved window during one read. Rust owns pacing, validation,
-revocation and selection of the latest complete frame. The existing C#
+revocation and selection of the latest complete frame. The desktop
 driver supplies the PNGs. The [private socket fixture](../protocol/mcp-frame.jsonl)
 negotiates cancellation support. The desktop pins each approval to the
 requesting connection, task and step. The indicator only enables cancellation.
 A separate user prompt grants access. The writer rechecks the window,
 the manual input counter, cancellation and the absolute capture deadline.
 A subsequent input must still pass an independent fresh capture check.
-The original shared-memory area helper remains in the Python agent.
 
 Capturing while Codex plans would require a separate scope and consent.
 Keep at most one decision in flight. Measure idle CPU, peak memory, frame

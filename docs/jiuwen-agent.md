@@ -2,8 +2,8 @@
 
 # The agent (v2, the jiuwen agent)
 
-The separate [Windows Rust development build](rust-migration.md#isolated-native-windows-development-package)
-uses a native planner. A [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
+The Windows app has no Python and does not run the agent described on this page. It uses a
+[native Rust planner](rust-migration.md#phase-1-progress-on-windows). A [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
 can propose a checked plan after reading a foreground image. Vayun asks
 for each action and verification locally. For background tasks, see the
 [separate Drive and bar controls](rust-migration.md#directed-background-input-on-windows).
@@ -130,7 +130,7 @@ the model or its runtime, and the bridge never downloads anything. It turns on w
 
    On Linux or Windows with an NVIDIA card it is PyTorch instead (`bridge[local-torch]`, after the CUDA build of
    `torch` and `torchvision`): see [docs/local-model.md](local-model.md#1-install-a-backend-into-the-bridges-environment-in-a-checkout).
-   For the installed Windows or Linux app, PyTorch goes into the app's own runtime instead: see
+   For the installed Linux app, PyTorch goes into the app's own runtime instead: see
    [With the installed app](local-model.md#with-the-installed-app).
    About 780 MB.
 3. **The model's files**, about 4.5 GB, at the pinned revision, into the Hugging Face cache

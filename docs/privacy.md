@@ -78,16 +78,15 @@ receipt to the local build work folder. It uses the checked-in licence
 texts, offline dependency metadata and file hashes from the build.
 These checks need no network, credentials or personal app content.
 The optional `-BuildInputs` rebuilds generated files in `dist/` and
-`build/` (launcher, native screen stream, speech, vision and the
-native Cargo target). It uses existing local toolchains and caches.
+`build/` (launcher, speech, vision and the native Cargo target). It uses existing local toolchains and caches.
 The separate clean-machine installer preparation writes a Tauri
 configuration and verified desktop copy to
 `build/<Name>-work/installer-target`. The optional bundle step uses
 the local CLI and its NSIS tools. It writes installer artifacts under
 that target. This build script does not run the installer.
 
-The `native-runtime` development package uses the same Windows desktop driver,
-provider catalogue, and existing local model origins. Its read-only launcher
+The `native-runtime` development package uses the same desktop driver inside
+`vayun.exe`, provider catalogue, and existing local model origins. Its read-only launcher
 policy permits one approved image of the selected Private app and the request
 to go to the matching keyless Ollama or LM Studio server. The server can retain
 or forward them. This route has no saved notes, accessibility tree, OCR, input,
@@ -452,7 +451,7 @@ redirects. A server on your computer can still forward or log what it receives.
 MCP Decision settings remain separate and can send screenshots to the selected
 provider as described below.
 
-A read starts the bundled Windows driver on demand. The adapter checks
+A read starts the Windows driver on demand. It is a second process of `vayun.exe`. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
 a digest and target metadata for revalidation in memory. The worker releases
@@ -749,22 +748,24 @@ approval for each read. Only the task and short text results go to the
 configured loopback model. The first input suggestion ends the preview.
 The app never types the proposed text or echoes it in the preview.
 
-On packaged Windows, Rust checks the task model and the installed provider
-list. A separate Python process loads the remaining agent dependencies.
+On packaged Windows, Rust checks the task model, the installed provider
+list and the native libraries beside it. No other process starts.
+
+A Windows build made from source without the `native-runtime` feature starts
+a separate Python process that loads the remaining agent dependencies.
 It receives selected system and cache paths, local model options and the
 background-input setting. The app clears inherited variables before passing
 these settings. No provider key, model name, server address or policy is
 passed to this process. Import failures return a generic explanation.
-Settings can request just the local tool status. The optional x64
-`VAYUN_NATIVE_DOCTOR=1` check inspects files and driver manifests in Rust.
+Settings can request just the local tool status.
 
 Only an explicit `--ping` requests a model response from the configured task
 provider. The Windows request skips proxies, redirects and retries. It never
 uses the Decision Model key. The check does not store keys or response bodies.
 
-Windows speech setup checks interpreter and package files locally in
-the bundle or the checkout's `.venv`. It starts no interpreter to show
-status. When the user chooses Download, Windows speech setup fetches the
+Windows speech setup checks the installed speech libraries locally. A build
+without `native-runtime` checks the interpreter and package files in
+the checkout's `.venv` instead. Neither starts an interpreter to show status. When the user chooses Download, Windows speech setup fetches the
 existing pinned assets from GitHub over HTTPS. Redirects may go to
 `release-assets.githubusercontent.com` or `objects.githubusercontent.com`.
 The app checks the size and SHA-256 before extraction. It uses the existing
@@ -783,10 +784,8 @@ temporary directory in `build/` and removes it after the worker exits.
 
 ## Windows pixel library
 
-The Windows installer packages `bridge/openskydive_bridge/vayun_vision.dll`,
-`pixel_types.py` and two adapters, `pixels.py` and `same_control.py`.
-An update removes the old packaged `region_guard.py`. The library works
-in the agent process. For an authorized observation, pixel checks receive
+The Windows installer packages `bridge/openskydive_bridge/vayun_vision.dll`.
+The library works in the agent process. For an authorized observation, pixel checks receive
 decoded RGB buffers and coordinates. Checks for a changed control or new
 text also receive normalized text, a copy with numbers masked and line
 positions. Rust borrows these inputs during the call and returns numeric
@@ -798,54 +797,54 @@ approval and human intervention checks.
 Failure to load the matching library stops these checks. No substitute
 image backend is selected.
 
-## Separate Windows driver files
+## The Windows driver
 
-The Windows app and its agent use one `bridge/windows-driver` folder.
-It contains `manifest.json`, `backend.json` and four binaries under
-`os_adapter/windows/.build`. They are `computer-use-driver.exe`,
-`computer-use-capture.exe`, `computer-use-child-session.exe` and
-`Interop.NativeUIA.dll`. The Windows SDK in the app resolves this location
-directly. It no longer creates or selects a second writable driver cache.
-The app verifies the package locally. This relocation adds no capture,
-input, network connection or permission. The installer removes only the
-six old files from `bridge/runtime/Lib/site-packages/computer_use/_resources`
-after updating. It leaves any system caches there alone.
+The program that captures windows and sends input on Windows is part of `vayun.exe`. The app starts a second
+process of its own file for it. The installer has no other program for this, no Python, no .NET and no script. The
+driver is not unpacked or copied anywhere, and Doctor does not test it.
 
-During development, packaging stages the files under `build/windows-driver`.
-If Windows or the graphics driver created a `%SystemDrive%` or
-`NVIDIA Corporation` cache directory under the old or new driver working
-directory in the release staging tree, the incremental build preserves it
-under `build/driver-cache-*` outside the package. Cache contents are not
-inspected or included in measurements. The standalone test uses a temporary
-folder under `build` with the desktop executable and these six package files.
+## Windows package contents
+
+The installer holds ten files: `vayun.exe`, `vayun-mcp.exe`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, and
+under `bridge` the provider list `providers.json`, `vayun_speech.dll`, `vayun_vision.dll`, `onnxruntime.dll` and
+`sherpa-onnx-c-api.dll`. The build stops when a different file would go into it.
+
+**The build** of the installer (not the app) downloads one file more than Cargo and npm do: the pinned wheel
+`sherpa_onnx_core-2.0.4-py3-none-win_amd64.whl` (18 MB) from `files.pythonhosted.org`, over https and without an
+account or key. It checks the size and the SHA-256 and takes the two speech libraries out of it. That server sees the
+address of the computer that builds. The checked libraries stay in `build/windows-speech`, so later builds
+do not ask it again. See [Build the installers](building.md#windows-setup-exe).
 
 ## Windows upgrades
 
-The [installer](../src-tauri/windows/installer-hooks.nsh) removes retired
-Vayun source files from `bridge/openskydive_bridge` in the installation
-directory. The list contains `app_link.py`, `remote_control.py`,
-`remote_state.py`, `mcp_forms.py`, `mcp_plan.py`, `mcp_server.py` and
-`decision_model.py`. It also removes the replaced `appearance.py` and
-`color_block.py` and the retired `region_guard.py`. This cleanup leaves other runtime packages, profile data,
-model downloads and user settings in place. It uses no network connection.
+Versions before this one carried a Python runtime and a separate C# driver. When a newer version is installed over
+one of them, or updates it, the [installer](../src-tauri/windows/installer-hooks.nsh) removes these in the installation
+folder, by name:
 
-## Windows development package
+- Vayun's own Python files in `bridge\openskydive_bridge`.
+- The four driver programs and two lists in `bridge\windows-driver`, and the helper in `bridge\screen-stream-win`.
+- In `bridge\runtime`, the Python programs and libraries (`python*.exe`, `python3*.dll`, `vcruntime140*.dll`) and the
+  extension modules in `DLLs`. Without them this folder can no longer run anything.
 
-The Windows build omits three dependencies of the unused Milvus store.
-The development migration retained matching generated copies and a hash
-inventory under `build/deps-archive-20261228`. The previous development
-binary and its bundled notices were backed up under
-`build/background/desktop-original`. Offline import checks use
-a temporary profile and dummy driver connection. Only synthetic results
-and timing data go to `build/background`. No installed files, user
-databases or saved tasks are moved.
+It leaves the rest of `bridge\runtime` (the standard library and installed packages), because you may have installed
+PyTorch there for the [local model](local-model.md#with-the-installed-app). No part of Vayun reads that folder now,
+and uninstalling leaves it too. To remove it, about 400 MB or several GB with PyTorch, run in PowerShell:
+
+```powershell
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Vayun\bridge\runtime"
+```
+
+An app installed elsewhere has its `bridge` folder there instead. Settings, keys, history and downloaded models are
+not in this folder and stay. The cleanup uses no network connection.
+
+While Vayun is built from source, files that an earlier build left in `src-tauri/target/release/bridge` go to
+`build/retired`. Nothing in them is read or deleted.
 
 ## Windows test runner
 
 The [native dependency stager](../scripts/stage-windows-native-deps.ps1)
 can read an earlier local development package and write a separate
-`build/native-deps-N` folder containing the six verified Windows driver
-files and two speech DLLs. It uses a fresh work directory alongside that
+`build/native-deps-N` folder containing two verified speech DLLs. It uses a fresh work directory alongside that
 folder. A failed staging pass can leave that directory for inspection.
 No helper is launched and no network request is made.
 
@@ -1123,17 +1122,18 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 - **Timing logs** are off unless `VAYUN_RUN_LOGS` explicitly names a folder. They can include the model ID,
   timings, token counts, generation IDs, action kinds and text lengths. Old files are pruned on a new run
   after seven days or at 2,000 files. Restrict access to the folder. The task policy disables these logs.
-- **Driver journal** recording is disabled by patch 0009 even if a directory is supplied. The bridge checks the
+- **Driver journal** recording on macOS and Linux is disabled by patch 0009 even if a directory is supplied. The bridge checks the
   worker cleanup and journal revision markers before connecting. These checks do not authenticate the whole
   driver. Existing logs from other versions remain untouched. Temporary files can still contain observed text.
-- **The driver's temporary files:** when the window text it has read outgrows its memory limit, the driver writes the
+- **The driver's temporary files** on macOS and Linux: when the window text it has read outgrows its memory limit, the driver writes the
   older part, compressed, to a folder named `computer-use-delivered-…` in the system's temporary folder. It removes
   the folder when its worker exits normally; a worker that is killed can leave it. It also makes small lock files and
   working folders in temporary folders, with names that start with `computer-use-` or `jiuwen-cua-`.
 - **The installed app's copy of the driver** is unpacked to `~/.computer-use/runtime` the first time it is needed. On macOS
-  it includes **Jiuwen CUA**, the helper that has the Accessibility and Screen Recording permissions. On Windows the
-  folder is used only when the driver cannot run from the app's own folder. It has programs and none of your data. It
-  stays after you remove Vayun: delete the folder, and on macOS remove Jiuwen CUA from both permission lists.
+  it includes **Jiuwen CUA**, the helper that has the Accessibility and Screen Recording permissions. On Windows only
+  versions with the C# driver used it, and only when the driver could not run from the app's own folder. It has programs
+  and none of your data. It stays after you remove Vayun: delete the folder, and on macOS remove Jiuwen CUA from both
+  permission lists.
 - **The screen stream's helper** on macOS is copied from the app to `~/Library/Application Support/Vayun/` the first
   time it is needed. It is a program and has none of your data.
 - **The local models** are files you download yourself. `~/.cache/vayun/locate` has links to the files of the
@@ -1148,9 +1148,9 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   the packages from PyPI, npm and crates.io.
 - **What uninstalling leaves** on Windows: Vayun's own files, listed above, in
   `%APPDATA%\com.jirawatp.vayun` (ticking "Delete the application data" in the uninstaller removes them),
-  the driver's log, `%USERPROFILE%\.computer-use\runtime` if it was used, your keys in Credential Manager,
-  the files in `%USERPROFILE%\.cache\vayun`, any PyTorch you added for the local model in
-  `%LOCALAPPDATA%\Vayun\bridge` ([how to remove it](local-model.md#with-the-installed-app)), and the
+  an older version's driver log and `%USERPROFILE%\.computer-use\runtime` if it was used, your keys in Credential Manager,
+  the files in `%USERPROFILE%\.cache\vayun`, what an older version's Python and any PyTorch you added to it left in
+  `%LOCALAPPDATA%\Vayun\bridge\runtime` ([how to remove it](#windows-upgrades)), and the
   local model's files in the Hugging Face cache, which other programs share. The webview's own data
   (`EBWebView`, about 30 MB in `%LOCALAPPDATA%\com.jirawatp.vayun`) goes with the app.
 - **Demo recordings** are opt-in developer files. Running the Linux demo with `--record-cassettes`
@@ -1168,7 +1168,7 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
   runs. The memory is removed when the stream stops. Nothing of it is sent anywhere. On macOS it needs its own Screen
   Recording [permission](#permissions). On Linux it asks the X
   server for that window's pixels and the app in front, and needs no permission; the .deb installs it beside the
-  bridge, in `/usr/lib/Vayun/bridge/screen-stream-linux`. On Windows it captures the
+  bridge, in `/usr/lib/Vayun/bridge/screen-stream-linux`. On Windows it is a second process of `vayun.exe` and captures the
   screen at that window's place with Windows.Graphics.Capture, into a named mapping of your login session that
   other users cannot open, and needs no permission; Windows draws a yellow border around the captured screen
   while it runs.

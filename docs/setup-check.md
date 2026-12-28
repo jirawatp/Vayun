@@ -38,9 +38,11 @@ a full runtime check. A missing or mismatched file prevents the model
 request. The app uses the selected task provider and its key directly.
 It does not use proxy settings or follow redirects. Custom servers need
 HTTPS except on loopback. A successful reply says nothing about the
-separate Decision Model key or Cloud Handoff. On Windows x64, setting
-`VAYUN_NATIVE_DOCTOR=1` checks the package files and driver manifests
-without loading Python. Clear that variable to test actual imports.
+separate Decision Model key or Cloud Handoff. The Windows app has no
+Python to load. Its `agent_runtime` line covers the files the installer
+put there: the provider list, the two Rust libraries and the two pinned
+speech libraries. It tests no desktop input. Folders that an older
+version left behind do not change the result.
 
 Add `--json` to print the same checks as one JSON object instead of the text report, for scripts and coding
 agents: `{"healthy":false,"checks":[{"name":"model_key","status":"missing","text":"…","fix":"…"}]}`. Each check

@@ -49,7 +49,8 @@ Setup runs again at the next `scripts/start.sh` after a change raises `SETUP_VER
 patch: it applies the patches again and rebuilds the driver's native helper. On macOS you may then have to grant the
 helper Accessibility and Screen Recording again.
 
-For the Windows native helper, see [Windows setup](docs/install.md#windows).
+The Windows app has no separate helper to build: its driver is part of `vayun.exe`. To build it with its installer,
+see [Windows setup .exe](docs/building.md#windows-setup-exe).
 
 ## Check your change
 
@@ -96,7 +97,12 @@ in isolated Xvfb sessions. These checks use scripted replies.
 that is never on screen (no model, no input). Run it yourself on a Mac when you change `src/ui/view.ts`.
 
 `driver-patches` also checks that the patches in `scripts/computer-use-patches` apply to the pinned computer-use
-commit, on Ubuntu and Windows (see that folder's README.md).
+commit, on Ubuntu (see that folder's README.md).
+
+`package-windows` runs the PowerShell tests of the Windows packaging scripts and the
+[package audits](native/phase-check/README.md#offline-windows-package-checks) on Windows. No app or installer is built
+there. In PowerShell 7, run one test with `pwsh -NoProfile -File scripts/tests/test_windows_artifact.ps1`. Most of them
+also run on Linux.
 
 A pull request runs only the jobs that read a file it changes; a push to `main` runs all of them. The list is in
 `scripts/ci_jobs.py`. When a job starts to read another file or folder, add it there. A file the list does not name

@@ -27,7 +27,8 @@ Codex, Claude Code, Cursor and other compatible clients start the Rust MCP serve
 `vayun --mcp`. It uses standard input and output (stdio). The client can list tools without
 the app running. To use them, open the desktop app and enable MCP. The first tool call
 connects to the app over 127.0.0.1 using a local token that Vayun manages. You do not need
-an API key for the connection. Some task, setup and voice features still need the bundled Python runtime.
+an API key for the connection. The Windows app needs no Python. On macOS and Linux, tasks, setup and voice use the
+bundled Python runtime.
 
 In the Windows preview installer you can also point the client at
 `%LOCALAPPDATA%\Vayun\vayun-mcp.exe` with the same arguments, including

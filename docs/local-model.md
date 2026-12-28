@@ -2,9 +2,13 @@
 
 # The local model (`locate`, `watch_and_click`)
 
+The Windows app and the other systems use different programs for this. The first three sections are about the
+Windows app: a Rust implementation on the CPU, off by default. The rest, from
+[Compatibility runtime](#compatibility-runtime) on, is about the Python bridge that the macOS and Linux apps use.
+
 ## Read-only search in the native Windows build
 
-In the isolated `native-runtime` development build, a typed request such as
+In the Windows app (built with `native-runtime`), a typed request such as
 `/locate Notes | Save as` asks for a **possible position only** in one
 foreground window. Use the exact application display name, a single
 separator with spaces and one short description. The user approves
@@ -25,8 +29,6 @@ completion within the 240-second search deadline remain unverified.
   dictation, early start, background input, task policy or Private mode.
   Use a new typed task with no follow-up context. Keep the existing
   `VAYUN_LOCAL_VISUAL_AGENT=1` opt-in and add `VAYUN_NATIVE_LOCATOR=1`.
-  Use only in the development build. The installed compatibility version
-  does not reserve this command.
 - Point `VAYUN_LOCATE_WEIGHTS` at an existing folder of the 11 pinned files
   on a fixed disk. Without it the search checks the pinned snapshot path
   under `HF_HUB_CACHE`, `HF_HOME/hub` or the default user cache. Symlinks,
@@ -71,8 +73,7 @@ image and screen coordinates. The final approval includes one more
 capture immediately before the click. The point expires 15 seconds
 after verification starts. A changed image, even a blinking caret,
 can stop this attempt. There is no retry. The ordinary model, MCP,
-voice and follow-ups cannot request this click. The installed
-compatibility version does not implement this command.
+voice and follow-ups cannot request this click.
 
 ### Repeated clicks in the native Windows build
 
@@ -125,49 +126,42 @@ test in [Benchmarks](benchmarks.md#blue-square-click-benchmark). In everyday tas
 not change them; making everyday tasks use it is planned for a later version.
 
 The bridge never downloads the model. To use it, you need two things: a backend that runs the model (on
-Windows and Linux, PyTorch), and the model's files. Only the local model uses PyTorch, so the steps for both
+Linux, PyTorch), and the model's files. Only the local model uses PyTorch, so the steps for both
 are together below.
 
 ## With the installed app
 
-No installer includes the model's files, and only the macOS app for Apple silicon includes a backend. Add what
-is missing to the runtime that came with the app, not to a checkout's `bridge/.venv`:
+No installer includes the model's files. The macOS app for Apple silicon and the Windows app include a program that
+runs the model. On Linux, add it to the runtime that came with the app, not to a checkout's `bridge/.venv`:
 
 | Installed app | Runtime | Steps |
 | --- | --- | --- |
 | macOS 26.2 or later, Apple silicon (the DMG) | inside the app, with the MLX backend | only [step 2](#2-download-the-files-about-45-gb-at-the-pinned-revision) |
-| Windows (`build-exe.ps1`'s installer, installed for the current user) | `%LOCALAPPDATA%\Vayun\bridge\runtime\python.exe` | PyTorch as below, then step 2 |
+| Windows (`build-exe.ps1`'s installer, installed for the current user) | inside `vayun.exe`, on the CPU | [step 2](#2-download-the-files-about-45-gb-at-the-pinned-revision), then the [Windows opt-ins](#read-only-search-in-the-native-windows-build) |
 | Linux (`build-linux.sh`'s `.deb`) | `/usr/lib/Vayun/bridge/runtime/bin/python3` | PyTorch as below (installed and found without a GPU; not run with an NVIDIA card), then step 2 |
 
-**Windows, with an NVIDIA card.** In PowerShell, with [uv](https://docs.astral.sh/uv/) installed:
+**Windows.** The app holds no Python, so it does not use PyTorch or an NVIDIA card. The Rust search runs on the CPU and
+reads the same 11 pinned files. It wants regular files on a fixed disk, not links: see `VAYUN_LOCATE_WEIGHTS`
+[above](#read-only-search-in-the-native-windows-build). How long it takes on a real machine has not been measured.
+
+If you added PyTorch to an earlier version of the installed app (into `%LOCALAPPDATA%\Vayun\bridge\runtime`), an
+update keeps those packages but removes the Python that ran them, so nothing uses them any more. They were about 4.3 GB.
+Remove them, with what is left of that Python, in PowerShell:
 
 ```powershell
-$py = "$env:LOCALAPPDATA\Vayun\bridge\runtime\python.exe"
-uv pip install --python $py --break-system-packages --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match "torch==2.11.0+cu128" "torchvision==0.26.0+cu128" "transformers==5.27.1" "safetensors==0.8.0"
+Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Vayun\bridge\runtime"
 ```
 
-This is the command that was run on 2026-12-18 on Windows Server 2025 with an NVIDIA A100, into an app installed
-from main `85cf2ce` with `/S`. The app's folder grew from 441 MB to 4.7 GB. With the model's files downloaded as in
-step 2, the installed app offered `locate` and `watch_and_click`, and the model loaded in 20.6 s. `cu128` is the
-CUDA 12.8 build. For another card or driver, take the index URL from pytorch.org and keep `torch` and
-`torchvision` from the same one.
+An app installed elsewhere with `/D=` has its `bridge` folder there instead. The model's files from step 2 stay in the
+Hugging Face cache, and the Rust search can use them.
 
-Uninstalling the app leaves these packages behind (about 4.3 GB): the uninstaller deletes only the files it put
-there, and they are in the app's `bridge` folder. Checked on 2026-12-19 on the same machine. After uninstalling,
-remove them in PowerShell with
+The Windows numbers in [Benchmarks](benchmarks.md) are from an app of December 2026 that still had Python, with
+`torch==2.11.0+cu128`, `torchvision==0.26.0+cu128`, `transformers==5.27.1` and `safetensors==0.8.0` added, on Windows
+Server 2025 with an NVIDIA A100. They do not describe the Rust search.
 
-```powershell
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Vayun\bridge"
-```
-
-The empty `%LOCALAPPDATA%\Vayun` folder stays after that; delete it too if you like. An app installed
-elsewhere with `/D=` has its `bridge` folder there instead.
-
-Installing the app again over them with `/S` kept them on the same day. Not run, read from Tauri's installer: the
-in-app update runs no uninstaller and keeps them; in the installer's window, upgrading with "Uninstall before
-installing" leaves them too. The model's files from step 2 stay as well, in the Hugging Face cache.
-
-**Linux, with an NVIDIA card.** By analogy with Windows:
+**Linux, with an NVIDIA card.** By analogy with an earlier Windows app, where the same versions were run. `cu128` is the
+CUDA 12.8 build. For another card or driver, take the index URL from pytorch.org and keep `torch` and `torchvision`
+from the same one.
 
 ```bash
 sudo uv pip install --python /usr/lib/Vayun/bridge/runtime/bin/python3 --break-system-packages --extra-index-url https://download.pytorch.org/whl/cu128 --index-strategy unsafe-best-match "torch==2.11.0+cu128" "torchvision==0.26.0+cu128" "transformers==5.27.1" "safetensors==0.8.0"
@@ -186,8 +180,8 @@ The runtime is under `/usr`, so this writes files that the package manager does 
 (`sudo rm -rf /usr/lib/Vayun`). An upgrade to a newer version has not been checked. A checkout with
 `bridge/.venv` (step 1) is still the tested way to run the model on Linux.
 
-The PyTorch backend on Linux and Windows still needs the model's files from step 2; step 3 says what the bridge
-checks. The rest of this page applies to the installed app too.
+The PyTorch backend still needs the model's files from step 2; step 3 says what the bridge
+checks. The rest of this page applies to the installed macOS and Linux apps too.
 
 ## 1. Install a backend into the bridge's environment (in a checkout)
 
@@ -210,7 +204,7 @@ torch. A CUDA build of torch on Linux or Windows is several GB more (not measure
 backend in its runtime, and the screen stream helper that `watch_and_click`'s area mode reads frames from
 (below). It does not include the model's files: download them as in step 2, and the installed app finds
 them in the same place. The bundled backend (MLX) is built for macOS
-26.2 or later and has not been run on an older version. The other installers (`--universal`, `build-linux.sh`, `build-exe.ps1`) bundle no
+26.2 or later and has not been run on an older version. The `--universal` and `build-linux.sh` installers bundle no
 backend, so they do not offer `locate` until one is added to their runtime: see
 [With the installed app](#with-the-installed-app).
 
@@ -517,17 +511,17 @@ the window and the point from the click's own code:
 - **Windows gives no idle time by kind of input**: there the area mode reads only the pointer and the left
   button by kind; keys, the wheel and the other buttons are left to the desktop's idle time, so the
   "at most one click" bound does not cover them there.
-- **On Windows only the area mode has run on a real machine** (Windows Server 2025 with an NVIDIA A100, through
+- **On Windows only the area mode of the earlier Python version has run on a real machine** (Windows Server 2025 with an NVIDIA A100, through
   the app, from a checkout and as an installed app, 2026-12-18): the app in front, the pointer and the overlay
   stepping aside worked there. The control mode and Windows text recognition have not been checked on a real
   machine.
-- **Area mode speed on Windows needs the screen stream helper**, built with
-  `scripts/build-screen-stream-win.ps1` (Windows' own C# compiler, nothing to install). It reads the display
-  at the window's place (Windows.Graphics.Capture) into shared memory on this computer; nothing leaves it,
-  and Windows draws its capture border around that display while it runs. Without the helper, or for a
-  window the driver shows scaled down, each click reads the driver's picture (0.2–0.6 s), which mostly
-  stops the area mode as too slow. It gives no "screen unchanged" signal, so a still page is read from the
-  driver too. The Windows installer includes it, and the installed app ran it on the machine above.
+- **Area mode speed on Windows, measured with the earlier Python version, needed the screen stream**: a program that
+  reads the display at the window's place (Windows.Graphics.Capture) into shared memory on this computer. Nothing
+  leaves it, and Windows draws its capture border around that display while it runs. Without it, or for a
+  window the driver shows scaled down, each click read the driver's picture (0.2–0.6 s), which mostly
+  stopped the area mode as too slow. It gave no "screen unchanged" signal, so a still page was read from the
+  driver too. That program was written in C#. It is no longer built or shipped, and the bridge in a Windows checkout has
+  none. The Windows app has its own bounded [repeated clicks](#repeated-clicks-in-the-native-windows-build).
 - **Linux: only with RapidOCR**, under X11 only (no Wayland). Run on one Linux desktop with a GPU (an NVIDIA
   GB10 under Xvfb and openbox, not a desktop someone sits at): see "The area mode's checks on Linux" below.
   RapidOCR reads a scaled picture, so small text may be missed where macOS Vision reads it, and it adds its
@@ -548,7 +542,7 @@ the window and the point from the click's own code:
 | Platform | Control mode | Area mode |
 | --- | --- | --- |
 | macOS | On | On |
-| Windows | On where the idle time can be read; not yet checked on a Windows machine | Offered where the app in front and the pointer can be read, with the screen stream helper; run through the app on one machine (Windows Server 2025, NVIDIA A100), also as an installed app |
+| Windows | Not in the app since it holds no Python: see [Repeated clicks in the native Windows build](#repeated-clicks-in-the-native-windows-build) | The same. The earlier Python version ran it on one machine (Windows Server 2025, NVIDIA A100) |
 | Linux (X11) | On with the `local-ocr` extra | Offered with the `local-ocr` extra, the app in front and the input by kind; run on one GPU machine under Xvfb, with the screen stream |
 
 ### The screen stream (macOS)
