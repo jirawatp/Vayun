@@ -23,7 +23,8 @@ const VERIFY: &str = "Run --doctor without VAYUN_NATIVE_DOCTOR to check runtime 
 const CLOUD_VOICE: &str = "Cloud voice: keys and speech models were not checked. It needs two models on this computer, the speech detector and the recognizer of spoken commands. Voice setup in Settings downloads both.";
 const INVALID_MODEL: &str = "Choose a valid provider and model in Settings → Models.";
 const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or set VAYUN_API_BASE.";
-const BAD_ADDRESS: &str = "Check the custom model server address. Use HTTPS outside this computer.";
+const BAD_ADDRESS: &str =
+    "Check the custom model server address. It starts with http:// or https:// and has no user name, password, ? or #.";
 
 #[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) fn selected(dir: &Path, value: Option<&OsStr>) -> bool {
@@ -66,8 +67,10 @@ pub(super) fn verify_driver(dir: &Path) -> bool {
 pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let problem = profile_problem(&input, |key| std::env::var_os(key));
     let proxy = proxy_line(&input);
+    let open = open_line(&input);
     let evidence = Evidence::Native(package::native_files(dir), problem);
     let mut rows = evaluate(input, evidence, ping::send);
+    rows.extend(open);
     rows.extend(proxy);
     if let Some(detail) = crate::native_agent::locator::diagnostic() {
         if let Some(local) = rows.iter_mut().find(|row| row.name == "local_model") {
@@ -76,6 +79,21 @@ pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
         }
     }
     rows
+}
+
+/// The person's own model server is on another computer and gets everything unencrypted. Its address is not told.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+fn open_line(input: &Inputs<'_>) -> Option<Line> {
+    use crate::decision::{task_server, Reach};
+    let address = input.address.filter(|_| input.model.provider == "custom")?;
+    (task_server(address.trim())? == Reach::Open).then(|| {
+        line(
+            "model_address",
+            Status::Warn,
+            "Model server: its address is plain http on another computer. The key, requests and pictures cross the network unencrypted, and others on it can read and change them.".into(),
+            Some("Use an https:// address, or a server on this PC.".into()),
+        )
+    })
 }
 
 /// A proxy that hosted traffic passes, if one is set. Only where it is set is told, never its address or login.
@@ -418,6 +436,37 @@ mod tests {
         let told = row("openai/offline", None).unwrap();
         assert_eq!(told.status, Status::Warn);
         assert!(told.text.contains("setup script") && told.fix.unwrap().contains("HTTPS_PROXY"));
+    }
+
+    #[test]
+    fn an_unencrypted_model_server_is_named_without_its_address() {
+        let row = |model: &str, address| {
+            open_line(&Inputs {
+                model: &ModelRef::parse(model).unwrap(),
+                address,
+                key: Some(("synthetic-key", KeySource::Keychain)),
+                policy: None,
+                ping: false,
+            })
+        };
+        let told = row("custom/offline", Some(" http://models.test:8000/v1 ")).unwrap();
+        assert_eq!((told.name, told.status), ("model_address", Status::Warn));
+        for part in ["key", "requests", "pictures", "unencrypted"] {
+            assert!(told.text.contains(part), "{part}");
+        }
+        for private in ["models.test", "8000", "synthetic"] {
+            assert!(!format!("{told:?}").contains(private));
+        }
+        for (model, address) in [
+            ("custom/offline", Some("https://models.test/v1")),
+            ("custom/offline", Some("http://127.0.0.1:8000/v1")),
+            ("custom/offline", Some("http://user@models.test/v1")),
+            ("custom/offline", None),
+            // The address belongs to Custom alone.
+            ("openai/offline", Some("http://models.test:8000/v1")),
+        ] {
+            assert_eq!(row(model, address), None, "{model} {address:?}");
+        }
     }
 
     #[cfg(all(windows, target_arch = "x86_64", not(feature = "native-runtime")))]

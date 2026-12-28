@@ -34,10 +34,10 @@ pub(super) fn target<'a>(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or(NO_ADDRESS)?;
-            // Reuse the pre-normalization checks against userinfo, fragments,
-            // numeric aliases, encoded paths and cleartext outside loopback.
-            let id = super::task_model_id(&model.model).ok_or(INVALID_MODEL)?;
-            crate::decision::validate("custom", base, id).map_err(|_| BAD_ADDRESS)?;
+            super::task_model_id(&model.model).ok_or(INVALID_MODEL)?;
+            // The same rule as for a task: userinfo, fragments, numeric
+            // aliases and encoded paths are refused before normalization.
+            crate::decision::task_server(base).ok_or(BAD_ADDRESS)?;
             base
         }
         None => return Err(BAD_ADDRESS),
@@ -61,7 +61,11 @@ pub(super) fn target<'a>(
         "chat/completions"
     };
     let endpoint = Url::parse(&format!("{}/{route}", base.trim_end_matches('/'))).map_err(|_| BAD_ADDRESS)?;
-    if endpoint.scheme() != "https" && !matches!(endpoint.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+    // Plain http leaves this computer only for a server of the person's own.
+    if provider.address.is_some()
+        && endpoint.scheme() != "https"
+        && !matches!(endpoint.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+    {
         return Err(BAD_ADDRESS);
     }
     Ok(Some(Target {
@@ -194,7 +198,7 @@ mod tests {
     fn custom_pings_check_the_address_before_normalization() {
         let model = ModelRef::parse("custom/offline").unwrap();
         for base in [
-            "http://example.invalid/v1",
+            "http://guest@example.invalid/v1",
             "http://127.1/v1",
             "https://guest@example.invalid/v1",
             "https://example.invalid/../v1",
@@ -211,6 +215,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(local.endpoint.as_str(), "http://127.0.0.1:8100/v1/chat/completions");
+        // A task may use such a server, so the check asks it too. `open_line` says what that exposes.
+        let open = target(&model, Some("http://example.invalid:8000/v1"), Some("synthetic"), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            open.endpoint.as_str(),
+            "http://example.invalid:8000/v1/chat/completions"
+        );
+        assert_eq!(open.key, Some("synthetic"));
     }
 
     #[test]

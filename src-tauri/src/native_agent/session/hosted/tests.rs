@@ -122,11 +122,9 @@ fn each_mode_says_what_it_sends_where_and_to_whom() {
                 assert!(question.contains(part), "{part}: {question}");
             }
             assert_eq!(question.contains("No screenshots"), mode != Mode::Dry);
-            assert_eq!(question.contains("Vayun sends no key"), link.contains("without"));
-            assert_eq!(
-                question.contains("VAYUN_API_KEY"),
-                model.starts_with("custom") && !link.contains("without")
-            );
+            assert_eq!(question.contains("VAYUN_API_KEY"), model.starts_with("custom"));
+            let open = "the key, this request and any picture cross the network unencrypted";
+            assert_eq!(question.contains(open), link.contains("without"), "{question}");
             // Neither the task nor a path of the address is repeated.
             assert!(!question.contains("Export") && !question.contains("/v1"));
             assert!(!e.has_driver());

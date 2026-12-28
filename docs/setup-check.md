@@ -38,8 +38,9 @@ account, so the check sends it only when asked.
 On packaged Windows the app checks the installed provider catalogue before
 a full runtime check. A missing or mismatched file prevents the model
 request. The app uses the selected task provider and its key directly.
-It does not follow redirects. Custom servers need
-HTTPS except on loopback. A successful reply says nothing about the
+It does not follow redirects. A custom server on another computer may use
+plain HTTP. A `model_address` line then warns that the key, requests and
+pictures cross the network unencrypted. A successful reply says nothing about the
 separate Decision Model key or Cloud Handoff. The Windows app has no
 Python to load. Its `agent_runtime` line covers the files the installer
 put there: the provider list, the two Rust libraries and the two pinned
@@ -60,7 +61,7 @@ agents: `{"healthy":false,"checks":[{"name":"model_key","status":"missing","text
 has a stable `name` to match on, a `status` (`ok`, `missing` or `warn`), its `text`, and a `fix` (or `null` when
 there is nothing to do). The names are `accessibility_permission` and `screen_recording_permission` on macOS
 (or `permissions` when they cannot be checked), `desktop_session` on Linux, and `model`, `model_key`,
-`agent_runtime`, `local_model`, `proxy` on Windows if one is set and, with `--ping`, `model_reply`. The exit code is the same as the text report's, and key values
+`agent_runtime`, `local_model`, `model_address` on Windows for a custom server without encryption, `proxy` on Windows if one is set and, with `--ping`, `model_reply`. The exit code is the same as the text report's, and key values
 are never printed. `--json` and `--ping` combine: `--doctor --ping --json`.
 
 | Installed from | Command |

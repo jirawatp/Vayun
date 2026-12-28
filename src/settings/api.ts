@@ -94,6 +94,8 @@ export interface KeyStatus {
   source: "environment" | "keychain" | null;
   /** Whether VAYUN_API_BASE gives an address for a provider without one of its own. */
   addressFound: boolean;
+  /** Whether that address is plain http on another computer. */
+  addressOpen?: boolean;
 }
 
 /** Whether a realtime model can be picked (`brain_status`, src-tauri/src/brain.rs): variable names only, never a value. */

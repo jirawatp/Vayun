@@ -198,6 +198,48 @@ fn reject_ambiguous_or_unsafe_urls() {
 }
 
 #[test]
+fn only_a_task_server_may_be_plain_http_on_another_computer() {
+    for (raw, reach) in [
+        ("https://models.example.test/v1", Reach::Secure),
+        ("https://localhost:8443/v1", Reach::Secure),
+        ("http://localhost:8000/v1", Reach::ThisPc),
+        ("http://127.0.0.1:8000/v1", Reach::ThisPc),
+        ("http://[::1]:8000/v1", Reach::ThisPc),
+    ] {
+        assert_eq!(task_server(raw), Some(reach), "{raw}");
+        assert!(validate("custom", raw, "example").is_ok(), "{raw}");
+    }
+    for raw in [
+        "http://models.example.test:8000/v1",
+        "http://192.168.1.20:8000/v1",
+        "http://studio.local/v1",
+        "http://localhost.other.test/v1",
+        "http://127.0.0.2/v1",
+    ] {
+        assert_eq!(task_server(raw), Some(Reach::Open), "{raw}");
+        assert!(validate("custom", raw, "example").is_err(), "a Decision Model: {raw}");
+    }
+    // The spelling is held to the same rules on every road.
+    for raw in [
+        "http://127.1/v1",
+        "http://2130706433/v1",
+        "http://localhost./v1",
+        "http://user@models.example.test/v1",
+        "http://user:pw@models.example.test/v1",
+        "http://models.example.test/v1?key=a",
+        "http://models.example.test/v1#a",
+        "http://models.example.test/%2e%2e/v1",
+        "http://models.example.test:0/v1",
+        "HTTP://models.example.test/v1",
+        "ftp://models.example.test/v1",
+        "models.example.test/v1",
+        "",
+    ] {
+        assert_eq!(task_server(raw), None, "{raw}");
+    }
+}
+
+#[test]
 fn only_literal_plain_loopback_is_keyless() {
     let vault = Vault::default();
     for raw in [

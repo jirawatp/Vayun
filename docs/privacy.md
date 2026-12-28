@@ -341,9 +341,12 @@ cannot work in background windows. This adds no destination, permission, key or 
 **A server of your own** gets the requests at the exact address from
 **Settings → Models**, or from `VAYUN_API_BASE` in your shell. The question
 shows its name and port. `VAYUN_API_KEY` is optional and goes to that address
-only, over https or to this PC. Vayun refuses to send it over plain http to
-another computer. Without a key such a server can be used, and the question
-says that the request travels without encryption. Redirects are off. A new address, model or key ends a running task and its approval.
+only. If the address is plain http on another computer, the key, every request
+and every picture cross the network unencrypted, and others on it can read and
+change them. The first question of every task and Settings say so, and
+`--doctor` adds a line. Someone who changes an answer can steer the task, but
+cannot answer a question for you. No other provider and no Decision Model can
+be used over plain http on another computer. Redirects are off. A new address, model or key ends a running task and its approval.
 
 #### A proxy between this PC and a hosted service
 

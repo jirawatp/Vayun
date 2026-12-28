@@ -230,7 +230,11 @@ impl Recipient {
     pub(super) fn key_note(&self) -> &'static str {
         match self.reach {
             _ if self.metered => "",
-            cloud::Reach::Open => " Vayun sends no key there.",
+            cloud::Reach::Open => {
+                " If you set VAYUN_API_KEY, it goes to this address only. The address is plain http on another \
+                 computer: the key, this request and any picture cross the network unencrypted, and others on it \
+                 can read and change them."
+            }
             _ => " If you set VAYUN_API_KEY, it goes to this address only.",
         }
     }
