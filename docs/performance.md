@@ -25,6 +25,11 @@ apply to the complete process tree. When the test harness changes, repeat
 the same workload for both versions with the same pacing. Use the original
 phase source for the repeat. Preserve the existing data separately.
 
+Every value of the end version must be better than the same value of the
+original version, for every workload on its own. As good as before is not
+enough. The one exception is a value that cannot get better, such as zero
+external requests. It must then be equal, and the report names it.
+
 The [Rust checker](../native/phase-check/README.md) pins the Phase 1
 [Drive](../qa/drive/70aabdfa.json), [Handoff](../qa/handoff/70aabdfa.json)
 and [Decision](../qa/decision/70aabdfa.json) reports. Each covers five
