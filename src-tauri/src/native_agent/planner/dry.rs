@@ -8,7 +8,7 @@ Return exactly one JSON object without Markdown, code or tools.
 For a text-only answer or a blocked request use {"done":"brief answer or limitation in the user's language"}.
 For desktop work propose 1 to 16 steps in {"plan":[{"version":1,"kind":"read","app":"Notes"},{"version":1,"kind":"click","app":"Notes","x":20,"y":10}]}.
 Every step needs version 1, an exact app name and a kind. Read needs no extra fields. For click, double_click, right_click, scroll or drag use nonnegative integer x and y relative to the app. Positions are illustrative only. For drag add a distinct end_x,end_y. Scroll requires direction (up, down, left or right) and optional pages greater than 0 and at most 10.
-For type use text with a short placeholder instead of private content. For key use text with one key or Ctrl/Shift shortcut. Each text is one line of at most 200 UTF-16 units. Never request or include secrets, screenshots, element IDs, labels, approvals or other fields. Never propose interacting with a security or permission challenge."#;
+For type use text with a short placeholder instead of private content. For key use text with one key or shortcut. Open starts an app and activate brings one to the front. Both need no extra fields. Wait needs seconds up to 10. Each text is one line of at most 200 UTF-16 units. Never request or include secrets, screenshots, element IDs, labels, approvals or other fields. Never propose interacting with a security or permission challenge."#;
 
 fn directional_override(text: &str) -> bool {
     text.chars()
@@ -18,6 +18,9 @@ fn directional_override(text: &str) -> bool {
 fn title(action: &Value) -> Option<&'static str> {
     if !(valid_action(action) || visual::gesture(action)) {
         return None;
+    }
+    if action["kind"] == "list_apps" {
+        return Some("Preview listing the running apps");
     }
     let app = action["app"].as_str()?;
     if app.trim() != app || directional_override(app) || action["text"].as_str().is_some_and(directional_override) {
@@ -31,6 +34,10 @@ fn title(action: &Value) -> Option<&'static str> {
         "double_click" => "Preview a double-click",
         "right_click" => "Preview a right-click",
         "type" => "Preview typing in the focused field",
+        "paste" => "Preview pasting into the focused field",
+        "open" if Desktop::supports(action) => "Preview opening an app",
+        "activate" if Desktop::supports(action) => "Preview bringing an app to the front",
+        "wait" => "Preview waiting for the app",
         "key" if Desktop::supports(action) => "Preview a key press or shortcut",
         "drag" => "Preview dragging within the window",
         "scroll" => match action["direction"].as_str()? {
@@ -167,10 +174,18 @@ mod tests {
             json!({"version":1,"kind":"click","app":"A","x":4}),
             json!({"version":1,"kind":"click","app":"A","x":-1,"y":1}),
             json!({"version":1,"kind":"click","app":"A","x":2147483648_u64,"y":1}),
-            json!({"version":1,"kind":"type","app":"A","text":"😃".repeat(101)}),
-            json!({"version":1,"kind":"type","app":"A","text":"two\nlines"}),
+            json!({"version":1,"kind":"type","app":"A","text":"😃".repeat(1001)}),
+            json!({"version":1,"kind":"type","app":"A","text":"two\tfields"}),
+            json!({"version":1,"kind":"key","app":"A","text":"two\nlines"}),
             json!({"version":1,"kind":"key","app":"A","text":"ctrl+ctrl+r"}),
-            json!({"version":1,"kind":"key","app":"A","text":"escape"}),
+            json!({"version":1,"kind":"key","app":"A","text":"escape now"}),
+            json!({"version":1,"kind":"key","app":"A","text":"ctrl+alt+Delete"}),
+            json!({"version":1,"kind":"open","app":"C:\\Tools\\a.exe"}),
+            json!({"version":1,"kind":"open","app":"https://example.com"}),
+            json!({"version":1,"kind":"open","app":"A","text":"--flag"}),
+            json!({"version":1,"kind":"activate","app":"A","then":{"version":1,"kind":"read","app":"A"}}),
+            json!({"version":1,"kind":"wait","app":"A","seconds":11}),
+            json!({"version":1,"kind":"list_apps","app":"A"}),
             json!({"version":1,"kind":"point","app":"A","x":4,"y":1}),
             json!({"version":1,"kind":"drag","app":"A","x":1,"y":2,"end_x":1,"end_y":2}),
             json!({"version":1,"kind":"scroll","app":"A","x":1,"y":2,"direction":"up","pages":11}),

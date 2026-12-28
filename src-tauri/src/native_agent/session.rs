@@ -16,6 +16,7 @@ mod locator;
 mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_drive_tests;
+mod reach;
 mod review;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod scrubbed;
@@ -99,6 +100,9 @@ const LIMIT: usize = 4096;
 const FRESH: Duration = Duration::from_secs(15);
 const EXPIRED: &str = "The observation expired. Read the foreground window again.";
 const INVALID: &str = "Unsupported native action. No input was sent.";
+const UNSENT: &str = "No input was sent.";
+const LONG: &str =
+    "This text is too long to show in full in one question. Send it in shorter parts. No input was sent.";
 const RESTRICTED: &str = if cfg!(all(windows, feature = "native-runtime")) {
     "This task or setting is unavailable in the native Windows build. No action was sent."
 } else {
@@ -159,6 +163,8 @@ struct Task {
     review: Option<Box<review::Review>>,
     seen: HashSet<String>,
     paused: bool,
+    // This read already followed a step that brought its window forward.
+    reached: bool,
     waiting: Option<Prompt>,
     observation: Option<(String, Instant)>,
 }
@@ -177,6 +183,7 @@ impl Task {
             review: None,
             seen: HashSet::new(),
             paused: false,
+            reached: false,
             waiting: None,
             observation: None,
         }
@@ -249,6 +256,8 @@ pub(super) struct Engine<F> {
     pub(super) locator_watch: bool,
     #[cfg(test)]
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
+    // Only the worker of the app has someone to ask about Esc and the bar.
+    pub(super) aside: Option<super::aside::Aside>,
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -320,6 +329,7 @@ impl<F: Fn(String)> Engine<F> {
             locator_watch: false,
             #[cfg(test)]
             dry_response: None,
+            aside: None,
             captures: None,
             #[cfg(all(windows, feature = "native-runtime"))]
             voice: Default::default(),
@@ -1804,12 +1814,17 @@ impl<F: Fn(String)> Engine<F> {
         if !self.within_scope(&data) {
             return self.refuse(task, id.as_deref(), private_drive::REFUSAL);
         }
-        let Some(code) = action::render(&data) else {
+        let Some(code) = action::describe(&data) else {
             return self.refuse(task, id.as_deref(), INVALID);
         };
         let kind = data["kind"].as_str().unwrap_or("");
-        if !Desktop::supports(&data)
-            || code.len() > 4096
+        if !Desktop::supports(&data) {
+            return self.refuse(task, id.as_deref(), Self::unsupported(&data));
+        }
+        if code.len() > 4096 && matches!(kind, "type" | "paste") {
+            return self.refuse(task, id.as_deref(), LONG);
+        }
+        if code.len() > 4096
             || code
                 .chars()
                 .any(|c| matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
@@ -1819,6 +1834,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         let read = matches!(kind, READ | LIST);
         if !read
+            && !reach::free(kind)
             && (task.mode == "act" || self.preview_only())
             && !Self::fresh(task, data["app"].as_str().unwrap_or(""))
         {
@@ -1862,6 +1878,18 @@ impl<F: Fn(String)> Engine<F> {
             self.preview(task, id.as_deref(), &format!("{title}{location}"));
             return true;
         }
+        if kind == reach::WAIT {
+            // It captures, sends and changes nothing. A stop ends it at once.
+            let title = format!("Foreground window · {code}");
+            let op = Operation {
+                stream: None,
+                id,
+                data,
+                title,
+                code,
+            };
+            return self.execute(task, op, cancelled);
+        }
         let title = if self.background_read || self.background_planner() {
             format!("Background window · {kind}")
         } else {
@@ -1894,16 +1922,10 @@ impl<F: Fn(String)> Engine<F> {
                 return self.refuse(task, None, INVALID);
             };
             prompt
-        } else if kind == LIST {
-            "Share the foreground app name with the MCP client?".into()
+        } else if let Some(prompt) = self.reach_question(task, &data) {
+            prompt
         } else if read && task.drive() {
-            let share = match data["view"].as_str() {
-                Some("tree") => "text recognized locally from the window image",
-                Some("both") | None if data.get("app").is_some() => {
-                    "the window image and text recognized locally from it"
-                }
-                _ => "the window image",
-            };
+            let share = reach::shared(&data);
             if background_drive::editor(&self.invocation) && data["view"] != "tree" {
                 format!("Capture one window of {target} even if covered? Share {share} with the MCP client. Locally check whether an enabled text box already has focus, its position and whether it masks passwords. No input will be sent.")
             } else if self.background_read {
@@ -1962,13 +1984,15 @@ impl<F: Fn(String)> Engine<F> {
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
             let (sensitive_point, unknown) = Desktop::at_point(self.desktop.as_ref(), &data);
-            let warning = caution(step, &code, sensitive_label || sensitive_point);
-            format!("{warning}Allow this one action on the observed window? {code}{location}{unknown}")
+            let (risky, notes) = reach::details(&data);
+            let warning = caution(step, &code, sensitive_label || sensitive_point || risky);
+            format!("{warning}Allow this one action on the observed window? {code}{location}{unknown}{notes}")
         };
         // Match the private form's byte limit after adding the prompt. The
         // action parser separately limits the input in UTF-16 code units.
         if question.len() > 4096 {
-            return self.refuse(task, id.as_deref(), INVALID);
+            let long = matches!(kind, "type" | "paste");
+            return self.refuse(task, id.as_deref(), if long { LONG } else { INVALID });
         }
         self.confirmation(
             task,
@@ -2022,7 +2046,8 @@ impl<F: Fn(String)> Engine<F> {
                 return self.refuse(task, id, reason);
             }
         }
-        if !self.fake && !read && (self.preview_only() || task.mode != "act" || !Self::fresh(task, target)) {
+        let free = reach::free(op.data["kind"].as_str().unwrap_or(""));
+        if !self.fake && !read && (self.preview_only() || task.mode != "act" || !(free || Self::fresh(task, target))) {
             return self.refuse(task, id, EXPIRED);
         }
         // Enforce the background planner's one-edit promise again at the
@@ -2065,9 +2090,14 @@ impl<F: Fn(String)> Engine<F> {
             // Only wait out our own overlay. The desktop must still verify
             // the named foreground window and recheck all evidence for inputs.
             if !self.background_planner() {
-                if let Err(reason) = Desktop::wait_for_bar(cancelled) {
-                    return self.refuse(task, id, reason);
+                if let Some(keep) = self.after_bar(task, &op, cancelled) {
+                    return keep;
                 }
+            }
+        }
+        if !self.fake {
+            if let Some(keep) = self.reach(task, &op, cancelled) {
+                return keep;
             }
         }
         if self.visual() {
@@ -2101,6 +2131,9 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 let (caption, image) = match observed {
                     Ok(result) => result,
+                    Err(reason) if super::desktop::behind(reason) && self.can_reach(task, &op.data) => {
+                        return self.ask_front(task, op.id.clone(), &op.data, cancelled);
+                    }
                     Err(reason) => return self.refuse(task, id, reason),
                 };
                 task.observation = Some((target.to_owned(), Instant::now()));
@@ -2108,6 +2141,17 @@ impl<F: Fn(String)> Engine<F> {
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
             }
         }
+        if !self.background_read && !self.background_planner() {
+            if let Some(keep) = self.after_bar(task, &op, cancelled) {
+                return keep;
+            }
+        }
+        // Esc or the bar's clicks go to the app for this one step. Dropping
+        // `aside` gives them back, also on every early return below.
+        let aside = match self.borrow(task, &op.data, cancelled) {
+            Ok(aside) => aside,
+            Err(reason) => return self.refuse(task, id, reason),
+        };
         let result = if self.background_planner() {
             let Some(driver) = self.desktop.as_mut() else {
                 return self.refuse(task, id, EXPIRED);
@@ -2135,9 +2179,6 @@ impl<F: Fn(String)> Engine<F> {
             let Some(shared) = scope else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
-            if self.scoped_drive && Desktop::wait_for_bar(cancelled).is_err() {
-                return self.refuse(task, id, INTERRUPTED);
-            }
             let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
             driver.perform_private(shared, &op.data, cancelled)
         } else if self.fake {
@@ -2152,6 +2193,7 @@ impl<F: Fn(String)> Engine<F> {
                 cancelled,
             )
         };
+        drop(aside);
         if interrupted(cancelled) {
             return self.interrupted_result(task, id);
         }
@@ -2160,6 +2202,13 @@ impl<F: Fn(String)> Engine<F> {
         }
         let mut content = match result {
             Ok(content) => content,
+            Err(reason) if read && super::desktop::behind(reason) && self.can_reach(task, &op.data) => {
+                return self.ask_front(task, op.id.clone(), &op.data, cancelled);
+            }
+            // Nothing was captured or sent, so a client can go on after it.
+            Err(reason) if task.drive() && (super::desktop::behind(reason) || reason.ends_with(UNSENT)) => {
+                return self.refuse(task, id, reason);
+            }
             Err(reason) => {
                 self.reply(id, "failed", reason, vec![]);
                 self.end(task, reason);
@@ -2203,7 +2252,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             // Drop any unused image block before the next model round trip.
             drop(content);
-            if self.visual() && !read {
+            if self.visual() && !read && !self.left_window(&op.data) {
                 return self.verify_input(task, &feedback, target, cancelled);
             }
             self.plan(task, Some(&feedback), None, cancelled)

@@ -92,6 +92,10 @@ mod tests {
             json!({"version":1,"kind":"right_click","app":"Notes","x":12,"y":18}),
             json!({"version":1,"kind":"type","app":"Notes","text":"ข้อความตัวอย่าง"}),
             json!({"version":1,"kind":"key","app":"Notes","text":"tab"}),
+            json!({"version":1,"kind":"open","app":"Notes"}),
+            json!({"version":1,"kind":"activate","app":"Notes"}),
+            json!({"version":1,"kind":"wait","app":"Notes","seconds":2}),
+            json!({"version":1,"kind":"paste","app":"Notes","text":"one\ntwo"}),
             json!({"version":1,"kind":"drag","app":"Notes","x":12,"y":18,"end_x":42,"end_y":30}),
             json!({"version":1,"kind":"scroll","app":"Notes","x":12,"y":18,"direction":"down","pages":0.5}),
         ] {

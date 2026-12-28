@@ -438,7 +438,17 @@ fn background_reads(
 fn directed_background_enabled() -> bool {
     cfg!(all(windows, feature = "native-runtime"))
         && std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ").is_none()
-        && std::env::var_os("VAYUN_NATIVE_BACKGROUND_INPUT").is_some_and(|v| v == "1")
+        && background_part("VAYUN_NATIVE_BACKGROUND_INPUT").is_some()
+}
+
+// The saved Background input preference turns on clicks, scrolls, drags and
+// edits together. A launcher can still take one part out with any value but 1.
+fn background_part(name: &str) -> Option<std::ffi::OsString> {
+    unless_off(std::env::var_os(name))
+}
+
+fn unless_off(value: Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    value.or_else(|| Some("1".into())).filter(|value| value == "1")
 }
 
 fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
@@ -468,7 +478,7 @@ fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
         &settings, demo, policy, silent_mcp, background.as_deref(),
     ) {
         let dir = bridge_dir(app.path().resource_dir().ok());
-        return Some(if directed && std::env::var_os("VAYUN_NATIVE_BACKGROUND_EDITOR").is_some_and(|v| v == "1") {
+        return Some(if directed && background_part("VAYUN_NATIVE_BACKGROUND_EDITOR").is_some() {
             crate::native_agent::background_drive::editor_launch(&dir)
         } else if directed {
             crate::native_agent::background_drive::directed_launch(&dir)
@@ -3586,6 +3596,15 @@ mod tests {
         ] {
             assert_eq!(foreground_profile(excluded.clone(), || panic!("not a candidate")), excluded);
             assert!(!foreground_drive(&excluded, false, false));
+        }
+    }
+
+    #[test]
+    fn a_launcher_can_take_one_part_out_of_background_input() {
+        assert_eq!(unless_off(None), Some("1".into()));
+        assert_eq!(unless_off(Some("1".into())), Some("1".into()));
+        for off in ["0", "", "true", " 1"] {
+            assert_eq!(unless_off(Some(off.into())), None);
         }
     }
 

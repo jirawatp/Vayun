@@ -874,7 +874,7 @@ fn drive_validates_data_and_requires_a_new_observation_before_input() {
         "computer.read(); computer.click(at=(1, 1))",
         "computer.click(at=(2, 2))",
         "computer.app('A').element(7).click()",
-        "computer.app('A').read(view='tree')",
+        "computer.read(view='tree')",
     ]
     .iter()
     .enumerate()
@@ -987,7 +987,7 @@ fn visual_plan_reads_and_foreground_listing_have_distinct_consent() {
         ),
         ("both", r#"computer.app("Display").read(view="both")"#, "image and text"),
         ("image", r#"computer.app("Display").read(view="image")"#, "window image"),
-        ("list", "computer.list_apps()", "foreground app name"),
+        ("list", "computer.list_apps()", "names of all running apps"),
     ] {
         let mut request = step(id, code);
         request["risky"] = json!(false);

@@ -147,10 +147,15 @@ impl<F: Fn(String)> Engine<F> {
                         self.end(&mut task, INTERRUPTED);
                         return;
                     }
-                    if candidate
-                        .click(cancel, until, |image| search.position(&request, image, cancel, until))
-                        .is_err()
-                    {
+                    // Only while this click is under way does the bar let it pass.
+                    let Ok(aside) = self.borrow(&task, &json!({"kind":"click"}), cancel) else {
+                        self.end(&mut task, INTERRUPTED);
+                        return;
+                    };
+                    let clicked =
+                        candidate.click(cancel, until, |image| search.position(&request, image, cancel, until));
+                    drop(aside);
+                    if clicked.is_err() {
                         let reason = format!(
                             "Stopped after {} confirmed clicks. A match or dispatch could not be verified. \
                             Check the window before continuing. No retry.",

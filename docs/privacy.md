@@ -212,9 +212,9 @@ can capture a covered window. A silent MCP client can receive approved images
 or OCR. A local Background task can send an approved image to Ollama or LM
 Studio, whose server may retain or forward it. The two routes have distinct
 permissions. MCP accepts left, right and double left clicks, anchored
-scrolls and drags within the named window. The local planner accepts
-a single left click by default. An additional opt-in lets it also propose
-the other listed gestures. Each gesture requires a new prompt. The driver may
+scrolls and drags within the named window. The local planner accepts the
+same gestures. Both follow the saved Background input preference. Each
+gesture requires a new prompt. The driver may
 send a local pointer position and display a temporary takeover panel
 during a drag. Rust checks the enabled client area, process, window
 class and geometry of each recipient in memory using Win32. Two local
@@ -223,8 +223,7 @@ is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
 
-An optional multi-edit profile on the local bar or on Handoff allows
-up to three different edits, each with its own approval and new images.
+The local bar and Handoff allow up to three different edits per task, each with its own approval and new images.
 It keeps temporary fingerprints of proposed edits in task memory to
 prevent repeats. Images may reveal what was typed.
 
@@ -232,14 +231,14 @@ The separate [background Handoff](rust-migration.md#background-handoff-on-window
 experiment lets a keyless Ollama or LM Studio model plan a new MCP task.
 The local service can receive the goal, recent actions and the latest
 approved image, including text in a covered window. It may retain or
-forward them. The optional editor removes the input value, key and raw
+forward them. The editor removes the input value, key and raw
 receipt from the recent action history. Images and the summary can still
 reveal them. The requesting MCP client receives the resulting summary.
 Model, image and input questions stay in Vayun. The client gets no image,
 local question, saved notes or form answer through this route. No new
 file or network destination is required.
 
-The optional background editor profile for silent MCP Drive checks
+The background editor for silent MCP Drive checks
 whether a standard text field already has focus during an approved
 image read. Its local checks include the focused control and parent
 windows, process and thread identifiers, the foreground focus, cursor,
@@ -251,9 +250,9 @@ Windows messages. The client receives dispatch status and whether
 the local verification image changed. It needs separate permission
 to read the window again. These checks add no file or network destination.
 
-The optional [local Background editor](rust-migration.md#local-background-editor-on-windows)
+The [local Background editor](rust-migration.md#local-background-editor-on-windows)
 is separate from the MCP editor. It requires a new local task and local
-approval for model access, for each image and for the single edit.
+approval for model access, for each image and for each edit.
 The model can see the request and images, including text that appears
 after an edit. The server may retain or forward them. The recent action
 history sent to that server omits the proposed input value, key and
@@ -304,6 +303,36 @@ background input on or off ends the current Drive and revokes pending
 replies. The temporary window title stays on the machine.
 The optional `VAYUN_FOREGROUND_PID` constraint further restricts this worker
 to one process. It cannot grant permission.
+
+### App names, opening apps and the clipboard
+
+These steps exist in the Rust Agent on Windows. Each has its own question that
+says who receives what.
+
+- **Running apps.** After you agree, the MCP client or the model you chose gets the
+  names of all running apps. No window titles, paths or process numbers are in the
+  list. A name can still tell something about you. Known key formats are removed.
+  Private mode refuses the request.
+- **Bringing a window forward or opening an app.** Vayun compares the name with the
+  titles, program names and Start menu entries on this PC. These stay here. If
+  several apps match, their program names go to the same reader. If an installed app
+  only has a similar name, up to 8 Start menu names do. The question says this first.
+  In Private mode no other name is returned. The Windows desktop opens the app
+  without arguments. The app then does whatever it does when you open it yourself,
+  which can include going online.
+- **Typing.** Before each part of a text goes into a field, Vayun asks Windows and its
+  accessibility service whether that field hides what is typed. If it does, that part
+  and the rest are not typed. Only that yes or no is read. Where Windows cannot tell,
+  typing goes on and a paste is refused.
+- **Pasting.** A local or cloud planner can propose to paste its text. Vayun copies the
+  current clipboard into memory and puts the text there. It returns the earlier
+  content once the app answers Windows again, usually after about a second and at
+  most after ten. The text is marked so that Windows clipboard history, cloud
+  clipboard and monitors that respect the marks skip it. Another program can still
+  read it in that time. If the clipboard holds something that could not be
+  returned, it stays there and the paste is refused. Nothing is written to disk and
+  the earlier content is not sent anywhere. If Vayun is ended by force during the
+  paste, the earlier content is lost.
 
 A named observation may include the approved window image and numbered
 text lines from the installed Windows OCR engine. A plan's full text read
@@ -405,7 +434,8 @@ typed text, keys, coordinates, app names, a window number, dimensions and
 foreground status. Captures stay local. This planner receives no image,
 OCR output or accessibility tree. It disables proxies, redirects and
 automatic retries. OpenAI requests set `store` to false. Provider policies
-still apply. Stopping cancels local work and cannot recall a request that
+still apply. A list of running app names goes to the provider only after
+its own question. Stopping cancels local work and cannot recall a request that
 has already reached a provider. Only the originating MCP connection gets
 the task summary. Other connections can still observe completion.
 
@@ -497,8 +527,9 @@ app, other apps, and names with different capitalization. The name has to
 match the Windows display name. A process nickname is insufficient.
 The worker checks the current foreground window and driver binding
 before capturing. These local checks can inspect the active window
-title and process identity. No window titles or other apps' directory
-data are returned to the caller. The setting identifies an app by name,
+title and process identity. After a further question they can look for the
+app's window or Start menu entry to bring it forward or open it. No window
+titles or other apps' names are returned to the caller. The setting identifies an app by name,
 not a particular document, publisher or process ID.
 
 After a local approval the calling MCP client can receive the selected

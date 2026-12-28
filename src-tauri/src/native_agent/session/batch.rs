@@ -41,10 +41,11 @@ pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, se
             Some(format!("Capture the foreground window of {app} once and read visible text on this PC to {reason}?{pixels} This check sends no image or recognized text to the model."))
         }
         Some(risky) if data.get("element").is_some() && !location.is_empty() && data["kind"] != READ => {
-            let warning = caution(None, code, sensitive || risky);
+            let (keys, notes) = super::reach::details(data);
+            let warning = caution(None, code, sensitive || risky || keys);
             let reason = planner.pending_reason();
             Some(format!(
-                "{warning}{reason}Allow this one action in the local plan on the observed window? {code}{location}"
+                "{warning}{reason}Allow this one action in the local plan on the observed window? {code}{location}{notes}"
             ))
         }
         _ => None,

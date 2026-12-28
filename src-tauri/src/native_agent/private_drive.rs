@@ -56,7 +56,22 @@ pub(super) fn allowed(app: &str, data: &Value) -> bool {
     data["app"].as_str() == Some(app)
         && matches!(
             data["kind"].as_str(),
-            Some("read" | "click" | "double_click" | "right_click" | "scroll" | "type" | "key" | "drag")
+            Some(
+                "read"
+                    | "click"
+                    | "double_click"
+                    | "right_click"
+                    | "scroll"
+                    | "type"
+                    | "key"
+                    | "drag"
+                    // Not on the wire. A planner or the session proposes these
+                    // for the selected app only.
+                    | "paste"
+                    | "open"
+                    | "activate"
+                    | "wait"
+            )
         )
 }
 

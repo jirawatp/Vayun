@@ -8,7 +8,7 @@ const FLAG: &str = "--background-read";
 const DIRECTED: &str = "--background-directed";
 const EDITOR: &str = "--background-directed-editor";
 pub(super) const DIRECTED_REFUSAL: &str =
-    "Read one named background window first. Approve each click, scroll or drag in that image separately.";
+    "With Background input on, read the image of one named window first. Then send a left, right or double click, scroll or drag in that image, or type one line or press one editing key in its focused text box. No other key, chord or step works here. No input was sent.";
 pub(super) const REFUSAL: &str = "Windows background reads require one named app. This route cannot send input.";
 
 pub(crate) fn launch(dir: &Path) -> Invocation {
@@ -85,7 +85,9 @@ pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
     if !valid(config) {
         return false;
     }
-    allows(action)
+    // Names only, with their own question. No window is captured.
+    *action == serde_json::json!({"version":1,"kind":"list_apps"})
+        || allows(action)
         || (editor(config)
             && action["app"].as_str().is_some_and(private_drive::valid_name)
             && super::desktop::Desktop::supports_editor(action))

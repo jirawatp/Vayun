@@ -4,6 +4,12 @@ use serde_json::{json, Value};
 
 pub(super) fn code(args: &Value) -> Option<String> {
     match (args.get("action"), args.get("code")) {
+        // Windows clients often send CRLF. Both spellings are one line break.
+        (Some(action), None) if action["text"].as_str().is_some_and(|s| s.contains("\r\n")) => {
+            let mut action = action.clone();
+            action["text"] = action["text"].as_str()?.replace("\r\n", "\n").into();
+            render(&action)
+        }
         (Some(action), None) => render(action),
         (None, Some(source)) => render(&Legacy(source.as_str()?).parse()?),
         _ => None,
@@ -19,6 +25,26 @@ fn line(value: &Value, limit: usize) -> Option<&str> {
             .chars()
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
     .then_some(s)
+}
+
+/// The most text for one `type` action, in UTF-16 units.
+pub(crate) const TEXT_LIMIT: usize = 2000;
+// The Python bridge on macOS and Linux keeps one line of up to 200 units.
+const LONG_TEXT: bool = cfg!(any(windows, test));
+
+/// Text for typing. A line break is the only control character.
+pub(crate) fn typed(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= TEXT_LIMIT * 4
+        && text.encode_utf16().count() <= TEXT_LIMIT
+        && !text
+            .chars()
+            .any(|c| (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+/// Steps of a batch keep one line, so each check covers one small input.
+pub(super) fn one_line(text: &Value) -> bool {
+    line(text, 200).is_some()
 }
 
 fn chord(text: &str) -> bool {
@@ -179,9 +205,12 @@ pub(crate) fn render(a: &Value) -> Option<String> {
         }
         "type" | "key" => {
             let text = a.get("text")?;
-            let content = line(text, 200)?;
-            if kind == "key" && !chord(content) {
-                return None;
+            if kind == "key" {
+                if !chord(line(text, 200)?) {
+                    return None;
+                }
+            } else if !(LONG_TEXT && text.as_str().is_some_and(typed)) {
+                line(text, 200)?;
             }
             params.push(text.to_string());
             if kind == "key" {
@@ -220,6 +249,27 @@ pub(crate) fn render(a: &Value) -> Option<String> {
     Some(format!("{target}.{method}({})", params.join(", ")))
 }
 
+/// The operation as the question shows it. Adds the actions that only the
+/// planner in this process proposes. They have no wire or SDK form.
+pub(crate) fn describe(a: &Value) -> Option<String> {
+    let app = || line(&a["app"], 256).filter(|s| !s.trim().is_empty()).map(|_| &a["app"]);
+    Some(match a["kind"].as_str()? {
+        "open" => format!("open {}", app()?),
+        "activate" => format!("bring {} to the front", app()?),
+        "wait" => format!("wait {} s", seconds(a)?),
+        "paste" => {
+            let text = a["text"].as_str().filter(|s| typed(s))?;
+            format!("paste into {}: {}", app()?, Value::from(text))
+        }
+        _ => return render(a),
+    })
+}
+
+/// A wait is short enough to stay inside the task's own time limits.
+pub(crate) fn seconds(a: &Value) -> Option<f64> {
+    a["seconds"].as_f64().filter(|n| *n > 0.0 && *n <= 10.0)
+}
+
 // A bounded, non-recursive grammar for existing clients. No aliases, statements,
 // computed values or trailing tokens. Parse into data even when the input looks canonical.
 struct Legacy<'a>(&'a str);
@@ -240,7 +290,11 @@ impl Legacy<'_> {
                     self.0 = chars.as_str();
                     return Some(Value::String(out));
                 }
-                '\\' => out.push(chars.next().filter(|c| matches!(c, '\\' | '\'' | '"'))?),
+                '\\' => out.push(match chars.next()? {
+                    c @ ('\\' | '\'' | '"') => c,
+                    'n' if LONG_TEXT => '\n',
+                    _ => return None,
+                }),
                 c => out.push(c),
             }
         }
@@ -431,6 +485,20 @@ mod tests {
     }
 
     #[test]
+    fn several_lines_of_text_stay_one_literal() {
+        let expected = r#"computer.app("A").type_text("a\nb\n")"#;
+        for text in ["a\nb\n", "a\r\nb\r\n"] {
+            let action = json!({"version":1,"kind":"type","app":"A","text":text});
+            assert_eq!(code(&json!({"action":action})).as_deref(), Some(expected));
+        }
+        assert_eq!(code(&json!({"code":expected})).as_deref(), Some(expected));
+        assert_eq!(decode(expected).unwrap()["text"], "a\nb\n");
+        let long = json!({"version":1,"kind":"type","text":"ก".repeat(TEXT_LIMIT)});
+        assert!(render(&long).is_some());
+        assert!(!typed("") && !typed(&"ก".repeat(TEXT_LIMIT + 1)));
+    }
+
+    #[test]
     fn reject_python_expressions_trailing_code_and_ambiguous_requests() {
         for source in [
             "computer.click(12, 34)",
@@ -479,8 +547,17 @@ mod tests {
             json!({"version":1,"kind":"key","text":"ctrl+ctrl+a"}),
             json!({"version":1,"kind":"key","text":"alt+unknown"}),
             json!({"version":1,"kind":"key","text":"F25"}),
-            json!({"version":1,"kind":"type","text":"a\nb"}),
-            json!({"version":1,"kind":"type","text":"😀".repeat(101)}),
+            json!({"version":1,"kind":"type","text":"a\tb"}),
+            json!({"version":1,"kind":"type","text":"a\rb"}),
+            json!({"version":1,"kind":"type","text":"a\u{2028}b"}),
+            json!({"version":1,"kind":"type","text":"😀".repeat(1001)}),
+            json!({"version":1,"kind":"key","text":"a\nb"}),
+            json!({"version":1,"kind":"read","app":"a\nb"}),
+            // Native planner actions. A client cannot send them over MCP.
+            json!({"version":1,"kind":"open","app":"A"}),
+            json!({"version":1,"kind":"activate","app":"A"}),
+            json!({"version":1,"kind":"paste","app":"A","text":"x"}),
+            json!({"version":1,"kind":"wait","app":"A","seconds":1}),
         ] {
             assert!(code(&json!({"action":action})).is_none());
         }
