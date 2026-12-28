@@ -411,7 +411,11 @@ Each worker checks cancellation again before using a result.
   credential resolution.
 - The [native Windows voice worker](../src-tauri/src/native_voice/cloud.rs)
   links Gemini Live, OpenAI Realtime, OpenRouter and Qwen to the existing Duplex microphone and
-  speaker. DashScope receives 16 kHz input and returns 24 kHz audio.
+  speaker. The [voice session core](../native/voice-session/src/lib.rs) decides what each sentence
+  does, the same for every provider and without threads, a clock or a device. The worker beside it
+  owns those, one thread for each connection. The core can also hold, change, stop and answer a
+  task ([its side](../src-tauri/src/native_voice/desk.rs)), but no provider may use that yet.
+  DashScope receives 16 kHz input and returns 24 kHz audio.
   Its workspace is pinned across reconnects.
   It uses Silero for speech boundaries and the shared hourly spending
   ledger. An idle personal bar can request audio after the user selects
@@ -454,6 +458,7 @@ paths and missing real-model evidence.
 
 The [Rust ledger](../native/speech/src/budget.rs) handles the rolling
 hour, last charge, reservations and compaction for the Windows build.
+The `native-runtime` app links the speech crate and calls it directly.
 The [session](../bridge/openskydive_bridge/live_voice.py) still obtains
 the provider's usage and applies the configured limit. It reads both
 the total and the previous cost in one snapshot before a new turn.

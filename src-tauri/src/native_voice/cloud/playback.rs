@@ -59,7 +59,8 @@ impl Playback {
         *self = Self::default();
     }
 
-    pub(super) fn playing(&self, now: Instant) -> bool {
+    #[cfg(test)]
+    fn playing(&self, now: Instant) -> bool {
         !self.waiting.is_empty() || self.until.is_some_and(|end| end > now)
     }
 }

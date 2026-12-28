@@ -159,7 +159,7 @@ impl std::fmt::Debug for WinHttpSocket {
     }
 }
 
-/// Create a text/audio voice connection from trusted, local consent only.
+/// Create a voice connection from trusted, local consent only.
 /// The caller supplies a credential resolver for OpenAI after its approval
 /// and Private-mode checks. A command cannot choose a URL or a key source.
 pub fn open_voice(
@@ -190,6 +190,15 @@ fn voice_deadline(consent: Consent, budget: &Budget, options: &Options) -> Resul
     Ok(Instant::now() + options.limits.setup_timeout.min(Duration::from_secs(15)))
 }
 
+/// A picture goes only with a task, idle or running, whose picture it is. The connection asks the same, but only after the
+/// key was read and the service reached.
+fn needs_task(consent: Consent, setup: &Setup) -> Result<(), ConnFault> {
+    if consent.screen && setup.task.is_none() {
+        return Err(ConnFault::Voice(Fault::AudioOnly));
+    }
+    Ok(())
+}
+
 // The selected account is fixed for the life of this worker. The resolver
 // checks the workspace before accessing its key, also on reconnect.
 pub(super) fn open_qwen_voice(
@@ -199,9 +208,7 @@ pub(super) fn open_qwen_voice(
     options: Options,
     resolve: impl FnOnce() -> Option<(Endpoint, Credential)>,
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
-    if consent.screen {
-        return Err(ConnFault::Voice(Fault::NoConsent));
-    }
+    needs_task(consent, &setup)?;
     let deadline = voice_deadline(consent, &budget, &options)?;
     let (endpoint, key) = resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?;
     if !matches!(endpoint.service(), super::realtime::connection::Service::Qwen(_)) {
@@ -212,7 +219,7 @@ pub(super) fn open_qwen_voice(
     VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options)
 }
 
-/// Gemini Live, audio only and always the one model whose prices are known. `model` is what the person's environment
+/// Gemini Live, always the one model whose prices are known. `model` is what the person's environment
 /// names, if anything: another one is refused before a key is read, a socket opened or a word sent.
 pub(super) fn open_gemini_voice(
     model: Option<&str>,
@@ -222,9 +229,7 @@ pub(super) fn open_gemini_voice(
     options: Options,
     resolve: impl FnOnce() -> Option<Credential>,
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
-    if consent.screen {
-        return Err(ConnFault::Voice(Fault::AudioOnly));
-    }
+    needs_task(consent, &setup)?;
     if gemini::model(model).is_none() {
         return Err(ConnFault::Voice(Fault::UnpricedModel));
     }
@@ -236,7 +241,7 @@ pub(super) fn open_gemini_voice(
     VoiceConnection::open_gemini(socket, consent, setup, budget, options)
 }
 
-/// GPT Realtime through OpenRouter, audio only. The same key then has each sentence written down, by [`words`].
+/// GPT Realtime through OpenRouter. The same key then has each sentence written down, by [`words`].
 pub(super) fn open_openrouter_voice(
     consent: Consent,
     setup: Setup,
@@ -244,9 +249,7 @@ pub(super) fn open_openrouter_voice(
     options: Options,
     resolve: impl FnOnce() -> Option<Credential>,
 ) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
-    if consent.screen {
-        return Err(ConnFault::Voice(Fault::AudioOnly));
-    }
+    needs_task(consent, &setup)?;
     let deadline = voice_deadline(consent, &budget, &options)?;
     let key = Arc::new(resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?);
     let socket = connect(&Endpoint::openrouter(), &key, deadline, &|| {
@@ -648,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn qwen_never_checks_the_workspace_without_audio_only_consent_and_a_budget() {
+    fn qwen_never_checks_the_workspace_without_consent_a_task_for_a_picture_and_a_budget() {
         use super::super::realtime::connection::Cancel;
         for (cloud_voice, screen, cap, stopped) in [
             (false, false, 1.0, false),
@@ -677,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn gemini_never_looks_up_a_key_for_another_model_a_shared_screen_or_a_closed_gate() {
+    fn gemini_never_looks_up_a_key_for_another_model_a_picture_of_no_task_or_a_closed_gate() {
         use super::super::realtime::connection::Cancel;
         for (model, cloud_voice, screen, cap, stopped) in [
             (Some("another-model"), true, false, 1.0, false),
@@ -706,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_never_looks_up_a_key_for_a_shared_screen_or_a_closed_gate() {
+    fn openrouter_never_looks_up_a_key_for_a_picture_of_no_task_or_a_closed_gate() {
         use super::super::realtime::connection::Cancel;
         for (cloud_voice, screen, cap, stopped) in [
             (false, false, 1.0, false),
@@ -731,8 +734,52 @@ mod tests {
             assert_eq!(
                 matches!(opened, Err(ConnFault::Voice(Fault::AudioOnly))),
                 screen,
-                "a shared screen is refused as such"
+                "a picture without a task is refused as such"
             );
+        }
+    }
+
+    #[test]
+    fn a_shared_screen_with_a_task_reaches_the_key_only_past_consent_budget_and_cancel() {
+        use super::super::realtime::{connection::Cancel, rules::TaskView};
+        use std::cell::Cell;
+        for (cloud_voice, cap, stopped, asks) in [
+            (true, 1.0, false, true),
+            (false, 1.0, false, false),
+            (true, 0.0, false, false),
+            (true, 1.0, true, false),
+        ] {
+            let consent = Consent {
+                cloud_voice,
+                screen: true,
+            };
+            let setup = || Setup {
+                instructions: String::new(),
+                tools: vec![],
+                language_prompt: None,
+                task: Some(TaskView::default()),
+            };
+            let options = || {
+                let options = Options::new(Cancel::default());
+                if stopped {
+                    options.cancel.cancel();
+                }
+                options
+            };
+            let asked = Cell::new(0);
+            // No key is found, so nothing connects here.
+            let key = || {
+                asked.set(asked.get() + 1);
+                None
+            };
+            assert!(open_gemini_voice(None, consent, setup(), Budget::new(cap), options(), key).is_err());
+            assert!(open_openrouter_voice(consent, setup(), Budget::new(cap), options(), key).is_err());
+            let route = || {
+                asked.set(asked.get() + 1);
+                None
+            };
+            assert!(open_qwen_voice(consent, setup(), Budget::new(cap), options(), route).is_err());
+            assert_eq!(asked.get(), if asks { 3 } else { 0 });
         }
     }
 

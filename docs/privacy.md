@@ -172,13 +172,34 @@ Nothing runs until you press Run, and text you were typing stays. With
 drafts on, the instructions and tool replies sent to the voice provider
 describe the draft. The audio sent is the same.
 
-The device starts after the local speech detector and the service are
-ready. The selected provider receives conversation instructions, speech
+The microphone opens once the local speech detector is ready, while Vayun
+still connects. What you say before the service accepted the session stays
+in memory and goes to it after that. If the connection is lost, Vayun opens
+it again when you speak, and tries for as long as voice is on, at most 30
+seconds apart. The new connection is not told what you said before. The
+selected provider receives conversation instructions, speech
 including a short audio lead-in and voice tool replies. GPT Realtime receives a language hint at setup. OpenRouter can receive it with the transcription. Background voices can trigger the detector. Playback goes
 to the local speaker unless muted. Muting playback leaves the microphone
 on. Windows can download the pinned Silero detector from the existing
 speech model source on request. This conversation needs no local
 transcription model.
+
+This build also contains the part that lets a voice pause, change and answer a
+running task. No voice may use it yet, so none of this is sent today. It will
+give the provider you talk to what [Cloud voice](#cloud-voice) lists, only with
+the same switches on, both in the panel and in the saved settings. Vayun makes
+the two pictures itself:
+
+- **Show the task's window**: one JPEG, at most 640x360 and 192 KiB, of the
+  picture that the task's own model was given last. No new capture is made.
+- **Show my screen when no task runs**: one JPEG, at most 960x540 and 192 KiB,
+  of the main display. Vayun copies the display once, as you start to speak,
+  and only when Windows says for certain that your desktop is unlocked and the
+  display is on.
+
+Neither goes in Private mode, and nothing goes from a task that is bound to one
+app but whether it runs, is paused or asks something. No picture is written to
+disk or logged.
 
 The hourly cost estimate uses the existing `live-voice-spend.jsonl`
 beside the app's MCP file. It contains times and amounts. Turning voice
@@ -665,7 +686,8 @@ It detects speech and uses the existing local model directory for
 transcription. It opens no microphone or connection of its own and
 creates no audio or transcript files. Voice permissions and the cloud
 provider's existing audio and text handling still apply. This library
-does not make a Cloud voice session local.
+does not make a Cloud voice session local. The `native-runtime` app has the
+same code inside and reads the speech models itself.
 
 The same Windows library checks spoken commands, recent playback text,
 numbers, confirmation answers and local pause state. These inputs and

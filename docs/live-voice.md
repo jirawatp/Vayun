@@ -17,6 +17,9 @@
 > spoken request as text in the bar. Read it, change it and press Run
 > yourself. Voice still starts, changes and approves nothing. Gemini sends
 > its transcript in pieces, so it offers a draft less often.
+>
+> A lost connection opens again with your next sentence. Vayun keeps trying,
+> at most 30 seconds apart, until you turn Cloud voice off.
 
 > **Preview.** Cloud voice and voice approval both start off. Adding a key does not turn either on.
 > A voice you explicitly left on can [start again](privacy.md#cloud-voice) when the bar opens.

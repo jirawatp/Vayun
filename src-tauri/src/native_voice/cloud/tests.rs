@@ -1,24 +1,46 @@
 //! The whole worker against an in-memory service and synthetic PCM: no network, device, model, key or real ledger.
 use super::*;
+use crate::native_voice::ear::{Found, Heard};
 use crate::native_voice::realtime::connection::{Endpoint, Limits, Scribe, Transport};
 use crate::native_voice::realtime::voice::{words, TurnId};
+use crate::native_voice::FRAME;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
+use std::sync::mpsc;
 use std::time::Instant;
+use vayun_voice_session::EarFault;
+
+mod tasks;
 
 const WAIT: Duration = Duration::from_secs(5);
+// The first byte of a frame is what the detector makes of it, and which word the local recognizer hears.
 const QUIET: u8 = 0;
 const START: u8 = 1;
 const SPEECH: u8 = 2;
 const END: u8 = 3;
 const BROKEN: u8 = 4;
+/// Three more seconds of speech.
+const LONG: u8 = 5;
+/// It was no speech after all.
+const NOISE: u8 = 6;
+const STOP: u8 = 7;
+const NOTES_WORDS: u8 = 8;
+/// The recognizer fails.
+const GARBLED: u8 = 9;
+/// The conversation's thread hangs here while the stage says so.
+const HANG: u8 = 10;
+const PANIC: u8 = 11;
 
 #[derive(Default)]
 struct Server {
     incoming: VecDeque<Value>,
     sent: Vec<Value>,
     gone: bool,
+    /// What is sent now waits, as on a network that takes nothing.
+    jammed: bool,
+    /// It waits now.
+    stuck: bool,
 }
 
 struct Socket {
@@ -33,6 +55,12 @@ impl Transport for Socket {
 
     fn send(&mut self, text: &str, _: Instant) -> Result<(), TransportFault> {
         let mut server = self.server.lock().unwrap();
+        while server.jammed {
+            server.stuck = true;
+            drop(server);
+            thread::sleep(Duration::from_millis(1));
+            server = self.server.lock().unwrap();
+        }
         if server.gone {
             return Err(TransportFault::Closed);
         }
@@ -69,11 +97,15 @@ impl Transport for Socket {
 struct Script {
     bodies: Vec<Vec<u8>>,
     answers: VecDeque<Result<Vec<u8>, TransportFault>>,
-    running: Option<TurnId>,
+    running: usize,
     cancelled: usize,
 }
 
-struct Scripted(Arc<Mutex<Script>>);
+/// One connection's transcription. The next connection has one of its own, which this one's end does not touch.
+struct Scripted {
+    script: Arc<Mutex<Script>>,
+    running: Option<TurnId>,
+}
 
 impl Scribe for Scripted {
     fn url(&self) -> &str {
@@ -81,26 +113,29 @@ impl Scribe for Scripted {
     }
 
     fn start(&mut self, turn: TurnId, body: Vec<u8>, _: Duration) -> Result<(), TransportFault> {
-        let mut script = self.0.lock().unwrap();
-        if script.running.is_some() {
+        if self.running.is_some() {
             return Err(TransportFault::Failed);
         }
-        script.running = Some(turn);
+        self.running = Some(turn);
+        let mut script = self.script.lock().unwrap();
+        script.running += 1;
         script.bodies.push(body);
         Ok(())
     }
 
     fn poll(&mut self) -> Option<(TurnId, Result<Vec<u8>, TransportFault>)> {
-        let mut script = self.0.lock().unwrap();
-        let turn = script.running?;
+        let turn = self.running?;
+        let mut script = self.script.lock().unwrap();
         let answer = script.answers.pop_front()?;
-        script.running = None;
+        script.running -= 1;
+        self.running = None;
         Some((turn, answer))
     }
 
     fn cancel(&mut self) {
-        let mut script = self.0.lock().unwrap();
-        if script.running.take().is_some() {
+        if self.running.take().is_some() {
+            let mut script = self.script.lock().unwrap();
+            script.running -= 1;
             script.cancelled += 1;
         }
     }
@@ -112,18 +147,88 @@ impl Drop for Scripted {
     }
 }
 
-/// The detector's answer is the first byte of the frame.
-struct Marked;
+fn wait_while(held: &AtomicBool) {
+    while held.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
 
-impl Detector for Marked {
-    fn feed(&mut self, frame: &[u8; FRAME]) -> Option<Activity> {
-        Some(match frame[0] {
-            QUIET => Activity::Quiet,
-            START => Activity::Start(frame.to_vec()),
-            SPEECH => Activity::Speech,
-            END => Activity::End,
-            _ => return None,
+#[derive(Default)]
+struct Marked {
+    speaking: bool,
+    speech_s: f64,
+    broken: Arc<AtomicBool>,
+    resets: Arc<AtomicUsize>,
+    hangs: Arc<AtomicBool>,
+    hung: Arc<AtomicBool>,
+}
+
+impl Listener for Marked {
+    fn feed(&mut self, frame: &[u8; FRAME]) -> Option<Heard> {
+        let found = match frame[0] {
+            QUIET => None,
+            START => {
+                (self.speaking, self.speech_s) = (true, 0.02);
+                Some(Found::Start(frame.to_vec()))
+            }
+            END | NOISE => {
+                self.speaking = false;
+                Some(if frame[0] == END { Found::End } else { Found::Cancel })
+            }
+            BROKEN => return None,
+            PANIC => panic!("asked for"),
+            HANG => {
+                self.hung.store(true, Ordering::Release);
+                wait_while(&self.hangs);
+                None
+            }
+            LONG => {
+                self.speech_s += 3.0;
+                None
+            }
+            _ => {
+                self.speech_s += 0.02;
+                None
+            }
+        };
+        Some(Heard {
+            found,
+            speaking: self.speaking,
+            speech_s: self.speech_s,
         })
+    }
+
+    fn reset(&mut self) -> bool {
+        self.speaking = false;
+        self.resets.fetch_add(1, Ordering::AcqRel);
+        !self.broken.load(Ordering::Acquire)
+    }
+}
+
+/// Hears one word in each marked frame.
+#[derive(Default)]
+struct Words(Vec<&'static str>);
+
+impl Ear for Words {
+    fn begin(&mut self) -> Result<(), EarFault> {
+        self.0.clear();
+        Ok(())
+    }
+
+    fn accept(&mut self, pcm: &[u8]) -> Result<String, EarFault> {
+        for frame in pcm.chunks(FRAME) {
+            match frame[0] {
+                STOP => self.0.push("stop"),
+                NOTES_WORDS => self.0.push("open the notes"),
+                GARBLED => return Err(EarFault),
+                _ => {}
+            }
+        }
+        self.finish()
+    }
+
+    fn finish(&mut self) -> Result<String, EarFault> {
+        Ok(self.0.join(" "))
     }
 }
 
@@ -135,6 +240,21 @@ struct Stage {
     skew_ms: Arc<AtomicU64>,
     /// `connect` waits like a system call that a cancellation cannot interrupt.
     held: Arc<AtomicBool>,
+    /// So does the loading of the speech models, the conversation at a marked frame, and a read of the display.
+    loading: Arc<AtomicBool>,
+    hangs: Arc<AtomicBool>,
+    reading: Arc<AtomicBool>,
+    /// The conversation reached that frame.
+    hung: Arc<AtomicBool>,
+    /// The service refuses the settings, this many times.
+    refusals: Arc<AtomicUsize>,
+    /// What each connection was opened with.
+    openings: Arc<Mutex<Vec<(session::Opening, Shares)>>>,
+    screens: Arc<Mutex<VecDeque<Option<Vec<u8>>>>>,
+    broken: Arc<AtomicBool>,
+    resets: Arc<AtomicUsize>,
+    controls: bool,
+    missing: Option<&'static str>,
     no_detector: bool,
     qwen: bool,
     gemini: bool,
@@ -162,11 +282,35 @@ impl Studio for Stage {
         self.drafts
     }
 
-    fn detector(&self) -> Option<Box<dyn Detector>> {
-        if self.no_detector {
-            return None;
-        }
-        Some(Box::new(Marked))
+    fn controls(&self) -> bool {
+        self.controls
+    }
+
+    fn ready(&self) -> Result<(), &'static str> {
+        wait_while(&self.loading);
+        self.missing.map_or(Ok(()), Err)
+    }
+
+    fn listener(&self) -> Option<Box<dyn Listener>> {
+        let marked = Marked {
+            broken: self.broken.clone(),
+            resets: self.resets.clone(),
+            hangs: self.hangs.clone(),
+            hung: self.hung.clone(),
+            ..Marked::default()
+        };
+        (!self.no_detector).then(|| Box::new(marked) as Box<dyn Listener>)
+    }
+
+    fn ear(&self) -> Option<Box<dyn Ear>> {
+        assert!(self.controls, "a voice that only talks needs no recognizer");
+        Some(Box::new(Words::default()))
+    }
+
+    fn screen(&self, stop: &dyn Fn() -> bool) -> Option<Vec<u8>> {
+        wait_while(&self.reading);
+        let read = self.screens.lock().unwrap().pop_front().flatten();
+        read.filter(|_| !stop())
     }
 
     fn spent(&self) -> Option<(f64, f64)> {
@@ -180,13 +324,21 @@ impl Studio for Stage {
 
     fn connect(
         &self,
+        opening: &session::Opening,
+        shares: Shares,
         budget: Budget,
         cancel: &Cancel,
-        prompt: Option<&'static str>,
-    ) -> Result<VoiceConnection<Socket>, &'static str> {
+    ) -> Result<VoiceConnection<Socket>, (Unreached, &'static str)> {
+        self.openings.lock().unwrap().push((opening.clone(), shares));
         self.connects.fetch_add(1, Ordering::AcqRel);
-        while self.held.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(1));
+        wait_while(&self.held);
+        let refused = |n: usize| n.checked_sub(1);
+        if self
+            .refusals
+            .try_update(Ordering::AcqRel, Ordering::Acquire, refused)
+            .is_ok()
+        {
+            return Err(unreached(ConnFault::Setup(SetupFault::Refused)));
         }
         let clock = self.clone();
         let options = Options {
@@ -199,37 +351,34 @@ impl Studio for Stage {
         };
         let consent = Consent {
             cloud_voice: true,
-            screen: false,
+            screen: shares.task,
         };
-        let setup = setup(prompt, self.drafts);
-        if self.qwen {
-            let endpoint = Endpoint::qwen(Region::ApSoutheast1, "example").unwrap();
-            let socket = Socket {
-                endpoint: endpoint.clone(),
-                server: self.server.clone(),
-            };
-            return VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options).map_err(refusal);
-        }
-        if self.gemini {
-            let socket = Socket {
-                endpoint: Endpoint::gemini(),
-                server: self.server.clone(),
-            };
-            return VoiceConnection::open_gemini(socket, consent, setup, budget, options).map_err(refusal);
-        }
-        if self.openrouter {
-            let socket = Socket {
-                endpoint: Endpoint::openrouter(),
-                server: self.server.clone(),
-            };
-            let scribe = Box::new(Scripted(self.script.clone()));
-            return VoiceConnection::open_openrouter(socket, scribe, consent, setup, budget, options).map_err(refusal);
-        }
+        let setup = setup(opening, self.controls, self.drafts);
+        let endpoint = match self.provider() {
+            Provider::OpenAi => Endpoint::openai(),
+            Provider::Qwen => Endpoint::qwen(Region::ApSoutheast1, "example").unwrap(),
+            Provider::Gemini => Endpoint::gemini(),
+            Provider::OpenRouter => Endpoint::openrouter(),
+        };
         let socket = Socket {
-            endpoint: Endpoint::openai(),
+            endpoint: endpoint.clone(),
             server: self.server.clone(),
         };
-        VoiceConnection::open(socket, consent, setup, budget, options).map_err(refusal)
+        let opened = match self.provider() {
+            Provider::OpenAi => VoiceConnection::open(socket, consent, setup, budget, options),
+            Provider::Qwen => VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options),
+            Provider::Gemini => VoiceConnection::open_gemini(socket, consent, setup, budget, options),
+            Provider::OpenRouter => {
+                let scribe = Box::new(Scripted {
+                    script: self.script.clone(),
+                    running: None,
+                });
+                VoiceConnection::open_openrouter(socket, scribe, consent, setup, budget, options)
+            }
+        };
+        let mut connection = opened.map_err(unreached)?;
+        connection.share_idle_screen(shares.idle);
+        Ok(connection)
     }
 
     fn now(&self) -> Instant {
@@ -249,18 +398,33 @@ fn on() -> Value {
     json!({"dir": "command", "type": "set_live_voice", "on": true, "voice_provider": "openai"})
 }
 
+/// What these frames are on the wire, in one piece.
+fn sound(markers: &[u8]) -> String {
+    let frames = markers
+        .iter()
+        .map(|&marker| pcm(marker)["pcm"].as_str().unwrap().to_owned());
+    let bytes: Vec<u8> = frames.flat_map(|text| STANDARD.decode(text).unwrap()).collect();
+    STANDARD.encode(bytes)
+}
+
 fn command(kind: &str) -> Value {
     json!({"dir": "command", "type": kind})
 }
 
 fn pcm(marker: u8) -> Value {
-    let mut frame = [0_u8; FRAME];
+    // Loud enough to count as clear speech.
+    let mut frame = [if marker == QUIET { 0 } else { 0x20 }; FRAME];
     frame[0] = marker;
     json!({"dir": "command", "type": "voice_pcm", "pcm": STANDARD.encode(frame)})
 }
 
 impl Rig {
     fn new(stage: Stage) -> Self {
+        Self::sharing(stage, Shares::default())
+    }
+
+    /// What the saved settings let this voice share.
+    fn sharing(stage: Stage, shares: Shares) -> Self {
         let (tx, events) = mpsc::channel();
         let exits = Arc::new(AtomicUsize::new(0));
         let exited = exits.clone();
@@ -270,7 +434,7 @@ impl Rig {
         let on_exit = move || {
             exited.fetch_add(1, Ordering::AcqRel);
         };
-        let backend = launch(stage.clone(), None, emit, on_exit, Arc::new(AtomicUsize::new(0))).unwrap();
+        let backend = launch(stage.clone(), None, shares, emit, on_exit, Arc::default()).unwrap();
         Self {
             stage,
             backend,
@@ -280,12 +444,25 @@ impl Rig {
         }
     }
 
-    /// Voice on, up to the event that opens the microphone.
+    /// Voice on, with its microphone and its first connection.
     fn talking() -> Self {
         let mut rig = Self::new(Stage::default());
         rig.send(on());
-        rig.until(|e| e["type"] == "voice_ready");
+        rig.connected();
         rig
+    }
+
+    fn connected(&mut self) {
+        self.until(|e| e["type"] == "live_voice" && e["connected"] == true);
+    }
+
+    fn quiet(&mut self, time: Duration) {
+        thread::sleep(time);
+        self.seen.extend(self.events.try_iter());
+    }
+
+    fn kinds(&self, kind: &str) -> usize {
+        self.seen.iter().filter(|e| e["type"] == kind).count()
     }
 
     fn send(&mut self, msg: Value) {
@@ -380,11 +557,14 @@ fn a_question_is_answered_aloud_and_speech_cuts_the_answer() {
         states,
         [
             (json!("live_voice"), json!(false)),
+            (json!("live_voice"), json!(false)),
+            (json!("voice_ready"), Value::Null),
+            (json!("voice_activity"), Value::Null),
             (json!("live_voice"), json!(true)),
-            (json!("voice_ready"), Value::Null)
         ],
-        "the microphone opens only after the session was accepted"
+        "what is heard before the session was accepted stays here"
     );
+    assert_eq!(rig.seen[0]["reason"], CONNECTING);
     rig.send(pcm(QUIET));
     rig.until(|e| e["type"] == "voice_listening");
     rig.say();
@@ -397,7 +577,16 @@ fn a_question_is_answered_aloud_and_speech_cuts_the_answer() {
         assert_eq!(STANDARD.decode(audio["pcm"].as_str().unwrap()).unwrap().len(), 9_600);
     }
     rig.send(pcm(START));
+    rig.send(pcm(LONG)); // a cough alone cuts nothing
     rig.until(|e| e["type"] == "voice_cut");
+    let played = rig.kinds("voice_audio");
+    rig.serve(spoken("a1", 9_600));
+    rig.quiet(Duration::from_millis(300));
+    assert_eq!(
+        rig.kinds("voice_audio"),
+        played,
+        "the rest of a cut reply is never heard"
+    );
     rig.sent("response.cancel", 1);
     let kinds: Vec<_> = {
         let server = rig.stage.server.lock().unwrap();
@@ -408,10 +597,9 @@ fn a_question_is_answered_aloud_and_speech_cuts_the_answer() {
             .collect()
     };
     assert_eq!(
-        kinds[..5],
+        kinds[..4],
         [
             "session.update",
-            "input_audio_buffer.append",
             "input_audio_buffer.append",
             "input_audio_buffer.commit",
             "response.create"
@@ -466,7 +654,11 @@ fn only_a_strict_local_opt_in_loads_or_connects_anything() {
     msg["voice_answers"] = json!(false);
     msg["voice_sound"] = json!(false);
     msg["language"] = json!("th");
-    assert_eq!(request(Provider::OpenAi, &msg), Ok((false, language_prompt("th"))));
+    let Ok(asked) = request(Provider::OpenAi, false, Shares::default(), &msg) else {
+        panic!("refused")
+    };
+    assert_eq!((asked.sound, asked.shares), (false, Shares::default()));
+    assert_eq!(asked.language.as_deref(), Some("th"));
 }
 
 #[test]
@@ -513,7 +705,7 @@ fn qwen_only_accepts_the_saved_provider_and_streams_speech_at_device_rate() {
     assert_eq!(rig.connects(), 0);
     let switch = serde_json::from_str(Provider::Qwen.opening(true)).unwrap();
     rig.send(switch);
-    rig.until(|e| e["type"] == "voice_ready");
+    rig.connected();
     assert!(rig
         .seen
         .iter()
@@ -530,12 +722,9 @@ fn qwen_only_accepts_the_saved_provider_and_streams_speech_at_device_rate() {
             .iter()
             .filter(|e| e["type"] == "input_audio_buffer.append")
             .collect();
-        assert_eq!(audio.len(), 2);
-        for (data, value) in audio.iter().zip([START, SPEECH]) {
-            // Compare every byte to the original device frame, including
-            // the zero samples after the leading speech marker.
-            assert_eq!(data["audio"], pcm(value)["pcm"]);
-        }
+        // Every byte of the original device frames, and none of the quiet one.
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0]["audio"], sound(&[START, SPEECH]));
     }
     rig.serve(sentence(1, "question", small_cost()));
     rig.sent("response.create", 2);
@@ -570,7 +759,7 @@ fn gemini_talking() -> Rig {
         ..Default::default()
     });
     rig.send(serde_json::from_str(Provider::Gemini.opening(true)).unwrap());
-    rig.until(|e| e["type"] == "voice_ready");
+    rig.connected();
     rig
 }
 
@@ -588,11 +777,13 @@ fn gemini_streams_only_the_sentence_and_plays_only_the_answer_it_owes() {
             .iter()
             .filter_map(|m| m.pointer("/realtimeInput/audio"))
             .collect();
-        assert_eq!(audio.len(), 2, "a quiet frame is never sent");
-        for (sent, marker) in audio.iter().zip([START, SPEECH]) {
-            assert_eq!(sent["data"], pcm(marker)["pcm"], "the device's own 16 kHz samples");
-            assert_eq!(sent["mimeType"], "audio/pcm;rate=16000");
-        }
+        assert_eq!(audio.len(), 1, "a quiet frame is never sent");
+        assert_eq!(
+            audio[0]["data"],
+            sound(&[START, SPEECH]),
+            "the device's own 16 kHz samples"
+        );
+        assert_eq!(audio[0]["mimeType"], "audio/pcm;rate=16000");
         assert!(server.sent.iter().all(|m| m.get("clientContent").is_none()));
     }
     let part = |byte: u8| {
@@ -664,7 +855,7 @@ fn openrouter_talking() -> Rig {
         ..Default::default()
     });
     rig.send(serde_json::from_str(Provider::OpenRouter.opening(true)).unwrap());
-    rig.until(|e| e["type"] == "voice_ready");
+    rig.connected();
     rig
 }
 
@@ -683,7 +874,7 @@ fn asked_openrouter(rig: &mut Rig, kind: &str) {
     rig.serve(sentence(1, kind, small_cost()));
     let stage = rig.stage.clone();
     eventually("the transcription did not start", || {
-        stage.script.lock().unwrap().running.is_some()
+        stage.script.lock().unwrap().running == 1
     });
     eventually("the reply was not read", || {
         stage.server.lock().unwrap().incoming.is_empty()
@@ -735,7 +926,7 @@ fn openrouter_asks_to_say_it_again_when_the_transcription_failed() {
     let failed = Err(TransportFault::Failed);
     rig.stage.script.lock().unwrap().answers.push_back(failed);
     let alert = rig.until(|e| e["type"] == "voice_alert");
-    assert_eq!(alert["text"], talk::SAY_AGAIN);
+    assert_eq!(alert["text"], strings::SAY_AGAIN);
     thread::sleep(Duration::from_millis(50));
     assert_eq!(replies_asked(&rig), 1, "the held call was not acted on");
     assert!(!rig.seen.iter().any(|e| e["type"] == "voice_intent"));
@@ -747,7 +938,7 @@ fn openrouter_off_is_answered_while_a_transcription_runs_and_it_is_charged_once(
     rig.say();
     let stage = rig.stage.clone();
     eventually("the transcription did not start", || {
-        stage.script.lock().unwrap().running.is_some()
+        stage.script.lock().unwrap().running == 1
     });
     rig.send(json!({"dir": "command", "type": "set_live_voice", "on": false}));
     assert_eq!(rig.off()["reason"], "");
@@ -834,23 +1025,28 @@ fn a_spent_hour_ends_voice_and_turning_it_off_and_on_does_not_renew_it() {
         assert_eq!(rig.off()["reason"], CAPPED);
     }
     assert_eq!(rig.connects(), 1);
-    assert_eq!(allowance_of(&[2.0, 1.4]), None, "twice the last reply must still fit");
+    assert_eq!(allowance_of(&[2.0, 1.5]), None, "twice the last reply must still fit");
+    assert_eq!(allowance_of(&[2.0, 0.5]), Some(CUT_OFF));
+}
+
+/// A conversation with nobody around it.
+fn alone(stage: &Stage) -> Opening {
+    let mailbox = Mailbox::default();
+    let hub = Hub::new(mailbox.clone(), Shares::default());
+    let msg = serde_json::from_str(stage.provider().opening(true)).unwrap();
+    let Ok(asked) = request(stage.provider(), stage.controls, Shares::default(), &msg) else {
+        panic!("refused")
+    };
+    Opening::new(&mailbox, &hub, &Arc::default(), asked)
 }
 
 fn allowance_of(charges: &[f64]) -> Option<&'static str> {
     let stage = Stage::default();
     stage.charges.lock().unwrap().extend(charges);
-    let (tx, frames) = mpsc::sync_channel(1);
-    drop(tx);
-    let line = Line {
-        id: 1,
-        cancel: Cancel::default(),
-        sound: Arc::default(),
-        deaf: Arc::default(),
-        mailbox: Mailbox::default(),
-    };
-    let reason = converse(&stage, &line, &frames, None);
-    (stage.connects.load(Ordering::Acquire) > 0 || reason != CAPPED).then_some(reason)
+    let Opening { line, asked } = alone(&stage);
+    line.inbox.control(Order::Off("test"));
+    let reason = talk::converse(&Arc::new(stage), &line, &asked);
+    (reason != CAPPED).then_some(reason)
 }
 
 #[test]
@@ -864,7 +1060,7 @@ fn every_other_control_revokes_the_conversation_and_says_nothing_of_the_device()
             json!({"dir": "command", "type": "voice_device_failed", "reason": "secret", "denied": true}),
             voice::DENIED_MIC,
         ),
-        (command("private_mode"), PRIVATE),
+        (command("private_mode"), strings::PRIVATE_REFUSAL),
         (command("input_settings"), CHANGED),
         (command("set_mode"), CHANGED),
         (command("pause"), CHANGED),
@@ -876,7 +1072,8 @@ fn every_other_control_revokes_the_conversation_and_says_nothing_of_the_device()
     ] {
         let mut rig = Rig::talking();
         rig.send(msg.clone());
-        assert!(rig.backend.live.is_none(), "revoked before send returned");
+        let device = msg["type"] == "voice_device_failed";
+        assert_eq!(rig.backend.live.is_some(), device, "revoked before send returned");
         assert_eq!(rig.off()["reason"], reason, "{msg}");
         rig.send(pcm(START));
         if msg["type"] == "start" {
@@ -886,7 +1083,7 @@ fn every_other_control_revokes_the_conversation_and_says_nothing_of_the_device()
         assert!(!format!("{:?}", rig.seen).contains("secret"));
         if msg["type"] == "private_mode" {
             rig.send(on());
-            assert_eq!(rig.off()["reason"], PRIVATE);
+            assert_eq!(rig.off()["reason"], strings::PRIVATE_REFUSAL);
             assert_eq!(rig.connects(), 1);
         }
     }
@@ -900,10 +1097,10 @@ fn a_reply_that_never_comes_opens_a_new_connection_without_a_new_microphone() {
     rig.stage.skew_ms.store(9_000, Ordering::Release);
     let waiting = rig.until(|e| e["type"] == "live_voice" && e["connected"] == false);
     assert_eq!(waiting["on"], true);
-    rig.until(|e| e["type"] == "voice_alert");
-    rig.until(|e| e["type"] == "live_voice" && e["connected"] == true);
-    assert_eq!(rig.connects(), 2);
+    // The next sentence opens it, and is kept until it is up.
     rig.say();
+    rig.connected();
+    assert_eq!(rig.connects(), 2);
     rig.sent("response.create", 2);
     assert_eq!(rig.seen.iter().filter(|e| e["type"] == "voice_ready").count(), 1);
 }
@@ -915,48 +1112,21 @@ fn a_silent_microphone_or_a_failed_detector_turns_voice_off() {
     assert_eq!(rig.off()["reason"], NO_AUDIO);
     let mut rig = Rig::talking();
     rig.send(pcm(BROKEN));
-    assert_eq!(rig.off()["reason"], NO_DETECTOR);
+    assert_eq!(rig.off()["reason"], strings::INPUT_STOPPED);
     let mut rig = Rig::new(Stage {
         no_detector: true,
         ..Stage::default()
     });
     rig.send(on());
-    assert_eq!(rig.off()["reason"], NO_DETECTOR);
+    assert_eq!(rig.off()["reason"], strings::NO_VAD_MODEL);
     assert_eq!(rig.connects(), 0);
 }
 
 #[test]
-fn unread_or_unreadable_microphone_audio_fails_closed_without_waiting() {
-    for (msgs, reason) in [
-        (vec![pcm(SPEECH), pcm(SPEECH)], BEHIND),
-        (
-            vec![json!({"dir": "command", "type": "voice_pcm", "pcm": "AA=="})],
-            BAD_AUDIO,
-        ),
-    ] {
-        let (frames, unread) = mpsc::sync_channel(1);
-        let cancel = Cancel::default();
-        let mut backend = Backend {
-            provider: Provider::OpenAi,
-            mailbox: Mailbox::default(),
-            closed: Arc::default(),
-            prompt: None,
-            sound: Arc::default(),
-            private: false,
-            sessions: 1,
-            live: Some(Live {
-                cancel: cancel.clone(),
-                frames,
-                deaf: Arc::default(),
-            }),
-        };
-        for msg in msgs {
-            backend.send(&msg.to_string()).unwrap();
-        }
-        assert!(cancel.is_cancelled() && backend.live.is_none());
-        assert!(matches!(backend.mailbox.next(), Some(Note::Control(Control::Revoke(said))) if said == reason));
-        drop(unread);
-    }
+fn unreadable_microphone_audio_ends_voice() {
+    let mut rig = Rig::talking();
+    rig.send(json!({"dir": "command", "type": "voice_pcm", "pcm": "AA=="}));
+    assert_eq!(rig.off()["reason"], BAD_AUDIO);
 }
 
 #[test]
@@ -1017,7 +1187,7 @@ fn talking_on(provider: Provider, drafts: bool) -> Rig {
         ..Default::default()
     });
     rig.send(serde_json::from_str(provider.opening(true)).unwrap());
-    rig.until(|e| e["type"] == "voice_ready");
+    rig.connected();
     rig
 }
 
@@ -1123,6 +1293,15 @@ fn results(rig: &Rig) -> Vec<String> {
     found.map(|text| text.as_str().unwrap().to_owned()).collect()
 }
 
+/// The model is given exactly these results. They are sent on a thread of their own.
+fn results_are(rig: &Rig, wanted: &[&str], why: &str) {
+    let deadline = Instant::now() + WAIT;
+    while results(rig).len() < wanted.len() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(results(rig), wanted, "{why}");
+}
+
 /// Every event up to voice off, which was asked for already, and what still came after it.
 fn to_the_end(mut rig: Rig) -> Vec<Value> {
     rig.off();
@@ -1176,7 +1355,7 @@ fn a_request_is_offered_once_as_a_draft_on_every_provider() {
             }
             assert_eq!(rig.until(|e| e["type"] == "voice_request"), draft_of(words), "{why}");
             turn_over(&mut rig);
-            assert_eq!(results(&rig), [talk::DRAFTED], "{why}");
+            results_are(&rig, &[strings::DRAFTED], &why);
             replied(&mut rig, provider, 1);
             let seen = switched_off(rig);
             only_drafts(&seen, &[words], &why);
@@ -1196,7 +1375,7 @@ fn without_the_opt_in_the_same_request_leads_to_the_same_events_as_before() {
         written(&rig, provider, 1, Some(CALCULATOR));
         called(&rig, provider, 1, &[request_for(CALCULATOR)]);
         turn_over(&mut rig);
-        assert_eq!(results(&rig), [talk::NOT_DONE], "{why}");
+        results_are(&rig, &[strings::NOT_DONE], &why);
         {
             let server = rig.stage.server.lock().unwrap();
             let first = server.sent[0].to_string();
@@ -1208,23 +1387,22 @@ fn without_the_opt_in_the_same_request_leads_to_the_same_events_as_before() {
         let told: Vec<Value> = rig
             .seen
             .iter()
-            .skip_while(|e| e["type"] != "voice_ready")
+            .skip_while(|e| e["type"] != "voice_listening")
             // How often the state changes hangs on the clock.
             .filter(|e| e["type"] != "voice_activity")
             .cloned()
             .collect();
         assert_eq!(
-            told[..4],
+            told[..3],
             [
-                json!({"dir": "event", "type": "voice_ready"}),
                 json!({"dir": "event", "type": "voice_listening"}),
                 json!({"dir": "event", "type": "voice_cut"}),
-                json!({"dir": "event", "type": "voice_intent", "intent": "request", "text": "", "heard": "",
+                json!({"dir": "event", "type": "voice_intent", "intent": "start_task", "text": "", "heard": "",
                        "done": false, "note": "voice only talks here, type it to run it"}),
             ],
             "{why}"
         );
-        assert_eq!((told.len(), &told[4]["type"]), (5, &json!("live_voice")), "{why}");
+        assert_eq!((told.len(), &told[3]["type"]), (4, &json!("live_voice")), "{why}");
         only_drafts(&switched_off(rig), &[], &why);
     }
 }
@@ -1235,8 +1413,13 @@ fn only_the_exact_opt_in_turns_drafts_on_and_no_command_does() {
         assert!(!opted_in(Some(OsStr::new(value))), "{value:?}");
     }
     assert!(!opted_in(None) && opted_in(Some(OsStr::new("1"))));
-    assert_eq!(setup(None, false).instructions, INSTRUCTIONS);
-    let drafting = setup(None, true);
+    let stage = Stage::default();
+    let mut rig = Rig::new(stage.clone());
+    rig.send(on());
+    rig.connected();
+    let opening = stage.openings.lock().unwrap()[0].0.clone();
+    assert_eq!(setup(&opening, false, false).instructions, INSTRUCTIONS);
+    let drafting = setup(&opening, false, true);
     assert_eq!(drafting.instructions, DRAFT_INSTRUCTIONS);
     for field in ["kind", "evidence", "complete", "needs_which"] {
         assert!(drafting.instructions.contains(field), "{field}");
@@ -1258,7 +1441,7 @@ fn only_the_exact_opt_in_turns_drafts_on_and_no_command_does() {
 }
 
 #[test]
-fn a_call_that_is_not_the_whole_request_as_heard_is_answered_as_before() {
+fn a_call_that_is_not_the_whole_request_as_heard_is_no_draft() {
     let with = |field: &str, value: Value| {
         let mut args = request_for(CALCULATOR);
         args[field] = value;
@@ -1290,7 +1473,9 @@ fn a_call_that_is_not_the_whole_request_as_heard_is_answered_as_before() {
             called(&rig, provider, 1, std::slice::from_ref(&args));
             assert_eq!(rig.until(|e| e["type"] == "voice_intent")["done"], false, "{why}");
             turn_over(&mut rig);
-            assert_eq!(results(&rig), [talk::NOT_DONE], "{why}");
+            eventually("the call was not answered", || !results(&rig).is_empty());
+            let told = results(&rig);
+            assert!(told.len() == 1 && told[0] != strings::DRAFTED, "{why} {told:?}");
             only_drafts(&switched_off(rig), &[], &why);
         }
     }
@@ -1311,7 +1496,7 @@ fn silence_or_a_missing_transcript_leaves_nothing_to_draft() {
                 rig.stage.skew_ms.store(2_000, Ordering::Release);
             }
             turn_over(&mut rig);
-            assert!(!results(&rig).iter().any(|r| r == talk::DRAFTED), "{why}");
+            assert!(!results(&rig).iter().any(|r| r == strings::DRAFTED), "{why}");
             only_drafts(&switched_off(rig), &[], &why);
         }
     }
@@ -1326,7 +1511,8 @@ fn a_repeated_call_offers_nothing_more() {
         written(&rig, provider, 1, Some(CALCULATOR));
         called(&rig, provider, 1, &[request_for(CALCULATOR), request_for(CALCULATOR)]);
         turn_over(&mut rig);
-        let drafted = results(&rig).iter().filter(|r| *r == talk::DRAFTED).count();
+        eventually("two calls are answered", || results(&rig).len() == 2);
+        let drafted = results(&rig).iter().filter(|r| *r == strings::DRAFTED).count();
         assert_eq!((drafted, results(&rig).len()), (1, 2), "{why}");
         replied(&mut rig, provider, 1);
         only_drafts(&switched_off(rig), &[CALCULATOR], &why);
@@ -1342,20 +1528,21 @@ fn words_spoken_over_are_dropped_and_the_next_sentence_has_only_its_own() {
         written(&rig, provider, 1, Some(CALCULATOR));
         read(&rig);
         rig.send(pcm(START));
+        rig.send(pcm(LONG));
         if provider == Provider::Gemini {
-            told_gemini(&rig, "/realtimeInput/audio", 3);
+            told_gemini(&rig, "/realtimeInput/audio", 2);
         } else {
-            rig.sent("input_audio_buffer.append", 3);
+            rig.sent("input_audio_buffer.append", 2);
         }
         called(&rig, provider, 1, &[request_for(CALCULATOR)]);
         turn_over(&mut rig);
-        assert_eq!(results(&rig), [talk::IGNORED], "{why}");
+        results_are(&rig, &[strings::NOT_DONE], &why);
         rig.send(pcm(END));
         ended(&rig, provider, 2);
         written(&rig, provider, 2, Some(NOTES));
         called(&rig, provider, 2, &[request_for(NOTES)]);
         turn_over(&mut rig);
-        assert_eq!(results(&rig), [talk::IGNORED, talk::DRAFTED], "{why}");
+        results_are(&rig, &[strings::NOT_DONE, strings::DRAFTED], &why);
         only_drafts(&switched_off(rig), &[NOTES], &why);
     }
 }
@@ -1373,14 +1560,9 @@ fn of_two_sentences_that_wait_together_neither_is_drafted() {
         }
         turn_over(&mut rig);
         turn_over(&mut rig);
-        assert_eq!(results(&rig), [talk::IGNORED, talk::NOT_DONE], "{why}");
-        replied(&mut rig, provider, 2);
-        // The next one alone is sure again.
-        say_to(&mut rig, provider, 3);
-        written(&rig, provider, 3, Some(THAI));
-        called(&rig, provider, 3, &[request_for(THAI)]);
-        turn_over(&mut rig);
-        only_drafts(&switched_off(rig), &[THAI], &why);
+        eventually("two calls are answered", || results(&rig).len() == 2);
+        assert!(!results(&rig).iter().any(|r| r == strings::DRAFTED), "{why}");
+        only_drafts(&switched_off(rig), &[], &why);
     }
 }
 
@@ -1394,14 +1576,18 @@ fn a_new_connection_starts_without_the_words_of_the_last_one() {
         read(&rig);
         rig.stage.skew_ms.store(9_000, Ordering::Release);
         let lost = rig.until(|e| e["type"] == "live_voice" && e["connected"] == false);
-        assert_eq!(lost["reason"], talk::RECONNECTING, "{why}");
-        turn_over(&mut rig);
+        assert_eq!(lost["reason"], "", "{why}");
+        // The next sentence opens it, and is kept until it is up.
+        rig.say();
+        rig.connected();
         assert_eq!(rig.connects(), 2, "{why}");
-        say_to(&mut rig, provider, 2);
+        ended(&rig, provider, 2);
+        let sent = Value::from(rig.stage.server.lock().unwrap().sent.clone()).to_string();
+        assert!(!sent.contains(CALCULATOR), "{why}: {sent}");
         written(&rig, provider, 2, Some(NOTES));
         called(&rig, provider, 2, &[request_for(CALCULATOR)]);
         turn_over(&mut rig);
-        assert_eq!(results(&rig), [talk::NOT_DONE], "{why}");
+        results_are(&rig, &["not done: Didn't catch that"], &why);
         only_drafts(&switched_off(rig), &[], &why);
     }
 }
@@ -1411,7 +1597,7 @@ fn every_way_out_of_the_conversation_takes_the_words_with_it() {
     let task = |kind: &str| json!({"dir": "command", "type": kind, "task": "t1", "text": "x"});
     for (msg, reason) in [
         (json!({"dir": "command", "type": "set_live_voice", "on": false}), ""),
-        (command("private_mode"), PRIVATE),
+        (command("private_mode"), strings::PRIVATE_REFUSAL),
         (task("start"), CHANGED),
         (task("follow_up"), CHANGED),
         (command("stop"), CHANGED),
@@ -1439,12 +1625,12 @@ fn a_draft_with_the_sound_off_asks_for_no_reply_and_raises_no_alert() {
         ..Default::default()
     });
     rig.send(serde_json::from_str(Provider::OpenAi.opening(false)).unwrap());
-    rig.until(|e| e["type"] == "voice_ready");
+    rig.connected();
     say_to(&mut rig, Provider::OpenAi, 1);
     written(&rig, Provider::OpenAi, 1, Some(CALCULATOR));
     called(&rig, Provider::OpenAi, 1, &[request_for(CALCULATOR)]);
     turn_over(&mut rig);
-    assert_eq!(results(&rig), [talk::UNHEARD]);
+    results_are(&rig, &[strings::DRAFTED], "the bar");
     assert_eq!(replies_asked(&rig), 1, "only the sentence's own");
     let seen = switched_off(rig);
     assert!(!seen.iter().any(|e| e["type"] == "voice_alert"));
@@ -1461,7 +1647,7 @@ fn gemini_words_in_pieces_are_not_drafted() {
     written(&rig, provider, 1, Some("Calculator"));
     called(&rig, provider, 1, &[request_for(CALCULATOR)]);
     turn_over(&mut rig);
-    assert_eq!(results(&rig), [talk::NOT_DONE]);
+    results_are(&rig, &[strings::NOT_DONE], "");
     only_drafts(&switched_off(rig), &[], "in pieces");
 }
 
@@ -1470,11 +1656,11 @@ fn a_sentence_cut_off_at_its_longest_is_not_drafted() {
     let provider = Provider::OpenAi;
     let mut rig = talking_on(provider, true);
     rig.send(pcm(START));
-    rig.sent("input_audio_buffer.append", 1);
-    // Eight seconds at a time: a microphone silent for ten is gone.
-    for (skew, sent) in [(8_000, 2), (16_000, 3), (24_000, 4)] {
+    rig.until(|e| e["state"] == "hearing");
+    // Eight seconds at a time: a microphone silent for ten is gone. After two seconds the sentence goes up as it is said.
+    for (skew, sent) in [(8_000, 1), (16_000, 2), (24_000, 3)] {
         rig.stage.skew_ms.store(skew, Ordering::Release);
-        rig.send(pcm(SPEECH));
+        rig.send(pcm(LONG));
         rig.sent("input_audio_buffer.append", sent);
     }
     rig.stage.skew_ms.store(32_000, Ordering::Release);
@@ -1483,7 +1669,7 @@ fn a_sentence_cut_off_at_its_longest_is_not_drafted() {
     written(&rig, provider, 1, Some(CALCULATOR));
     called(&rig, provider, 1, &[request_for(CALCULATOR)]);
     turn_over(&mut rig);
-    assert_eq!(results(&rig), [talk::NOT_DONE]);
+    results_are(&rig, &[strings::NOT_DONE], "");
     only_drafts(&switched_off(rig), &[], "cut off");
 }
 

@@ -7,6 +7,10 @@ pub(crate) mod bar;
 pub(crate) mod cloud;
 #[cfg(windows)]
 mod desk;
+#[cfg(windows)]
+mod ear;
+#[cfg(windows)]
+mod screen;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
