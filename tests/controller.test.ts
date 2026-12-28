@@ -4,6 +4,7 @@ import { takesDictation, type OverlayState, type Preferences, type Sharing } fro
 import type { Intent } from "../src/core/intent";
 import { routeRemote } from "../src/core/remoteRouter";
 import { windowEffects } from "../src/core/windowEffects";
+import { notStarted } from "../src/core/voiceRefusal";
 import type { AgentTransport, EventListener } from "../src/transport/transport";
 import { Controller, DRAFT_KEPT, NOTICE_MS, VOICE_ALERT_MS, VOICE_CONNECT_MS } from "../src/ui/controller";
 
@@ -885,11 +886,35 @@ describe("cloud voice", () => {
     });
   });
 
-  it("starts no spoken task while one runs", () => {
+  it("starts no spoken task while one runs, and says so for a few seconds", () => {
+    on();
     start();
     const sent = transport.sent.length;
-    transport.deliver({ type: "voice_request", text: "Delete everything", heard: "delete everything", submit: true });
+    const asks = (text: string, more: { early?: true } = {}): void =>
+      transport.deliver({ type: "voice_request", text, heard: text, submit: true, ...more });
+    // What follows the first words of a sentence is still to come, and is asked for again as a whole.
+    asks("Delete every", { early: true });
+    expect([last().voiceAlert, last().phase]).toEqual(["", "thinking"]);
+    asks("Delete everything");
+    expect(last()).toMatchObject({ phase: "thinking", request: "Export this report", voiceAlert: notStarted("Delete everything") });
+    vi.advanceTimersByTime(VOICE_ALERT_MS);
+    expect(last().voiceAlert).toBe("");
     expect(transport.sent.length).toBe(sent);
+  });
+
+  it("says so too while the person still goes through a finished guide", () => {
+    on();
+    start();
+    transport.deliver({ type: "guide", task: "t1", n: 1, total: 1, title: "Click File", shape: "none", x: 0, y: 0, w: 0, h: 0, label: "1" });
+    transport.deliver({ type: "done", task: "t1", summary: "That's how", steps: 0 });
+    expect(last().phase).toBe("guiding");
+    transport.deliver({ type: "voice_request", text: "Open Mail", heard: "open mail", submit: true });
+    expect(last()).toMatchObject({ phase: "guiding", voiceAlert: notStarted("Open Mail") });
+  });
+
+  it("names a long request by its beginning, on one line", () => {
+    const shown = `${"a ".repeat(30).trim()}…`;
+    expect(notStarted(`  ${"a\n".repeat(80)}`)).toBe(`Not started: “${shown}”. Say it again when this task ends`);
   });
 
   it("shows what was heard and what voice did with it", () => {
@@ -1200,15 +1225,15 @@ describe("cloud voice", () => {
       expect(transport.sent.some((c) => c.type === "start")).toBe(false);
     });
 
-    it("changes nothing in a running, paused or asking task, and may follow a finished one", () => {
+    it("changes nothing in a running, paused or asking task and says so, and may follow a finished one", () => {
       controller.handle({ type: "open" });
       connected();
       start();
       const sent = transport.sent.length;
       const quiet = (): void => {
-        const before = last();
+        const before = { ...last(), voiceAlert: "" };
         draft("Delete everything");
-        expect(last()).toEqual(before);
+        expect(last()).toEqual({ ...before, voiceAlert: notStarted("Delete everything") });
         expect(transport.sent.length).toBe(sent);
       };
       quiet();
