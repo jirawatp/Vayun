@@ -353,6 +353,21 @@ impl<F: Fn(String)> Engine<F> {
             .any(|flag| matches!(flag.as_str(), "--local-preview" | "--local-dry"))
     }
 
+    fn local_guide(&self, task: &Task) -> bool {
+        cfg!(all(windows, feature = "native-runtime"))
+            && task.mode == "guide"
+            && std::env::var_os("VAYUN_LOCAL_PREVIEW").is_none()
+            && task.planning()
+            && self.local_bar.is_some()
+            && !self.fake
+            && !self.private
+            && !self.classic
+            && !self.dry_handoff
+            && !self.visual_handoff
+            && self.cloud.is_none()
+            && super::planner::overlay_model(&self.invocation, "--local-preview").is_some()
+    }
+
     fn policy_image(&self) -> bool {
         self.invocation.args.iter().any(|v| v == "--policy-image")
     }
@@ -373,7 +388,7 @@ impl<F: Fn(String)> Engine<F> {
         self.invocation.args.iter().any(|flag| {
             matches!(
                 flag.as_str(),
-                "--local-visual" | "--background-visual" | "--private-visual"
+                "--local-visual" | "--background-visual" | "--background-visual-gestures" | "--private-visual"
             )
         })
     }
@@ -436,6 +451,8 @@ impl<F: Fn(String)> Engine<F> {
                 "Requests can include the four recent actions, typed text and the latest approved window image. Each read and input needs separate approval."
             } else if self.text_act() {
                 "Requests can include four recent actions, typed text and short window captions. No screenshots or OCR. Each read and input needs separate approval."
+            } else if self.local_guide(task) {
+                "One optional read needs separate approval. Share only a short app caption. Show up to 16 suggestions without sending input."
             } else {
                 "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it."
             };
@@ -461,9 +478,11 @@ impl<F: Fn(String)> Engine<F> {
                     self.end(task, RESTRICTED);
                     return false;
                 };
-                format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, app name, four recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. Each read and input needs separate approval.")
+                format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, app name, four recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
                 format!("Let {provider}/{model} on this PC plan the MCP task? Up to 16 requests can include the task, four recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
+            } else if background_drive::gesture_bar(&self.invocation) {
+                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include your task, recent actions and the latest approved image even if covered. The server may retain or forward data. Each image, left, right or double click, scroll and drag needs a separate approval. No typing or shortcuts.")
             } else if self.background_bar() {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include the goal, recent actions and the latest approved image even if covered. The server may retain or forward data. Every image and left click needs separate approval.")
             } else {
@@ -479,6 +498,8 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             }
             format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and short window captions. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval.")
+        } else if self.local_guide(task) {
+            "Let the local model suggest up to 16 steps? Up to two requests may send your task and one short app caption. Each read needs approval. No screenshots, OCR or input. The local server may retain or forward data.".into()
         } else if self.preview_only() {
             "Let the local model plan from this task and short app captions? Every read requires approval. Stop at the first suggested input without sending it.".into()
         } else if let Some(provider) = self.cloud {
@@ -602,6 +623,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         // A presentation hint for the bar. The random id is still single-use.
         let prefix = if self.scoped_drive
+            || background_drive::editor(&self.invocation)
             || self.policy_image()
             || self.visual_handoff
             || self.cloud_bar()
@@ -901,7 +923,9 @@ impl<F: Fn(String)> Engine<F> {
                         };
                         match Planner::with_recap(&self.invocation, goal, recap.take()) {
                             Ok(mut planner) => {
-                                if self.bar_plans(&task) {
+                                if self.local_guide(&task) {
+                                    planner.enable_local_guide();
+                                } else if self.bar_plans(&task) {
                                     planner.enable_bar_plans();
                                 }
                                 if !self.dry_plan() {
@@ -1300,6 +1324,7 @@ impl<F: Fn(String)> Engine<F> {
                 self.simple(task, "thinking");
                 true
             }
+            Ok(Turn::GuidePlan(steps)) => self.display_guide(task, steps, cancelled),
             Ok(Turn::DryPlan(steps)) => self.display_plan(task, steps, cancelled),
             Ok(Turn::Done(summary)) if self.dry_plan() => {
                 self.done(task, &format!("Dry run only. No input was sent.\n{summary}"));
@@ -1437,6 +1462,38 @@ impl<F: Fn(String)> Engine<F> {
             .is_some_and(|(app, at)| at.elapsed() < FRESH && target == app)
     }
 
+    fn display_guide(&mut self, task: &mut Task, steps: Vec<String>, cancelled: &Arc<AtomicBool>) -> bool {
+        let current = task.observation.as_ref().is_some_and(|(app, _)| Self::fresh(task, app));
+        if !self.local_guide(task)
+            || !matches!(task.route, Route::Model(_))
+            || task.paused
+            || task.waiting.is_some()
+            || task.guided != 0
+            || task.steps != 1
+            || !current
+            || !(1..=16).contains(&steps.len())
+            || steps.iter().any(|s| s.is_empty() || self.scrubber.text(s) != *s)
+        {
+            self.end(task, RESTRICTED);
+            return false;
+        }
+        // Suggestions are display events only. No command is queued and
+        // no step can become input on resume or a later mode change.
+        for title in steps {
+            if interrupted(cancelled) {
+                self.end(task, INTERRUPTED);
+                return false;
+            }
+            self.preview(task, None, &title);
+        }
+        if interrupted(cancelled) {
+            self.end(task, INTERRUPTED);
+        } else {
+            self.done(task, "Suggestions only. No input was sent.");
+        }
+        false
+    }
+
     fn preview(&self, task: &mut Task, id: Option<&str>, title: &str) {
         if task.mode == "guide" {
             task.guided += 1;
@@ -1472,7 +1529,7 @@ impl<F: Fn(String)> Engine<F> {
                 && action["app"].as_str().is_some_and(private_drive::valid_name)
                 && action.get("element").is_none()
                 && ((background_drive::allows(action) && action["view"] == "image")
-                    || (action["kind"] == "click" && Desktop::supports(action)));
+                    || background_drive::bar_input(&self.invocation, action));
         }
         if self.background_read {
             return !self.private && background_drive::permits(&self.invocation, action);
@@ -1597,13 +1654,17 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 _ => "the window image",
             };
-            if self.background_read {
+            if background_drive::editor(&self.invocation) && data["view"] != "tree" {
+                format!("Capture one window of {target} even if covered? Share {share} with the MCP client. Locally check whether an enabled text box already has focus, its position and whether it masks passwords. No input will be sent.")
+            } else if self.background_read {
                 format!("Capture one window of {target} even if another window covers it? Share {share} with the MCP client. No input will be sent.")
             } else if stream.is_some() {
                 format!("Capture up to 3 local frames of {target} within 3 seconds? Share only {share} from the last frame with the MCP client.")
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
             }
+        } else if directed && !read && background_drive::editor(&self.invocation) && Desktop::supports_editor(&data) {
+            format!("{CAUTION}Allow this edit in the background window of {target}? {code}{location}. Selected text may change. Check the same focused text box and window locally before and after sending. Vayun will not switch focus or use the clipboard. Report dispatch status and whether the image changed to the MCP client. An interrupted edit may be partial.")
         } else if directed && !read {
             let warning = caution(step, &code, sensitive_label);
             let recipient = if self.background_bar() {
@@ -1715,8 +1776,13 @@ impl<F: Fn(String)> Engine<F> {
         if interrupted(cancelled) {
             return self.refuse(task, id, INTERRUPTED);
         }
-        if self.visual() || self.cloud_bar() || self.text_act() {
-            if !input_monitor::armed() || !matches!(task.route, Route::Model(_)) || task.mode != "act" {
+        let guide = self.local_guide(task);
+        if guide || self.visual() || self.cloud_bar() || self.text_act() {
+            if !input_monitor::armed()
+                || !matches!(task.route, Route::Model(_))
+                || (guide && (!read || id.is_some() || op.stream.is_some()))
+                || (!guide && task.mode != "act")
+            {
                 return self.refuse(task, id, RESTRICTED);
             }
             // Only wait out our own overlay. The desktop must still verify
@@ -1766,11 +1832,11 @@ impl<F: Fn(String)> Engine<F> {
             let Some(driver) = self.desktop.as_mut() else {
                 return self.refuse(task, id, EXPIRED);
             };
-            driver.perform_directed(&op.data, cancelled)
+            driver.perform_directed(&op.data, false, cancelled)
         } else if self.background_read {
             let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
             if background_drive::directed(&self.invocation) {
-                driver.perform_directed(&op.data, cancelled)
+                driver.perform_directed(&op.data, background_drive::editor(&self.invocation), cancelled)
             } else {
                 driver.read_background(&op.data, cancelled)
             }
@@ -1895,6 +1961,66 @@ mod preview_tests {
 
     fn start(mode: &str) -> Value {
         json!({"dir":"command", "type":"start","task":"t","text":"check","mode":mode})
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn local_guidance_validates_the_whole_queue_and_never_sends_input() {
+        for scenario in ["valid", "no read", "expired", "remote", "empty", "paused", "interrupt"] {
+            let c = Arc::new(AtomicBool::new(false));
+            let events = RefCell::new(Vec::new());
+            let mut e = Engine::new(config(), |s| {
+                let event = serde_json::from_str::<Value>(&s).unwrap();
+                if event["type"] == "guide" && scenario == "interrupt" {
+                    c.store(true, std::sync::atomic::Ordering::Release);
+                }
+                events.borrow_mut().push(event);
+            });
+            e.local_bar = Some(Arc::new(|_| false));
+            e.accept(start("guide"), &c);
+            let trace = events.take();
+            let ask = trace.last().unwrap();
+            assert_eq!(ask["type"], "confirm");
+            assert!(ask["question"].as_str().unwrap().contains("16 steps"));
+            let mut task = e.task.take().unwrap();
+            task.waiting = None;
+            task.paused = scenario == "paused";
+            task.route = Route::Model(Box::new(Planner::new(&config(), "check").unwrap()));
+            if scenario != "no read" {
+                let at = if scenario == "expired" {
+                    Instant::now() - FRESH
+                } else {
+                    Instant::now()
+                };
+                task.observation = Some(("Notes".to_owned(), at));
+                task.steps = 1;
+            }
+            if scenario == "remote" {
+                e.local_bar = None;
+            }
+            let steps = if scenario == "empty" {
+                vec![]
+            } else {
+                vec!["Click File".into(), "Click Export".into()]
+            };
+            assert!(!e.planned(&mut task, Ok(Turn::GuidePlan(steps)), &c));
+            let trace = events.take();
+            assert!(!e.has_driver());
+            assert!(trace.iter().all(|ev| ev["type"] != "confirm" && ev["type"] != "step"));
+            let guides: Vec<_> = trace.iter().filter(|ev| ev["type"] == "guide").collect();
+            if scenario == "valid" {
+                assert_eq!(guides.len(), 2);
+                assert_eq!(guides[0]["n"], 1);
+                assert_eq!(guides[1]["n"], 2);
+                assert!(guides.iter().all(|ev| ev["shape"] == "none" && ev["total"] == 0));
+                let done = trace.last().unwrap();
+                assert_eq!(done["type"], "done");
+                assert_eq!(done["steps"], 1);
+            } else {
+                assert_eq!(guides.len(), usize::from(scenario == "interrupt"));
+                assert_eq!(trace.last().unwrap()["type"], "failed");
+            }
+        }
     }
 
     #[test]

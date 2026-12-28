@@ -39,6 +39,13 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def preflight_report(path, *, separate_failure=False):
+    """Check every possible output before launching. Still create the file exclusively."""
+    require(path.parent.is_dir() and path.suffix.lower() == ".json", "Choose a new JSON path")
+    paths = (path, path.with_suffix(".failed.json")) if separate_failure else (path,)
+    require(not any(os.path.lexists(p) for p in paths), "Choose a new JSON path")
+
+
 def fixture():
     require(not FIXTURE.is_symlink() and FIXTURE.stat().st_size == PNG, "Wrong fixture")
     data = FIXTURE.read_bytes()
@@ -171,6 +178,7 @@ def notification_counts(events, harness, worker):
     result = dict(harness_started=0, worker_started=0, worker_exit=0, other_started=0,
                   other_exit=0, other_abnormal=0, other_paired=0, active_limit=0)
     seen = set()
+    starts_before = exits_before = 0
     for message, pid in events:
         if message == 3:  # JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT
             result["active_limit"] += 1
@@ -181,16 +189,24 @@ def notification_counts(events, harness, worker):
                 result["worker_started"] += 1
             else:
                 result["other_started"] += 1
+                starts_before += int(not result["worker_started"])
                 seen.add(pid)
         elif pid and message in (7, 8):  # EXIT_PROCESS or ABNORMAL_EXIT_PROCESS
             if pid == worker:
                 result["worker_exit"] += 1
             elif pid != harness:
                 result["other_exit"] += 1
+                exits_before += int(not result["worker_started"])
                 result["other_abnormal"] += int(message == 8)
                 if pid in seen:
                     result["other_paired"] += 1
                     seen.remove(pid)
+    # Packet order only, not timestamps or evidence of parentage. Missing
+    # or duplicate worker-start packets leave the relative order unknown.
+    if result["worker_started"] == 1:
+        result.update(other_started_before_worker=starts_before, other_exit_before_worker=exits_before,
+                      other_started_after_worker=result["other_started"] - starts_before,
+                      other_exit_after_worker=result["other_exit"] - exits_before)
     return result
 
 
@@ -292,6 +308,62 @@ async def check_job(read, console, *, finished=False):
     raise JobMismatch(total, active, terminated, console, int(finished))
 
 
+class WorkerAudit:
+    """Keep a failed trace only for stable excess starts that already exited."""
+
+    def __init__(self, read, *, pipe_only=False, diagnose=True):
+        self.read = read
+        self.pipe_only = pipe_only
+        self.diagnose = diagnose
+        self.extra = None
+        self.observed = {}
+        self.ready_total = None
+
+    def ready(self, spawned):
+        current = self.read()
+        if self.pipe_only:
+            # A detached host has exactly the runner and worker. Preserve
+            # excess lifetime counts for diagnostics only if already stable.
+            total, active, terminated = current
+            if total < 2 or active != 2 or terminated or (spawned is not None and spawned != current):
+                raise JobMismatch(*current, 0, 0)
+            self.ready_total = total
+        return current
+
+    async def check(self, phase, console):
+        import asyncio
+        finished = phase in ("closed", "exit")
+        if self.pipe_only and console:
+            raise JobMismatch(*self.read(), console, int(finished))
+        try:
+            await check_job(self.read, console, finished=finished)
+        except JobMismatch as error:
+            total, active, terminated, consoles, _ = error.args
+            expected = 2 + console
+            if not self.diagnose or consoles not in (0, 1) or terminated or total <= expected:
+                raise
+            if self.ready_total is not None and total != self.ready_total:
+                raise
+            if phase == "cold":
+                self.extra = (total, console)
+            if self.extra != (total, console):
+                raise
+            if finished and active == 2 and console == 1:
+                # Like check_job, allow 500 ms for the observed console to exit.
+                for _ in range(25):
+                    await asyncio.sleep(.02)
+                    current, active, killed = self.read()
+                    if current != total or killed:
+                        raise
+                    if active == 1:
+                        break
+            if active != (1 if finished else expected):
+                raise
+            self.observed[phase] = dict(total=total, active=active, expected=expected, terminated=terminated)
+        else:
+            require(self.extra is None and self.ready_total in (None, 2), "Job counters changed")
+
+
 def plan_result(line, count, phase, mode):
     prefix = b"VAYUN_PLAN_RESULT "
     require(line.startswith(prefix) and len(line) <= 2048, "Invalid plan report")
@@ -309,7 +381,7 @@ def plan_result(line, count, phase, mode):
     return ns, data
 
 
-async def exercise(process, launched, rust, sample, read_job, plan=None):
+async def exercise(process, launched, rust, sample, read_job, plan=None, *, pipe_only=False, spawned=None):
     # Accept only the expected libtest framing and numeric results. A filtered
     # test executable can exit successfully after running zero tests.
     for _ in range(5):
@@ -320,38 +392,12 @@ async def exercise(process, launched, rust, sample, read_job, plan=None):
     else:
         raise ValueError("Missing READY")
     ready_ms = elapsed(launched)
+    audit = WorkerAudit(read_job, pipe_only=pipe_only, diagnose=bool(plan))
+    job_at_ready = audit.ready(spawned)
     roots = {process.pid: None}
     snapshots, timing, costs = {}, {}, {}
     previous = 0
     size = None
-    # Keep a diagnostic sample on an unsuccessful plan comparison only
-    # when all unexpected processes already exited. A different set of
-    # live processes or a job termination still aborts immediately.
-    mismatches = {}
-
-    async def count_processes(phase, console, finished=False):
-        try:
-            await check_job(read_job, console, finished=finished)
-        except JobMismatch as error:
-            total, active, terminated, consoles, _ = error.args
-            expected = 2 + console
-            if not plan or consoles not in (0, 1) or terminated or total <= expected:
-                raise
-            if finished and active == 2 and console == 1:
-                # The strict comparison fails at the total count before
-                # waiting for its observed console to close. Give the
-                # diagnostic the same 500 ms tail and retain the failure.
-                import asyncio
-                for _ in range(25):
-                    await asyncio.sleep(.02)
-                    current, active, killed = read_job()
-                    if current != total or killed:
-                        raise
-                    if active == 1:
-                        break
-            if active != (1 if finished else expected):
-                raise
-            mismatches[phase] = dict(total=total, expected=expected, active=active, terminated=terminated)
 
     for phase, count in (("cold", 1), ("warm", 30 if plan else WARM)):
         start = perf_counter_ns()
@@ -369,7 +415,7 @@ async def exercise(process, launched, rust, sample, read_job, plan=None):
                 and not any(totals[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
                 "Unexpected worker tree")
         require(phase == "cold" or roots == ids, "Worker process changed")
-        await count_processes(phase, totals["console"])
+        await audit.check(phase, totals["console"])
         require(totals["cpu_ms"] >= previous, "Invalid worker CPU counter")
         snapshots[phase] = totals
         roots.update(ids)
@@ -393,18 +439,20 @@ async def exercise(process, launched, rust, sample, read_job, plan=None):
     else:
         raise ValueError("Excessive output")
     require(rust == passed and await process.wait() == 0, "Worker failed")
-    await count_processes("exit", snapshots["warm"]["console"], finished=True)
+    await audit.check("exit", snapshots["warm"]["console"])
     close_ms = elapsed(start)
     require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
     values = sorted(timing["warm"])
     if plan:
-        return dict(trace="four_simulated_inputs", process_check="failed" if mismatches else "passed",
-                    unexpected_processes=mismatches, png_bytes=PNG, **size, ready_ms=ready_ms,
+        return dict(trace="four_simulated_inputs", process_check="failed" if audit.observed else "passed",
+                    unexpected_processes=audit.observed, png_bytes=PNG, **size,
+                    ready_ms=ready_ms, job_at_ready=job_at_ready,
                     launch_through_first_ms=through_first, round_trip_ms=costs, close_ms=close_ms,
                     cold_ns=timing["cold"][0], warm_ns=timing["warm"], warm_median_ns=(values[14] + values[15]) / 2,
                     warm_p95_ns=values[28], snapshots=snapshots, cpu_ms=dict(cold=snapshots["cold"]["cpu_ms"],
                     warm=snapshots["warm"]["cpu_ms"] - snapshots["cold"]["cpu_ms"]), leftover_processes=0)
     return dict(trace="one_approved_png_to_json", png_bytes=PNG, serialized_bytes=size, ready_ms=ready_ms,
+                job_at_ready=job_at_ready,
                 launch_through_first_ms=through_first, round_trip_ms=costs, close_ms=close_ms,
                 cold_ns=timing["cold"][0], warm_ns=timing["warm"], warm_median_ns=values[25], warm_p95_ns=values[48],
                 snapshots=snapshots, cpu_ms=dict(cold=snapshots["cold"]["cpu_ms"],
@@ -437,7 +485,8 @@ async def trial(rust, sample, plan=None, *, pipe_only=False):
             try:
                 spawned = read_job()
                 async with asyncio.timeout(60):
-                    report = await exercise(process, launch, rust is not None, sample, read_job, plan)
+                    report = await exercise(process, launch, rust is not None, sample, read_job, plan,
+                                            pipe_only=pipe_only, spawned=spawned)
                 require(not any(home.iterdir()), "Unexpected worker files")
                 return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned,
                             notifications=read_job.notifications(process.pid), **report)
@@ -466,7 +515,7 @@ def main():
     variant = args.plan or ("reference" if args.reference else "rust")
     BUILD.mkdir(exist_ok=True)
     path = args.out or BUILD / f"local-visual-{variant}.json"
-    require(path.parent.is_dir() and path.suffix.lower() == ".json" and not path.exists(), "Choose a new JSON path")
+    preflight_report(path, separate_failure=bool(args.plan))
     fixture()
     data = asyncio.run(trial(args.rust, sample, args.plan, pipe_only=args.pipe_only))
     if data.get("process_check") == "failed":

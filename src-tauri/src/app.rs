@@ -462,7 +462,9 @@ fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
         &settings, demo, policy, silent_mcp, background.as_deref(),
     ) {
         let dir = bridge_dir(app.path().resource_dir().ok());
-        return Some(if directed {
+        return Some(if directed && std::env::var_os("VAYUN_NATIVE_BACKGROUND_EDITOR").is_some_and(|v| v == "1") {
+            crate::native_agent::background_drive::editor_launch(&dir)
+        } else if directed {
             crate::native_agent::background_drive::directed_launch(&dir)
         } else {
             crate::native_agent::background_drive::launch(&dir)

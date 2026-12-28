@@ -25,6 +25,24 @@ const MAX_DEPTH: usize = 32;
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::native_agent::desktop) struct Receiver(Vec<Layer>);
 
+impl Receiver {
+    // A text control must also be the current hit when transparent
+    // overlays are included. Do not skip disabled or hosted recipients.
+    pub(super) fn ends_at(&self, handle: usize, thread: u32) -> bool {
+        self.0.last().is_some_and(|last| last.hwnd == handle)
+            && self.0.iter().enumerate().all(|(index, layer)| {
+                if layer.thread != thread {
+                    return false;
+                }
+                let expected = self.0.get(index + 1).map_or(handle, |next| next.hwnd);
+                let [x, y] = layer.point;
+                // SAFETY: borrowed window ID and a previously checked client point.
+                let hit = unsafe { ChildWindowFromPointEx(layer.hwnd as HWND, POINT { x, y }, CWP_SKIPINVISIBLE) };
+                hit as usize == expected
+            })
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct Layer {
     hwnd: usize,

@@ -35,14 +35,19 @@ def child(rust, *, case=bench.PRIVATE, wrong=None, steps=0, passed=1, extra=Fals
                            stdout=SimpleNamespace(readline=AsyncMock(side_effect=lines)), wait=AsyncMock(return_value=0))
 
 
-async def measure(worker, rust, *, case=bench.PRIVATE, changed=False, driver=False, orphan=False):
+async def measure(worker, rust, *, case=bench.PRIVATE, changed=False, driver=False, orphan=False,
+                  pipe_only=False, spawned=None, readings=None, console=0):
     def snapshot(cpu):
-        return (dict(console=0, python=int(not rust), driver=int(driver), native_adapter=0, capture_helper=0,
-                     session_helper=0, processes=1, cpu_ms=cpu), {9: 14 if changed and cpu > 10 else 13})
+        ids = {9: 14 if changed and cpu > 10 else 13}
+        if console:
+            ids[10] = 21
+        return (dict(console=console, python=int(not rust), driver=int(driver), native_adapter=0, capture_helper=0,
+                     session_helper=0, processes=len(ids), cpu_ms=cpu), ids)
 
     sample = Mock(side_effect=[snapshot(10), snapshot(25), ({"processes": int(orphan)}, {})])
-    job = Mock(side_effect=[(2, 2, 0), (2, 2, 0), (2, 1, 0)])
-    return await bench.exercise(worker, perf_counter_ns(), rust, sample, job, case)
+    job = Mock(side_effect=readings if readings is not None else [(2, 2, 0)] * 3 + [(2, 1, 0)])
+    return await bench.exercise(worker, perf_counter_ns(), rust, sample, job, case,
+                                pipe_only=pipe_only, spawned=spawned)
 
 
 class PrivateDrive(unittest.IsolatedAsyncioTestCase):
@@ -108,6 +113,29 @@ class PrivateDrive(unittest.IsolatedAsyncioTestCase):
 
 
 class BackgroundDrive(unittest.IsolatedAsyncioTestCase):
+    async def test_pipe_only_retains_excess_start_diagnosis_but_never_passes_it(self):
+        for case in (BACKGROUND, bench.PRIVATE):
+            extra = (4, 2, 0)
+            report = await measure(child(True, case=case), True, case=case, pipe_only=True, spawned=extra,
+                                   readings=[extra, extra, extra, (4, 1, 0)])
+            self.assertEqual(report["job_at_ready"], extra)
+            self.assertEqual(report["process_check"], "failed")
+            self.assertEqual(set(report["unexpected_launches"]), {"cold", "warm", "closed"})
+            self.assertEqual(report["unexpected_launches"]["closed"]["active"], 1)
+            with self.assertRaises(SystemExit):
+                bench.reject_failed_report(report)
+
+    async def test_detached_worker_does_not_accept_a_console_or_an_extra_warm_launch(self):
+        expected = (2, 2, 0)
+        clean = await measure(child(True, case=BACKGROUND), True, case=BACKGROUND,
+                              pipe_only=True, spawned=expected)
+        self.assertEqual(clean["job_at_ready"], expected)
+        self.assertNotIn("unexpected_launches", clean)
+        for console, readings in [(1, [expected, (3, 3, 0)]), (0, [expected, expected, (3, 2, 0)])]:
+            with self.subTest(console=console), self.assertRaises(bench.JobMismatch):
+                await measure(child(True, case=BACKGROUND), True, case=BACKGROUND, pipe_only=True,
+                              spawned=expected, console=console, readings=readings)
+
     def test_only_reference_uses_background_environment(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"VAYUN_BACKGROUND_INPUT": "0"}):
             home = Path(directory)

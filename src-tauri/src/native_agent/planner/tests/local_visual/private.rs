@@ -9,6 +9,37 @@ fn spec() -> Invocation {
 }
 
 #[test]
+fn private_first_look_spends_one_step_and_offers_only_an_image_read_before_inference() {
+    let mut planner = Planner::new(&spec(), "Read Notes").unwrap();
+    let token = AtomicBool::new(false);
+    let proposal = planner.next_with(None, None, &token, async |_, _, _, _| panic!("unexpected model call"));
+    let read = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
+    assert!(matches!(proposal, Ok(Turn::Action(ref data)) if data == &read));
+    assert_eq!(planner.remaining, MAX_TURNS - 1);
+    assert_eq!(planner.conversation.history.len(), 1);
+    assert_eq!(planner.conversation.history[0], json!({"action":read}));
+    let result = wire(&mut planner, Some(LABEL), Some(image("Notes")), json!({"done":"Read"}));
+    assert!(matches!(result, Ok(Turn::Done(_))));
+}
+
+#[test]
+fn private_first_look_obeys_interruptions_and_never_supplies_unapproved_images() {
+    let mut planner = Planner::new(&spec(), "Read Notes").unwrap();
+    let stop = AtomicBool::new(true);
+    let turn = planner.next_with(None, None, &stop, async |_, _, _, _| panic!("unexpected model call"));
+    assert!(matches!(turn, Err(STOPPED)));
+    assert!(planner.conversation.history.is_empty());
+    let mut planner = Planner::new(&spec(), "Read Notes").unwrap();
+    let token = AtomicBool::new(false);
+    planner
+        .next_with(None, None, &token, async |_, _, _, _| panic!("unexpected model call"))
+        .unwrap();
+    let turn = planner.next_with(Some(LABEL), None, &token, async |_, _, _, _| panic!("missing evidence"));
+    assert!(turn.is_err());
+    assert_eq!(planner.remaining, 0);
+}
+
+#[test]
 fn private_app_is_user_data_without_recap_notes_or_plan() {
     let mut config = spec();
     config.args[2] = "สมุดจด \"A\"".into();

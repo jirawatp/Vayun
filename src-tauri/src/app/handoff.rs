@@ -798,9 +798,8 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     let dry = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
     let visual = visual_flag();
-    let native_default = cfg!(all(windows, feature = "native-runtime"))
-        && dry
-        && std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_none();
+    let native_default = cfg!(all(windows, feature = "native-runtime")) && dry;
+    let visual_configured = std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_some();
     let agent = agent.with_overlay(move |command, pending_mode| {
         let fake = demo_from_env();
         let core = overlay.state::<Core>();
@@ -829,7 +828,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             }
             if native_default {
                 let mode = requested_mode(command, pending_mode)?;
-                if matches!(mode.as_str(), "act" | "guide") {
+                if native_text_mode(&mode, visual_configured) {
                     let dir = bridge_dir(overlay.path().resource_dir().ok());
                     if let Some(launch) = cloud_bar::select(
                         &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
@@ -898,6 +897,11 @@ mod cloud_bar;
 mod native_bar;
 mod private_bar;
 
+// An explicit visual Act setting must never disable caption-only Guide.
+fn native_text_mode(mode: &str, visual_configured: bool) -> bool {
+    mode == "guide" || (mode == "act" && !visual_configured)
+}
+
 fn requested_mode(command: &Value, pending: Option<&str>) -> Option<String> {
     match command["type"].as_str()? {
         "start" if pending.is_none() => Some(command["mode"].as_str()?.to_owned()),
@@ -922,6 +926,17 @@ mod tests {
     use super::*;
     use crate::model_ref::ModelRef;
     use serde_json::json;
+
+    #[test]
+    fn local_guide_remains_available_with_an_explicit_visual_act_setting() {
+        for configured in [false, true] {
+            assert!(native_text_mode("guide", configured));
+            assert_eq!(native_text_mode("act", configured), !configured);
+            for mode in ["dry", "background", "unknown"] {
+                assert!(!native_text_mode(mode, configured));
+            }
+        }
+    }
 
     fn example(model: &str) -> Settings {
         Settings {

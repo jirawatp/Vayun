@@ -202,6 +202,24 @@ impl Desktop {
         Err(FAILED)
     }
 
+    pub(super) fn supports_editor(action: &Value) -> bool {
+        #[cfg(any(windows, test))]
+        {
+            use super::background_drive::editor_input;
+            use protocol::{Action, Input};
+            match Action::parse(action) {
+                Ok(Action::Write(Some(_), Input::Type(text))) => editor_input("type", text),
+                Ok(Action::Write(Some(_), Input::Key(key))) => editor_input("key", &key),
+                _ => false,
+            }
+        }
+        #[cfg(not(any(windows, test)))]
+        {
+            let _ = action;
+            false
+        }
+    }
+
     pub(super) fn supports(action: &Value) -> bool {
         #[cfg(any(windows, test))]
         {
@@ -235,7 +253,7 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
-    pub(super) fn perform_directed(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+    pub(super) fn perform_directed(&mut self, _: &Value, _: bool, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
         Err(super::background_drive::DIRECTED_REFUSAL)
     }
 

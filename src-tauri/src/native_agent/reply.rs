@@ -93,7 +93,11 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
         matches!(
             flag,
             "--local-visual" | "--local-preview" | "--local-dry" | "--local-act"
-        ) || (cfg!(all(windows, feature = "native-runtime")) && matches!(flag, "--cloud-bar" | "--background-visual"))
+        ) || (cfg!(all(windows, feature = "native-runtime"))
+            && matches!(
+                flag,
+                "--cloud-bar" | super::background_drive::BAR | super::background_drive::GESTURE_BAR
+            ))
     };
     let tail = match launch.args.as_slice() {
         [base, flag, app, tail @ ..]

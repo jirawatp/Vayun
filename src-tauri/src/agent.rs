@@ -331,10 +331,12 @@ impl Agent {
                     select(&command, pending)
                 })
                 .map(|config| {
-                    if config
-                        .args
-                        .iter()
-                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual" | "--local-dry" | "--local-act" | "--policy-image" | "--cloud-bar" | "--background-visual" | "--private-visual"))
+                    if crate::native_agent::background_drive::bar(&config)
+                        || config.args.iter().any(|a| matches!(
+                            a.as_str(),
+                            "--local-preview" | "--local-visual" | "--local-dry" | "--local-act"
+                                | "--policy-image" | "--cloud-bar" | "--private-visual"
+                        ))
                     {
                         Worker::UiLocal(config)
                     } else {

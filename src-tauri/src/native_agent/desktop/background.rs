@@ -119,6 +119,21 @@ impl Pointer<'_> {
     }
 }
 
+// Editor requests never use a pointer, a numbered OCR row, a global
+// target, or a window for which the client received only a text read.
+fn editor_request<'a>(app: &str, image_shared: bool, data: &'a Value) -> Result<Option<Input<'a>>> {
+    if !matches!(data["kind"].as_str(), Some("type" | "key")) {
+        return Ok(None);
+    }
+    if !image_shared || data["app"].as_str() != Some(app) || !Desktop::supports_editor(data) {
+        return Err(STALE);
+    }
+    let Action::Write(Some(_), input) = Action::parse(data)? else {
+        return Err(STALE);
+    };
+    Ok(Some(input))
+}
+
 impl Observed {
     fn pointer<'a>(&self, data: &'a Value) -> Result<Pointer<'a>> {
         let pointer = resolve(&self.app, self.text.as_ref(), self.image_shared, data)?;
@@ -130,6 +145,9 @@ impl Observed {
 impl Desktop {
     pub(in crate::native_agent) fn directed_target(&self, data: &Value) -> Result<(String, bool)> {
         let observed = self.directed.as_ref().ok_or(STALE)?;
+        if editor_request(&observed.app, observed.image_shared, data)?.is_some() {
+            return Ok((observed.proof.editor_location()?, true));
+        }
         let pointer = observed.pointer(data)?;
         Ok((pointer.location(observed.size)?, pointer.sensitive))
     }
@@ -137,6 +155,7 @@ impl Desktop {
     pub(in crate::native_agent) fn perform_directed(
         &mut self,
         data: &Value,
+        editor_enabled: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
         let previous = self.directed.take();
@@ -148,23 +167,31 @@ impl Desktop {
         input_monitor::before_dispatch()?;
         if !background_drive::allows(data) {
             let previous = previous.ok_or(STALE)?;
-            let pointer = previous.pointer(data)?;
-            let input = pointer.input(previous.size)?;
+            let editor = editor_request(&previous.app, previous.image_shared, data)?;
             let driver = self.driver.as_mut().ok_or(STALE)?;
-            let result = driver.pointer_directed(previous.proof, input, cancel);
+            let result = if let Some(input) = editor {
+                if !editor_enabled || self.background_pin.is_some() {
+                    return Err(STALE);
+                }
+                driver.edit_directed(previous.proof, input, cancel)
+            } else {
+                let pointer = previous.pointer(data)?;
+                let input = pointer.input(previous.size)?;
+                driver.pointer_directed(previous.proof, input, cancel)
+            };
             let after = self.finish_request(result, cancel)?;
             check_cancel(cancel)?;
             input_monitor::before_dispatch()?;
-            // A pointer receipt proves dispatch only. Never treat a pixel
+            // A delivery receipt proves dispatch only. Never treat a pixel
             // difference as success of the requested task or retry it.
             let note = if after.image.fingerprint() != &previous.hash {
                 "The background window changed after dispatch. Read again to verify the result."
             } else {
-                "No visible change after dispatch. Do not repeat the gesture. Read again to verify."
+                "No visible change after dispatch. Do not repeat the action. Read again to verify."
             };
             return Ok(vec![serde_json::json!({"type":"text","text":note})]);
         }
-        let result = self.directed_read(data, false, cancel)?;
+        let result = self.directed_read(data, false, editor_enabled, cancel)?;
         Ok(result.blocks(data["view"] == "tree"))
     }
 
@@ -184,21 +211,28 @@ impl Desktop {
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
         let app = data["app"].as_str().ok_or(STALE)?;
-        let out = self.directed_read(data, true, cancel)?;
+        let out = self.directed_read(data, true, false, cancel)?;
         let image = super::WindowImage::checked(app, out.png, &out.bytes)?;
         Ok((out.label, image))
     }
 
-    fn directed_read(&mut self, data: &Value, pin: bool, cancel: &Arc<AtomicBool>) -> Result<Readout> {
+    fn directed_read(
+        &mut self,
+        data: &Value,
+        pin: bool,
+        editor_enabled: bool,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Readout> {
         let Action::Read(Some(app)) = Action::parse(data)? else {
             return Err(STALE);
         };
         self.open_driver(cancel, Driver::connect_directed)?;
-        let result = self
-            .driver
-            .as_mut()
-            .ok_or(STALE)?
-            .capture_directed(app, self.background_pin.as_deref(), cancel);
+        let result = self.driver.as_mut().ok_or(STALE)?.capture_directed(
+            app,
+            self.background_pin.as_deref(),
+            editor_enabled && !pin && data["view"] != "tree",
+            cancel,
+        );
         let (Frame { image, png, bytes }, proof) = self.finish_request(result, cancel)?;
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
@@ -293,6 +327,31 @@ mod pointer_tests {
         for kind in ["type", "key"] {
             assert!(invalid(&json!({"version":1,"kind":kind,"app":"Notes","text":"a"})));
         }
+    }
+
+    #[test]
+    fn edits_are_bound_to_an_approved_image_not_a_numbered_label() {
+        let type_text = json!({"version":1,"kind":"type","app":"Notes","text":"สวัสดี"});
+        let key = json!({"version":1,"kind":"key","app":"Notes","text":"ArrowLeft"});
+        for data in [type_text, key] {
+            assert!(editor_request("Notes", true, &data).unwrap().is_some());
+            assert!(editor_request("Notes", false, &data).is_err());
+            assert!(editor_request("Mail", true, &data).is_err());
+            for (k, v) in [
+                ("x", json!(1)),
+                ("element", json!(1)),
+                ("app", Value::Null),
+                ("foreground", json!(true)),
+                ("text", json!("")),
+            ] {
+                let mut bad = data.clone();
+                bad[k] = v;
+                assert!(editor_request("Notes", true, &bad).is_err(), "{k}");
+            }
+        }
+        assert!(editor_request("Notes", true, &json!({"kind":"click"}))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

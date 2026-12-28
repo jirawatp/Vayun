@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from qa.bench_local_visual import JobMismatch, check_job, elapsed, offline, require, worker_job
+from qa.bench_local_visual import JobMismatch, WorkerAudit, elapsed, offline, preflight_report, require, worker_job
 
 BUILD = ROOT / "build"
 TEST = "native_agent::tests::private_drive_benchmark"
@@ -154,46 +154,8 @@ def verify(raw, expected, case=PRIVATE):
             "Unexpected Drive result")
 
 
-class LaunchAudit:
-    """Keep failed diagnostics only for extra starts that ended before the cold sample.
-
-    An unexpected active process, forced termination, process replacement,
-    late launch or incomplete cleanup still aborts the trace. Never promote
-    these diagnostics to a passing report.
-    """
-
-    def __init__(self, read):
-        self.read = read
-        self.extra = None
-        self.observed = {}
-
-    async def check(self, phase, console):
-        finished = phase == "closed"
-        try:
-            await check_job(self.read, console, finished=finished)
-        except JobMismatch as error:
-            total, active, terminated, consoles, _ = error.args
-            expected = 2 + console
-            if consoles not in (0, 1) or terminated or total <= expected:
-                raise
-            if phase == "cold":
-                self.extra = (total, console)
-            if self.extra != (total, console):
-                raise
-            if finished and active == 2 and console == 1:
-                # Like check_job, allow 500 ms for the observed console to exit.
-                for _ in range(25):
-                    await asyncio.sleep(.02)
-                    current, active, killed = self.read()
-                    if current != total or killed:
-                        raise
-                    if active == 1:
-                        break
-            if active != (1 if finished else expected):
-                raise
-            self.observed[phase] = dict(total=total, active=active, expected=expected, terminated=terminated)
-        else:
-            require(self.extra is None, "Job counters changed")
+class LaunchAudit(WorkerAudit):
+    """Keep the Drive and dry-plan report format, including failed diagnostics."""
 
     def report(self):
         if not self.extra:
@@ -207,16 +169,17 @@ def reject_failed_report(data):
         sys.exit("Failed process count. Saved diagnostic only: " + str(data["unexpected_launches"]))
 
 
-async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
+async def exercise(process, launch, rust, sample, read_job, case=PRIVATE, *, pipe_only=False, spawned=None):
     from statistics import median
 
-    audit = LaunchAudit(read_job)
+    audit = LaunchAudit(read_job, pipe_only=pipe_only)
     stream = process.stdout
     first = await line(stream)
     if rust and first == b"running 1 test":
         first = await line(stream)
     require(first == case.ready, "Missing worker greeting")
     ready = elapsed(launch)
+    job_at_ready = audit.ready(spawned)
     snapshots, roots = {}, {process.pid: None}
     sequence = iter(commands(case))
 
@@ -283,7 +246,7 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
     cpu = snapshots["cold"]["cpu_ms"]
     warm_cpu = snapshots["warm"]["cpu_ms"] - cpu
     require(cpu >= 0 and warm_cpu >= 0, "Invalid CPU counters")
-    return dict(trace=case.trace, denied=1 + WARM, executed=0,
+    return dict(trace=case.trace, denied=1 + WARM, executed=0, job_at_ready=job_at_ready,
                 ready_ms=ready, launch_through_first_denial_ms=first_denial, drive_ms=drive,
                 cold_denial_ms=cold, warm_denial_ms=dict(samples=warm, median=median(warm), p95=sorted(warm)[28]),
                 warm_batch_ms=batch, finish_ms=finish, close_ms=close_ms, close_ns=close_ns,
@@ -306,7 +269,8 @@ async def trial(rust, sample, case=PRIVATE, *, pipe_only=False):
             try:
                 spawned = read_job()
                 async with asyncio.timeout(60):
-                    report = await exercise(process, launch, rust is not None, sample, read_job, case)
+                    report = await exercise(process, launch, rust is not None, sample, read_job, case,
+                                            pipe_only=pipe_only, spawned=spawned)
                 require(not any(home.iterdir()), "Unexpected worker files")
                 return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned,
                             notifications=read_job.notifications(process.pid), **report)
@@ -330,8 +294,7 @@ def main(case=PRIVATE, description=__doc__):
     from qa.bench_mcp_handoff import sample
 
     BUILD.mkdir(exist_ok=True)
-    require(args.out.parent.is_dir() and args.out.suffix.lower() == ".json" and not args.out.exists(),
-            "Choose a new JSON path")
+    preflight_report(args.out)  # Drive writes failed diagnostics to the same requested file.
     variant = "reference" if args.reference else "rust"
     data = asyncio.run(trial(args.rust, sample, case, pipe_only=args.pipe_only))
     with args.out.open("x", encoding="utf-8") as output:

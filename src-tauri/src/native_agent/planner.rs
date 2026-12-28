@@ -3,6 +3,8 @@
 mod batch;
 mod cloud;
 mod dry;
+mod first_look;
+mod guide;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
@@ -50,6 +52,7 @@ Do not claim success without confirming evidence."#;
 pub(super) enum Turn {
     Action(Value),
     DryPlan(Vec<String>),
+    GuidePlan(Vec<String>),
     Batch(crate::mcp_native::VisualBatch),
     // Local queue state only, never a model response or driver operation.
     Waiting,
@@ -62,6 +65,8 @@ pub(super) struct Planner {
     destination: Destination,
     visual: bool,
     background: bool,
+    background_gestures: bool,
+    local_guide: bool,
     allow_batch: bool,
     batch: Option<batch::Active>,
     dry: bool,
@@ -74,6 +79,7 @@ pub(super) struct Planner {
 enum Request {
     Json(Value),
     LocalDry(Value),
+    LocalGuide(Value, Option<String>),
     LocalVisual(Vec<u8>, Option<visual::Frame>),
 }
 
@@ -208,10 +214,8 @@ impl Planner {
         if runtime::Handle::try_current().is_ok() {
             return Err(LOCAL);
         }
-        let background = invocation
-            .args
-            .iter()
-            .any(|arg| arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag) == visual::BACKGROUND);
+        let background = super::background_drive::bar(invocation);
+        let background_gestures = super::background_drive::gesture_bar(invocation);
         let private = super::private_bar::requested(invocation);
         let visual = background || private || invocation.args.iter().any(|flag| flag == "--local-visual");
         let dry = invocation.args.iter().any(|flag| flag == "--local-dry");
@@ -249,6 +253,8 @@ impl Planner {
             destination,
             visual,
             background,
+            background_gestures,
+            local_guide: false,
             allow_batch: false,
             batch: None,
             dry,
@@ -264,15 +270,22 @@ impl Planner {
         goal: &str,
         recap: Option<Box<Recap>>,
     ) -> Result<Self, &'static str> {
-        if recap.is_some()
-            && (invocation.args.get(1).is_some_and(|flag| flag == visual::BACKGROUND)
-                || super::follow_up_model(invocation).is_none())
+        if recap.is_some() && (super::background_drive::bar(invocation) || super::follow_up_model(invocation).is_none())
         {
             return Err(LOCAL);
         }
         let mut planner = Self::new(invocation, goal)?;
         planner.conversation.previous = recap;
         Ok(planner)
+    }
+
+    pub(super) fn enable_local_guide(&mut self) {
+        self.local_guide = !self.dry
+            && !self.visual
+            && !self.allow_batch
+            && matches!(self.destination, Destination::Local(_))
+            && self.remaining == MAX_TURNS
+            && self.conversation.history.is_empty();
     }
 
     pub(super) fn deadline(&self) -> Instant {
@@ -390,9 +403,55 @@ impl Planner {
         {
             return Err(UNSAFE_TEXT);
         }
+        // A new Private request already has a single app chosen by the
+        // person. Propose its read before paying for a model turn. This
+        // records only a proposal. The normal offer still needs consent.
+        if self.visual
+            && !self.background
+            && !self.dry
+            && remaining == MAX_TURNS
+            && self.conversation.history.is_empty()
+            && feedback.is_none()
+            && image.is_none()
+            && matches!(self.destination, Destination::Local(_))
+        {
+            let goal = &self.conversation.goal;
+            if let Some(app) = self
+                .conversation
+                .private_app
+                .as_deref()
+                .filter(|app| first_look::matches(goal, app))
+            {
+                let read = json!({"version":1,"kind":"read","app":app,"view":"image"});
+                if !super::private_drive::allowed(app, &read) {
+                    return Err(INVALID);
+                }
+                let proposal = Turn::Action(read);
+                self.conversation.check(&proposal, remaining)?;
+                self.remaining = remaining - 1;
+                return Ok(proposal);
+            }
+        }
         let body = self.conversation.request(&self.model, feedback)?;
         let mut approved_size = None;
-        let body = if self.dry {
+        let body = if self.local_guide {
+            if image.is_some() || self.visual || self.dry || !matches!(self.destination, Destination::Local(_)) {
+                return Err(LOCAL);
+            }
+            let mut body = body;
+            let c = &self.conversation;
+            let app = match c.history.back() {
+                Some(item) if item["action"]["kind"] == "read" && item["feedback"].is_string() => {
+                    Some(item["action"]["app"].as_str().ok_or(INVALID)?.to_owned())
+                }
+                None => None,
+                _ => return Err(READ_FIRST),
+            };
+            let rules = if app.is_some() { guide::RULES } else { guide::START };
+            body["messages"][0]["content"] = instructions(rules, c.previous.is_some(), c.notes.is_some(), c.reply);
+            body["max_tokens"] = json!(2048);
+            Request::LocalGuide(body, app)
+        } else if self.dry {
             if feedback.is_some() || image.is_some() || !matches!(self.destination, Destination::Local(_)) {
                 return Err(LOCAL);
             }
@@ -413,7 +472,13 @@ impl Planner {
             let (wire, frame) = if let Some(app) = self.conversation.private_app.as_deref() {
                 visual::prepare_private(body, app, previous, image, self.conversation.reply)?
             } else if self.background {
-                let (wire, frame) = visual::prepare_background(body, previous, image, self.conversation.reply)?;
+                let (wire, frame) = visual::prepare_background(
+                    body,
+                    previous,
+                    image,
+                    self.conversation.reply,
+                    self.background_gestures,
+                )?;
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
             } else {
@@ -448,7 +513,24 @@ impl Planner {
                 _ => return Err(INVALID),
             }
         }
-        if self.background && !visual::background_turn(&turn, &self.conversation.history, approved_size) {
+        if self.background {
+            let validate = if self.background_gestures {
+                visual::background_gesture_turn
+            } else {
+                visual::background_turn
+            };
+            if !validate(&turn, &self.conversation.history, approved_size) {
+                return Err(INVALID);
+            }
+        }
+        if self.local_guide {
+            match &turn {
+                Turn::GuidePlan(steps) if (1..=16).contains(&steps.len()) && feedback.is_some() => return Ok(turn),
+                Turn::Done(_) => {}
+                Turn::Action(action) if feedback.is_none() && action["kind"] == "read" && valid_action(action) => {}
+                _ => return Err(INVALID),
+            }
+        } else if matches!(turn, Turn::GuidePlan(_)) {
             return Err(INVALID);
         }
         if self.dry {
@@ -496,7 +578,12 @@ async fn ask(
         Destination::Local(url) => {
             let request = client.post(url.clone());
             let dry = matches!(body, Request::LocalDry(_));
+            let mut guide = None;
             let (request, frame) = match body {
+                Request::LocalGuide(body, app) => {
+                    guide = Some(app);
+                    (request.json(&body), None)
+                }
                 Request::Json(body) | Request::LocalDry(body) => (request.json(&body), None),
                 Request::LocalVisual(wire, frame) => {
                     (request.header("Content-Type", "application/json").body(wire), frame)
@@ -507,7 +594,9 @@ async fn ask(
             }
             let response = request.send().await.map_err(|_| UNAVAILABLE)?;
             let bytes = receive(response).await?;
-            if dry {
+            if let Some(app) = guide {
+                decode_guide(&bytes, app.as_deref()).ok_or(INVALID)
+            } else if dry {
                 decode_with(&bytes, dry::decode).ok_or(INVALID)
             } else {
                 decode_local(&bytes, frame).ok_or(INVALID)
@@ -515,7 +604,7 @@ async fn ask(
         }
         Destination::Cloud(route) => match body {
             Request::Json(body) => route.ask(client, body, cancelled).await,
-            Request::LocalVisual(..) | Request::LocalDry(_) => Err(LOCAL),
+            Request::LocalVisual(..) | Request::LocalDry(_) | Request::LocalGuide(..) => Err(LOCAL),
         },
     }
 }
@@ -579,6 +668,13 @@ fn decode_with(bytes: &[u8], parse: impl FnOnce(&str) -> Option<Turn>) -> Option
         return None;
     }
     parse(message["content"].as_str()?)
+}
+
+fn decode_guide(bytes: &[u8], app: Option<&str>) -> Option<Turn> {
+    decode_with(bytes, |content| match app {
+        None => proposal_with(content, |action| action["kind"] == "read" && valid_action(action)),
+        Some(app) => guide::decode(content, app).or_else(|| proposal_with(content, |_| false)),
+    })
 }
 
 fn proposal(content: &str) -> Option<Turn> {

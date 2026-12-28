@@ -6,6 +6,7 @@ use std::path::Path;
 
 const FLAG: &str = "--background-read";
 const DIRECTED: &str = "--background-directed";
+const EDITOR: &str = "--background-directed-editor";
 pub(super) const DIRECTED_REFUSAL: &str =
     "Read one named background window first. Approve each click, scroll or drag in that image separately.";
 pub(super) const REFUSAL: &str = "Windows background reads require one named app. This route cannot send input.";
@@ -25,11 +26,60 @@ pub(crate) fn directed_launch(dir: &Path) -> Invocation {
     config
 }
 
+// The desktop selector checks the saved background settings
+// and explicit launcher opt-ins before choosing this distinct profile.
+pub(crate) fn editor_launch(dir: &Path) -> Invocation {
+    let mut config = launch(dir);
+    config.args[1] = EDITOR.into();
+    config
+}
+
+pub(super) fn editor(config: &Invocation) -> bool {
+    directed(config) && config.args[1] == EDITOR
+}
+
+#[cfg(any(windows, test))]
+pub(in crate::native_agent) fn editor_input(kind: &str, text: &str) -> bool {
+    match kind {
+        "key" => matches!(
+            text,
+            "Left"
+                | "Right"
+                | "Up"
+                | "Down"
+                | "Home"
+                | "End"
+                | "Page_Up"
+                | "Page_Down"
+                | "Delete"
+                | "BackSpace"
+                | "space"
+        ),
+        // No control messages, line breaks, direction overrides, isolated
+        // halves of a surrogate pair or invisible formatting instructions.
+        "type" => {
+            !text.is_empty()
+                && text.chars().count() <= 200
+                && text.chars().all(|ch| {
+                    ch <= '\u{ffff}'
+                        && !ch.is_control()
+                        && !matches!(ch,
+                            '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+                            | '\u{890}' | '\u{891}' | '\u{8e2}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+                            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                            | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                            | '\u{ffa0}' | '\u{fff0}'..='\u{ffff}')
+                })
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn directed(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
         && config.program.as_os_str().is_empty()
         && config.env.is_empty()
-        && config.args == ["--native-agent", DIRECTED]
+        && (config.args == ["--native-agent", DIRECTED] || config.args == ["--native-agent", EDITOR])
 }
 
 pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
@@ -37,6 +87,9 @@ pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
         return false;
     }
     allows(action)
+        || (editor(config)
+            && action["app"].as_str().is_some_and(private_drive::valid_name)
+            && super::desktop::Desktop::supports_editor(action))
         || (directed(config)
             && matches!(
                 action["kind"].as_str(),
@@ -46,15 +99,47 @@ pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
             && super::desktop::Desktop::supports(action))
 }
 
+pub(crate) const BAR: &str = "--background-visual";
+pub(crate) const GESTURE_BAR: &str = "--background-visual-gestures";
+
 pub(crate) fn bar(config: &Invocation) -> bool {
-    config.args.iter().any(|a| a == "--background-visual")
+    // Malformed assignments must still reach the scoped profile checks.
+    config.args.iter().any(|arg| {
+        matches!(
+            arg.split_once('=').map_or(arg.as_str(), |(name, _)| name),
+            BAR | GESTURE_BAR
+        )
+    })
+}
+
+pub(super) fn gesture_bar(config: &Invocation) -> bool {
+    cfg!(all(windows, feature = "native-runtime")) && config.args.get(1).is_some_and(|arg| arg == GESTURE_BAR)
+}
+
+// Independent validation at offer and dispatch. The planner checks image
+// bounds, then the driver verifies the observation and receiver again.
+pub(super) fn bar_input(config: &Invocation, action: &Value) -> bool {
+    bar(config)
+        && super::visual_model(config).is_some()
+        && action["version"].as_u64() == Some(1)
+        && action["app"].as_str().is_some_and(private_drive::valid_name)
+        && action.get("element").is_none()
+        && (action["kind"] == "click"
+            || (gesture_bar(config)
+                && matches!(
+                    action["kind"].as_str(),
+                    Some("right_click" | "double_click" | "scroll" | "drag")
+                )))
+        && super::desktop::Desktop::supports(action)
 }
 
 pub(crate) fn requested(config: &Invocation) -> bool {
-    config
-        .args
-        .iter()
-        .any(|arg| matches!(arg.split_once('=').map_or(arg.as_str(), |(k, _)| k), FLAG | DIRECTED))
+    config.args.iter().any(|arg| {
+        matches!(
+            arg.split_once('=').map_or(arg.as_str(), |(k, _)| k),
+            FLAG | DIRECTED | EDITOR
+        )
+    })
 }
 
 pub(super) fn valid(config: &Invocation) -> bool {
@@ -75,6 +160,16 @@ pub(super) fn allows(action: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invisible_formatting_cannot_hide_part_of_the_proposed_edit() {
+        assert!(editor_input("type", "ทดสอบภาษาไทย"));
+        for ch in [
+            '\u{ad}', '\u{34f}', '\u{61c}', '\u{180e}', '\u{202e}', '\u{fe0f}', '\u{fff9}',
+        ] {
+            assert!(!editor_input("type", &format!("a{ch}b")));
+        }
+    }
 
     #[test]
     fn read_profile_cannot_be_merged_with_any_other_session() {

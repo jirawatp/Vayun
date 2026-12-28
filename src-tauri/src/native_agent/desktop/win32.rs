@@ -1,7 +1,8 @@
 //! Win32 interlocks and a single move-only input for MCP point. The driver
-//! owns all window capture, button and keyboard operations.
+//! owns capture, pointer gestures and foreground keyboard input. The
+//! opt-in background editor never activates a window or sends global keys.
 mod background;
-pub(super) use background::{BackgroundWindow, Receiver};
+pub(super) use background::{BackgroundWindow, Editor, Receiver};
 
 use super::{
     check_cancel,

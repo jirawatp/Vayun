@@ -44,7 +44,8 @@ In this package the following restrictions apply.
   Missing or modified Windows driver files fail verification.
 - The local bar can offer text-only foreground Act, Guide preview and Dry.
   Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
-  input has a separate confirmation. Guide stops at a proposed input.
+  input has a separate confirmation. Local Guide can display up to 16
+  suggestions after one approved caption. It cannot send input.
   The experimental cloud Handoff flag remains off by default.
   The [Private visual and Classic options](#private-visual-tasks-and-classic-on-windows)
   also require a fresh local request. Their restrictions are independent.
@@ -720,6 +721,26 @@ preview overrides unset.
   Doctor checks model and launcher compatibility. It cannot establish
   which window is active or whether the user will approve an action.
 
+### First look and Guide on the local Windows bar
+
+A Private visual task can propose its first image read locally when
+the request explicitly names the selected app. The match uses the
+full case-sensitive display name and a small set of phrases. It never
+enumerates other windows. Vayun first asks to use the selected model,
+then asks separately to read the window. The proposed read consumes
+one step even when no model call was needed to propose it. A miss uses
+the usual model request. The image must still pass the Private checks.
+
+In the isolated package, a typed Guide request on the standard local
+bar can ask Ollama or LM Studio for one caption read and then for a
+list of 1 to 16 suggestions. Only the same app can receive suggestions.
+The validator checks the entire list before displaying it. Click targets
+use a fixed vocabulary of common English and Thai control names. Other
+suggestions use generic labels. Captions cannot establish a control's
+position. The bar draws no marks and the user performs all the steps.
+A new task or follow-up needs fresh consent. Classic, MCP Guide, Dry
+and Act keep their own policies.
+
 ### Directed background input on Windows
 
 Only the isolated `native-runtime` build has this experimental path.
@@ -741,6 +762,9 @@ selection takes precedence. The installer defaults have not changed.
   that image. The worker pins window identity across the task. There is
   no batch, recap, note sharing, voice, steering or remote start. The
   next step after input is a separate approval to verify by image.
+  Set `VAYUN_NATIVE_BACKGROUND_GESTURES=1` to also allow the local
+  planner to propose a right or double click, scroll or drag within
+  that image. The bar never issues background keyboard input.
 
 Each read and gesture needs separate approval. The client checks the
 window, geometry, image digest, human input and fresh capture ID. It uses
@@ -759,9 +783,28 @@ and complete cleanup with unchanged focus, cursor, window order,
 clipboard, input activity and global input. A local position message
 can accompany a gesture. The driver may place a temporary takeover
 panel over the target of a drag. An uncertain or unreported side effect
-ends the attempt. No keyboard input, activation, held-drag session or
-global fallback is available here. Protocol 6 keyboard requests can
+ends the attempt. The pointer route has no keyboard input, activation,
+held-drag session or global fallback. Protocol 6 keyboard requests can
 prepare a different editor before sending input.
+
+For a separate MCP experiment, also set `VAYUN_NATIVE_BACKGROUND_EDITOR=1`.
+An approved image read can identify one focused Unicode Edit, RichEdit20W
+or RichEdit50W child in the same process and thread. Some apps clear
+focus in the background, which prevents edits. A text-only observation,
+an OCR element, a disabled or masked field or an uncertain recipient
+cannot authorize input. The person reviews each edit inside Vayun.
+Recheck image equality before dispatch. Use only addressed Win32 messages,
+without attaching input queues, preparing focus or copying text.
+
+The Rust driver accepts one line of up to 200 BMP characters with
+control and formatting restrictions, or one supported navigation or
+editing key. The deadline is 1.5 seconds with at most 75 ms per input
+message. Before and after each message, check for interruption, changed
+caption, different focus, masking, clipboard sequence and recipient.
+Windows cannot atomically bind these checks to the application's handling
+of a message. A change inside the same control can escape detection.
+An edit can be partial. Inspect the window with a new approval and never
+repeat a failed or uncertain edit. No real editor has qualified yet.
 
 A separate local capture checks for a visible change after dispatch.
 The driver can acknowledge dispatch without confirming the effect of

@@ -239,6 +239,18 @@ result before proceeding. Never replay an uncertain dispatch. The
 read-only option, the foreground driver and the installed application
 keep their previous behavior.
 
+With the additional `VAYUN_NATIVE_BACKGROUND_EDITOR=1` opt-in,
+the isolated Windows desktop may offer a separate local confirmation
+for `type` or `key` in a standard text field that already holds focus.
+Start a fresh silent Drive and obtain a new approved image of the exact
+named app before each edit. Use the same app and supply `text` without
+coordinates or element IDs. For example, the action object for a test
+field in Notes could be `{"version":1,"kind":"type","app":"Notes","text":"Example"}`.
+Use a single line of at most 200 BMP characters. The editing key names
+are `BackSpace`, `Delete`, `space`, `Home`, `End`, `Left`, `Right`, `Up`,
+`Down`, `Page_Up` and `Page_Down`. The recipient may refuse an edit or
+accept only a prefix. Always check the result with a new approved read.
+
 The experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
 can also propose a checked foreground plan inside `run_task`. The local
 planner chooses the steps. Vayun displays the questions for this route

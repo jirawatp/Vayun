@@ -111,6 +111,49 @@ fn turn(value: &Value) -> Option<Turn> {
 }
 
 #[test]
+fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
+    let mut spec = configured("ollama", None);
+    spec.args = vec!["--native-agent".into(), "--local-preview".into()];
+    let mut planner = Planner::new(&spec, "Export from Notes").unwrap();
+    planner.enable_local_guide();
+    let reply = |content: Value| serde_json::to_vec(&answer(&content.to_string())).unwrap();
+    let ask = reply(json!({"action":{"version":1,"kind":"read","app":"Notes"}}));
+    let plan = reply(json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]}));
+    let input = reply(json!({"action":{"version":1,"kind":"type","app":"Notes","text":"example"}}));
+    assert!(decode_guide(&plan, None).is_none());
+    assert!(decode_guide(&plan, Some("Mail")).is_none());
+    assert!(decode_guide(&ask, Some("Notes")).is_none());
+    for app in [None, Some("Notes")] {
+        assert!(decode_guide(&input, app).is_none());
+        assert!(matches!(
+            decode_guide(&reply(json!({"done":"No evidence"})), app),
+            Some(Turn::Done(_))
+        ));
+    }
+    let token = AtomicBool::new(false);
+    let first = planner.next_with(None, None, &token, async |_, _, request, _| {
+        let Request::LocalGuide(body, None) = request else {
+            panic!("unexpected guide transport")
+        };
+        assert!(body["messages"][0]["content"].as_str().unwrap().contains(guide::START));
+        decode_guide(&ask, None).ok_or(INVALID)
+    });
+    assert!(matches!(first, Ok(Turn::Action(_))));
+    let second = planner.next_with(Some("Notes, 120 x 80"), None, &token, async |_, _, request, _| {
+        let Request::LocalGuide(body, Some(app)) = request else {
+            panic!("missing approved caption")
+        };
+        assert_eq!(app, "Notes");
+        assert!(body["messages"][0]["content"].as_str().unwrap().contains(guide::RULES));
+        assert!(!body.to_string().contains("data:image"));
+        decode_guide(&plan, Some(&app)).ok_or(INVALID)
+    });
+    assert!(matches!(second, Ok(Turn::GuidePlan(v)) if v.len() == 2));
+    assert_eq!(planner.remaining, 0);
+    assert_eq!(planner.conversation.history.len(), 1);
+}
+
+#[test]
 fn answers_are_complete_unambiguous_and_never_tool_calls() {
     let reply = answer(r#"{"done":"เสร็จแล้ว"}"#);
     assert!(matches!(turn(&reply), Some(Turn::Done(s)) if s == "เสร็จแล้ว"));

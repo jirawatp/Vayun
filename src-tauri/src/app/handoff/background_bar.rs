@@ -2,7 +2,7 @@
 //! Direct control input is a separate Windows preference. Require both,
 //! in addition to the runtime opt-ins checked by the overlay dispatcher.
 use super::{Invocation, Path, Settings, Value};
-use crate::native_agent::{self, reply};
+use crate::native_agent::{self, background_drive, reply};
 use crate::settings::OverlayMode;
 
 pub(super) fn select(
@@ -12,6 +12,26 @@ pub(super) fn select(
     pending: Option<&str>,
     fake: bool,
     live: bool,
+) -> Option<Invocation> {
+    select_with(
+        dir,
+        settings,
+        command,
+        pending,
+        fake,
+        live,
+        std::env::var_os("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
+    )
+}
+
+fn select_with(
+    dir: &Path,
+    settings: &Settings,
+    command: &Value,
+    pending: Option<&str>,
+    fake: bool,
+    live: bool,
+    gestures: Option<&std::ffi::OsStr>,
 ) -> Option<Invocation> {
     if !cfg!(all(windows, feature = "native-runtime"))
         || fake
@@ -45,7 +65,12 @@ pub(super) fn select(
     if !native_agent::supports_local(&launch) {
         return None;
     }
-    launch.args.push("--background-visual".into());
+    let flag = if gestures == Some(std::ffi::OsStr::new("1")) {
+        background_drive::GESTURE_BAR
+    } else {
+        background_drive::BAR
+    };
+    launch.args.push(flag.into());
     native_agent::visual_model(&launch)?;
     reply::bind(launch, settings.language)
 }
@@ -74,7 +99,44 @@ mod tests {
     }
 
     fn choose(settings: &Settings, command: &Value) -> Option<Invocation> {
-        select(Path::new(""), settings, command, None, false, false)
+        select_with(Path::new(""), settings, command, None, false, false, None)
+    }
+
+    #[test]
+    fn background_gestures_require_the_explicit_setting_and_valid_direct_request() {
+        let select = |s: &Settings, request: &Value, flag: &str| {
+            select_with(Path::new(""), s, request, None, false, false, Some(flag.as_ref()))
+        };
+        let mut settings = profile();
+        for flag in ["", "0", "true", " 1"] {
+            let launch = select(&settings, &start(), flag).unwrap();
+            assert_eq!(launch.args, ["--native-agent", "--background-visual"]);
+        }
+        let mut request = start();
+        settings.language = Language::Thai;
+        request["language"] = json!("th");
+        let launch = select(&settings, &request, "1").unwrap();
+        assert_eq!(
+            launch.args,
+            ["--native-agent", "--background-visual-gestures", "--reply-language=th"]
+        );
+        assert!(background_drive::bar(&launch));
+        assert!(native_agent::follow_up_model(&launch).is_none());
+        for (key, value) in [
+            ("background", json!(false)),
+            ("gestures", json!(true)),
+            ("type", json!("drive")),
+            ("notes", json!({})),
+        ] {
+            let mut invalid = request.clone();
+            invalid[key] = value;
+            assert!(select(&settings, &invalid, "1").is_none());
+        }
+        settings.pause_on_input = false;
+        assert!(select(&settings, &request, "1").is_none());
+        settings.pause_on_input = true;
+        settings.private_mode = true;
+        assert!(select(&settings, &request, "1").is_none());
     }
 
     #[test]

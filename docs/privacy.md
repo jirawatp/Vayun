@@ -54,7 +54,8 @@ or OCR. A local Background task can send an approved image to Ollama or LM
 Studio, whose server may retain or forward it. The two routes have distinct
 permissions. MCP accepts left, right and double left clicks, anchored
 scrolls and drags within the named window. The local planner accepts
-single left clicks. Each gesture requires a new prompt. The driver may
+a single left click by default. An additional opt-in lets it also propose
+the other listed gestures. Each gesture requires a new prompt. The driver may
 send a local pointer position and display a temporary takeover panel
 during a drag. Rust checks the enabled client area, process, window
 class and geometry of each recipient in memory using Win32. Two local
@@ -62,6 +63,25 @@ verification images of the same window are used for the gesture. Only a status
 is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
+
+The optional background editor profile for silent MCP Drive checks
+whether a standard text field already has focus during an approved
+image read. Its local checks include the focused control and parent
+windows, process and thread identifiers, the foreground focus, cursor,
+title, geometry, password masking and the clipboard sequence number.
+It does not retrieve control text or clipboard contents. Approved
+images and OCR may still reveal whatever is visible in that window.
+Proposed edits are shown for local approval. Dispatch uses addressed
+Windows messages. The client receives dispatch status and whether
+the local verification image changed. It needs separate permission
+to read the window again. These checks add no file or network destination.
+
+In the isolated Windows package a Private request can propose an image
+read before the first model call using only the saved app name and
+request. The user must approve both model access and the read. Local
+Guide can send one approved caption to the selected local model to
+prepare up to 16 display-only suggestions. This route sends no pixels
+or OCR to the model and cannot type or click for the user.
 
 A foreground visual plan can compare a small region of two separately
 approved OCR frames in memory. Only the RGB pixels within 12 pixels of

@@ -2,7 +2,7 @@
 //! original capture. No element resolution, preparation, global input or retry.
 use super::super::{
     protocol::{complete, Input},
-    win32::{BackgroundWindow, Receiver},
+    win32::{BackgroundWindow, Editor, Receiver},
 };
 use super::{
     background::{self, Target},
@@ -11,9 +11,13 @@ use super::{
 };
 
 mod gesture;
+mod typing;
+use crate::native_agent::input_monitor;
 use gesture::Gesture;
 
-const DENIED: &str = "No verified background pointer route for this window. No input was sent.";
+const NO_EDITOR: &str =
+    "An approved image of a background window with a focused, writable native text box is required.";
+const DENIED: &str = "No verified background input route for this window. No input was sent.";
 
 pub(super) fn contract(hello: &Value) -> Option<&'static str> {
     let capabilities = hello["capabilities"].as_array()?;
@@ -34,6 +38,7 @@ pub(in crate::native_agent::desktop) struct Directed {
     window: BackgroundWindow,
     image: Image,
     captured: Instant,
+    editor: Option<Box<Editor>>,
 }
 
 // The local planner promises one background window for the whole task.
@@ -41,6 +46,23 @@ pub(in crate::native_agent::desktop) struct Directed {
 pub(in crate::native_agent::desktop) struct Pin(Target, BackgroundWindow);
 
 impl Directed {
+    // A user may move the cursor to answer. Bind the editor to the
+    // same window and control throughout, then freeze the desktop state
+    // again before sending the first character.
+    fn approved_editor(&self) -> Result<Editor> {
+        self.check()?;
+        let saved = self.editor.as_deref().ok_or(NO_EDITOR)?;
+        let current = self.window.editor()?;
+        if !saved.same_control(&current) {
+            return Err(NO_EDITOR);
+        }
+        Ok(current)
+    }
+
+    pub(in crate::native_agent::desktop) fn editor_location(&self) -> Result<String> {
+        self.approved_editor().map(|editor| editor.location())
+    }
+
     pub(in crate::native_agent::desktop) fn pin(&self) -> Pin {
         Pin(self.target.clone(), self.window.clone())
     }
@@ -483,6 +505,7 @@ impl Driver {
         &mut self,
         app: &str,
         pin: Option<&Pin>,
+        inspect_editor: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Frame, Directed)> {
         if self.access != Access::Directed {
@@ -491,7 +514,15 @@ impl Driver {
         let captured = Instant::now();
         let (frame, window, target) = self.capture_exact(app, pin.map(|p| (&p.0, &p.1)), cancel)?;
         Image::fresh(captured)?;
+        // The caller explicitly authorized this local metadata check.
+        // A read can still succeed without conferring editing authority.
+        let editor = if inspect_editor && pin.is_none() {
+            window.editor().ok().map(Box::new)
+        } else {
+            None
+        };
         let proof = Directed {
+            editor,
             app: app.to_owned(),
             target,
             window,
@@ -499,6 +530,59 @@ impl Driver {
             captured,
         };
         Ok((frame, proof))
+    }
+
+    pub(in crate::native_agent::desktop) fn edit_directed(
+        &mut self,
+        approved: Directed,
+        input: Input<'_>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Frame> {
+        if self.access != Access::Directed
+            || approved.target.binding["session"] != self.session
+            || !matches!(input, Input::Key(_) | Input::Type(_))
+            || !input_monitor::armed()
+        {
+            return Err(NO_EDITOR);
+        }
+        check_cancel(cancel)?;
+        input_monitor::before_dispatch()?;
+        let editor = approved.approved_editor()?;
+        let scope = Some((&approved.target, &approved.window));
+        let image = self.capture_exact(&approved.app, scope, cancel)?.0.image;
+        verified_capture(&approved.image, &image)?;
+        approved.check()?;
+        // Addressed editor messages do not create system input. Any
+        // change to the human input counter must interrupt the operation.
+        let recheck = || {
+            check_cancel(cancel)?;
+            input_monitor::before_dispatch()?;
+            if !input_monitor::armed() || approved.window.editor()? != editor {
+                return Err(NO_EDITOR);
+            }
+            Image::fresh(approved.captured)?;
+            check_cancel(cancel)?;
+            input_monitor::before_dispatch()
+        };
+        let result = (|| {
+            typing::send(&editor, input, recheck)?;
+            // No input retry, even if this following frame cannot be read.
+            let after = (|| {
+                recheck()?;
+                approved.check()?;
+                let frame = self.capture_exact(&approved.app, scope, cancel)?.0;
+                if !frame.image.successor_of(&image) || !frame.image.successor_of(&approved.image) {
+                    return Err(UNKNOWN);
+                }
+                recheck()?;
+                Ok(frame)
+            })();
+            after.map_err(|_| UNKNOWN)
+        })();
+        if result.is_err() {
+            self.retired = true;
+        }
+        result
     }
 
     pub(in crate::native_agent::desktop) fn pointer_directed(

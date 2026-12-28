@@ -143,6 +143,83 @@ fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_
 }
 
 #[test]
+fn editor_mode_requires_a_dedicated_directed_profile_and_a_plain_edit() {
+    let dir = std::path::Path::new("absent");
+    let enabled = background_drive::editor_launch(dir);
+    let supported = cfg!(all(windows, feature = "native-runtime"));
+    assert_eq!(background_drive::editor(&enabled), supported);
+    assert!(background_drive::requested(&enabled));
+    for (kind, text, accepted) in [
+        ("type", "ทดสอบ Vayun", true),
+        ("type", "x\n", false),
+        ("type", "\u{2066}a", false),
+        ("type", "x😀", false),
+        ("key", "backspace", true),
+        ("key", "End", true),
+        ("key", "ArrowLeft", true),
+        ("key", "space", true),
+        ("key", "Ctrl+A", false),
+        ("key", "Tab", false),
+        ("key", "Ctrl+V", false),
+        ("key", "Return", false),
+        ("key", "Enter", false),
+        ("key", "a", false),
+        ("key", "Escape", false),
+    ] {
+        let v = json!({"version":1, "kind":kind, "app":"Notes", "text":text});
+        assert!(!background_drive::permits(&background_drive::launch(dir), &v));
+        assert!(!background_drive::permits(&background_drive::directed_launch(dir), &v));
+        assert_eq!(
+            background_drive::permits(&enabled, &v),
+            supported && accepted,
+            "{text:?}"
+        );
+        for (key, val) in [("app", Value::Null), ("element", json!(1)), ("global", json!(true))] {
+            let mut other = v.clone();
+            other[key] = val;
+            assert!(!background_drive::permits(&enabled, &other));
+        }
+    }
+    for arg in [
+        "--private-drive",
+        "--background-read",
+        "--background-directed",
+        "--no-pause-on-input",
+        "--local-visual",
+    ] {
+        let mut different = enabled.clone();
+        different.args.push(arg.into());
+        assert!(!background_drive::valid(&different));
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn editor_settings_are_local_and_missing_evidence_cannot_authorize_typing() {
+    let mut f = Fixture::new(background_drive::editor_launch(std::path::Path::new("absent")));
+    f.send(drive("act"));
+    let edit = "computer.app('Notes').type_text('abc')";
+    assert_eq!(f.send(step("prior", edit))[0]["outcome"], "not_run");
+    let trace = f.send(step("image", "computer.app('Notes').read(view='image')"));
+    let approval = &trace[0];
+    assert!(approval["id"].as_str().unwrap().starts_with("native-private-"));
+    assert!(approval["question"].as_str().unwrap().contains("masks passwords"));
+    let id = &approval["id"];
+    f.send(deny(id));
+    f.engine.task.as_mut().unwrap().observation = Some(("Notes".into(), Instant::now()));
+    assert_eq!(f.send(step("missing", edit))[0]["outcome"], "not_run");
+    assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+    assert_eq!(
+        f.send(step("again", "computer.app('Notes').press_key('Enter')"))[0]["outcome"],
+        "not_run"
+    );
+    let next = f.question("next", "computer.app('Notes').read(view='image')");
+    let revoked = f.send(json!({"type":"input_settings","pause_on_input":false}));
+    assert_eq!(revoked.last().unwrap()["type"], "failed");
+    assert!(f.send(deny(&next)).is_empty());
+}
+
+#[test]
 fn directed_profile_keeps_read_only_and_other_workers_separate() {
     let dir = std::path::Path::new("absent");
     let config = background_drive::directed_launch(dir);
@@ -332,6 +409,58 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
     let trace = f.send(json!({"type":"set_mode","dir":"command","mode":"act","background":false}));
     assert_eq!(trace.last().unwrap()["type"], "failed");
     assert!(f.send(deny(&event["id"])).is_empty());
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn extended_background_planning_still_requires_one_local_approval_per_action() {
+    for extended in [false, true] {
+        let mut config = launch();
+        let flag = if extended {
+            background_drive::GESTURE_BAR
+        } else {
+            background_drive::BAR
+        };
+        config.args = vec!["--native-agent".into(), flag.into()];
+        config.env = crate::model_ref::ModelRef::parse("ollama/offline-check")
+            .unwrap()
+            .env()
+            .into();
+        let mut f = Fixture::new(config);
+        f.engine.local_bar = Some(Arc::new(|_| panic!("unexpected note read")));
+        f.engine.captures = None;
+        let trace = f.send(json!({"dir":"command","type":"start","task":"p","mode":"act",
+            "text":"inspect Notes","background":true,"ui":["confirm_picture"]}));
+        let event = trace.last().unwrap();
+        assert_eq!(event["type"], "confirm");
+        assert!(event["id"].as_str().unwrap().starts_with("native-private-"));
+        assert_eq!(event["question"].as_str().unwrap().contains("scroll"), extended);
+        for (action, ok) in [
+            (json!({"kind":"click","x":1,"y":3}), true),
+            (json!({"kind":"right_click","x":1,"y":3}), extended),
+            (json!({"kind":"double_click","x":1,"y":3}), extended),
+            (
+                json!({"kind":"scroll","x":1,"y":3,"direction":"up","pages":0.5}),
+                extended,
+            ),
+            (json!({"kind":"drag","x":1,"y":3,"end_x":4,"end_y":6}), extended),
+            (json!({"kind":"type","text":"abc"}), false),
+            (json!({"kind":"key","text":"Home"}), false),
+            (json!({"kind":"click","element":3}), false),
+        ] {
+            let mut data = action;
+            data["app"] = json!("Notes");
+            data["version"] = json!(1);
+            assert_eq!(f.engine.within_scope(&data), ok, "{data}");
+            data.as_object_mut().unwrap().remove("app");
+            assert!(!f.engine.within_scope(&data));
+        }
+        let refused = f.send(deny(&event["id"]));
+        assert_eq!(refused.last().unwrap()["type"], "stopped");
+        assert!(refused.iter().all(|v| v["type"] != "confirm"));
+        assert!(f.send(deny(&event["id"])).is_empty());
+        assert!(f.engine.task.is_none());
+    }
 }
 
 #[test]

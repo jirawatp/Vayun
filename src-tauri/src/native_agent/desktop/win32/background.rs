@@ -1,6 +1,8 @@
 //! Non-activating interlocks for a single native caption resolved by the driver.
 //! No activation, accessibility lookup or foreground fallback.
+mod editor;
 mod receiver;
+pub(in crate::native_agent::desktop) use editor::Editor;
 pub(in crate::native_agent::desktop) use receiver::Receiver;
 
 use super::{
