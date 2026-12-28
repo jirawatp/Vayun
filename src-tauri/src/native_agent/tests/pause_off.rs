@@ -3,7 +3,7 @@
 use super::super::{background_drive, locator, private_drive, HANDOFF_PLAN, KEEP_ON, TEXT_HANDOFF};
 use super::*;
 
-fn launch(model: Option<&str>, args: &[&str]) -> Invocation {
+pub(super) fn launch(model: Option<&str>, args: &[&str]) -> Invocation {
     Invocation {
         program: Default::default(),
         cwd: Default::default(),

@@ -80,7 +80,7 @@ use crate::mcp_native::{
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CAUTION: &str = "Potentially sensitive action. ";
@@ -200,8 +200,6 @@ struct Task {
     /// Why the last step did not run, said before the next one.
     refused: Option<&'static str>,
     refusals: u8,
-    /// A change said aloud that the overlay has yet to send back.
-    spoken: Option<(String, mpsc::SyncSender<bool>)>,
     waiting: Option<Prompt>,
     observation: Option<(String, Instant)>,
 }
@@ -230,7 +228,6 @@ impl Task {
             cut_note: None,
             refused: None,
             refusals: 0,
-            spoken: None,
             waiting: None,
             observation: None,
         }
@@ -467,6 +464,8 @@ impl<F: Fn(String)> Engine<F> {
                     || self.background_read)
                     // In a guide that follows along the person acts, not Vayun.
                     && !task.walking()
+                    // Nothing runs yet. The press that sent the task is no touch.
+                    && !self.controls.gated()
                     // Hands take over a pause that voice asked for.
                     && (!task.paused || task.held == Some(Holder::Voice))
                     && (answering || task.waiting.is_none())
@@ -832,6 +831,9 @@ impl<F: Fn(String)> Engine<F> {
         fields["dir"] = json!("event");
         fields["type"] = json!(kind);
         fields["task"] = json!(task.id);
+        if let ("step", Some(title)) = (kind, fields["title"].as_str()) {
+            self.follow_step(task, title);
+        }
         (self.emit)(scrub::line(fields));
     }
 
@@ -846,6 +848,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
+        self.controls.drop_question();
         if let Route::DemoDrive(demo) = &mut task.route {
             if let Some(id) = demo.abort() {
                 self.reply(Some(&id), outcome, note, vec![]);
@@ -949,8 +952,8 @@ impl<F: Fn(String)> Engine<F> {
             question,
             issued: Instant::now(),
         };
-        let words = self.words_may_leave().then_some(prompt.question.as_str());
-        if !self.controls.ask(&prompt.id, prompt.kind.about(), words) {
+        let words = self.words_may_leave().then(|| self.scrubber.text(&prompt.question));
+        if !self.controls.ask(&prompt.id, prompt.kind.about(), words.as_deref()) {
             // Someone holds the task. Ask when they let go of it.
             prompt.id.clear();
             return self.held_back(task, hold::Deferred::Ask(prompt));
@@ -1099,7 +1102,12 @@ impl<F: Fn(String)> Engine<F> {
             self.mode = msg["mode"].as_str().unwrap_or("").into();
         }
         let Some(mut task) = self.task.take() else {
-            if matches!(kind, "start" | "drive" | "follow_up") {
+            let recalls = msg.get("previous_request").is_some() || msg.get("previous_summary").is_some();
+            if kind == "follow_up" && msg["steer"] == true && !recalls {
+                // Sent while the task ended. It changes nothing and starts nothing.
+                let task = field(&msg, "task", 256).unwrap_or_default();
+                (self.emit)(json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string());
+            } else if matches!(kind, "start" | "drive" | "follow_up") {
                 self.begin(msg, cancelled);
             } else if kind == "step" {
                 self.reply(field(&msg, "id", 256), "no_task", "No active Drive task.", vec![]);
@@ -1147,15 +1155,14 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == "follow_up" && msg["steer"] == true && task.drive() {
             // The MCP client drives. A change typed here has nobody to read it.
-            task.tell_voice(&msg["text"], false);
-            self.event(&task, "steer", json!({"state":"not_taken"}));
+            self.steered(&task, &msg["text"], false);
             self.task = Some(task);
             return;
         }
         #[cfg(all(windows, feature = "native-runtime"))]
         if kind == "follow_up" && super::locator::marked(&msg) {
             if msg["steer"] == true {
-                self.event(&task, "steer", json!({"state":"not_taken"}));
+                self.steered(&task, &msg["text"], false);
             }
             self.end(&mut task, RESTRICTED);
             return;
@@ -1183,7 +1190,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             "pause" => self.pause(&mut task, "Holding…"),
             "follow_up" if self.classic && msg["steer"] == true => {
-                self.event(&task, "steer", json!({"state":"not_taken"}));
+                self.steered(&task, &msg["text"], false);
                 self.end(
                     &mut task,
                     "Classic stopped. Start a fresh task for the new instruction.",
@@ -1232,7 +1239,7 @@ impl<F: Fn(String)> Engine<F> {
                 let allow = msg["allow"] == true
                     && prompt.issued.elapsed() < expiry::LIFETIME
                     && !cancelled.load(Ordering::Acquire);
-                if self.yes_is_void(&prompt.id, allow) {
+                if self.yes_is_void(&prompt.id, allow, true) {
                     self.held_back(&mut task, hold::Deferred::Ask(prompt));
                     self.task = Some(task);
                     return;
@@ -1499,6 +1506,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.mode = task.mode.clone();
         self.simple(&task, "thinking");
+        self.tell_voice(&task, &msg["text"]);
         let keep = if drive {
             true
         } else if self.fake {
@@ -1514,7 +1522,7 @@ impl<F: Fn(String)> Engine<F> {
             } else if !self.cloud_bar() && self.cloud.is_some_and(|provider| !(self.key_available)(provider)) {
                 self.end(&mut task, NO_KEY);
                 false
-            } else if interrupted(cancelled) {
+            } else if interrupted(cancelled) && !self.voice_decides(&task) {
                 self.simple(&task, "stopped");
                 false
             } else {
@@ -1703,6 +1711,9 @@ impl<F: Fn(String)> Engine<F> {
             }
             let next = planner.dry_fixture(fixture, cancelled);
             return self.planned(task, next, cancelled);
+        }
+        if let Some(image) = image.as_ref().filter(|_| self.controls.wants_shot()) {
+            self.controls.show(image.for_voice());
         }
         let next = planner.next(feedback, image, cancelled);
         self.planned(task, next, cancelled)

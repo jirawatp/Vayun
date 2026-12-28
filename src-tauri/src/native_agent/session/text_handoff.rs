@@ -89,7 +89,7 @@ impl<F: Fn(String)> Engine<F> {
             self.private = true;
         }
         if kind == "follow_up" && msg["steer"] == true && msg["task"] == task.id {
-            self.event(task, "steer", json!({"state":"not_taken"}));
+            self.steered(task, &msg["text"], false);
         }
         if let Some(mut task) = self.task.take() {
             self.end(&mut task, RESTRICTED);

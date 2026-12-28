@@ -19,8 +19,6 @@ type Token = Arc<AtomicBool>;
 
 /// An internal wake. It has no "dir", so no command from the page is one.
 pub(super) const WAKE: &str = "task_control";
-/// How long a spoken change waits for the overlay to send it on.
-const STEER_WAIT: Duration = Duration::from_secs(3);
 /// Controls that may wait for the session thread. More of them is a fault.
 const QUEUE: usize = 8;
 
@@ -203,19 +201,13 @@ pub(super) enum Request {
     Follow { task: String },
     /// The hold counted by this number is over.
     Resume { task: String, epoch: u64 },
-    /// The overlay sends it back as its own command, so its state has it.
-    Steer {
-        task: String,
-        text: String,
-        taken: mpsc::SyncSender<bool>,
-    },
 }
 
 impl Request {
     /// A control never reaches the task that came after the one it was for.
     pub(super) fn task(&self) -> &str {
         match self {
-            Self::Follow { task } | Self::Resume { task, .. } | Self::Steer { task, .. } => task,
+            Self::Follow { task } | Self::Resume { task, .. } => task,
         }
     }
 }
@@ -349,6 +341,11 @@ impl Controls {
         true
     }
 
+    /// The open question ends without an answer.
+    pub(super) fn drop_question(&self) {
+        self.state().drop_question();
+    }
+
     /// An answer was taken. False voids a yes that fell into a hold: the
     /// person is asked again once the hold ends.
     pub(super) fn answered(&self, id: &str, allow: bool) -> bool {
@@ -391,9 +388,7 @@ impl Controls {
 }
 
 /// What a voice worker may do with the running task. It cannot answer a
-/// question, send input or see a word of the task. Keep it for one worker.
-/// No voice route holds one yet, so only the tests call it.
-#[cfg_attr(not(test), allow(dead_code))]
+/// question or send input. Keep it for one worker.
 #[derive(Clone)]
 pub(crate) struct TaskControl {
     controls: Arc<Controls>,
@@ -401,7 +396,7 @@ pub(crate) struct TaskControl {
     number: Option<u64>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))] // For the voice side.
 impl TaskControl {
     pub(super) fn new(controls: Arc<Controls>) -> Self {
         Self { controls, number: None }
@@ -468,24 +463,6 @@ impl TaskControl {
         self.end(true)
     }
 
-    /// Hand the task a change. The answer comes on the channel once the
-    /// overlay sent it and the session took it, or not at all.
-    pub(crate) fn send_change(&self, text: &str) -> Option<mpsc::Receiver<bool>> {
-        if text.trim().is_empty() || text.len() > 4096 || !self.running() {
-            return None;
-        }
-        let (taken, answer) = mpsc::sync_channel(1);
-        let text = text.trim().to_owned();
-        self.apply(false, |_, task| Some(Request::Steer { task, text, taken }))
-            .then_some(answer)
-    }
-
-    /// `send_change`, waiting at most as long as cloud voice does.
-    pub(crate) fn steer(&self, text: &str) -> bool {
-        self.send_change(text)
-            .is_some_and(|answer| answer.recv_timeout(STEER_WAIT).unwrap_or(false))
-    }
-
     pub(crate) fn running(&self) -> bool {
         self.view(|state| (state.arbiter.running && !state.arbiter.stopped).then_some(()))
             .is_some()
@@ -498,14 +475,6 @@ impl TaskControl {
     /// The hold while the person speaks is no pause.
     pub(crate) fn paused(&self) -> bool {
         self.holder().is_some_and(|by| by != Holder::VoiceSoft)
-    }
-
-    pub(crate) fn may_answer(&self, on: bool) {
-        self.controls.state().answers = on;
-    }
-
-    pub(crate) fn may_hear_questions(&self, on: bool) {
-        self.controls.state().words = on;
     }
 
     pub(crate) fn open_question(&self) -> Option<Question> {

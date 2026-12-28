@@ -311,6 +311,7 @@ impl Monitor {
         self.activity_timeout(engine)
             .into_iter()
             .chain(engine.approval_timeout())
+            .chain(engine.gate_timeout())
             .min()
     }
 
@@ -345,6 +346,7 @@ impl Monitor {
         let now = Instant::now();
         let adrift = engine.adrift();
         engine.expire_approval(now);
+        engine.advance_gate(now);
         engine.advance_plan(now);
         engine.advance_demo(now);
         engine.advance_walk(now);

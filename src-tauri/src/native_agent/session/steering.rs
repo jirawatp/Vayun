@@ -5,6 +5,9 @@ use crate::native_agent::{
     follow_up_model, hosted_follow_up_model, planner::Resumed, preview_goal, reply, visual_model,
 };
 
+/// Changes of one task. Each needs an answer of its own.
+const CHANGES: u8 = 8;
+
 #[derive(Default)]
 pub(super) struct Changes {
     count: u8,
@@ -62,18 +65,24 @@ fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
 }
 
 impl<F: Fn(String)> Engine<F> {
+    fn takes_changes(&self) -> bool {
+        self.local_bar.is_some()
+            && self.one_app.is_none()
+            && !self.fake
+            && !self.private
+            && !self.classic
+            && (self.cloud.is_none() || self.direct_hosted())
+            && !self.scoped_drive
+            && !self.policy_image()
+    }
+
+    /// Whether this task may take a change now.
+    pub(super) fn steerable(&self, task: &Task) -> bool {
+        self.takes_changes() && task.planning() && task.changes.count < CHANGES
+    }
+
     fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
-        if self.local_bar.is_none()
-            || self.one_app.is_some()
-            || self.fake
-            || self.private
-            || (self.cloud.is_some() && !self.direct_hosted())
-            || self.scoped_drive
-            || self.policy_image()
-            || task.id != msg["task"].as_str()?
-            || task.changes.count >= 8
-            || !task.planning()
-        {
+        if !self.steerable(task) || task.id != msg["task"].as_str()? {
             return None;
         }
         let selected = self.consume_notes(&mut msg).ok()?;
@@ -108,9 +117,8 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn change(&mut self, task: &mut Task, msg: Value, cancelled: &AtomicBool) -> bool {
         let words = msg["text"].clone();
         let taken = !interrupted(cancelled) && self.amend(task, msg).is_some();
-        task.tell_voice(&words, taken);
         if !taken {
-            self.event(task, "steer", json!({"state":"not_taken"}));
+            self.steered(task, &words, false);
             return self.pause_for_review(
                 task,
                 "Change not applied. Resume the original task or stop to start again.",
@@ -119,7 +127,7 @@ impl<F: Fn(String)> Engine<F> {
         self.clear(task, "not_run", INTERRUPTED);
         // The list was for the task as it was.
         task.walk = None;
-        self.event(task, "steer", json!({"state":"taken"}));
+        self.steered(task, &words, true);
         task.paused || self.consent(task)
     }
 
