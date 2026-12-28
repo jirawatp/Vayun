@@ -69,6 +69,29 @@ every task model. One that accepts no images gets the controls of the window
 [as text](privacy.md#text-of-a-window-for-models-without-pictures). If a window reports none, the task ends with a
 message instead of taking your mouse.
 
+## Visible pixels only (Windows)
+
+Vayun normally asks Windows for the buttons, fields and text that an app reports about itself, as a screen reader
+does. Turn on **Settings → Privacy and safety → Visible pixels only (Windows)** to stop that. Vayun then works from a
+picture of the window in front, with the text that Windows recognizes in it on this PC. The switch is off by default and
+is shown only in the Windows build without Python. Changing it ends a running task.
+
+While it is on:
+
+- **No Background mode and no direct input to controls.** They need an app's own controls. Such a task gets a reason
+  and no question. Choose Act.
+- **No names or states of controls.** Only text that is visible in the picture counts. Vayun cannot tell whether a
+  switch is on, and it refuses a step that depends on that.
+- **Password fields are often not recognized.** Each question for typing says so. Look at the cursor before you allow
+  it. Text is not pasted into a field that Vayun cannot recognize, which is most of them.
+- **A step that sends, pays or deletes needs new text as its proof.** A picture that only changed does not count. A
+  plan without such a text stops before its first click.
+- **The window has to be in full view.** If another window covers it, or it moves or changes while a question is open,
+  nothing is sent and Vayun looks again.
+
+Vayun still uses the names of running apps, the titles of windows and the Start menu to find the app you name.
+[What was checked](../qa/windows-runtime/visible-pixels.md) lists each rule.
+
 ## Shortcuts
 
 | Action | macOS | Windows and Linux | Works |

@@ -1793,9 +1793,16 @@ and the comparison with the original version.
 The installer, its build and the repository hold no C# source or program of Vayun's own any more. The same build checks
 refuse one. The exit gate below still needs a run on Windows.
 
-The current `observe` and [plan checks](../src-tauri/src/mcp_native/plan/tree.rs) rely on the
-accessibility tree. Even an image request can use Windows UI Automation to resolve an application.
-The driver can also query a focused control during typing or a control under the pointer during a click.
+**Visible pixels only** exists in the Windows build without Python as a [setting](using.md#visible-pixels-only-windows)
+that is off by default. Every accessibility call of the app and its driver goes through
+[one door](../src-tauri/src/accessibility.rs), which this setting shuts. Tests run whole tasks from the bar, from
+Handoff and from Drive with an adapter that fails on such a call, and there was none.
+[Visible pixels only](../qa/windows-runtime/visible-pixels.md) names the code and the test for each rule below, what
+stood in for Windows, and the steps to check there. The comparison of snapshots with local change detection is open.
+
+Without that setting `observe` and the [plan checks](../src-tauri/src/mcp_native/plan/tree.rs) rely on the
+accessibility tree. In the replaced driver even an image request could use Windows UI Automation to resolve an application.
+Vayun can also query a focused control during typing, or a covered control during a click.
 Test the entire path with a diagnostic adapter that fails on any accessibility call, from discovery
 through post-action verification. An image-only response does not establish how the image was obtained.
 

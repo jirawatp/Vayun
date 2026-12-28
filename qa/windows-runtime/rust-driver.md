@@ -45,7 +45,7 @@ The build without `native-runtime` still uses the C# driver.
 
 | Method | What it does |
 |---|---|
-| `hello`, `begin`, `finish`, cancel | As in C# |
+| `hello`, `begin`, `finish`, cancel | As in C#. With `"pixelsOnly":true` in `hello` the session offers and takes no `elements` and no input in a covered window, see [Visible pixels only](visible-pixels.md) |
 | `inspect` | Running apps, windows with one exact title, the windows of one app, a point in a covered window |
 | `capture` | One window, as a PNG |
 | `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
