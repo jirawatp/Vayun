@@ -4,6 +4,7 @@ param([switch]$WithRuntime, [switch]$NativeDrive)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\windows-rustflags.ps1"
+. "$PSScriptRoot\windows-artifact.ps1"
 $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
 # Stage the Rust pixel library in both release profiles. Plain Cargo builds
 # and tests never merge this overlay or need the compiled library.
@@ -93,12 +94,8 @@ try {
     if ($WithRuntime) {
         & $Python -I -B "$PSScriptRoot\prepare_windows_driver.py" check --speech
         if ($LASTEXITCODE) { throw "Staged Windows driver or speech library is missing or stale." }
-    } else {
-        $Python = uv python find --managed-python 3.12
-        if ($LASTEXITCODE) { throw "Install a uv-managed Python 3.12 first." }
     }
-    & $Python -I -B scripts/check_windows_paths.py src-tauri/target/release/vayun.exe
-    if ($LASTEXITCODE) { throw "Windows release path check failed." }
+    Assert-VayunExecutable (Join-Path $Root 'src-tauri/target/release/vayun.exe')
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $FlagsBefore
     Pop-Location

@@ -7,6 +7,12 @@ implementation. `scripts/build-windows-mcp.ps1 -Stage` copies the release
 launcher into `build/launcher/`. The packager maps it to `vayun-mcp.exe`
 alongside the desktop program. A profiler build cannot be staged. This
 changes the stdio client footprint independently of the task worker.
+The launcher build now clears both desktop resource maps with the isolated
+Tauri overlay and checks the PE header, build paths and profiler marker in
+PowerShell. It needs no checkout interpreter. Run
+`scripts/tests/test_windows_artifact.ps1` for synthetic checks without
+launching a binary. The compatibility desktop build with `-WithRuntime`
+still needs the driver and speech staging checks in its bundled interpreter.
 See the [Windows measurements](../qa/compact-drive/README.md).
 
 **Status — Phase 1 in progress.** The current app and installer stay in place.

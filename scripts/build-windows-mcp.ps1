@@ -4,22 +4,28 @@ if ($Profiler -and $Stage) { throw "A profiling binary must never be packaged." 
 $ErrorActionPreference = 'Stop'
 $Feature = if ($Profiler) { 'mcp-profiler' } else { 'mcp-launcher' }
 . "$PSScriptRoot\windows-rustflags.ps1"
+. "$PSScriptRoot\windows-artifact.ps1"
 $root = Split-Path -Parent $PSScriptRoot
 $before = $env:CARGO_ENCODED_RUSTFLAGS
-Push-Location $root
+$ConfigBefore = $env:TAURI_CONFIG
+Push-Location -LiteralPath $root
 try {
+    # The package build script also runs for --bin vayun-mcp. Keep the
+    # automatic desktop resource maps out of this shared release target.
+    $env:TAURI_CONFIG = Get-VayunIsolatedConfig (Join-Path $root 'src-tauri/tauri.native-runtime.conf.json')
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
     # Optimize the standalone package together in fewer units. Do not change the desktop build.
     cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features $Feature --bin vayun-mcp --config src-tauri/native-release.toml --config 'profile.release.package.vayun.opt-level="s"' --config 'profile.release.package.vayun.codegen-units=8'
     if ($LASTEXITCODE) { throw "Native MCP launcher build failed." }
-    & bridge/.venv/Scripts/python.exe -I -B scripts/check_windows_paths.py src-tauri/target/release/vayun-mcp.exe
-    if ($LASTEXITCODE) { throw "Native MCP launcher path check failed." }
+    $Binary = Join-Path $root 'src-tauri/target/release/vayun-mcp.exe'
+    Assert-VayunExecutable $Binary -AllowProfiler:$Profiler
     if ($Stage) {
         $dir = Join-Path $root 'build/launcher'
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
-        Copy-Item -LiteralPath 'src-tauri/target/release/vayun-mcp.exe' -Destination (Join-Path $dir 'vayun-mcp.exe')
+        Copy-Item -LiteralPath $Binary -Destination (Join-Path $dir 'vayun-mcp.exe')
     }
 } finally {
+    $env:TAURI_CONFIG = $ConfigBefore
     $env:CARGO_ENCODED_RUSTFLAGS = $before
     Pop-Location
 }

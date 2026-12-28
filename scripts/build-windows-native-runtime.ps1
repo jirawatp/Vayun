@@ -20,6 +20,7 @@ $Target = if ($UseReleaseCache) { Join-Path $Root 'src-tauri/target' } else { Jo
 $Release = Join-Path $Target 'release'
 $Desktop = Join-Path $Release 'vayun.exe'
 $Overlay = Join-Path $Root 'src-tauri/tauri.native-runtime.conf.json'
+. "$PSScriptRoot\windows-artifact.ps1"
 
 # Keep destinations and inputs literal. Never copy a release directory, a
 # wildcard or an entry from a generated driver manifest.
@@ -62,28 +63,6 @@ function Get-VayunDigest([string]$Path, [switch]$CargoFile) {
     $Length = (Get-Item -LiteralPath $Path -Force).Length
     if ($Length -le 0 -or $Length -gt 64MB) { throw 'Unexpected native file size.' }
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
-}
-
-function Assert-VayunExecutable([string]$Path) {
-    $Bytes = [IO.File]::ReadAllBytes($Path)
-    $Offset = [BitConverter]::ToInt32($Bytes, 60)
-    if ([BitConverter]::ToUInt16($Bytes, 0) -ne 0x5A4D -or $Offset -lt 64 -or
-        [BitConverter]::ToInt32($Bytes, $Offset) -ne 0x4550 -or
-        [BitConverter]::ToUInt16($Bytes, $Offset + 4) -ne 0x8664 -or
-        [BitConverter]::ToUInt16($Bytes, $Offset + 24) -ne 0x20B) { throw 'Expected an x64 PE application.' }
-    # Preserve byte offsets while checking both encodings, including unaligned strings.
-    $Latin = [Text.Encoding]::GetEncoding(28591)
-    $Text = $Latin.GetString($Bytes)
-    if ($Text.Contains('VAYUN_MCP_PROFILE')) { throw 'A profiling binary cannot enter the development package.' }
-    foreach ($Prefix in $HOME, $Root) {
-        foreach ($Form in $Prefix, $Prefix.Replace('\','/')) {
-            foreach ($Encoding in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
-                if ($Text.IndexOf($Latin.GetString($Encoding.GetBytes($Form)), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    throw 'Application contains a local build path.'
-                }
-            }
-        }
-    }
 }
 
 function Assert-VayunLibraries($Hashes) {
@@ -146,14 +125,8 @@ function Get-VayunBridgeSnapshot {
 }
 
 function Invoke-VayunNativeCargo {
-    # tauri-build merges TAURI_CONFIG after tauri.windows.conf.json. Empty
-    # arrays replace the resource maps. An empty object would keep the old map.
     Assert-VayunPlainPath $Overlay
-    $ConfigText = Get-Content -LiteralPath $Overlay -Raw
-    $Bundle = ($ConfigText | ConvertFrom-Json).bundle
-    if ($Bundle.active -ne $false -or $Bundle.resources -isnot [array] -or $Bundle.resources.Length -or
-        $Bundle.externalBin -isnot [array] -or $Bundle.externalBin.Length -or
-        $Bundle.windows.webviewInstallMode.type -cne 'skip') { throw 'Invalid native Tauri overlay.' }
+    $ConfigText = Get-VayunIsolatedConfig $Overlay
     $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
     $ConfigBefore = $env:TAURI_CONFIG
     Push-Location -LiteralPath $Root
