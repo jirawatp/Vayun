@@ -31,7 +31,7 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, PeekMessageW, PostQuitMessage,
                 RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW, ShowWindow,
                 TranslateMessage, CS_DBLCLKS, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-                SW_SHOWNOACTIVATE, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN, WM_LBUTTONUP,
+                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN, WM_LBUTTONUP,
                 WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE,
                 WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
@@ -76,6 +76,12 @@ impl Drop for Alone {
 /// A window with this property gets a painted picture, see `capture/painted.rs`.
 pub(super) const PICTURE: PCWSTR = w!("VayunTestPicture");
 
+/// A window with this property gets a tree of elements, see
+/// `elements/planted.rs`, and this message for each action on one: its number
+/// and the place of the action in `Action::ALL`.
+pub(super) const ELEMENTS: PCWSTR = w!("VayunTestElements");
+pub(super) const DONE: u32 = WM_APP + 1;
+
 /// Where the window of the role `app` is, and how large.
 pub(crate) const AT: [i32; 2] = [200, 160];
 pub(crate) const SIZE: [i32; 2] = [400, 300];
@@ -112,6 +118,8 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
                 "{message:#x} {:#x} {x},{y} {}{}",
                 wparam as u32, held[0], held[1]
             ))
+        } else if message == DONE {
+            Some(format!("element {wparam} {lparam}"))
         } else {
             (WM_KEYFIRST..=WM_KEYLAST)
                 .contains(&message)
@@ -206,9 +214,9 @@ fn obey(window: HWND, line: &str) -> String {
             }
             "hold" => i32::from(HOLDS.swap(true, Ordering::Relaxed)),
             "title" => SetWindowTextW(window, wide(rest).as_ptr()),
-            "picture" => SetPropW(
+            "picture" | "elements" => SetPropW(
                 window,
-                PICTURE,
+                if verb == "picture" { PICTURE } else { ELEMENTS },
                 std::ptr::without_provenance_mut(numbers.first().map_or(0, |seed| *seed as usize)),
             ),
             "move" => {
@@ -308,8 +316,8 @@ impl Program {
     }
 
     /// `seen` gives everything it got since the last time and `capture` says who
-    /// holds its mouse. `front`, `hold`, `title X`, `move X,Y` and `picture N` do
-    /// that.
+    /// holds its mouse. `front`, `hold`, `title X`, `move X,Y`, `picture N` and
+    /// `elements N` do that.
     pub(crate) fn ask(&mut self, what: &str) -> String {
         writeln!(self.child.stdin.as_mut().unwrap(), "{what}").unwrap();
         self.answer()
