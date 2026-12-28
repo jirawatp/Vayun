@@ -450,6 +450,13 @@ impl<F: Fn(String)> Engine<F> {
         self.settle(adrift, &token);
     }
 
+    /// Whether the overlay shows this task as paused.
+    pub(in crate::native_agent) fn holds(&self, id: &Value) -> bool {
+        self.task
+            .as_ref()
+            .is_some_and(|task| task.held.is_some() && id == task.id.as_str())
+    }
+
     pub(in crate::native_agent) fn adrift(&self) -> bool {
         self.task.as_ref().is_some_and(Task::adrift)
     }

@@ -362,6 +362,11 @@ impl Monitor {
         // Ignore the press that answered a prompt. Resume watching before
         // the answer is executed. A queued resume cannot clear a new pause.
         self.watch(engine, kind == "answer");
+        if kind == "resume" && engine.holds(&message.command["task"]) {
+            // The press for Resume is no touch either. Like for a pause of the
+            // person's own, watching starts again from here.
+            arm(false);
+        }
         if interrupted() {
             engine.pause_for_input();
             arm(false);
@@ -658,6 +663,53 @@ mod tests {
         assert_eq!(monitor.timeout(&engine), Some(POLL));
         monitor.accept(&mut engine, control("stop"));
         assert_eq!(monitor.timeout(&engine), None);
+    }
+
+    #[test]
+    fn the_press_that_ends_a_spoken_pause_is_no_new_touch() {
+        use super::super::holds::{Holder, TaskControl};
+        let settings = crate::settings::Settings {
+            model: crate::model_ref::ModelRef::parse("ollama/example").unwrap(),
+            ..Default::default()
+        };
+        let config = super::super::invocation(std::path::Path::new("absent"), &settings, false, false);
+        let mut monitor = Monitor::new(&config);
+        let events = Mutex::new(Vec::new());
+        let mut engine = Engine::new(config, |line| {
+            events
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<Value>(&line).unwrap());
+        });
+        let take = || std::mem::take(&mut *events.lock().unwrap());
+        let control = |kind: &str| message(json!({"type":kind, "task":"t", "mode":"act"}));
+        let (tx, wakes) = std::sync::mpsc::sync_channel(4);
+        engine.controls.connect(tx);
+        let voice = TaskControl::new(engine.controls.clone());
+        INPUT.set(Some(1));
+        monitor.accept(&mut engine, control("drive"));
+        for (key, by) in [(2, Holder::Voice), (3, Holder::VoiceSoft), (4, Holder::Voice)] {
+            assert!(voice.pause(by));
+            monitor.accept(&mut engine, wakes.try_recv().unwrap());
+            assert_eq!(monitor.timeout(&engine), Some(POLL), "a touch may still take it over");
+            take();
+            // The shortcut for Resume counts as input like any other key.
+            INPUT.set(Some(key));
+            monitor.accept(&mut engine, control("resume"));
+            assert_eq!(take()[0]["type"], "resumed");
+            assert_eq!(monitor.timeout(&engine), Some(POLL));
+            assert!(voice.holder().is_none() && armed());
+        }
+        // The next touch pauses, and a spoken resume does not get past it.
+        assert!(voice.pause(Holder::Voice));
+        monitor.accept(&mut engine, wakes.try_recv().unwrap());
+        assert_eq!(monitor.timeout(&engine), Some(POLL));
+        assert!(voice.resume(Holder::Voice, Instant::now()));
+        INPUT.set(Some(9));
+        monitor.accept(&mut engine, wakes.try_recv().unwrap());
+        assert_eq!(voice.holder(), Some(Holder::Hands));
+        assert!(!take().iter().any(|event| event["type"] == "resumed"));
+        monitor.accept(&mut engine, control("stop"));
     }
 
     #[test]
