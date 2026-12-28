@@ -1,7 +1,6 @@
-//! A hint for the first Private visual proposal, never permission to read.
-//! The bar has a saved display name, not a catalogue of other running apps.
-//! Match the full, case-sensitive name only. A miss leaves the planner in
-//! charge without looking up any other window, title, alias or process.
+//! Hints for a first visual proposal, never permission to read. Private
+//! matches only the full, case-sensitive saved display name. Neither
+//! matcher looks up a window, title, alias or process.
 
 use super::super::private_drive;
 
@@ -132,9 +131,153 @@ pub(super) fn matches(goal: &str, selected_app: &str) -> bool {
     !after.contains(selected_app) && (before.is_empty() || direct_intro(before)) && clear_tail(after, before.is_empty())
 }
 
+/// A direct request can propose asking for the foreground app name.
+/// Match the entire sentence. Never extract a command from quoted text,
+/// accept a second task or infer the target from a bare "this".
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(in crate::native_agent) fn current_window(goal: &str) -> bool {
+    if goal.len() > 256 || !super::preview_goal(goal) || ambiguous(goal) {
+        return false;
+    }
+    let goal = goal.trim_matches(' ');
+    let goal = goal
+        .strip_suffix(['.', '?', '!', '。', '？', '！'])
+        .unwrap_or(goal)
+        .trim_end_matches(' ');
+    if goal.is_ascii() {
+        let lower = goal.to_ascii_lowercase();
+        let request = lower
+            .strip_prefix("can you ")
+            .or_else(|| lower.strip_prefix("could you "))
+            .unwrap_or(&lower);
+        let request = request.strip_prefix("please ").unwrap_or(request);
+        let request = request
+            .strip_suffix(" please")
+            .or_else(|| request.strip_suffix(" for me"))
+            .unwrap_or(request);
+        return [
+            "read ",
+            "inspect ",
+            "describe ",
+            "summarize ",
+            "summarise ",
+            "look at ",
+            "read the text in ",
+            "summarize the contents of ",
+            "what is in ",
+            "what's in ",
+            "what is on ",
+            "what's on ",
+            "what do you see in ",
+        ]
+        .iter()
+        .any(|verb| {
+            matches!(
+                request.strip_prefix(*verb),
+                Some("this window" | "the current window" | "the active window" | "the foreground window")
+            )
+        });
+    }
+    if goal.contains("窗口") {
+        let request = goal.strip_prefix('请').unwrap_or(goal);
+        return matches!(request, "这个窗口里有什么" | "当前窗口里有什么" | "这个窗口显示了什么")
+            || ["读取", "阅读", "查看", "总结", "描述"]
+                .iter()
+                .any(|verb| matches!(request.strip_prefix(*verb), Some("这个窗口" | "当前窗口" | "此窗口")));
+    }
+    let request = goal.strip_prefix("ช่วย").unwrap_or(goal).trim_start_matches(' ');
+    let request = ["ครับ", "ค่ะ", "คะ"]
+        .iter()
+        .find_map(|suffix| request.strip_suffix(*suffix))
+        .unwrap_or(request)
+        .trim_end_matches(' ');
+    let request = ["ให้หน่อย", "หน่อย", "ให้ที", "ที", "ได้ไหม"]
+        .iter()
+        .find_map(|suffix| request.strip_suffix(*suffix))
+        .unwrap_or(request)
+        .trim_end_matches(' ');
+    matches!(request, "หน้าต่างนี้มีอะไร" | "หน้าต่างนี้มีอะไรบ้าง" | "ในหน้าต่างนี้มีอะไรบ้าง")
+        || [
+            "อ่าน",
+            "ดู",
+            "ตรวจสอบ",
+            "สรุป",
+            "อธิบาย",
+            "อ่านข้อความใน",
+            "สรุปข้อความใน",
+            "สรุปเนื้อหาใน",
+        ]
+        .iter()
+        .any(|verb| {
+            request.strip_prefix(*verb).is_some_and(|target| {
+                matches!(
+                    target.trim_start_matches(' '),
+                    "หน้าต่างนี้" | "หน้าต่างปัจจุบัน" | "หน้าต่างที่ใช้งานอยู่"
+                )
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::matches;
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn direct_observation_can_propose_identifying_the_current_window() {
+        for request in [
+            "Read this window",
+            "  PLEASE summarize the current window.  ",
+            "Could you please describe the active window?",
+            "What's in this window?",
+            "Read the text in the foreground window please",
+            "Summarise this window for me",
+            "ช่วยสรุปหน้าต่างนี้หน่อย",
+            "อ่านหน้าต่างปัจจุบันให้หน่อยครับ",
+            "ช่วยสรุปเนื้อหาในหน้าต่างนี้ทีค่ะ",
+            "ช่วยดู หน้าต่างนี้ หน่อยครับ",
+            "ในหน้าต่างนี้มีอะไรบ้างคะ?",
+            "请总结当前窗口。",
+            "查看这个窗口",
+            "这个窗口里有什么？",
+        ] {
+            assert!(super::current_window(request), "{request}");
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn other_targets_quotations_negations_and_transfers_are_not_current_window_requests() {
+        for request in [
+            "",
+            "What is this?",
+            "Read Notes",
+            "Read this screen",
+            "Read the other window",
+            "Close this window",
+            "Read this window or the next one",
+            "Do not read this window",
+            "Read this window, then send to Mail",
+            "Say 'Read this window'",
+            "“Read this window”",
+            "Read this window\n",
+            "Read this window\u{202e}",
+            "Read this win\u{200b}dow",
+            "/locate Notes | Read this window",
+            "ห้ามอ่านหน้าต่างนี้",
+            "อย่าช่วยสรุปหน้าต่างนี้หน่อย",
+            "อ่านหน้าต่างนี้แล้วส่งต่อ",
+            "คัดลอกข้อความในหน้าต่างนี้",
+            "ช่วยอ่านหน้าต่างนี้และหน้าต่างอื่น",
+            "พิมพ์ว่า ช่วยสรุปหน้าต่างนี้หน่อย",
+            "请不要读取当前窗口",
+            "请总结当前窗口并转发",
+            "「查看这个窗口」",
+        ] {
+            assert!(!super::current_window(request), "{request}");
+        }
+        assert!(!super::current_window(&format!("{}Read this window", " ".repeat(256))));
+    }
 
     #[test]
     fn a_literal_selected_name_can_seed_one_proposal() {

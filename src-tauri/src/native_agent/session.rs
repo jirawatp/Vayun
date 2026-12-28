@@ -2,6 +2,8 @@
 //! A refusal, cancellation or driver error never retries input.
 mod batch;
 pub(super) mod cloud_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod current;
 mod demo_drive;
 mod dry;
 mod expiry;
@@ -108,6 +110,8 @@ struct Operation {
 enum Approval {
     #[cfg(all(windows, feature = "native-runtime"))]
     Locator(locator::Stage),
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Current(Option<Box<super::desktop::FirstWindow>>),
     #[cfg(all(windows, feature = "native-runtime"))]
     Policy(String),
     Model,
@@ -218,6 +222,8 @@ pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
 
 pub(super) struct Engine<F> {
     #[cfg(all(test, windows, feature = "native-runtime"))]
+    current_fixture: Option<current::Fixture>,
+    #[cfg(all(test, windows, feature = "native-runtime"))]
     locator_fixture: Option<locator::Fixture>,
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) planner_locator: bool,
@@ -277,6 +283,8 @@ impl<F: Fn(String)> Engine<F> {
         let ui_demo_confirm_all = (fake && invocation.args.iter().any(|v| v == "--ui-demo"))
             .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
         Self {
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            current_fixture: None,
             #[cfg(all(test, windows, feature = "native-runtime"))]
             locator_fixture: None,
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -498,7 +506,46 @@ impl<F: Fn(String)> Engine<F> {
         Ok(selected.map(Box::new))
     }
 
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn local_visual_bar(&self) -> bool {
+        self.local_bar.is_some()
+            && self.invocation.args.get(1).is_some_and(|s| s == "--local-visual")
+            && super::visual_model(&self.invocation).is_some()
+            && !self.fake
+            && !self.private
+            && !self.scoped_drive
+            && !self.background_read
+            && !self.classic
+            && !self.dry_handoff
+            && !self.visual_handoff
+            && !self.background_handoff
+            && self.captures.is_none()
+            && self.cloud.is_none()
+            && self.policy.is_none()
+            && !self.voice.active()
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn initial_visual_task(&self, task: &Task) -> bool {
+        self.local_visual_bar()
+            && task.mode == "act"
+            && task.steps == 0
+            && task.notes.is_none()
+            && !task.paused
+            && task.observation.is_none()
+            && task.changes.original()
+            && task.waiting.is_none()
+    }
+
     fn consent(&mut self, task: &mut Task) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.current_request(task) {
+            return self.confirmation(
+                task,
+                Approval::Current(None),
+                "Identify the foreground window on this PC? Vayun checks its app, title and focus locally. No image or model request yet. You can review the app before sharing an image.".into(),
+            );
+        }
         let question = if self.dry_plan() {
             let Some(question) = self.dry_question(task) else {
                 self.end(task, RESTRICTED);
@@ -708,7 +755,12 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         // A presentation hint for the bar. The random id is still single-use.
-        let prefix = if self.scoped_drive
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let current = matches!(kind, Approval::Current(_));
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let current = false;
+        let prefix = if current
+            || self.scoped_drive
             || task.locating()
             || background_drive::editor(&self.invocation)
             || self.policy_image()
@@ -1043,6 +1095,10 @@ impl<F: Fn(String)> Engine<F> {
                                 false
                             }
                         }
+                    }
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    Approval::Current(pin) if allow => {
+                        self.current_approved(&mut task, &msg, pin, prompt.issued, cancelled)
                     }
                     Approval::Operation(op) if allow => self.execute(&mut task, op, cancelled),
                     Approval::Operation(op) if task.drive() => {
@@ -1677,7 +1733,8 @@ impl<F: Fn(String)> Engine<F> {
         {
             return self.refuse(task, id.as_deref(), EXPIRED);
         }
-        let directed = self.background_planner() || (self.background_read && background_drive::directed(&self.invocation));
+        let directed =
+            self.background_planner() || (self.background_read && background_drive::directed(&self.invocation));
         let (location, sensitive_label) =
             if directed && !read {
                 match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| {
@@ -1765,7 +1822,10 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
             }
-        } else if directed && !read && background_drive::planner_editor(&self.invocation) && Desktop::supports_editor(&data)
+        } else if directed
+            && !read
+            && background_drive::planner_editor(&self.invocation)
+            && Desktop::supports_editor(&data)
         {
             format!("{CAUTION}Let the local model make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result by image.")
         } else if directed && !read && background_drive::editor(&self.invocation) && Desktop::supports_editor(&data) {

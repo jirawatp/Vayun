@@ -249,6 +249,27 @@ pub(super) fn private_directory(directory: &Value, requested: Option<&str>) -> b
         && complete(app)
 }
 
+// Only for a foreground process already pinned by Win32. NativeRead
+// supplies the process stem as its single alias when the Shell label
+// differs. Never accept a display label as a substitute for that stem.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn current_directory(directory: &Value, process: &str) -> bool {
+    let app = &directory["applications"][0];
+    let Some(display) = app["displayName"].as_str() else {
+        return false;
+    };
+    if !super::super::private_drive::valid_name(process)
+        || !super::super::private_drive::valid_name(display)
+        || !private_directory(directory, Some(display))
+    {
+        return false;
+    }
+    match app.get("aliases") {
+        None => display == process,
+        Some(aliases) => matches!(aliases.as_array().map(Vec::as_slice), Some([name]) if name == process),
+    }
+}
+
 // Directory and catalogue are separate Win32-only protocol queries. The
 // exact-caption query must identify precisely one live native window. Require
 // the second query to return the very same opaque instance and window tokens.

@@ -64,6 +64,22 @@ or follow-up. A text-only local Act request can share recent actions, including
 typed text, and short window captions with the selected local server. Visual
 Act requires a separate opt-in and approval for each image.
 
+In that isolated build, a direct local request such as “Read this window”
+can use two approvals. The first allows Vayun to identify the foreground
+window on this PC, including its process, title, focus and bounds. The
+next shows the process name and local model. Only after approval can
+Vayun capture one image of the same window and send it with the request
+and selected reply language to Ollama or LM Studio. The image itself
+may show sensitive text or the window title. The server may retain or
+forward this data. No separate caption, saved notes, earlier request,
+window list or identifier goes to the model. The reply cannot trigger
+another capture or an input. A pause discards the selection.
+
+The experimental Rust realtime library processes caller-supplied
+events and formats messages in memory. No desktop setting starts a
+connection through it. It has no credential lookup, network client,
+audio device or file output. Its test fixtures use artificial data.
+
 For a fresh Private visual task the local server can receive the exact
 app name from Settings, the goal, four recent actions including typed
 text and one approved image of that foreground app per request. A

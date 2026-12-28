@@ -1,6 +1,7 @@
 //! Local pause words for an opted-in, foreground native task. The bar must
 //! still request the microphone through Duplex. No transcript leaves the
 //! recognizer, and no result here can answer a card or resume a task.
+pub use vayun_realtime as realtime;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]

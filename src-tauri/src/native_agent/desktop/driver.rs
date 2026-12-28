@@ -202,6 +202,28 @@ fn native_foreground_rows(directory: &Value, catalogue: &Value, title: &str) -> 
         })
 }
 
+// A process name is never an alternative spelling for a Private picker
+// choice or a locator request. Only the dedicated current-frame entry can
+// select it, without retrying the directory query under a different name.
+#[derive(Clone, Copy)]
+enum ReadName {
+    Display,
+    #[cfg(feature = "native-runtime")]
+    PinnedProcess,
+}
+
+impl ReadName {
+    fn accepts(self, directory: &Value, requested: Option<&str>, _process: &str) -> bool {
+        match self {
+            Self::Display => super::protocol::private_directory(directory, requested),
+            #[cfg(feature = "native-runtime")]
+            Self::PinnedProcess => {
+                requested == Some(_process) && super::protocol::current_directory(directory, _process)
+            }
+        }
+    }
+}
+
 pub(super) struct Driver {
     access: Access,
     click_contract: Option<&'static str>,
@@ -356,6 +378,30 @@ impl Driver {
         app: &str,
         cancelled: &Arc<AtomicBool>,
     ) -> Result<Frame> {
+        Self::read_frame(exe, window, app, ReadName::Display, cancelled)
+    }
+
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn current_frame(
+        exe: &Path,
+        window: &Foreground,
+        app: &str,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Frame> {
+        if app != window.app {
+            return Err(INVALID);
+        }
+        Self::read_frame(exe, window, app, ReadName::PinnedProcess, cancelled)
+    }
+
+    #[cfg(feature = "native-runtime")]
+    fn read_frame(
+        exe: &Path,
+        window: &Foreground,
+        app: &str,
+        name: ReadName,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Frame> {
         check_cancel(cancelled)?;
         super::super::input_monitor::before_dispatch()?;
         window.check()?;
@@ -363,7 +409,7 @@ impl Driver {
         let scope = CaptureScope::new(Instant::now(), cancelled.clone(), window)?;
         driver.scoped(Some(scope.clone()), |driver| {
             scope.verify()?;
-            let target = driver.resolve(window, Some(app), true, cancelled)?;
+            let target = driver.resolve_named(window, Some(app), true, name, cancelled)?;
             scope.verify()?;
             let frame = driver.capture_bound(&target, cancelled)?;
             scope.verify()?;
@@ -711,6 +757,23 @@ impl Driver {
         private: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Value> {
+        self.resolve_named(window, app, private, ReadName::Display, cancel)
+    }
+
+    fn resolve_named(
+        &mut self,
+        window: &Foreground,
+        app: Option<&str>,
+        private: bool,
+        name: ReadName,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Value> {
+        #[cfg(feature = "native-runtime")]
+        if matches!(name, ReadName::PinnedProcess)
+            && (self.access != Access::ForegroundRead || app != Some(window.app.as_str()))
+        {
+            return Err(INVALID);
+        }
         if self.access == Access::ForegroundRead {
             if !private
                 || !app.is_some_and(super::super::private_drive::valid_name)
@@ -733,7 +796,7 @@ impl Driver {
             None,
             cancel,
         )?;
-        if private && !super::protocol::private_directory(&exact, app) {
+        if private && !name.accepts(&exact, app, &window.app) {
             self.finish(&operation, cancel)?;
             return Err(super::super::private_drive::REFUSAL);
         }
@@ -922,6 +985,60 @@ mod tests {
             let mut wrong = catalogue.clone();
             *wrong.pointer_mut(path).unwrap() = value;
             assert!(!native_foreground_rows(&directory, &wrong, "Note"));
+        }
+    }
+
+    #[cfg(feature = "native-runtime")]
+    #[test]
+    fn only_a_pinned_current_window_can_use_the_exact_process_in_place_of_its_shell_label() {
+        let directory = json!({"platform":"windows","session":"s","kind":"applications",
+            "scope":"runningWindows","stopReasons":[],"windowTitle":{"title":"Draft","complete":true},
+            "applications":[{"id":"app","displayName":"Text Editor","aliases":["editor"],"isRunning":true,
+                "windows":[{"selector":"i","window":"w"}]}]});
+        let catalogue = json!({"platform":"windows","session":"s","kind":"windowCatalogue",
+            "appName":"editor","stopReasons":[],"windows":[{"selector":"app","appIsForeground":true,
+                "window":{"kind":"window","title":"Draft","instance":"i","window":"w","surface":"p",
+                    "node":null,"parent":null,"nativeWindow":true,"accessibility":false}}]});
+        let pinned = ReadName::PinnedProcess;
+        let display = ReadName::Display;
+        assert!(pinned.accepts(&directory, Some("editor"), "editor"));
+        assert!(!display.accepts(&directory, Some("editor"), "editor"));
+        assert!(display.accepts(&directory, Some("Text Editor"), "editor"));
+        for other in [None, Some("Editor"), Some("Text Editor"), Some("other")] {
+            assert!(!pinned.accepts(&directory, other, "editor"));
+        }
+        assert!(!pinned.accepts(&directory, Some("editor"), "other"));
+        for (key, value) in [
+            ("aliases", json!(["Editor"])),
+            ("aliases", json!(["editor", "second"])),
+            ("aliases", json!(null)),
+            ("displayName", json!("")),
+            ("isRunning", json!(false)),
+            ("complete", json!(false)),
+            ("stopReasons", json!(["partial"])),
+        ] {
+            let mut bad = directory.clone();
+            bad["applications"][0][key] = value;
+            assert!(!pinned.accepts(&bad, Some("editor"), "editor"));
+        }
+        let mut plain = directory.clone();
+        plain["applications"][0].as_object_mut().unwrap().remove("aliases");
+        assert!(!pinned.accepts(&plain, Some("editor"), "editor"));
+        plain["applications"][0]["displayName"] = json!("editor");
+        assert!(pinned.accepts(&plain, Some("editor"), "editor"));
+        assert!(native_foreground_rows(&directory, &catalogue, "Draft"));
+        let bind = |rows: &Value| binding("s", "Draft", "editor", Some("editor"), &directory, rows);
+        assert_eq!(bind(&catalogue).unwrap()["rootWindow"], "w");
+        for (path, value) in [
+            ("/appName", json!("Text Editor")),
+            ("/windows/0/appIsForeground", json!(false)),
+            ("/windows/0/selector", json!("other")),
+            ("/windows/0/window/window", json!("other")),
+            ("/windows/0/window/accessibility", json!(true)),
+        ] {
+            let mut wrong = catalogue.clone();
+            *wrong.pointer_mut(path).unwrap() = value;
+            assert!(bind(&wrong).is_err());
         }
     }
 

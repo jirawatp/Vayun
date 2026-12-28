@@ -29,7 +29,7 @@ mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.
 native-drive = []
 # Isolated Windows candidate. Keep the normal installer until all routes qualify.
-native-runtime = ["native-drive"]
+native-runtime = ["native-drive", "dep:vayun-realtime"]
 # Only for the paced offline timing harness. Never enabled by the shipping build.
 mcp-profiler = ["mcp-launcher"]
 
@@ -40,6 +40,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 png = "=0.18.1"
 vayun-vision = { path = "../native/vision" }
+vayun-realtime = { path = "../native/realtime", optional = true }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 auto-launch = "0.6"

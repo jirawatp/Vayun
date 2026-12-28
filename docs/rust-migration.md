@@ -148,6 +148,25 @@ tools, alternate provider combinations, realtime voice and live planning,
 multi-step GUI-Actor tools, installed-client compatibility and clean-VM
 qualification remain part of the Phase 1 exit gate.
 
+### Reading the current window
+
+The isolated Windows [local visual Act](#local-visual-act-on-windows)
+bar recognizes a small set of complete read-only requests in English,
+Thai and Chinese, including “ช่วยสรุปหน้าต่างนี้หน่อย”. It runs only on a
+fresh task without notes, a live listener, shared frames or previous
+context. Handoff, Drive, Private, Classic and background tasks cannot
+use this route.
+
+The [two questions](../src-tauri/src/native_agent/session/current.rs)
+share one expiration time. First confirm a local foreground identity
+check. Then review the process and confirm the image and local model
+request. The driver has a single read-only lease. The captured window
+must match the pinned process, document, focus and geometry. A changed
+target fails the read. Resuming after a pause requires a new selection.
+The model receives one image and the task and can return only a final
+answer. The [offline checks](../qa/windows-runtime/migration-10.md)
+use synthetic pins and no live model.
+
 ### Experimental local image search
 
 The new [read-only Windows query](local-model.md#read-only-search-in-the-native-windows-build)
@@ -252,6 +271,34 @@ and verify Handoff separately.
    each supported configuration on Windows without Python. Keep the
    [Phase 1 exit criteria](#phase-1--remove-all-python) separate from the
    [performance checks](#functional-checks-and-phase-benchmarks).
+
+### Realtime voice and task planning on Windows
+
+The isolated Windows library re-exports the independent `vayun-realtime` crate's
+[realtime state machines](../native/realtime/src/lib.rs).
+They construct request data and interpret incoming events. They do
+not open a socket, read credentials, activate a device or execute a
+tool. The feature has no new IPC entry point or setting. A library
+caller must own the transport, consent and task binding.
+
+- [Voice](../native/realtime/src/voice.rs) handles
+  manual speech turns, 16 to 24 kHz conversion, one optional picture
+  per utterance, interruption, transcript ordering and timeout events.
+  The speaker's transcript and a tool's proposed intent remain separate.
+  The caller must decline ungrounded commands, including a call released
+  after the transcript deadline. A proposed answer cannot authorize a card.
+- [Planning](../native/realtime/src/brain.rs) assembles
+  text, pictures and tool results and collects a whole reply with usage.
+  The Qwen path follows the existing task wire. The OpenAI text path is
+  experimental and has no Settings entry. Replies require a matching
+  response identifier and usable token counts. Missing or unparseable
+  usage closes the conversation. Prices are snapshots from the compatibility
+  worker. The caller must apply the same budget throughout the task.
+- [Offline coverage](../qa/windows-runtime/migration-10.md) does not
+  establish provider interoperability. The compatibility worker still
+  owns the connections, voice activity loop, decision and playback
+  lifecycle, action grouping, image resizing, session recovery and
+  additional providers. Do not remove it on the basis of these tests.
 
 ### Local speech on Windows
 

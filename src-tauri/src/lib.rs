@@ -41,6 +41,10 @@ pub mod model_ref;
 mod native_agent;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod native_voice;
+/// Offline realtime provider state machines for the isolated Windows build.
+/// The desktop exposes no commands or transport through this library API.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub use native_voice::realtime;
 pub mod notes;
 pub mod permissions;
 pub mod providers;

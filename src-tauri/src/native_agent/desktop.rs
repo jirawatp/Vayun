@@ -8,11 +8,15 @@ use std::sync::{atomic::AtomicBool, Arc};
 mod background;
 #[cfg(windows)]
 mod driver;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod first;
 #[cfg(windows)]
 mod win32;
 
 #[cfg(windows)]
 use driver::Driver;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(in crate::native_agent) use first::FirstWindow;
 #[cfg(windows)]
 use win32::{Foreground, Guard};
 
@@ -23,6 +27,8 @@ use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, &'static str>;
 type StreamApproval = Option<(std::time::Instant, Arc<AtomicBool>)>;
+#[cfg(all(windows, feature = "native-runtime"))]
+type ReadFrame = fn(&Path, &Foreground, &str, &Arc<AtomicBool>) -> Result<protocol::Frame>;
 
 /// Chosen by the session, never by an action or a driver response.
 /// Bar and Handoff each pin one window per task. Neither can use another
@@ -384,15 +390,26 @@ impl Desktop {
 
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn locator_image(&mut self, app: &str, cancelled: &Arc<AtomicBool>) -> Result<WindowImage> {
+        self.one_image(app, cancelled, Foreground::get, Driver::locator_frame)
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn one_image(
+        &mut self,
+        app: &str,
+        cancelled: &Arc<AtomicBool>,
+        select: impl FnOnce() -> Result<Foreground>,
+        capture: ReadFrame,
+    ) -> Result<WindowImage> {
         check_cancel(cancelled)?;
         if !self.fresh_locator(app) || !super::input_monitor::armed() {
             return Err(STALE);
         }
         super::input_monitor::before_dispatch()?;
-        let window = Foreground::get()?;
+        let window = select()?;
         let exe = verified_driver_path(&self.bridge)?;
         self.last_start = Some(Instant::now());
-        let frame = Driver::locator_frame(&exe, &window, app, cancelled)?;
+        let frame = capture(&exe, &window, app, cancelled)?;
         let image = WindowImage::checked(app, frame.png, &frame.bytes)?;
         window.check()?;
         super::input_monitor::before_dispatch()?;

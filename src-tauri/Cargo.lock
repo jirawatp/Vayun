@@ -4393,6 +4393,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "vayun-realtime",
  "vayun-vision",
  "windows 0.61.3",
  "windows 0.62.2",
@@ -4400,6 +4401,15 @@ dependencies = [
  "windows-future 0.2.1",
  "windows-numerics 0.3.1",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "vayun-realtime"
+version = "0.1.0"
+dependencies = [
+ "base64 0.21.7",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -13,33 +13,11 @@ pub(super) type Fixture = fn(&Request, &AtomicBool) -> Result<String, &'static s
 
 impl<F: Fn(String)> Engine<F> {
     fn locator_origin(&self) -> bool {
-        self.local_bar.is_some()
-            && self.invocation.args.get(1).is_some_and(|s| s == "--local-visual")
-            && (self.planner_locator || self.invocation.args.len() == 2)
-            && super::super::visual_model(&self.invocation).is_some()
-            && !self.fake
-            && !self.private
-            && !self.scoped_drive
-            && !self.background_read
-            && !self.classic
-            && !self.dry_handoff
-            && !self.visual_handoff
-            && self.captures.is_none()
-            && self.cloud.is_none()
-            && self.policy.is_none()
-            && !self.voice.active()
+        self.local_visual_bar() && (self.planner_locator || self.invocation.args.len() == 2)
     }
 
     pub(super) fn can_offer_lookup(&self, task: &Task) -> bool {
-        self.planner_locator
-            && self.locator_origin()
-            && task.mode == "act"
-            && task.steps == 0
-            && task.notes.is_none()
-            && !task.paused
-            && task.observation.is_none()
-            && task.changes.original()
-            && task.waiting.is_none()
+        self.planner_locator && self.initial_visual_task(task)
     }
 
     pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request) -> bool {
@@ -377,7 +355,10 @@ mod tests {
             let _ = check.monitor.timeout(&check.engine);
             let id = check.events.borrow().last().unwrap()["id"].clone();
             assert!(id.as_str().unwrap().starts_with("native-visual-"));
-            assert!(check.events.borrow().last().unwrap()["question"].as_str().unwrap().contains("ollama/planner-fixture"));
+            assert!(check.events.borrow().last().unwrap()["question"]
+                .as_str()
+                .unwrap()
+                .contains("ollama/planner-fixture"));
             check.send(json!({"dir":"command","type":"answer","task":"one","id":id,"allow":true}));
             assert!(check.events.borrow().last().unwrap()["question"]
                 .as_str()
