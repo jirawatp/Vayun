@@ -24,7 +24,7 @@ use std::{
 mod background;
 mod directed;
 #[cfg(all(test, feature = "native-runtime"))]
-mod joined;
+pub(super) mod joined;
 pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";

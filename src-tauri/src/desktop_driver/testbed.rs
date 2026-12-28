@@ -28,12 +28,12 @@ use windows_sys::{
         UI::{
             Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, PeekMessageW, PostQuitMessage,
-                RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW, ShowWindow,
-                TranslateMessage, CS_DBLCLKS, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-                SW_SHOWNOACTIVATE, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN, WM_LBUTTONUP,
-                WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE,
-                WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetPropW, PeekMessageW,
+                PostQuitMessage, RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW,
+                ShowWindow, TranslateMessage, CS_DBLCLKS, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+                SW_SHOW, SW_SHOWNOACTIVATE, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW, WS_CHILD,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
         },
     },
@@ -73,8 +73,31 @@ impl Drop for Alone {
     }
 }
 
+/// A stream of painted pictures, as the first argument of this program.
+pub(crate) use super::stream::win32::tests::PAINTED as STREAM;
+
 /// A window with this property gets a painted picture, see `capture/painted.rs`.
 pub(super) const PICTURE: PCWSTR = w!("VayunTestPicture");
+
+/// From here on the number is a turn in a game: a flat picture with one block.
+/// A press on the block moves it to the next of its places.
+pub(super) const GAME: usize = 1000;
+/// A picture of the game without its block.
+pub(crate) const OVER: usize = 9999;
+const PLACES: [[i32; 2]; 3] = [[110, 80], [260, 110], [160, 210]];
+pub(crate) const BLOCK: i32 = 40;
+
+/// The colour of one pixel in the game, if this is one.
+pub(super) fn game(turn: usize, x: i32, y: i32) -> Option<[u8; 3]> {
+    let [left, top] = place_of(turn.checked_sub(GAME)?);
+    let on = turn != OVER && (left..left + BLOCK).contains(&x) && (top..top + BLOCK).contains(&y);
+    Some(if on { [47, 107, 255] } else { [200; 3] })
+}
+
+/// Where the block lies in this turn, counted from zero.
+pub(crate) fn place_of(turn: usize) -> [i32; 2] {
+    PLACES[turn % PLACES.len()]
+}
 
 /// Where the window of the role `app` is, and how large.
 pub(crate) const AT: [i32; 2] = [200, 160];
@@ -118,6 +141,10 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
                 .then(|| format!("{message:#x} {wparam:#x}"))
         };
         SEEN.lock().unwrap().extend(line);
+        let turn = GetPropW(window, PICTURE).addr();
+        if message == WM_LBUTTONDOWN && game(turn, x.into(), y.into()) == Some([47, 107, 255]) {
+            SetPropW(window, PICTURE, std::ptr::without_provenance_mut(turn + 1));
+        }
         match message {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN if HOLDS.load(Ordering::Relaxed) => drop(SetCapture(window)),
             WM_LBUTTONUP | WM_RBUTTONUP if HOLDS.load(Ordering::Relaxed) => drop(ReleaseCapture()),

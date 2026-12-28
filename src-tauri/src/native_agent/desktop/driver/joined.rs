@@ -221,10 +221,14 @@ fn process(pid: u32, right: u32) -> Option<OwnedHandle> {
 }
 
 /// Whether this process of ours is gone, or goes within a second.
-fn ended(pid: u32) -> bool {
+pub(in crate::native_agent::desktop) fn ended(pid: u32) -> bool {
     // SAFETY: an open handle and a time.
     process(pid, PROCESS_SYNCHRONIZE)
         .is_none_or(|process| unsafe { WaitForSingleObject(process.as_raw_handle(), 1000) } != WAIT_TIMEOUT)
+}
+
+pub(in crate::native_agent::desktop) fn pid(driver: &Driver) -> u32 {
+    driver.process.id()
 }
 
 /// The programs this process started. The system adds a console host, because

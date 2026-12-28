@@ -6,7 +6,12 @@ use super::{
     worker::{Pixels, Source},
     Surface,
 };
-use crate::desktop_driver::{directory::identity::Window, request::Request, testbed::PICTURE, wire::Result};
+use crate::desktop_driver::{
+    directory::identity::Window,
+    request::Request,
+    testbed::{game, PICTURE},
+    wire::Result,
+};
 use std::sync::Arc;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetPropW;
 
@@ -27,7 +32,8 @@ impl Source for Painted {
         let size = bounds.and_then(|area| area.size()).ok_or(unavailable("no size"))?;
         let area = place(size, self.surface.frame(hwnd), bounds)?;
         let [width, height] = size;
-        let row = |y: u32| (0..width).map(move |x| [x as u8, y as u8, seed as u8]);
+        let pixel = move |x, y| game(seed, x as i32, y as i32).unwrap_or([x as u8, y as u8, seed as u8]);
+        let row = |y: u32| (0..width).map(move |x| pixel(x, y));
         Ok(Pixels {
             area,
             rgb: (0..height).flat_map(row).collect(),

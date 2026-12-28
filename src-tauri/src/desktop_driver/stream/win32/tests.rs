@@ -3,7 +3,11 @@
 use super::*;
 use crate::{
     desktop_driver::{
-        capture::Surface as _, process::tests::TestWindow, screen::fake::Fake, stream::options::arguments,
+        capture::Surface as _,
+        process::tests::TestWindow,
+        screen::fake::Fake,
+        stream::options::arguments,
+        testbed::{game, PICTURE},
     },
     native_agent::region::{
         windows::{LocalName, Reader},
@@ -15,9 +19,10 @@ use std::{
     os::windows::process::CommandExt,
     process::{Child, ChildStdout, Command, Stdio},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::GetPropW;
 
 /// The mode of the test program that paints instead of reading the screen.
-pub(in crate::desktop_driver) const PAINTED: &str = "--driver-test-stream";
+pub(crate) const PAINTED: &str = "--driver-test-stream";
 const LONG: Duration = Duration::from_secs(20);
 
 pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
@@ -36,6 +41,7 @@ pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
             Ok(Box::new(Paint {
                 row: vec![0; width * 4],
                 height,
+                window: Hwnd(options.target.hwnd as isize),
             }))
         },
     )
@@ -44,6 +50,7 @@ pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
 struct Paint {
     row: Vec<u8>,
     height: usize,
+    window: Hwnd,
 }
 
 impl Camera for Paint {
@@ -51,8 +58,21 @@ impl Camera for Paint {
         Ok(Some(now_ns()))
     }
 
-    /// One colour for each picture, never black.
+    /// One colour for each picture, never black. A window with the game of
+    /// `testbed.rs` gets a picture of that.
     fn copy(&mut self, row: &mut dyn FnMut(&[u8])) -> Result<()> {
+        // SAFETY: a static name. The value is a number, nothing is behind it.
+        let turn = unsafe { GetPropW(self.window.raw(), PICTURE) }.addr();
+        if game(turn, 0, 0).is_some() {
+            for y in 0..self.height {
+                for (x, pixel) in self.row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let [red, green, blue] = game(turn, x as i32, y as i32).unwrap_or_default();
+                    *pixel = [blue, green, red, 255];
+                }
+                row(&self.row);
+            }
+            return Ok(());
+        }
         let colour = self.row[0] % 250 + 1;
         self.row.fill(colour);
         (0..self.height).for_each(|_| row(&self.row));

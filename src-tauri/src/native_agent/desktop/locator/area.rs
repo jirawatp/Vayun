@@ -2,12 +2,16 @@
 //! window, one driver, frames of that window when Windows gives them, and the
 //! person's own mouse and keyboard. The loop itself is `native_agent::area`.
 use super::{active, check_cancel, frames, input_monitor, Desktop, Driver, Foreground, Frame, Guard, Live, Result};
-use crate::native_agent::{
-    area::{self, Asked, Asking, End, Lines, Look, Picture, Pointed, Report, Shot, Terms, Why, World},
-    desktop::{win32, OURS},
-    locator, ocr,
+use crate::{
+    desktop_driver::stream::MODE,
+    native_agent::{
+        area::{self, Asked, Asking, End, Lines, Look, Picture, Pointed, Report, Shot, Terms, Why, World},
+        desktop::{win32, OURS},
+        locator, ocr,
+    },
 };
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc},
     time::{Duration, Instant},
@@ -20,6 +24,9 @@ use windows_sys::Win32::UI::{
 
 const CLICK_TIMEOUT: Duration = Duration::from_secs(2);
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// The counter of input is in milliseconds. A click can move it once more just
+/// after the driver said that it was sent. The bridge left 100 ms for this.
+const ECHO: u32 = 30;
 /// A window can need a moment after a click until it can be read again.
 const SETTLE: Duration = Duration::from_millis(100);
 const TURN: Duration = Duration::from_millis(10);
@@ -35,12 +42,13 @@ pub(in crate::native_agent) enum Refused {
 
 struct Tools {
     text: fn(&[u8], [u32; 2]) -> Result<Lines>,
-    frames: bool,
+    /// The mode of this program that makes them, if any.
+    frames: Option<&'static str>,
 }
 
 const TOOLS: Tools = Tools {
     text: ocr::lines,
-    frames: true,
+    frames: Some(MODE),
 };
 
 /// What is asked, and all that a yes to it can start.
@@ -69,7 +77,8 @@ struct Scene {
     cancel: Arc<AtomicBool>,
     begun: Instant,
     /// The input counter after our own last click, and where that left the pointer.
-    tick: u32,
+    tick: Cell<u32>,
+    clicked: Option<u32>,
     pointer: Option<[i32; 2]>,
     pressed: Option<([i32; 2], Instant)>,
     frames: Option<frames::Frames>,
@@ -95,6 +104,15 @@ impl Desktop {
     }
 }
 
+/// The input counter up to which the monitor knows whose input it was.
+fn known_input() -> Option<u32> {
+    let tick = input_monitor::observed_tick()?;
+    // In a test the monitor has a counter of its own. The clicks are real.
+    #[cfg(test)]
+    let tick = win32::input_tick().unwrap_or(tick);
+    Some(tick)
+}
+
 impl Scene {
     fn new(live: Live, exe: PathBuf, app: &str, cancel: &Arc<AtomicBool>, tools: Tools) -> Result<Self> {
         Ok(Self {
@@ -103,7 +121,8 @@ impl Scene {
             app: app.into(),
             cancel: cancel.clone(),
             begun: Instant::now(),
-            tick: input_monitor::observed_tick().ok_or(super::STALE)?,
+            tick: Cell::new(known_input().ok_or(super::STALE)?),
+            clicked: None,
             pointer: None,
             pressed: None,
             frames: None,
@@ -244,8 +263,29 @@ impl Scene {
             .map_err(|reason| self.stopped().unwrap_or(End::new(Why::FrontUnknown, reason)))
     }
 
+    /// Nobody but us used the mouse or keyboard. The counter moves with every
+    /// key and every move, and the pointer tells a move that came together
+    /// with our own click.
+    fn untouched(&self) -> bool {
+        if !self.pointer.is_none_or(|at| win32::cursor() == Ok(at)) {
+            return false;
+        }
+        let (Ok(now), before) = (win32::input_tick(), self.tick.get()) else {
+            return false;
+        };
+        if now == before {
+            return true;
+        }
+        let echo = self.clicked.is_some_and(|click| now.wrapping_sub(click) <= ECHO);
+        if echo {
+            self.tick.set(now);
+            input_monitor::echo(before, now);
+        }
+        echo
+    }
+
     fn begin(&mut self) -> std::result::Result<(), End> {
-        self.tick = input_monitor::observed_tick().ok_or(End::new(Why::UserInput, ""))?;
+        self.tick.set(known_input().ok_or(End::new(Why::UserInput, ""))?);
         self.front()?;
         self.rest()
     }
@@ -264,18 +304,21 @@ impl World for Scene {
         if check_cancel(&self.cancel).is_err() {
             return Some(End::new(Why::Paused, ""));
         }
-        // The counter moves with every key and every move of the mouse. The
-        // pointer tells a move that came together with our own click.
-        let still = self.pointer.is_none_or(|at| win32::cursor() == Ok(at));
-        (!still || win32::input_tick() != Ok(self.tick)).then(|| End::new(Why::UserInput, ""))
+        (!self.untouched()).then(|| End::new(Why::UserInput, ""))
     }
 
     fn read(&mut self) -> std::result::Result<Picture, End> {
         self.front()?;
         match self.sample() {
-            // The window can change its focus in the middle of the look.
-            Err(_) if !self.live.driver.retired && self.stopped().is_none() => {
+            // The window changed in the middle of the look. A new focus may be read again, all else is the reason.
+            Err(end) => {
+                if let Some(end) = self.stopped() {
+                    return Err(end);
+                }
                 self.front()?;
+                if self.live.driver.retired {
+                    return Err(end);
+                }
                 self.sample()
             }
             read => read,
@@ -290,8 +333,8 @@ impl World for Scene {
         let Live {
             driver, window, image, ..
         } = &self.live;
-        if self.tools.frames {
-            self.frames = frames::Frames::start(&self.exe, driver, window, image, &self.cancel);
+        if let Some(mode) = self.tools.frames {
+            self.frames = frames::Frames::start(&self.exe, mode, driver, window, image, &self.cancel);
         }
         self.frames.is_some()
     }
@@ -343,7 +386,7 @@ impl World for Scene {
         let point = self.live.image.physical(at, true).map_err(failed)?;
         let intent = self.live.left_click(at, point).map_err(failed)?;
         let late = || End::new(Why::TooSlow, "the picture was too old when the click was ready");
-        let guard = Guard::next_click(self.live.window.clone(), self.tick, point, latest).map_err(|reason| {
+        let guard = Guard::next_click(self.live.window.clone(), self.tick.get(), point, latest).map_err(|reason| {
             if Instant::now() >= latest {
                 late()
             } else {
@@ -363,7 +406,9 @@ impl World for Scene {
                 failed(reason)
             });
         }
-        self.tick = input_monitor::observed_tick().ok_or(End::new(Why::UserInput, ""))?;
+        let tick = known_input().ok_or(End::new(Why::UserInput, ""))?;
+        self.tick.set(tick);
+        self.clicked = Some(tick);
         self.pointer = Some(point);
         self.pressed = Some((point, Instant::now()));
         if let Some(frames) = &mut self.frames {
@@ -393,3 +438,6 @@ impl AreaOffer {
         )
     }
 }
+
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod tests;

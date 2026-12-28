@@ -98,6 +98,7 @@ impl Frames {
     /// answer takes too long. The driver is then the only eye.
     pub(super) fn start(
         exe: &Path,
+        mode: &str,
         driver: &Driver,
         window: &Foreground,
         image: &Image,
@@ -105,10 +106,11 @@ impl Frames {
     ) -> Option<Self> {
         let mut wanted = target(window, image, 0)?;
         let name = LocalName::new().ok()?;
-        let mut child =
-            super::super::driver::helper_command(exe, exe.parent()?, &arguments(name.as_str(), &wanted, FPS))
-                .spawn()
-                .ok()?;
+        let mut line = arguments(name.as_str(), &wanted, FPS);
+        line[0] = mode.into();
+        let mut child = super::super::driver::helper_command(exe, exe.parent()?, &line)
+            .spawn()
+            .ok()?;
         driver.adopt(&mut child).ok()?;
         wanted.helper_pid = child.id();
         let pipes = child.stdin.take().zip(child.stdout.take());
@@ -130,6 +132,11 @@ impl Frames {
             size: [image.width, image.height],
             after_ns: 0,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id()
     }
 
     /// From now on only pictures made after this moment count.
