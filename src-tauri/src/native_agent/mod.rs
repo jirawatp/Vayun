@@ -17,6 +17,10 @@ pub(crate) use desktop::synthetic_observation;
 pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
+// A reference table. The engine asks for every read and input instead.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod gate;
 mod holds;
 mod input_monitor;
 #[cfg(all(windows, feature = "native-runtime"))]
