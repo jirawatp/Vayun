@@ -25,10 +25,12 @@ CORE = ("src-tauri/", "protocol/", "qa/replay/duplex_native.rs", "qa/replay/dupl
         "bridge/openskydive_bridge/providers.json", "bridge/openskydive_bridge/languages.py")
 BRIDGE_CODE = ("bridge/openskydive_bridge/", "bridge/native/", "bridge/pyproject.toml")
 BRIDGE = ("bridge/", "protocol/")
-SCREEN_STREAM = (*BRIDGE, "scripts/build-screen-stream.sh", "scripts/build-exe.ps1", "scripts/build-linux.sh",
-                 "scripts/check_runtime.py", "scripts/linux-packages.txt", "src-tauri/tauri.screen-stream-win.conf.json",
+SCREEN_STREAM = (*BRIDGE, "scripts/build-screen-stream.sh", "scripts/build-linux.sh",
+                 "scripts/check_runtime.py", "scripts/linux-packages.txt",
                  "src-tauri/tauri.screen-stream-linux.conf.json")
 APP = (*PAGE, "src-tauri/", *BRIDGE_CODE, "bridge/tests/mcp_reference/", "scripts/linux-packages.txt", "qa/live/")
+PACKAGE_WINDOWS = ("scripts/", "src-tauri/", "native/phase-check/", "package.json", "package-lock.json", "LICENSE", "NOTICE",
+                   "bridge/openskydive_bridge/providers.json")
 DRIVER = ("scripts/computer-use.ref", "scripts/computer-use-patches/", "scripts/computer_use_patches.py")
 
 READS = {
@@ -40,19 +42,18 @@ READS = {
              "qa/bench_mcp_handoff.py", "bridge/openskydive_bridge/", "README.md",
              ".github/pull_request_template.md", ".github/workflows/build.yml"),
     "core-windows": CORE,
+    "package-windows": PACKAGE_WINDOWS,
     "bridge": (*SCREEN_STREAM, "scripts/computer-use-patches/", "src-tauri/src/app.rs", "qa/live/", "qa/replay/"),
     "bridge-jiuwen": (*BRIDGE, *DRIVER, ".github/workflows/bridge-jiuwen.yml"),
     "bridge-macos": SCREEN_STREAM,
     "bridge-linux-stream": SCREEN_STREAM,
-    "bridge-windows": BRIDGE,
     "linux-remote-start": (*APP, *DRIVER, "bridge/tests/__init__.py", "bridge/tests/jiuwen_stand_ins.py",
                            "scripts/setup-agent.sh", "qa/linux-remote-start/", "qa/isolated_x11.py"),
     "qa-demo": ("qa/demo/", "qa/live/", "bridge/openskydive_bridge/watch_click.py",
                 "bridge/openskydive_bridge/watch_area.py", "bridge/openskydive_bridge/agent_choice.py",
                 "bridge/openskydive_bridge/jiuwen_agent.py"),
     "ui-linux-smoke": (*APP, "qa/linux-smoke/"),
-    "driver-patches": (*DRIVER, "scripts/tests/test_computer_use_patches.py", *BRIDGE_CODE,
-                       "bridge/tests/__init__.py", "bridge/tests/conftest.py", "bridge/tests/test_background_input.py"),
+    "driver-patches": (*DRIVER, "scripts/tests/test_computer_use_patches.py"),
     "demo-replay": (*BRIDGE_CODE, *DRIVER, "scripts/setup-agent.sh", "scripts/build-screen-stream.sh", "qa/demo/",
                     "qa/live/", "qa/isolated_x11.py"),
 }

@@ -121,13 +121,14 @@ jobs:
       # The licence generator's tests build tiny fake crates with cargo, so they run in this job.
       - run: python3 -m unittest discover -s scripts/tests
 
-  # The core's tests on Windows. Tests that need a Unix shell are marked #[cfg(unix)]; the rest run here, among them
-  # the bar coming back when the bridge exits (hands.rs), which had failed on Windows. Not in the required set yet.
+  # The core's tests on Windows, with Cargo's default features and with native-runtime, which the Windows app ships.
+  # Tests that need a Unix shell are marked #[cfg(unix)]; the rest run here, among them the bar coming back when the
+  # bridge exits (hands.rs), which had failed on Windows. Not in the required set yet.
   core-windows:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, '"core-windows"') }}
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -141,6 +142,35 @@ jobs:
         shell: bash
       - run: cargo test --lib --test mcp_mode --test update --test doctor --quiet
         working-directory: src-tauri
+      - run: cargo test --features native-runtime --lib --test mcp_mode --quiet
+        working-directory: src-tauri
+
+  # How the Windows package is built and checked, with small fixtures: the build scripts, the closed inventory, the
+  # notices and the refusal of Python and .NET files. No app, installer or helper is built or started. Not in the
+  # required set yet.
+  package-windows:
+    needs: changes
+    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, '"package-windows"') }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: PowerShell packaging tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build | Out-Null # the staging test works below it
+          foreach ($Test in Get-ChildItem scripts/tests -Filter *.ps1) {
+            Write-Output "== $($Test.Name)"
+            pwsh -NoProfile -NonInteractive -File $Test.FullName
+            if ($LASTEXITCODE) { throw "$($Test.Name) failed." }
+          }
+      - run: cargo test --locked --manifest-path native/phase-check/Cargo.toml --target-dir build/phase-check
 
   bridge:
     needs: changes
@@ -354,40 +384,12 @@ jobs:
           name: linux-smoke
           path: ${{ runner.temp }}/linux-smoke
 
-  # The bridge reads the app's commands from a stdin pipe; on Windows a blocking read there once stalled the
-  # first numpy import (bridge/tests/test_stdin_reader.py). The area loop and the Authorizer run here too: on Windows
-  # they pass the driver options of patch 0002 (test_watch_area.py, test_always_ask.py, test_driver_options.py).
-  # test_forced_end.py: the real bridge ends when the app is ended by force during a question (#189, seen on Windows).
-  # One real bridge round trip of Chinese text and a Chinese user folder, with Python on the system code page.
-  # The rest of the suite assumes macOS or Linux.
-  bridge-windows:
-    needs: changes
-    if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, '"bridge-windows"') }}
-    runs-on: windows-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: bridge
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --quiet -e ".[dev]" numpy
-      - run: >-
-          python -m pytest -q tests/test_stdin_reader.py tests/test_watch_area.py tests/test_always_ask.py tests/test_driver_options.py tests/test_forced_end.py
-          tests/test_end_to_end.py::test_chinese_text_and_a_chinese_user_folder_path_come_back_whole_without_pythonioencoding
-
   # Every patch in scripts/computer-use-patches applies to the commit scripts/computer-use.ref pins, and a second run
-  # finds it applied. On Windows also build and exercise the patched driver, without live desktop input.
+  # finds it applied. macOS and Linux build this driver. The Windows app does not.
   driver-patches:
     needs: changes
     if: ${{ !cancelled() && !contains(needs.changes.outputs.skip, '"driver-patches"') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -405,33 +407,6 @@ jobs:
       - run: python -m unittest discover -v -s scripts/tests -p test_computer_use_patches.py
         env:
           VAYUN_CU_CHECKOUT: ${{ runner.temp }}/computer-use
-      # The patch tests restore the checkout. Build from the same patch series the installer uses.
-      - name: Build the Windows driver and check the bridge input policy
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          python scripts/computer_use_patches.py apply "$RUNNER_TEMP/computer-use"
-          python -m pip install --quiet -e "bridge[dev]" -e "$RUNNER_TEMP/computer-use[agent]" opentelemetry-exporter-otlp-proto-common
-          python -c "from computer_use_native_tools.native import build_windows; build_windows()"
-          python -m pytest -q -rs bridge/tests/test_background_input.py
-      - name: Test Windows directed input, driver startup and cleanup
-        if: runner.os == 'Windows'
-        working-directory: ${{ runner.temp }}/computer-use
-        shell: bash
-        run: |
-          dotnet run --project tests/native/windows/IntentTests.csproj
-          python -m pytest -o addopts= -q -rs \
-            tests/unit_tests/test_windows_preview_transport.py \
-            tests/unit_tests/test_windows_foreground_click.py \
-            tests/unit_tests/test_windows_background_operations.py \
-            tests/unit_tests/test_windows_background_keyboard.py \
-            tests/unit_tests/test_capture_settle_scope.py \
-            tests/unit_tests/test_click_observe_none.py \
-            tests/regression/test_windows_native_build.py \
-            tests/regression/test_windows_input_guard.py \
-            tests/regression/test_windows_virtual_input.py \
-            tests/regression/test_windows_worker_input.py \
-            tests/regression/compatibility/test_worker_job_strays.py
 
   demo-replay:
     needs: changes

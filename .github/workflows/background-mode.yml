@@ -1,6 +1,7 @@
-# Background mode on a real Linux and a real Windows desktop: qa/live/background.py with scripted steps, no model, no key.
+# Background mode on a real Linux desktop: qa/live/background.py with scripted steps, no model, no key.
 # It also runs on drafts, which is where a change to Background mode is tried out.
 # macOS is not here: its hosted runners cannot grant the driver Accessibility and Screen Recording. Run it on a Mac by hand.
+# Windows is not here either: this check drives the Python bridge, which the Windows app does not have.
 name: background-mode
 
 on:
@@ -15,7 +16,7 @@ on:
       - qa/live/form_page.*
       - scripts/computer-use*
       - scripts/computer-use-patches/**
-      - scripts/setup-agent.*
+      - scripts/setup-agent.sh
   workflow_dispatch:
 
 permissions:
@@ -53,22 +54,4 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: background-linux
-          path: ${{ runner.temp }}/background
-
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: scripts\setup-agent.ps1 -CuDir "$env:RUNNER_TEMP\computer-use"
-      - run: bridge\.venv\Scripts\python.exe qa\live\background_selftest.py
-      - run: bridge\.venv\Scripts\python.exe qa\live\background_run_selftest.py
-      - run: bridge\.venv\Scripts\python.exe -u qa\live\background.py --out "$env:RUNNER_TEMP\background"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: background-windows
           path: ${{ runner.temp }}/background
