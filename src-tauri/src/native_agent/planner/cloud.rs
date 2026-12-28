@@ -12,6 +12,11 @@ const NO_KEY: &str = "The selected cloud model needs an API key.";
 const BAD_KEY: &str = "The model key has a character that a key cannot have. Paste it again.";
 const KEY_NEEDS_HTTPS: &str = "Vayun does not send VAYUN_API_KEY to another computer over plain http. Use an https:// address in Settings → Models, or remove the key.";
 
+pub(super) const KEY_IN_TASK: &str =
+    "The request holds the model key, so it was not sent. Start again without the key in the task.";
+/// A server on this PC often gets a word such as "none" for a key. redact.py leaves so short a one alone too.
+const SECRET_LENGTH: usize = 8;
+
 /// How a request reaches its server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reach {
@@ -171,8 +176,9 @@ impl Route {
             return Err(STOPPED);
         }
         let json = serde_json::to_string(&body).map_err(|_| INVALID)?;
-        if key.as_deref().is_some_and(|key| json.contains(key)) {
-            return Err(INVALID);
+        let protected = key.as_deref().filter(|key| key.len() >= SECRET_LENGTH);
+        if protected.is_some_and(|key| json.contains(key)) {
+            return Err(KEY_IN_TASK);
         }
         let mut request = client
             .post(self.url.clone())
@@ -192,22 +198,17 @@ impl Route {
             request = request.header(header, value);
         }
         // Never sent twice: a request that failed after it left may still be billed.
-        let response = request.send().await.map_err(|error| {
-            if error.is_timeout() {
-                failure::TIMED_OUT
-            } else if error.is_connect() && self.reach == Reach::ThisPc {
-                failure::NOT_RUNNING
-            } else if error.is_connect() {
-                failure::NOT_CONNECTED
-            } else {
-                UNAVAILABLE
-            }
-        })?;
+        let unreachable = match self.reach {
+            Reach::Secure => failure::NOT_CONNECTED,
+            Reach::ThisPc => failure::NOT_RUNNING,
+            Reach::Open => failure::NOT_REACHED,
+        };
+        let response = request.send().await.map_err(|error| failure::of(&error, unreachable))?;
         if !response.status().is_success() {
             return Err(refused(response).await);
         }
         let bytes = receive(response).await?;
-        self.answer(&bytes, key.as_deref(), expect)
+        self.answer(&bytes, protected, expect)
     }
 
     fn answer(&self, bytes: &[u8], protected: Option<&str>, expect: &Expect) -> Result<Turn, &'static str> {

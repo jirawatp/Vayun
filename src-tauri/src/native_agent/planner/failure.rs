@@ -1,6 +1,7 @@
 //! Why a model request failed, in a sentence a person can act on. The texts
 //! and their order are failure.py's. A provider's own words choose between
 //! them and are then dropped: they can repeat the request or part of a key.
+//! So a few phrases are matched here that failure.py shows as they come.
 use super::UNAVAILABLE;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -16,17 +17,20 @@ const NOT_OFFERED: &str =
 pub(super) const TIMED_OUT: &str =
     "The model did not answer in time. Try again, or pick a faster model in Settings → Models.";
 pub(super) const NOT_CONNECTED: &str = "Could not connect securely to the model provider.";
+/// Plain http to another computer promised no security to lose.
+pub(super) const NOT_REACHED: &str =
+    "Could not connect to your model server. Check that it runs and its address in Settings → Models.";
 pub(super) const NOT_RUNNING: &str =
     "No model server answers on this PC. Start it, wait until it has loaded the model, then try again.";
 
 static KNOWN: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     [
         (
-            r"more credits|insufficient (credits|funds|balance)|payment required",
+            r"more credits|insufficient (credits|funds|balance)|payment required|credit balance is too low|insufficient_quota",
             NO_CREDIT,
         ),
         (
-            r"no auth credentials|user not found|invalid.{0,20}api key|incorrect api key|unauthori[sz]ed",
+            r"no auth credentials|user not found|invalid.{0,20}api key|incorrect api key|unauthori[sz]ed|api key (not valid|expired)|api_key_invalid",
             KEY_REFUSED,
         ),
         (r"rate.?limit|too many tokens.{0,40}(wait|per (minute|hour|day))", BUSY),
@@ -43,6 +47,17 @@ static KNOWN: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     .filter_map(|(pattern, sentence)| Some((Regex::new(&format!("(?i){pattern}")).ok()?, sentence)))
     .collect()
 });
+
+/// A request that got no response. A connection that takes too long is no slow model.
+pub(super) fn of(error: &reqwest::Error, unreachable: &'static str) -> &'static str {
+    if error.is_connect() {
+        unreachable
+    } else if error.is_timeout() {
+        TIMED_OUT
+    } else {
+        UNAVAILABLE
+    }
+}
 
 /// The status decides where it says enough. The body can only pick one of the sentences above.
 pub(super) fn sentence(status: u16, body: &[u8]) -> &'static str {
@@ -75,6 +90,36 @@ pub(super) fn sentence(status: u16, body: &[u8]) -> &'static str {
 mod tests {
     use super::*;
 
+    /// Names of servers that never get an address, so that a connection only runs out of time.
+    struct Silent;
+
+    impl reqwest::dns::Resolve for Silent {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[test]
+    fn a_connection_that_runs_out_of_time_is_no_slow_model() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .dns_resolver(std::sync::Arc::new(Silent))
+            .connect_timeout(std::time::Duration::from_millis(20))
+            .build()
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let error = runtime
+            .block_on(client.get("http://models.example.test/v1").send())
+            .unwrap_err();
+        assert!(error.is_timeout() && error.is_connect());
+        assert_eq!(of(&error, NOT_CONNECTED), NOT_CONNECTED);
+    }
+
     #[test]
     fn a_provider_error_becomes_one_fixed_sentence_and_never_its_own_words() {
         for (status, body, expected) in [
@@ -88,6 +133,13 @@ mod tests {
             (400, "This model's maximum context length is 4096 tokens", CONTEXT_FULL),
             (400, "Prompt is too long: 9000 tokens", CONTEXT_FULL),
             (403, "Incorrect API key provided: abc", KEY_REFUSED),
+            (400, "API key not valid. Please pass a valid API key.", KEY_REFUSED),
+            (
+                400,
+                "Your credit balance is too low to access the API. Go to Plans & Billing.",
+                NO_CREDIT,
+            ),
+            (429, r#"{"error":{"code":"insufficient_quota"}}"#, NO_CREDIT),
             (504, "", TIMED_OUT),
             (301, "https://elsewhere.invalid", UNAVAILABLE),
         ] {

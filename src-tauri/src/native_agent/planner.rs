@@ -308,7 +308,7 @@ fn answer_from_image(
         let send = ask(&client, &destination, Request::Json(body), cancelled);
         timeout(TURN_TIME, interruptible(cancelled, send))
             .await
-            .map_err(|_| LIMIT)?
+            .map_err(|_| failure::TIMED_OUT)?
     })?;
     match turn {
         Turn::Done(answer) if !interrupted(cancelled) => Ok(answer),
@@ -610,7 +610,7 @@ impl Planner {
         let remaining = std::mem::take(&mut self.remaining);
         let now = Instant::now();
         self.clock.release(now);
-        let budget = self.clock.left(now).min(TURN_TIME);
+        let (budget, late) = self.clock.turn(now);
         if self.batch.is_some() {
             return Err(INVALID);
         }
@@ -761,12 +761,12 @@ impl Planner {
         let body = if lookup { lookup::prepare(body)? } else { body };
         let turn = match &self.destination {
             #[cfg(all(windows, feature = "native-runtime"))]
-            Destination::Realtime(brain) => realtime::ask(*brain, body, cancelled, budget)?,
+            Destination::Realtime(brain) => realtime::ask(*brain, body, cancelled, budget, late)?,
             _ => self.runtime.block_on(async {
                 let request = send(&self.client, &self.destination, body, cancelled);
                 timeout(budget, interruptible(cancelled, request))
                     .await
-                    .map_err(|_| LIMIT)?
+                    .map_err(|_| late)?
             })?,
         };
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -900,15 +900,10 @@ async fn local(request: reqwest::RequestBuilder, cancelled: &AtomicBool) -> Resu
     if interrupted(cancelled) {
         return Err(STOPPED);
     }
-    let response = request.send().await.map_err(|error| {
-        if error.is_timeout() {
-            failure::TIMED_OUT
-        } else if error.is_connect() {
-            failure::NOT_RUNNING
-        } else {
-            UNAVAILABLE
-        }
-    })?;
+    let response = request
+        .send()
+        .await
+        .map_err(|error| failure::of(&error, failure::NOT_RUNNING))?;
     if !response.status().is_success() {
         return Err(refused(response).await);
     }

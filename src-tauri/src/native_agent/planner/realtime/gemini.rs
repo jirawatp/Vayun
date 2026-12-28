@@ -85,7 +85,7 @@ fn reply(link: &mut impl Transport, window: Window<'_>, budget: &mut Budget) -> 
     let result = (|| {
         for _ in 0..REPLY_MESSAGES {
             let Some(message) = receive(link, window, until)? else {
-                return if found.is_some() { Ok(()) } else { Err(LIMIT) };
+                return if found.is_some() { Ok(()) } else { Err(window.late) };
             };
             // A bill counts even in the message that ends the task.
             let usd = cost_usd(&message["usageMetadata"]);
@@ -125,12 +125,11 @@ pub(super) fn exchange(
     let (body, expect) = body.text()?;
     let instructions = body["messages"][0]["content"].as_str().ok_or(INVALID)?;
     let text = body["messages"][1]["content"].as_str().ok_or(INVALID)?;
-    if body["model"] != MODEL
-        || socket.endpoint().service() != Service::Gemini
-        || instructions.contains(protected)
-        || text.contains(protected)
-    {
+    if body["model"] != MODEL || socket.endpoint().service() != Service::Gemini {
         return Err(INVALID);
+    }
+    if instructions.contains(protected) || text.contains(protected) {
+        return Err(cloud::KEY_IN_TASK);
     }
     let mut link = Bound(window, socket);
     let send = |link: &mut Bound<_>, wire: &str| link.send(wire, window.until).map_err(|_| UNAVAILABLE);
@@ -138,7 +137,7 @@ pub(super) fn exchange(
         send(&mut link, &setup(instructions))?;
         let mut ready = false;
         for _ in 0..SETUP_MESSAGES {
-            let message = receive(&mut link, window, window.until)?.ok_or(LIMIT)?;
+            let message = receive(&mut link, window, window.until)?.ok_or(window.late)?;
             if message["setupComplete"].is_object() {
                 ready = true;
                 break;

@@ -38,6 +38,7 @@ impl Transport for Fake<'_> {
     }
 }
 
+const LATE: &str = "what the caller says about a slow model";
 const READY: &str = r#"{"setupComplete":{}}"#;
 const DONE: &str = r#"{"serverContent":{"turnComplete":true}}"#;
 const BILL: &str =
@@ -66,6 +67,7 @@ fn with(body: Request, endpoint: Endpoint, messages: &[&str], budget: &mut Budge
     let window = Window {
         stop: &stop,
         until: Instant::now() + Duration::from_secs(5),
+        late: LATE,
     };
     let socket = Fake {
         endpoint,
@@ -222,6 +224,38 @@ fn a_refused_setup_or_a_stop_before_it_discloses_nothing_and_costs_nothing() {
 }
 
 #[test]
+fn a_slow_model_and_a_key_in_the_task_are_named_and_send_nothing() {
+    let stop = AtomicBool::new(false);
+    let good = said(r#"{"done":"ok"}"#);
+    for (goal, wait, expected) in [
+        ("inspect A", Duration::ZERO, LATE),
+        (
+            "inspect the protected phrase",
+            Duration::from_secs(5),
+            cloud::KEY_IN_TASK,
+        ),
+    ] {
+        let (sent, mut budget) = (RefCell::default(), Budget::new(1.0));
+        let body = Conversation::new(goal).unwrap().request(MODEL, None).unwrap();
+        let window = Window {
+            stop: &stop,
+            until: Instant::now() + wait,
+            late: LATE,
+        };
+        let socket = Fake {
+            endpoint: Endpoint::gemini(),
+            received: [READY.into(), good.clone(), DONE.into()].into(),
+            sent: &sent,
+            sends: usize::MAX,
+            stop_at: None,
+        };
+        let result = exchange(Request::Json(body), window, socket, &mut budget, "protected phrase");
+        assert_eq!(result.err(), Some(expected));
+        assert!(sent.borrow().is_empty() && budget.spent() == 0.0);
+    }
+}
+
+#[test]
 fn a_connection_lost_while_the_task_goes_out_is_not_repeated_and_counts_once_the_text_could_have_left() {
     let stop = AtomicBool::new(false);
     for (sends, cost) in [(0, 0.0), (1, 0.0), (2, UNREPORTED_USD), (3, UNREPORTED_USD)] {
@@ -230,6 +264,7 @@ fn a_connection_lost_while_the_task_goes_out_is_not_repeated_and_counts_once_the
         let window = Window {
             stop: &stop,
             until: Instant::now() + Duration::from_secs(5),
+            late: LATE,
         };
         let socket = Fake {
             endpoint: Endpoint::gemini(),

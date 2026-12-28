@@ -600,10 +600,14 @@ fn http(status: &str, extra: &str, body: &str) -> String {
 
 fn call(reply: String, key: Option<&str>) -> (Result<Turn, &'static str>, String) {
     let (port, server) = serve(reply);
-    let spec = own(&format!("http://127.0.0.1:{port}/v1"));
-    let mut planner = Planner::new(&spec, "inspect A").unwrap();
+    let result = ask(&format!("http://127.0.0.1:{port}/v1"), "inspect A", key);
+    (result, server.join().unwrap().unwrap_or_default())
+}
+
+fn ask(address: &str, goal: &str, key: Option<&str>) -> Result<Turn, &'static str> {
+    let mut planner = Planner::new(&own(address), goal).unwrap();
     let key = key.map(str::to_owned);
-    let result = planner.next_with(
+    planner.next_with(
         None,
         None,
         &AtomicBool::new(false),
@@ -614,8 +618,38 @@ fn call(reply: String, key: Option<&str>) -> (Result<Turn, &'static str>, String
             let (body, expect) = request.text()?;
             route.send(client, body, &expect, stop, key).await
         },
-    );
-    (result, server.join().unwrap().unwrap_or_default())
+    )
+}
+
+#[test]
+fn a_short_key_of_ones_own_server_is_no_secret_and_a_real_one_in_the_task_is_named() {
+    let answer = response("custom", r#"{"done":"none checked"}"#).to_string();
+    // Both are ordinary words of a request, and of an answer.
+    for key in ["none", "text"] {
+        let (result, seen) = call(http("200 OK", "", &answer), Some(key));
+        assert!(
+            matches!(result, Ok(Turn::Done(done)) if done == "none checked"),
+            "{key}"
+        );
+        assert!(seen.contains(&format!("authorization: Bearer {key}")));
+    }
+    // The longer one still stays out of a request. Nothing listens at this port, so only the check can answer.
+    let refused = ask("http://127.0.0.1:9/v1", "Type synthetic there", Some("synthetic"));
+    assert_eq!(refused.err(), Some(KEY_IN_TASK));
+    let echoed = response("custom", r#"{"done":"it is synthetic"}"#).to_string();
+    assert!(call(http("200 OK", "", &echoed), Some("synthetic")).0.is_err());
+}
+
+#[test]
+fn a_server_that_is_not_there_is_not_called_a_slow_model() {
+    // A port that was free a moment ago.
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let result = ask(&format!("http://127.0.0.1:{port}/v1"), "inspect A", None);
+    assert_eq!(result.err(), Some(crate::native_agent::planner::failure::NOT_RUNNING));
 }
 
 #[test]

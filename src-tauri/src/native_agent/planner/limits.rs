@@ -1,5 +1,6 @@
 //! The bounds of one planned task. The consent questions take their numbers
 //! from here, so a question can never promise less than the planner may send.
+use super::{failure::TIMED_OUT, LIMIT};
 use std::time::{Duration, Instant};
 
 /// Proposals in one task, as `max_iterations` in the Python agent. Each model
@@ -48,6 +49,13 @@ impl Clock {
     pub(super) fn left(&self, now: Instant) -> Duration {
         self.deadline.saturating_duration_since(now)
     }
+
+    /// The time of one request, and what to say when it ran out: that the model is slow, or that the task's own
+    /// time is over.
+    pub(super) fn turn(&self, now: Instant) -> (Duration, &'static str) {
+        let left = self.left(now);
+        (left.min(TURN_TIME), if left > TURN_TIME { TIMED_OUT } else { LIMIT })
+    }
 }
 
 #[cfg(test)]
@@ -71,5 +79,11 @@ mod tests {
         clock.release(at(550));
         assert_eq!(clock.left(at(600)), TASK_TIME - Duration::from_secs(300));
         assert!(clock.left(at(5000)).is_zero());
+        // A slow model is named as long as the task itself has time.
+        let (early, late) = (TASK_TIME - TURN_TIME * 2, TASK_TIME - TURN_TIME / 2);
+        let clock = Clock::new();
+        let start = clock.deadline - TASK_TIME;
+        assert_eq!(clock.turn(start + early), (TURN_TIME, TIMED_OUT));
+        assert_eq!(clock.turn(start + late), (TURN_TIME / 2, LIMIT));
     }
 }

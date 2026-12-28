@@ -3,7 +3,7 @@
 //! card. It cannot acquire a microphone, image lease, tools or a desktop driver.
 mod gemini;
 
-use super::{cloud, interrupted, Duration, Instant, Invocation, Request, Turn, INVALID, LIMIT, STOPPED, UNAVAILABLE};
+use super::{cloud, interrupted, Duration, Instant, Invocation, Request, Turn, INVALID, STOPPED, UNAVAILABLE};
 use crate::realtime::voice::gemini as live;
 use crate::realtime::{
     brain::{Provider, Region, QWEN_MODEL},
@@ -55,6 +55,8 @@ pub(super) fn selected(launch: &Invocation) -> Option<Brain> {
 struct Window<'a> {
     stop: &'a AtomicBool,
     until: Instant,
+    /// What a request that ran out of time ends with.
+    late: &'static str,
 }
 
 impl Window<'_> {
@@ -62,7 +64,7 @@ impl Window<'_> {
         if interrupted(self.stop) {
             Err(STOPPED)
         } else if Instant::now() >= self.until {
-            Err(LIMIT)
+            Err(self.late)
         } else {
             Ok(())
         }
@@ -93,10 +95,17 @@ impl<T: Transport> Transport for Bound<'_, T> {
     }
 }
 
-pub(super) fn ask(brain: Brain, body: Request, stop: &AtomicBool, timeout: Duration) -> Result<Turn, &'static str> {
+pub(super) fn ask(
+    brain: Brain,
+    body: Request,
+    stop: &AtomicBool,
+    timeout: Duration,
+    late: &'static str,
+) -> Result<Turn, &'static str> {
     let window = Window {
         stop,
         until: Instant::now() + timeout,
+        late,
     };
     window.check()?;
     let lookup = |name: &str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
@@ -147,8 +156,11 @@ fn exchange(
     let messages = &body["messages"];
     let instructions = messages[0]["content"].as_str().ok_or(INVALID)?;
     let text = messages[1]["content"].as_str().ok_or(INVALID)?;
-    if body["model"] != QWEN_MODEL || instructions.contains(protected) || text.contains(protected) {
+    if body["model"] != QWEN_MODEL {
         return Err(INVALID);
+    }
+    if instructions.contains(protected) || text.contains(protected) {
+        return Err(cloud::KEY_IN_TASK);
     }
     let mut options = Options::new(Cancel::default());
     options.limits.max_frame = MAX_FRAME;
@@ -227,6 +239,7 @@ mod tests {
         let window = Window {
             stop: &stop,
             until: Instant::now() + Duration::from_secs(5),
+            late: "late",
         };
         let region = Region::ApSoutheast1;
         let socket = Fake {

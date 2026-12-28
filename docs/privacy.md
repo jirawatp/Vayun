@@ -229,7 +229,9 @@ never the provider's text. The time a question waits for you does not count
 toward the task's 15 minutes.
 
 The key is read after you approve and goes only in a header to the provider's
-fixed address below. An answer that contains the key anywhere is dropped. The
+fixed address below. An answer that contains the key anywhere is dropped, and a
+task that contains it is not sent. A key shorter than eight characters, such as
+the word a server on this PC may want, is not looked for. The
 Decision Model key is never used for a task.
 
 **A server of your own** gets the requests at the exact address from
