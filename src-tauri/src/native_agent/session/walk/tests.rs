@@ -238,7 +238,9 @@ fn a_place_that_may_be_old_is_dropped_and_found_again() {
             "a key or the wheel" => input_monitor::act([110, 211], None),
             "another window or place" => STANDS.set(false),
             "time" => now += FRESH,
-            "someone speaks" => e.controls.hold(Holder::VoiceSoft),
+            "someone speaks" => {
+                e.controls.hold(Holder::VoiceSoft);
+            }
             _ => {}
         }
         e.advance_walk(now);
@@ -249,7 +251,7 @@ fn a_place_that_may_be_old_is_dropped_and_found_again() {
         hidden(&events);
         assert!(looks().is_empty(), "{name}: the screen gets a moment");
         STANDS.set(true);
-        e.controls.resume(Release::Button);
+        e.controls.resume();
         e.advance_walk(now + QUIET);
         assert_eq!(looks(), ["Notes: File"], "{name}");
         assert_eq!(events.take()[0]["shape"], "box", "{name}");

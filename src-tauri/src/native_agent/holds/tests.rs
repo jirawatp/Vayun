@@ -145,7 +145,7 @@ fn voice_never_plays_the_resume_button_or_skips_a_notice() {
     for by in [Holder::Voice, Holder::Button, Holder::Hands] {
         assert!(!voice.resume(by, after(Instant::now(), 5)));
     }
-    assert!(controls.resume(Release::Button));
+    assert!(controls.resume() == 1 && controls.free());
     assert!(voice.pause(Holder::Voice));
     controls.sync(Some("one"), None, true, true);
     assert!(
@@ -193,7 +193,7 @@ fn the_session_decides_whether_a_task_is_paused() {
         Some(Holder::Button),
         "a pause of its own is not voice's to end"
     );
-    controls.resume(Release::Button);
+    controls.resume();
     voice.pause(Holder::Voice);
     voice.resume(Holder::Voice, Instant::now());
     controls.sync(Some("one"), None, true, false);
@@ -232,7 +232,7 @@ fn a_full_mailbox_loses_no_hold() {
         voice.soft_hold();
         voice.release_soft_hold();
     }
-    assert!(voice.pause(Holder::Voice) && controls.holder("one") == Some(Holder::Voice));
+    assert!(voice.pause(Holder::Voice) && controls.standing("one").holder == Some(Holder::Voice));
     assert_eq!(rx.try_iter().count(), 4);
     assert!(voice.stop() || !controls.free());
 }

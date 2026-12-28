@@ -368,6 +368,12 @@ mod tests {
             assert!(self.engine.desktop.is_none());
         }
 
+        fn voice(&self) -> crate::native_agent::holds::TaskControl {
+            let (tx, _) = mpsc::sync_channel(1);
+            self.engine.controls.connect(tx);
+            crate::native_agent::holds::TaskControl::new(self.engine.controls.clone())
+        }
+
         fn answer(&self) -> Value {
             let events = self.events.borrow();
             let prompt = events.last().unwrap();
@@ -783,6 +789,22 @@ mod tests {
                 check.closed();
             }
         }
+        // The hands take over a spoken pause. The question still comes back.
+        for second in [true, false] {
+            let mut check = Check::waiting(second);
+            let (stale, voice) = (check.answer(), check.voice());
+            assert!(voice.pause(Holder::Voice));
+            check.engine.settle_after_poll(false);
+            check.engine.pause_for_input();
+            assert_eq!(voice.holder(), Some(Holder::Hands));
+            check.pause("pause");
+            check.send(json!({"dir":"command","type":"resume","task":"one"}));
+            assert_ne!(check.answer()["id"], stale["id"]);
+        }
+        // Another kind of input is no small change of a setting.
+        let mut check = Check::waiting(true);
+        check.send(json!({"dir":"command","type":"input_settings","background":true}));
+        check.closed();
         // What a look showed is old after a pause, so the search ends.
         let mut check = Check::click_waiting(2);
         check.send(json!({"dir":"command","type":"pause","task":"one"}));

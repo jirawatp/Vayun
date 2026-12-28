@@ -66,7 +66,7 @@ use super::{
     background_drive,
     conversation::Earlier,
     desktop::Desktop,
-    holds::{Controls, Holder, Release},
+    holds::{Controls, Holder},
     input_monitor,
     planner::{Planner, Recap, Turn},
     private_drive,
@@ -186,6 +186,8 @@ struct Task {
     reached: bool,
     /// The hold the overlay was told about. Only `paused` drops a question.
     held: Option<Holder>,
+    /// The last full hold in the shared record that this task has followed.
+    epoch: u64,
     deferred: Option<Box<hold::Deferred>>,
     /// The turns before this one, for the model that the next question names.
     earlier: Option<Box<Earlier>>,
@@ -220,6 +222,7 @@ impl Task {
             paused: false,
             reached: false,
             held: None,
+            epoch: 0,
             deferred: None,
             earlier: None,
             did: Vec::new(),
@@ -894,6 +897,11 @@ impl<F: Fn(String)> Engine<F> {
         if let (Approval::Operation(_), Some(reason)) = (&kind, task.refused.take()) {
             question = format!("The last step did not run: {reason} {question}");
         }
+        self.ask(task, kind, question)
+    }
+
+    /// Also for a question that a hold put off. It has its notes already.
+    fn ask(&mut self, task: &mut Task, kind: Approval, question: String) -> bool {
         let mut random = [0u8; 16];
         if getrandom::fill(&mut random).is_err() {
             if let Approval::Operation(op) = kind {
@@ -926,10 +934,7 @@ impl<F: Fn(String)> Engine<F> {
         {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
-        } else if self.background_read
-            || self.visual()
-            || matches!(kind, Approval::Walk)
-            || question.starts_with(CAUTION)
+        } else if self.background_read || self.visual() || matches!(kind, Approval::Walk) || question.contains(CAUTION)
         {
             // For local approval, read the full action below the warning
             // before a shortcut or the panel can grant permission.
@@ -1186,12 +1191,7 @@ impl<F: Fn(String)> Engine<F> {
                 false
             }
             "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, msg, cancelled),
-            "resume" if task.paused => self.resume(&mut task, cancelled),
-            // The person ends the hold of speaking. `settle` then goes on.
-            "resume" => {
-                self.controls.resume(Release::Button);
-                true
-            }
+            "resume" => self.resume(&mut task, cancelled),
             "private_mode" | "set_mode"
                 if task.planning()
                     && !self.private
@@ -1315,7 +1315,7 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(&mut task, INTERRUPTED);
                 false
             }
-            "finish" if task.drive() && task.waiting.is_none() && !task.paused => {
+            "finish" if task.drive() && task.waiting.is_none() && task.deferred.is_none() && !task.paused => {
                 self.done(&mut task, msg["summary"].as_str().unwrap_or(""));
                 false
             }
@@ -1721,7 +1721,12 @@ impl<F: Fn(String)> Engine<F> {
             || task.waiting.is_some()
             || interrupted(cancelled)
         {
-            return self.interrupted_result(task, None);
+            // Without a control or a touch behind it, nobody else takes over.
+            return if interrupted(cancelled) {
+                self.interrupted_result(task, None)
+            } else {
+                self.pause(task, INTERRUPTED)
+            };
         }
         let Route::Model(planner) = &mut task.route else {
             return self.refuse(task, None, RESTRICTED);

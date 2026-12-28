@@ -1,7 +1,7 @@
 //! Follow whoever holds the task, and go on when they let go. A hold while the
 //! person speaks only puts off the next step. A pause drops every question and
 //! observation, so the task goes on with a fresh look or a new question.
-use super::super::holds::{QuestionKind, Request, WAKE};
+use super::super::holds::{QuestionKind, Request, Standing, WAKE};
 use super::super::planner::Resumed;
 use super::*;
 use crate::native_agent::desktop::WindowImage;
@@ -131,6 +131,17 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn pause_by(&mut self, task: &mut Task, by: Holder, reason: &str) -> bool {
+        // Hands take over a spoken pause, also one that voice just ended, and
+        // only then is a paused task told again.
+        if task.paused && !task.drive() && !self.controls.may_take_over(by) {
+            return true;
+        }
+        task.epoch = self.controls.hold(by);
+        self.halt(task, by, reason)
+    }
+
+    /// Drop what a hold ends. The record already says who holds the task.
+    fn halt(&mut self, task: &mut Task, by: Holder, reason: &str) -> bool {
         let once = task.locating() || self.policy_image();
         if once && !task.paused && !task.untouched() {
             // One permission covers one look at one window, or the clicks on
@@ -140,18 +151,13 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, INTERRUPTED);
             return false;
         }
-        // Hands take over a spoken pause, and only that one is said again.
-        let taken_over = task
-            .held
-            .is_some_and(|held| held != by && self.controls.may_take_over(by));
-        if task.paused && !task.drive() && !taken_over {
-            return true;
-        }
         if matches!(task.route, Route::PlannerConsent(..)) && task.adrift() {
             self.end(task, INTERRUPTED);
             return false;
         }
-        let question = if once { task.take_question() } else { None };
+        // One that already waits for Resume stays where it is.
+        let waits = once && task.paused;
+        let question = if once && !waits { task.take_question() } else { None };
         if let Route::Script { next, delay, .. } = &mut task.route {
             *delay = None;
             if task.waiting.is_some() || matches!(task.deferred.as_deref(), Some(Deferred::Ask(_))) {
@@ -161,27 +167,56 @@ impl<F: Fn(String)> Engine<F> {
         // Discard the question, a delayed read and its timer. Resume needs a
         // fresh read. A request under way was cut and counted before this.
         self.rest_walk(task);
-        if !(task.paused && once) {
+        if !waits {
             self.clear(task, "not_run", INTERRUPTED);
             task.deferred = question.map(|prompt| Box::new(Deferred::Ask(prompt)));
         }
         task.paused = true;
         task.hold();
         task.held = Some(by);
-        self.controls.hold(by);
         self.event(task, "paused", json!({"reason":reason,"resumable":true}));
         true
     }
 
-    /// The person or voice let the paused task go.
+    // The service named a time to wait. Nobody ends the pause before that.
+    fn must_wait(&self, task: &Task) -> bool {
+        let wait = task.review.as_ref().and_then(|review| review.blocked(Instant::now()));
+        let Some(reason) = wait.filter(|_| task.paused) else {
+            return false;
+        };
+        self.event(task, "paused", json!({"reason":reason,"resumable":true}));
+        true
+    }
+
+    /// The person pressed Resume.
     pub(super) fn resume(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
-        if let Some(reason) = task.review.as_ref().and_then(|review| review.blocked(Instant::now())) {
-            self.event(task, "paused", json!({"reason":reason,"resumable":true}));
+        if self.must_wait(task) {
             return true;
         }
+        let epoch = self.controls.resume();
+        self.go_on(task, epoch, cancelled)
+    }
+
+    /// The hold with this number is over, whoever ended it. The record has
+    /// that already, and perhaps a newer hold.
+    fn go_on(&mut self, task: &mut Task, epoch: u64, cancelled: &Arc<AtomicBool>) -> bool {
+        if !task.paused {
+            // Only the hold of speaking ended. `settle` then goes on.
+            if task.epoch == epoch {
+                return true;
+            }
+            // A pause came and went before the session looked. It cut a
+            // request or a look, and an open question belongs to before it.
+            if !self.halt(task, Holder::Voice, reason(Holder::Voice)) {
+                return false;
+            }
+        }
+        if self.must_wait(task) {
+            return true;
+        }
+        task.epoch = epoch;
         let asks = task.changes.needs_consent() || self.dry_plan() || task.deferred.is_some();
         if task.walk.is_some() && !task.changes.needs_consent() && task.deferred.is_none() {
-            self.controls.resume(Release::Button);
             (task.paused, task.held) = (false, None);
             self.simple(task, "resumed");
             return self.offer_walk(task);
@@ -198,7 +233,6 @@ impl<F: Fn(String)> Engine<F> {
             },
             _ => None,
         };
-        self.controls.resume(Release::Button);
         (task.paused, task.held) = (false, None);
         self.simple(task, "resumed");
         if task.deferred.is_some() {
@@ -258,11 +292,9 @@ impl<F: Fn(String)> Engine<F> {
             return None;
         }
         match kind {
-            "resume" if task.paused => Some(self.resume(task, cancelled)),
-            "resume" if task.held.is_some() => {
-                self.controls.resume(Release::Button);
-                Some(true)
-            }
+            // Like for any task, the background mode is no switch to wait for.
+            "input_settings" if msg["background"] == true => None,
+            "resume" if task.paused || task.held.is_some() => Some(self.resume(task, cancelled)),
             // The question it belongs to was taken back.
             "answer" if task.paused => Some(true),
             "pause" if task.paused || task.untouched() => Some(self.pause(task, HOLDING)),
@@ -346,12 +378,11 @@ impl<F: Fn(String)> Engine<F> {
         };
         let keep = match request {
             Request::Follow { .. } => true,
-            Request::Stop { withdrawn, .. } => {
-                self.withdraw_or_stop(&mut task, withdrawn);
-                false
+            // Whoever paused the task since then decides when it goes on.
+            Request::Resume { epoch, .. } => {
+                let holder = self.controls.standing(&task.id).holder;
+                !matches!(holder, None | Some(Holder::VoiceSoft)) || self.go_on(&mut task, epoch, cancelled)
             }
-            Request::Resume { .. } if task.paused => self.resume(&mut task, cancelled),
-            Request::Resume { .. } => true,
             // The overlay owns the request text. It sends the change back as a
             // command of its own, which `change` admits like any typed one.
             Request::Steer { text, taken, .. } => {
@@ -387,17 +418,24 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn settled(&mut self, task: &mut Task, adrift: bool, cancelled: &Arc<AtomicBool>) -> bool {
-        if self.controls.stopped(&task.id) {
-            self.withdraw_or_stop(task, false);
+        if let Some(withdrawn) = self.controls.stopped(&task.id) {
+            self.withdraw_or_stop(task, withdrawn);
             return false;
         }
-        match self.controls.holder(&task.id) {
+        let Standing { holder, epoch, pending } = self.controls.standing(&task.id);
+        match holder {
             Some(Holder::VoiceSoft) if !task.paused && task.held.is_none() => {
                 task.held = Some(Holder::VoiceSoft);
                 self.event(task, "paused", json!({"reason":HOLDING,"resumable":true}));
                 true
             }
-            Some(by) if by != Holder::VoiceSoft && task.held != Some(by) => self.pause_by(task, by, reason(by)),
+            Some(by) if by != Holder::VoiceSoft && task.held != Some(by) => {
+                task.epoch = epoch;
+                self.halt(task, by, reason(by))
+            }
+            // A pause came and went. What ends it is next in the mailbox, or
+            // was lost, and then only the person goes on.
+            None if !task.paused && task.epoch != epoch => pending || self.pause(task, INTERRUPTED),
             None if !task.paused && task.held.take().is_some() => {
                 self.simple(task, "resumed");
                 self.release(task, cancelled)
@@ -411,6 +449,13 @@ impl<F: Fn(String)> Engine<F> {
     pub(in crate::native_agent) fn settle_after_poll(&mut self, adrift: bool) {
         let token = self.controls.token().clone();
         self.settle(adrift, &token);
+    }
+
+    /// Whether the overlay shows this task as paused.
+    pub(in crate::native_agent) fn holds(&self, id: &Value) -> bool {
+        self.task
+            .as_ref()
+            .is_some_and(|task| task.held.is_some() && id == task.id.as_str())
     }
 
     pub(in crate::native_agent) fn adrift(&self) -> bool {
@@ -458,7 +503,7 @@ impl<F: Fn(String)> Engine<F> {
             Some(Deferred::Plan { feedback, image }) => self.plan(task, feedback.as_deref(), image, cancelled),
             Some(Deferred::Ask(prompt)) => {
                 let issued = prompt.issued;
-                let keep = self.confirmation(task, prompt.kind, prompt.question);
+                let keep = self.ask(task, prompt.kind, prompt.question);
                 #[cfg(all(windows, feature = "native-runtime"))]
                 if keep && task.locating() {
                     task.keep_deadline(issued);
