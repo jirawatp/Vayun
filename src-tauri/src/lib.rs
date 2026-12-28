@@ -54,6 +54,8 @@ pub mod notes;
 pub mod permissions;
 pub mod providers;
 pub mod remote;
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+mod resample;
 pub mod ring;
 pub mod running_apps;
 pub mod settings;
