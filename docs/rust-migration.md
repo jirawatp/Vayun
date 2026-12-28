@@ -26,6 +26,12 @@ manifest also omits the new checkout-only voice ledger. Some retained names are
 adapters over Rust. These counts exclude the runtime and are not
 a percentage of features migrated.
 
+The [Windows packaging check](../qa/windows-runtime/agent-deps.md)
+also tracks the removal of the Milvus client, pandas and grpcio from
+the development runtime. This saves 50,595,901 bytes per unpacked copy.
+Both agents still build with the offline probe. Their construction time
+and CPU measurements regressed, so this payload remains unqualified.
+
 | Path in the development build | Current state |
 |---|---|
 | [MCP discovery](#native-mcp-is-the-default) | Rust by default. No Python worker needed to list tools. |

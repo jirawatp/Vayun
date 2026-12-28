@@ -542,6 +542,15 @@ directory. The list contains `app_link.py`, `remote_control.py`,
 `color_block.py` and the retired `region_guard.py`. This cleanup leaves other runtime packages, profile data,
 model downloads and user settings in place. It uses no network connection.
 
+## Windows development package
+
+The Windows build omits three dependencies of the unused Milvus store.
+The development migration retained matching generated copies and a hash
+inventory under `build/deps-archive-20261228`. Offline import checks use
+a temporary profile and dummy driver connection. Only synthetic results
+and timing data go to `build/background`. No installed files, user
+databases or saved tasks are moved.
+
 ## Windows test runner
 
 During development, `scripts/test_windows.py` writes aggregate resource counters to

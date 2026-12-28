@@ -1,0 +1,7 @@
+local_time,suite,state,elapsed_s,job_processes,job_cpu_s,job_peak_mib,free_mib,commit_mib,limit_mib,system_processes,system_threads,system_handles
+2026-12-28T07:32:47,milvus-probe,passed,63.7,1,8.58,325.9,30530,24882,58237,364,5786,185473
+2026-12-28T07:41:24,early-source-deps,failed,73.8,1,16.48,141.9,31269,23816,58237,387,6283,192307
+2026-12-28T07:42:17,milvus-packaging,passed,6.3,1,7.33,91.1,31270,23781,58237,381,6202,190396
+2026-12-28T07:45:34,milvus-removal,passed,163.0,1,25.67,338.9,29903,25194,58237,372,5970,187102
+2026-12-28T07:46:09,milvus-size,failed,0.6,1,0.81,52.1,29841,25279,58237,376,6065,189025
+2026-12-28T07:47:00,milvus-absolute,passed,14.5,1,13.19,54.6,29669,25515,58237,377,6035,189477

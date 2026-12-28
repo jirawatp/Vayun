@@ -1,0 +1,7 @@
+# Windows-only omissions for the isolated application runtime.
+# Vayun does not use openJiuwen's optional Milvus vector store, graph
+# retrieval integrations or online reinforcement learning. Keep the
+# import and offline agent construction checks in qa/check_no_milvus.py.
+pymilvus
+pandas
+grpcio

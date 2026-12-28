@@ -317,6 +317,94 @@ class CompareWindowsRuntime(unittest.TestCase):
         self.assertEqual(result["after_bytes"]["runtime"], 1 + 48)
         self.assertEqual(result["after_bytes"]["openskydive_bridge"], 116 + 16 + 8 + 31)
 
+    def milvus(self, *roots):
+        # A small synthetic inventory exercises the production name and
+        # zero-marker check without copying any real wheels into the tests.
+        files = {
+            "pymilvus/__init__.py": 1, "pymilvus/orm/schema.py": 2,
+            "pymilvus-2.6.9.dist-info/METADATA": 3,
+            "grpc/_cython/cygrpc.pyd": 4, "grpcio-1.86.1.dist-info/RECORD": 5,
+            "pandas/__pycache__/module.pyc": 6, "pandas.libs/native.dll": 7,
+            "pandas-3.1.2.dist-info/METADATA": 8, "pandas-3.1.2.dist-info/REQUESTED": 0,
+        }
+        inventory = "\n".join(sorted(name + ("1" if size else "0") for name, size in files.items()))
+        self.enterContext(patch.object(comparison, "MILVUS_LAYOUT", (9, sha256(inventory.encode()).hexdigest())))
+        for root in roots:
+            for name, size in files.items():
+                put(root, SITE / name, size)
+
+    def test_removing_milvus_counts_all_three_wheels_once_and_ignores_unrelated_packages(self):
+        put(self.after, PROBE, 3)
+        reference = self.compare()
+        previous = self.before / "bridge/runtime"
+        put(previous, SITE / "pandas_extra/personal", 42)
+        self.assertEqual(self.compare(), reference)
+        self.milvus(previous)
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 8, "removed": 13, "added": 1})
+        self.assertEqual(result["before_bytes"]["runtime"], 37)
+        self.assertEqual(result["after_bytes"], reference["after_bytes"])
+        self.assertEqual(result["change_bytes"], reference["change_bytes"] - 36)
+
+    def test_milvus_unchanged_uses_normal_walk_and_rejects_staged_size_drift(self):
+        put(self.after, PROBE, 3)
+        previous, staged = self.before / "bridge/runtime", self.after / "bridge/runtime"
+        self.milvus(previous, staged, self.runtime)
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 17, "removed": 4, "added": 1})
+        self.assertEqual((result["before_sum"], result["after_sum"]), (54, 47))
+        put(staged, SITE / "pandas.libs/native.dll", 99)
+        with self.assertRaisesRegex(ValueError, "Milvus package input"):
+            self.compare()
+
+    def test_milvus_rejects_complete_stale_stage_and_reintroduction(self):
+        put(self.after, PROBE, 3)
+        staged = self.after / "bridge/runtime"
+        self.milvus(staged)
+        with self.assertRaisesRegex(ValueError, "Milvus package input"):
+            self.compare()
+        self.milvus(self.runtime)
+        with self.assertRaisesRegex(ValueError, "Milvus package input"):
+            self.compare()
+
+    def test_milvus_rejects_partial_baseline_and_stale_stage_or_input(self):
+        put(self.after, PROBE, 3)
+        previous, staged = self.before / "bridge/runtime", self.after / "bridge/runtime"
+        self.milvus(previous)
+        missing = previous / SITE / "pymilvus/orm/schema.py"
+        for size in (None, 0):
+            missing.unlink()
+            if size == 0:
+                missing.touch()
+            with self.assertRaisesRegex(ValueError, "Milvus package files"):
+                self.compare()
+            put(previous, SITE / "pymilvus/orm/schema.py", 2)
+        for root in (staged, self.runtime):
+            for name in (*comparison.MILVUS_ROOTS, "grpcio-0.9.dist-info", "pandas.py"):
+                with self.subTest(root=root, name=name):
+                    put(root, SITE / name)
+                    with self.assertRaisesRegex(ValueError, "Milvus package roots"):
+                        self.compare()
+                    (root / SITE / name).unlink()
+
+    def test_milvus_does_not_follow_reparse_points(self):
+        put(self.after, PROBE, 3)
+        previous, staged = self.before / "bridge/runtime", self.after / "bridge/runtime"
+        self.milvus(previous, staged, self.runtime)
+        lstat = Path.lstat
+        for root in (previous, staged, self.runtime):
+            for name in ("pandas.libs", "grpc/_cython", "pymilvus-2.6.9.dist-info/METADATA"):
+                def redirected(path):
+                    info = lstat(path)
+                    if path == root / SITE / name:
+                        return SimpleNamespace(st_file_attributes=comparison.stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                                               st_mode=info.st_mode, st_size=info.st_size)
+                    return info
+
+                with self.subTest(root=root, name=name), patch.object(Path, "lstat", redirected):
+                    with self.assertRaisesRegex(ValueError, "[Rr]edirected"):
+                        self.compare()
+
     def test_opencc_transition_counts_every_retired_file_once_and_rejects_mixed_trees(self):
         put(self.after, PROBE, 3)
         self.speech(before_native=True)

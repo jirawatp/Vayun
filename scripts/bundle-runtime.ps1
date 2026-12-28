@@ -73,10 +73,10 @@ $unlessMlx = Join-Path $Build "left-out-unless-mlx.txt"
 Get-Content "$PSScriptRoot\left-out-unless-mlx.txt" |
   Where-Object { $Bundled -notcontains ($_ -replace "#.*", "").Trim().ToLower() } |
   Set-Content -Encoding ascii $unlessMlx
-$leftOut = "$PSScriptRoot\left-out-packages.txt", $unlessMlx
+$leftOut = "$PSScriptRoot\left-out-packages.txt", $unlessMlx, "$PSScriptRoot\left-out-windows.txt"
 # Windows voice uses the conversion tables compiled into vayun_speech.dll.
 # Keep the reference wheel in the checkout and other platforms only.
-uv pip uninstall --python "$Runtime\python.exe" --break-system-packages -r $leftOut[0] -r $leftOut[1] opencc
+uv pip uninstall --python "$Runtime\python.exe" --break-system-packages -r $leftOut[0] -r $leftOut[1] -r $leftOut[2] opencc
 Run "Leaving out the packages the app never imports"
 # Deletes what nothing the app runs reads: test suites, pip, headers, Tcl/Tk and more (see the script).
 & "$Runtime\python.exe" -B -s "$Root\scripts\prune_runtime.py" $Runtime; Run "Pruning the runtime"

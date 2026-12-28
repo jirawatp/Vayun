@@ -442,6 +442,46 @@ class WindowsRuntime(unittest.TestCase):
         self.assertRegex(CHECK, r"VOICE_MODULES\s*=\s*\(\"websockets\", \"sherpa_onnx\", \"numpy\", \"certifi\", \"opencc\"\)")
         self.assertIn('sys.platform == "win32"', CHECK)
 
+    def test_unused_windows_store_dependencies_are_pruned_and_audited(self):
+        packages = listed("left-out-windows.txt")
+        self.assertEqual(packages, {"pymilvus", "pandas", "grpcio"})
+        self.assertTrue(packages.isdisjoint(listed("left-out-packages.txt") | listed("left-out-unless-mlx.txt")))
+        self.assertIn('left-out-windows.txt"', PS1)
+        self.assertIn('-r $leftOut[2] opencc', PS1)
+        self.assertIn('check_left_out.py" @leftOut', PS1)
+        for path in windows_sources():
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.ImportFrom):
+                    imports = [node.module or ""]
+                elif isinstance(node, ast.Import):
+                    imports = [alias.name for alias in node.names]
+                else:
+                    continue
+                for name in imports:
+                    self.assertNotIn(name.partition(".")[0], {"grpc", "pandas", "pymilvus"}, path)
+
+    def test_windows_runtime_blocks_stale_vector_store_files(self):
+        package = ModuleType("openskydive_bridge")
+        probe = ModuleType("openskydive_bridge.runtime_probe")
+        probe.runtime_problem = lambda load: "reached the agent checks"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                sys.modules, {package.__name__: package, probe.__name__: probe}):
+            package.__path__ = [tmp]
+            runtime = Path(tmp) / "runtime"
+            site = runtime / "Lib/site-packages"
+            site.mkdir(parents=True)
+            path = SCRIPTS / "check_runtime.py"
+            with patch.object(sys, "prefix", str(runtime)), patch.object(sys, "platform", "win32"):
+                with self.assertRaisesRegex(SystemExit, "reached the agent checks"):
+                    runpy.run_path(str(path))
+                for name in ("pymilvus", "pandas.libs", "grpcio-1.0.dist-info", "pandas", "grpc"):
+                    with self.subTest(name):
+                        folder = site / name
+                        folder.mkdir()
+                        with self.assertRaisesRegex(SystemExit, "Unexpected Windows vector-store dependency"):
+                            runpy.run_path(str(path))
+                        folder.rmdir()
+
     def test_opencc_is_reference_only_on_windows(self) -> None:
         self.assertRegex(PS1, r"uv pip uninstall [^\n]+ opencc\n")
         self.assertIn('importlib.util.find_spec("opencc") is not None', CHECK)

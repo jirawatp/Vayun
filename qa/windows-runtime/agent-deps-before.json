@@ -1,0 +1,73 @@
+{
+  "variant": "before",
+  "blocked_imports": [
+    "grpc",
+    "pandas",
+    "pymilvus"
+  ],
+  "attempts": [],
+  "workload": [
+    "runtime_problem",
+    "jiuwen_build",
+    "classic_build"
+  ],
+  "ready_ms": 150.0769,
+  "launch_through_first_ms": 52996.8889,
+  "round_trip_ms": {
+    "cold": 52846.8072,
+    "warm": 1822.292
+  },
+  "close_ms": 8300.7653,
+  "cold_ns": 52846600900,
+  "warm_ns": [
+    53050200,
+    567825900,
+    577193700,
+    571703300,
+    52314000
+  ],
+  "warm_median_ns": 567825900,
+  "snapshots": {
+    "cold": {
+      "processes": 2,
+      "threads": 10,
+      "handles": 499,
+      "cpu_ms": 6171.875,
+      "private": 279601152,
+      "ws": 308281344,
+      "peak_ws_sum": 308301824,
+      "peak_commit_sum": 279642112,
+      "read_bytes": 66043136,
+      "write_bytes": 444,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    },
+    "warm": {
+      "processes": 2,
+      "threads": 10,
+      "handles": 499,
+      "cpu_ms": 6437.5,
+      "private": 279601152,
+      "ws": 308883456,
+      "peak_ws_sum": 308903936,
+      "peak_commit_sum": 279642112,
+      "read_bytes": 66900041,
+      "write_bytes": 1289,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 1,
+      "console": 1
+    }
+  },
+  "cpu_ms": {
+    "cold": 6171.875,
+    "warm": 265.625
+  },
+  "leftover_processes": 0
+}

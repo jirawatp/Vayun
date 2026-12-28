@@ -4,6 +4,7 @@ Run it with PYTHONPATH set to the bridge folder being checked.
 """
 
 import importlib
+import importlib.machinery
 import importlib.util
 import os
 import platform
@@ -28,6 +29,16 @@ prefix = Path(sys.prefix)
 staged_windows = sys.platform == "win32" and prefix.name.lower() == "runtime" and any(
         Path(path).resolve() == prefix.resolve().parent / "openskydive_bridge"
         for path in openskydive_bridge.__path__)
+if sys.platform == "win32" and prefix.name.lower() == "runtime":
+    # Also check reused staging trees. An old Tauri copy may retain files
+    # that were omitted from the new build inputs.
+    site = prefix / "Lib/site-packages"
+    for module, dist in (("grpc", "grpcio"), ("pandas", "pandas"), ("pymilvus", "pymilvus")):
+        if (importlib.machinery.PathFinder.find_spec(module, [str(site)]) is not None
+                or os.path.lexists(site / module)
+                or any(site.glob(dist + "-*.dist-info")) or os.path.lexists(site / (module + ".libs"))):
+            sys.exit(f"Unexpected Windows vector-store dependency: {dist}")
+
 if staged_windows:
     for module in ("running_apps", "voice_models", "x11", "gui_actor_mlx", "doctor",
                    "textedit_save", "shell_ui", "screen_text", "appearance", "color_block", "region_guard",
