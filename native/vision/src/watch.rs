@@ -3,7 +3,7 @@
 //! coverage by other windows, cancellation and click limits.
 use crate::{appearance, block, control, grid, labels, Line, Rect, Rgb};
 
-mod words;
+pub mod words;
 use words::Word;
 
 // Same limits as the native window adapter and its OCR reader.

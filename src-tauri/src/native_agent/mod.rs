@@ -1,5 +1,7 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
 pub(crate) mod app_notes;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod area;
 mod aside;
 #[cfg(all(windows, test))]
 mod background_bench;
