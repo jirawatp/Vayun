@@ -1,7 +1,7 @@
 //! One request with a window picture. A server that finds it too large gets a
 //! smaller one once, and a model that takes none gets the captions instead,
 //! once. Every other refusal ends the task with its reason.
-use super::super::pictures::{Shown, NEEDS, TAKES_NONE};
+use super::super::pictures::{Shown, REFUSED, TAKES_NONE};
 use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -72,7 +72,7 @@ impl Route {
         }
         shown.refused();
         let Some(captions) = shown.captions.take() else {
-            return Err(NEEDS);
+            return Err(REFUSED);
         };
         if !again {
             return Err(TAKES_NONE);

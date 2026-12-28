@@ -33,11 +33,14 @@ const LONGEST: &str = "VAYUN_BRAIN_PICTURE_MAX";
 const NO_PICTURE: &str =
     "Vayun could not make a picture of this window that is small enough to send. Nothing was sent.";
 pub(super) const TAKES_NONE: &str =
-    "This model takes no pictures. Start the task again, and it gets short window captions instead.";
+    "This model takes no pictures. Start the task again, and Vayun asks to share text from the window instead.";
 
 /// A covered window has nothing else to work from.
 pub(in crate::native_agent) const NEEDS: &str =
     "This model takes no pictures, and a task in the background needs them. Choose a model that can see images.";
+
+/// The same once a task found it out. The next one can work from the window's controls.
+pub(in crate::native_agent) const REFUSED: &str = "This model takes no pictures. Start the background task again, and Vayun asks to share the window's controls as text instead. Or choose a model that can see images.";
 
 /// Models that refused a picture since Vayun started, so that no task pays to learn it twice.
 static BLIND: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -62,7 +65,12 @@ fn name(launch: &Invocation) -> String {
 
 /// Whether the tasks of this worker send pictures. Its question says the same.
 pub(in crate::native_agent) fn takes(launch: &Invocation) -> bool {
-    hosted::worker(launch).is_some_and(|worker| worker.pictures) && !blind().contains(&name(launch))
+    hosted::worker(launch).is_some_and(|worker| worker.pictures) && !takes_none(launch)
+}
+
+/// Whether this model refused a picture since Vayun started. The next task can then work from the controls.
+pub(crate) fn takes_none(launch: &Invocation) -> bool {
+    blind().contains(&name(launch))
 }
 
 /// What a request with a picture found out, also if it was cut off.

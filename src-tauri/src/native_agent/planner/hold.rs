@@ -155,7 +155,7 @@ impl Planner {
             last["feedback"] = json!(UNSURE);
         }
         let app = self.conversation.last_app().ok_or(READ_FIRST)?;
-        let read = json!({"version":1,"kind":"read","app":app,"view":"image"});
+        let read = self.conversation.look(&app);
         self.conversation.check(&Turn::Action(read.clone()), remaining)?;
         self.remaining = remaining - 1;
         Ok(Resumed::Read(read))

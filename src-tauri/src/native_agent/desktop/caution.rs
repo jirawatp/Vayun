@@ -8,6 +8,8 @@ use serde_json::Value;
 
 #[cfg(any(windows, test))]
 const UNKNOWN: &str = " · no recognized text is known at this point";
+#[cfg(windows)]
+const EMPTY: &str = " · no control is known at this point";
 
 impl Desktop {
     /// Whether a raw point needs the caution, and what its question says when no text is
@@ -15,10 +17,17 @@ impl Desktop {
     #[cfg(any(windows, test))]
     pub(in crate::native_agent) fn at_point(desktop: Option<&Self>, data: &Value) -> (bool, &'static str) {
         #[cfg(windows)]
-        let lines = desktop
+        let seen = desktop
             .and_then(|desktop| desktop.seen.as_ref())
             // Without an app the point is on the screen and not in the picture.
-            .filter(|seen| seen.app.is_some() && seen.app.as_deref() == data["app"].as_str())
+            .filter(|seen| seen.app.is_some() && seen.app.as_deref() == data["app"].as_str());
+        #[cfg(windows)]
+        if let Some((list, seen)) = seen.and_then(|seen| Some((seen.controls.as_ref()?, seen))) {
+            let (risky, unknown) = press(data, |point| list.at_pixel(&seen.image, point));
+            return (risky, if unknown { EMPTY } else { "" });
+        }
+        #[cfg(windows)]
+        let lines = seen
             .and_then(|seen| seen.lines.as_ref())
             .map_or(&[][..], |index| &index.0);
         #[cfg(not(windows))]
@@ -35,6 +44,20 @@ impl Desktop {
 
 #[cfg(any(windows, test))]
 fn judge(lines: &[(String, [u32; 4])], data: &Value) -> (bool, &'static str) {
+    let (sensitive, unknown) = press(data, |[x, y]| {
+        let mut near = lines
+            .iter()
+            .filter(|(_, line)| beside(*line, (x.into(), y.into())))
+            .peekable();
+        (near.peek().is_some(), near.any(|(text, _)| risky_visual(text)))
+    });
+    (sensitive, if unknown { UNKNOWN } else { "" })
+}
+
+/// Whether something risky is at an end of this press, and whether nothing at
+/// all is known at one of them. `at` answers for one point: known, risky.
+#[cfg(any(windows, test))]
+fn press(data: &Value, at: impl Fn([i32; 2]) -> (bool, bool)) -> (bool, bool) {
     let ends: &[[&str; 2]] = match data["kind"].as_str() {
         _ if data.get("element").is_some() => &[],
         Some("click" | "double_click" | "right_click") => &[["x", "y"]],
@@ -44,15 +67,12 @@ fn judge(lines: &[(String, [u32; 4])], data: &Value) -> (bool, &'static str) {
     };
     let (mut sensitive, mut unknown) = (false, false);
     for [x, y] in ends {
-        let point = data[*x].as_i64().zip(data[*y].as_i64());
-        let mut near = lines
-            .iter()
-            .filter(|(_, line)| point.is_some_and(|point| beside(*line, point)))
-            .peekable();
-        unknown |= near.peek().is_none();
-        sensitive |= near.any(|(text, _)| risky_visual(text));
+        let side = |key: &str| data[key].as_i64().and_then(|n| i32::try_from(n).ok());
+        let (known, risky) = side(x).zip(side(y)).map_or((false, false), |(x, y)| at([x, y]));
+        unknown |= !known;
+        sensitive |= risky;
     }
-    (sensitive, if unknown { UNKNOWN } else { "" })
+    (sensitive, unknown)
 }
 
 /// Whether a point is on a line or on the button around it. A button leaves about the height

@@ -8,6 +8,8 @@ mod background_bench;
 pub(crate) mod background_drive;
 pub(crate) mod classic;
 mod commitment;
+#[cfg(any(windows, test))]
+pub(crate) use commitment::commits;
 pub(crate) mod conversation;
 mod desktop;
 mod drive_notice;
@@ -20,7 +22,7 @@ pub(crate) use desktop::read_capture;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) use desktop::region;
 #[cfg(all(test, windows, feature = "native-runtime"))]
-mod fake_model;
+pub(crate) mod fake_model;
 pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
@@ -42,6 +44,8 @@ mod input_monitor;
 pub(crate) mod locator;
 #[cfg(windows)]
 mod ocr;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(crate) use ocr::painted;
 mod planner;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 mod policy;
@@ -51,12 +55,13 @@ pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use planner::language;
+pub(crate) use planner::{language, takes_no_pictures};
 pub(crate) use planner::{preview_goal, visual_model};
 mod session;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;
 
+use crate::accessibility::Door;
 use crate::backend::{AgentBackend, Invocation};
 use crate::mcp_native::parse_json;
 use serde_json::Value;
@@ -246,16 +251,56 @@ pub(crate) fn selected(launch: &Invocation) -> bool {
 /// after the first argument. Anywhere else, or twice, it is an unknown flag.
 pub(crate) const KEEP_ON: &str = "--no-pause-on-input";
 
+/// A model that gets no pictures reads the controls of a window as text. That
+/// is what it reads, not a kind of worker either. Core puts it right behind
+/// the person's switch. A hosted worker has `hosted::CONTROLS` instead.
+pub(crate) const LISTS: &str = "--window-controls";
+
+/// **Visible pixels only**: this worker never asks a program for its controls
+/// and never works in a covered window. Core adds it last, to whatever worker
+/// a route chose, and it can only take something away.
+pub(crate) const PIXELS: &str = "--visible-pixels-only";
+
+const SWITCHES: [&str; 3] = [KEEP_ON, LISTS, PIXELS];
+
+/// Where the kind of worker stands, behind the switches.
+fn kind_at(launch: &Invocation) -> usize {
+    SWITCHES.into_iter().fold(1, |at, switch| {
+        at + usize::from(launch.args.get(at).is_some_and(|arg| arg == switch))
+    })
+}
+
 pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
-    if launch.args.get(1).is_none_or(|arg| arg != KEEP_ON) || launch.args[2..].iter().any(|arg| arg == KEEP_ON) {
+    let kind = kind_at(launch);
+    if kind == 1 || launch.args[kind..].iter().any(|arg| SWITCHES.contains(&arg.as_str())) {
         return std::borrow::Cow::Borrowed(launch);
     }
     let mut plain = launch.clone();
-    plain.args.remove(1);
+    plain.args.drain(1..kind);
     std::borrow::Cow::Owned(plain)
 }
 
-/// What kind of worker this is, without the person's switch and the app picked in Private mode. To look at only: a
+/// The same worker with lists of controls, if it is one that can use them.
+/// The route decides whether the model needs them.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_lists(mut launch: Invocation) -> Invocation {
+    if !launch.args.iter().any(|arg| arg == LISTS) && planner::works_with_lists(&kind_of(&launch)) {
+        launch.args.insert(kind_at(&launch), LISTS.into());
+    }
+    launch
+}
+
+/// The same worker, for pixels only. A conversation is no worker, and has no
+/// desktop.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_pixels(mut launch: Invocation) -> Invocation {
+    if selected(&launch) && !launch.args.iter().any(|arg| arg == PIXELS) {
+        launch.args.insert(kind_at(&launch), PIXELS.into());
+    }
+    launch
+}
+
+/// What kind of worker this is, without the switches and the app picked in Private mode. To look at only: a
 /// worker that started from it could use every app.
 pub(crate) fn kind_of(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
     let plain = profile(launch);
@@ -268,7 +313,8 @@ pub(crate) fn kind_of(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
 /// Only select an in-process local task if the planner would accept this
 /// exact destination. No client, credential lookup or network probe here.
 pub(crate) fn supports_local(launch: &Invocation) -> bool {
-    selected(launch) && launch.args.iter().skip(1).all(|arg| arg == KEEP_ON) && planner::endpoint(launch).is_ok()
+    let switches = || launch.args.iter().skip(1).all(|arg| arg == KEEP_ON || arg == PIXELS);
+    selected(launch) && switches() && planner::endpoint(launch).is_ok()
 }
 
 pub(crate) fn supports_cloud(launch: &Invocation) -> bool {
@@ -366,6 +412,8 @@ impl Backend {
         origin: WorkerOrigin,
     ) -> io::Result<Self> {
         let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
+        let lists = launch.args.iter().any(|arg| arg == LISTS);
+        let door = Door::new(launch.args.iter().any(|arg| arg == PIXELS));
         let plain = profile(launch);
         // From here on the picked app is no argument. The session holds it, and only a new worker changes it.
         let picked = private_bar::picked(&plain);
@@ -377,6 +425,17 @@ impl Backend {
             None => (plain, None),
         };
         let launch = launch.as_ref();
+        if lists && (launch.args.iter().any(|arg| arg == LISTS) || !planner::works_with_lists(launch)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        // Core refuses such a request with a reason before it gets here.
+        if door.closed()
+            && (launch.args.iter().any(|arg| arg == PIXELS)
+                || background_drive::requested(launch)
+                || background_drive::planner(launch))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let text_handoff = origin == WorkerOrigin::TextHandoff;
         if text_handoff_requested(launch) != text_handoff
             || (text_handoff && (local_bar.is_some() || captures.is_some() || !text_handoff_profile(launch)))
@@ -486,7 +545,15 @@ impl Backend {
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
         let aside = aside::Signal::default();
         let signal = aside.clone();
+        #[cfg(test)]
+        let watched = crate::accessibility::record::watched();
+        #[cfg(all(test, windows, feature = "native-runtime"))]
+        let port = fake_model::PORT.get();
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
+            #[cfg(test)]
+            crate::accessibility::record::join(watched);
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            fake_model::PORT.set(port);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 monitor.pause_on_input(pausing);
@@ -511,6 +578,8 @@ impl Backend {
                 engine.background_handoff = background_handoff;
                 engine.classic = is_classic;
                 engine.one_app = one_app;
+                engine.lists = lists;
+                engine.door = door;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {

@@ -19,6 +19,7 @@ use super::{
     serve::Runtime,
     wire::{self, fields, flag, integer, text, Code, Failure, Method, Receipt, Result},
 };
+use crate::accessibility::Door;
 use serde_json::{json, Map, Value};
 use std::{collections::VecDeque, rc::Rc, time::Instant};
 
@@ -35,6 +36,8 @@ pub(crate) struct Context {
     pub(crate) input: input::State,
     pub(crate) directed: directed::State,
     pub(crate) elements: elements::State,
+    /// Closed in a session that sees pixels only.
+    pub(crate) door: Door,
     /// The thread that listens to Windows. `None` in tests without a desktop.
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(crate) observer: Option<std::sync::Arc<super::observer::Observer>>,
@@ -51,6 +54,7 @@ impl Context {
             input: input::State::default(),
             directed: directed::State::default(),
             elements: elements::State::default(),
+            door: Door::Open,
             #[cfg(all(windows, feature = "native-runtime"))]
             observer: None,
         }
@@ -120,6 +124,11 @@ enum Intent {
     Element(Binding),
 }
 
+const PIXELS: Failure = Failure::new(
+    Code::PermissionRequired,
+    "this session was opened for visible pixels only",
+);
+
 const RETIRED: Failure = Failure::new(
     Code::ExecutionUnknown,
     "an earlier input was not cleaned up; this driver accepts no further work",
@@ -165,6 +174,8 @@ impl Session {
                     }
                     kind(map, &["click", "scroll", "drag", "insert", "key"]).map(Intent::Global)
                 }
+                // Both ways reach a control without showing it in front.
+                Target::Window(_) if self.cx.door.closed() => Err(PIXELS),
                 Target::Window(binding) if binding.capture.is_some() => {
                     let kind = kind(
                         fields(intent, &["kind", "parameters"], &[])?,
@@ -342,6 +353,9 @@ impl Session {
     }
 
     fn elements(&mut self, params: &Value, request: &Request) -> Result<Value> {
+        if self.cx.door.closed() {
+            return Err(PIXELS);
+        }
         let map = fields(params, &["operation", "target", "read"], &[])?;
         let request = self.enter(map, &map["target"], request)?;
         let Self { open, cx, .. } = self;

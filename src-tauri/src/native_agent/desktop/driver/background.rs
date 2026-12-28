@@ -2,7 +2,9 @@
 //! reuses these reads without extending the read-only connection's permissions.
 use super::super::protocol::{complete, private_directory};
 use super::super::win32::BackgroundWindow;
-use super::{check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Path, Result, Value, MAX_DIMENSION};
+use super::{
+    check_cancel, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Path, Result, Value, MAX_DIMENSION,
+};
 
 const UNVERIFIED: &str = "The approved app and window could not be verified. No image was returned.";
 
@@ -39,7 +41,7 @@ pub(super) fn permits(method: &str, params: &Value) -> bool {
                 .all(|key| target.get(*key).is_some_and(Value::is_null))
     };
     match method {
-        "hello" => exact(params, 1) && params["globalInputAllowed"] == false,
+        "hello" => [Door::Open, Door::Closed].iter().any(|door| *params == greeting(false, *door)),
         "begin" => {
             exact(params, 3)
                 && params["mode"] == "read"
@@ -62,6 +64,7 @@ pub(super) fn permits(method: &str, params: &Value) -> bool {
                 && params["kind"] == "window"
                 && params["maxDimension"] == MAX_DIMENSION
         }
+        "elements" => super::elements::reads(params),
         "finish" => exact(params, 1) && token(&params["operation"]).is_ok(),
         _ => false,
     }
@@ -148,8 +151,8 @@ impl Target {
 }
 
 impl Driver {
-    pub(in super::super) fn connect_background(exe: &Path, cancel: &Arc<AtomicBool>) -> Result<Self> {
-        Self::connect_until(exe, cancel, Access::Background, None)
+    pub(in super::super) fn connect_background(exe: &Path, cancel: &Arc<AtomicBool>, door: Door) -> Result<Self> {
+        Self::connect_behind(exe, cancel, Access::Background, None, door)
     }
 
     fn resolve_background(&mut self, app_name: &str, cancel: &Arc<AtomicBool>) -> Result<(Target, String)> {
@@ -185,12 +188,12 @@ impl Driver {
         &mut self,
         app_name: &str,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<(Frame, BackgroundWindow)> {
+    ) -> Result<(Frame, BackgroundWindow, Value)> {
         if self.access != Access::Background {
             return Err(UNVERIFIED);
         }
-        let (frame, window, _) = self.capture_exact(app_name, None, cancel)?;
-        Ok((frame, window))
+        let (frame, window, target) = self.capture_exact(app_name, None, cancel)?;
+        Ok((frame, window, target.binding))
     }
 
     pub(super) fn capture_exact(

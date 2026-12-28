@@ -22,6 +22,7 @@ const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 
 type Script = Vec<Result<&'static str, &'static str>>;
 
+mod lists;
 mod scoped;
 mod tools;
 
@@ -78,6 +79,8 @@ impl Case {
             acts: acts.into(),
             names: Vec::new(),
             calls: Vec::new(),
+            control: None,
+            listed: "",
         });
         engine.desktop = Some(desktop);
         Self {
@@ -242,7 +245,7 @@ fn a_no_a_pause_a_stop_or_private_mode_keeps_the_picture_here() {
 }
 
 #[test]
-fn a_picture_that_waits_for_the_persons_voice_is_dropped_by_a_stop() {
+fn a_picture_that_waits_for_the_persons_voice_is_dropped_by_its_age_and_by_a_stop() {
     let mut case = Case::new(
         &["--cloud-bar", PICTURES],
         "custom/sees-all",
@@ -264,6 +267,19 @@ fn a_picture_that_waits_for_the_persons_voice_is_dropped_by_a_stop() {
         Some(hold::Deferred::Plan { image: Some(_), .. })
     ));
     case.engine.task = Some(task);
+    // It is kept while its model could still get it, and no longer than that.
+    let waits = |case: &Case| {
+        let task = case.engine.task.as_ref().unwrap();
+        let work = task.deferred.as_deref();
+        assert!(matches!(work, Some(hold::Deferred::Plan { .. })));
+        matches!(work, Some(hold::Deferred::Plan { image: Some(_), .. }))
+    };
+    case.engine.settle_after_poll(false);
+    assert!(waits(&case));
+    let long_ago = Instant::now().checked_sub(FRESH);
+    case.engine.task.as_mut().unwrap().observation.as_mut().unwrap().1 = long_ago.unwrap();
+    case.engine.settle_after_poll(false);
+    assert!(!waits(&case));
     case.send(json!({"type":"stop"}));
     assert!(case.engine.task.is_none());
     assert_eq!(case.sent(), [false]);

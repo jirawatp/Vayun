@@ -40,7 +40,7 @@ use windows_sys::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, PostMessageW,
                 PostQuitMessage, RegisterClassW, SetForegroundWindow, SetPropW, SetWindowPos, SetWindowTextW,
                 ShowWindow, TranslateMessage, CS_DBLCLKS, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOW,
-                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
+                SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_DESTROY, WM_GETOBJECT, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
                 WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSW,
                 WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
@@ -164,6 +164,12 @@ pub(crate) fn pixel(x: u32, y: u32, number: u32) -> [u8; 3] {
     game(number, x, y).unwrap_or([x as u8, y as u8, number as u8])
 }
 
+/// A window with this property gets a tree of elements, see
+/// `elements/planted.rs`, and this message for each action on one: its number
+/// and the place of the action in `Action::ALL`.
+pub(super) const ELEMENTS: PCWSTR = w!("VayunTestElements");
+pub(super) const DONE: u32 = WM_APP + 1;
+
 /// Where the window of the role `app` is, and how large.
 pub(crate) const AT: [i32; 2] = [200, 160];
 pub(crate) const SIZE: [i32; 2] = [400, 300];
@@ -186,6 +192,8 @@ extern "C" fn early() {
 }
 
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// How often any program asked this window for its accessibility object.
+static ASKED: AtomicU32 = AtomicU32::new(0);
 /// Whether the window takes the mouse with a press, as a button does. Wine
 /// moves the mouse when a window gives it back, and that counts as input.
 static HOLDS: AtomicBool = AtomicBool::new(false);
@@ -275,6 +283,9 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
     let (x, y) = (lparam as i16, (lparam >> 16) as i16);
     // SAFETY: calls with plain values about the window that got the message.
     unsafe {
+        if message == WM_GETOBJECT {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+        }
         let mouse = (WM_MOUSEMOVE..=WM_MOUSEHWHEEL).contains(&message);
         let last = if mouse {
             LAST.swap(lparam as u32, Ordering::Relaxed)
@@ -291,6 +302,8 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
                 "{message:#x} {:#x} {x},{y} {}{}",
                 wparam as u32, held[0], held[1]
             ))
+        } else if message == DONE {
+            Some(format!("element {wparam} {lparam}"))
         } else {
             (WM_KEYFIRST..=WM_KEYLAST)
                 .contains(&message)
@@ -389,6 +402,7 @@ fn obey(window: HWND, line: &str) -> String {
         match verb {
             "seen" => return std::mem::take(&mut *SEEN.lock().unwrap()).join(";"),
             "capture" => return GetCapture().addr().to_string(),
+            "asked" => return ASKED.load(Ordering::Relaxed).to_string(),
             "front" => {
                 let front = to_front(window);
                 SetFocus(window);
@@ -412,6 +426,11 @@ fn obey(window: HWND, line: &str) -> String {
                 ReleaseDC(window, device);
                 return format!("{:?}", &colour.to_le_bytes()[..3]);
             }
+            "elements" => SetPropW(
+                window,
+                ELEMENTS,
+                std::ptr::without_provenance_mut(numbers.first().map_or(0, |seed| *seed as usize)),
+            ),
             "move" => {
                 let same = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
                 match numbers[..] {
@@ -537,9 +556,10 @@ impl Program {
         line.trim().to_owned()
     }
 
-    /// `seen` gives everything it got since the last time and `capture` says who
-    /// holds its mouse. `front`, `hold`, `title X`, `move X,Y` and `picture N` do
-    /// that. `pixel X,Y` is what the window really shows there.
+    /// `seen` gives everything it got since the last time, `capture` says who
+    /// holds its mouse and `asked` how often it was asked for its accessibility
+    /// object. `front`, `hold`, `title X`, `move X,Y`, `picture N` and
+    /// `elements N` do that. `pixel X,Y` is what the window really shows there.
     pub(crate) fn ask(&mut self, what: &str) -> String {
         writeln!(self.child.stdin.as_mut().unwrap(), "{what}").unwrap();
         self.answer()

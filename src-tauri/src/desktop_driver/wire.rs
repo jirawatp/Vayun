@@ -170,8 +170,18 @@ pub(crate) struct Call {
     pub(crate) digest: [u8; 32],
 }
 
+/// What `hello` asks for. It holds until the process ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Permits {
+    /// Input with the desktop's own mouse and keyboard.
+    pub(crate) global_input: bool,
+    /// Pictures are the only evidence: no list of controls, no action on a
+    /// control and no input to a covered window.
+    pub(crate) pixels_only: bool,
+}
+
 pub(crate) enum Frame {
-    Hello { global_input_allowed: bool },
+    Hello(Permits),
     Cancel { session: String, id: u64 },
     Call(Call),
 }
@@ -218,10 +228,11 @@ fn request(frame: &Value, id: u64) -> Result<Frame> {
         if text(map, "method")? != "hello" {
             return Err(Failure::invalid("id zero is reserved for hello"));
         }
-        let options = fields(&map["params"], &["globalInputAllowed"], &[])?;
-        return Ok(Frame::Hello {
-            global_input_allowed: flag(options, "globalInputAllowed")?,
-        });
+        let options = fields(&map["params"], &["globalInputAllowed"], &["pixelsOnly"])?;
+        return Ok(Frame::Hello(Permits {
+            global_input: flag(options, "globalInputAllowed")?,
+            pixels_only: options.contains_key("pixelsOnly") && flag(options, "pixelsOnly")?,
+        }));
     }
     let map = fields(
         frame,
@@ -470,13 +481,21 @@ mod tests {
         for allowed in [true, false] {
             let line = hello(json!({"globalInputAllowed":allowed}));
             let frame = parse(line.as_bytes()).unwrap_or_else(|_| panic!());
-            assert!(matches!(frame, Frame::Hello { global_input_allowed } if global_input_allowed == allowed));
+            assert!(matches!(frame, Frame::Hello(p) if p == Permits { global_input: allowed, pixels_only: false }));
+            for only in [true, false] {
+                let line = hello(json!({"globalInputAllowed":allowed,"pixelsOnly":only}));
+                let frame = parse(line.as_bytes()).unwrap_or_else(|_| panic!());
+                assert!(matches!(frame, Frame::Hello(p) if p == Permits { global_input: allowed, pixels_only: only }));
+            }
         }
         for params in [
             json!({}),
             json!({"globalInputAllowed":1}),
             json!({"globalInputAllowed":"true"}),
             json!({"globalInputAllowed":true,"extra":1}),
+            json!({"globalInputAllowed":true,"pixelsOnly":null}),
+            json!({"globalInputAllowed":true,"pixelsOnly":"true"}),
+            json!({"pixelsOnly":true}),
         ] {
             let refused = parse(hello(params).as_bytes());
             assert!(matches!(refused, Err(Refused::Reply(0, f)) if f.code == Code::InvalidRequest));

@@ -49,12 +49,17 @@ fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, v
     })
 }
 
+/// The arguments without the one for lists, which has a test of its own.
 fn args(route: Route) -> Vec<String> {
     let launch = route.expect("a worker");
     assert!(launch.program.as_os_str().is_empty(), "never a process");
     assert_eq!(launch.args[0], "--native-agent");
-    launch.args[1..].to_vec()
+    let lists = launch.args.iter().filter(|arg| *arg == LISTS).count();
+    assert!(lists <= 1 && !launch.args.iter().any(|arg| arg == "--hosted-pictures" && lists > 0));
+    launch.args[1..].iter().filter(|arg| *arg != LISTS).cloned().collect()
 }
+
+const LISTS: &str = "--window-controls";
 
 fn steps(ask: &Ask<'_>) -> Route {
     drive(
@@ -455,7 +460,12 @@ fn private_tasks_need_no_variable_and_keep_the_exact_app() {
         assert_eq!(refused(settings, command, &off), Some(why::PRIVATE_OFF));
     }
     let blind = private("ollama/llama3.2");
-    assert_eq!(refused(&blind, covered, &[]), Some(why::NEEDS_PICTURES));
+    assert_eq!(
+        args(pick(bar, &blind, &covered, None, &[])),
+        [background_drive::MULTI_EDITOR_BAR, PICKED, app, thai]
+    );
+    let off = [("VAYUN_WINDOW_CONTROLS", "0")];
+    assert_eq!(refused(&blind, covered, &off), Some(why::WINDOW_CONTROLS_OFF));
     assert!(refused(&direct, ask(start("guide")), &[]).is_none());
     for value in ["0", "", "yes"] {
         let vars = [("VAYUN_PRIVATE_VISUAL_AGENT", value)];
@@ -565,7 +575,7 @@ fn a_hosted_model_in_private_mode_gets_the_one_app_in_every_mode() {
 }
 
 #[test]
-fn models_that_run_elsewhere_work_in_a_background_window_with_pictures_only() {
+fn models_that_run_elsewhere_work_in_a_background_window_with_pictures() {
     let private = |settings: &Settings| Settings {
         private_mode: true,
         private_app: Some("Notes".into()),
@@ -613,7 +623,7 @@ fn models_that_run_elsewhere_work_in_a_background_window_with_pictures_only() {
             assert_eq!(launch.args[1..], shown(remote, flag));
             assert!(background_drive::valid_handoff(&launch));
         }
-        // Nothing else could stand in for the picture, so the reason comes before any question.
+        // Whoever turned the pictures off did not ask for lists, so the reason comes before any question.
         let blind = [("VAYUN_HOSTED_PICTURES", "0")];
         for (route, settings, command) in [
             (bar as Pick, &settings, covered()),
@@ -721,7 +731,12 @@ fn background_tasks_follow_the_settings_and_never_take_the_real_mouse() {
     }
     let act = start("act");
     for (settings, command, vars, reason) in [
-        (saved("ollama/llama3.2"), &covered, &[][..], why::NEEDS_PICTURES),
+        (
+            saved("ollama/llama3.2"),
+            &covered,
+            &[("VAYUN_WINDOW_CONTROLS", "0")][..],
+            why::WINDOW_CONTROLS_OFF,
+        ),
         (
             sees.clone(),
             &covered,
@@ -752,8 +767,8 @@ fn background_tasks_follow_the_settings_and_never_take_the_real_mouse() {
                 ..direct.clone()
             },
             &act,
-            &[],
-            why::DIRECT_INPUT,
+            &[("VAYUN_WINDOW_CONTROLS", "no")],
+            why::WINDOW_CONTROLS_OFF,
         ),
     ] {
         assert_eq!(pick(bar, &settings, command, None, vars).err(), Some(reason));
@@ -1049,15 +1064,6 @@ fn another_agents_task_names_what_keeps_it_out() {
             "guide",
             why::PRIVATE_APP,
         ),
-        (
-            Settings {
-                background_input: true,
-                model: ModelRef::parse("ollama/llama3.2").unwrap(),
-                ..private.clone()
-            },
-            "act",
-            why::HANDOFF_NEEDS_PICTURES,
-        ),
     ] {
         assert_eq!(pick(handoff, &settings, &start(mode), None, &[]).err(), Some(reason));
     }
@@ -1097,8 +1103,12 @@ fn another_agents_task_names_what_keeps_it_out() {
         ..direct.clone()
     };
     assert_eq!(
-        pick(handoff, &blind, &act, None, &[]).err(),
-        Some(why::HANDOFF_NEEDS_PICTURES)
+        args(pick(handoff, &blind, &act, None, &[])),
+        [background_drive::HANDOFF_MULTI_EDITOR]
+    );
+    assert_eq!(
+        pick(handoff, &blind, &act, None, &[("VAYUN_WINDOW_CONTROLS", "0")]).err(),
+        Some(why::WINDOW_CONTROLS_OFF)
     );
     let hosted = saved("openai/offline-check");
     let launch = pick(handoff, &hosted, &act, None, &[]).unwrap();
@@ -1446,5 +1456,109 @@ fn each_reason_is_one_short_plain_text_of_its_own() {
             assert!(!text.contains(word) || *name == "REQUEST", "{name}: {word}");
         }
     }
-    assert!(why::ALL.len() > 40);
+    assert!(why::ALL.len() >= 40);
+}
+
+#[test]
+fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_say_otherwise() {
+    const ALL: &str = "VAYUN_WINDOW_CONTROLS";
+    const LOCAL: &str = "VAYUN_LOCAL_VISUAL_AGENT";
+    const REMOTE: &str = "VAYUN_NATIVE_HANDOFF_VISUAL";
+    const HOSTED: &str = "VAYUN_HOSTED_PICTURES";
+    let blind = || saved("ollama/llama3.2");
+    let sees = || saved("ollama/qwen3-vl:4b");
+    let hosted = || saved("openai/offline-check");
+    let private = |settings| Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..settings
+    };
+    let direct = |settings| Settings {
+        background_input: true,
+        ..settings
+    };
+    let given = |route: Pick, settings: &Settings, command: &Value, vars: Vars<'_>| {
+        // Without a worker for it, there is no launch.
+        let launch = pick(route, settings, command, None, vars).unwrap();
+        let has = |name: &str| launch.args.iter().filter(|arg| *arg == name).count();
+        assert!(has("--hosted-pictures") * (has("--hosted-controls") + has(LISTS)) == 0);
+        has("--hosted-controls") + has(LISTS)
+    };
+    // A model on this PC, in front and in the background, in Private mode too.
+    for (route, settings, command) in [
+        (bar as Pick, blind(), start("act")),
+        (bar, blind(), start("guide")),
+        (bar, sees(), start("guide")),
+        (bar, private(blind()), start("act")),
+        (bar, private(blind()), start("guide")),
+        (bar, blind(), covered()),
+        (bar, private(blind()), covered()),
+        (bar, direct(blind()), start("act")),
+        (handoff, blind(), start("act")),
+        (handoff, blind(), start("guide")),
+        (handoff, private(blind()), start("act")),
+        (handoff, direct(blind()), start("act")),
+        (handoff, private(direct(blind())), start("act")),
+    ] {
+        assert_eq!(given(route, &settings, &command, &[]), 1, "{command}");
+        assert_eq!(given(route, &settings, &command, &[(ALL, "1")]), 1);
+        let covered = command["background"] == true || (settings.background_input && command["mode"] == "act");
+        // Whoever turned pictures off once keeps captions, or the reason of today.
+        let captions = [(LOCAL, "0"), (REMOTE, "0")];
+        match covered {
+            false => assert_eq!(given(route, &settings, &command, &captions), 0, "{command}"),
+            true => assert!(pick(route, &settings, &command, None, &captions).is_err()),
+        }
+        let both = [(LOCAL, "0"), (REMOTE, "0"), (ALL, "1")];
+        assert_eq!(given(route, &settings, &command, &both), 1);
+        for off in ["0", "", "yes"] {
+            match covered {
+                false => assert_eq!(given(route, &settings, &command, &[(ALL, off)]), 0),
+                true => assert_eq!(
+                    pick(route, &settings, &command, None, &[(ALL, off)]).err(),
+                    Some(why::WINDOW_CONTROLS_OFF)
+                ),
+            }
+        }
+    }
+    // Never in place of a picture, for a dry run, or for the older worker that shows one step.
+    for (route, settings, command, vars) in [
+        (bar as Pick, sees(), start("act"), &[(ALL, "1")][..]),
+        (bar, sees(), covered(), &[(ALL, "1")]),
+        (bar, private(sees()), start("act"), &[(ALL, "1")]),
+        (handoff, sees(), start("act"), &[(ALL, "1")]),
+        (bar, blind(), start("dry"), &[(ALL, "1")]),
+        (bar, private(blind()), start("dry"), &[(ALL, "1")]),
+        (handoff, blind(), start("dry"), &[(ALL, "1")]),
+        (
+            bar,
+            blind(),
+            start("guide"),
+            &[(ALL, "1"), ("VAYUN_LOCAL_PREVIEW", "1")],
+        ),
+        (bar, hosted(), start("act"), &[(ALL, "1")]),
+        (bar, hosted(), covered(), &[(ALL, "1")]),
+        (handoff, hosted(), start("act"), &[(ALL, "1")]),
+        (bar, hosted(), start("act"), &[(HOSTED, "0")]),
+        (bar, hosted(), start("dry"), &[(HOSTED, "0"), (ALL, "1")]),
+    ] {
+        assert_eq!(given(route, &settings, &command, vars), 0, "{command} {vars:?}");
+    }
+    // A model elsewhere gets them once its pictures are off and lists are asked for.
+    for (route, settings, command) in [
+        (bar as Pick, hosted(), start("act")),
+        (bar, hosted(), start("guide")),
+        (bar, hosted(), covered()),
+        (bar, private(hosted()), covered()),
+        (handoff, hosted(), start("act")),
+        (handoff, direct(hosted()), start("act")),
+    ] {
+        assert_eq!(
+            given(route, &settings, &command, &[(HOSTED, "0"), (ALL, "1")]),
+            1,
+            "{command}"
+        );
+    }
+    // The steps of another agent have lists of their own.
+    assert_eq!(given(steps, &blind(), &Value::Null, &[(ALL, "1")]), 0);
 }

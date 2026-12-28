@@ -42,6 +42,11 @@ pub(super) fn details(data: &Value) -> (bool, String) {
     (risky, notes.iter().map(|note| format!(" {note}")).collect())
 }
 
+/// The check for a password field asks the app about it. With **Visible pixels
+/// only** nobody asks, so the person is told to look.
+const UNSEEN_FIELD: &str =
+    " Vayun cannot tell whether this field hides its text. Check that the cursor is not in a password field.";
+
 /// A list bounded in names and bytes, as data and never as instructions.
 fn listed(names: impl Iterator<Item = String>) -> String {
     let (mut shown, mut size, mut more) = (Vec::new(), 0, 0);
@@ -63,6 +68,15 @@ fn listed(names: impl Iterator<Item = String>) -> String {
 }
 
 impl<F: Fn(String)> Engine<F> {
+    /// What the question for typed text adds when no app is asked about its field.
+    pub(super) fn field_note(&self, data: &Value) -> &'static str {
+        if self.door.closed() && data["kind"] == "type" {
+            UNSEEN_FIELD
+        } else {
+            ""
+        }
+    }
+
     fn keeps_to_one_app(&self) -> bool {
         self.scoped_drive || self.private_scope().is_some()
     }
@@ -186,7 +200,9 @@ impl<F: Fn(String)> Engine<F> {
     // The same words as in the question for the read itself.
     fn sharing(&self, task: &Task, read: &Value) -> Option<String> {
         Some(if task.drive() {
-            format!("share {} with {CLIENT}", shared(read))
+            format!("share {} with {CLIENT}", shared(read, self.door))
+        } else if self.gives_lists() {
+            self.list_sharing()?
         } else if self.hosted_pictures(task) {
             let to = self.recipient()?;
             format!(
@@ -242,7 +258,9 @@ impl<F: Fn(String)> Engine<F> {
             self.private_scope()
         }
         .map(str::to_owned);
-        let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+        let desktop = self
+            .desktop
+            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
         let bound = scope.map_or(Ok(()), |shared| desktop.bind_private(&shared, &op.data));
         let result = bound.and_then(|()| {
             if kind == OPEN {
@@ -334,7 +352,7 @@ impl<F: Fn(String)> Engine<F> {
     // image, and any other planner chooses its next read.
     fn reached(&mut self, task: &mut Task, app: &str, text: &str, cancelled: &Arc<AtomicBool>) -> bool {
         let text = self.scrubber.text(text);
-        if self.shows(task) {
+        if self.shows(task) || self.gives_lists() {
             self.simple(task, "thinking");
             return self.verify_input(task, &text, app, cancelled);
         }
@@ -369,7 +387,9 @@ impl<F: Fn(String)> Engine<F> {
         if self.private || self.keeps_to_one_app() {
             return self.refuse(task, id, PRIVATE_LIST);
         }
-        let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+        let desktop = self
+            .desktop
+            .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
         let result = desktop.app_names(cancelled);
         if interrupted(cancelled) {
             return self.interrupted_result(task, id);
@@ -454,7 +474,20 @@ impl<F: Fn(String)> Engine<F> {
 mod tests;
 
 /// The parts of a read that a client receives.
-pub(super) fn shared(read: &Value) -> &'static str {
+pub(super) fn shared(read: &Value, door: Door) -> &'static str {
+    // Only the driver in this program can list the controls of a window, and only where it may ask for them.
+    if cfg!(all(windows, feature = "native-runtime")) && !door.closed() && read.get("app").is_some() {
+        return match read["view"].as_str() {
+            Some("tree") => {
+                "the names, states and text of its controls, or else text recognized locally from the window image,"
+            }
+            Some("both") | None => {
+                "the window image and text recognized locally from it, or instead of that text the names, states and \
+                 text of its controls,"
+            }
+            _ => "the window image",
+        };
+    }
     match read["view"].as_str() {
         Some("tree") => "text recognized locally from the window image",
         Some("both") | None if read.get("app").is_some() => "the window image and text recognized locally from it",

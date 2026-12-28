@@ -324,7 +324,7 @@ impl<F: Fn(String)> Engine<F> {
         if let Some(fixture) = self.tool_fixture {
             return (fixture.found)(request, cancelled).map_err(unavailable);
         }
-        let mut desktop = Desktop::new(&self.invocation.cwd);
+        let mut desktop = Desktop::with_door(&self.invocation.cwd, Door::Closed);
         Desktop::wait_for_bar(cancelled)
             .and_then(|()| desktop.locator_image(&request.app, cancelled))
             .and_then(|image| local::Search::default().candidate(request, image, cancelled, until))

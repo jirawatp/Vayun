@@ -12,6 +12,7 @@ macro_rules! diagnostic {
     }};
 }
 
+mod accessibility;
 pub mod agent;
 mod app;
 #[cfg(any(test, all(windows, feature = "portable-demo")))]

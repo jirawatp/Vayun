@@ -835,3 +835,107 @@ fn threads_that_hang_are_not_collected_without_end() {
     bench.fake.hook(|_, _, _| None);
     assert_eq!(bench.list(all()).unwrap_err().code, Code::ObservationUnavailable);
 }
+
+#[test]
+fn a_place_the_person_saw_binds_the_action() {
+    let mut bench = Bench::new();
+    bench.fake.button("Send");
+    let snapshot = bench.list(all()).unwrap()["snapshot"].clone();
+    let wanted = |rect: Value| json!({"snapshot": snapshot, "element": 1, "action": "invoke", "rect": rect});
+    for bad in [
+        json!(null),
+        json!([1, 2, 3]),
+        json!([1, 2, 3, 4.5]),
+        json!([1, 2, 3, i64::MAX]),
+    ] {
+        assert_eq!(bench.begin(&wanted(bad)).unwrap_err().code, Code::InvalidRequest);
+    }
+    let elsewhere = bench.begin(&wanted(json!([10, 21, 30, 40])));
+    assert_eq!(elsewhere.unwrap_err().code, Code::StaleTarget);
+    // It moves after the first look, right before the action.
+    let operation = bench.begin(&wanted(json!([10, 20, 30, 40]))).unwrap();
+    bench.fake.change(1, |item| item.facts.rect = Some([10, 60, 30, 40]));
+    assert_eq!(bench.execute(&operation).unwrap_err().code, Code::StaleTarget);
+    assert!(bench.finish(&operation));
+    assert!(bench.untouched());
+    bench.fake.change(1, |item| item.facts.rect = Some([10, 20, 30, 40]));
+    let operation = bench.begin(&wanted(json!([10, 20, 30, 40]))).unwrap();
+    assert!(bench.execute(&operation).is_ok());
+    assert!(bench.finish(&operation));
+    assert_eq!(bench.fake.log(), ["invoke 1"]);
+}
+
+#[test]
+fn an_element_that_is_there_twice_gets_nothing() {
+    let mut bench = Bench::new();
+    bench.fake.button("Send");
+    let snapshot = bench.list(all()).unwrap()["snapshot"].clone();
+    let rect = json!([10, 20, 30, 40]);
+    let wanted = |action: &str| json!({"snapshot": snapshot, "element": 1, "action": action, "rect": rect});
+    let operation = bench.begin(&wanted("invoke")).unwrap();
+    let twin = bench.fake.button("Send");
+    assert_eq!(bench.execute(&operation).unwrap_err().code, Code::StaleTarget);
+    assert!(bench.finish(&operation));
+    for action in ["invoke", "prove"] {
+        assert_eq!(bench.begin(&wanted(action)).unwrap_err().code, Code::StaleTarget);
+    }
+    assert!(bench.untouched());
+    // The same words somewhere else are another button.
+    bench.fake.change(twin, |item| item.facts.rect = Some([10, 80, 30, 40]));
+    let operation = bench.begin(&wanted("invoke")).unwrap();
+    assert!(bench.execute(&operation).is_ok());
+    assert!(bench.finish(&operation));
+    assert_eq!(bench.fake.log(), ["invoke 1"]);
+}
+
+#[test]
+fn a_proof_changes_nothing_and_runs_nothing() {
+    let mut bench = Bench::new();
+    let field = bench.fake.field("Subject", "Hello");
+    let snapshot = bench.list(all()).unwrap()["snapshot"].clone();
+    let proof = |more: Value| {
+        let mut wanted = json!({"snapshot": snapshot, "element": field, "action": "prove"});
+        wanted
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        wanted
+    };
+    assert_eq!(
+        bench.begin(&proof(json!({"value": "x"}))).unwrap_err().code,
+        Code::InvalidRequest
+    );
+    assert_eq!(
+        bench.begin(&proof(json!({"focused": 1}))).unwrap_err().code,
+        Code::InvalidRequest
+    );
+    // The focus counts only if it is asked for.
+    let focused = json!({"focused": true, "rect": [10, 20, 30, 40]});
+    assert_eq!(
+        bench.begin(&proof(focused.clone())).unwrap_err().code,
+        Code::InputUnavailable
+    );
+    let operation = bench.begin(&proof(json!({}))).unwrap();
+    assert_eq!(bench.execute(&operation).unwrap_err().code, Code::InvalidRequest);
+    assert!(bench.finish(&operation));
+    bench.fake.change(field, |item| item.facts.focused = Some(true));
+    let operation = bench.begin(&proof(focused.clone())).unwrap();
+    assert!(bench.finish(&operation));
+    type Change = fn(&mut super::fake::Item);
+    let changes: [(Change, Code); 4] = [
+        (|item| item.facts.password = Some(true), Code::StaleTarget),
+        (|item| item.facts.name = "Password".into(), Code::StaleTarget),
+        (|item| item.facts.enabled = Some(false), Code::InputUnavailable),
+        (|item| item.facts.offscreen = Some(true), Code::InputUnavailable),
+    ];
+    for (change, code) in changes {
+        let before = bench.fake.pane().items[field].facts.clone();
+        bench.fake.change(field, change);
+        assert_eq!(bench.begin(&proof(focused.clone())).unwrap_err().code, code);
+        bench.fake.change(field, |item| item.facts = before);
+        assert!(bench
+            .begin(&proof(focused.clone()))
+            .is_ok_and(|operation| bench.finish(&operation)));
+    }
+    assert!(bench.untouched());
+}

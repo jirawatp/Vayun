@@ -74,6 +74,19 @@ impl Task {
             && !self.walking()
     }
 
+    fn look_is_old(&self) -> bool {
+        self.observation.as_ref().is_some_and(|(_, at)| at.elapsed() >= FRESH)
+    }
+
+    /// No model gets a picture that is this old. It leaves memory at once, however long the hold goes on.
+    fn drop_old_picture(&mut self) {
+        if self.look_is_old() {
+            if let Some(Deferred::Plan { image, .. }) = self.deferred.as_deref_mut() {
+                *image = None;
+            }
+        }
+    }
+
     /// A question asked for an earlier approval ends with that approval.
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn keep_deadline(&mut self, issued: Instant) {
@@ -459,6 +472,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn settled(&mut self, task: &mut Task, adrift: bool, cancelled: &Arc<AtomicBool>) -> bool {
+        task.drop_old_picture();
         if let Some(withdrawn) = self.controls.stopped(&task.id) {
             self.withdraw_or_stop(task, withdrawn);
             return false;
@@ -534,7 +548,7 @@ impl<F: Fn(String)> Engine<F> {
         // The window may have changed during a long sentence. A model then
         // gets a new look, which is asked for, and never an old image.
         // The list of a guide needs no window. It looks for itself later.
-        let old = task.walk.is_none() && task.observation.as_ref().is_some_and(|(_, at)| at.elapsed() >= FRESH);
+        let old = task.walk.is_none() && task.look_is_old();
         task.walk_on(cancelled);
         match task.deferred.take().map(|work| *work) {
             None => true,

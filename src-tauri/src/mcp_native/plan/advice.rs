@@ -94,6 +94,7 @@ impl Plan {
         let before = self.before.as_ref()?;
         match &self.selection {
             Selection::Off => return None,
+            _ if before.covered || after.covered => return None,
             Selection::External { provider, .. } if self.hints.choice.is_none() => {
                 let labels = status::external_labels(&before.raw, &after.raw, &self.typed);
                 if self.hints.external.is_none() {

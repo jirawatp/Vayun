@@ -476,6 +476,18 @@ impl Image {
         &self.capture
     }
 
+    /// A picture of this size, from this place on the desktop.
+    #[cfg(test)]
+    pub(super) fn blank([width, height]: [u32; 2], rect: [i32; 4]) -> Self {
+        Self {
+            capture: "blank".into(),
+            width,
+            height,
+            rect,
+            hash: [7; 32],
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn decode(response: Value, target: &Value) -> Result<(Self, String)> {
         let Frame { image, png, .. } = Self::unpack(response, target)?;

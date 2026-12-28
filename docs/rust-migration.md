@@ -179,7 +179,8 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
 - **Pictures.** A local model gets pictures for Act when its name is on a
   [short list](../src-tauri/src/app/handoff/sight.rs) of models that accept images. For other
   names set `VAYUN_LOCAL_VISUAL_AGENT=1`, or `0` for captions only.
-  `VAYUN_NATIVE_HANDOFF_VISUAL` does the same for MCP Handoff. A hosted or Custom model, Qwen Omni
+  `VAYUN_NATIVE_HANDOFF_VISUAL` does the same for MCP Handoff. Any other local model gets the
+  [controls of a window as text](#work-without-pictures), and so does a local model in Guide. A hosted or Custom model, Qwen Omni
   and Streaming get pictures for Act and Guide, as in Python, unless `VAYUN_HOSTED_PICTURES` is
   set to something else than `1`. See
   [pictures for hosted models](#pictures-for-hosted-models-on-windows).
@@ -194,16 +195,16 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
   to Demo end the conversation. Changing a voice setting ends no task.
 - **Saved mode.** The mode of the request counts, not the saved one.
 - **Private mode.** Act, Guide and Dry run keep to the picked app, with a local or a hosted
-  model. Without pictures Act and Guide share captions of that app only. The next request can
+  model. Without pictures Act and Guide share the controls of that app only, as text. The next request can
   continue the last one after a new question. MCP Drive and MCP Handoff keep to
-  the same app. A Handoff to a local model in Act or Guide uses captions, except in a
-  background window, and its questions appear only on this computer. No realtime task model
+  the same app. A Handoff to a local model in Act or Guide uses the controls as text, except with a model that
+  accepts images in a background window, and its questions appear only on this computer. No realtime task model
   runs here: the saved chat model does. See
   [one app for every worker](#one-picked-app-for-every-worker).
 - **Send input directly to controls.** With this setting an Act task always uses
   the [background worker](#directed-background-input-on-windows), so it never
-  takes the real mouse or keyboard. Local, hosted and realtime task models can plan it. A model
-  [without pictures](#background-work-without-pictures) gets a refusal.
+  takes the real mouse or keyboard. Local, hosted and realtime task models can plan it, also
+  [without pictures](#work-without-pictures).
   Background mode uses this worker with or without the setting.
 - **Pause on input.** Switched off, the worker gets `--no-pause-on-input` and
   is otherwise the same. A task policy keeps the pause on.
@@ -230,29 +231,38 @@ checks Private Drive, is the one rule for all of them. The planner refuses a pla
 Such a task has no saved notes, no saved conversation, no checked plans and no list of apps. Changing the picked app
 or the mode ends it, as with every worker.
 
-### Background work without pictures
+### Work without pictures
 
-A background task still needs a model that accepts images. Python also runs it with a text model: the model gets the
-[accessibility tree](../bridge/openskydive_bridge/preamble.py) of the window and names an element by its number. The
-driver that comes with this build has no such read, and the caption alone says nothing about where a control is. So
-the task is refused before any question. It needs this first:
+Python gives every model the [accessibility tree](../bridge/openskydive_bridge/preamble.py) of the window and lets it
+name an element by its number. In the `native-runtime` build a model that takes no pictures gets the same kind of
+[list](../src-tauri/src/native_agent/desktop/brief.rs), from the bar and for an MCP `run_task`, in front and in one
+background window. The driver reads it with UI Automation. If the app reports no controls, the model gets the text
+that Windows recognizes in the picture, and the list says so.
 
-1. **A read of elements** (`elements`) in the driver for the one approved background window, tied to the same proof as
-   its picture: driver session, process, window, title, size and Private app. No other window, no focus change.
-2. **A bounded answer.** For each element a number, role, name, rectangle in the window, and whether it is enabled,
-   focused, checked or a password field. A limit on elements, on characters per name and in total, on depth and on time,
-   and a mark when something was left out. Never the value of a password field, and not its length.
-3. **Numbers that cannot go stale.** A number counts only for the read that gave it, in that driver session, as in
-   [`id_ledger.py`](../bridge/openskydive_bridge/id_ledger.py). Just before the input the driver finds the element
-   again and compares role, name and rectangle. If it moved, changed or is there twice, no input goes out.
-4. **Input to that element** through the routes that exist: a click at its center after the usual check of the point,
-   and typing only into a text box that already has the focus.
-5. **What the element says decides about the warning.** [`element_labels.py`](../bridge/openskydive_bridge/element_labels.py)
-   gives the gate the label besides the title of the step. The question must show that label and the place.
-6. **Its own words in the questions.** The text of a window is another kind of data than a picture or a caption. The
-   first question and each read must name it, keys must be taken out before it leaves, and
-   [privacy.md](privacy.md) must list it.
-7. **A check afterwards** from a new read, and an end if that read fails. Nothing falls back to the real mouse.
+| Rule | How it is kept |
+| --- | --- |
+| One approved window | The read is tied to the driver session, process, window, title, size and Private app, as a picture is. A background task keeps the window of its first read. The focus does not change. |
+| A bounded list | Number, role, name, state, place and value, at most 12,000 characters. It says when something was left out. A menu or list that opens as a window of its own is not included. |
+| Password fields | Only that there is one. Neither its value nor its length is read. |
+| Numbers | They count for the read that gave them. Right before the input the driver finds the control again. If its name, role, state or place changed, or it is there twice, nothing goes out. |
+| Input in the background | Only by a number of the read just before. A click presses the control through UI Automation or goes to its place in that window. Text goes only into a numbered text box that already has the focus. The real mouse and keyboard are not used. |
+| Input in front | By number, or by keys for what has the focus. |
+| The warning | The name of the control decides about it besides the title of the step. The question shows the name and the place. |
+| The questions | The first one and that of each read say that names, values and places go to the model. See [what is sent](privacy.md#text-of-a-window-for-models-without-pictures). |
+| The check | Vayun proposes a new read after each input. If a background window then gives nothing, the task ends. |
+
+A list goes with one request and is not kept. The record of a step names the control and its place, not its number.
+Guide reads one list and shows up to 16 suggestions. Notes, checked plans and drags are not part of this.
+
+- `VAYUN_LOCAL_VISUAL_AGENT=0`, `VAYUN_NATIVE_HANDOFF_VISUAL=0` and `VAYUN_HOSTED_PICTURES=0` keep the model to short
+  captions, as before. In the background, where a caption is not enough, such a task does not start.
+- `VAYUN_WINDOW_CONTROLS=1` gives the controls to such a model after all. It never replaces the pictures of a
+  model that gets some. Any other value turns the lists off for every model.
+- A hosted model that refuses a picture gets the controls from its next task on, until Vayun restarts. The first
+  question of that task says so.
+
+Wine has no UI Automation, so the tests run the real client and driver with a
+[planted list](../src-tauri/src/desktop_driver/elements/planted.rs). No test types into a background window.
 
 ### Reading the current window
 
@@ -790,7 +800,7 @@ explicit `VAYUN_LOCAL_VISUAL_AGENT` keeps its own Act selection.
 
 The worker asks before sharing the task. It sends short captions to
 the model after approved reads. It cannot verify a visible button from
-its caption. Act can request individual inputs with separate approvals.
+its caption. In the isolated build it sends [the controls of the window](#work-without-pictures) instead. Act can request individual inputs with separate approvals.
 Guide displays up to 16 suggestions without sending input. The
 [single suggestion preview](#local-preview-from-the-windows-overlay)
 is still available separately. A typed follow-up must select the same
@@ -1048,12 +1058,18 @@ setting still applies to ordinary Drive. A negative classification or
 `risky=false` cannot suppress the question for a real native input.
 The simulated worker follows the Demo settings described below.
 
-For a numbered target, the label comes from a previously approved,
+For a numbered control, its own kind and name decide about the warning, as
+[`element_labels.py`](../bridge/openskydive_bridge/element_labels.py) does. A
+control without a name is judged by the names in it, and a text by the button it is on. A click by
+coordinates looks up the controls at that point of the last read. The original name counts, also where a
+key was taken out of the name that is shown.
+
+For a numbered line of text, the label comes from a previously approved,
 unambiguous OCR observation. A visual line has no known control role.
 The visual check also reads the raw line so a label such as
 `[Delete]` cannot disappear as presumed state metadata. Use the
 generic visual role, which can flag prices on a row that a
-more specific role would exclude. No accessibility tree is queried
+more specific role would exclude. No second read is made
 for this check. A warning can be wrong or absent. Neither a title nor
 an OCR label can authorize input. The [comparison](../qa/windows-runtime/commitment.md)
 covers synthetic text, independent of real capture and model latency.
@@ -1072,14 +1088,15 @@ foreground-only pixel capture.
 
 An approved `computer.app("Notes").read(view="image")` can capture one
 window even when another app covers it. Use its exact display name.
-Text reads use Windows OCR. The application must have a single visible,
+Text reads list [the controls of the window](mcp.md#controls-and-recognized-text-on-windows) in the
+native build and use Windows OCR otherwise. The application must have a single visible,
 non-minimized window with a unique caption, a matching process and
 verifiable geometry. The driver must agree on the binding before and
 after capture. The worker rejects desktop reads, streaming,
 input and plan window guards. It can list the names of running apps after
 a question of its own. A denial or failure does not
 switch to a foreground or Python worker mid-task. There is no image
-reuse, decision-provider evidence or permission to act on the OCR rows.
+reuse, decision-provider evidence or permission to act on the rows.
 Changing background access in either direction revokes the active Drive.
 Real window capture remains unverified. See the
 [offline refusal measurement](../qa/windows-runtime/background-read.md).
@@ -1094,15 +1111,15 @@ Ollama or LM Studio task model. For a Private task a hosted model works as well.
   that exact foreground app. The driver binds the first observation to the
   Private selection before returning it. Each input needs a fresh
   observation, its own approval and a separately approved verification.
-  Act shares approved pictures with a model that accepts images and
-  short captions with any other. Guide shares one caption and sends no input. A hosted
+  Act shares approved pictures with a model that accepts images and the
+  [controls as text](#work-without-pictures) with any other. Guide shares one such list and sends no input. A hosted
   model that accepts images gets a picture in Guide too.
   Dry run looks at no window. Changing the scope, the mode or an input
   setting retires the task. A change of the request in mid-task keeps the
   same app and asks again. A follow-up in the same mode asks before it shares the previous
   request and summary. No stream, notes, batch or realtime model may enter
   this route. An MCP `run_task` gets a worker of its own for the same app. With a local
-  model it shares captions. It takes no follow-up. The one-image launcher policy remains
+  model it shares the controls as text. It takes no follow-up. The one-image launcher policy remains
   separate and read-only. `VAYUN_PRIVATE_VISUAL_AGENT=0` turns Private Act off,
   also for MCP.
 - With Private mode off, `VAYUN_AGENT=classic` selects a single-step
@@ -1127,7 +1144,7 @@ one step even when no model call was needed to propose it. A miss uses
 the usual model request. The image must still pass the Private checks.
 
 In the isolated package, a typed Guide request on the standard local
-bar can ask Ollama or LM Studio for one caption read and then for a
+bar can ask Ollama or LM Studio for one read of the window's controls and then for a
 list of 1 to 16 suggestions. Only the same app can receive suggestions.
 The validator checks the entire list before displaying it. Click targets
 use a fixed vocabulary of common English and Thai control names. Other
@@ -1168,7 +1185,9 @@ disabled selection takes precedence.
   scroll or drag in that window. Scroll up, down, left or right by more
   than zero and at most ten pages. For a drag, both endpoints must lie
   in the approved image and map to different pixels. Only clicks and
-  scrolls can target a numbered OCR label. A text-only read grants no
+  scrolls can target a numbered OCR label. A numbered control takes the same gestures, and a plain click on a
+  named one is [handed to the app by Windows](../src-tauri/src/native_agent/desktop/driver/directed/control.rs)
+  without any pointer message. A text-only read grants no
   raw pixel target. Double clicks and drags each use a single dispatch.
 - For a typed task from the bar, select Background mode, or Act with the
   preference on. Use a task model that accepts images: a keyless local Ollama or LM Studio one, a
@@ -1207,8 +1226,8 @@ sends nothing and keeps the Drive task. It never uses global input instead.
 
 An approved image read can identify one focused Unicode Edit, RichEdit20W
 or RichEdit50W child in the same process and thread. Some apps clear
-focus in the background, which prevents edits. A text-only observation,
-an OCR element, a disabled or masked field or an uncertain recipient
+focus in the background, which prevents edits. A text-only observation
+without the number of that very field, an OCR element, a disabled or masked field or an uncertain recipient
 cannot authorize input. The person reviews each edit inside Vayun.
 Recheck image equality before dispatch. Use only addressed Win32 messages,
 without attaching input queues, preparing focus or copying text.
@@ -1360,8 +1379,9 @@ from the app's own executable. It never runs an interpreter to find or
 start it.
 
 The [Windows worker](../src-tauri/src/native_agent/desktop.rs) connects
-directly to that driver. It uses Win32 checks and local Windows OCR
-on approved window pixels. Neither Python nor an accessibility tree is needed
+directly to that driver. It uses Win32 checks, the
+[controls](../src-tauri/src/native_agent/desktop/elements.rs) that the driver lists for the approved window, and local
+Windows OCR on its pixels where an app lists none. Python is not needed
 for the foreground task. The caller plans the steps. The existing Rust
 [plan checker](../src-tauri/src/mcp_native/plan.rs) verifies the same window
 and binds visible lines to approved actions. A visual choice is valid only
@@ -1656,7 +1676,8 @@ still counts, and Resume asks before another one. A single look, a search
 with captured pixels and an edit of a background text box that were under
 way end the task, because their one permission is used up.
 A changed goal needs its own approval, as described above.
-The local text planner sees captions, so it cannot assess visual completion. The hosted one sees
+The local text planner sees captions or, in the isolated build, [controls](#work-without-pictures), so it cannot
+assess what only a picture shows. The hosted one sees
 the approved window, as described next.
 See [the local checks](../qa/status-handoff/README.md),
 [cloud preflight and startup measurements](../qa/cold-cloud/README.md)
@@ -1691,11 +1712,12 @@ none of this, so its points can miss there.
 Python has no list of models that accept images. It sends the picture to all of them, and a refusal ends
 the task. Vayun does the same here, with one difference: when a server says that the model takes no
 pictures, the same turn goes on once with captions, and Vayun remembers that model until it
-restarts. A refusal in other words ends the task with a fixed reason and is not repeated.
+restarts. Its next task gets [the controls as text](#work-without-pictures). A refusal in other words ends the task with a fixed reason and is not repeated.
 
 A [background task](#directed-background-input-on-windows) gets the picture of its one window in the same form,
 with the rules and limits of the local background planner. It has no captions to go on with, so it ends when the
-model takes no pictures, and `VAYUN_HOSTED_PICTURES=0` keeps it from starting.
+model takes no pictures, and `VAYUN_HOSTED_PICTURES=0` keeps it from starting. The next task of a model that
+refused a picture works from the controls.
 
 The tests use a server on the same PC and prepared answers. No hosted provider, real window or
 input was used. See [what is sent](privacy.md#window-pictures-for-hosted-models).
@@ -1715,15 +1737,15 @@ the switch to return to the standard backend. This is not enabled by an update.
 - For Drive, Codex or another harness plans the task. The app parses the
   existing MCP action subset as data, including literal read calls used by
   recovery. It never evaluates code. Each read and input needs approval.
-  The Windows worker handles local OCR, clicks, scroll, drag, pointer moves,
+  The Windows worker handles lists of controls, local OCR, clicks, scroll, drag, pointer moves,
   a subset of chords and single-line typing. Esc remains reserved for stopping.
   Dry and Guide preview input. Launch and app activation remain unavailable.
 - For a direct task, the [local planner](../src-tauri/src/native_agent/planner.rs)
   requests one proposal at a time from Ollama, LM Studio or a custom loopback
   server. Except for [visual Act](#local-visual-act-on-windows) and
   [local visual Handoff](#local-visual-handoff-on-windows), feedback
-  includes only a short caption. The planner cannot infer
-  visual targets from that caption alone. It requires an app read before and
+  includes only a short caption or, in the isolated build, [the controls](#work-without-pictures). The planner cannot
+  infer visual targets from a caption alone. It requires an app read before and
   after input and limits each task to 40 calls, 90 seconds per call and
   15 minutes of model and driver time. Private mode, task policies and voice require
   the standard backend. See [privacy](privacy.md#optional-rust-agent-on-windows).

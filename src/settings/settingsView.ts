@@ -246,7 +246,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
     }
   };
 
-  type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "voiceApprovals" | "earlyStart" |
+  type Switch = "showMascot" | "confirmRisky" | "confirmAll" | "pauseOnInput" | "backgroundInput" | "pixelsOnly" | "voiceApprovals" | "earlyStart" |
     "keepHistory" | "mcpEnabled" | "mcpApprovals" | "localDecisionModel" | "micOn" | "showShortcutHints" | "checkUpdates";
   const toggle = (label: string, key: Switch, hint: string, where: HTMLElement) => {
     const input = el("input", { type: "checkbox" });
@@ -479,6 +479,12 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           t("Vayun can act on half-heard words and send nearby speech to your provider. Applies to the next task. If cloud voice was on, turn it on again.",
             "อาจคลิกหรือพิมพ์จากคำสั่งที่ได้ยินไม่ครบ และส่งเสียงคนรอบข้างให้ผู้ให้บริการ เริ่มใช้งานถัดไป ถ้าเปิดเสียงบนคลาวด์อยู่ ให้ปิดแล้วเปิดใหม่"), into),
       };
+      // The core refuses it in a build that cannot keep the promise.
+      const pixels = api.platform() !== "windows" ? [] : [
+        toggle(t("Visible pixels only (Windows)", "ใช้เฉพาะภาพที่มองเห็น (Windows)"), "pixelsOnly",
+          t("Vayun works from pictures of the window in front and never asks Windows for an app's buttons, fields or text. While this is on there is no Background mode, no direct input to controls, no button names or states, and no pasting into most apps. Vayun often cannot recognize a password field, so look at the cursor before you allow typing. Changing this ends a running task.",
+            "Vayun ทำงานจากภาพของหน้าต่างด้านหน้าเท่านั้น และไม่ขอปุ่ม ช่องกรอก หรือข้อความของแอปจาก Windows ระหว่างที่เปิดอยู่จะไม่มีโหมดเบื้องหลัง การคลิกและพิมพ์ตรงไปที่หน้าต่าง ชื่อหรือสถานะของปุ่ม และการวางข้อความในแอปส่วนใหญ่ ระบบมักแยกช่องรหัสผ่านไม่ได้ จึงควรดูตำแหน่งเคอร์เซอร์ก่อนอนุญาตให้พิมพ์ เมื่อเปลี่ยนค่านี้ งานที่ทำอยู่จะหยุด"), into),
+      ];
       into.append(controls, input,
         group(t("App access and history", "ขอบเขตแอปและประวัติ"),
           ...privateModeRows(t, {
@@ -488,6 +494,7 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
             reshow: () => { if (body.contains(into)) void show("privacy"); },
             failed: (message) => into.append(alert(message)),
           }),
+          ...pixels,
           toggle(t("Keep history", "เก็บประวัติงาน"), "keepHistory", t("Saves your request and the result, without screenshots. Private mode always skips history.",
             "บันทึกคำสั่งและผลลัพธ์โดยไม่เก็บภาพหน้าจอ โหมดส่วนตัวจะไม่บันทึกประวัติ"), into),
         ),

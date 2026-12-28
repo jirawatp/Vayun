@@ -102,7 +102,7 @@ impl<F: Fn(String)> Engine<F> {
         if self.locator_fixture.is_some() || self.tool_fixture.is_some() {
             return Ok(Watch::fixture(&request.app));
         }
-        Desktop::new(&self.invocation.cwd).watch_candidate(&request.app, cancel, until, |image| {
+        Desktop::with_door(&self.invocation.cwd, Door::Closed).watch_candidate(&request.app, cancel, until, |image| {
             search.position(request, image, cancel, until)
         })
     }

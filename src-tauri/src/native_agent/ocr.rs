@@ -169,6 +169,10 @@ fn label(text: &[u16], remaining: &mut usize) -> Result<String> {
 /// Text and [left, top, width, height] in source image pixels. Do not
 /// silently truncate a frame. An incomplete set could hide a duplicate.
 pub(super) fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
+    #[cfg(all(test, feature = "native-runtime"))]
+    if let Some(lines) = painted::lines(png) {
+        return Ok(lines);
+    }
     Ok(scan(png, size, false)?.into_iter().flatten().collect())
 }
 
@@ -228,6 +232,44 @@ fn scan(png: &[u8], size: [u32; 2], split: bool) -> Result<Vec<Vec<Line>>> {
         return Err(TIMEOUT);
     }
     Ok(output)
+}
+
+/// Wine recognizes no text. Some painted pictures of a test window
+/// (`desktop_driver/capture/painted.rs`) stand for a form, and their lines
+/// come from the pixels and from nothing else.
+#[cfg(all(test, feature = "native-runtime"))]
+pub(crate) mod painted {
+    use super::Line;
+
+    /// The form, and what the picture after it has in addition.
+    pub(crate) const FORM: u8 = 101;
+    pub(crate) const OPENED: u8 = 102;
+    pub(crate) const SENT: u8 = 103;
+    /// Another picture of the same text.
+    pub(crate) const SPINS: u8 = 104;
+
+    pub(super) fn lines(png: &[u8]) -> Option<Vec<Line>> {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
+        let mut pixels = vec![0; reader.output_buffer_size()?];
+        let frame = reader.next_frame(&mut pixels).ok()?;
+        let seed = match pixels[..frame.buffer_size()] {
+            [0, 0, seed, 1, 0, again, ..] if seed == again => seed,
+            _ => return None,
+        };
+        let more = match seed {
+            FORM | SPINS => None,
+            OPENED => Some("Notes opened"),
+            SENT => Some("Message sent"),
+            _ => return None,
+        };
+        let form = [
+            ("My notes", [20, 20, 80, 16]),
+            ("Open", [20, 60, 60, 20]),
+            ("Send message", [20, 100, 120, 20]),
+        ];
+        let line = |(text, place): (&str, [u32; 4])| (text.to_owned(), place);
+        Some(form.into_iter().chain(more.map(|text| (text, [20, 260, 120, 16]))).map(line).collect())
+    }
 }
 
 #[cfg(test)]

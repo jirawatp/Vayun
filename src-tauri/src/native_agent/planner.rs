@@ -13,6 +13,8 @@ mod hold;
 pub(super) use hold::Resumed;
 pub(crate) mod language;
 pub(super) mod limits;
+mod listed;
+pub(super) use listed::{valid as listed_action, works_with as works_with_lists, READ as LISTED};
 #[cfg(all(windows, feature = "native-runtime"))]
 mod lookup;
 mod options;
@@ -27,7 +29,11 @@ pub(super) mod scripted;
 pub(super) mod tools;
 mod verify;
 mod visual;
-use super::desktop::WindowImage;
+use super::desktop::{WindowImage, WindowList};
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use pictures::takes_none as takes_no_pictures;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(super) use pictures::REFUSED as TAKES_NO_PICTURES;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) use pictures::{takes as takes_pictures, NEEDS as NEEDS_PICTURES};
 pub(super) use visual::keyless_model;
@@ -137,6 +143,8 @@ enum Request {
     #[cfg(all(windows, feature = "native-runtime"))]
     Lookup(Value),
     Json(Value),
+    /// With the controls of the window that was just read, or the rules for them.
+    Listed(Value),
     /// With the app picked in Private mode, which every step must name.
     Dry(Value, Option<Box<str>>),
     /// With the app of the approved read, once there is one.
@@ -150,6 +158,7 @@ enum Request {
 /// What an answer may be. The request decides it, never the model.
 enum Expect {
     Step,
+    Listed,
     Dry(Option<Box<str>>),
     Guide(Option<String>),
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -160,6 +169,7 @@ impl Expect {
     fn read(&self, content: &str) -> Option<Turn> {
         match self {
             Self::Step => proposal(content),
+            Self::Listed => proposal_with(content, listed::valid),
             Self::Dry(app) => dry::decode(content, app.as_deref()),
             Self::Guide(None) => proposal_with(content, |action| action["kind"] == "read" && valid_action(action)),
             Self::Guide(Some(app)) => guide::decode(content, app).or_else(|| proposal_with(content, |_| false)),
@@ -174,6 +184,7 @@ impl Request {
     fn text(self) -> Result<(Value, Expect), &'static str> {
         match self {
             Self::Json(body) => Ok((body, Expect::Step)),
+            Self::Listed(body) => Ok((body, Expect::Listed)),
             Self::Dry(body, app) => Ok((body, Expect::Dry(app))),
             Self::Guide(body, app) => Ok((body, Expect::Guide(app))),
             Self::LocalVisual(..) => Err(LOCAL),
@@ -292,6 +303,10 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
         return Err(LOCAL);
     }
     url.set_path(&format!("{}/chat/completions", url.path().trim_end_matches('/')));
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    if let Some(port) = super::fake_model::PORT.get().filter(|_| provider == "ollama") {
+        url.set_port(Some(port)).map_err(|()| LOCAL)?;
+    }
     Ok((url, model.to_owned()))
 }
 
@@ -417,7 +432,7 @@ impl Planner {
         // A hosted model gets the same pictures in its provider's own form.
         let hosted = super::hosted::worker(invocation);
         #[cfg(all(windows, feature = "native-runtime"))]
-        if background && hosted.is_some() && !pictures::takes(invocation) {
+        if background && hosted.is_some_and(|worker| !worker.controls) && !pictures::takes(invocation) {
             return Err(pictures::NEEDS);
         }
         let visual =
@@ -446,6 +461,7 @@ impl Planner {
             _ => "",
         };
         let mut conversation = Conversation::new(goal)?;
+        conversation.lists = hosted.is_some_and(|worker| worker.controls);
         if private {
             conversation.private_app = Some(super::private_bar::scope(invocation).ok_or(LOCAL)?.into());
         }
@@ -726,10 +742,10 @@ impl Planner {
                 .conversation
                 .private_app
                 .as_deref()
-                .filter(|app| self.sees() && !self.background && first_look::matches(goal, app));
+                .filter(|app| (self.sees() || self.lists()) && !self.background && first_look::matches(goal, app));
             let running = running.as_deref().filter(|_| self.conversation.private_app.is_none());
             if let Some(app) = private.or(running) {
-                let read = json!({"version":1,"kind":"read","app":app,"view":"image"});
+                let read = self.conversation.look(&json!(app));
                 if !super::private_drive::allowed(app, &read) {
                     return Err(INVALID);
                 }
@@ -754,11 +770,20 @@ impl Planner {
             if feedback.is_some_and(|text| !plain(text, 2048)) {
                 return Err(UNSAFE_TEXT);
             }
-            feedback.map(|_| "Approved background window image.")
+            let lists = self.lists();
+            feedback.map(|_| {
+                if lists {
+                    listed::READ
+                } else {
+                    "Approved background window image."
+                }
+            })
         } else {
             feedback
         };
+        self.conversation.pair_list(feedback)?;
         let mut body = self.conversation.request(&self.model, feedback)?;
+        let list = self.conversation.list.take();
         self.options.apply(&mut body);
         #[cfg(all(windows, feature = "native-runtime"))]
         let lookup = std::mem::take(&mut self.lookup)
@@ -780,10 +805,14 @@ impl Planner {
                 None => None,
                 _ => return Err(READ_FIRST),
             };
-            let rules = if app.is_some() { guide::RULES } else { guide::START };
+            let rules = match app {
+                _ if c.lists => self.listed_guide().into(),
+                Some(_) => std::borrow::Cow::Borrowed(guide::RULES),
+                None => guide::START.into(),
+            };
             let rules = match c.private_app {
                 Some(_) => format!("{rules}{PRIVATE}").into(),
-                None => std::borrow::Cow::Borrowed(rules),
+                None => rules,
             };
             body["messages"][0]["content"] =
                 instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
@@ -845,6 +874,9 @@ impl Planner {
             Request::LocalVisual(wire, frame)
         } else if image.is_some() {
             return Err(READ_FIRST);
+        } else if self.lists() {
+            body["messages"][0]["content"] = self.listed_rules()?;
+            Request::Listed(self.shaped(body))
         } else {
             Request::Json(self.shaped(body))
         };
@@ -911,7 +943,11 @@ impl Planner {
                 _ => return Err(INVALID),
             }
         }
-        if self.background {
+        if self.background && self.lists() {
+            if !self.covered_step(&turn, list.as_ref(), remaining) {
+                return Err(INVALID);
+            }
+        } else if self.background {
             let valid = match &turn {
                 Turn::Action(action) if visual::edit(action) => self.background_editor.reserve(
                     action,
@@ -951,8 +987,10 @@ impl Planner {
         if matches!(turn, Turn::DryPlan(_)) {
             return Err(INVALID);
         }
+        let turn = self.listed_turn(turn);
         self.conversation.check(&turn, remaining)?;
         if matches!(turn, Turn::Action(_)) {
+            self.conversation.note_place(list.as_ref());
             #[cfg(all(windows, feature = "native-runtime"))]
             self.keep_grid();
             self.remaining = remaining - 1;
@@ -1207,7 +1245,7 @@ fn unexecuted(step: &Value) -> bool {
     #[cfg(all(windows, feature = "native-runtime"))]
     let local_check = local_check || tools::is(action);
     step.get("feedback").is_none()
-        && (valid_action(action) || visual::gesture(action) || step["local_input"] == true || local_check)
+        && (listed::valid(action) || visual::gesture(action) || step["local_input"] == true || local_check)
 }
 
 /// A step as the model wrote it. Its points may be on a grid or in a smaller picture, not in the window's pixels.
@@ -1216,6 +1254,10 @@ fn told(step: &Value) -> Value {
     let points = step.as_object_mut().and_then(|fields| fields.remove("grid"));
     if let (Some(Value::Object(points)), Some(action)) = (points, step["action"].as_object_mut()) {
         action.extend(points);
+    }
+    if step["on"].is_string() {
+        // The number meant this control in an older list only.
+        step["action"].as_object_mut().map(|action| action.remove("element"));
     }
     step
 }
@@ -1252,6 +1294,9 @@ struct Conversation {
     earlier: Vec<super::conversation::Exchange>,
     goal: String,
     history: VecDeque<Value>,
+    /// The model gets lists of controls. The next request takes this one along.
+    lists: bool,
+    list: Option<WindowList>,
 }
 
 pub(crate) fn preview_goal(goal: &str) -> bool {
@@ -1271,6 +1316,8 @@ impl Conversation {
             notes: None,
             goal: goal.to_owned(),
             history: VecDeque::new(),
+            lists: false,
+            list: None,
         })
     }
 
@@ -1282,8 +1329,9 @@ impl Conversation {
         if !unexecuted(pending) {
             return Err(READ_FIRST);
         }
+        self.list = None;
         let app = self.last_app().ok_or(READ_FIRST)?;
-        let read = json!({"version":1,"kind":"read","app":app,"view":"image"});
+        let read = self.look(&app);
         *self.history.back_mut().ok_or(READ_FIRST)? = json!({"action":read});
         Ok(read)
     }
@@ -1331,6 +1379,9 @@ impl Conversation {
         // Image data never enters the history. A visual turn attaches it only to the outgoing request.
         let mut input =
             json!({"goal":self.goal, "recent_steps":self.recent().into_iter().map(told).collect::<Vec<_>>()});
+        if let Some(list) = &self.list {
+            input["window"] = json!(list.text());
+        }
         if let Some(app) = &self.private_app {
             input["private_app"] = json!(app);
         }

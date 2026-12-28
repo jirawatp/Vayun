@@ -27,6 +27,8 @@ const NAME: usize = 300;
 const TEXT: usize = 200_000;
 /// Steps from an element up to its window.
 const ANCESTORS: usize = 256;
+/// Elements next to one, looked at for a second one like it.
+const BESIDE: usize = 500;
 /// Windows whose last list is kept.
 const WINDOWS: usize = 4;
 const NUMBERS: usize = 20_000;
@@ -46,9 +48,14 @@ pub(super) struct Limits {
 pub(super) struct Wanted {
     pub(super) snapshot: String,
     pub(super) element: u32,
-    pub(super) action: Action,
+    /// `None` only asks for the proof, for an input that takes another way.
+    pub(super) action: Option<Action>,
     /// Only with `Action::SetValue`.
     pub(super) value: Option<String>,
+    /// Where the person saw it. If given, it must not have moved since.
+    pub(super) rect: Option<[i32; 4]>,
+    /// Only without an action: the keyboard must still write into it.
+    pub(super) focused: bool,
 }
 
 /// What an action did, as far as anybody can tell.
@@ -345,6 +352,7 @@ impl<T: Tree> Reader<T> {
         let root = self.root(window)?;
         // Moved to another window, or taken out of this one?
         let mut above = Some(listed.clone());
+        let mut holder = None;
         let mut inside = false;
         for _ in 0..ANCESTORS {
             request.check()?;
@@ -354,6 +362,7 @@ impl<T: Tree> Reader<T> {
                 break;
             }
             above = self.tree.parent(&node).map_err(unread)?;
+            holder = holder.or_else(|| above.clone());
         }
         if !inside {
             return Err(CHANGED);
@@ -364,19 +373,45 @@ impl<T: Tree> Reader<T> {
         let live = self.tree.refresh(&listed).map_err(unread)?;
         let now = self.tree.facts(&live);
         let state = match wanted.action {
-            Action::Toggle => old.checked == now.checked,
-            Action::Select => old.selected == now.selected,
-            Action::Expand | Action::Collapse => old.expansion == now.expansion,
-            _ => true,
+            Some(Action::Toggle) => old.checked == now.checked,
+            Some(Action::Select) => old.selected == now.selected,
+            Some(Action::Expand | Action::Collapse) => old.expansion == now.expansion,
+            Some(_) => true,
+            None => (old.checked, old.password) == (now.checked, now.password),
         };
         let person = |facts: &Facts| (facts.role, facts.name.clone(), facts.key.clone(), facts.pid);
-        if old.id != now.id || person(&old) != person(&now) || !state {
+        let moved = wanted.rect.is_some() && wanted.rect != now.rect;
+        if old.id != now.id || person(&old) != person(&now) || !state || moved {
             return Err(CHANGED);
         }
-        if !now.actions().contains(&wanted.action) {
-            return Err(unavailable("the element does not offer this action now"));
+        // Something that looks the same and lies in the same place came in.
+        // Nobody can say any more which one the person meant.
+        if let Some(holder) = holder.filter(|_| wanted.rect.is_some()) {
+            let mut next = self.tree.first_child(&holder).map_err(unread)?;
+            let mut left = BESIDE;
+            while let Some(node) = next {
+                request.check()?;
+                let other = self.tree.facts(&node);
+                if left == 0 || (other.id != now.id && other.rect == now.rect && person(&other) == person(&now)) {
+                    return Err(CHANGED);
+                }
+                left -= 1;
+                next = self.tree.next_sibling(&node).map_err(unread)?;
+            }
         }
-        if wanted.action == Action::SetValue {
+        match wanted.action {
+            Some(action) if !now.actions().contains(&action) => {
+                return Err(unavailable("the element does not offer this action now"));
+            }
+            None if now.enabled == Some(false) || now.offscreen == Some(true) => {
+                return Err(unavailable("the element is disabled or not in view"));
+            }
+            None if wanted.focused && now.focused != Some(true) => {
+                return Err(unavailable("the element no longer has the keyboard focus"));
+            }
+            _ => {}
+        }
+        if wanted.action == Some(Action::SetValue) {
             // Replacing text nobody has seen could destroy it.
             let Some(text) = text.filter(|text| !text.cut) else {
                 return Err(unavailable("the text to replace was not completely read"));
@@ -408,7 +443,7 @@ impl<T: Tree> Reader<T> {
             return Err(unavailable("the window is hidden, minimised or disabled"));
         }
         // Windows gives the focus only together with the front.
-        if wanted.action == Action::Focus && self.host.foreground() != Some(hwnd) {
+        if wanted.action == Some(Action::Focus) && self.host.foreground() != Some(hwnd) {
             return Err(unavailable("only the window in front can move its focus"));
         }
         window.validate()
@@ -559,10 +594,13 @@ impl<T: Tree> Inside for Reader<T> {
     }
 
     fn act(&mut self, window: &Window, wanted: &Wanted, request: &Request, gate: &Gate) -> Result<Acted> {
+        let Some(action) = wanted.action else {
+            return Err(Failure::invalid("there is no action to run"));
+        };
         let (node, before) = self.prove(window, wanted, request)?;
         let front = self.host.foreground();
         gate.enter(request)?;
-        let answer = self.tree.act(&node, wanted.action, wanted.value.as_deref());
+        let answer = self.tree.act(&node, action, wanted.value.as_deref());
         gate.leave();
         if answer.is_ok() {
             request.accepted();
@@ -606,7 +644,7 @@ impl<T: Tree> Inside for Reader<T> {
             text = self.tree.text(&live, limit).ok().flatten();
         }
         acted.confirmed = dispatch == Dispatch::Dispatched
-            && match wanted.action {
+            && match action {
                 Action::Invoke => false,
                 Action::Toggle => now.checked.is_some() && now.checked != before.checked,
                 Action::Select => now.selected == Some(true),

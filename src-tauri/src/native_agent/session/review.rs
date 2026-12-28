@@ -2,6 +2,7 @@
 //! previous target and approval. Time passing alone never resumes a task.
 use super::super::drive_notice::{inspect_notice, Notice};
 use super::*;
+use crate::mcp_native::{CONTROLS, PIXELS, RECOGNIZED};
 
 pub(super) const LOOK: &str =
     "Observe the same application again after the user resumes. Do not repeat the previous action.";
@@ -53,8 +54,9 @@ impl Review {
     }
 }
 
-// Require the native OCR header and at least one visible row for a fresh
-// review. An image-only fallback, empty tree or error caption is insufficient.
+// Require the native header of a list of controls or of recognized text, and
+// at least one visible row, for a fresh review. An image-only fallback, empty
+// or partial tree or error caption is insufficient.
 fn complete(content: &[Value]) -> bool {
     content.iter().any(|block| {
         if block["type"] != "text" {
@@ -63,10 +65,21 @@ fn complete(content: &[Value]) -> bool {
         let Some(mut lines) = block["text"].as_str().map(str::lines) else {
             return false;
         };
-        lines
-            .next()
-            .is_some_and(|s| s.starts_with("Window ") && s.contains("; Visual: "))
-            && lines.next() == Some("Tree: full")
+        let Some(header) = lines.next().filter(|line| line.starts_with("Window ")) else {
+            return false;
+        };
+        let mut next = lines.next();
+        if next.is_some_and(|line| line.starts_with(CONTROLS)) {
+            // The window itself is a row and shows nothing of what is in it.
+            return lines
+                .skip_while(|line| *line != "Tree: full")
+                .any(|line| line.starts_with('\t'));
+        }
+        if next.is_some_and(|line| line == RECOGNIZED || line == PIXELS) {
+            next = lines.next();
+        }
+        header.contains("; Visual: ")
+            && next == Some("Tree: full")
             && lines.next().and_then(|s| s.split_once(' ')).is_some_and(|(n, row)| {
                 n.parse::<usize>().is_ok_and(|n| n > 0)
                     && ["visual ", "status "]
@@ -101,6 +114,30 @@ impl<F: Fn(String)> Engine<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_ends_only_with_all_that_the_window_shows() {
+        let text = |text: &str| [json!({"type":"text","text":text})];
+        let controls = format!("Window 1, App: \"Notes\"\n{CONTROLS} More.\nTree: full\n0 window Notes\n\t1 button Go");
+        let lines = format!("Window 1, App: \"Notes\"; Visual: 00\n{RECOGNIZED}\nTree: full\n1 visual Go");
+        for whole in [
+            &controls,
+            &lines,
+            &lines.replace(RECOGNIZED, PIXELS),
+            &lines.replace(&format!("{RECOGNIZED}\n"), ""),
+        ] {
+            assert!(complete(&text(whole)), "{whole}");
+        }
+        for part in [
+            controls.replace("Tree: full", "Tree: partial, some controls were left out"),
+            controls.replace("\n\t1 button Go", ""),
+            controls.replace(CONTROLS, "Source: something else."),
+            lines.replace("\n1 visual Go", ""),
+            lines.replace("; Visual: 00", ""),
+        ] {
+            assert!(!complete(&text(&part)), "{part}");
+        }
+    }
 
     #[test]
     fn retry_after_rounds_up_without_sleep_or_an_automatic_resume() {

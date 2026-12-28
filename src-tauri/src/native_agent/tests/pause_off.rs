@@ -1,6 +1,6 @@
 //! Every worker starts with the pause on input switched off, and the marker
 //! never makes one out of arguments that would not be a worker without it.
-use super::super::{background_drive, locator, private_drive, HANDOFF_PLAN, KEEP_ON, TEXT_HANDOFF};
+use super::super::{background_drive, locator, private_drive, HANDOFF_PLAN, KEEP_ON, PIXELS, TEXT_HANDOFF};
 use super::*;
 
 pub(super) fn launch(model: Option<&str>, args: &[&str]) -> Invocation {
@@ -82,6 +82,22 @@ fn every_profile_starts_the_same_with_the_marker_in_its_one_place() {
         let marked = at(1);
         assert_eq!(super::super::profile(&marked).as_ref(), &plain);
         assert_eq!(starts(kind, &marked), expected, "{kind} {args:?}");
+        // The same for pixels only, which takes covered windows away and
+        // nothing else.
+        let covered = background_drive::requested(&plain) || background_drive::planner(&plain);
+        for before in [&plain, &marked] {
+            let narrow = super::super::with_pixels(before.clone());
+            assert_eq!(
+                narrow.args.iter().position(|arg| arg == PIXELS),
+                Some(before.args.len() - plain.args.len() + 1)
+            );
+            assert_eq!(super::super::profile(&narrow).as_ref(), &plain);
+            assert_eq!(super::super::with_pixels(narrow.clone()), narrow);
+            assert_eq!(starts(kind, &narrow), expected && !covered, "{kind} {args:?}");
+            let mut twice = narrow;
+            twice.args.push(PIXELS.into());
+            assert!(!starts(kind, &twice), "{kind} {:?}", twice.args);
+        }
         let mut twice = marked.clone();
         twice.args.push(KEEP_ON.into());
         for unknown in [at(plain.args.len()), twice] {

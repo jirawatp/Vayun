@@ -54,6 +54,11 @@ impl Editor {
         self.control.hwnd
     }
 
+    /// Its place from the window's top left corner.
+    pub(super) fn area(&self) -> [i32; 4] {
+        self.control.area
+    }
+
     pub(in crate::native_agent::desktop) fn location(&self) -> String {
         let [x, y, width, height] = self.control.area;
         format!("Text field at ({x}, {y}) from the window's top left, {width} × {height} px")

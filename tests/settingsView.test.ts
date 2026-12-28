@@ -28,6 +28,7 @@ const DEFAULTS: Settings = {
   earlyStart: false,
   language: "auto",
   backgroundInput: false,
+  pixelsOnly: false,
   privateMode: false,
   privateApp: null,
   keepHistory: true,
@@ -1373,10 +1374,39 @@ describe("privacy and safety", () => {
     expect(byLabel<HTMLInputElement>("Send input directly to controls (Windows)").checked).toBe(true);
   });
 
-  it.each(["mac", "linux"] as const)("hides background input on %s", async (platform) => {
+  it("offers visible pixels only on Windows, off at first, and says what stops working", async () => {
+    api.os = "windows";
+    await open("privacy");
+    const box = byLabel<HTMLInputElement>("Visible pixels only (Windows)");
+    expect(box.checked).toBe(false);
+    const hint = box.closest("label")?.textContent;
+    for (const lost of ["Background mode", "direct input to controls", "button names", "pasting", "password field", "running task"])
+      expect(hint).toContain(lost);
+    change(box, true);
+    await flush();
+    expect(api.saved.at(-1)).toEqual({ ...DEFAULTS, pixelsOnly: true });
+    await view.show("privacy");
+    change(byLabel("Visible pixels only (Windows)"), false);
+    await flush();
+    expect(api.saved.at(-1)).toEqual(DEFAULTS);
+  });
+
+  it("shows why a build cannot keep to visible pixels and puts the switch back", async () => {
+    api.os = "windows";
+    api.rejectWith = "“Visible pixels only” needs the Windows app without Python.";
+    await open("privacy");
+    const box = byLabel<HTMLInputElement>("Visible pixels only (Windows)");
+    change(box, true);
+    await flush();
+    expect(box.checked).toBe(false);
+    expect(text()).toContain("needs the Windows app without Python");
+  });
+
+  it.each(["mac", "linux"] as const)("hides background input and visible pixels only on %s", async (platform) => {
     api.os = platform;
     await open("privacy");
     expect(text()).not.toContain("Send input directly to controls (Windows)");
+    expect(text()).not.toContain("Visible pixels only");
   });
 
   it("says that spotting risky steps is best effort", async () => {

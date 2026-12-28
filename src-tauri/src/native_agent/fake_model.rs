@@ -2,15 +2,22 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     thread::{sleep, spawn, JoinHandle},
     time::{Duration, Instant},
 };
 
-pub(super) struct Sent {
+thread_local! {
+    /// Where the Ollama of a test of the whole path listens. A task worker
+    /// gets it from the thread that starts it.
+    pub(crate) static PORT: Cell<Option<u16>> = const { Cell::new(None) };
+}
+
+pub(crate) struct Sent {
     pub(super) head: String,
-    pub(super) body: Value,
+    pub(crate) body: Value,
 }
 
 pub(super) fn accept(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
@@ -49,7 +56,7 @@ pub(super) fn listen() -> (TcpListener, u16) {
 }
 
 /// Gives one reply to each request, in order, and makes sure that no other request comes.
-pub(super) fn serve(replies: Vec<(&'static str, String)>) -> (u16, JoinHandle<Vec<Sent>>) {
+pub(crate) fn serve(replies: Vec<(&'static str, String)>) -> (u16, JoinHandle<Vec<Sent>>) {
     let (listener, port) = listen();
     let server = spawn(move || {
         let mut all = Vec::new();
@@ -86,7 +93,7 @@ pub(super) fn serve(replies: Vec<(&'static str, String)>) -> (u16, JoinHandle<Ve
     (port, server)
 }
 
-pub(super) fn says(provider: &str, content: &Value) -> (&'static str, String) {
+pub(crate) fn says(provider: &str, content: &Value) -> (&'static str, String) {
     let text = content.to_string();
     let reply = if provider == "anthropic" {
         json!({"type":"message","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":text}]})

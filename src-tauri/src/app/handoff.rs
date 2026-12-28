@@ -800,7 +800,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         pick: impl FnOnce(&route::Ask<'_>) -> crate::agent::Route,
     ) -> crate::agent::Route {
         let core = app.state::<Core>();
-        pick(&route::Ask {
+        let ask = route::Ask {
             dir: &bridge_dir(app.path().resource_dir().ok()),
             saved: &core.store.load(),
             command,
@@ -808,7 +808,8 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             fake: demo_from_env(),
             voiced: core.agent.voiced(),
             var: &|name| std::env::var_os(name),
-        })
+        };
+        route::choose(&ask, pick)
     }
     let (notes, bar, remote, steps) = (app.clone(), app.clone(), app.clone(), app.clone());
     let used = std::sync::atomic::AtomicBool::new(false);

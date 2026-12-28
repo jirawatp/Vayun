@@ -19,6 +19,9 @@ impl Planner {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
+        if self.lists() {
+            return self.verify_listed(feedback, remaining);
+        }
         if !self.sees() {
             return Err(LOCAL);
         }

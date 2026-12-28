@@ -16,13 +16,15 @@ mod drive;
 mod forms;
 mod plan;
 #[cfg(any(windows, test))]
-pub(crate) use plan::visual_status;
-pub(crate) use plan::{LocalProposal, VisualBatch};
+pub(crate) use plan::{visual_status, COVERED};
+pub(crate) use plan::{LocalProposal, VisualBatch, CONTROLS, PIXELS, RECOGNIZED};
 pub(crate) use plan::{DRY, GUIDE};
 mod rpc;
 pub(crate) mod scrub;
 mod state;
 mod transport;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(crate) mod whole_client;
 
 use forms::{Forms, Output};
 use rpc::{error, fail, ok, result, Tool};

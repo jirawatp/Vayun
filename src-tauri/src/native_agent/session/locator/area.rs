@@ -68,7 +68,7 @@ impl<F: Fn(String)> Engine<F> {
         let mut look = move |rgb: &[u8], size: [u32; 2], view: [i32; 4], stop: &dyn Fn() -> bool| {
             search.point(&target, rgb, size, view, stop)
         };
-        let mut offer = Desktop::new(&self.invocation.cwd)
+        let mut offer = Desktop::with_door(&self.invocation.cwd, Door::Closed)
             .area_offer(&terms, cancel, until, &mut look, |text| self.scrubber.text(text))?;
         Ok(Agreement {
             question: std::mem::take(&mut offer.question),

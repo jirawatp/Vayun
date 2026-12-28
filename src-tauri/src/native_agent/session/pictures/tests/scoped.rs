@@ -460,7 +460,7 @@ fn a_model_that_takes_no_pictures_ends_a_background_task_and_is_not_asked_about_
         let (ask, _) = case.start("act");
         let (ask, _) = asked(&case.yes(&ask));
         let trace = case.yes(&ask);
-        assert_eq!(trace.last().unwrap()["reason"], planner::NEEDS_PICTURES, "{trace:?}");
+        assert_eq!(trace.last().unwrap()["reason"], planner::TAKES_NO_PICTURES, "{trace:?}");
         let again = json!({"type":"start","text":"Save the note","mode":"act","ui":["confirm_picture"]});
         let trace = case.send(again);
         assert_eq!(trace.last().unwrap()["reason"], planner::NEEDS_PICTURES, "{trace:?}");

@@ -9,6 +9,8 @@
 //! Text of a password field is never read, and it cannot be set.
 #[cfg(test)]
 mod fake;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod planted;
 mod reader;
 #[cfg(test)]
 mod tests;
@@ -22,8 +24,9 @@ use super::{
     request::Request,
     screen::{require_awake, require_interactive},
     session::{Context, WriteOperation},
-    wire::{fields, flag, integer, text, Dispatch, Effect, Failure, Receipt, Result},
+    wire::{fields, flag, integer, text, Code, Dispatch, Effect, Failure, Receipt, Result},
 };
+use crate::accessibility::{Call, Pass};
 use reader::{Limits, Wanted};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -39,6 +42,10 @@ pub(super) const UNIT: &str = "element_action";
 /// The one thing `execute` can name: the action that `begin` was given.
 pub(super) const PRIMITIVE: &str = "element";
 
+/// An action that changes nothing: `begin` proves that the element is still
+/// the listed one, for an input that takes another way. It has no `execute`.
+const PROOF: &str = "prove";
+
 /// Characters `set_value` accepts.
 const VALUE: usize = 10_000;
 
@@ -47,12 +54,21 @@ pub(crate) struct State(Worker);
 
 impl Default for State {
     fn default() -> Self {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(all(windows, feature = "native-runtime", not(test)))]
         let open: Arc<Open> = Arc::new(uia::open);
+        #[cfg(all(windows, feature = "native-runtime", test))]
+        let open: Arc<Open> = Arc::new(planted::open);
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let open: Arc<Open> = Arc::new(|| Err(Failure::unsupported("there is no UI Automation here")));
         Self(Worker::new(open))
     }
+}
+
+fn pass(cx: &Context) -> Result<Pass> {
+    cx.door.pass(Call::Tree).ok_or(Failure::new(
+        Code::PermissionRequired,
+        "this session does not ask programs for their controls",
+    ))
 }
 
 /// Older queries of the protocol. The client asks none of them.
@@ -74,10 +90,13 @@ pub(super) fn read(cx: &mut Context, binding: &Binding, query: &Value, request: 
     // Right after an input the window would still show its old state.
     cx.last_input.settle(request)?;
     let own = window.clone();
+    let pass = pass(cx)?;
     let reply = cx
         .elements
         .0
-        .ask(request, move |inside, request, _| inside.read(&own, &limits, request))
+        .ask(pass, request, move |inside, request, _| {
+            inside.read(&own, &limits, request)
+        })
         .unwrap_or_else(|lost| Err(lost.failure))?;
     require_interactive(&*cx.desktop, request)?;
     window.validate()?;
@@ -85,10 +104,17 @@ pub(super) fn read(cx: &mut Context, binding: &Binding, query: &Value, request: 
 }
 
 fn wanted(parameters: &Map<String, Value>) -> Result<Wanted> {
-    let action = Action::parse(text(parameters, "action")?).ok_or(Failure::unsupported("there is no such action"))?;
-    let known = ["snapshot", "element", "action", "value"];
-    let count = if action == Action::SetValue { 4 } else { 3 };
-    if parameters.len() != count || !known[..count].iter().all(|key| parameters.contains_key(*key)) {
+    let action = match text(parameters, "action")? {
+        PROOF => None,
+        name => Some(Action::parse(name).ok_or(Failure::unsupported("there is no such action"))?),
+    };
+    let allowed = |key: &String| match key.as_str() {
+        "snapshot" | "element" | "action" | "rect" => true,
+        "value" => action == Some(Action::SetValue),
+        "focused" => action.is_none(),
+        _ => false,
+    };
+    if !parameters.keys().all(allowed) || (action == Some(Action::SetValue)) != parameters.contains_key("value") {
         return Err(Failure::invalid("invalid element action fields"));
     }
     // An empty value is fine: it clears the field.
@@ -107,7 +133,28 @@ fn wanted(parameters: &Map<String, Value>) -> Result<Wanted> {
         element: integer(parameters, "element", 0, u64::from(u32::MAX))? as u32,
         action,
         value,
+        rect: parameters.get("rect").map(place).transpose()?,
+        focused: match parameters.get("focused") {
+            Some(focused) => focused.as_bool().ok_or(Failure::invalid("focused is not a flag"))?,
+            None => false,
+        },
     })
+}
+
+/// Left, top, width and height, as a list gives them.
+fn place(rect: &Value) -> Result<[i32; 4]> {
+    let numbers = rect.as_array().filter(|numbers| numbers.len() == 4);
+    let mut place = [0; 4];
+    for (side, number) in place
+        .iter_mut()
+        .zip(numbers.ok_or(Failure::invalid("the place has not four numbers"))?)
+    {
+        *side = number
+            .as_i64()
+            .and_then(|number| i32::try_from(number).ok())
+            .ok_or(Failure::invalid("the place has not four numbers"))?;
+    }
+    Ok(place)
 }
 
 struct Step {
@@ -129,9 +176,12 @@ pub(super) fn begin(
     require_interactive(&*cx.desktop, request)?;
     require_awake(&*cx.desktop)?;
     let own = wanted.clone();
+    let pass = pass(cx)?;
     cx.elements
         .0
-        .ask(request, move |inside, request, _| inside.check(&window, &own, request))
+        .ask(pass, request, move |inside, request, _| {
+            inside.check(&window, &own, request)
+        })
         .unwrap_or_else(|lost| Err(lost.failure))?;
     Ok(Box::new(Step {
         binding: binding.clone(),
@@ -146,7 +196,8 @@ impl WriteOperation for Step {
         require_interactive(&*cx.desktop, request)?;
         require_awake(&*cx.desktop)?;
         let wanted = self.wanted.clone();
-        let answer = cx.elements.0.ask(request, move |inside, request, gate| {
+        let pass = pass(cx)?;
+        let answer = cx.elements.0.ask(pass, request, move |inside, request, gate| {
             inside.act(&window, &wanted, request, gate)
         });
         // It could still happen later. Only the end of this process is an end.
@@ -160,7 +211,7 @@ impl WriteOperation for Step {
             Err(lost) => return Err(lost.failure),
         };
         let mut extra = Map::new();
-        extra.insert("action".into(), self.wanted.action.name().into());
+        extra.insert("action".into(), self.wanted.action.map_or(PROOF, Action::name).into());
         extra.insert("element".into(), acted.element);
         extra.insert("foregroundChanged".into(), json!(acted.front_changed));
         if acted.confirmed {

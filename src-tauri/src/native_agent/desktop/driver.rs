@@ -6,6 +6,7 @@ use super::{
     win32::{Foreground, Guard, Press, Windows},
     Result,
 };
+use crate::accessibility::Door;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -23,6 +24,7 @@ use std::{
 
 mod background;
 mod directed;
+mod elements;
 #[cfg(all(test, feature = "native-runtime"))]
 pub(super) mod joined;
 pub(super) use directed::{Directed, Pin};
@@ -102,6 +104,7 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
 enum WriteGuard {
     Foreground(Guard),
     Directed(directed::Submission),
+    Control(directed::control::Submission),
 }
 
 struct Packet {
@@ -162,6 +165,11 @@ impl Access {
         self == Self::Foreground || self.locator()
     }
 
+    // The others only take pictures or the names of apps.
+    fn may_list(self) -> bool {
+        matches!(self, Self::Foreground | Self::Directed | Self::Background)
+    }
+
     fn accepts(self, hello: &Value) -> bool {
         let Some(capabilities) = hello["capabilities"].as_array() else {
             return false;
@@ -196,11 +204,31 @@ impl Access {
     }
 }
 
+/// What the driver is asked for at the start. Only the driver in this program
+/// knows the second field. The one in C# never gets it, and the setting that
+/// needs it cannot be turned on there.
+fn greeting(input: bool, door: Door) -> Value {
+    let mut params = json!({"globalInputAllowed": input});
+    if cfg!(feature = "native-runtime") && door.closed() {
+        params["pixelsOnly"] = true.into();
+    }
+    params
+}
+
+/// A driver that was started for pixels only has to say that it is, and must
+/// not offer the controls of a window at all.
+fn keeps(hello: &Value, door: Door) -> bool {
+    match cfg!(feature = "native-runtime") && door.closed() {
+        true => hello["pixelsOnly"] == true && !elements::offered(hello) && directed::contract(hello).is_none(),
+        false => hello.get("pixelsOnly").is_none(),
+    }
+}
+
 // Outside an exact foreground capture scope, the connection can negotiate
 // once, then only a single deadline-bound click can issue write packets.
 fn locator_write_permits(session: &str, approved: bool, method: &str, params: &Value) -> bool {
     if method == "hello" {
-        return !approved && session.is_empty() && params == &json!({"globalInputAllowed":true});
+        return !approved && session.is_empty() && params == &greeting(true, Door::Closed);
     }
     if !approved || session.is_empty() {
         return false;
@@ -325,6 +353,10 @@ impl ReadName {
 pub(super) struct Driver {
     access: Access,
     click_contract: Option<&'static str>,
+    /// It can list the controls of a window.
+    elements: bool,
+    /// Why it refused a request about a control. It goes on after that.
+    declined: Option<&'static str>,
     until: Option<Instant>,
     scope: Option<Arc<CaptureScope>>,
     // Closing this job kills our driver and its private helpers, including on
@@ -356,6 +388,7 @@ fn write_loop(
                 match guard {
                     WriteGuard::Foreground(g) => g.check(),
                     WriteGuard::Directed(g) => g.check(),
+                    WriteGuard::Control(g) => g.check(),
                 }
                 .map_err(|_| BLOCKED)?;
             }
@@ -482,8 +515,14 @@ impl Driver {
         result
     }
 
+    pub(super) fn start_behind(exe: &Path, cancelled: &Arc<AtomicBool>, door: Door) -> Result<Self> {
+        Self::connect_behind(exe, cancelled, Access::Foreground, None, door)
+    }
+
+    /// For tests that also read the controls of a window.
+    #[cfg(all(test, feature = "native-runtime"))]
     pub(super) fn start(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
-        Self::connect(exe, cancelled, true)
+        Self::start_behind(exe, cancelled, Door::Open)
     }
 
     #[cfg(feature = "native-runtime")]
@@ -581,16 +620,23 @@ impl Driver {
         })
     }
 
-    pub(super) fn connect(exe: &Path, cancelled: &Arc<AtomicBool>, allow_input: bool) -> Result<Self> {
-        let access = if allow_input {
-            Access::Foreground
-        } else {
-            Access::Metadata
-        };
-        Self::connect_until(exe, cancelled, access, None)
+    pub(super) fn connect(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
+        Self::connect_until(exe, cancelled, Access::Metadata, None)
     }
 
+    /// For connections that never ask for the controls of a window. The others
+    /// have to say which door they stand behind.
     fn connect_until(exe: &Path, cancelled: &Arc<AtomicBool>, access: Access, until: Option<Instant>) -> Result<Self> {
+        Self::connect_behind(exe, cancelled, access, until, Door::new(!access.may_list()))
+    }
+
+    fn connect_behind(
+        exe: &Path,
+        cancelled: &Arc<AtomicBool>,
+        access: Access,
+        until: Option<Instant>,
+        door: Door,
+    ) -> Result<Self> {
         let dir = exe.parent().ok_or(UNAVAILABLE)?;
         if !exe.is_absolute() || !exe.is_file() {
             return Err("The Windows driver program is missing.");
@@ -621,6 +667,8 @@ impl Driver {
         let mut driver = Self {
             access,
             click_contract: None,
+            elements: false,
+            declined: None,
             until,
             scope: None,
             // The job, not the handle in Child, now owns driver lifetime.
@@ -635,15 +683,11 @@ impl Driver {
             retired: false,
             known: Vec::new(),
         };
-        let hello = driver.call(
-            "hello",
-            json!({"globalInputAllowed":access.allows_input()}),
-            None,
-            cancelled,
-        )?;
-        if !access.accepts(&hello) {
+        let hello = driver.call("hello", greeting(access.allows_input(), door), None, cancelled)?;
+        if !access.accepts(&hello) || !keeps(&hello, door) {
             return Err("The Windows driver did not negotiate the required protocol 6 capabilities.");
         }
+        driver.elements = elements::offered(&hello);
         if access == Access::Directed {
             driver.click_contract = directed::contract(&hello);
         }
@@ -747,6 +791,9 @@ impl Driver {
                     }
                 },
             );
+        if let Some(reason) = self.declined.take() {
+            return Err(reason);
+        }
         if reply.is_err() {
             self.retired = true;
         }
@@ -793,7 +840,7 @@ impl Driver {
                     Access::Foreground | Access::LocatorClick | Access::Watch,
                     Some(WriteGuard::Foreground(_))
                 )
-                | (Access::Directed, Some(WriteGuard::Directed(_)))
+                | (Access::Directed, Some(WriteGuard::Directed(_) | WriteGuard::Control(_)))
         ) {
             return Err(INVALID);
         }
@@ -804,6 +851,11 @@ impl Driver {
             self.id = self.id.checked_add(1).ok_or(INVALID)?;
         }
         let id = self.id;
+        // Never ask a driver that did not offer it.
+        let controls = elements::watched(method, &params);
+        if controls && !self.elements {
+            return Err(INVALID);
+        }
         let timeout = match method {
             "hello" => 10_000,
             "finish" => 1_000,
@@ -835,7 +887,12 @@ impl Driver {
         let mut request = json!({"version":6, "id":id, "method":method, "params":params});
         if !hello {
             request["session"] = json!(self.session);
-            request["timeoutMs"] = json!(timeout);
+            let patience = if method == "elements" {
+                elements::PATIENCE
+            } else {
+                timeout
+            };
+            request["timeoutMs"] = json!(timeout.min(patience));
         }
         let mut line = serde_json::to_vec(&request).map_err(|_| INVALID)?;
         if line.len() > 32 * 1024 {
@@ -918,6 +975,9 @@ impl Driver {
             || response.get("error").is_some()
             || !response["result"].is_object()
         {
+            if response["version"] == 6 && response["id"].as_u64() == Some(id) && response["session"] == self.session {
+                self.declined = elements::declined(method, controls, &response["error"]);
+            }
             return Err(INVALID);
         }
         let session = token(&response["session"])?;
@@ -1256,6 +1316,18 @@ mod tests {
             "hello",
             &json!({"globalInputAllowed":false})
         ));
+        assert!(foreground_read_permits(
+            "",
+            None,
+            "hello",
+            &greeting(false, Door::Closed)
+        ));
+        assert!(!foreground_read_permits(
+            "",
+            None,
+            "hello",
+            &greeting(true, Door::Closed)
+        ));
         assert!(!foreground_read_permits(
             "",
             None,
@@ -1547,6 +1619,8 @@ mod tests {
         let driver = Driver {
             access,
             click_contract: None,
+            elements: true,
+            declined: None,
             until: None,
             scope: None,
             job: Some(crate::bridge_job::attach_or_stop(&mut process).unwrap()),

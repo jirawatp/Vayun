@@ -64,7 +64,8 @@ impl<F: Fn(String)> Engine<F> {
         };
         let (name, link, paid) = (&to.name, to.link(), if to.metered { "paid " } else { "" });
         let shows = self.hosted_pictures(task);
-        if worker.background.is_some() && !(shows && self.background_origin()) {
+        let lists = self.gives_lists();
+        if worker.background.is_some() && !((shows || lists) && self.background_origin()) {
             return None;
         }
         let edits = if background_drive::multi_editor(&self.invocation) {
@@ -80,6 +81,7 @@ impl<F: Fn(String)> Engine<F> {
             String::new()
         };
         let ask = match worker.mode {
+            Mode::Act | Mode::Guide if lists => self.hosted_lists(task, what, before)?,
             Mode::Act if worker.background.is_some() => format!(
                 "Allow {name} to plan this {what}{link} in one background window? Up to {MAX_TURNS} {paid}requests may \
                  send the task{before}, the last {HISTORY} actions and a picture of each window you approve, even if \

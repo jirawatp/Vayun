@@ -6,7 +6,7 @@
 //! request runs. The calling thread does all the work, one request at a time.
 use super::{
     request::{Cancel, Clock, Request},
-    wire::{self, Call, Code, Effect, Failure, Frame, Method, Refused, Result},
+    wire::{self, Call, Code, Effect, Failure, Frame, Method, Permits, Refused, Result},
 };
 use serde_json::{json, Value};
 use std::{
@@ -31,9 +31,9 @@ pub(super) trait Runtime {
     fn abandon(&mut self);
 }
 
-/// Starts the session once `hello` names its input permission. The arguments
-/// are the session token and the permission.
-type Start<R> = Box<dyn FnOnce(String, bool) -> Result<R>>;
+/// Starts the session once `hello` says what it may do. The first argument is
+/// the session token.
+type Start<R> = Box<dyn FnOnce(String, Permits) -> Result<R>>;
 
 const REMEMBERED: usize = 64;
 /// Larger replies hold pixels. They are not kept: a repeated request for one
@@ -70,7 +70,7 @@ struct Gate {
 }
 
 enum Job {
-    Hello(bool),
+    Hello(Permits),
     Call(Call, Request),
 }
 
@@ -122,7 +122,7 @@ impl<W: Write> Host<W> {
         match wire::parse(line) {
             Err(Refused::Stream) => return false,
             Err(Refused::Reply(id, failure)) => self.refuse(id, failure),
-            Ok(Frame::Hello { global_input_allowed }) => self.hello(global_input_allowed),
+            Ok(Frame::Hello(permits)) => self.hello(permits),
             Ok(Frame::Cancel { session, id }) => {
                 let gate = lock(&self.gate);
                 if gate.hello != Hello::Done || session != self.session {
@@ -140,7 +140,7 @@ impl<W: Write> Host<W> {
         true
     }
 
-    fn hello(&self, global_input_allowed: bool) {
+    fn hello(&self, permits: Permits) {
         let mut gate = lock(&self.gate);
         if gate.hello != Hello::Waiting {
             drop(gate);
@@ -151,7 +151,7 @@ impl<W: Write> Host<W> {
         }
         gate.hello = Hello::Starting;
         if let Some(jobs) = &gate.jobs {
-            let _ = jobs.send(Job::Hello(global_input_allowed));
+            let _ = jobs.send(Job::Hello(permits));
         }
     }
 
@@ -267,7 +267,7 @@ pub(super) fn run<R: Runtime>(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
     clock: Arc<dyn Clock>,
-    capabilities: &[&str],
+    capabilities: impl Fn(Permits) -> Vec<&'static str>,
     start: Start<R>,
     opened: impl FnOnce(Stop),
     closed: impl FnOnce() + Send + 'static,
@@ -298,11 +298,16 @@ pub(super) fn run<R: Runtime>(
         .map_err(|_| Failure::new(Code::ExecutionFailed, "no thread for the request pipe"))?;
     let ending = host.clone();
     opened(Box::new(move || ending.stop()));
-    work(&host, &queue, capabilities, start);
+    work(&host, &queue, &capabilities, start);
     Ok(())
 }
 
-fn work<W: Write, R: Runtime>(host: &Host<W>, queue: &Receiver<Job>, capabilities: &[&str], start: Start<R>) {
+fn work<W: Write, R: Runtime>(
+    host: &Host<W>,
+    queue: &Receiver<Job>,
+    capabilities: &dyn Fn(Permits) -> Vec<&'static str>,
+    start: Start<R>,
+) {
     let mut start = Some(start);
     let mut runtime: Option<R> = None;
     loop {
@@ -312,16 +317,20 @@ fn work<W: Write, R: Runtime>(host: &Host<W>, queue: &Receiver<Job>, capabilitie
             None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match next {
-            Ok(Job::Hello(allowed)) => {
+            Ok(Job::Hello(permits)) => {
                 let Some(start) = start.take() else { continue };
                 let session = host.session.clone();
-                let started = catch_unwind(AssertUnwindSafe(|| start(session, allowed))).unwrap_or(Err(BROKEN));
+                let started = catch_unwind(AssertUnwindSafe(|| start(session, permits))).unwrap_or(Err(BROKEN));
                 match started {
                     Ok(started) => {
                         runtime = Some(started);
                         lock(&host.gate).hello = Hello::Done;
-                        let hello = json!({"platform": "windows", "globalInputAllowed": allowed,
-                            "maxTimeoutMs": wire::MAX_TIMEOUT_MS, "capabilities": capabilities});
+                        let mut hello = json!({"platform": "windows", "globalInputAllowed": permits.global_input,
+                            "maxTimeoutMs": wire::MAX_TIMEOUT_MS, "capabilities": capabilities(permits)});
+                        // Only a client that asked for it knows this field.
+                        if permits.pixels_only {
+                            hello["pixelsOnly"] = true.into();
+                        }
                         host.write(&wire::reply(&host.session, 0, Ok(hello)));
                     }
                     Err(failure) => host.refuse(0, failure),
@@ -495,9 +504,12 @@ mod tests {
                     Input(lines, Vec::new(), wait),
                     Output(tx, Vec::new()),
                     Arc::new(System),
-                    &["cancel"],
-                    Box::new(move |_, allowed| {
-                        let _ = events.send(Seen::Started(allowed));
+                    |permits| match permits.pixels_only {
+                        true => vec!["cancel"],
+                        false => vec!["cancel", "elements"],
+                    },
+                    Box::new(move |_, permits| {
+                        let _ = events.send(Seen::Started(permits.global_input));
                         refused.map_or(
                             Ok(Fake {
                                 seen: events,
@@ -584,7 +596,8 @@ mod tests {
         let hello = client.reply();
         assert_eq!(
             hello["result"],
-            json!({"platform":"windows","globalInputAllowed":false,"maxTimeoutMs":120000,"capabilities":["cancel"]})
+            json!({"platform":"windows","globalInputAllowed":false,"maxTimeoutMs":120000,
+                "capabilities":["cancel","elements"]})
         );
         assert_eq!(client.seen(), Seen::Started(false));
         client.raw(br#"{"version":6,"id":0,"method":"hello","params":{"globalInputAllowed":true}}"#);
@@ -598,6 +611,19 @@ mod tests {
             Client::ready().session,
             "each process has its own token"
         );
+    }
+
+    #[test]
+    fn a_session_for_pixels_only_is_offered_less_and_says_so() {
+        let client = Client::start();
+        client.raw(br#"{"version":6,"id":0,"method":"hello","params":{"globalInputAllowed":true,"pixelsOnly":true}}"#);
+        assert_eq!(
+            client.reply()["result"],
+            json!({"platform":"windows","globalInputAllowed":true,"maxTimeoutMs":120000,
+                "capabilities":["cancel"],"pixelsOnly":true})
+        );
+        client.raw(br#"{"version":6,"id":0,"method":"hello","params":{"globalInputAllowed":true}}"#);
+        assert_eq!(client.code(0), "invalid_request", "it cannot be undone later");
     }
 
     #[test]
@@ -778,7 +804,7 @@ mod tests {
                 Input(lines, Vec::new(), mpsc::channel().0),
                 Stuck(tx, blocked),
                 Arc::new(System),
-                &[],
+                |_| Vec::new(),
                 Box::new(|_, _| Err(Failure::stale("no"))),
                 |_| {},
                 move || {

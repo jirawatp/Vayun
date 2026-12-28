@@ -295,7 +295,13 @@ fn the_driver_ends_with_its_pipe_and_says_nothing_else() {
     let mut driver = Raw::start(DRIVER);
     let hello = driver.hello();
     assert_eq!(hello["result"]["platform"], "windows");
-    assert_eq!(hello["result"]["capabilities"], json!(capabilities()));
+    let mut permits = Permits {
+        global_input: false,
+        pixels_only: false,
+    };
+    assert_eq!(hello["result"]["capabilities"], json!(capabilities(permits)));
+    permits.pixels_only = true;
+    assert_ne!(hello["result"]["capabilities"], json!(capabilities(permits)));
     drop(driver.child.stdin.take());
     assert!(driver.gone());
     assert_eq!(driver.code(), Some(0));
