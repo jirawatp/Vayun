@@ -810,6 +810,11 @@ impl Session {
         self.phase == Phase::Ready && self.speaking && self.has_audio && self.brief.accepts(picture)
     }
 
+    /// [`Self::accepts`] for the running task's picture.
+    pub fn accepts_frame(&self) -> bool {
+        self.accepts(Picture::Task)
+    }
+
     /// One JPEG with the sentence being said. One that may not go now, or is no JPEG or too large, changes nothing.
     pub fn picture(&mut self, picture: Picture, jpeg: &[u8]) -> Steps {
         self.ready()?;

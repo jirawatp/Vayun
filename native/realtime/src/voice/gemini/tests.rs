@@ -746,3 +746,28 @@ fn speech_with_no_words_is_not_no_speech() {
     let steps = session.receive(&done()).unwrap();
     assert_eq!(told(&steps), ["usage", "done"]);
 }
+
+#[test]
+fn one_picture_a_sentence_and_only_with_screen_consent() {
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    for screen in [false, true] {
+        let running = TaskView {
+            running: true,
+            ..TaskView::default()
+        };
+        let setup = Setup {
+            task: Some(running),
+            ..settings()
+        };
+        let (mut session, _) = Session::open(Consent { screen, ..ON }, setup).unwrap();
+        session.setup(&json!({"setupComplete": {}})).unwrap();
+        session.speech_start().unwrap();
+        assert!(!session.accepts_frame(), "only alongside speech");
+        session.audio(&[1; 640]).unwrap();
+        assert_eq!(session.accepts_frame(), screen);
+        assert_eq!(session.frame(&jpeg).unwrap().len(), usize::from(screen));
+        assert!(!session.accepts_frame() && session.frame(&jpeg).unwrap().is_empty());
+        session.close();
+        assert_eq!(session.frame(&jpeg), Err(Fault::Closed));
+    }
+}
