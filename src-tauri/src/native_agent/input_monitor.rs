@@ -23,6 +23,9 @@ enum Phase {
 // transport. The latter can check input even while waiting for driver I/O.
 thread_local! {
     static PHASE: Cell<Phase> = const { Cell::new(Phase::Off) };
+    // Whether the approved step under way may have sent input. Set just before
+    // the driver can act and cleared only when its writer refused to.
+    static SENT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(all(windows, not(test)))]
@@ -102,12 +105,33 @@ pub(super) fn before_dispatch() -> Result<(), &'static str> {
     Ok(())
 }
 
+pub(super) fn begin_step() {
+    SENT.set(false);
+}
+
+/// In doubt the answer is yes.
+pub(super) fn may_have_sent() -> bool {
+    SENT.get()
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn dispatching() {
+    SENT.set(true);
+}
+
+/// The last check before the driver refused, so nothing reached it.
+#[cfg(any(windows, test))]
+pub(super) fn withheld() {
+    SENT.set(false);
+}
+
 /// Start the own-input interval immediately before execute. Preparation and
 /// cleanup stay monitored. The driver's own guard still checks the target
 /// and input counter when the command reaches its writer.
 #[cfg(any(windows, test))]
 pub(super) fn dispatch_sent(pointer: bool) -> Result<(), &'static str> {
     before_dispatch()?;
+    dispatching();
     if let Phase::Armed(prior) = PHASE.get() {
         let stationary = if pointer {
             None
@@ -115,6 +139,7 @@ pub(super) fn dispatch_sent(pointer: bool) -> Result<(), &'static str> {
             Some(at)
         } else {
             PHASE.set(Phase::Interrupted);
+            withheld();
             return Err("Pointer position unavailable.");
         };
         PHASE.set(Phase::Dispatch { prior, stationary });
@@ -183,9 +208,11 @@ impl Monitor {
             engine.retire_driver();
         }
         let now = Instant::now();
+        let adrift = engine.adrift();
         engine.expire_approval(now);
         engine.advance_plan(now);
         engine.advance_demo(now);
+        engine.settle_after_poll(adrift);
     }
 
     pub(super) fn accept(&mut self, engine: &mut Engine<impl Fn(String)>, message: Message) {

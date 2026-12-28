@@ -7,6 +7,8 @@ mod first_look;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) use first_look::current_window;
 mod guide;
+mod hold;
+pub(super) use hold::Resumed;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod lookup;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -89,6 +91,7 @@ pub(super) struct Planner {
     conversation: Conversation,
     deadline: Instant,
     remaining: usize,
+    held: hold::Held,
 }
 
 enum Request {
@@ -330,6 +333,7 @@ impl Planner {
             conversation,
             deadline: Instant::now() + TASK_TIME,
             remaining: MAX_TURNS,
+            held: Default::default(),
         })
     }
 
@@ -373,19 +377,10 @@ impl Planner {
         Ok(())
     }
 
-    // Only change an execution plan at an unexecuted proposal. A display-only
-    // request has no actions or desktop history and needs fresh consent.
+    // The change waits for its own consent. `resume` then keeps every step
+    // that ran and replaces a proposal that did not with a fresh read.
     pub(super) fn editable(&mut self) -> Option<(&mut String, Option<&Recap>)> {
         self.check_budget().ok()?;
-        if self.background
-            || self.conversation.private_app.is_some()
-            || !matches!(self.destination, Destination::Local(_))
-        {
-            return None;
-        }
-        if !self.dry && !self.conversation.history.back().is_some_and(unexecuted) {
-            return None;
-        }
         Some((&mut self.conversation.goal, self.conversation.previous.as_deref()))
     }
 
@@ -473,6 +468,7 @@ impl Planner {
         send: impl AsyncFnOnce(&Client, &Destination, Request, &AtomicBool) -> Result<Turn, &'static str>,
     ) -> Result<Turn, &'static str> {
         let remaining = std::mem::take(&mut self.remaining);
+        (self.held.before, self.held.sent, self.held.begun) = (remaining, false, None);
         let budget = self.deadline.saturating_duration_since(Instant::now()).min(TURN_TIME);
         if self.batch.is_some() {
             return Err(INVALID);
@@ -619,6 +615,7 @@ impl Planner {
         };
         #[cfg(all(windows, feature = "native-runtime"))]
         let body = if lookup { lookup::prepare(body)? } else { body };
+        self.held.sent = true;
         let turn = match &self.destination {
             #[cfg(all(windows, feature = "native-runtime"))]
             Destination::Realtime => realtime::ask(body, cancelled, budget)?,

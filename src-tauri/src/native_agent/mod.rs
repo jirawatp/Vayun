@@ -17,6 +17,7 @@ pub(crate) use desktop::synthetic_observation;
 pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
+mod holds;
 mod input_monitor;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod locator;
@@ -235,7 +236,8 @@ pub(crate) struct Backend {
     locating: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     planner_locator: bool,
-    token: Arc<AtomicBool>,
+    // Holds the flag of the work under way, and who holds the task.
+    token: Arc<holds::Controls>,
     closed: Arc<AtomicBool>,
 }
 
@@ -420,6 +422,9 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let is_classic = classic.is_some();
+        let controls = Arc::new(holds::Controls::default());
+        controls.connect(tx.clone());
+        let shared = controls.clone();
         let mut config = classic.or(handoff).unwrap_or_else(|| original.clone());
         config
             .env
@@ -428,6 +433,7 @@ impl Backend {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 let mut engine = session::Engine::with_sink(config, emit);
+                engine.controls = shared;
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
                     engine.voice = session;
@@ -480,14 +486,20 @@ impl Backend {
             locating: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             planner_locator,
-            token: Arc::new(AtomicBool::new(false)),
+            token: controls,
             closed,
         })
     }
 
+    /// For a voice worker of this task worker, never for a remote client.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn control(&self) -> holds::TaskControl {
+        holds::TaskControl::new(self.token.clone())
+    }
+
     fn shutdown(&mut self) {
         self.closed.store(true, Ordering::Release);
-        self.token.store(true, Ordering::Release);
+        self.token.close();
         #[cfg(all(windows, feature = "native-runtime"))]
         if let Some(voice) = self.voice.take() {
             voice.shutdown();
@@ -516,7 +528,7 @@ impl AgentBackend for Backend {
         if self
             .voice
             .as_ref()
-            .is_some_and(|voice| voice.intercept(&command, &mut self.token))
+            .is_some_and(|voice| voice.intercept(&command, &mut self.token.token()))
         {
             return Ok(());
         }
@@ -528,8 +540,7 @@ impl AgentBackend for Backend {
             // A new admission must revoke a previously approved one-shot
             // lookup even if this worker is still hashing or computing.
             if self.locating {
-                self.token.store(true, Ordering::Release);
-                self.token = Arc::new(AtomicBool::new(false));
+                self.token.revoke();
             }
             // Also revoke the first approved local-model answer if a
             // search is proposed during a normal opt-in bar request.
@@ -551,8 +562,7 @@ impl AgentBackend for Backend {
             || (matches!(kind, Some("stop" | "pause")) && !stale)
             || matches!(kind, Some("private_mode" | "set_mode" | "input_settings"))
         {
-            self.token.store(true, Ordering::Release);
-            self.token = Arc::new(AtomicBool::new(false));
+            self.token.revoke();
         }
         if self
             .tx
@@ -560,7 +570,7 @@ impl AgentBackend for Backend {
             .ok_or(io::ErrorKind::BrokenPipe)?
             .try_send(Message {
                 command,
-                cancelled: self.token.clone(),
+                cancelled: self.token.token().clone(),
             })
             .is_err()
         {

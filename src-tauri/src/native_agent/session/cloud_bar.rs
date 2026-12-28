@@ -59,7 +59,7 @@ impl<F: Fn(String)> Engine<F> {
             .any(|flag| matches!(flag.as_str(), "--cloud-bar" | "--realtime-bar"))
     }
 
-    fn direct_hosted(&self) -> bool {
+    pub(super) fn direct_hosted(&self) -> bool {
         self.cloud.is_some()
             && self.local_bar.is_some()
             && !self.dry_handoff

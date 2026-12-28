@@ -289,7 +289,14 @@ impl Agent {
         }
         #[cfg(all(windows, feature = "native-runtime"))]
         if admission.cloud_turn != CloudTurn::Other && kind == "follow_up" {
-            if command["steer"] == true {
+            let steer = command["steer"] == true;
+            // The bar may change its own running turn. Its worker asks again
+            // before the changed text goes to the paid model.
+            let plain = ["previous_request", "previous_summary"]
+                .iter()
+                .all(|key| command.get(*key).is_none());
+            let live = !idle && !remote && !admission.stop_sent && admission.cloud_turn == CloudTurn::Bar;
+            if steer && !(live && plain) {
                 admission.pending_mode = None;
                 drop(admission);
                 if let Some(task) = command["task"].as_str() {
@@ -299,7 +306,7 @@ impl Agent {
                 }
                 return;
             }
-            if !idle {
+            if !idle && !steer {
                 return;
             }
         }
@@ -1362,6 +1369,14 @@ mod handoff_tests {
         agent.send(&steer.to_string());
         assert_eq!(events.try_recv().unwrap()["state"], "not_taken");
         assert!(agent.is_busy() && commands.try_recv().is_err());
+        // The bar may change its own running turn. Nobody else may.
+        let change = json!({"dir":"command","type":"follow_up","task":"current","text":"Read Mail",
+            "steer":true,"ui":["confirm_picture"]});
+        agent.send_remote(&change.to_string());
+        assert_eq!(events.try_recv().unwrap()["state"], "not_taken");
+        agent.send(&change.to_string());
+        assert_eq!(commands.try_recv().unwrap(), change);
+        assert!(events.try_recv().is_err());
         ended();
         for mode in [
             r#"{"dir":"command","type":"set_mode","mode":"act","extra":true}"#,

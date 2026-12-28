@@ -311,7 +311,8 @@ fn extended_background_wire_uses_the_png_and_requires_a_verification_read() {
         let mut p = Planner::new(&extended(), GOAL).unwrap();
         p.enable_bar_plans();
         assert_eq!(p.batch_capacity(MAX_TURNS), 0);
-        assert!(p.editable().is_none());
+        // A change is possible here too, after its own question.
+        assert!(p.editable().is_some());
         let read = wire(&mut p, None, None, json!({"action":read_image()})).unwrap();
         assert!(matches!(read, Turn::Action(a) if a == read_image()));
         let proposed = wire(&mut p, Some(LABEL), Some(image("Notes")), json!({"action":action})).unwrap();

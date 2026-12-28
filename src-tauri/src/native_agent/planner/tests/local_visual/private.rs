@@ -77,7 +77,8 @@ fn private_rejects_other_apps_before_history_even_with_an_approved_frame() {
     let mut planner = Planner::new(&spec(), GOAL).unwrap();
     let read = json!({"action":{"version":1,"app":"Notes","kind":"read"}});
     assert!(matches!(wire(&mut planner, None, None, read), Ok(Turn::Action(_))));
-    assert!(planner.editable().is_none());
+    // A change may alter the goal, never the app.
+    assert!(planner.editable().is_some());
     assert!(matches!(
         wire(&mut planner, Some(LABEL), Some(image("Notes")), other),
         Err(INVALID)

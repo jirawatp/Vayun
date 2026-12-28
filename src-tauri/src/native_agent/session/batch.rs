@@ -56,14 +56,16 @@ impl<F: Fn(String)> Engine<F> {
     pub(in crate::native_agent) fn plan_timeout(&self) -> Option<Duration> {
         let (until, owner) = self.task.as_ref()?.plan_delay()?;
         // A queued control owns a latched token. Do not spin on a past deadline.
-        (!owner.load(Ordering::Acquire)).then(|| until.saturating_duration_since(Instant::now()))
+        // While someone holds the task, letting go wakes the worker.
+        (!owner.load(Ordering::Acquire) && self.controls.free())
+            .then(|| until.saturating_duration_since(Instant::now()))
     }
 
     pub(in crate::native_agent) fn advance_plan(&mut self, now: Instant) {
         let Some((until, owner)) = self.task.as_ref().and_then(Task::plan_delay) else {
             return;
         };
-        if now < until || owner.load(Ordering::Acquire) {
+        if now < until || owner.load(Ordering::Acquire) || !self.controls.free() {
             return;
         }
         let owner = owner.clone();

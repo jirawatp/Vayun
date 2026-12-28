@@ -823,23 +823,23 @@ checks still apply. [Offline comparison](../qa/windows-runtime/notes.md).
 
 ### Changing a local instruction
 
-The Windows bar can now revise an active Dry run, Guide or Act task
-on the corresponding local worker. Send a typed change while paused
-or waiting for a decision. An accepted correction replaces the pending
-prompt and clears the last observation. If paused, it stays paused.
-Review the new disclosure in the panel before allowing the local model
-to use the change. It names the destination and identifies any recap
-and recent actions. For visual Act or the single suggestion
-preview, replacing a discarded proposal needs a separately approved
-fresh window read. A text-only Dry run asks to send the revised text. Old answers cannot approve it.
+The Windows bar can revise an active Dry run, Guide or Act task on its own
+worker at any moment, also with a cloud model, in one background window
+or in the selected Private app. A change that comes while the model works
+cuts that request. The request still counts, and its answer is dropped. An
+accepted correction replaces the pending prompt and clears the last
+observation. If paused, the task stays paused. Review the new question in
+the panel: it shows the change in full and names the model, the destination,
+any recap and the recent actions. After you allow it, a visual or text Act
+needs a separately approved fresh window read before the next step. Old
+answers cannot approve it.
 
 The original request plus up to eight corrections and any prior recap
 must fit in 4,096 UTF-8 bytes. A running planner keeps its original
 deadline, remaining calls and action history. The bar reports the change
 as read only after a successful model reply. A late or unsupported
-change cannot start another worker. An interruption with uncertain
-input stops or pauses the original work for review. This feature is
-limited to local overlay tasks. It does not change Drive or Handoff.
+change cannot start another worker. It does not change Drive or Handoff,
+and an MCP client cannot send one.
 
 ### Local overlay follow-ups
 
@@ -1446,9 +1446,11 @@ Cloud Handoff without the preview flag and unsupported Handoff modes
 still use the previous backend. The local and cloud text planners
 ask for model consent and separate desktop approvals. Pausing revokes
 a pending proposal. Resume asks for consent again or a fresh read of
-the same app. An interruption with no safe checkpoint ends the task.
-An attempted change of goal during a task is declined. The user can
-review the existing task before resuming or stop and submit a new one.
+the same app. A pause while the model works drops that request, which
+still counts, and Resume asks before another one. A single look, a search
+with captured pixels and an edit of a background text box that were under
+way end the task, because their one permission is used up.
+A changed goal needs its own approval, as described above.
 These two text planners see captions, so they cannot assess visual completion.
 See [the local checks](../qa/status-handoff/README.md),
 [cloud preflight and startup measurements](../qa/cold-cloud/README.md)

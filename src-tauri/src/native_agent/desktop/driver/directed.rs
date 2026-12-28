@@ -8,7 +8,7 @@ use super::super::{
 use super::{
     background::{self, Target},
     check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Image, Instant, Path, Result, Value, WriteGuard,
-    BLOCKED, MAX_DIMENSION, UNKNOWN,
+    MAX_DIMENSION, UNKNOWN,
 };
 
 mod gesture;
@@ -630,7 +630,13 @@ impl Driver {
             input_monitor::before_dispatch()
         };
         let result = (|| {
-            typing::send(&editor, input, recheck)?;
+            input_monitor::dispatching();
+            typing::send(&editor, input, recheck).inspect_err(|reason| {
+                // Any other reason comes before its first message.
+                if *reason != UNKNOWN {
+                    input_monitor::withheld();
+                }
+            })?;
             // No input retry, even if this following frame cannot be read.
             let after = (|| {
                 recheck()?;
@@ -688,6 +694,7 @@ impl Driver {
         };
         // Leave hands-off monitoring armed through this operation's single
         // guarded dispatch, cleanup and the verification read.
+        input_monitor::dispatching();
         let reply = self
             .call(
                 "execute",
@@ -695,7 +702,7 @@ impl Driver {
                 Some(WriteGuard::Directed(submission)),
                 cancel,
             )
-            .map_err(|reason| if reason == BLOCKED { BLOCKED } else { UNKNOWN })?;
+            .map_err(super::outcome)?;
         let result = (|| {
             self.finish(operation, cancel)?;
             if !offer.confirmed(&reply, &target) {
@@ -731,7 +738,10 @@ fn every_dispatch_requires_its_exact_read_origin_and_pin() {
             assert_eq!(same_origin(requested, proof, None), valid && !needs_pin);
             for pinned in profiles {
                 let pin = Some((pinned, identity));
-                assert_eq!(same_origin(requested, proof, pin), valid && needs_pin && issued == pinned);
+                assert_eq!(
+                    same_origin(requested, proof, pin),
+                    valid && needs_pin && issued == pinned
+                );
             }
             for other in [("Mail", 11, 22), ("Notes", 12, 22), ("Notes", 11, 23)] {
                 assert!(!same_origin(requested, proof, Some((issued, other))));

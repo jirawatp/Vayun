@@ -8,6 +8,7 @@ mod demo_drive;
 mod dry;
 mod expiry;
 mod follow_up;
+mod hold;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -48,6 +49,7 @@ fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
 use super::{
     background_drive,
     desktop::Desktop,
+    holds::{Controls, Holder, Release},
     input_monitor,
     planner::{Planner, Recap, Turn},
     private_drive,
@@ -57,7 +59,7 @@ use crate::mcp_native::{action, scrub::Scrubber, DRY, GUIDE};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const CAUTION: &str = "Potentially sensitive action. ";
@@ -122,6 +124,7 @@ enum Approval {
 struct Prompt {
     id: String,
     kind: Approval,
+    question: String,
     issued: Instant,
 }
 
@@ -151,6 +154,16 @@ struct Task {
     review: Option<Box<review::Review>>,
     seen: HashSet<String>,
     paused: bool,
+    /// The hold the overlay was told about. Only `paused` drops a question.
+    held: Option<Holder>,
+    deferred: Option<Box<hold::Deferred>>,
+    /// Said before the next question to use the model.
+    cut_note: Option<String>,
+    /// Why the last step did not run, said before the next one.
+    refused: Option<&'static str>,
+    refusals: u8,
+    /// A change said aloud that the overlay has yet to send back.
+    spoken: Option<(String, mpsc::SyncSender<bool>)>,
     waiting: Option<Prompt>,
     observation: Option<(String, Instant)>,
 }
@@ -169,6 +182,12 @@ impl Task {
             review: None,
             seen: HashSet::new(),
             paused: false,
+            held: None,
+            deferred: None,
+            cut_note: None,
+            refused: None,
+            refusals: 0,
+            spoken: None,
             waiting: None,
             observation: None,
         }
@@ -270,6 +289,7 @@ pub(super) struct Engine<F> {
     private: bool,
     task: Option<Task>,
     desktop: Option<Desktop>,
+    pub(super) controls: Arc<Controls>,
     scrubber: std::sync::LazyLock<Scrubber>,
     emit: F,
     mode: String,
@@ -336,6 +356,7 @@ impl<F: Fn(String)> Engine<F> {
             background_read,
             private,
             desktop: None,
+            controls: Default::default(),
             task: None,
             scrubber: std::sync::LazyLock::new(Scrubber::new),
             emit,
@@ -378,58 +399,10 @@ impl<F: Fn(String)> Engine<F> {
                     || self.preview_only()
                     || self.scoped_drive
                     || self.background_read)
-                    && !task.paused
+                    // Hands take over a pause that voice asked for.
+                    && (!task.paused || task.held == Some(Holder::Voice))
                     && (answering || task.waiting.is_none())
             })
-    }
-
-    pub(super) fn pause_for_input(&mut self) {
-        if self.watching_input(true) {
-            if let Some(mut task) = self.task.take() {
-                if self.pause(
-                    &mut task,
-                    "Paused: you used the mouse or keyboard, or input could not be checked.",
-                ) {
-                    self.task = Some(task);
-                }
-            }
-        }
-    }
-
-    fn pause(&mut self, task: &mut Task, reason: &str) -> bool {
-        if task.locating() {
-            self.end(task, INTERRUPTED);
-            return false;
-        }
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if self.policy_image() {
-            self.close_policy();
-            self.end(task, INTERRUPTED);
-            return false;
-        }
-        if task.paused && !task.drive() {
-            return true;
-        }
-        // A delayed read is still unexecuted. Discard the timer and queue
-        // just as for an unanswered prompt. Resume needs a fresh read.
-        if task.planning()
-            && task.waiting.is_none()
-            && task.plan_delay().is_none()
-            && !(self.dry_plan() && task.steps == 0)
-        {
-            self.end(task, INTERRUPTED);
-            return false;
-        }
-        if let Route::Script { next, delay, .. } = &mut task.route {
-            *delay = None;
-            if task.waiting.is_some() {
-                *next = next.saturating_sub(1);
-            }
-        }
-        self.clear(task, "not_run", INTERRUPTED);
-        task.paused = true;
-        self.event(task, "paused", json!({"reason":reason,"resumable":true}));
-        true
     }
 
     fn preview_only(&self) -> bool {
@@ -774,10 +747,18 @@ impl<F: Fn(String)> Engine<F> {
                 self.reply(Some(&id), outcome, note, vec![]);
             }
         }
+        let deferred = match task.deferred.take().map(|work| *work) {
+            Some(hold::Deferred::Ask(prompt)) => Some(prompt),
+            Some(hold::Deferred::Step(msg)) => {
+                self.reply(field(&msg, "id", 256), outcome, note, vec![]);
+                None
+            }
+            _ => None,
+        };
         if let Some(Prompt {
             kind: Approval::Operation(op),
             ..
-        }) = task.waiting.take()
+        }) = task.waiting.take().or(deferred)
         {
             self.reply(op.id.as_deref(), outcome, note, vec![]);
         }
@@ -801,7 +782,13 @@ impl<F: Fn(String)> Engine<F> {
         self.event(task, "done", json!({"summary":clean,"steps":task.steps}));
     }
 
-    fn confirmation(&mut self, task: &mut Task, kind: Approval, question: String) -> bool {
+    fn confirmation(&mut self, task: &mut Task, kind: Approval, mut question: String) -> bool {
+        if let (Approval::Model, Some(note)) = (&kind, &task.cut_note) {
+            question.insert_str(0, note);
+        }
+        if let (Approval::Operation(_), Some(reason)) = (&kind, task.refused.take()) {
+            question = format!("The last step did not run: {reason} {question}");
+        }
         let mut random = [0u8; 16];
         if getrandom::fill(&mut random).is_err() {
             if let Approval::Operation(op) = kind {
@@ -841,8 +828,20 @@ impl<F: Fn(String)> Engine<F> {
             "native"
         };
         let id = format!("{prefix}-{:032x}", u128::from_le_bytes(random));
-        let mut fields = json!({"id":id,"question":question,"allow":"Allow"});
-        if let Approval::Operation(op) = &kind {
+        let mut prompt = Prompt {
+            id,
+            kind,
+            question,
+            issued: Instant::now(),
+        };
+        let words = self.words_may_leave().then_some(prompt.question.as_str());
+        if !self.controls.ask(&prompt.id, prompt.kind.about(), words) {
+            // Someone holds the task. Ask when they let go of it.
+            prompt.id.clear();
+            return self.held_back(task, hold::Deferred::Ask(prompt));
+        }
+        let mut fields = json!({"id":prompt.id,"question":prompt.question,"allow":"Allow"});
+        if let Approval::Operation(op) = &prompt.kind {
             if self.ui_demo_confirm_all.is_some() && matches!(task.route, Route::Script { .. }) {
                 // The overlay uses the exact title and verb of the fixed demo script.
                 fields["question"] = json!(format!("{}?", op.title));
@@ -852,11 +851,7 @@ impl<F: Fn(String)> Engine<F> {
                 fields["step_id"] = json!(step);
             }
         }
-        task.waiting = Some(Prompt {
-            id,
-            kind,
-            issued: Instant::now(),
-        });
+        task.waiting = Some(prompt);
         self.event(task, "confirm", fields);
         true
     }
@@ -916,6 +911,17 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn accept(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
+        // A device frame or a wake of the listener decides nothing.
+        let adrift = self.adrift() && msg["dir"] == "command" && msg["type"] != "voice_pcm";
+        if hold::wake(&msg) {
+            self.control(cancelled);
+        } else {
+            self.command(msg, cancelled);
+        }
+        self.settle(adrift, cancelled);
+    }
+
+    fn command(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
         if self.text_handoff && self.revoke_text_command(&msg) {
             return;
         }
@@ -1003,19 +1009,19 @@ impl<F: Fn(String)> Engine<F> {
             self.task = Some(task);
             return;
         }
-        if kind == "resume" && task.paused {
-            if let Some(reason) = task.review.as_ref().and_then(|review| review.blocked(Instant::now())) {
-                self.event(&task, "paused", json!({"reason":reason,"resumable":true}));
-                self.task = Some(task);
-                return;
-            }
-        }
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.policy_image() {
             let keep = self.policy_command(&mut task, &msg, cancelled);
             if keep {
                 self.task = Some(task);
             }
+            return;
+        }
+        if kind == "follow_up" && msg["steer"] == true && task.drive() {
+            // The MCP client drives. A change typed here has nobody to read it.
+            task.tell_voice(&msg["text"], false);
+            self.event(&task, "steer", json!({"state":"not_taken"}));
+            self.task = Some(task);
             return;
         }
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -1061,36 +1067,11 @@ impl<F: Fn(String)> Engine<F> {
                 false
             }
             "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, msg, cancelled),
-            "resume" if task.paused && (task.changes.needs_consent() || self.dry_plan()) => {
-                task.paused = false;
-                self.simple(&task, "resumed");
-                self.consent(&mut task)
-            }
-            "resume" if task.paused => {
-                // A fresh read is the only proposal allowed after a pause.
-                // Never retain an approval or repeat the proposed input.
-                let read = match &mut task.route {
-                    Route::Model(planner) => match planner.reobserve() {
-                        Ok(data) => Some(data),
-                        Err(reason) => {
-                            self.end(&mut task, reason);
-                            return;
-                        }
-                    },
-                    _ => None,
-                };
-                task.paused = false;
-                self.simple(&task, "resumed");
-                if task.drive() {
-                    self.simple(&task, "thinking");
-                    true
-                } else if self.fake {
-                    self.script(&mut task, cancelled)
-                } else if let Some(data) = read {
-                    self.offer(&mut task, None, None, data, cancelled)
-                } else {
-                    self.consent(&mut task)
-                }
+            "resume" if task.paused => self.resume(&mut task, cancelled),
+            // The person ends the hold of speaking. `settle` then goes on.
+            "resume" => {
+                self.controls.resume(Release::Button);
+                true
             }
             "input_settings" | "private_mode" | "set_mode"
                 if (task.planning() || (kind == "input_settings" && !task.drive()))
@@ -1123,6 +1104,17 @@ impl<F: Fn(String)> Engine<F> {
                 let allow = msg["allow"] == true
                     && prompt.issued.elapsed() < expiry::LIFETIME
                     && !cancelled.load(Ordering::Acquire);
+                if self.yes_is_void(allow) {
+                    self.held_back(&mut task, hold::Deferred::Ask(prompt));
+                    self.task = Some(task);
+                    return;
+                }
+                if allow && matches!(prompt.kind, Approval::Model) {
+                    task.cut_note = None;
+                    if let Route::Model(planner) = &mut task.route {
+                        planner.ask_agreed();
+                    }
+                }
                 match prompt.kind {
                     Approval::Model
                         if allow
@@ -1130,6 +1122,9 @@ impl<F: Fn(String)> Engine<F> {
                             && matches!(task.route, Route::Model(_)) =>
                     {
                         self.review_change(&mut task, cancelled)
+                    }
+                    Approval::Model if allow && matches!(task.route, Route::Model(_)) => {
+                        self.asked_again(&mut task, cancelled)
                     }
                     Approval::Model if allow => {
                         task.changes.consented();
@@ -1392,6 +1387,9 @@ impl<F: Fn(String)> Engine<F> {
     // The overlay shows each simulated operation for one second. Use the
     // existing mailbox timeout, so controls never wait behind a sleeping step.
     pub(super) fn demo_timeout(&self) -> Option<Duration> {
+        if !self.controls.free() {
+            return None;
+        }
         if let Route::DemoDrive(demo) = &self.task.as_ref()?.route {
             return demo.timeout();
         }
@@ -1406,6 +1404,9 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn advance_demo(&mut self, now: Instant) {
+        if !self.controls.free() {
+            return;
+        }
         let Some(task) = self.task.as_mut() else { return };
         if let Route::DemoDrive(demo) = &mut task.route {
             if let Some((id, text)) = demo.result(now) {
@@ -1435,6 +1436,9 @@ impl<F: Fn(String)> Engine<F> {
     fn script(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         if cancelled.load(Ordering::Acquire) {
             return true;
+        }
+        if !self.controls.free() {
+            return self.held_back(task, hold::Deferred::Script);
         }
         let Route::Script { next, completed, .. } = &mut task.route else {
             return false;
@@ -1481,6 +1485,14 @@ impl<F: Fn(String)> Engine<F> {
         image: Option<super::desktop::WindowImage>,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
+        if interrupted(cancelled) {
+            // Not sent, so not counted. The control that cut it comes next.
+            return true;
+        }
+        if !self.controls.free() {
+            let feedback = feedback.map(str::to_owned);
+            return self.held_back(task, hold::Deferred::Plan { feedback, image });
+        }
         if self.text_handoff && (!self.text_task(task) || image.is_some() || !input_monitor::armed()) {
             self.end(task, INTERRUPTED);
             return false;
@@ -1546,7 +1558,7 @@ impl<F: Fn(String)> Engine<F> {
 
     fn planned(&mut self, task: &mut Task, next: Result<Turn, &'static str>, cancelled: &Arc<AtomicBool>) -> bool {
         if interrupted(cancelled) {
-            return true;
+            return self.cut_off(task);
         }
         if next.is_ok() {
             self.read_changes(task);
@@ -1598,7 +1610,13 @@ impl<F: Fn(String)> Engine<F> {
 
     fn step(&mut self, task: &mut Task, msg: &Value, cancelled: &Arc<AtomicBool>) -> bool {
         let Some(id) = field(msg, "id", 256) else { return true };
-        if !task.drive() || task.simulating() || task.paused || task.waiting.is_some() || interrupted(cancelled) {
+        if !task.drive()
+            || task.simulating()
+            || task.paused
+            || task.waiting.is_some()
+            || task.deferred.is_some()
+            || interrupted(cancelled)
+        {
             self.reply(
                 Some(id),
                 "not_run",
@@ -1606,6 +1624,10 @@ impl<F: Fn(String)> Engine<F> {
                 vec![],
             );
             return true;
+        }
+        if !self.controls.free() {
+            // Its id counts once it is looked at, after the hold.
+            return self.held_back(task, hold::Deferred::Step(msg.clone()));
         }
         if task.seen.len() >= LIMIT || !task.seen.insert(id.to_string()) {
             self.reply(Some(id), "not_run", "Duplicate step or task limit reached.", vec![]);
@@ -1817,7 +1839,7 @@ impl<F: Fn(String)> Engine<F> {
             && (task.mode == "act" || self.preview_only())
             && !Self::fresh(task, data["app"].as_str().unwrap_or(""))
         {
-            return self.refuse(task, id.as_deref(), EXPIRED);
+            return self.not_sent(task, id.as_deref(), EXPIRED, cancelled);
         }
         let directed =
             self.background_planner() || (self.background_read && background_drive::directed(&self.invocation));
@@ -1827,18 +1849,18 @@ impl<F: Fn(String)> Engine<F> {
                     d.directed_target(&data, background_drive::profile(&self.invocation).ok_or(RESTRICTED)?)
                 }) {
                     Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
-                    Err(reason) => return self.refuse(task, id.as_deref(), reason),
+                    Err(reason) => return self.not_sent(task, id.as_deref(), reason, cancelled),
                 }
             } else if data.get("element").is_some() {
                 match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| d.target(&data)) {
                     Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
-                    Err(reason) => return self.refuse(task, id.as_deref(), reason),
+                    Err(reason) => return self.not_sent(task, id.as_deref(), reason, cancelled),
                 }
             } else {
                 (String::new(), false)
             };
         if interrupted(cancelled) {
-            return self.refuse(task, id.as_deref(), INTERRUPTED);
+            return self.cut_short(task, id.as_deref(), cancelled, INTERRUPTED);
         }
         let target = data["app"].as_str().unwrap_or("foreground window");
         if !read && self.preview_only() {
@@ -2009,15 +2031,18 @@ impl<F: Fn(String)> Engine<F> {
                 .as_ref()
                 .is_some_and(|flag| !input_monitor::armed() || flag.load(Ordering::Acquire))
         {
-            return self.refuse(task, id, INTERRUPTED);
+            return self.cut_short(task, id, cancelled, INTERRUPTED);
         }
         if let Route::Model(planner) = &task.route {
             if let Err(reason) = planner.check_budget() {
                 return self.refuse(task, id, reason);
             }
         }
-        if !self.fake && !read && (self.preview_only() || task.mode != "act" || !Self::fresh(task, target)) {
+        if !self.fake && !read && (self.preview_only() || task.mode != "act") {
             return self.refuse(task, id, EXPIRED);
+        }
+        if !self.fake && !read && !Self::fresh(task, target) {
+            return self.not_sent(task, id, EXPIRED, cancelled);
         }
         // Enforce the background planner's one-edit promise again at the
         // dispatch boundary. A failed or interrupted edit may be partial.
@@ -2045,7 +2070,7 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         if interrupted(cancelled) {
-            return self.refuse(task, id, INTERRUPTED);
+            return self.cut_short(task, id, cancelled, INTERRUPTED);
         }
         let guide = self.local_guide(task);
         if guide || self.text_handoff || self.visual() || self.cloud_bar() || self.text_act() {
@@ -2060,10 +2085,11 @@ impl<F: Fn(String)> Engine<F> {
             // the named foreground window and recheck all evidence for inputs.
             if !self.background_planner() {
                 if let Err(reason) = Desktop::wait_for_bar(cancelled) {
-                    return self.refuse(task, id, reason);
+                    return self.not_sent(task, id, reason, cancelled);
                 }
             }
         }
+        input_monitor::begin_step();
         if self.visual() {
             if task.checking_plan() {
                 if !self.bar_plans(task) || id.is_some() || op.stream.is_some() {
@@ -2095,12 +2121,15 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 let (caption, image) = match observed {
                     Ok(result) => result,
-                    Err(reason) => return self.refuse(task, id, reason),
+                    Err(reason) => return self.not_sent(task, id, reason, cancelled),
                 };
                 task.observation = Some((target.to_owned(), Instant::now()));
                 self.simple(task, "thinking");
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
             }
+        }
+        if let Route::Model(planner) = &mut task.route {
+            planner.begin_step(&op.data);
         }
         let result = if self.background_planner() {
             let Some(driver) = self.desktop.as_mut() else {
@@ -2154,12 +2183,16 @@ impl<F: Fn(String)> Engine<F> {
         }
         let mut content = match result {
             Ok(content) => content,
+            Err(reason) if !input_monitor::may_have_sent() => return self.not_sent(task, id, reason, cancelled),
             Err(reason) => {
                 self.reply(id, "failed", reason, vec![]);
                 self.end(task, reason);
                 return false;
             }
         };
+        if !read {
+            task.refusals = 0;
+        }
         let mut feedback = String::new();
         for block in &mut content {
             if let Some(text) = block["text"].as_str() {
@@ -2207,9 +2240,15 @@ impl<F: Fn(String)> Engine<F> {
     fn interrupted_result(&mut self, task: &mut Task, id: Option<&str>) -> bool {
         // Dispatch may already have happened. Never report success or replay it.
         self.reply(id, "failed", INTERRUPTED, vec![]);
-        if task.drive() {
-            self.invalidate(task);
+        let keep = match &task.route {
+            // Part of an edit may be in the box, and there is no second one.
+            Route::Model(planner) => !planner.editing(),
+            _ => task.drive(),
+        };
+        if keep {
             // The monitor or queued control command owns the next transition.
+            // A planner remembers the step as uncertain and looks again first.
+            self.invalidate(task);
             true
         } else {
             self.end(task, INTERRUPTED);

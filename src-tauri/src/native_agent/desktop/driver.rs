@@ -27,6 +27,15 @@ pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
 const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
+// Only the pipe writer's own checks, before it writes, say BLOCKED.
+fn outcome(reason: &'static str) -> &'static str {
+    if reason == BLOCKED {
+        super::super::input_monitor::withheld();
+        BLOCKED
+    } else {
+        UNKNOWN
+    }
+}
 const BLOCKED: &str = "Window, focus or input state changed before dispatch. No input was sent.";
 const MAX_LINE: usize = 12 * 1024 * 1024;
 const TIMEOUT_MS: u64 = 6_000;
@@ -1040,7 +1049,7 @@ impl Driver {
         }
         let reply = self
             .call("execute", params, Some(WriteGuard::Foreground(guard)), cancel)
-            .map_err(|reason| if reason == BLOCKED { BLOCKED } else { UNKNOWN })?;
+            .map_err(outcome)?;
         // An RPC can succeed even if the driver declined or only partially
         // dispatched the input. Never absorb user input during cleanup.
         let dispatched = confirmed(&reply, &target);

@@ -325,6 +325,22 @@ aggregate timestamp. Simultaneous human and automated keystrokes during
 dispatch cannot always be distinguished. No additional endpoint, permission
 or persistent user file is introduced by this worker.
 
+A pause, a touch or a change can cut a model request of this worker. Vayun
+cannot tell whether the service had received it, so the request counts
+towards the limit of 16 and its late answer is dropped. Resume never sends
+it again by itself: Vayun asks for a new look at the window, or, when no
+window was read yet, asks again to send the same data and says how many
+requests are left. If a step could have sent input when it was cut, the model
+is told not to repeat it. If a step was refused before any input, the model
+gets the reason in fixed words and may propose a new read, at most three
+times in a row.
+
+A change you type or say while a bar task runs is shown in full in a new
+question that names the model. It reaches the model only after you allow it,
+together with the task and the recent steps named there. This now also
+covers a cloud model, and tasks in one background window or in the selected
+Private app. An MCP client cannot change a running task this way.
+
 The manual [Windows check](../qa/foreground/README.md) uses an isolated
 temporary profile under `build/`. Its test window records its own geometry,
 initial cursor position, focus and event counters there. It compares
