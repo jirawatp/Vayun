@@ -29,6 +29,19 @@ describe("guide ink", () => {
     expect(root.querySelector("[data-part=ink-label]")?.textContent).toBe("1 · Click here");
   });
 
+  it("turns the screen pixels of an agent that follows along into the page's own", () => {
+    const before = window.devicePixelRatio;
+    Object.defineProperty(window, "devicePixelRatio", { value: 1.5, configurable: true });
+    try {
+      show(state([...started("guide"), mark, { ...mark, shape: "box", x: 1632, y: 442.5, w: 174, h: 84, next: "guide-1" } as OverlayInput]));
+      const ink = root.querySelector("[data-part=ink]") as HTMLElement;
+      expect([ink.style.left, ink.style.top, ink.style.width, ink.style.height]).toEqual(["1088px", "295px", "116px", "56px"]);
+      expect(ink.dataset["shape"]).toBe("box");
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { value: before, configurable: true });
+    }
+  });
+
   it("puts the label under the mark when there is room", () => {
     show(state([...started("guide"), mark]));
     const label = root.querySelector("[data-part=ink-label]") as HTMLElement;

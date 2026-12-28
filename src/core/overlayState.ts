@@ -43,6 +43,9 @@ export interface GuideMark {
   w: number;
   h: number;
   label: string;
+  /** Set while the agent follows along: what an answer says the step is done with. Its place is in screen pixels. */
+  next?: string;
+  acted?: true;
 }
 
 /** The pill is one steady line; the panel shows the whole task and takes a follow-up. */
@@ -553,8 +556,28 @@ function nextGuide(state: OverlayState): OverlayState {
 }
 
 function addGuide(state: OverlayState, mark: GuideMark): OverlayState {
+  if (mark.next !== undefined && state.guides[mark.n - 1] !== undefined) return followGuide(state, mark);
   const guides = [...state.guides, mark];
   return { ...state, phase: "guiding", guides, guide: guides[state.guideIndex] ?? mark };
+}
+
+/**
+ * The agent follows along: the mark takes the place of the one its step had, so an old circle goes, and the list goes
+ * on when the person did the step. It never goes back to a step the person has left.
+ */
+function followGuide(state: OverlayState, mark: GuideMark): OverlayState {
+  const at = mark.n - 1;
+  const guides = state.guides.map((shown, index) => (index === at ? mark : shown));
+  const guideIndex = mark.acted === true ? Math.max(state.guideIndex, at) : state.guideIndex;
+  // A hold keeps the screen as it is until "resumed".
+  const phase = state.phase === "paused" ? state.phase : "guiding";
+  const next = { ...state, phase, guides, guideIndex, guide: guides[guideIndex] ?? mark } satisfies OverlayState;
+  return mark.acted === true && guideIndex === at ? nextGuide(next) : next;
+}
+
+/** The id that tells the agent the person is done with the step on screen; none once it has stopped following along. */
+export function guideAnswer(state: OverlayState): string | null {
+  return state.phase === "guiding" && state.message === "" ? state.guide?.next ?? null : null;
 }
 
 function finish(state: OverlayState, summary: string): OverlayState {

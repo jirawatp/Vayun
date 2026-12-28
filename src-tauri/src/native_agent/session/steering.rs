@@ -116,6 +116,8 @@ impl<F: Fn(String)> Engine<F> {
             );
         }
         self.clear(task, "not_run", INTERRUPTED);
+        // The list was for the task as it was.
+        task.walk = None;
         self.event(task, "steer", json!({"state":"taken"}));
         task.paused || self.consent(task)
     }

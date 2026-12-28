@@ -10,7 +10,8 @@ impl Task {
         let issued = self.waiting.as_ref()?.issued;
         let until = issued.checked_add(LIFETIME).unwrap_or(issued);
         Some(match &self.route {
-            Route::Model(planner) => until.min(planner.deadline()),
+            // A finished guide needs no more of the model's time.
+            Route::Model(planner) if self.walk.is_none() => until.min(planner.deadline()),
             #[cfg(all(windows, feature = "native-runtime"))]
             Route::Locator(Some(limit)) => until.min(*limit),
             _ => until,
@@ -38,6 +39,12 @@ impl<F: Fn(String)> Engine<F> {
             self.simple(&task, "thinking");
             self.clear(&mut task, "not_run", "Approval was skipped or expired.");
             self.task = Some(task);
+            return;
+        }
+        if task.walk.is_some() {
+            // The guide itself is done. Without an answer nothing looks.
+            task.waiting = None;
+            self.end_walk(&mut task);
             return;
         }
         #[cfg(all(windows, feature = "native-runtime"))]

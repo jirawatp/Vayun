@@ -123,7 +123,8 @@ In this package the following restrictions apply.
 - The local bar can offer text-only foreground Act, Guide preview and Dry.
   Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
   input has a separate confirmation. Local Guide can display up to 16
-  suggestions after one approved caption. It cannot send input.
+  suggestions after one approved caption, and circle the next control after
+  a separate question. It cannot send input.
   The experimental cloud Handoff flag remains off by default.
   The [Private visual and Classic options](#private-visual-tasks-and-classic-on-windows)
   also require a fresh local request. Their restrictions are independent.
@@ -980,7 +981,15 @@ list of 1 to 16 suggestions. Only the same app can receive suggestions.
 The validator checks the entire list before displaying it. Click targets
 use a fixed vocabulary of common English and Thai control names. Other
 suggestions use generic labels. Captions cannot establish a control's
-position. The bar draws no marks and the user performs all the steps.
+position, so the list itself has no marks. If it names a control, the
+bar asks once more whether Vayun may follow along in that app for up to
+five minutes. It then looks at the window on this PC, circles the next
+control and goes to the next step when the user clicks in the circle.
+The circle needs the exact name as one label of its own, once in the
+window, on the main screen. A window that another one covers is not
+read, so an entry of an open classic menu gets no circle. **Next** in the
+bar is there for every step, and is the only way past one without a named
+control. The user still performs all the steps.
 A new task or follow-up needs fresh consent. Classic, MCP Guide, Dry
 and Act keep their own policies.
 

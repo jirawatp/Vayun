@@ -55,8 +55,40 @@ fn last_input() -> Option<u32> {
     None
 }
 
+#[cfg(all(not(windows), not(test)))]
+fn cursor() -> Option<[i32; 2]> {
+    None
+}
+
+/// The mouse button used since the last look at it, right or not. The flags of
+/// Windows say so of a click that is already over. No key is looked at.
+#[cfg(all(windows, not(test)))]
+fn pressed() -> Option<bool> {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+        WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON},
+    };
+    // SAFETY: the queries take a value and return one.
+    let (left, right, swapped) = unsafe {
+        (
+            GetAsyncKeyState(i32::from(VK_LBUTTON)) != 0,
+            GetAsyncKeyState(i32::from(VK_RBUTTON)) != 0,
+            GetSystemMetrics(SM_SWAPBUTTON) != 0,
+        )
+    };
+    // They name the button under the finger, not what it means.
+    (left || right).then_some(right != swapped)
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn pressed() -> Option<bool> {
+    None
+}
+
 #[cfg(test)]
-use tests::{cursor, last_input};
+pub(super) use tests::act;
+#[cfg(test)]
+use tests::{cursor, last_input, pressed};
 
 fn arm(active: bool) {
     if !active {
@@ -188,6 +220,61 @@ pub(super) fn after_dispatch(success: bool) {
     }
 }
 
+/// What the person did since the last look at their hands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Act {
+    Nothing,
+    Moved,
+    Pressed {
+        at: [i32; 2],
+        right: bool,
+    },
+    /// A key, the wheel, or something that cannot be told.
+    Other,
+}
+
+/// Follows the person through a guide, which sends no input. All of it is theirs.
+pub(super) struct Hands {
+    tick: Option<u32>,
+    at: Option<[i32; 2]>,
+}
+
+impl Hands {
+    pub(super) fn now() -> Self {
+        // A press from before is not one of the steps.
+        let _ = pressed();
+        Self {
+            tick: last_input(),
+            at: cursor(),
+        }
+    }
+
+    pub(super) fn acted(&mut self) -> Act {
+        let press = pressed();
+        let now = Self {
+            tick: last_input(),
+            at: cursor(),
+        };
+        let before = std::mem::replace(self, now);
+        match (press, self.at) {
+            (Some(right), Some(at)) => Act::Pressed { at, right },
+            (None, Some(_)) if self.tick.is_some() && self.tick == before.tick => Act::Nothing,
+            (None, Some(_)) if self.tick.is_some() && self.at != before.at => Act::Moved,
+            _ => Act::Other,
+        }
+    }
+}
+
+/// One look while the person is free to work. `None` if they did anything
+/// meanwhile: what the look found may have moved.
+pub(super) fn undisturbed<T>(look: impl FnOnce() -> T) -> Option<T> {
+    let tick = last_input()?;
+    PHASE.set(Phase::Armed(tick));
+    let found = look();
+    PHASE.set(Phase::Off);
+    (last_input() == Some(tick)).then_some(found)
+}
+
 pub(super) struct Monitor {
     enabled: bool,
     last_command: Instant,
@@ -229,13 +316,19 @@ impl Monitor {
     // wake once at the approval deadline without watching the user's input.
     fn activity_timeout(&self, engine: &Engine<impl Fn(String)>) -> Option<Duration> {
         let active = self.watch(engine, false);
-        let wake = if engine.has_driver() {
+        // A guide that follows along asks for its own wake below.
+        let wake = if engine.walking() {
+            None
+        } else if engine.has_driver() {
             let idle = RETIRE.saturating_sub(self.last_command.elapsed());
             Some(if active { POLL.min(idle) } else { idle })
         } else {
             active.then_some(POLL).or_else(|| engine.demo_timeout())
         };
-        wake.into_iter().chain(engine.plan_timeout()).min()
+        wake.into_iter()
+            .chain(engine.plan_timeout())
+            .chain(engine.walk_timeout())
+            .min()
     }
 
     pub(super) fn poll(&self, engine: &mut Engine<impl Fn(String)>) {
@@ -243,7 +336,8 @@ impl Monitor {
             engine.pause_for_input();
             arm(false);
         }
-        if engine.has_driver() && self.last_command.elapsed() >= RETIRE {
+        // A guide that follows along looks again without a command.
+        if engine.has_driver() && !engine.walking() && self.last_command.elapsed() >= RETIRE {
             engine.retire_driver();
         }
         let now = Instant::now();
@@ -251,6 +345,7 @@ impl Monitor {
         engine.expire_approval(now);
         engine.advance_plan(now);
         engine.advance_demo(now);
+        engine.advance_walk(now);
         engine.settle_after_poll(adrift);
     }
 
@@ -294,6 +389,18 @@ mod tests {
     thread_local! {
         static INPUT: Cell<Option<u32>> = const { Cell::new(Some(123)) };
         static POSITION: Cell<Option<[i32; 2]>> = const { Cell::new(Some([1, 2])) };
+        static PRESS: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+
+    /// What the person does next, for the tests of a guide.
+    pub(in crate::native_agent) fn act(at: [i32; 2], press: Option<bool>) {
+        INPUT.set(INPUT.get().map(|tick| tick.wrapping_add(1)));
+        POSITION.set(Some(at));
+        PRESS.set(press);
+    }
+
+    pub(super) fn pressed() -> Option<bool> {
+        PRESS.take()
     }
 
     pub(super) fn last_input() -> Option<u32> {
@@ -354,6 +461,53 @@ mod tests {
         after_dispatch(true);
         assert!(interrupted());
         arm(false);
+    }
+
+    #[test]
+    fn a_guide_tells_a_press_from_a_move_and_doubts_the_rest() {
+        reset();
+        let mut hands = Hands::now();
+        assert_eq!(hands.acted(), Act::Nothing);
+        act([5, 5], None);
+        assert_eq!(hands.acted(), Act::Moved);
+        assert_eq!(hands.acted(), Act::Nothing);
+        act([5, 5], None);
+        assert_eq!(hands.acted(), Act::Other, "a key or the wheel");
+        for right in [false, true] {
+            act([7, 7], Some(right));
+            assert_eq!(hands.acted(), Act::Pressed { at: [7, 7], right });
+        }
+        PRESS.set(Some(false));
+        POSITION.set(None);
+        assert_eq!(hands.acted(), Act::Other, "a press at no known place");
+        reset();
+        let mut hands = Hands::now();
+        INPUT.set(None);
+        for _ in 0..2 {
+            assert_eq!(hands.acted(), Act::Other, "no counter is never calm");
+        }
+        reset();
+        PRESS.set(Some(false));
+        assert_eq!(Hands::now().acted(), Act::Nothing, "an earlier press is no step");
+        arm(false);
+    }
+
+    #[test]
+    fn a_look_during_which_the_person_acted_finds_nothing() {
+        reset();
+        arm(false);
+        assert_eq!(undisturbed(|| (armed(), interrupted())), Some((true, false)));
+        assert!(!armed());
+        assert_eq!(undisturbed(|| act([9, 9], None)), None);
+        assert!(!armed() && !interrupted(), "a guide is not paused by it");
+        INPUT.set(None);
+        assert_eq!(undisturbed(|| panic!("no look without a counter")), None::<()>);
+        INPUT.set(Some(1));
+        assert_eq!(undisturbed(|| INPUT.set(None)), None);
+        LENIENT.set(true);
+        assert_eq!(undisturbed(|| act([9, 9], None)), None, "also with the pause off");
+        LENIENT.set(false);
+        assert!(!armed());
     }
 
     fn message(mut command: Value) -> Message {

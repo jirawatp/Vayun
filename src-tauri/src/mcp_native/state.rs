@@ -150,7 +150,8 @@ impl State {
             *view = View::new(task);
         }
         // A step already in flight can arrive after the person pauses the task.
-        if matches!(kind, "step" | "guide") {
+        // A guide with `next` is a step from the list again, with its place.
+        if kind == "step" || (kind == "guide" && event.get("next").is_none()) {
             if view.steps.len() < MAX_STEPS {
                 view.steps
                     .push(clean(&event["title"], scrub, MAX_TITLE_BYTES).unwrap_or_default());
@@ -329,6 +330,8 @@ mod tests {
         event["title"] = "Read /Users/Example/notes.txt".into();
         state.apply(&event, &scrub);
         assert!(!state.eligible("a"));
+        event["next"] = "guide-1".into();
+        state.apply(&event, &scrub);
         state.accepted("a");
         let mut question = progress("confirm");
         question["question"] = "Save?".into();

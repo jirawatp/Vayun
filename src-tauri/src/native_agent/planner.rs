@@ -7,6 +7,7 @@ mod first_look;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) use first_look::current_window;
 mod guide;
+pub(super) use guide::control as guided_control;
 mod hold;
 pub(super) use hold::Resumed;
 #[cfg(all(windows, feature = "native-runtime"))]

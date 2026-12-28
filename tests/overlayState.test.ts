@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adoptedRequest, canAllow, chosenIn, initialState, partsToSee, preferencesIn, reduce, takesSteering, type OverlayInput, type OverlayState, type Sharing } from "../src/core/overlayState";
+import { adoptedRequest, canAllow, chosenIn, guideAnswer, initialState, partsToSee, preferencesIn, reduce, takesSteering, type OverlayInput, type OverlayState, type Sharing } from "../src/core/overlayState";
 
 const run = (inputs: OverlayInput[], from: OverlayState = initialState({ micOn: true })): OverlayState =>
   inputs.reduce(reduce, from);
@@ -462,6 +462,57 @@ describe("guide mode", () => {
     const paused = run([mark(1, "Click Export, top right"), { type: "paused", task: "t1", reason: "Paused", resumable: true }], submitted("guide"));
     expect(paused.phase).toBe("paused");
     expect(reduce(paused, { type: "resumed", task: "t1" }).phase).toBe("guiding");
+  });
+});
+
+describe("a guide that follows along", () => {
+  const listed = (n: number) =>
+    ({ type: "guide", task: "t1", n, total: 3, title: `Step ${n}`, shape: "none", x: 0, y: 0, w: 0, h: 0, label: `Step ${n}` }) as const;
+  const followed = (n: number) => ({ ...listed(n), next: `guide-${n}` }) as const;
+  const found = (n: number, x: number) => ({ ...followed(n), shape: "box", x, y: 40, w: 60, h: 30 }) as const;
+  const acted = (n: number) => ({ ...followed(n), acted: true }) as const;
+  const list = (more: OverlayInput[] = []): OverlayState => run([listed(1), listed(2), listed(3), ...more], submitted("guide"));
+
+  it("puts a place on the step it is for, and takes it away again, without adding a step", () => {
+    const shown = list([followed(1), found(1, 300)]);
+    expect(shown).toMatchObject({ phase: "guiding", guide: { n: 1, shape: "box", x: 300 } });
+    expect(shown.guides).toHaveLength(3);
+    expect(reduce(shown, followed(1))).toMatchObject({ guide: { n: 1, shape: "none" } });
+  });
+
+  it("goes on when the person did the step, and ends after the last one", () => {
+    const second = list([found(1, 300), acted(1)]);
+    expect(second).toMatchObject({ phase: "guiding", guideIndex: 1, guide: { n: 2, shape: "none" } });
+    const ended = run([acted(2), acted(3)], second);
+    expect(ended).toMatchObject({ phase: "done", guide: null, message: "Guide finished" });
+    expect(reduce(ended, { type: "done", task: "t1", summary: "Late", steps: 1 })).toBe(ended);
+  });
+
+  it("never goes back to a step the person has left", () => {
+    const left = list([followed(1), { type: "ui/guideNext" }]);
+    for (const late of [found(1, 300), followed(1), acted(1)]) {
+      expect(reduce(left, late)).toMatchObject({ phase: "guiding", guideIndex: 1, guide: { n: 2 } });
+    }
+  });
+
+  it("does not leave a pause when an old place goes", () => {
+    const paused = list([found(1, 300), { type: "paused", task: "t1", reason: "Holding…", resumable: true }, followed(1)]);
+    expect(paused.phase).toBe("paused");
+    expect(reduce(paused, { type: "resumed", task: "t1" })).toMatchObject({ phase: "guiding", guide: { n: 1, shape: "none" } });
+  });
+
+  it("comes back to the list after its question, whatever the answer", () => {
+    const asked = list([{ type: "confirm", task: "t1", id: "c1", question: "Follow along?", allow: "Allow" }]);
+    const answered = run([{ type: "ui/answer", allow: false }, followed(1)], asked);
+    expect(answered).toMatchObject({ phase: "guiding", guide: { n: 1, title: "Step 1" } });
+    expect(reduce(answered, { type: "done", task: "t1", summary: "Suggestions only.", steps: 1 })).toMatchObject({ phase: "guiding", message: "Suggestions only." });
+  });
+
+  it("answers for a step only while the agent follows along", () => {
+    expect(guideAnswer(list())).toBeNull();
+    expect(guideAnswer(list([followed(1)]))).toBe("guide-1");
+    expect(guideAnswer(list([followed(1), { type: "done", task: "t1", summary: "Done", steps: 1 }]))).toBeNull();
+    expect(guideAnswer(list([followed(1), { type: "paused", task: "t1", reason: "Paused", resumable: true }]))).toBeNull();
   });
 });
 

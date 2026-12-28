@@ -268,6 +268,18 @@ Guide can send one approved caption to the selected local model to
 prepare up to 16 display-only suggestions. This route sends no pixels
 or OCR to the model and cannot type or click for the user.
 
+When a suggestion names a common control, Vayun asks whether it may
+follow along. Without a yes only the list is shown. With one, for up to
+five minutes, Vayun takes pictures of that app's window while it is in
+front and reads their text with Windows on this PC. It looks for the
+next control, draws a circle around it, and watches where the pointer is
+and whether a mouse button was pressed to see when you click there. It
+does not read which keys you press. The pictures, their text and the
+places stay in memory, are dropped after each look and are not sent to
+the model, to another program or to a file. A circle goes when the
+window, your input or 15 seconds may have made its place wrong. Pause
+ends the looking, and going on asks again. No input is sent.
+
 A foreground visual plan can compare a small region of two separately
 approved OCR frames in memory. Only the RGB pixels within 12 pixels of
 the verified point on each axis are retained between checks. The region

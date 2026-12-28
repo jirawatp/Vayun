@@ -69,6 +69,26 @@ fn title(step: &Value) -> Option<String> {
     Some(label.to_owned())
 }
 
+/// The control that a title from above names, and whether the right button
+/// goes with it. The words come from the fixed list, never from the screen.
+pub(in crate::native_agent) fn control(title: &str) -> Option<(&'static str, bool)> {
+    let verbs = [
+        ("Click ", false),
+        ("Double-click ", false),
+        ("Right-click ", true),
+        ("คลิกขวาที่", true),
+        ("ดับเบิลคลิก", false),
+        ("คลิก", false),
+    ];
+    let (name, right) = verbs
+        .into_iter()
+        .find_map(|(verb, right)| title.strip_prefix(verb).map(|name| (name, right)))?;
+    controls!()
+        .split('|')
+        .find(|control| *control == name)
+        .map(|control| (control, right))
+}
+
 pub(super) fn decode(content: &str, app: &str) -> Option<Turn> {
     if content.len() > 4096 || !valid_name(app) || !line(app, 256) || app.contains(['/', '\\']) {
         return None;
@@ -122,6 +142,26 @@ mod tests {
         for name in controls!().split('|') {
             assert!(!name.is_empty());
             assert!(draft(json!({"app":"Notes","guide":[{"kind":"click","target":name}]})).is_some());
+        }
+    }
+
+    #[test]
+    fn the_control_of_a_step_is_read_back_from_its_title() {
+        for name in controls!().split('|') {
+            for (kind, right) in [("click", false), ("double_click", false), ("right_click", true)] {
+                let titles = draft(json!({"app":"Notes","guide":[{"kind":kind,"target":name}]})).unwrap();
+                assert_eq!(control(&titles[0]), Some((name, right)));
+            }
+        }
+        let others = draft(json!({"app":"Notes","guide":[
+            {"kind":"click"},{"kind":"right_click"},{"kind":"review"},{"kind":"type"},{"kind":"key"},
+            {"kind":"drag"},{"kind":"scroll","direction":"up"}
+        ]}));
+        for title in others.unwrap() {
+            assert_eq!(control(&title), None);
+        }
+        for title in ["Click Allow", "Click File ", "File", "click File", ""] {
+            assert_eq!(control(title), None);
         }
     }
 

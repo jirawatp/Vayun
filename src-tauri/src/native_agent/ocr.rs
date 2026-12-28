@@ -169,6 +169,15 @@ fn label(text: &[u16], remaining: &mut usize) -> Result<String> {
 /// Text and [left, top, width, height] in source image pixels. Do not
 /// silently truncate a frame. An incomplete set could hide a duplicate.
 pub(super) fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
+    Ok(scan(png, size, false)?.into_iter().flatten().collect())
+}
+
+/// The same reading with a place for each word. A menu bar is one line.
+pub(super) fn words(png: &[u8], size: [u32; 2]) -> Result<Vec<Vec<Line>>> {
+    scan(png, size, true)
+}
+
+fn scan(png: &[u8], size: [u32; 2], split: bool) -> Result<Vec<Vec<Line>>> {
     validate(png, size)?;
     let until = Instant::now() + Duration::from_secs(2);
     // SAFETY: runs on the native agent's worker. If it is already in a
@@ -201,8 +210,19 @@ pub(super) fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
         let words = native(line.Words())?;
         let len = native(words.Size())?;
         budget = budget.checked_sub(len).ok_or(INVALID)?;
-        let rects = (0..len).map(|i| native(native(words.GetAt(i))?.BoundingRect()));
-        output.push((text, bounds(rects, size)?));
+        let rect = |i: u32| native(native(words.GetAt(i))?.BoundingRect());
+        if !split {
+            output.push(vec![(text, bounds((0..len).map(rect), size)?)]);
+            continue;
+        }
+        // The line above was counted. Its words are the same text again.
+        let mut again = raw.len().saturating_mul(3);
+        let mut row = Vec::with_capacity(len as usize);
+        for i in 0..len {
+            let word = native(native(words.GetAt(i))?.Text())?;
+            row.push((label(&word, &mut again)?, bounds(std::iter::once(rect(i)), size)?));
+        }
+        output.push(row);
     }
     if Instant::now() >= until {
         return Err(TIMEOUT);
@@ -287,5 +307,14 @@ pub(crate) mod tests {
         let png = STANDARD.decode(SAMPLE).unwrap();
         let found = lines(&png, [182, 68]).unwrap();
         assert!(found.iter().any(|(text, _)| text.trim().eq_ignore_ascii_case("OPEN")));
+    }
+
+    #[test]
+    #[ignore = "requires an installed Windows English OCR language pack, synthetic pixels only"]
+    fn a_synthetic_word_has_a_place_of_its_own() {
+        let png = STANDARD.decode(SAMPLE).unwrap();
+        let found = words(&png, [182, 68]).unwrap();
+        let open = |(text, [x, y, w, h]): &Line| text.eq_ignore_ascii_case("OPEN") && x + w <= 182 && y + h <= 68;
+        assert!(found.iter().flatten().any(open));
     }
 }

@@ -67,6 +67,7 @@ impl Task {
             && self.waiting.is_none()
             && self.deferred.is_none()
             && self.plan_delay().is_none()
+            && !self.walking()
     }
 
     /// Voice waits for the fate of the change it heard.
@@ -99,6 +100,7 @@ impl Approval {
             #[cfg(all(windows, feature = "native-runtime"))]
             Self::Policy(_) => QuestionKind::Share,
             Self::Model => QuestionKind::Share,
+            Self::Walk => QuestionKind::Read,
             Self::Operation(op) if matches!(op.data["kind"].as_str(), Some(READ | LIST)) => QuestionKind::Read,
             Self::Operation(_) => QuestionKind::Input,
         }
@@ -158,6 +160,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         // Discard the question, a delayed read and its timer. Resume needs a
         // fresh read. A request under way was cut and counted before this.
+        self.rest_walk(task);
         if !(task.paused && once) {
             self.clear(task, "not_run", INTERRUPTED);
             task.deferred = question.map(|prompt| Box::new(Deferred::Ask(prompt)));
@@ -176,6 +179,12 @@ impl<F: Fn(String)> Engine<F> {
             return true;
         }
         let asks = task.changes.needs_consent() || self.dry_plan() || task.deferred.is_some();
+        if task.walk.is_some() && !task.changes.needs_consent() && task.deferred.is_none() {
+            self.controls.resume(Release::Button);
+            (task.paused, task.held) = (false, None);
+            self.simple(task, "resumed");
+            return self.offer_walk(task);
+        }
         // A fresh read is the only proposal allowed after a pause.
         // Never retain an approval or repeat the proposed input.
         let next = match &mut task.route {
@@ -426,7 +435,9 @@ impl<F: Fn(String)> Engine<F> {
     fn release(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         // The window may have changed during a long sentence. A model then
         // gets a new look, which is asked for, and never an old image.
-        let old = task.observation.as_ref().is_some_and(|(_, at)| at.elapsed() >= FRESH);
+        // The list of a guide needs no window. It looks for itself later.
+        let old = task.walk.is_none() && task.observation.as_ref().is_some_and(|(_, at)| at.elapsed() >= FRESH);
+        task.walk_on(cancelled);
         match task.deferred.take().map(|work| *work) {
             None => true,
             Some(Deferred::Plan { .. } | Deferred::Ask(_)) if old && matches!(task.route, Route::Model(_)) => {

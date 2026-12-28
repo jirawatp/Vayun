@@ -42,8 +42,8 @@ use windows_sys::Win32::{
             GetAncestor, GetClassNameW, GetClipCursor, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos,
             GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
             IsIconic, IsWindowVisible, WindowFromPhysicalPoint, ES_PASSWORD, ES_READONLY, GA_ROOT, GUITHREADINFO,
-            GWL_STYLE, GW_HWNDPREV, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-            SM_YVIRTUALSCREEN,
+            GWL_STYLE, GW_HWNDPREV, SM_CXDRAG, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYSCREEN,
+            SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
         },
     },
 };
@@ -183,6 +183,12 @@ fn frame(hwnd: HWND) -> Result<[i32; 4]> {
     Ok([rect.left, rect.top, rect.right, rect.bottom])
 }
 
+/// The size of the main screen, whose top left corner is the origin.
+pub(super) fn main_screen() -> [i32; 2] {
+    // SAFETY: both queries take a value and return one.
+    unsafe { [GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)] }
+}
+
 fn uncloaked(hwnd: HWND) -> Result<bool> {
     let mut flags = 0u32;
     // SAFETY: DWMWA_CLOAKED returns one DWORD.
@@ -309,6 +315,35 @@ impl Foreground {
             return Err("Foreground window identity, focus or geometry changed during the operation.");
         }
         Ok(())
+    }
+
+    /// For a circle drawn over the window, not for input: the same window is in
+    /// front, where it was, and nothing of another program covers the point.
+    /// Vayun's own circle does, and lets every click through.
+    pub(super) fn stands(&self, at: [i32; 2]) -> bool {
+        let hwnd = self.hwnd as HWND;
+        let (mut pid, mut above) = (0, 0);
+        // SAFETY: borrowed window identifiers that may no longer exist. Each
+        // query checks them, and the outputs are locals of the right type.
+        let same = unsafe {
+            let hit = WindowFromPhysicalPoint(POINT { x: at[0], y: at[1] });
+            GetForegroundWindow() == hwnd
+                && IsIconic(hwnd) == 0
+                && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid == self.pid
+                && !hit.is_null()
+                && (GetAncestor(hit, GA_ROOT) == hwnd
+                    || (GetWindowThreadProcessId(hit, &mut above) != 0 && above == std::process::id()))
+        };
+        if !same || bounds(hwnd) != Ok(self.rect) {
+            return false;
+        }
+        // Another page or document in the same window has another title.
+        let mut buf = [0u16; 4096];
+        // SAFETY: the buffer is a local, and its size is passed with it.
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        let title = usize::try_from(len).ok().and_then(|len| buf.get(..len));
+        title.is_some_and(|title| String::from_utf16_lossy(title) == self.title)
     }
 
     pub(super) fn check_geometry(&self, image: &Image) -> Result<()> {

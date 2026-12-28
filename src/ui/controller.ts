@@ -2,6 +2,7 @@ import {
   adoptedRequest,
   canAllow,
   canRunForReal,
+  guideAnswer,
   initialState,
   isRunning,
   reduce,
@@ -165,7 +166,7 @@ export class Controller {
       case "seen":
         return this.apply({ type: "ui/partSeen", id: intent.id, part: intent.part });
       case "guideNext":
-        return this.apply({ type: "ui/guideNext" });
+        return this.guideNext();
       case "setPreferences":
         return this.setPreferences(intent.chosen);
       case "dismiss":
@@ -517,6 +518,14 @@ export class Controller {
     if (allow && this.state.steering?.state === "sending") return;
     this.sendForTask((task) => ({ type: "answer", task, id: confirm.id, allow }));
     this.apply({ type: "ui/answer", allow });
+  }
+
+  /** The list moves on here at once. An agent that follows along hears that the step is done, also a step it cannot see. */
+  private guideNext(): void {
+    const { task } = this.state;
+    const id = guideAnswer(this.state);
+    this.apply({ type: "ui/guideNext" });
+    if (task !== null && id !== null) this.deps.transport.send({ type: "answer", task, id, allow: true });
   }
 
   /** Runs the task again as it was last asked: with the changes the agent read while it ran. */

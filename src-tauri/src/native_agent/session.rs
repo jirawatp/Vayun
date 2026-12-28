@@ -21,6 +21,7 @@ mod steering;
 mod text_handoff;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
+mod walk;
 
 #[test]
 fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
@@ -120,6 +121,8 @@ enum Approval {
     #[cfg(all(windows, feature = "native-runtime"))]
     Policy(String),
     Model,
+    /// Follow the person through the list of a guide.
+    Walk,
     Operation(Operation),
 }
 
@@ -163,6 +166,8 @@ struct Task {
     earlier: Option<Box<Earlier>>,
     /// The steps that ran, for a later request in the same conversation.
     did: Vec<String>,
+    /// The list of a guide that may follow along.
+    walk: Option<Box<walk::Walk>>,
     /// Said before the next question to use the model.
     cut_note: Option<String>,
     /// Why the last step did not run, said before the next one.
@@ -192,6 +197,7 @@ impl Task {
             deferred: None,
             earlier: None,
             did: Vec::new(),
+            walk: None,
             cut_note: None,
             refused: None,
             refusals: 0,
@@ -273,6 +279,8 @@ pub(super) struct Engine<F> {
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
     #[cfg(test)]
     window_answer: Option<WindowAnswer>,
+    #[cfg(test)]
+    eyes: Option<walk::Eyes>,
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -348,6 +356,8 @@ impl<F: Fn(String)> Engine<F> {
             dry_response: None,
             #[cfg(test)]
             window_answer: None,
+            #[cfg(test)]
+            eyes: None,
             captures: None,
             #[cfg(all(windows, feature = "native-runtime"))]
             voice: Default::default(),
@@ -416,6 +426,8 @@ impl<F: Fn(String)> Engine<F> {
                     || self.preview_only()
                     || self.scoped_drive
                     || self.background_read)
+                    // In a guide that follows along the person acts, not Vayun.
+                    && !task.walking()
                     // Hands take over a pause that voice asked for.
                     && (!task.paused || task.held == Some(Holder::Voice))
                     && (answering || task.waiting.is_none())
@@ -841,7 +853,11 @@ impl<F: Fn(String)> Engine<F> {
         {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
-        } else if self.background_read || self.visual() || question.starts_with(CAUTION) {
+        } else if self.background_read
+            || self.visual()
+            || matches!(kind, Approval::Walk)
+            || question.starts_with(CAUTION)
+        {
             // For local approval, read the full action below the warning
             // before a shortcut or the panel can grant permission.
             "native-visual"
@@ -1016,6 +1032,7 @@ impl<F: Fn(String)> Engine<F> {
                 if let Route::Model(planner) = &mut task.route {
                     planner.rebind_delay(cancelled);
                 }
+                task.walk_on(cancelled);
                 if let Route::Script {
                     delay: Some((_, owner)),
                     ..
@@ -1121,6 +1138,11 @@ impl<F: Fn(String)> Engine<F> {
             // The pending control owns this transition; keep the unexecuted
             // proposal until it can be revoked by pause/stop/settings.
             "answer" if !task.drive() && cancelled.load(Ordering::Acquire) => true,
+            // No question, so nothing is allowed by it: the person is done with
+            // a step of the list.
+            "answer" if task.walk.is_some() && msg["id"].as_str().is_some_and(|id| id.starts_with("guide-")) => {
+                self.step_done(&mut task, &msg)
+            }
             "answer" if !task.paused && task.waiting.as_ref().is_some_and(|p| msg["id"] == p.id) => {
                 let prompt = task.waiting.take().unwrap();
                 let allow = msg["allow"] == true
@@ -1184,6 +1206,8 @@ impl<F: Fn(String)> Engine<F> {
                     Approval::Current(pin) if allow => {
                         self.current_approved(&mut task, &msg, pin, prompt.issued, cancelled)
                     }
+                    Approval::Walk if allow => self.begin_walk(&mut task, cancelled),
+                    Approval::Walk => self.end_walk(&mut task),
                     Approval::Operation(op) if allow => self.execute(&mut task, op, cancelled),
                     Approval::Operation(op) if task.drive() => {
                         self.invalidate(&mut task);
@@ -1809,6 +1833,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         // Suggestions are display events only. No command is queued and
         // no step can become input on resume or a later mode change.
+        task.walk = self.walk(task, &steps);
         for title in steps {
             if interrupted(cancelled) {
                 self.end(task, INTERRUPTED);
@@ -1818,20 +1843,23 @@ impl<F: Fn(String)> Engine<F> {
         }
         if interrupted(cancelled) {
             self.end(task, INTERRUPTED);
+            false
+        } else if task.walk.is_some() {
+            self.offer_walk(task)
         } else {
-            self.done(task, "Suggestions only. No input was sent.");
+            self.end_walk(task)
         }
-        false
     }
 
     fn preview(&self, task: &mut Task, id: Option<&str>, title: &str) {
         if task.mode == "guide" {
             task.guided += 1;
             // OCR coordinates are image-relative. Never draw them as desktop coordinates.
+            let total = task.walk.as_ref().map_or(0, |walk| walk.count());
             self.event(
                 task,
                 "guide",
-                json!({"n":task.guided,"total":0,"title":title,"label":title,
+                json!({"n":task.guided,"total":total,"title":title,"label":title,
                 "shape":"none","x":0,"y":0,"w":0,"h":0}),
             );
         } else {
