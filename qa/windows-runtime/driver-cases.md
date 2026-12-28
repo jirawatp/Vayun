@@ -89,10 +89,13 @@ window. It pastes only into the window in front.
 ### Controls through UI Automation
 
 The app did not use this part of C#. The Rust driver has its own, smaller
-[`elements`](../../src-tauri/src/desktop_driver/elements/), and another change
-connects it to the app. Its rules are tested with stand-ins, because Wine has
-no working UI Automation. The hosted check reads a real program
-(`a_program_of_windows_lists_its_controls`\*).
+[`elements`](../../src-tauri/src/desktop_driver/elements/). Its rules are tested
+with stand-ins, because Wine has no working UI Automation. With a planted list
+[`controls.rs`](../../src-tauri/src/native_agent/desktop/driver/joined/controls.rs) and
+[`lists.rs`](../../src-tauri/src/native_agent/desktop/driver/joined/lists.rs)\*
+run the app against it. The hosted check also reads a real program
+(`a_program_of_windows_lists_its_controls`\*) and switches a checkbox of one by
+its number (`a_checkbox_of_a_covered_program_is_switched_by_its_number`\*).
 
 | Case in `IntentTests.cs` and the files beside it | Now |
 |---|---|
@@ -129,7 +132,11 @@ no working UI Automation. The hosted check reads a real program
 | `test_end_to_end.py`, Chinese text and a Chinese user folder | New: `other_letters_in_a_folder_a_program_and_a_title_arrive_whole`. The driver and a program both run from folders with Thai, Chinese and accented letters, and the title has them too |
 | `test_background_input.py` (5) | Test: `a_policy_asks_for_every_step_and_background_input_never_takes_over`, `background_input_is_opt_in_for_real_windows_tasks_only`, `background_tasks_follow_the_settings_and_never_take_the_real_mouse`, `private_steps_cannot_enumerate_escape_or_use_an_alias_even_in_preview`. Other systems keep the Python test |
 | `test_always_ask.py` (30), the agreement for repeated clicks | The watched button asks three times instead, for the model, for pictures of the screen and for a number of clicks within a time. Each answer counts once, and a pause or a new instruction ends it: `a_single_consent_cannot_be_extended_reused_or_recovered_after_interruption`, `watch_uses_three_one_time_consents_and_stops_at_the_limit`, `watch_cannot_reuse_other_routes_and_denial_or_interruption_discards_candidates`, `watch_proposal_needs_an_explicit_matching_goal_and_opt_in`. The side of the bar: the tests of `hands.rs` |
-| `test_watch_area.py` (about 90) | **Open.** Watching an area is not in the Windows build at this commit. The change that adds it has to bring these cases along. The Python tests still run on macOS and Linux |
+| `test_watch_area.py` (about 90), what ends a run | New: `whatever_changes_ends_the_run_and_nothing_more_is_clicked`\*, `a_pause_or_the_persons_hands_stop_it_at_every_check`, `a_change_around_or_over_the_area_stops_it`, `new_words_in_the_area_stop_it_and_counters_do_not`, `three_clicks_without_effect_end_it`, `a_target_that_stays_away_ends_it_after_frames_or_time`, `a_model_that_fails_or_is_too_slow_ends_it` and their neighbours in [`area/tests.rs`](../../src-tauri/src/native_agent/area/tests.rs) |
+| The same file, the question and the first block | New: `an_area_is_part_of_the_window_away_from_its_buttons`, `the_question_has_our_words_and_the_windows_text_beside_it`, `the_picture_in_the_question_outlines_the_area_and_marks_the_target`, `the_first_picture_after_the_yes_must_show_what_was_agreed_to`, `clicks_in_an_area_show_its_picture_first_and_report_their_end` |
+| The same file, clicks and the age of pictures | New: `the_block_is_clicked_in_each_new_place_up_to_the_agreed_number`\*, `a_picture_older_than_the_limit_is_never_clicked_on`, `a_block_past_the_edge_is_not_clicked_and_the_answer_says_so`, `a_flash_of_the_pressed_block_is_no_reaction` |
+| The same file, the stream | New: `frames_take_the_place_of_the_driver_and_it_still_looks_each_second`, `a_check_that_takes_too_long_gives_the_frames_up`, `a_stream_that_is_not_there_disagrees_or_breaks_leaves_the_driver`, `the_frames_end_with_their_owner_with_the_driver_and_with_a_pause`\* |
+| The same file, a log line for each click and a driver without the patch | Not used. The Windows app keeps no log of a run, and its driver never looks by itself after a click |
 
 ## The Windows part of `background-mode.yml`
 

@@ -145,8 +145,9 @@ while the pipe stays open, and each kind of permission the app asks for.
 window therefore has a painted picture, and everything before and after the
 pixels is the code that ships. Wine also does not say whether a window is
 cloaked. The tests take that as no, the released code refuses. OCR does not
-work in Wine, so reads with text and the loop around a watched button did
-not run as a whole.
+work in Wine either. [Whole tasks](visible-pixels.md#the-whole-path-with-a-failing-adapter),
+with reads of text and the loops around a watched button and in an area, get
+fixed lines for painted patterns, and a function in place of the local model.
 
 A `vayun.exe` built for the test answered the offline driver benchmark
 (`--native-bridge --probe-driver`) with its own second process. Wine lacks
@@ -172,11 +173,14 @@ in Wine:
 - the two picture tests that are ignored elsewhere;
 - the region stream of a visible window, with a picture that changes and a
   window that moves away;
-- the controls of `charmap.exe` or `winver.exe`, read through UI Automation.
+- the controls of `charmap.exe` or `winver.exe`, read through UI Automation;
+- the app's own list of the covered `charmap.exe`, for a model without pictures,
+  and its checkbox switched by the number in that list. In Wine the same test
+  runs on the planted tree.
 
 `scripts/test-windows-desktop.ps1` gives each test its own process and at
 most four minutes, ends only what it started, and lists every test with its
-time. Only the last test above may skip itself, on a Windows without these
+time. Only the last two may skip themselves, on a Windows without these
 programs. **The job has not run yet.** It is written from the documentation
 and its script was tested with a stand-in for the test program.
 
