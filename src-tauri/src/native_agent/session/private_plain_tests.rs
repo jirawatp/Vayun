@@ -236,6 +236,53 @@ fn a_confined_text_task_asks_for_its_read_and_then_for_its_next_step() {
 }
 
 #[test]
+fn a_private_caption_task_names_no_other_app_and_voice_hears_no_question() {
+    use crate::native_agent::desktop::{Reach, Script};
+    for launch in [worker("--local-act"), handed_over()] {
+        let events = Events::default();
+        let mut e = engine(&launch, &events);
+        e.dry_response = Some(plan);
+        let mut desktop = Desktop::new(std::path::Path::new("absent"));
+        desktop.script = Some(Script {
+            acts: [Err("The named app is not the window in front.")].into(),
+            steps: [Ok(Reach::Several(vec!["Mail".into()]))].into(),
+            ..Script::default()
+        });
+        e.desktop = Some(desktop);
+        assert!(!e.words_may_leave());
+        let mut monitor = input_monitor::Monitor::new(&worker("--local-act"));
+        let mut say = |e: &mut Engine<_>, command| {
+            monitor.accept(
+                e,
+                crate::native_agent::Message {
+                    command,
+                    cancelled: token(),
+                },
+            );
+            events.take()
+        };
+        let yes = |ask: &Value| json!({"dir":"command","type":"answer","task":"p","id":ask["id"],"allow":true});
+        let mut trace = say(&mut e, start("act"));
+        for part in ["work only in", "Capture", "is not the window in front"] {
+            let ask = trace.last().unwrap();
+            let question = ask["question"].as_str().unwrap();
+            assert!(question.contains(part) || launch.args.len() == 3, "{question}");
+            assert!(question.contains(APP) && !question.contains("names go to") && !question.contains("program names"));
+            trace = say(&mut e, yes(ask));
+        }
+        let end = trace.last().unwrap();
+        assert_eq!(end["type"], "failed", "{end}");
+        assert!(end["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("More than one window matches"));
+        assert!(!json!(trace).to_string().contains("Mail"));
+        let calls = &e.desktop.as_ref().unwrap().script.as_ref().unwrap().calls;
+        assert_eq!(*calls, ["read".to_owned(), format!("front {APP}")]);
+    }
+}
+
+#[test]
 fn a_confined_preview_shows_a_suggested_input_and_can_never_send_it() {
     let events = Events::default();
     let mut e = engine(&worker("--local-preview"), &events);
