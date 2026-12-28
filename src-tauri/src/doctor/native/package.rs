@@ -8,7 +8,9 @@ mod windows;
 pub(super) use self::windows::inspect as native_files;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) use self::windows::speech_installed;
+#[cfg(any(test, not(feature = "native-runtime")))]
 use crate::native_agent::WINDOWS_DRIVER_BUILD;
+#[cfg(any(test, not(feature = "native-runtime")))]
 use ring::digest::{digest, Context, SHA256};
 use serde_json::Value;
 use std::fs::{self, File};
@@ -16,9 +18,11 @@ use std::io::Read;
 use std::path::Path;
 
 const BAD_RUNTIME: &str = "Missing or unreadable packaged agent files.";
+#[cfg(any(test, not(feature = "native-runtime")))]
 const BAD_DRIVER: &str = "The Windows driver package is incomplete or does not match its manifest.";
 const BAD_CATALOG: &str = "The packaged provider catalogue does not match this release.";
 const PROVIDERS: &[u8] = include_bytes!("../../../../bridge/openskydive_bridge/providers.json");
+#[cfg(any(test, not(feature = "native-runtime")))]
 const DRIVER: &[&str] = &[
     "computer-use-driver.exe",
     "computer-use-capture.exe",
@@ -80,6 +84,7 @@ fn metadata(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= METADATA_LIMIT as usize).then_some(bytes)
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 fn sha256(hash: ring::digest::Digest) -> String {
     use std::fmt::Write;
     let mut hex = String::with_capacity(64);
@@ -89,6 +94,7 @@ fn sha256(hash: ring::digest::Digest) -> String {
     hex
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 fn asset_hash(path: &Path) -> Option<String> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || !(1..=ASSET_LIMIT).contains(&metadata.len()) {
@@ -118,6 +124,7 @@ fn linked(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 // Only one named subdirectory can continue the chain. Return whether it
 // exists, rejecting unexpected files (including backend-status.json),
 // junctions and links before descending or opening any of the assets.
@@ -148,6 +155,7 @@ fn folder(path: &Path, files: &[&str], child: Option<&str>) -> Option<bool> {
     (count == files.len()).then_some(found)
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 // Upgrades remove just the old files. Empty prefixes of the former wheel
 // hierarchy may remain, but no second backend can coexist with this one.
 fn layout(root: &Path, chain: &str, retired: bool) -> Option<()> {
@@ -173,6 +181,7 @@ fn layout(root: &Path, chain: &str, retired: bool) -> Option<()> {
     Some(())
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::doctor) enum DriverCheck {
     // Settings answers only a model availability question. Check the
@@ -192,6 +201,7 @@ pub(in crate::doctor) fn driver(dir: &Path, check: DriverCheck) -> Option<()> {
     standalone(dir, check)
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) fn standalone(dir: &Path, check: DriverCheck) -> Option<()> {
     if !dir.is_absolute() {
         return None;

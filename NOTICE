@@ -17,3 +17,9 @@ The Rust speech library contains conversion tables adapted from OpenCC
 Author Carbo Kuo. Contributors Peng Huang, Kefu Chai, LI Daobing,
 Asias, Peng Wu, Xiaojun Ma, 佛振 and Frank Lin. Vayun extracts four
 dictionaries, sorts their keys and retains the first conversion for each.
+
+The Windows desktop driver is ported from openJiuwen computer-use
+(https://github.com/openJiuwen-ai/computer-use, commit
+a42ba925ad758566959737faf4af3d5f4f3e957c), licensed under Apache-2.0.
+Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+Vayun rewrote it in Rust and reduced it to the operations Vayun uses.

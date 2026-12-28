@@ -180,13 +180,19 @@ fn ordered(mut script: &str, required: &[&str]) {
 
 #[test]
 fn overlay_clears_both_tauri_lists_before_the_build() {
+    // macOS and Linux ship every bridge module. The Windows map drops them.
     let mut platform = config("");
+    let modules = "../bridge/openskydive_bridge/*.py";
+    assert_eq!(
+        platform["bundle"]["resources"][modules],
+        "bridge/openskydive_bridge/"
+    );
     merge(&mut platform, config(".windows"));
-    assert!(platform["bundle"]["resources"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .any(|key| key.ends_with(".py")));
+    let provider = "bridge/openskydive_bridge/providers.json";
+    assert_eq!(
+        platform["bundle"]["resources"],
+        json!({format!("../{provider}"): provider})
+    );
     merge(&mut platform, config(".native-runtime"));
     let bundle = &platform["bundle"];
     assert_eq!(bundle["active"], false);
@@ -211,14 +217,41 @@ fn overlay_clears_both_tauri_lists_before_the_build() {
 
 fn resource_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
+    // The last names are the retired C# driver and its helpers.
     safe_path(path)
-        && !lower.contains("python")
+        && ![
+            "python",
+            "windows-driver",
+            "computer-use-",
+            "nativeuia",
+            "screen-stream",
+        ]
+        .iter()
+        .any(|name| lower.contains(name))
         && !lower
             .split('/')
             .any(|p| matches!(p, "runtime" | ".venv" | "__pycache__"))
         && !lower
             .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.starts_with("py") || ext == "zip")
+            .is_some_and(|(_, ext)| ext.starts_with("py") || matches!(ext, "zip" | "cs"))
+        && !lower.ends_with(".exe.config")
+}
+
+// An x64 PE32+ image without a CLR header. The offsets are fixed for PE32+.
+fn native_image(bytes: &[u8]) -> bool {
+    let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let long = |at: usize| u32::from(word(at)) | u32::from(word(at + 2)) << 16;
+    if bytes.len() < 512 || &bytes[..2] != b"MZ" {
+        return false;
+    }
+    let pe = long(60) as usize;
+    if pe > bytes.len() - 256 || &bytes[pe..pe + 4] != b"PE\0\0" {
+        return false;
+    }
+    let directories = long(pe + 132);
+    word(pe + 4) == 0x8664
+        && word(pe + 24) == 0x20b
+        && (directories <= 14 || (long(pe + 248), long(pe + 252)) == (0, 0))
 }
 
 fn resources() -> Resources {
@@ -227,8 +260,6 @@ fn resources() -> Resources {
     for group in [
         ".licenses",
         ".mcp-win",
-        ".screen-stream-win",
-        ".driver-win",
         ".speech-libs-win",
         ".speech-win",
         ".vision-win",
@@ -240,7 +271,7 @@ fn resources() -> Resources {
             assert!(expected.insert(dest.into(), source.into()).is_none());
         }
     }
-    assert_eq!(expected.len(), 16);
+    assert_eq!(expected.len(), 9);
     expected
 }
 
@@ -269,13 +300,13 @@ fn package_allowlist_matches_the_shipping_resource_maps() {
 }
 
 #[test]
-fn native_entry_points_stop_before_the_compatibility_build() {
+fn native_entry_points_stop_before_the_standard_build() {
     for (path, build) in [
         ("scripts/build-windows-app.ps1", "build-windows-native-runtime.ps1"),
         ("scripts/build-exe.ps1", "build-windows-native-installer.ps1"),
     ] {
         let script = text(path, 1024 * 1024);
-        let entry = script.split_once("# Compatibility build.").unwrap().0;
+        let entry = script.split_once("# Standard build.").unwrap().0;
         ordered(
             entry,
             &[
@@ -287,16 +318,39 @@ fn native_entry_points_stop_before_the_compatibility_build() {
                 "}",
             ],
         );
-        assert!(!entry.contains("bundle-runtime.ps1"));
         assert!(!entry.contains("Start-Process"));
     }
+    // The installer that people get is a native build too, and says so.
+    ordered(
+        &text("scripts/build-windows-app.ps1", 1024 * 1024),
+        &[
+            "# Standard build.",
+            "Move-VayunRetiredResources $Root",
+            "--features native-runtime @CargoOptions",
+            "'native-runtime' -cnotin $Artifact.features",
+            "Assert-VayunNativeImage",
+            "Assert-VayunExecutable $Desktop",
+        ],
+    );
+    ordered(
+        &text("scripts/build-exe.ps1", 1024 * 1024),
+        &[
+            "# Standard build.",
+            "provision-windows-native-deps.ps1",
+            "Write-VayunNativeNotices",
+            "build-windows-mcp.ps1",
+            "build-windows-app.ps1\" -Package",
+            "tauri.js bundle --bundles nsis",
+            "Assert-VayunStandardManifest",
+            "Assert-VayunNativeImage",
+        ],
+    );
     let refresh = text("scripts/windows-native-inputs.ps1", 1024 * 1024);
     ordered(
         &refresh,
         &[
             "node $Checker --noEmit",
             "node $Bundler build",
-            "build-screen-stream-win.ps1",
             "build-windows-mcp.ps1\" -Stage -Isolated",
             "cargo build --offline --locked --release --jobs 1",
         ],
@@ -390,8 +444,6 @@ fn verify_notices(notices: &str) {
     for required in [
         "vayun-realtime 0.1.0 (Apache-2.0)",
         "Additional native Windows components",
-        "openjiuwen-computeruse 0.0.1 (Apache-2.0)",
-        "OPEN_SOURCE_SOFTWARE_NOTICE.md:",
         "sherpa-onnx-core 2.0.4 (Apache-2.0)",
         "ONNX Runtime 1.28.2 (MIT)",
         "ThirdPartyNotices.txt:",
@@ -416,10 +468,6 @@ fn pinned_notice_texts_match_the_reviewed_versions() {
         (
             "onnxruntime-1.28.2-ThirdPartyNotices.txt",
             "c4fcfa1b48ff5d5b8b269a7d016e491c029d737f362e4d402947cf2514008e5d",
-        ),
-        (
-            "openjiuwen-computeruse-0.0.1.txt",
-            "1c815816e23432e42afc710c04f89ebc3adafe4715d3fca1735984f044f6268f",
         ),
     ] {
         let source = text(
@@ -457,22 +505,6 @@ fn inventory(folder: &str, files: impl Iterator<Item = String>) {
     }
 }
 
-// The eight reviewed files can come from an isolated -DepsName snapshot,
-// even when the compatibility build's windows-driver tree is absent.
-fn pinned_driver(folder: &str) -> Value {
-    let manifest = text(
-        &format!("{folder}/bridge/windows-driver/manifest.json"),
-        4096,
-    );
-    assert_eq!(
-        format!("{:x}", Sha256::digest(manifest.as_bytes())),
-        "8bbd582b1c9f7fac3af8e4daa5f7b75c3b3786060c23fa48a80d8c09a80b7211"
-    );
-    let driver: Value = serde_json::from_str(&manifest).unwrap();
-    assert_eq!(driver.as_object().unwrap().len(), 5);
-    driver
-}
-
 fn audit(name: &str) {
     let folder = format!("build/{name}");
     let work = format!("{folder}-work");
@@ -481,7 +513,6 @@ fn audit(name: &str) {
         .insert("vayun.exe".into(), format!("{work}/native.sha256"))
         .is_none());
     inventory(&folder, map.keys().cloned());
-    let driver = pinned_driver(&folder);
     for (dest, source) in map {
         let expected = match dest.as_str() {
             "vayun.exe" => receipt(&source),
@@ -492,23 +523,26 @@ fn audit(name: &str) {
                 assert_eq!(format!("{:x}", Sha256::digest(notices.as_bytes())), hash);
                 hash
             }
-            "bridge/windows-driver/manifest.json" => continue, // authenticated above
             "bridge/windows-speech/lib/onnxruntime.dll" => {
                 "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25".into()
             }
             "bridge/windows-speech/lib/sherpa-onnx-c-api.dll" => {
                 "ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a".into()
             }
-            other => match other.strip_prefix("bridge/windows-driver/") {
-                Some(key) => driver[key].as_str().unwrap().to_owned(),
-                None => digest(&source),
-            },
+            _ => digest(&source),
         };
         assert_eq!(
             digest(&format!("{folder}/{dest}")),
             expected,
             "changed {dest}"
         );
+        if dest.ends_with(".exe") || dest.ends_with(".dll") {
+            let mut bytes = Vec::new();
+            open(&format!("{folder}/{dest}"), MAX_FILE)
+                .read_to_end(&mut bytes)
+                .unwrap();
+            assert!(native_image(&bytes), "not a native x64 image: {dest}");
+        }
     }
 }
 
@@ -530,8 +564,14 @@ fn candidate_paths_are_bounded() {
         "script.py",
         "X.ZIP",
         "runtime/x",
+        "bridge/windows-driver/backend.json",
+        "x/computer-use-driver.exe",
+        "x/Interop.NativeUIA.dll",
+        "x/vayun-screen-stream.exe",
+        "x/App.cs",
+        "vayun.exe.config",
     ] {
-        assert!(!resource_path(bad));
+        assert!(!resource_path(bad), "{bad}");
     }
     assert!(candidate("native-runtime") && candidate("native-runtime-012345"));
     for bad in [
@@ -542,6 +582,32 @@ fn candidate_paths_are_bounded() {
     ] {
         assert!(!candidate(bad));
     }
+}
+
+#[test]
+fn only_native_x64_images_pass() {
+    let mut image = vec![0; 640];
+    for (at, part) in [
+        (0, &b"MZ"[..]),
+        (60, &[128]),
+        (128, b"PE"),
+        (132, &[0x64, 0x86]),
+        (152, &[0x0b, 2]),
+        (260, &[16]),
+    ] {
+        image[at..at + part.len()].copy_from_slice(part);
+    }
+    assert!(native_image(&image));
+    // CLR directory address, CLR directory size, x86, PE32, no signature.
+    for (at, value) in [(376, 8), (380, 72), (132, 0x4c), (153, 1), (129, 0), (0, 0)] {
+        let mut bad = image.clone();
+        bad[at] = value;
+        assert!(!native_image(&bad), "byte {at}");
+    }
+    image[376] = 8;
+    image[260] = 14; // too few directories to have a CLR entry
+    assert!(native_image(&image));
+    assert!(!native_image(&image[..300]));
 }
 
 #[test]

@@ -66,9 +66,10 @@ to write its steps and answers in Thai. Voice support depends on the provider. D
 ### Check your setup
 
 For [Codex, Claude Code and other MCP clients](docs/mcp.md), use the full path to the built
-Vayun executable with `--mcp`. MCP and eligible Windows foreground Drive sessions
-run in Rust, including [checked plans and visual choices](docs/mcp.md#sending-several-checked-steps-with-run_plan).
-Handoff, voice and other desktop modes still use Python. If your client points to
+Vayun executable with `--mcp`. MCP runs in Rust,
+including [checked plans and visual choices](docs/mcp.md#sending-several-checked-steps-with-run_plan).
+The Windows installer has no Python. On macOS, on Linux and in a development run such as
+the one above, other desktop modes still use Python. If your client points to
 the old Python launcher, update its command and reconnect.
 
 See [Setup checks](docs/setup-check.md) for troubleshooting and [performance measurements](docs/performance.md)
@@ -90,7 +91,7 @@ for synthetic tests. These timings exclude model calls and real desktop input.
   before approving a send, purchase, transfer, deletion or settings change. Skip anything unexpected.
 
 For a first real test, use synthetic files in an isolated VM with restricted networking. A real task needs
-the patched driver and a [configured model](docs/models.md). [Private mode](docs/private-mode.md) limits
+the desktop driver (the installers include it) and a [configured model](docs/models.md). [Private mode](docs/private-mode.md) limits
 the shared app. The optional [read-only task policy](docs/task-policy.md) limits a task to approved reads
 of one app with a local model. Neither provides an OS sandbox.
 

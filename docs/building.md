@@ -2,7 +2,7 @@
 
 # Build the installers
 
-Installers use the same computer-use commit as local setup on each platform. Windows and macOS use
+The macOS and Linux installers use the same computer-use commit as local setup on each platform. macOS uses
 `ref` in `scripts/computer-use.ref`. Linux uses `linux_ref` until the five desktop demos are recorded again
 with the new driver's prompts and tool descriptions. Both versions use the patches in
 `scripts/computer-use-patches` applied; a patch that does not apply stops the build. How to add a patch, and what
@@ -37,17 +37,30 @@ MLX backend), because the agent is built for one architecture. Run `scripts/star
 scripts\build-exe.ps1
 ```
 
-This builds the agent (`scripts\bundle-runtime.ps1`) and a setup `.exe` in `src-tauri\target\release\bundle\nsis\`
-that includes it. Add `-Install` to run it silently for the current user.
+This builds a setup `.exe` in `src-tauri\target\release\bundle\nsis\`. Add `-Install` to run it silently for the
+current user. It needs Windows x64, [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and the Visual Studio
+C++ Build Tools. The script is written for Windows PowerShell 5.1, which comes with Windows, and for PowerShell 7.
+It needs no Python, uv or .NET SDK.
 
-On Windows, `scripts/bundle-runtime.ps1` produces sibling directories
-`build/runtime` and `build/windows-driver`. Keep them together when building
-the full app. The [driver overlay](../src-tauri/tauri.driver-win.conf.json)
-selects just the two manifests and four driver binaries. The
-[packaging tool](../scripts/prepare_windows_driver.py) checks the pinned
-SDK resolver before adapting the build copy. Review that source and the
-expected digest on SDK upgrades. Only the full Windows package uses this
-step. Running a development checkout leaves its SDK wheel unchanged.
+The installer holds ten files: `vayun.exe` (the app, its agent and its desktop driver, built with the Cargo feature
+`native-runtime`), `vayun-mcp.exe`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, the provider list
+`providers.json`, the Rust libraries `vayun_speech.dll` and `vayun_vision.dll`, and the speech engine's two
+libraries, `onnxruntime.dll` and `sherpa-onnx-c-api.dll`. The app's web pages are inside `vayun.exe`.
+
+The two speech engine libraries come from one Python wheel, `sherpa-onnx-core` 2.0.4.
+[`provision-windows-native-deps.ps1`](../scripts/provision-windows-native-deps.ps1) downloads it from
+`files.pythonhosted.org` over https, checks its pinned size and SHA-256, and takes only those two files out of it
+after checking their own pinned hashes. Later builds use the checked copies in `build\` and download nothing. For a
+computer without that access, `-Wheel <file>` takes a wheel you copied there, with the same checks. Cargo and npm
+fetch their packages the first time as well.
+
+The build fails when `vayun.exe` was built without `native-runtime`, when the installer would hold any file other than
+these ten, and when a program or library is not x64 machine code (a managed .NET image, for example). Files that an
+earlier version of the build left in `src-tauri\target\release\bridge` are moved to `build\retired`.
+`scripts\build-windows-app.ps1 -Package` builds only `vayun.exe` with its files beside it, without an installer.
+
+`scripts\build-exe.ps1 -NativeRuntime` builds a separate test installer for an empty virtual machine. It is
+described in [Moving Vayun to Rust](rust-migration.md#isolated-native-windows-development-package).
 
 ## Windows Demo preview
 
@@ -67,10 +80,8 @@ $python = uv python find --managed-python 3.12
 ```
 
 Run each build or test in a [limited Windows job](../native/guard/README.md).
-The offline packaging checks are `scripts/tests/test_windows_artifact.ps1`,
-`scripts/tests/test_stage_windows_native_deps.ps1`,
-`scripts/tests/test_package_windows_demo.ps1` and
-`scripts/tests/test_windows_native_notices.ps1`. Run these separately from
+The offline packaging checks are the PowerShell files `scripts/tests/test_*.ps1`. The CI job
+`package-windows` runs all of them on Windows. Run these separately from
 Python test discovery. No executable from the package is launched by them.
 
 The packager checks the executable's build marker, local source paths,

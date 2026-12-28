@@ -461,6 +461,15 @@ pub(super) struct Frame {
     pub(super) bytes: Vec<u8>,
 }
 
+/// What this client makes of a capture reply, for the tests of the driver: the
+/// size of the picture and its place on the screen.
+#[cfg(test)]
+pub(crate) fn read_capture(reply: Value, target: &Value) -> Result<([u32; 2], [i32; 4])> {
+    let Frame { image, bytes, .. } = Image::unpack(reply, target)?;
+    assert!(crate::decision::valid_png(&bytes));
+    Ok(([image.width, image.height], image.rect))
+}
+
 impl Image {
     #[cfg(windows)]
     pub(super) fn capture_id(&self) -> &str {

@@ -1,0 +1,198 @@
+# The Windows desktop driver in Rust
+
+28 December 2026. The `native-runtime` build of the Windows x64 app no
+longer starts a C# program to see and use a window. The driver is now a
+mode of `vayun.exe`, written in Rust. The client that asks it is almost
+unchanged. **Nothing here ran on real Windows.** The code was compiled
+for `x86_64-pc-windows-gnu` and tested under Wine 9. The release uses
+MSVC, and Wine replaces every system service.
+
+## What it replaces
+
+| Before | Now |
+|---|---|
+| `computer-use-driver.exe` and its worker processes | `vayun.exe --desktop-driver` |
+| `computer-use-capture.exe` | A thread of the same process |
+| `computer-use-child-session.exe`, `Interop.NativeUIA.dll` | Nothing. The app never asked for them |
+| `vayun-screen-stream.exe` (region capture) | `vayun.exe --desktop-stream`. Nothing starts it yet |
+
+The reference is openJiuwen computer-use at
+`a42ba925ad758566959737faf4af3d5f4f3e957c`, folder `os_adapter/windows`,
+with [Vayun's patch 0002](../../scripts/computer-use-patches/). It is
+Apache-2.0. Every ported file says so at the top and is listed in
+[`adapted-code.json`](../../scripts/adapted-code.json). The region stream
+is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
+has about 13,000 lines without its tests. The C# folder has 41,335.
+
+The build without `native-runtime` still uses the C# driver.
+
+## How it runs
+
+- The app starts its own program file again, in a job object, with two
+  pipes. Of the environment it passes on only seven names of folders, such
+  as `SystemRoot` and `TEMP`. The mode is chosen before the app reads a
+  setting or a key. A second argument, or a start by hand, ends
+  it with code 2.
+- The two sides speak the same protocol 6 as before, one JSON object per
+  line. The driver has no settings, files, keys, network or log. It shows
+  nothing but the blue cover during a drag in a covered window.
+- It ends when its pipe closes, when the app ends, or when the app ends
+  it. The app does that 900 ms after a cancel at the latest.
+- It stays a separate process on purpose. A call into another program or
+  a graphics driver can hang, and only the end of a process ends that call.
+
+## The subset
+
+| Method | What it does |
+|---|---|
+| `hello`, `begin`, `finish`, cancel | As in C# |
+| `inspect` | Running apps, windows with one exact title, the windows of one app, a point in a covered window |
+| `capture` | One window, as a PNG |
+| `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
+| `execute`, covered window | Click, double click, right click, scroll and drag, by messages to that window only |
+| `elements` | New: the controls of a window, and actions on one of them. The app does not use it yet |
+
+The app never sent the rest, so it is not ported: starting programs,
+bringing windows to the front, menus, WPF targets, captures of the whole
+screen, the drawn agent pointer, and the helper processes that watch and
+restart each other.
+
+## Differences from the C# driver
+
+**It refuses more.** Unknown always means refuse.
+
+- A held Ctrl, Alt, Shift or Windows key stops input. C# borrowed the key.
+  The driver never releases a key or button it did not press.
+- A window that hides itself from captures gets no picture and no pointer
+  input. A cloaked window gives no picture.
+- A window that moved or changed its size during a gesture stops it. C#
+  followed the window.
+- Every point of a drag must be on a display, and the pointer must not be
+  confined by another program.
+- A native password field gets no text and no paste. Password fields that a
+  browser, WPF or a store app draws itself are not recognised. C# checked none.
+- Text over 4096 UTF-16 units is refused before the first character. So is
+  text that cannot fit in the time that is left.
+- In a covered window, WPF windows, menus and disabled controls are refused
+  by the driver itself. If the cover for a drag cannot be shown, there is
+  no drag.
+- Rights are tested again directly before the first event.
+
+**It fails differently.**
+
+- A capture that fails without doubt about the window costs one read. The
+  C# driver had a second capture method for this, whose pictures the app
+  then refused.
+- There are no helper processes. If the graphics driver hangs, the app ends
+  the whole driver. If the driver dies in the middle of a drag in a covered
+  window, the app asks that one window, once, to drop the press. In C# a
+  second process did that.
+- A press put into the queue of a covered window can wait there longer than
+  the request to drop it. After a stop the driver therefore looks for that
+  press first, about 0.1 seconds at most if the program answers. If it never
+  shows, the reply says that the clean-up failed. By reading, C# called that
+  complete.
+- After a panic in a gesture, or if Windows does not confirm that the driver
+  left the window's input queue, the clean-up counts as failed too, and only a
+  new driver process gets more work.
+- A refusal before the first event is an error. The app still tells the
+  person that input may have been sent, as before.
+
+**It looks different.**
+
+- Pictures have no transparent corners, and another method makes them
+  smaller. Their bytes never equal those of C#.
+- The list for the Private mode chooser no longer carries a `scope` field.
+  The app refuses a list with that field, so by reading, the chooser could
+  not work with the C# driver. Nobody confirmed that on Windows.
+- An app can be asked for by the name Windows shows, also in the first
+  request.
+- Swapped mouse buttons are translated for the window in front. The app
+  now takes the right physical button for the driver's own in a drag.
+- Waits are close to what is asked. .NET rounded them up to about 16 ms.
+
+## The app against its driver
+
+[`joined.rs`](../../src-tauri/src/native_agent/desktop/driver/joined.rs)
+runs the app's own client code against a real second process, on a window
+of a third program that says what it got. The test program plays all
+three parts. All but the last one return at once anywhere but in Wine,
+because they move the real pointer.
+
+| Test | What was shown |
+|---|---|
+| Window in front | Each after its own approved picture: click, double click, right click, scroll, drag, text, a key combination, a click without an app name and a move of the pointer. The window got exactly these events |
+| Changed window | Other pixels, another title or another place after the approved picture: no event |
+| Ways to read | Direct tasks, one approval for several pictures, a first question, a locator, Private mode |
+| Located button | One click for one approval. Three clicks of a watched button through one driver, each with a new picture |
+| Covered window | The same gestures for a window under another one. The window in front, the pointer and the buttons did not change |
+| Stop in a drag, in front | One press and one release, not at the end point, and no button left down |
+| Stop in a drag, covered | One press, no release, one request to drop it, and the window no longer holds the mouse |
+| Driver ended in a drag | The same, from the app |
+| App ended | The driver ended too |
+
+After each stop the driver process was gone. The driver started no other
+program. Other tests cover a closed pipe, a broken line, a parent that ends
+while the pipe stays open, and each kind of permission the app asks for.
+
+**What was not real.** Wine cannot take a picture of a window. The test
+window therefore has a painted picture, and everything before and after the
+pixels is the code that ships. Wine also does not say whether a window is
+cloaked. The tests take that as no, the released code refuses. OCR does not
+work in Wine, so reads with text and the loop around a watched button did
+not run as a whole.
+
+A `vayun.exe` built for the test answered the offline driver benchmark
+(`--native-bridge --probe-driver`) with its own second process. Wine lacks
+one library that the app needs for its glass effect. A stub took its place.
+
+## Reproduction
+
+```text
+cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --features native-runtime --tests -- -D warnings
+cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --tests -- -D warnings
+cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu --features native-runtime --lib --no-run
+wine vayun_lib-*.exe --exact <names in 8 shards> --test-threads=1
+cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --lib
+python -m unittest discover -s scripts/tests
+```
+
+| Suite | Result |
+|---|---|
+| Clippy, Windows GNU target with `native-runtime` | Passed |
+| Clippy, Windows GNU target without it, and Linux | Passed |
+| Application library under Wine | 1,535 passed, 24 ignored |
+| Application library on Linux | 1,162 passed, 7 ignored |
+| The end-to-end tests above, six more runs in two loops at once | All passed |
+| Script tests | 361 run, 7 skipped, none failed |
+
+Every test name of [round 17](migration-17.md) remains with the same
+result under Wine; 314 names are new since then, not all of them for the driver.
+
+## What needs real Windows
+
+No speed, memory or size was measured on Windows, and nothing was compared
+with the C# driver side by side. The Phase 2 gate stays open.
+
+1. **Pictures.** Two tests wait for a desktop:
+   `a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected` and
+   `the_real_display_gives_pictures_of_the_right_size`. Run them with
+   `--ignored`. Then: maximized, snapped, borderless and store apps, mixed
+   scaling, Windows 10 and 11, no graphics card, remote desktop, HDR.
+2. **Time.** Read, picture and click must fit in the one second a watched
+   button allows. Compare `--probe-driver` with the last C# build.
+3. **Input in front.** Swapped buttons, first of all in a drag. Displays left
+   of or above the first one. The lock screen, a User Account Control
+   prompt, elevated windows, text through an input method, 200 characters
+   within the limit, Stop in a drag.
+4. **Covered windows.** Chromium, Electron, Qt and WinUI programs, a person
+   who types in Thai, Japanese or Chinese meanwhile, a drag into a program
+   that takes files, the cover during a drag, and a driver ended in a drag.
+5. **Controls.** All of `elements`: Wine refuses UI Automation there. Above
+   all password fields in browsers and WPF.
+6. **Processes.** Only `vayun.exe` twice and WebView2 during a read and a
+   click, no .NET library loaded, nothing left after the app ends. Whether
+   security software objects to one unsigned program that captures and clicks.
+7. **The capture border.** Shown for a moment, never in the picture, gone
+   after a stop.

@@ -183,7 +183,7 @@ mod system {
             }
             check_cancel(cancelled)?;
             super::super::Driver::running_applications(
-                &super::super::verified_driver_path(&self.bridge)?,
+                &super::super::driver_program(&self.bridge)?,
                 crate::running_apps::TIMEOUT,
                 cancelled,
             )

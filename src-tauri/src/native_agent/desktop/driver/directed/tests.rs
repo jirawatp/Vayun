@@ -7,6 +7,46 @@ fn target() -> Value {
     json!({"session":"s","instance":"instance","rootWindow":"root","surface":"pane","node":null,"capture":"new"})
 }
 
+/// The Rust driver writes this reply. Both ends must keep the same shape.
+#[test]
+fn the_reply_of_the_rust_driver_offers_exactly_one_gesture() {
+    let target = target();
+    let click = crate::desktop_driver::input_context_for_test(&target, "primitive:1", true);
+    assert_eq!(surface_offer(&click, &target), Ok(("primitive:1", "windows.windowMessage")));
+    let gesture = crate::desktop_driver::input_context_for_test(&target, "primitive:1", false);
+    let [offer] = pointer_context(&gesture, &target).unwrap() else {
+        panic!("one offer");
+    };
+    assert!(ready_pointer(offer));
+    assert_eq!(offer["preparationOptions"], json!([]));
+    // A click offer is no permission for a drag, nor the other way round.
+    assert!(surface_offer(&gesture, &target).is_err());
+    let mut other = target.clone();
+    other["capture"] = json!("older");
+    assert!(surface_offer(&click, &other).is_err());
+}
+
+#[test]
+fn a_finished_gesture_of_the_rust_driver_is_confirmed() {
+    use crate::desktop_driver::gesture_reply_for_test;
+    let raw = |drag| gesture::Offer::Raw("primitive:1", drag);
+    let click = || gesture::Offer::Click {
+        id: "primitive:1",
+        family: "windows.windowMessage",
+    };
+    for (kind, [as_click, as_scroll, as_drag]) in [
+        ("click", [true, false, false]),
+        // A drag may do without the shield, so the reply looks the same.
+        ("scroll", [false, true, true]),
+        ("drag", [false, false, true]),
+    ] {
+        let (target, reply) = gesture_reply_for_test(kind);
+        assert_eq!(click().confirmed(&reply, &target), as_click, "{kind}: {reply}");
+        assert_eq!(raw(false).confirmed(&reply, &target), as_scroll, "{kind}: {reply}");
+        assert_eq!(raw(true).confirmed(&reply, &target), as_drag, "{kind}: {reply}");
+    }
+}
+
 #[test]
 fn never_upgrade_an_ordinary_read_connection() {
     let mut hello = json!({"platform":"windows","globalInputAllowed":false,"capabilities":[

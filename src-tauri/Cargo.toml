@@ -28,8 +28,39 @@ default = ["native-drive"]
 mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.
 native-drive = []
-# Isolated Windows candidate. Keep the normal installer until all routes qualify.
-native-runtime = ["native-drive", "dep:vayun-realtime", "windows-sys/Win32_Networking_WinHttp"]
+# The Windows app that ships: no interpreter and no second desktop program.
+# scripts/build-windows-app.ps1 names it. Plain Cargo builds keep the default.
+native-runtime = [
+    "native-drive",
+    "dep:vayun-realtime",
+    "windows-sys/Win32_Networking_WinHttp",
+    # The computer-use driver (src/desktop_driver). Bindings only, no new crate.
+    "windows-sys/Win32_Globalization",
+    "windows-sys/Win32_Graphics_Dwm",
+    "windows-sys/Win32_Graphics_Gdi",
+    "windows-sys/Win32_Security_Authorization",
+    "windows-sys/Win32_System_Console",
+    "windows-sys/Win32_System_DataExchange",
+    "windows-sys/Win32_System_Diagnostics_ToolHelp",
+    "windows-sys/Win32_System_Memory",
+    "windows-sys/Win32_System_Power",
+    "windows-sys/Win32_System_RemoteDesktop",
+    "windows-sys/Win32_System_StationsAndDesktops",
+    "windows-sys/Win32_UI_Accessibility",
+    "windows-sys/Win32_UI_HiDpi",
+    # Window pictures, region stream and UI Automation: COM and Windows Runtime interfaces.
+    "windows/Foundation_Metadata",
+    "windows/Graphics_Capture",
+    "windows/Graphics_DirectX_Direct3D11",
+    "windows/Win32_Graphics_Direct3D",
+    "windows/Win32_Graphics_Direct3D11",
+    "windows/Win32_Graphics_Dxgi_Common",
+    "windows/Win32_Graphics_Gdi",
+    "windows/Win32_System_Ole",
+    "windows/Win32_System_WinRT_Direct3D11",
+    "windows/Win32_System_WinRT_Graphics_Capture",
+    "windows/Win32_UI_Accessibility",
+]
 # Optional unit-test partitions for low-memory Windows builders. Run both.
 # Neither feature alone affects production. With neither or both set, run all tests.
 qa-agent = []
@@ -86,7 +117,7 @@ libc = "0.2"
 gtk = "0.19"
 
 [target.'cfg(windows)'.dev-dependencies]
-# Only the synthetic OSSS mapping reader uses this feature.
+# The region reader and its synthetic mapping. The native runtime has this feature anyway.
 windows-sys = { version = "0.101", features = ["Win32_System_Memory"] }
 
 [target.'cfg(windows)'.dependencies]

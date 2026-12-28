@@ -25,8 +25,7 @@ _find = importlib.util.find_spec  # where the driver's package is, without impor
 
 UNPATCHED = ("The computer-use driver installed here lacks Vayun's patch {names}, or has an older version of "
              "it. This fork requires worker cleanup and a disabled session journal. "
-             "Run scripts\\setup-agent.ps1 on Windows, "
-             "or scripts/setup-agent.sh on macOS and Linux.")
+             "Run scripts/setup-agent.sh on macOS and Linux.")
 
 
 def missing() -> list[str]:

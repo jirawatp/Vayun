@@ -1,6 +1,6 @@
-# Extra notices for the isolated desktop package only. The portable demo
-# ships none of these binaries. Use the reviewed input hashes, never a
-# compatibility runtime or a file named by a dependency manifest.
+# Extra notices for the full Windows app only. The portable demo ships none
+# of these binaries. Use the reviewed input hashes, never an installed copy
+# or a file named by a dependency manifest.
 function Read-VayunReviewedText([string]$Root, [string]$Name, [string]$Pin) {
     $Text = (Read-VayunNoticeText (Resolve-VayunNoticeChild $Root $Name)).Trim()
     $Sha = [Security.Cryptography.SHA256]::Create()
@@ -37,21 +37,25 @@ function Assert-VayunNativeCrateCoverage([string]$Root, $Crates) {
     if ($Count -ne 14) { throw 'Unexpected native library dependency inventory.' }
 }
 
+# The desktop driver inside vayun.exe is a Rust port of openJiuwen's C# one.
+# With its source in the tree, a package needs the matching attribution.
+function Assert-VayunDriverAttribution([string]$Root, $Adapted) {
+    if (![IO.Directory]::Exists([IO.Path]::Combine($Root, 'src-tauri', 'src', 'desktop_driver'))) { return }
+    $Ports = @($Adapted | Where-Object {
+        $_['source'] -ceq 'https://github.com/openJiuwen-ai/computer-use' -and $_['license'] -ceq 'Apache-2.0' -and
+        @($_['files'] -clike 'src-tauri/src/desktop_driver/*').Count
+    })
+    if ($Ports.Count -ne 1) { throw 'Missing or repeated native attribution for the Windows desktop driver' }
+}
+
 function Get-VayunNativeLibraryNotices([string]$Root, $Assets, $Crates, $Adapted) {
-    # The packager also checks every helper against this exact driver manifest.
     # The DLL versions and attribution below apply only to this dependency set.
-    if ($Assets['bridge/windows-driver/manifest.json'] -ne '8bbd582b1c9f7fac3af8e4daa5f7b75c3b3786060c23fa48a80d8c09a80b7211' -or
-        $Assets['bridge/windows-speech/lib/onnxruntime.dll'] -ne '7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25' -or
+    if ($Assets['bridge/windows-speech/lib/onnxruntime.dll'] -ne '7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25' -or
         $Assets['bridge/windows-speech/lib/sherpa-onnx-c-api.dll'] -ne 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a') {
-        throw 'Native notices require the reviewed Windows driver and speech libraries.'
-    }
-    $Revision = 'a42ba925ad758566959737faf4af3d5f4f3e957c'
-    $Ref = (Read-VayunNoticeText (Resolve-VayunNoticeChild $Root 'scripts/computer-use.ref')) -split "`n"
-    if ((($Ref -cmatch '^ref=') -join '') -cne "ref=$Revision" -or
-        (($Ref -cmatch '^repo=') -join '') -cne 'repo=https://github.com/openJiuwen-ai/computer-use') {
-        throw 'Review the new Windows driver source and licence.'
+        throw 'Native notices require the reviewed speech libraries.'
     }
     Assert-VayunNativeCrateCoverage $Root $Crates
+    Assert-VayunDriverAttribution $Root $Adapted
 
     # This build redistributes only the native ports. Keep every other adapted
     # entry and validate the remaining source attribution in the common renderer.
@@ -59,6 +63,7 @@ function Get-VayunNativeLibraryNotices([string]$Root, $Assets, $Crates, $Adapted
         'GUI-Actor' = @('MIT', 'https://github.com/microsoft/GUI-Actor')
         'OpenCC 1.4.2 conversion data' = @('Apache-2.0', 'https://github.com/BYVoid/OpenCC')
         'Unicode Character Database 15.0.0' = @('Unicode-3.0', 'https://www.unicode.org/Public/15.0.0/ucd/')
+        'openJiuwen computer-use Windows driver' = @('Apache-2.0', 'https://github.com/openJiuwen-ai/computer-use')
     }
     foreach ($Name in $Required.Keys) {
         $Items = @($Adapted | Where-Object { $_['name'] -ceq $Name })
@@ -81,29 +86,19 @@ function Get-VayunNativeLibraryNotices([string]$Root, $Assets, $Crates, $Adapted
         }
     }
 
-    # Normalized LICENSE matches the original driver and sherpa-onnx 2.0.4
-    # licences. Preserve the driver's own OSS notice even though its upstream
-    # project also describes other optional distributions.
+    # Normalized LICENSE matches the sherpa-onnx 2.0.4 licence.
     $Apache = Read-VayunReviewedText $Root 'LICENSE' '283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b'
-    $Driver = Read-VayunReviewedText $Root 'scripts/windows-native-licenses/openjiuwen-computeruse-0.0.1.txt' '1c815816e23432e42afc710c04f89ebc3adafe4715d3fca1735984f044f6268f'
     $OnnxLicense = Read-VayunReviewedText $Root 'scripts/windows-native-licenses/onnxruntime-1.28.2-LICENSE.txt' 'e9861036987ef519430f50a43532184b9fa0889cb6b3a0102acf7651181e8575'
     $OnnxNotices = Read-VayunReviewedText $Root 'scripts/windows-native-licenses/onnxruntime-1.28.2-ThirdPartyNotices.txt' 'c4fcfa1b48ff5d5b8b269a7d016e491c029d737f362e4d402947cf2514008e5d'
     $Bar = '=' * 78
     $Rule = '-' * 78
     return @(
         $Bar, 'Additional native Windows components', $Bar, '',
-        $Rule, 'openjiuwen-computeruse 0.0.1 (Apache-2.0)', '',
-        'Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.',
-        "Source: https://github.com/openJiuwen-ai/computer-use/tree/$Revision",
-        'Vayun applies its Windows driver patches and distributes the driver,',
-        'capture and child session helpers with the generated Interop.NativeUIA.dll.',
-        'The following upstream notice covers the wider openJiuwen project.', '',
-        'OPEN_SOURCE_SOFTWARE_NOTICE.md:', '', $Driver, '',
         $Rule, 'sherpa-onnx-core 2.0.4 (Apache-2.0)', '',
         'Copyright: The sherpa-onnx development team',
         'Source: https://github.com/k2-fsa/sherpa-onnx',
         'Native library: sherpa-onnx-c-api.dll', '',
-        'Apache-2.0 licence for openjiuwen-computeruse and sherpa-onnx-core:', '', $Apache, '',
+        'Apache-2.0 licence for sherpa-onnx-core:', '', $Apache, '',
         $Rule, 'ONNX Runtime 1.28.2 (MIT)', '',
         'Source: https://github.com/microsoft/onnxruntime/tree/v1.28.2',
         'Native library: onnxruntime.dll from sherpa-onnx-core 2.0.4', '', $OnnxLicense, '',

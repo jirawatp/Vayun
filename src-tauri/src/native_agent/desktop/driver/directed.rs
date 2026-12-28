@@ -2,7 +2,7 @@
 //! original capture. No element resolution, preparation, global input or retry.
 use super::super::{
     protocol::{complete, Input},
-    win32::{BackgroundWindow, Editor, Receiver},
+    win32::{BackgroundWindow, Editor, Live, Press, Receiver},
     DirectedProfile,
 };
 use super::{
@@ -679,10 +679,11 @@ impl Driver {
             return Err(DENIED);
         };
         let facts = self.call("inspect", inspect(&target, operation), None, cancel)?;
-        let Ok(offer) = recipients
-            .check(&approved)
-            .and_then(|_| gesture.select(&facts, &target))
-        else {
+        let ready = recipients.check(&approved).and_then(|_| {
+            let press = Press::new(&approved.window, &recipients.start.receiver, &Live)?;
+            Ok((gesture.select(&facts, &target)?, press))
+        });
+        let Ok((offer, press)) = ready else {
             self.finish(operation, cancel)?;
             return Err(DENIED);
         };
@@ -704,7 +705,12 @@ impl Driver {
                 Some(WriteGuard::Directed(submission)),
                 cancel,
             )
-            .map_err(super::outcome)?;
+            .map_err(|reason| {
+                if self.unanswered {
+                    self.let_go(&press, &Live);
+                }
+                super::outcome(reason)
+            })?;
         let result = (|| {
             self.finish(operation, cancel)?;
             if !offer.confirmed(&reply, &target) {

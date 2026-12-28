@@ -4,8 +4,8 @@ mod watch;
 pub(in crate::native_agent) use watch::Watch;
 
 use super::{
-    check_cancel, protocol::Frame, verified_driver_path, Desktop, Dispatch, Driver, Foreground, Guard, Image, Input,
-    Result, WindowImage, STALE,
+    check_cancel, driver_program, protocol::Frame, Desktop, Dispatch, Driver, Foreground, Guard, Image, Input, Result,
+    WindowImage, STALE,
 };
 use crate::native_agent::input_monitor;
 use serde_json::Value;
@@ -62,7 +62,7 @@ impl Live {
         }
         active(cancel, deadline)?;
         let window = Foreground::get()?;
-        let exe = verified_driver_path(&desktop.bridge)?;
+        let exe = driver_program(&desktop.bridge)?;
         active(cancel, deadline)?;
         window.check()?;
         let mut driver = start(&exe, cancel)?;

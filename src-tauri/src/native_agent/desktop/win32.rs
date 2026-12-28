@@ -2,7 +2,9 @@
 //! owns capture, pointer gestures and foreground keyboard input. The
 //! opt-in background editor never activates a window or sends global keys.
 mod background;
-pub(super) use background::{BackgroundWindow, Editor, Receiver};
+#[cfg(test)]
+pub(super) use background::press_for_test;
+pub(super) use background::{BackgroundWindow, Editor, Live, Press, Receiver, Windows};
 
 use super::{
     check_cancel,
@@ -43,7 +45,7 @@ use windows_sys::Win32::{
             GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
             IsIconic, IsWindowVisible, SendMessageTimeoutW, WindowFromPhysicalPoint, ES_PASSWORD, ES_READONLY, GA_ROOT,
             GUITHREADINFO, GWL_STYLE, GW_HWNDPREV, SMTO_ABORTIFHUNG, SM_CXDRAG, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
-            SM_CYDRAG, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_NULL,
+            SM_CYDRAG, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_NULL,
         },
     },
 };
@@ -90,7 +92,7 @@ fn integrity(handle: HANDLE) -> Result<u32> {
     }
 }
 
-fn check_integrity(pid: u32) -> Result<()> {
+pub(crate) fn check_integrity(pid: u32) -> Result<()> {
     // SAFETY: OpenProcess grants only query access. Own and close the
     // returned handle. GetCurrentProcess returns a borrowed pseudo-handle.
     unsafe {
@@ -137,7 +139,8 @@ pub(super) struct Foreground {
     pub(super) title: String,
 }
 
-pub(super) fn process_name(pid: u32) -> Result<String> {
+/// The driver uses the same rule: both sides compare this name.
+pub(crate) fn process_name(pid: u32) -> Result<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: query-only process handle, closed on all paths. The UTF-16
@@ -193,15 +196,24 @@ pub(super) fn main_screen() -> [i32; 2] {
 fn uncloaked(hwnd: HWND) -> Result<bool> {
     let mut flags = 0u32;
     // SAFETY: DWMWA_CLOAKED returns one DWORD.
-    unsafe {
+    let answer = unsafe {
         DwmGetWindowAttribute(
             DwmWindow(hwnd),
             DWMWA_CLOAKED,
             std::ptr::from_mut(&mut flags).cast(),
             size_of::<u32>() as u32,
         )
-        .map_err(|_| "The desktop compositor could not verify window visibility.")?;
+    };
+    // Wine, where the tests run, does not know this attribute and never cloaks
+    // a window. Windows always answers.
+    #[cfg(test)]
+    if answer
+        .as_ref()
+        .is_err_and(|e| e.code() == windows::Win32::Foundation::E_NOTIMPL)
+    {
+        return Ok(true);
     }
+    answer.map_err(|_| "The desktop compositor could not verify window visibility.")?;
     Ok(flags == 0)
 }
 
@@ -614,9 +626,19 @@ impl Motion {
         Ok(())
     }
 
+    /// The mouse button the driver may hold. A scroll holds none. Key states
+    /// name the physical button, and the Rust driver presses the one that
+    /// reaches the app as the main one.
+    fn held(&self, swapped: bool) -> Option<i32> {
+        (self.start != self.end).then_some(if swapped { 2 } else { 1 })
+    }
+
     pub(super) fn check_progress(&mut self, done: bool) -> Result<()> {
         let hwnd = self.hwnd as HWND;
         let mut pid = 0;
+        // SAFETY: a plain number. The driver in C# always presses the left one.
+        let swapped = cfg!(feature = "native-runtime") && unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let ours = self.held(swapped);
         // SAFETY: the original HWND may cease to exist. Fail closed on
         // identity, geometry or focus loss, even if the pointer stayed put.
         unsafe {
@@ -625,10 +647,9 @@ impl Motion {
                 || pid != self.pid
                 || bounds(hwnd)? != self.rect
                 || desktop_bounds()? != self.screen
-                || [2, 4, 5, 6, 16, 17, 18, 91, 92]
+                || [1, 2, 4, 5, 6, 16, 17, 18, 91, 92]
                     .iter()
-                    .any(|k| GetAsyncKeyState(*k) < 0)
-                || (self.start == self.end && GetAsyncKeyState(1) < 0)
+                    .any(|k| Some(*k) != ours && GetAsyncKeyState(*k) < 0)
             {
                 return Err(BUSY);
             }
@@ -929,10 +950,13 @@ mod tests {
         assert!(path.observe(samples[2]).is_err());
         assert!(path.observe(path.initial).is_err());
         path.observe(path.end).unwrap();
+        // The person's own mouse button stays foreign, whichever it is.
+        assert_eq!([path.held(false), path.held(true)], [Some(1), Some(2)]);
         path.progress = None;
         path.end = path.start;
         assert_eq!(path.samples().count(), 1);
         path.observe(path.start).unwrap();
         assert!(path.observe([1, 0]).is_err());
+        assert_eq!([path.held(false), path.held(true)], [None; 2]);
     }
 }

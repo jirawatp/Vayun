@@ -106,9 +106,10 @@ it is used, the app copies it to `~/Library/Application Support/Vayun/` and runs
 lists it as `VayunScreenStream` for Screen Recording) and what runs the model; you download the model's files yourself (about 4.5 GB, into the Hugging Face cache), with the one
 command in [docs/local-model.md](local-model.md#2-download-the-files-about-45-gb-at-the-pinned-revision).
 In the installed Mac app, what runs the model is built for macOS 26.2 or later.
-The Windows and Linux installers include neither the model's files nor PyTorch, which only the local model uses.
+The Linux installer includes neither the model's files nor PyTorch, which only the local model uses.
 [docs/local-model.md](local-model.md#with-the-installed-app) gives the steps for both: PyTorch into the
-installed app's own runtime, then the same download. The Windows steps were run on an installed app; the Linux
-steps have not been verified yet.
+installed app's own runtime, then the same download. They have not been verified yet. The Windows app has its own
+[Rust search on the CPU](local-model.md#read-only-search-in-the-native-windows-build), off by default. It uses the
+same model files and no PyTorch.
 
 [The agent (v2), the classic agent (v1), `locate` and `watch_and_click`](jiuwen-agent.md) · [The local model's settings and limits](local-model.md)

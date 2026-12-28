@@ -52,6 +52,7 @@ pub(super) fn full_checks(dir: &Path, background: bool, input: Inputs<'_>) -> Ve
     evaluate(input, Evidence::Imports(report), ping::send)
 }
 
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 pub(super) fn verify_driver(dir: &Path) -> bool {
     #[cfg(all(windows, feature = "native-runtime"))]
     let result = package::standalone(dir, package::DriverCheck::Contents);
@@ -235,7 +236,7 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         line(
             "agent_runtime",
             Status::Ok,
-            "Native runtime: package files and Windows driver hashes checked. No desktop input was tested.".into(),
+            "Native runtime: package files checked. No desktop input was tested.".into(),
             None,
         )
     } else {

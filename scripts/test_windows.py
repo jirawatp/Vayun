@@ -206,7 +206,7 @@ def native_commands(through, *, launcher=False, stress=False):
         yield ["cargo", "clippy", *manifest, "--", "-D", "warnings"]
         yield [*shell, "scripts/build-windows-mcp.ps1"]
     else:
-        yield [*shell, "scripts/build-windows-app.ps1", "-WithRuntime"]
+        yield [*shell, "scripts/build-windows-app.ps1"]
     if not stress:
         yield from release_sample_commands(through, launcher)
         return

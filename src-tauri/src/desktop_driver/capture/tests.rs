@@ -1,0 +1,529 @@
+//! Pictures of a window that exists only in values. What a real compositor
+//! does is not tested here: that needs Windows.
+use super::{
+    fake::Glass,
+    worker::{Make, Pixels, Source},
+    *,
+};
+use crate::desktop_driver::{
+    directory::{self, identity::Window, system::fake::Fake},
+    request::{fake::Manual, Cancel, System as RealTime},
+    screen::fake::Fake as Screen,
+    wire::Effect,
+};
+use base64::Engine as _;
+use std::{
+    collections::HashSet,
+    rc::Rc,
+    sync::{mpsc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+const AREA: Rect = Rect {
+    left: 100,
+    top: 50,
+    right: 400,
+    bottom: 250,
+};
+
+type Step = Box<dyn FnMut(&Glass, &Request) -> Result<Pixels> + Send>;
+
+/// Where the pixels of these tests come from.
+#[derive(Clone)]
+struct Lens {
+    glass: Glass,
+    /// What happens when pixels are asked for.
+    step: Arc<Mutex<Step>>,
+}
+
+impl Source for Lens {
+    fn grab(&mut self, _: &Window, request: &Request) -> Result<Pixels> {
+        self.glass.note("grab");
+        self.step.lock().unwrap_or_else(PoisonError::into_inner)(&self.glass, request)
+    }
+}
+
+impl Drop for Lens {
+    fn drop(&mut self) {
+        self.glass.note("drop");
+    }
+}
+
+fn pixels(area: Rect) -> Pixels {
+    let [width, height] = area.size().unwrap();
+    let rgb = (0..width * height).map(|n| [n as u8, (n >> 8) as u8, 9]).collect();
+    Pixels { area, rgb }
+}
+
+struct Scene {
+    cx: Context,
+    fake: Fake,
+    screen: Screen,
+    glass: Glass,
+    step: Arc<Mutex<Step>>,
+    clock: Manual,
+    binding: Binding,
+}
+
+const WINDOW: Hwnd = Hwnd(40);
+
+impl Scene {
+    fn new() -> Self {
+        let fake = Fake::new();
+        fake.process(4, "notes");
+        fake.window(WINDOW.0, 4, "Draft");
+        let mut windows = directory::Windows::new("s".into(), Arc::new(fake.clone()), fake.registry.clone());
+        let clock = Manual::new();
+        let rows = windows.catalogue("notes", &clock.request(Duration::from_secs(5)).0);
+        let row = rows.unwrap()["windows"][0]["window"].clone();
+        let token = |name: &str| row[name].as_str().unwrap().to_owned();
+        let binding = Binding {
+            session: "s".into(),
+            instance: token("instance"),
+            root: token("window"),
+            surface: token("surface"),
+            capture: None,
+        };
+        let screen = Screen::new();
+        let mut cx = Context::new(windows, Rc::new(screen.clone()));
+        let glass = Glass::new(AREA);
+        let step: Arc<Mutex<Step>> = Arc::new(Mutex::new(Box::new(|_, _| Ok(pixels(AREA)))));
+        let (seen, next) = (glass.clone(), step.clone());
+        let make: Make = Box::new(move || {
+            seen.note("make");
+            let (glass, step) = (seen.clone(), next.clone());
+            Ok(Box::new(Lens { glass, step }))
+        });
+        let surface: Arc<dyn Surface> = Arc::new(glass.clone());
+        cx.capture = State(Some(Eyes {
+            worker: Worker::new(surface.clone(), make),
+            surface,
+        }));
+        Self {
+            cx,
+            fake,
+            screen,
+            glass,
+            step,
+            clock,
+            binding,
+        }
+    }
+
+    fn on_grab(&self, step: impl FnMut(&Glass, &Request) -> Result<Pixels> + Send + 'static) {
+        // One test panics inside a step on purpose.
+        *self.step.lock().unwrap_or_else(PoisonError::into_inner) = Box::new(step);
+    }
+
+    fn take(&mut self, max: u32) -> Result<Value> {
+        let request = self.clock.request(Duration::from_secs(6)).0;
+        self.take_with(max, &request)
+    }
+
+    fn take_with(&mut self, max: u32, request: &Request) -> Result<Value> {
+        let before = request.effect();
+        let reply = window(&mut self.cx, &self.binding.clone(), max, request);
+        assert_eq!((before, request.effect()), (Effect::None, Effect::None));
+        reply
+    }
+
+    /// The reason of a reply without a picture.
+    fn miss(&mut self) -> String {
+        let reply = self.take(1280).expect("a reply without a picture");
+        missed(&reply, &self.binding)
+    }
+
+    fn log(&self) -> Vec<&'static str> {
+        self.glass.facts().log.clone()
+    }
+}
+
+fn missed(reply: &Value, binding: &Binding) -> String {
+    let reasons = reply["image"]["stopReasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(
+        *reply,
+        json!({"kind": "capture", "binding": binding.value(), "image":
+            {"kind": "window", "scope": binding.surface, "stopReasons": reasons}}),
+        "no id, no size and no pixels"
+    );
+    reasons[0].as_str().unwrap().to_owned()
+}
+
+fn unpacked(reply: &Value) -> (png::Info<'static>, Vec<u8>) {
+    let text = reply["image"]["png"].as_str().unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(text).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    (reader.info().clone(), pixels)
+}
+
+fn soon(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_picture_names_its_window_its_size_and_its_place() {
+    let mut scene = Scene::new();
+    let mut reply = scene.take(1280).unwrap();
+    let (info, bytes) = unpacked(&reply);
+    assert_eq!((info.width, info.height), (300, 200));
+    assert_eq!(bytes, pixels(AREA).rgb.as_flattened());
+
+    let id = reply["image"]["id"].as_str().unwrap().to_owned();
+    let digits = id.strip_prefix("capture:").unwrap();
+    assert!(digits.len() == 32 && digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    reply["image"]["png"] = Value::Null;
+    assert_eq!(
+        reply,
+        json!({"kind": "capture", "binding": scene.binding.value(),
+            "image": {"id": id, "kind": "window", "scope": scene.binding.surface,
+                "width": 300, "height": 200, "png": null},
+            "coordinates": {"space": "window-pixels", "origin": "top-left", "nativeSpace": "screen-pixels",
+                "toNative": [1.0, 0, 0, 1.0, 100, 50]}})
+    );
+    let known = scene.cx.captures.find(&scene.binding.with_capture(&id)).unwrap();
+    assert_eq!((known.window, known.dpi), (AREA, 96));
+    assert_eq!(known.geometry.point([299, 199]), Some([399, 249]));
+    assert_eq!(
+        scene.log(),
+        ["make", "grab"],
+        "no wait for the compositor without input"
+    );
+}
+
+#[test]
+fn a_smaller_picture_keeps_the_place_of_the_visible_part() {
+    // Windows 10 and later: the compositor leaves out the invisible borders.
+    let mut scene = Scene::new();
+    let visible = Rect {
+        left: 107,
+        top: 50,
+        right: 393,
+        bottom: 243,
+    };
+    scene.on_grab(move |_, _| Ok(pixels(visible)));
+    let reply = scene.take(100).unwrap();
+    let (info, _) = unpacked(&reply);
+    assert_eq!((info.width, info.height), (100, 67));
+    assert_eq!(
+        reply["coordinates"]["toNative"],
+        json!([2.86, 0, 0, 193.0 / 67.0, 107, 50])
+    );
+    let id = reply["image"]["id"].as_str().unwrap();
+    let known = scene.cx.captures.find(&scene.binding.with_capture(id)).unwrap();
+    assert_eq!(known.window, AREA, "input compares the window's own rectangle");
+}
+
+#[test]
+fn the_compositor_size_decides_between_the_two_rectangles() {
+    let visible = Rect { left: 107, ..AREA };
+    let at = |size, frame, bounds| place(size, frame, bounds).map_err(|failure| failure.code);
+    assert_eq!(at([293, 200], Some(visible), Some(AREA)), Ok(visible));
+    assert_eq!(at([300, 200], Some(visible), Some(AREA)), Ok(AREA));
+    assert_eq!(at([300, 200], None, Some(AREA)), Ok(AREA));
+    for (size, frame, bounds) in [
+        ([299, 200], Some(visible), Some(AREA)),
+        ([293, 200], None, None),
+        ([0, 0], Some(Rect { right: 107, ..visible }), None),
+    ] {
+        assert_eq!(at(size, frame, bounds), Err(Code::ObservationUnavailable));
+    }
+}
+
+#[test]
+fn a_window_that_cannot_be_pictured_gives_a_reply_and_no_pixels() {
+    let mut scene = Scene::new();
+    let mut reasons = HashSet::new();
+    scene.fake.change(WINDOW, |window| window.visible = false);
+    reasons.insert(scene.miss());
+    scene.fake.change(WINDOW, |window| window.visible = true);
+    scene.glass.facts().minimized = true;
+    assert!(!reasons.insert(scene.miss()));
+    scene.glass.facts().minimized = false;
+    for unclear in [Some(true), None] {
+        scene.fake.change(WINDOW, |window| window.cloaked = unclear);
+        reasons.insert(scene.miss());
+    }
+    scene.fake.change(WINDOW, |window| window.cloaked = Some(false));
+    for unclear in [Some(true), None] {
+        scene.glass.facts().protected = unclear;
+        reasons.insert(scene.miss());
+    }
+    scene.glass.facts().protected = Some(false);
+    assert_eq!(reasons.len(), 3, "hidden, elsewhere and protected: {reasons:?}");
+    assert!(scene.log().is_empty(), "the graphics driver was never asked");
+    assert!(scene.take(1280).is_ok_and(|reply| reply["image"]["png"].is_string()));
+}
+
+#[test]
+fn a_window_that_closes_itself_off_during_the_capture_gives_no_pixels() {
+    type Change = fn(&Glass, &Fake);
+    let changes: [Change; 5] = [
+        |glass, _| glass.facts().protected = Some(true),
+        |glass, _| glass.facts().protected = None,
+        |_, fake| fake.change(WINDOW, |window| window.cloaked = Some(true)),
+        |_, fake| fake.change(WINDOW, |window| window.cloaked = None),
+        |_, fake| fake.change(WINDOW, |window| window.visible = false),
+    ];
+    for change in changes {
+        let mut scene = Scene::new();
+        let fake = scene.fake.clone();
+        scene.on_grab(move |glass, _| {
+            change(glass, &fake);
+            Ok(pixels(AREA))
+        });
+        scene.miss();
+    }
+}
+
+#[test]
+fn a_changed_window_or_desktop_is_an_error_and_nothing_is_remembered() {
+    type Change = fn(&Glass, &Fake);
+    let changes: [Change; 5] = [
+        |glass, _| glass.facts().bounds = Some(Rect { left: 101, ..AREA }),
+        |glass, _| glass.facts().bounds = None,
+        |glass, _| glass.facts().minimized = true,
+        |_, fake| fake.destroy(WINDOW),
+        // The number of the window now belongs to another program.
+        |_, fake| {
+            fake.process(9, "other");
+            fake.change(WINDOW, |window| window.pid = 9);
+        },
+    ];
+    for change in changes {
+        let mut scene = Scene::new();
+        let fake = scene.fake.clone();
+        scene.on_grab(move |glass, _| {
+            change(glass, &fake);
+            Ok(pixels(AREA))
+        });
+        assert_eq!(scene.take(1280).unwrap_err().code, Code::StaleTarget);
+    }
+}
+
+/// The screen of these tests belongs to one thread, so it cannot change while
+/// the pixels are read. The pixel source answers only after the change.
+#[test]
+fn a_changed_or_locked_desktop_ends_the_capture() {
+    for lock in [false, true] {
+        let mut scene = Scene::new();
+        let screen = scene.screen.clone();
+        // The first call of `layout` is before the pixels.
+        struct Turning(Screen, std::cell::Cell<u32>, bool);
+        impl crate::desktop_driver::screen::Desktop for Turning {
+            fn interactive(&self) -> bool {
+                self.0.interactive() && !(self.2 && self.1.get() > 0)
+            }
+            fn asleep(&self) -> bool {
+                false
+            }
+            fn layout(&self) -> Result<Layout> {
+                let mut layout = self.0.layout()?;
+                if self.1.replace(self.1.get() + 1) > 0 {
+                    layout.canvas.right += 1;
+                }
+                Ok(layout)
+            }
+            fn lease(&self, _: &Request) -> Result<Box<dyn crate::desktop_driver::screen::Lease>> {
+                panic!("a picture needs no input")
+            }
+        }
+        scene.cx.desktop = Rc::new(Turning(screen, std::cell::Cell::new(0), lock));
+        let expected = if lock {
+            Code::DesktopUnavailable
+        } else {
+            Code::StaleTarget
+        };
+        assert_eq!(scene.take(1280).unwrap_err().code, expected);
+    }
+}
+
+#[test]
+fn a_window_without_a_rectangle_or_a_huge_desktop_is_refused_before_the_pixels() {
+    let mut scene = Scene::new();
+    for none in [None, Some(Rect { right: 100, ..AREA })] {
+        scene.glass.facts().bounds = none;
+        assert_eq!(scene.take(1280).unwrap_err().code, Code::StaleTarget);
+    }
+    scene.glass.facts().bounds = Some(AREA);
+    let huge = Rect {
+        left: 0,
+        top: 0,
+        right: 16_000,
+        bottom: 4001,
+    };
+    let layout = Layout::new(huge, vec![("one".into(), AREA)]).unwrap();
+    scene.screen.0.borrow_mut().layout = Some(layout);
+    scene.miss();
+    assert!(scene.log().is_empty());
+}
+
+#[test]
+fn a_moved_dpi_is_unknown_to_a_later_click() {
+    let mut scene = Scene::new();
+    scene.on_grab(|glass, _| {
+        glass.facts().dpi = 144;
+        Ok(pixels(AREA))
+    });
+    let reply = scene.take(1280).unwrap();
+    let id = reply["image"]["id"].as_str().unwrap();
+    let known = scene.cx.captures.find(&scene.binding.with_capture(id)).unwrap();
+    assert_eq!(known.dpi, 0);
+}
+
+#[test]
+fn a_picture_right_after_our_input_waits_for_its_effect() {
+    let mut scene = Scene::new();
+    let request = scene.clock.request(Duration::from_secs(6)).0;
+    scene.cx.last_input.note(&request);
+    scene.clock.advance(Duration::from_millis(100));
+    scene.take_with(1280, &request).unwrap();
+    assert_eq!(scene.clock.waits(), [Duration::from_millis(400)]);
+    assert_eq!(scene.log(), ["composed", "make", "grab"]);
+
+    scene.take_with(1280, &request).unwrap();
+    assert_eq!(scene.log(), ["composed", "make", "grab", "grab"], "the device stays");
+}
+
+#[test]
+fn after_any_failure_the_graphics_device_is_made_again() {
+    let mut scene = Scene::new();
+    scene.take(1280).unwrap();
+    scene.on_grab(|_, _| Err(unavailable("Windows could not capture this window.")));
+    assert_eq!(scene.miss(), "Windows could not capture this window.");
+    scene.on_grab(|_, _| panic!("a bug"));
+    assert_eq!(scene.miss(), "Taking the picture failed.");
+    scene.on_grab(|_, _| {
+        Ok(Pixels {
+            rgb: vec![[0; 3]; 7],
+            ..pixels(AREA)
+        })
+    });
+    assert_eq!(scene.miss(), "The picture is not complete.");
+    scene.on_grab(|_, _| Ok(pixels(AREA)));
+    scene.take(1280).unwrap();
+    let round = ["make", "grab", "drop"];
+    let expected = [&["make", "grab"][..], &["grab", "drop"], &round, &round, &round[..2]].concat();
+    assert_eq!(scene.log(), expected);
+}
+
+#[test]
+fn a_slow_window_costs_one_picture_and_not_the_session() {
+    let mut scene = Scene::new();
+    scene.on_grab(|_, request| {
+        request.wait(Duration::from_secs(60))?;
+        unreachable!("the limit is 2.5 seconds")
+    });
+    assert_eq!(scene.miss(), "The window gave no complete picture in time.");
+    assert_eq!(scene.clock.waits(), [Duration::from_millis(2500)]);
+}
+
+#[test]
+fn the_deadline_of_the_request_is_an_error_even_inside_the_limit() {
+    let mut scene = Scene::new();
+    scene.on_grab(|_, request| {
+        request.wait(Duration::from_secs(60))?;
+        unreachable!("the request has one second")
+    });
+    let request = scene.clock.request(Duration::from_secs(1)).0;
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::DeadlineExceeded);
+}
+
+#[test]
+fn a_stop_ends_the_capture_and_a_finished_picture_does_not_win() {
+    let mut scene = Scene::new();
+    let (request, cancel) = scene.clock.request(Duration::from_secs(6));
+    scene.on_grab(move |_, _| {
+        cancel.set();
+        Ok(pixels(AREA))
+    });
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::Cancelled);
+
+    let (request, cancel) = scene.clock.request(Duration::from_secs(6));
+    scene.clock.cancel_after(Duration::from_millis(300), &cancel);
+    scene.on_grab(|_, request| {
+        request.wait(Duration::from_millis(300))?;
+        unreachable!("stopped")
+    });
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::Cancelled);
+    let log = scene.log();
+    assert_eq!(log.last(), Some(&"drop"), "nothing keeps reading the screen: {log:?}");
+}
+
+/// The graphics driver hangs. This uses real time: the point is that the
+/// answer comes although the thread does not.
+#[test]
+fn a_hanging_graphics_driver_is_never_waited_for_and_never_used_twice() {
+    let mut scene = Scene::new();
+    let (release, hang) = mpsc::channel::<()>();
+    scene.on_grab(move |_, _| {
+        let _ = hang.recv();
+        Ok(pixels(AREA))
+    });
+    let start = Instant::now();
+    let cancel = Cancel::default();
+    let request = Request::new(Arc::new(RealTime), cancel.clone(), Duration::from_secs(30));
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        cancel.set();
+    });
+    assert_eq!(scene.take_with(1280, &request).unwrap_err().code, Code::Cancelled);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    stop.join().unwrap();
+
+    // The thread is still away. This is an error, not a missed picture: the
+    // client then replaces the process.
+    let failure = scene.take(1280).unwrap_err();
+    assert_eq!(failure.code, Code::ExecutionFailed);
+    assert_eq!(scene.log(), ["make", "grab"], "no second call and no second thread");
+
+    // It came back after all, and what it brought is thrown away.
+    scene.glass.facts().log.clear();
+    drop(release);
+    let mut reply = Err(failure);
+    soon("the thread is usable again", || {
+        reply = scene.take(1280);
+        reply.is_ok()
+    });
+    assert_eq!(scene.log(), ["drop", "make", "grab"]);
+}
+
+#[test]
+fn a_hang_past_the_deadline_is_answered_too() {
+    let mut scene = Scene::new();
+    let (release, hang) = mpsc::channel::<()>();
+    scene.on_grab(move |_, _| {
+        let _ = hang.recv();
+        Ok(pixels(AREA))
+    });
+    let request = Request::new(Arc::new(RealTime), Cancel::default(), Duration::from_millis(50));
+    let failure = scene.take_with(1280, &request).unwrap_err();
+    assert_eq!(failure.code, Code::DeadlineExceeded);
+    drop(release);
+}
+
+/// The other half of the contract: the client accepts a picture and refuses a
+/// miss with a text of its own, which does not end the driver.
+#[test]
+fn the_client_reads_both_replies() {
+    use crate::native_agent::read_capture;
+    let mut scene = Scene::new();
+    let target = scene.binding.value();
+    for (max, size) in [(1280, [300, 200]), (99, [99, 66])] {
+        let picture = scene.take(max).unwrap();
+        assert_eq!(read_capture(picture, &target), Ok((size, [100, 50, 300, 200])));
+    }
+    scene.glass.facts().protected = Some(true);
+    let miss = scene.take(1280).unwrap();
+    let refusal = "The driver could not confirm a complete compositor window capture.";
+    assert_eq!(read_capture(miss, &target), Err(refusal));
+}

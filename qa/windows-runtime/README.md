@@ -2,7 +2,8 @@
 
 To compare the original and the end build of a phase, follow [phase-bench.md](phase-bench.md).
 
-See [foreground Drive with a saved early speech setting](quiet-drive.md),
+See [the desktop driver in Rust](rust-driver.md),
+[foreground Drive with a saved early speech setting](quiet-drive.md),
 [hourly voice spending](voice-budget.md),
 [the standalone Windows speech libraries](speech-layout.md),
 [checked waits](bar-wait.md), [checked plans on the Windows bar](bar-plan.md),

@@ -3,6 +3,8 @@
 //! supply the expected target, the mapping name and the liveness check.
 
 use super::{latest, After, Error, Frame, Mapping, Target};
+#[cfg(feature = "native-runtime")]
+use ::windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use serde::Deserialize;
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -13,19 +15,32 @@ use windows_sys::Win32::System::Memory::{
     MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
 };
 
+/// The clock of every time in the mapping: `QueryPerformanceCounter` in
+/// nanoseconds, the same for all processes. Both sides use this function.
+#[cfg(feature = "native-runtime")]
+pub(crate) fn now_ns() -> u64 {
+    let (mut count, mut frequency) = (0i64, 0i64);
+    // SAFETY: two exclusive, valid integers. Neither call can fail.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut frequency);
+    }
+    (count as u128 * 1_000_000_000 / frequency.max(1) as u128) as u64
+}
+
 /// Generate this before starting the producer. Never open a name chosen by
 /// its stdout. Reusing a mapping from a previous read is unsupported.
-pub(in super::super) struct LocalName(String);
+pub(crate) struct LocalName(String);
 
 impl LocalName {
-    pub(in super::super) fn new() -> Result<Self, Error> {
+    pub(crate) fn new() -> Result<Self, Error> {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| Error::Unavailable)?;
         let nonce = u128::from_le_bytes(random);
         Ok(Self(format!("Local\\osss{}_{nonce:032x}", std::process::id())))
     }
 
-    pub(in super::super) fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 
@@ -60,7 +75,7 @@ impl Drop for View {
     }
 }
 
-pub(in super::super) struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     view: View,
     length: usize,
     target: Target,
@@ -71,7 +86,7 @@ impl<'a> Reader<'a> {
     /// The owner must bound the handshake line while reading the pipe,
     /// supply the PID from its child handle and keep checking child lifetime,
     /// consent, window identity, visibility and deadline through active().
-    pub(in super::super) fn open(
+    pub(crate) fn open(
         target: Target,
         name: &LocalName,
         fps: u32,
@@ -131,7 +146,7 @@ impl<'a> Reader<'a> {
         Ok(reader)
     }
 
-    pub(in super::super) fn next(
+    pub(crate) fn next(
         &mut self,
         after: After,
         previous: Option<Frame>,
@@ -208,7 +223,7 @@ impl Mapping for Reader<'_> {
         }
         // SAFETY: aligned 64-bit reads are indivisible on 64-bit Windows.
         // Explicit fences order these reads with copies on either side of
-        // the C# producer's MemoryBarrier. No atomic RMW on read-only memory.
+        // the producer's own barriers. No atomic RMW on read-only memory.
         fence(Ordering::SeqCst);
         let value = unsafe { ptr::read_volatile(address) };
         fence(Ordering::SeqCst);

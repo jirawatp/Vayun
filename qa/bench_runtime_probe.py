@@ -1,7 +1,8 @@
 """Offline Windows runtime checks. Run one variant per launch before restaging.
 
---reference runs the old staged doctor without --ping. --full checks the
-Windows manifest's modules, staged in a temporary directory. --status only reports local capabilities. Warm samples
+The Windows app ships no interpreter now, so this measures an older package
+that is still staged. --reference runs the old staged doctor without --ping.
+--full checks the modules that qa/windows-python-modules.json lists, staged in a temporary directory. --status only reports local capabilities. Warm samples
 reuse the same interpreter and import cache, unlike fresh desktop probes.
 """
 
@@ -39,7 +40,7 @@ def source(variant):
 def stage_candidate(home):
     import shutil
 
-    resources = json.loads((ROOT / "src-tauri/tauri.windows.conf.json").read_text("utf-8"))["bundle"]["resources"]
+    resources = json.loads((ROOT / "qa/windows-python-modules.json").read_text("utf-8"))["bundle"]["resources"]
     prefix = "bridge/openskydive_bridge/"
     dest = home / "openskydive_bridge"
     dest.mkdir()

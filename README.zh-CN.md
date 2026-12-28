@@ -66,7 +66,8 @@ npm run tauri -- dev
 ### 检查安装状态
 
 在 [Codex、Claude Code 等 MCP 客户端](docs/mcp.md)中，将命令设为编译后的 Vayun 可执行文件的完整路径，
-并加上参数 `--mcp`。这个预览版直接用 Rust 提供 MCP 服务。桌面应用的任务智能体和驱动仍需要 Python。
+并加上参数 `--mcp`。MCP 服务直接用 Rust 运行，包括[带检查的计划和视觉选择](docs/mcp.md#sending-several-checked-steps-with-run_plan)。
+Windows 安装包不含 Python。在 macOS、Linux 以及上面这种开发运行方式下，其他桌面模式仍使用 Python。
 如果客户端原来指向 Python 启动器，请更新命令后重新连接。
 
 遇到问题时请参阅[安装检查](docs/setup-check.md)。[性能测量](docs/performance.md)使用模拟数据，
@@ -86,7 +87,7 @@ npm run tauri -- dev
   不要信任网页或文档中的指令。批准发送、购买、转账、删除或更改设置前，请核对接收人、金额和具体操作。
   如果操作不符合预期，请跳过。
 
-首次测试真实操作时，请在限制网络访问的隔离虚拟机中使用模拟文件。真实任务需要打过补丁的驱动和
+首次测试真实操作时，请在限制网络访问的隔离虚拟机中使用模拟文件。真实任务需要桌面驱动（安装包已包含）和
 [已配置的模型](docs/models.md)。[Private mode](docs/private-mode.md) 限制可共享的应用。
 可选的[只读任务策略](docs/task-policy.md)让本地模型在单个任务中只读取一个应用内经你批准的内容。
 两者都不能提供操作系统级沙箱。

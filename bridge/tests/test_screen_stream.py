@@ -46,7 +46,7 @@ def test_offered_on_macos_linux_x11_and_windows_only(tmp_path, helper):
                 {}):
         assert "X11 only" in ss.offered("linux", helper, env=env)
     assert "not built" in ss.offered("win32", missing)
-    assert "scripts/build-screen-stream-win.ps1" in ss.offered("win32", missing)
+    assert ss.ENV in ss.offered("win32", missing)  # nothing here builds one
     built = tmp_path / "vayun-screen-stream.exe"
     built.write_bytes(b"")
     built.chmod(0o755)
@@ -70,10 +70,9 @@ def test_each_system_has_its_own_helper(monkeypatch):
     assert ss.helper_path("win32") == Path("/elsewhere/helper")
 
 
-def test_the_installed_windows_app_runs_the_helper_it_ships(monkeypatch, tmp_path):
-    """Measured on Windows Server 2025 with main 8475c21's build-exe.ps1: the installed bridge looked for the helper at
-    ``<app>/build/native/screen-stream-win`` (a checkout's place), which an installed app has not, so the area mode
-    never streamed. The app ships it beside its bridge, ``<app>/bridge/screen-stream-win``, and runs that one."""
+def test_an_older_windows_package_runs_the_helper_beside_its_bridge(monkeypatch, tmp_path):
+    """Packages that still held this bridge had their helper in ``<app>/bridge/screen-stream-win``. The comparison
+    checks run it from there."""
     monkeypatch.delenv(ss.ENV, raising=False)
     module = tmp_path / "bridge" / "openskydive_bridge" / "screen_stream.py"
     module.parent.mkdir(parents=True)
@@ -86,22 +85,6 @@ def test_the_installed_windows_app_runs_the_helper_it_ships(monkeypatch, tmp_pat
     assert ss.helper_path("win32", module_file=module) == shipped
     monkeypatch.setenv(ss.ENV, "/elsewhere/helper")
     assert ss.helper_path("win32", module_file=module) == Path("/elsewhere/helper")
-
-
-def test_the_windows_installer_ships_the_helper_and_checks_the_bridge_runs_it():
-    """build-exe.ps1 builds the helper, puts it where windows_app_helper looks, and fails when the built app's bridge
-    would not run it (check_runtime.py with VAYUN_CHECK_SCREEN_STREAM, as build-dmg.sh does)."""
-    import json
-
-    root = Path(__file__).resolve().parents[2]
-    build = (root / "scripts" / "build-exe.ps1").read_text()
-    conf = json.loads((root / "src-tauri" / "tauri.screen-stream-win.conf.json").read_text())
-    assert "build-screen-stream-win.ps1" in build and "tauri.screen-stream-win.conf.json" in build
-    assert "VAYUN_CHECK_SCREEN_STREAM" in build
-    resources = conf["bundle"]["resources"]
-    assert resources == {"../build/native/screen-stream-win/" + ss.EXE_WINDOWS: "bridge/screen-stream-win/" + ss.EXE_WINDOWS}
-    check = (root / "scripts" / "check_runtime.py").read_text()
-    assert "windows_app_helper" in check
 
 
 def test_the_installed_linux_app_runs_the_helper_it_ships(monkeypatch, tmp_path):
@@ -1083,22 +1066,10 @@ def test_every_helper_writes_the_layout_this_bridge_reads():
     native = Path(__file__).resolve().parents[1] / "native"
     swift = (native / "screen-stream" / "Sources" / "vayun-screen-stream" / "main.swift").read_text()
     linux = (native / "screen-stream-linux" / "screen_stream.c").read_text()
-    windows = (native / "screen-stream-win" / "ScreenStream.cs").read_text()
     assert int(re.search(r"let kVersion: UInt32 = (\d+)", swift)[1]) == ss.VERSION
     assert int(re.search(r"let kSlotTable = (\d+)", swift)[1]) == ss.SLOT_TABLE
     assert int(re.search(r"^#define VERSION (\d+)u$", linux, re.M)[1]) == ss.VERSION
     assert int(re.search(r"^#define SLOT_TABLE (\d+)$", linux, re.M)[1]) == ss.SLOT_TABLE
-    assert int(re.search(r"const uint Version = (\d+);", windows)[1]) == ss.VERSION
-    assert int(re.search(r"const int SlotTable = (\d+),", windows)[1]) == ss.SLOT_TABLE
-
-
-def test_the_windows_helper_never_publishes_a_capture_time_after_arrival():
-    """WGC's SystemRelativeTime was measured about 23 ms after the frame's arrival: a capture time later than arrival
-    would make a frame look fresher than it is, so the helper keeps the earlier of the two."""
-    source = (Path(__file__).resolve().parents[1] / "native" / "screen-stream-win" / "ScreenStream.cs").read_text()
-    taken = source.index("long capture = frame.SystemRelativeTime.Ticks * 100;")
-    published = source.index("slots.Publish(capture, arrival", taken)
-    assert "capture = Math.Min(capture, arrival);" in source[taken:published]
 
 
 def test_shared_memory_of_another_layout_or_shorter_than_the_header_is_refused_as_a_layout():

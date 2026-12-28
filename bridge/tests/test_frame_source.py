@@ -54,8 +54,8 @@ def test_on_windows_the_screen_stream_where_its_helper_is_else_why_not(monkeypat
     monkeypatch.setattr(screen_stream, "offered", lambda *args, **kwargs: asked.append(args) or None)
     assert frame_source.opener("win32") == (open_window_stream, "screen stream")
     assert asked == [("win32",)]
-    monkeypatch.setattr(screen_stream, "offered", lambda *args, **kwargs: "run scripts/build-screen-stream-win.ps1")
-    assert frame_source.opener("win32") == (None, "run scripts/build-screen-stream-win.ps1")
+    monkeypatch.setattr(screen_stream, "offered", lambda *args, **kwargs: "the helper is not built")
+    assert frame_source.opener("win32") == (None, "the helper is not built")
 
 
 def test_on_macos_the_screen_stream_where_its_helper_is_else_why_not(monkeypatch):

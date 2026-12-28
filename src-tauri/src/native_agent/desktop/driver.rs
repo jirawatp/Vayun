@@ -3,7 +3,7 @@
 use super::{
     check_cancel,
     protocol::{binding, confirmed, token, twin_binding, Frame, Image, INVALID, MAX_DIMENSION, NOT_FRONT},
-    win32::{Foreground, Guard},
+    win32::{Foreground, Guard, Press, Windows},
     Result,
 };
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::windows::{io::OwnedHandle, process::CommandExt},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
@@ -23,6 +23,8 @@ use std::{
 
 mod background;
 mod directed;
+#[cfg(all(test, feature = "native-runtime"))]
+mod joined;
 pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
@@ -327,7 +329,10 @@ pub(super) struct Driver {
     scope: Option<Arc<CaptureScope>>,
     // Closing this job kills our driver and its private helpers, including on
     // a stuck pipe or worker crash. No route here launches user applications.
-    _job: OwnedHandle,
+    job: Option<OwnedHandle>,
+    process: Child,
+    /// The last request got no answer, so nobody knows how far it went.
+    unanswered: bool,
     requests: SyncSender<Packet>,
     replies: Receiver<Result<Incoming>>,
     aborted: Arc<AtomicBool>,
@@ -423,19 +428,24 @@ fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, picker: b
 
 fn driver_command(exe: &Path, dir: &Path) -> Command {
     let mut command = Command::new(exe);
+    // The same program, but only its driver mode.
+    #[cfg(feature = "native-runtime")]
+    command.arg(crate::desktop_driver::DRIVER);
     // No inherited provider secrets or Python search paths. The driver
-    // resolves its helpers relative to its own assembly.
+    // in C# resolves its helpers relative to its own assembly.
     command
         .current_dir(dir)
         .env_clear()
-        // The driver draws an extra topmost cursor over the observed window.
-        // Keep the real pointer and Vayun task UI visible. Never exempt any
-        // overlay from the foreground validator, including our own driver.
-        .env("COMPUTER_USE_POINTER", "0")
         .creation_flags(0x0800_0000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    // The driver in C# draws an extra topmost cursor over the observed window.
+    // Keep the real pointer and Vayun task UI visible. Never exempt any
+    // overlay from the foreground validator, including our own driver. The
+    // Rust driver draws none and reads no setting.
+    #[cfg(not(feature = "native-runtime"))]
+    command.env("COMPUTER_USE_POINTER", "0");
     for key in [
         "SystemRoot",
         "SystemDrive",
@@ -566,7 +576,11 @@ impl Driver {
 
     fn connect_until(exe: &Path, cancelled: &Arc<AtomicBool>, access: Access, until: Option<Instant>) -> Result<Self> {
         let dir = exe.parent().ok_or(UNAVAILABLE)?;
-        if !exe.is_absolute() || !exe.is_file() || !dir.join("computer-use-capture.exe").is_file() {
+        if !exe.is_absolute() || !exe.is_file() {
+            return Err("The Windows driver program is missing.");
+        }
+        #[cfg(not(feature = "native-runtime"))]
+        if !dir.join("computer-use-capture.exe").is_file() {
             return Err("The packaged Windows driver or its window capture helper is missing.");
         }
         let mut command = driver_command(exe, dir);
@@ -588,14 +602,15 @@ impl Driver {
             .name("desktop-driver-out".into())
             .spawn(move || read_loop(output, tx, access == Access::Metadata && until.is_some()))
             .map_err(|_| UNAVAILABLE)?;
-        // The job, not the handle in Child, now owns driver lifetime.
-        drop(child);
         let mut driver = Self {
             access,
             click_contract: None,
             until,
             scope: None,
-            _job: job,
+            // The job, not the handle in Child, now owns driver lifetime.
+            job: Some(job),
+            process: child,
+            unanswered: false,
             requests,
             replies,
             aborted,
@@ -729,6 +744,7 @@ impl Driver {
         guard: Option<WriteGuard>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Response> {
+        self.unanswered = false;
         check_cancel(cancel)?;
         let hello = method == "hello";
         if self.access == Access::Background && !background::permits(method, &params) {
@@ -850,12 +866,12 @@ impl Driver {
                         cancel: None,
                         deadline: Instant::now() + grace,
                     });
-                    let _ = self.replies.recv_timeout(grace);
+                    self.unanswered = !matches!(self.replies.recv_timeout(grace), Ok(Ok(_)));
                 }
                 return Err("Desktop driver timed out or was cancelled. Read again before continuing.");
             }
             match self.replies.recv_timeout(Duration::from_millis(15)) {
-                Ok(reply) => match reply? {
+                Ok(reply) => match reply.inspect_err(|_| self.unanswered = true)? {
                     Incoming::Frame(value) => break value,
                     Incoming::Picker(bytes) if self.until.is_some() && method == "inspect" => {
                         let names =
@@ -875,7 +891,10 @@ impl Driver {
                     Incoming::Picker(_) => return Err(INVALID),
                 },
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(UNAVAILABLE),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.unanswered = true;
+                    return Err(UNAVAILABLE);
+                }
             }
         };
         if response["version"] != 6
@@ -895,6 +914,24 @@ impl Driver {
             path.check_progress(true)?;
         }
         Ok(Response::Result(response["result"].take()))
+    }
+
+    /// The driver ended, or does not answer, while it may hold a press in a
+    /// covered window. End it, so that it can send no more, then ask that
+    /// window once to drop the press. Never a release: that could be a click.
+    fn let_go(&mut self, press: &Press, windows: &impl Windows) {
+        let held = press.held(windows);
+        self.job = None;
+        let end = Instant::now() + Duration::from_millis(500);
+        while !matches!(self.process.try_wait(), Ok(Some(_))) {
+            if Instant::now() >= end {
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(window) = held.filter(|_| press.held(windows) == held) {
+            windows.cancel(window);
+        }
     }
 
     fn begin(&mut self, target: &Value, intent: Option<Value>, cancel: &Arc<AtomicBool>) -> Result<String> {
@@ -1345,7 +1382,24 @@ mod tests {
     fn the_drivers_extra_cursor_cannot_cover_the_observed_window() {
         let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
         let setting = cmd.get_envs().find(|(key, _)| *key == "COMPUTER_USE_POINTER");
-        assert_eq!(setting.and_then(|(_, v)| v), Some(std::ffi::OsStr::new("0")));
+        let wanted = (!cfg!(feature = "native-runtime")).then_some(std::ffi::OsStr::new("0"));
+        assert_eq!(setting.and_then(|(_, v)| v), wanted);
+    }
+
+    #[test]
+    fn only_the_rust_driver_needs_an_argument_and_neither_inherits_the_environment() {
+        let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
+        let arguments: Vec<_> = cmd.get_args().collect();
+        if cfg!(feature = "native-runtime") {
+            assert_eq!(arguments, ["--desktop-driver"]);
+        } else {
+            assert!(arguments.is_empty());
+        }
+        // Names only. A failure must not print a value.
+        let kept: Vec<_> = cmd.get_envs().map(|(key, _)| key.to_owned()).collect();
+        assert!(kept
+            .iter()
+            .all(|key| !key.to_string_lossy().to_ascii_uppercase().contains("KEY")));
     }
 
     #[test]
@@ -1461,5 +1515,75 @@ mod tests {
         };
         assert_eq!(frame, json!({"id":8}));
         assert!(rx.try_recv().unwrap().is_err());
+    }
+
+    /// A child that waits for its input, in the job of a driver.
+    fn scripted(access: Access) -> (Driver, Receiver<Packet>, SyncSender<Result<Incoming>>, impl Sized) {
+        let mut process = Command::new(std::env::var_os("COMSPEC").unwrap())
+            .args(["/d", "/q", "/c", "set /p line="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = process.stdin.take();
+        let (requests, queue) = mpsc::sync_channel(1);
+        let (sender, replies) = mpsc::sync_channel(1);
+        let driver = Driver {
+            access,
+            click_contract: None,
+            until: None,
+            scope: None,
+            job: Some(crate::bridge_job::attach_or_stop(&mut process).unwrap()),
+            process,
+            unanswered: false,
+            requests,
+            replies,
+            aborted: Arc::default(),
+            session: "s".into(),
+            id: 0,
+            retired: false,
+            known: Vec::new(),
+        };
+        (driver, queue, sender, input)
+    }
+
+    #[test]
+    fn a_press_in_a_window_is_dropped_once_and_only_after_the_driver_ended() {
+        use crate::native_agent::desktop::win32::press_for_test::fake;
+        // What had the mouse before and after the driver was ended. A press
+        // that nothing held when it failed is not ours later.
+        for (first, second, dropped) in [(2, 2, vec![2]), (2, 0, vec![]), (2, 1, vec![]), (0, 2, vec![])] {
+            let (mut driver, _queue, _sender, _input) = scripted(Access::Directed);
+            let (windows, press) = fake();
+            windows.capture.set(Some(first));
+            windows.later.set(Some(second));
+            driver.let_go(&press, &windows);
+            assert!(driver.process.try_wait().unwrap().is_some() && driver.job.is_none());
+            assert_eq!(*windows.cancelled.borrow(), dropped);
+        }
+    }
+
+    #[test]
+    fn only_a_missing_answer_counts_as_unanswered() {
+        let finish = |driver: &mut Driver| driver.finish("operation:1", &Arc::default());
+        let answer = json!({"version":6, "id":1, "session":"s", "result":{"cleanup":"complete"}});
+        let (mut driver, queue, sender, _input) = scripted(Access::Metadata);
+        sender.send(Ok(Incoming::Frame(answer))).unwrap();
+        assert!(finish(&mut driver).is_ok() && !driver.unanswered);
+        // A refusal is an answer too.
+        let refusal = json!({"version":6, "id":2, "error":{}});
+        sender.send(Ok(Incoming::Frame(refusal))).unwrap();
+        let _ = queue.try_recv();
+        assert!(finish(&mut driver).is_err() && !driver.unanswered);
+        // The pipe ended.
+        let (mut driver, _queue, sender, _input) = scripted(Access::Metadata);
+        sender.send(Err(INVALID)).unwrap();
+        assert!(finish(&mut driver).is_err() && driver.unanswered);
+        let (mut driver, _queue, sender, _input) = scripted(Access::Metadata);
+        drop(sender);
+        assert!(finish(&mut driver).is_err() && driver.unanswered);
+        // No answer, not even to the cancellation.
+        let (mut driver, _queue, _sender, _input) = scripted(Access::Metadata);
+        assert!(finish(&mut driver).is_err() && driver.unanswered);
     }
 }

@@ -1,6 +1,7 @@
 //! RGB crop to Qwen2-VL's single-image pixel_values and image_grid_thw.
 //! The caller supplies the same approved frame for both locator passes.
 
+use crate::resample::View;
 use vayun_vision::locator::{fit_size, SIDE, TOKEN_PX};
 
 const PATCH: usize = 14;
@@ -8,8 +9,6 @@ const MERGE: usize = 2;
 const TEMPORAL: usize = 2;
 const MEAN: [f32; 3] = [0.48145466, 0.4578275, 0.40821073];
 const STD: [f32; 3] = [0.26862954, 0.261_302_6, 0.2757771];
-const ONE: u32 = 1 << 22;
-type Pixel = [u8; 3];
 
 pub(super) struct ImageInput {
     /// Each raw patch is contiguous in [channel, time, height, width] order.
@@ -27,94 +26,7 @@ impl ImageInput {
     }
 }
 
-// Pillow's 8-bit BILINEAR filter widens when reducing, renormalizes at
-// the border and rounds after *each* axis using 22 fractional bits.
-struct Kernel {
-    start: usize,
-    weights: Vec<u32>,
-}
-
-impl Kernel {
-    fn new(input: usize, output: usize, index: usize) -> Self {
-        let scale = input as f64 / output as f64;
-        let centre = (index as f64 + 0.5) * scale;
-        let support = scale.max(1.0);
-        let start = (centre - support + 0.5) as usize;
-        let end = ((centre + support + 0.5) as usize).min(input);
-        let inverse = 1.0 / support;
-        let weight = |i: usize| (1.0 - ((i as f64 - centre + 0.5) * inverse).abs()).max(0.0);
-        let sum: f64 = (start..end).map(weight).sum();
-        let weights = (start..end)
-            .map(|i| (weight(i) / sum * f64::from(ONE) + 0.5) as u32)
-            .collect();
-        Self { start, weights }
-    }
-
-    fn sample(&self, source: &[Pixel], step: usize) -> Pixel {
-        let mut sum = [ONE / 2; 3];
-        for (i, &weight) in self.weights.iter().enumerate() {
-            let pixel = source[(self.start + i) * step];
-            for c in 0..3 {
-                sum[c] += u32::from(pixel[c]) * weight;
-            }
-        }
-        sum.map(|value| (value / ONE).min(255) as u8)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct View<'a> {
-    pixels: &'a [Pixel],
-    stride: usize,
-    w: usize,
-    h: usize,
-}
-
 impl View<'_> {
-    fn axis(self, output: usize, vertical: bool) -> Option<Vec<Pixel>> {
-        let (input, w, h) = if vertical {
-            (self.h, self.w, output)
-        } else {
-            (self.w, output, self.h)
-        };
-        let kernels: Vec<_> = (0..output).map(|i| Kernel::new(input, output, i)).collect();
-        let mut pixels = Vec::new();
-        pixels.try_reserve_exact(w.checked_mul(h)?).ok()?;
-        if vertical {
-            for kernel in &kernels {
-                for x in 0..w {
-                    pixels.push(kernel.sample(&self.pixels[x..], self.stride));
-                }
-            }
-        } else {
-            for y in 0..h {
-                let row = &self.pixels[y * self.stride..];
-                pixels.extend(kernels.iter().map(|kernel| kernel.sample(row, 1)));
-            }
-        }
-        Some(pixels)
-    }
-
-    fn resize(self, w: usize, h: usize) -> Option<Vec<Pixel>> {
-        if w == self.w {
-            return self.axis(h, true);
-        }
-        if h == self.h {
-            return self.axis(w, false);
-        }
-        // Pillow 13 changes pass order for a large vertical reduction.
-        let vertical = self.h as i64 - h as i64 > 2 * (self.w as i64 - w as i64);
-        let first = self.axis(if vertical { h } else { w }, vertical)?;
-        let stride = if vertical { self.w } else { w };
-        let middle = View {
-            pixels: &first,
-            stride,
-            w: stride,
-            h: if vertical { h } else { self.h },
-        };
-        middle.axis(if vertical { w } else { h }, !vertical)
-    }
-
     fn pack(self) -> Option<ImageInput> {
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(self.w * self.h * 3 * TEMPORAL).ok()?;

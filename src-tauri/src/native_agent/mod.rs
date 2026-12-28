@@ -11,6 +11,12 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use desktop::{check_integrity, process_name};
+#[cfg(test)]
+pub(crate) use desktop::read_capture;
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+pub(crate) use desktop::region;
 #[cfg(all(test, windows, feature = "native-runtime"))]
 mod fake_model;
 pub(crate) mod hosted;
@@ -18,7 +24,7 @@ pub(crate) mod hosted;
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
 pub(crate) use desktop::synthetic_observation;
-#[cfg(any(windows, test))]
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;

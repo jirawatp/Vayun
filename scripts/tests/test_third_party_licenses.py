@@ -467,6 +467,20 @@ class AdaptedTest(unittest.TestCase):
                 self.assertIn(f"{prefix} Permission is hereby granted, free of charge", head, name)
                 self.assertIn(f'{prefix} THE SOFTWARE IS PROVIDED "AS IS"', head, name)
 
+    def test_each_file_of_the_windows_driver_says_whose_it_is_and_that_it_changed(self) -> None:
+        root = SCRIPT.parents[1]
+        [entry] = [entry for entry in json.loads((root / "scripts" / "adapted-code.json").read_text(encoding="utf-8"))
+                   if entry["name"] == "openJiuwen computer-use Windows driver"]
+        for name in entry["files"]:
+            head = (root / name).read_text(encoding="utf-8")[:600]
+            self.assertTrue(head.startswith(f"// {entry['copyright']}\n"), name)
+            self.assertIn("changed by Vayun", head, name)
+            self.assertIn("Licensed under the Apache License, Version 2.0", head, name)
+        # A ported file that is not in the list would ship without its credit.
+        ported = {str(file.relative_to(root).as_posix()) for file in (root / "src-tauri" / "src").rglob("*.rs")
+                  if "Huawei Technologies" in file.read_text(encoding="utf-8")[:600]}
+        self.assertEqual(ported, set(entry["files"]))
+
 
 if __name__ == "__main__":
     unittest.main()

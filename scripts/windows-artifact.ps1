@@ -1,12 +1,29 @@
 # Shared Windows release checks. Inspect bytes only, never start the executable.
-function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler) {
-    $Bytes = [IO.File]::ReadAllBytes($Path)
+
+# Names used by the retired interpreter and by both C# programs. The closed
+# inventories refuse any extra file. This list names what must never return.
+function Test-VayunRetiredName([string]$Name) {
+    return $Name -match '(^|[/\\])(runtime|\.venv|__pycache__|windows-driver|screen-stream-win)([/\\]|$)' -or
+        $Name -match 'python|\.py\w*$|\.(zip|cs)$|\.exe\.config$' -or
+        $Name -match '(^|[/\\])(computer-use-|Interop\.)[^/\\]*$|(^|[/\\])vayun-screen-stream\.exe$'
+}
+
+# Accept x64 PE32+ machine code only. Every managed program and each C#
+# interop assembly carries a CLR header in data directory 14.
+function Assert-VayunNativeImage([byte[]]$Bytes) {
     if ($Bytes.Length -lt 90) { throw 'Expected an x64 PE application.' }
     $Offset = [BitConverter]::ToInt32($Bytes, 60)
     if ([BitConverter]::ToUInt16($Bytes, 0) -ne 0x5A4D -or $Offset -lt 64 -or
-        $Offset -gt ($Bytes.Length - 26) -or [BitConverter]::ToInt32($Bytes, $Offset) -ne 0x4550 -or
+        $Offset -gt ($Bytes.Length - 256) -or [BitConverter]::ToInt32($Bytes, $Offset) -ne 0x4550 -or
         [BitConverter]::ToUInt16($Bytes, $Offset + 4) -ne 0x8664 -or
         [BitConverter]::ToUInt16($Bytes, $Offset + 24) -ne 0x20B) { throw 'Expected an x64 PE application.' }
+    if ([BitConverter]::ToUInt32($Bytes, $Offset + 132) -gt 14 -and
+        [BitConverter]::ToUInt64($Bytes, $Offset + 248) -ne 0) { throw 'A managed .NET image cannot be packaged.' }
+}
+
+function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler) {
+    $Bytes = [IO.File]::ReadAllBytes($Path)
+    Assert-VayunNativeImage $Bytes
 
     # One character per byte preserves unaligned UTF-16LE strings in binary data.
     $Latin = [Text.Encoding]::GetEncoding(28591)
@@ -24,6 +41,16 @@ function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler) {
             }
         }
     }
+}
+
+# Cargo writes its messages in UTF-8. PowerShell decodes the output of a program
+# with the encoding of the console, which garbles a checkout path in Thai or
+# Chinese letters. Returns the earlier encoding, to set it again afterwards.
+function Set-VayunOutputEncoding([Text.Encoding]$Encoding = [Text.UTF8Encoding]::new($false)) {
+    $Before = [Console]::OutputEncoding
+    # A host without a console can refuse. The path check then still fails closed.
+    try { [Console]::OutputEncoding = $Encoding } catch { Write-Verbose "Kept the console encoding: $($_.Exception.Message)" }
+    return $Before
 }
 
 # Tauri applies the overlay after both resource maps. Empty objects would

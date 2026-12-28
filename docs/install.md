@@ -101,9 +101,8 @@ For a full setup, quit Vayun and use a fresh PowerShell window without `VAYUN_FA
 Open **Setup and keys…** from the tray if you decide to configure a [model](models.md).
 An environment variable takes precedence over a key stored in the app.
 
-You need Windows x64 with .NET Framework 4.8 (the agent's Windows driver is compiled with its C# compiler),
-[uv](https://docs.astral.sh/uv/), [Rust](https://rustup.rs), [Node.js](https://nodejs.org), Git and the Visual
-Studio C++ Build Tools. In PowerShell:
+You need Windows x64, [Rust](https://rustup.rs), [Node.js](https://nodejs.org), Git and the Visual Studio C++ Build
+Tools. In PowerShell:
 
 ```powershell
 git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git
@@ -112,9 +111,9 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 scripts\build-exe.ps1 -Install
 ```
 
-`build-exe.ps1 -Install` builds the agent and the setup `.exe`, then installs it for the current user.
-If you already run the bridge from a source checkout, run `scripts\setup-agent.ps1` again after this driver
-upgrade to rebuild the Windows helper.
+`build-exe.ps1 -Install` builds the setup `.exe`, then installs it for the current user. The app needs no Python and
+no .NET. Installing it over an older version keeps your settings and keys and removes the
+[old version's Python and driver files](privacy.md#windows-upgrades).
 `Set-ExecutionPolicy -Scope Process Bypass -Force` lets this PowerShell window run the script. SmartScreen warns
 on first run because the installer is unsigned. Choose More info → Run anyway. [Smart App Control](#smart-app-control-on-windows)
 may also block an app you build yourself, because it is unsigned.
