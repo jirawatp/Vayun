@@ -832,6 +832,43 @@ fn speech_with_no_words_is_not_no_speech() {
 }
 
 #[test]
+fn a_text_read_out_ends_an_activity_left_open_and_the_next_sentence_has_its_own_picture() {
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    let running = TaskView {
+        running: true,
+        ..TaskView::default()
+    };
+    let setup = Setup {
+        task: Some(running),
+        ..settings()
+    };
+    let shared = Consent { screen: true, ..ON };
+    let (mut session, _) = Session::open(shared, setup).unwrap();
+    session.setup(&json!({"setupComplete": {}})).unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert_eq!(session.frame(&jpeg).unwrap().len(), 1);
+    session.speech_start().unwrap();
+    assert_eq!(session.speech_end(), Err(Fault::NoSpeech));
+    let steps = session.say("Read this result").unwrap();
+    let input: Vec<_> = sent(&steps)
+        .iter()
+        .map(|v| v["realtimeInput"].clone())
+        .collect();
+    let expected = [
+        json!({"text": "Read this result"}),
+        json!({"activityEnd": {}}),
+    ];
+    assert_eq!(input, expected, "it is not begun again");
+    session.receive(&speaks()).unwrap();
+    session.receive(&done()).unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert_eq!(session.frame(&jpeg).unwrap().len(), 1);
+    assert!(session.frame(&jpeg).unwrap().is_empty(), "and only one");
+}
+
+#[test]
 fn one_picture_a_sentence_and_only_with_screen_consent() {
     let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
     for screen in [false, true] {

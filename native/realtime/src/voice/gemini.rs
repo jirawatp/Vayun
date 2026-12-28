@@ -956,6 +956,7 @@ impl Session {
         }
         realtime(&mut out, "text", json!(text));
         realtime(&mut out, "activityEnd", json!({}));
+        self.brief.sentence_sent(); // with the picture of one begun and never ended
         if let Err(fault) = self.expect_reply(&mut out) {
             return Err(self.fail(fault));
         }
