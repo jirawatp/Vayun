@@ -128,8 +128,10 @@ impl Wait {
 /// One sentence sent to the model, until its reply ends and the call that waits on its words is settled.
 #[derive(Default)]
 struct Turn {
-    /// A reply of its own after a tool result: the only kind that is played.
+    /// A reply of its own after a tool result or a text to read out: the only kind that is played.
     continuation: bool,
+    /// It is the reply to a text to read out.
+    read_out: bool,
     interrupted: bool,
     /// Something of its reply came.
     started: bool,
@@ -228,6 +230,8 @@ pub struct Session {
     voiced: bool,
     /// The server said that it will close the connection.
     leaving: bool,
+    /// The person spoke before a text was read out: the end the server still sends for it is not their sentence's.
+    cut_read_out: bool,
 }
 
 impl Session {
@@ -254,6 +258,7 @@ impl Session {
             activity: false,
             voiced: false,
             leaving: false,
+            cut_read_out: false,
         };
         let generation = json!({
             "responseModalities": ["AUDIO"],
@@ -354,8 +359,18 @@ impl Session {
             return Err(Fault::Provider);
         }
         let content = &message["serverContent"];
-        let interrupted = content["interrupted"] == true;
-        let complete = content["turnComplete"] == true;
+        let mut interrupted = content["interrupted"] == true;
+        let mut complete = content["turnComplete"] == true;
+        let late = self.cut_read_out
+            && (interrupted || complete)
+            && self
+                .pending
+                .front()
+                .is_none_or(|t| !t.started && t.words_bytes == 0);
+        if late {
+            self.cut_read_out = !complete;
+            (interrupted, complete) = (false, false);
+        }
         let calls = message["toolCall"]["functionCalls"].as_array();
         let said = content["outputTranscription"]["text"]
             .as_str()
@@ -400,7 +415,7 @@ impl Session {
                 }
             }
         }
-        self.charge(&message["usageMetadata"], out);
+        self.charge(&message["usageMetadata"], late, out);
         if complete {
             self.completed(out)?;
         }
@@ -425,13 +440,13 @@ impl Session {
     }
 
     /// Bills what the server counted. Without a count that costs something, the reply is billed as unreported when it
-    /// ends.
-    fn charge(&mut self, usage: &Value, out: &mut Vec<Step>) {
+    /// ends. `late`: it is the cost of a text that was cut, not of the oldest sentence.
+    fn charge(&mut self, usage: &Value, late: bool, out: &mut Vec<Step>) {
         let usd = cost_usd(usage);
         if usd <= 0.0 {
             return;
         }
-        if let Some(turn) = self.pending.front_mut() {
+        if let Some(turn) = self.pending.front_mut().filter(|_| !late) {
             turn.priced = true;
         }
         let usage = Usage {
@@ -694,6 +709,11 @@ impl Session {
         self.speaking = true;
         self.has_audio = false;
         self.voiced = false;
+        let unread = self
+            .pending
+            .back()
+            .is_some_and(|t| t.read_out && !t.started);
+        self.cut_read_out = unread;
         // A reply that is owed and has not begun ends unanswered: the new activity's reply is not it.
         let owed = |t: &Turn| t.continuation && !t.started;
         if self.pending.len() == 1 && self.pending.front().is_some_and(owed) {
@@ -804,6 +824,28 @@ impl Session {
             if let Err(fault) = self.expect_reply(&mut out) {
                 return Err(self.fail(fault));
             }
+        }
+        Ok(out)
+    }
+
+    /// A text of this computer that the model reads out, in a reply of its own: it is played, and the caller lets it call
+    /// nothing. Nothing is sent while the person speaks or a reply is owed.
+    pub fn say(&mut self, text: &str) -> Steps {
+        self.ready()?;
+        let mut out = Vec::new();
+        if self.speaking || !self.pending.is_empty() || text.trim().is_empty() {
+            return Ok(out);
+        }
+        if !std::mem::take(&mut self.activity) {
+            realtime(&mut out, "activityStart", json!({}));
+        }
+        realtime(&mut out, "text", json!(text));
+        realtime(&mut out, "activityEnd", json!({}));
+        if let Err(fault) = self.expect_reply(&mut out) {
+            return Err(self.fail(fault));
+        }
+        if let Some(turn) = self.pending.back_mut() {
+            turn.read_out = true;
         }
         Ok(out)
     }

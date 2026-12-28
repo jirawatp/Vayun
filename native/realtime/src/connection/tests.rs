@@ -495,6 +495,23 @@ fn a_gemini_question_goes_up_and_only_its_owed_reply_comes_back_as_audio() {
 }
 
 #[test]
+fn only_gemini_reads_out_a_text_of_this_computer_and_never_past_the_budget() {
+    let (harness, mut connection) = gemini_voice(1.0);
+    connection.say("Read this question").unwrap();
+    let said = ["setup", "activityStart", "text", "activityEnd"];
+    assert_eq!(gemini_sent(&harness), said);
+    let long = "a".repeat(MAX_NOTE + 1);
+    assert_eq!(connection.say(&long), Err(ConnFault::TooLarge));
+    connection.budget.charge(1.0);
+    assert_eq!(connection.say("Read this"), Err(ConnFault::Capped));
+    assert_eq!(gemini_sent(&harness), said);
+    let (harness, mut other) = voice(1.0);
+    let before = harness.state.lock().unwrap().sent.len();
+    assert_eq!(other.say("Read this"), Ok(Vec::new()));
+    assert_eq!(harness.state.lock().unwrap().sent.len(), before);
+}
+
+#[test]
 fn gemini_and_the_other_services_never_share_a_connection() {
     for reached in [Endpoint::openai(), qwen_endpoint()] {
         let (harness, mock, options) = Harness::new(reached);
