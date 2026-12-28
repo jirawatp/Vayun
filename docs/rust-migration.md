@@ -1004,12 +1004,34 @@ approval covers one look with the words it named.
 A native worker takes `--no-pause-on-input` right after `--native-agent`.
 Anywhere else, or twice, it is an unknown argument. The marker changes no
 other permission of a worker. With it, using the mouse or keyboard does not
-pause a task. Every step still compares the desktop's input counter just
-before its input is sent, and an input at that moment holds the step back.
+pause a task. A step for the window in front still compares the desktop's
+input counter just before its input is sent, and an input at that moment
+holds the step back. A step for a covered window looks at
+[that window](#a-task-beside-the-person) instead.
 Live frames of a window are only offered while a touch can stop them.
 Changing the switch, or another approval switch, during a bar or Handoff
 task drops its open question and waits for Resume. In Drive only the open
 step is dropped. Pause, Stop and Esc do not depend on the switch.
+
+### A task beside the person
+
+A task that starts in Background mode, or a follow-up in it, is not paused by
+the person's mouse or keyboard. Act with **Send input directly to controls**
+uses the same worker and keeps the pause, and so does every task over MCP.
+
+The input counter of the desktop says nothing about a window while the person
+works in another one. Before the first event of a step the worker looks at the
+window instead: the same window and program, in its place, covered as before,
+with the picture of the approved read and the same focus inside it. If the
+person holds a mouse button over it, brought it forward, or changed its focus
+or picture, nothing is sent. The task reads the window again and asks for the
+step again. After four such refusals it ends and gives the reason. An edit
+that never began does not count towards the edits of the task.
+
+The driver works as before and reports the person's own activity in its
+receipt. In such a task that part is accepted when the driver saw input of the
+person. Input to the whole desktop, the window coming forward, or an unknown
+end of the step still end the task.
 
 ### Local overlay follow-ups
 
@@ -1298,7 +1320,8 @@ The read prompt explains the local focus and masking checks. The
 edit gets a separate local prompt showing the proposed action and
 field location. Dispatch must match the original profile, app, driver
 session, window and control. A pause that discards a proposed edit
-does not replenish this allowance.
+does not replenish this allowance. In Background mode an edit that was
+refused before its first event does not use it up.
 
 After dispatch the planner must obtain a new approved image. It gets
 a generic status in the recent step history. The input value, key and

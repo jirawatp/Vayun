@@ -22,6 +22,7 @@ const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 
 type Script = Vec<Result<&'static str, &'static str>>;
 
+mod beside;
 mod lists;
 mod scoped;
 mod tools;

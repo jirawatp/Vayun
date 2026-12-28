@@ -4,6 +4,8 @@ use super::{session::Engine, Invocation, Message};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+mod free;
+
 const POLL: Duration = Duration::from_millis(250);
 const RETIRE: Duration = Duration::from_secs(60);
 
@@ -28,9 +30,6 @@ thread_local! {
     // refused to. Longer text is several inputs, and one refused part takes
     // back no earlier one.
     static SENT: Cell<u32> = const { Cell::new(0) };
-    // The person switched the pause off. Their input then only moves the
-    // counter that the next step is compared with.
-    static LENIENT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(all(windows, not(test)))]
@@ -101,25 +100,25 @@ fn arm(active: bool) {
 }
 
 /// Without a counter the last check before input cannot work. That is a pause,
-/// or with the pause off a refusal by every step that needs the check.
+/// or where hands pause nothing a refusal by every step that needs the check.
 fn unknown() -> Phase {
-    if LENIENT.get() {
+    if lenient() {
         Phase::Off
     } else {
         Phase::Interrupted
     }
 }
 
-/// Whether a read may go on while the person works. Input always compares
-/// the exact counter just before it is sent.
-#[cfg(windows)]
+/// Whether the person may work while the task runs. Their input then only moves
+/// the counter. Input for the window in front still compares the exact counter
+/// just before it is sent, and addressed input looks at its own window instead.
 pub(super) fn lenient() -> bool {
-    LENIENT.get()
+    free::hands()
 }
 
 /// Whether a touch would stop what runs now. Live frames of a window need it.
 pub(super) fn attended() -> bool {
-    armed() && !LENIENT.get()
+    armed() && !lenient()
 }
 
 pub(super) fn armed() -> bool {
@@ -147,7 +146,7 @@ pub(super) fn interrupted() -> bool {
         Phase::Interrupted => true,
         // Equality, not timestamp ordering: the counter wraps and may regress.
         Phase::Armed(tick) if last_input() == Some(tick) => false,
-        Phase::Armed(_) if LENIENT.get() => {
+        Phase::Armed(_) if lenient() => {
             PHASE.set(last_input().map_or(Phase::Off, Phase::Armed));
             false
         }
@@ -197,7 +196,7 @@ pub(super) fn dispatch_sent(pointer: bool) -> Result<(), &'static str> {
     before_dispatch()?;
     dispatching();
     if let Phase::Armed(prior) = PHASE.get() {
-        let stationary = if pointer || LENIENT.get() {
+        let stationary = if pointer || lenient() {
             None
         } else if let Some(at) = cursor() {
             Some(at)
@@ -305,14 +304,15 @@ impl Monitor {
     /// is not a reason to pause, and an earlier one no longer is.
     pub(super) fn pause_on_input(&mut self, on: bool) {
         self.enabled = on;
-        LENIENT.set(!on);
+        free::switch(on);
         arm(false);
     }
 
     fn watch(&self, engine: &Engine<impl Fn(String)>, answering: bool) -> bool {
         let watching = cfg!(any(windows, test)) && engine.watching_input(answering);
+        free::task(engine.hands_free());
         arm(watching);
-        watching && self.enabled
+        watching && !lenient()
     }
 
     /// A poll must never extend the driver's existing idle lifetime.
@@ -405,6 +405,12 @@ impl Monitor {
 pub(super) fn arm_for_test() {
     arm(false);
     arm(true);
+}
+
+/// Lets a test of the driver client act as a task that no hands pause.
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(super) fn free_for_test(free: bool) {
+    free::task(free);
 }
 
 #[cfg(test)]
@@ -563,9 +569,9 @@ mod tests {
         assert_eq!(undisturbed(|| panic!("no look without a counter")), None::<()>);
         INPUT.set(Some(1));
         assert_eq!(undisturbed(|| INPUT.set(None)), None);
-        LENIENT.set(true);
+        free::switch(false);
         assert_eq!(undisturbed(|| act([9, 9], None)), None, "also with the pause off");
-        LENIENT.set(false);
+        free::switch(true);
         assert!(!armed());
     }
 
@@ -822,7 +828,7 @@ mod tests {
     }
 
     fn at_the_desk(steps: &[Desk]) {
-        LENIENT.set(false);
+        free::switch(true);
         arm(false);
         let mut count = 100;
         INPUT.set(Some(count));
@@ -891,7 +897,7 @@ mod tests {
         use Desk::{Act, Acted, Input, Start};
         for steps in [&[Start][..], &[Start, Act, Input, Acted]] {
             at_the_desk(steps);
-            LENIENT.set(true);
+            free::switch(false);
             for next in 200..203 {
                 let before = PHASE.get();
                 INPUT.set(Some(next));
@@ -914,7 +920,7 @@ mod tests {
             #[cfg(windows)]
             assert!(observed_tick().is_none());
         }
-        LENIENT.set(false);
+        free::switch(true);
         arm(false);
     }
 
@@ -959,7 +965,7 @@ mod tests {
         monitor.accept(&mut engine, message(json!({"type":"stop","task":"t"})));
         assert_eq!(take().last().unwrap()["type"], "stopped");
         assert!(!armed());
-        LENIENT.set(false);
+        free::switch(true);
     }
 
     #[test]

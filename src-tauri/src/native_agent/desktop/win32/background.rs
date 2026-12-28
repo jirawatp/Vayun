@@ -1,5 +1,6 @@
 //! Non-activating interlocks for a single native caption resolved by the driver.
 //! No activation, accessibility lookup or foreground fallback.
+mod beside;
 mod editor;
 mod press;
 mod receiver;
@@ -113,23 +114,24 @@ impl BackgroundWindow {
 
     pub(in crate::native_agent::desktop) fn check_directed(&self, image: &Image) -> Result<()> {
         self.check(image)?;
+        self.covered().then_some(()).ok_or(STALE)
+    }
+
+    /// Another program is in front, and this window takes input.
+    fn covered(&self) -> bool {
         // SAFETY: Re-query the current foreground without activating either
         // window. A disabled owner may have a modal child taking its input.
         let mut owner = 0;
         unsafe {
             let front = GetForegroundWindow();
-            if front.is_null()
-                || front as usize == self.hwnd
-                || GetWindowThreadProcessId(front, &mut owner) == 0
-                || owner == 0
-                || owner == self.pid
-                || IsWindowEnabled(self.hwnd as _) == 0
-                || GetForegroundWindow() != front
-            {
-                return Err(STALE);
-            }
+            !front.is_null()
+                && front as usize != self.hwnd
+                && GetWindowThreadProcessId(front, &mut owner) != 0
+                && owner != 0
+                && owner != self.pid
+                && IsWindowEnabled(self.hwnd as _) != 0
+                && GetForegroundWindow() == front
         }
-        Ok(())
     }
 }
 

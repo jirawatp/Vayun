@@ -34,7 +34,7 @@ use windows_sys::{
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetCapture, GetKeyState, ReleaseCapture, SendInput, SetCapture, SetFocus, INPUT, INPUT_MOUSE,
+                GetCapture, GetFocus, GetKeyState, ReleaseCapture, SendInput, SetCapture, SetFocus, INPUT, INPUT_MOUSE,
             },
             WindowsAndMessaging::{
                 CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW, PostMessageW,
@@ -408,6 +408,12 @@ fn obey(window: HWND, line: &str) -> String {
                 SetFocus(window);
                 return u8::from(front).to_string();
             }
+            // Something else in this window, as after a click of the person.
+            "focus" => {
+                let other = if GetFocus() == window { null_mut() } else { window };
+                SetFocus(other);
+                i32::from(GetFocus() == other)
+            }
             "hold" => i32::from(HOLDS.swap(true, Ordering::Relaxed)),
             "title" => SetWindowTextW(window, wide(rest).as_ptr()),
             "picture" => {
@@ -558,7 +564,7 @@ impl Program {
 
     /// `seen` gives everything it got since the last time, `capture` says who
     /// holds its mouse and `asked` how often it was asked for its accessibility
-    /// object. `front`, `hold`, `title X`, `move X,Y`, `picture N` and
+    /// object. `front`, `focus`, `hold`, `title X`, `move X,Y`, `picture N` and
     /// `elements N` do that. `pixel X,Y` is what the window really shows there.
     pub(crate) fn ask(&mut self, what: &str) -> String {
         writeln!(self.child.stdin.as_mut().unwrap(), "{what}").unwrap();

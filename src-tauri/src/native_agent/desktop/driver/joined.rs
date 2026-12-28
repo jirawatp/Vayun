@@ -30,6 +30,7 @@ use windows_sys::Win32::{
     },
 };
 
+mod beside;
 mod controls;
 mod lists;
 

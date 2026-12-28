@@ -99,7 +99,8 @@ restart each other.
   left the window's input queue, the clean-up counts as failed too, and only a
   new driver process gets more work.
 - A refusal before the first event is an error. The app still tells the
-  person that input may have been sent, as before.
+  person that input may have been sent, as before. In a task that started in
+  Background mode it reads the window again and asks again.
 
 **It looks different.**
 

@@ -55,6 +55,31 @@ fn edits_are_bound_to_a_verified_window_and_literal_task_text() {
     assert_eq!(editor.rules(), GESTURE_RULES);
 }
 
+#[test]
+fn only_the_last_edit_that_never_began_gives_its_slot_back() {
+    let (first, next) = (action("type", "sample"), action("key", "Home"));
+    let reserve = |editor: &mut Editor, edit| editor.reserve(edit, &seen("Notes"), Some([4, 3]), 10, GOAL);
+    for mut editor in [Editor::Available, Editor::Multiple(Box::default())] {
+        let limit = editor.left();
+        assert!(reserve(&mut editor, &first));
+        assert_eq!(editor.left(), 0);
+        editor.never_began(&first);
+        assert_eq!(editor.left(), limit);
+        assert!(reserve(&mut editor, &first), "the same edit may be proposed again");
+    }
+    let mut editor = Editor::Multiple(Box::default());
+    assert!(reserve(&mut editor, &first) && editor.verify(&first));
+    // It ran. A late word about it changes nothing.
+    editor.never_began(&first);
+    assert_eq!(editor.left(), LIMIT - 1);
+    assert!(reserve(&mut editor, &next));
+    editor.never_began(&first);
+    assert_eq!(editor.left(), 0, "another edit is under way");
+    let mut off = Editor::Off;
+    off.never_began(&first);
+    assert!(off == Editor::Off);
+}
+
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn both_profiles_require_an_independent_read_per_edit_and_stop_on_interruption() {

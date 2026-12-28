@@ -219,7 +219,9 @@ impl Driver {
         if self.resolve_background(app_name, cancel)? != before {
             return Err(UNVERIFIED);
         }
-        if self.access == Access::Directed {
+        if self.access == Access::Directed && crate::native_agent::input_monitor::lenient() {
+            window.check_beside(&frame.image)?;
+        } else if self.access == Access::Directed {
             window.check_directed(&frame.image)?;
         } else {
             window.check(&frame.image)?;

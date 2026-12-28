@@ -1,6 +1,7 @@
 //! Scripted protocol 6 messages only. No driver process or Win32 calls.
 use super::*;
 
+mod beside;
 mod raw_pointer;
 
 fn target() -> Value {

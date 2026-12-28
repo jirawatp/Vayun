@@ -51,7 +51,7 @@ const TIMEOUT_MS: u64 = 6_000;
 pub(super) struct CaptureScope {
     until: Instant,
     revoked: Arc<AtomicBool>,
-    /// None while the person works on with the pause on input off.
+    /// None while the person works on and their hands pause nothing.
     tick: Option<u32>,
     window: Foreground,
 }
@@ -853,6 +853,7 @@ impl Driver {
         let id = self.id;
         // Never ask a driver that did not offer it.
         let controls = elements::watched(method, &params);
+        let beside = matches!(&guard, Some(WriteGuard::Directed(sent)) if sent.beside());
         if controls && !self.elements {
             return Err(INVALID);
         }
@@ -868,8 +869,9 @@ impl Driver {
         let background_tick = if self.access.window_only() {
             super::super::input_monitor::before_dispatch()?;
             let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
-            // A read with the pause off may run while the person types elsewhere.
-            (guard.is_some() || !super::super::input_monitor::lenient()).then_some(tick)
+            // Where the person goes on working, the guard of an input looks at
+            // its window, and a read needs no more than that.
+            (!super::super::input_monitor::lenient()).then_some(tick)
         } else {
             None
         };
@@ -976,7 +978,9 @@ impl Driver {
             || !response["result"].is_object()
         {
             if response["version"] == 6 && response["id"].as_u64() == Some(id) && response["session"] == self.session {
-                self.declined = elements::declined(method, controls, &response["error"]);
+                let error = &response["error"];
+                self.declined = elements::declined(method, controls, error)
+                    .or_else(|| directed::beside::declined(error).filter(|_| beside));
             }
             return Err(INVALID);
         }

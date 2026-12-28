@@ -411,7 +411,13 @@ impl<F: Fn(String)> Engine<F> {
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        let next = if task.refusals > REFUSALS || planner.editing() {
+        let editing = planner.editing();
+        if editing && task.apart {
+            // The person got in the way of it. It never began, so it is no
+            // part of the edits that the question named.
+            task.background_edits = task.background_edits.saturating_sub(1);
+        }
+        let next = if task.refusals > REFUSALS || (editing && !task.apart) {
             Err(reason)
         } else {
             planner.step_not_sent(reason).map_err(|_| reason)

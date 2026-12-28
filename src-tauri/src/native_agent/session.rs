@@ -178,6 +178,8 @@ struct Task {
     id: String,
     route: Route,
     mode: String,
+    /// Started in Background mode: the person goes on using the computer.
+    apart: bool,
     steps: usize,
     guided: usize,
     background_edits: usize,
@@ -213,6 +215,7 @@ impl Task {
         Self {
             id: id.into(),
             mode: mode.into(),
+            apart: false,
             route,
             steps: 0,
             guided: 0,
@@ -343,6 +346,8 @@ pub(super) struct Engine<F> {
     demo_policy: demo_drive::Policy,
     // Consume a mode only once, even on malformed follow-ups.
     follow_mode: bool,
+    // That mode was Background mode. A follow-up does not say it itself.
+    follow_apart: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     completed: Option<cloud_bar::Completion>,
     // A private Drive keeps its original one-app selection for its
@@ -426,6 +431,7 @@ impl<F: Fn(String)> Engine<F> {
             fake,
             ui_demo_confirm_all,
             follow_mode: false,
+            follow_apart: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             completed: None,
             scoped_drive,
@@ -484,6 +490,11 @@ impl<F: Fn(String)> Engine<F> {
                     && (!task.paused || task.held == Some(Holder::Voice))
                     && (answering || task.waiting.is_none())
             })
+    }
+
+    /// The person's hands do not pause this task (`_hands_pause` in session.py).
+    pub(super) fn hands_free(&self) -> bool {
+        self.task.as_ref().is_some_and(|task| task.apart)
     }
 
     fn preview_only(&self) -> bool {
@@ -1081,6 +1092,7 @@ impl<F: Fn(String)> Engine<F> {
                 && msg
                     .get("background")
                     .is_none_or(|b| b == false || (b == true && self.background_planner()));
+            self.follow_apart = self.follow_mode && msg["background"] == true;
         }
         if kind == "set_live_voice" {
             (self.emit)(
@@ -1391,6 +1403,14 @@ impl<F: Fn(String)> Engine<F> {
             Ok(None)
         };
         let kept = notes.as_ref().err().copied();
+        let follow_apart = std::mem::take(&mut self.follow_apart);
+        let apart = self.background_planner()
+            && !self.background_handoff
+            && if message["type"] == "follow_up" {
+                follow_apart
+            } else {
+                message["background"] == true
+            };
         // Only a local bar start carries the saved Background mode flag.
         // Authenticated Handoff retains the original, strict Act grammar.
         let background_ok = if self.background_handoff {
@@ -1433,6 +1453,7 @@ impl<F: Fn(String)> Engine<F> {
             Route::PlannerConsent(String::new(), None)
         };
         let mut task = Task::new(id, mode, route, notes.unwrap_or_default());
+        task.apart = apart;
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.policy_image() {
             if self.policy_start(&mut task, msg, cancelled) {

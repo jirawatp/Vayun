@@ -9,10 +9,10 @@ use crate::native_agent::{
     Backend, KEEP_ON, LISTS, TEXT_HANDOFF,
 };
 
-const LOCAL: &str = "ollama/llama3.2";
+pub(super) const LOCAL: &str = "ollama/llama3.2";
 const CHAT: &str = "openai/offline-check";
-const FORM: &str = "Controls\n1 button \"Save\" [20,20,80,30]\n2 text field \"Title\" [20,60,150,24], focused\n3 button \"Delete all\" [20,90,80,30]";
-const LATER: &str = "Controls\n7 button \"Save\" [20,20,80,30], disabled";
+pub(super) const FORM: &str = "Controls\n1 button \"Save\" [20,20,80,30]\n2 text field \"Title\" [20,60,150,24], focused\n3 button \"Delete all\" [20,90,80,30]";
+pub(super) const LATER: &str = "Controls\n7 button \"Save\" [20,20,80,30], disabled";
 const NAMED: &str = "the names, values and places of its controls";
 
 /// The arguments, and whether another agent asked.
@@ -44,7 +44,7 @@ fn config(args: &[&str], model: &str) -> Invocation {
 }
 
 /// What `Backend` sets up for a worker with these arguments, with the two scripts.
-fn case(args: &[&str], model: &str, only: Option<&str>, answers: Vec<Value>, acts: Script) -> Case {
+pub(super) fn case(args: &[&str], model: &str, only: Option<&str>, answers: Vec<Value>, acts: Script) -> Case {
     let mut case = Case::at(config(args, model), acts);
     let engine = &mut case.engine;
     if args.iter().any(|arg| arg.contains("handoff")) {
@@ -65,15 +65,15 @@ fn covered(args: &[&str]) -> bool {
     args.iter().any(|arg| arg.contains("background"))
 }
 
-fn read_notes() -> Value {
+pub(super) fn read_notes() -> Value {
     json!({"action":{"version":1,"kind":"read","app":"Notes"}})
 }
 
-fn click(element: u64) -> Value {
+pub(super) fn click(element: u64) -> Value {
     json!({"action":{"version":1,"kind":"click","app":"Notes","element":element}})
 }
 
-fn finish() -> Value {
+pub(super) fn finish() -> Value {
     json!({"done":"Saved"})
 }
 

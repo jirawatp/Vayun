@@ -30,7 +30,7 @@ const STRICTER: [(&str, &str); 9] = [
 
 /// Every answer to "active" in the order of the timeline.
 fn answers(timeline: &[Value]) -> Vec<(bool, bool)> {
-    LENIENT.set(false);
+    free::switch(true);
     arm(false);
     INPUT.set(Some(100));
     POSITION.set(Some([1, 2]));
