@@ -77,11 +77,13 @@ $Parts = @($Fixture)
 foreach ($Part in 'src-tauri', 'src', 'desktop_driver') { $Parts += [IO.Path]::Combine($Parts[-1], $Part) }
 $Port = @{ name = 'driver'; source = 'https://github.com/openJiuwen-ai/computer-use'; license = 'Apache-2.0'
     files = @('src-tauri/src/desktop_driver/mod.rs', 'NOTICE') }
+# The checkout can already credit the port. The cases below bring their own entry.
+$Others = @($List | Where-Object { $_['source'] -cne $Port.source })
 try {
     foreach ($Folder in $Parts[0..2]) { [void][IO.Directory]::CreateDirectory($Folder) }
-    Assert-VayunDriverAttribution $Fixture $List
+    Assert-VayunDriverAttribution $Fixture $Others
     [void][IO.Directory]::CreateDirectory($Parts[3])
-    Assert-VayunDriverAttribution $Fixture @($List + $Port)
+    Assert-VayunDriverAttribution $Fixture @($Others + $Port)
     $Reason = 'Missing or repeated native attribution for the Windows desktop driver'
     Assert-VayunNativeLibraryRejection { Assert-VayunDriverAttribution $Fixture @() } $Reason
     Assert-VayunNativeLibraryRejection { Assert-VayunDriverAttribution $Fixture @($Port, $Port) } $Reason
