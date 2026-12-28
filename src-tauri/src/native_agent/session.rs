@@ -1232,7 +1232,7 @@ impl<F: Fn(String)> Engine<F> {
                 let allow = msg["allow"] == true
                     && prompt.issued.elapsed() < expiry::LIFETIME
                     && !cancelled.load(Ordering::Acquire);
-                if self.yes_is_void(allow) {
+                if self.yes_is_void(&prompt.id, allow) {
                     self.held_back(&mut task, hold::Deferred::Ask(prompt));
                     self.task = Some(task);
                     return;
