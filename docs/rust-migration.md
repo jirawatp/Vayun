@@ -1013,6 +1013,20 @@ Changing the switch, or another approval switch, during a bar or Handoff
 task drops its open question and waits for Resume. In Drive only the open
 step is dropped. Pause, Stop and Esc do not depend on the switch.
 
+### After the press that lets a task go on
+
+The press that starts a task, answers its question or resumes it is no touch,
+and neither is what the hand does right after it: the release of the button
+and the pointer moving off it. The times are those of the bridge. Within two
+seconds of the press, input counts as part of it if no more than half a second
+lies between one and the next. A press on its own after a gap pauses the task.
+After a spoken resume nothing is forgiven.
+
+No input of a step goes out while that hand still moves. The worker waits
+until the last input is 400 ms old and compares with that state from then on,
+as exactly as before. A hand that does not rest within the two seconds pauses
+the task. A look at a window may go on while the hand moves.
+
 ### A task beside the person
 
 A task that starts in Background mode, or a follow-up in it, is not paused by

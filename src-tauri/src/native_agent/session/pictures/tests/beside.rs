@@ -189,3 +189,22 @@ fn hands_never_pause_a_guide_or_a_dry_run() {
         );
     }
 }
+
+/// In Act, after each press: the pointer leaves the button, and then rests or
+/// comes back later. Only what follows on from the press is part of it. What
+/// an input waits for is tested with the monitor.
+#[test]
+fn the_hand_on_its_way_off_the_button_does_not_pause_a_task() {
+    for (gap, end) in [(100, "done"), (700, "paused")] {
+        let answers = vec![read_notes(), finish()];
+        let mut case = case(&["--local-act"], LOCAL, None, answers, vec![Ok(FORM)]);
+        let log = case.events.clone();
+        case.engine.emit = Box::new(move |line| {
+            input_monitor::move_after(gap);
+            log.borrow_mut().push(serde_json::from_str(&line).unwrap());
+        });
+        let first = start(&mut case, None);
+        let all = agree(&mut case, first);
+        assert_eq!(all.last().unwrap()["type"], end, "{gap} {all:?}");
+    }
+}

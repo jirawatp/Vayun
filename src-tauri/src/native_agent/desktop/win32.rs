@@ -696,6 +696,8 @@ pub(super) struct Guard {
 
 impl Guard {
     pub(super) fn arm(window: Foreground, captured: Instant, cancel: &AtomicBool) -> Result<Self> {
+        // The hand may still be on its way off the button that allowed this.
+        crate::native_agent::input_monitor::settle(cancel).map_err(|_| BUSY)?;
         let tick = input_tick()?;
         window.check()?;
         check_integrity(window.pid)?;

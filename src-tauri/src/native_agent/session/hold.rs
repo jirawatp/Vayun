@@ -526,6 +526,20 @@ impl<F: Fn(String)> Engine<F> {
         self.task.as_ref().is_some_and(|task| id == task.id.as_str())
     }
 
+    /// A press starts a task, answers its question or lets it go on. What the
+    /// hand does right after it is part of the press.
+    pub(in crate::native_agent) fn let_go_by(&self, command: &Value) -> bool {
+        match (command["type"].as_str(), &self.task) {
+            (Some("start" | "drive"), None) => true,
+            (Some("follow_up"), None) => command["steer"] != true,
+            (Some("resume"), Some(_)) => self.holds(&command["task"]),
+            (Some("answer"), Some(task)) => {
+                command["task"] == task.id && task.waiting.as_ref().is_some_and(|prompt| command["id"] == prompt.id)
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::native_agent) fn adrift(&self) -> bool {
         self.task.as_ref().is_some_and(Task::adrift)
     }

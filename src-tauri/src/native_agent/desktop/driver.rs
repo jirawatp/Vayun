@@ -51,7 +51,8 @@ const TIMEOUT_MS: u64 = 6_000;
 pub(super) struct CaptureScope {
     until: Instant,
     revoked: Arc<AtomicBool>,
-    /// None while the person works on and their hands pause nothing.
+    /// None while the person works on and their hands pause nothing, or still
+    /// move off the button that allowed this.
     tick: Option<u32>,
     window: Foreground,
 }
@@ -62,11 +63,12 @@ impl CaptureScope {
     }
 
     fn until(until: Instant, revoked: Arc<AtomicBool>, window: &Foreground) -> Result<Arc<Self>> {
+        let moving = super::super::input_monitor::hands_may_move();
         let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
         let scope = Arc::new(Self {
             until,
             revoked,
-            tick: (!super::super::input_monitor::lenient()).then_some(tick),
+            tick: (!moving).then_some(tick),
             window: window.clone(),
         });
         scope.active()?;
@@ -868,10 +870,12 @@ impl Driver {
         // tick across native lookup, queueing and the final pipe write.
         let background_tick = if self.access.window_only() {
             super::super::input_monitor::before_dispatch()?;
+            // A look may go on while the hand moves off the button, an input not.
+            let moving = guard.is_none() && super::super::input_monitor::hands_may_move();
             let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
             // Where the person goes on working, the guard of an input looks at
             // its window, and a read needs no more than that.
-            (!super::super::input_monitor::lenient()).then_some(tick)
+            (!moving && !super::super::input_monitor::lenient()).then_some(tick)
         } else {
             None
         };
