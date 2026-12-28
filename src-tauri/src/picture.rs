@@ -24,7 +24,7 @@ type Result<T> = std::result::Result<T, Refused>;
 pub(crate) enum Refused {
     /// The caller stopped it, perhaps just after the last step.
     Cancelled,
-    /// More sides, pixels or bytes than any window has.
+    /// A side, the pixels or the bytes are over the fixed limits above.
     TooBig,
     /// Not a PNG of this app, or pixels that do not match their size.
     Unreadable,
@@ -82,8 +82,9 @@ pub(crate) struct Recipe {
     pub(crate) qualities: &'static [u8],
     /// How many sizes to try, the first one included.
     pub(crate) sizes: u8,
-    /// JPEG bytes. Python also sends a PNG of at most this size as it is to a
-    /// task model. That choice is the caller's.
+    /// JPEG bytes. Before CHAT and realtime(0), Python sends a PNG that is
+    /// small enough as it is, and with CHAT_COMPACT it keeps a PNG that is
+    /// smaller than the JPEG. That choice is the caller's.
     pub(crate) max_bytes: usize,
 }
 
@@ -129,6 +130,7 @@ impl Recipe {
 
     /// live_brain.py: realtime task models, whose server hangs up on a larger
     /// picture. `longest` is VAYUN_BRAIN_PICTURE_MAX, and 0 keeps the size.
+    /// Python tries 85 at the first size only. Here every size starts with it.
     pub(crate) const fn realtime(longest: u32) -> Self {
         Self {
             fit: if longest == 0 { Fit::Same } else { Fit::Longest(longest) },
@@ -141,9 +143,12 @@ impl Recipe {
     }
 }
 
-/// Where a pixel of the sent picture is in the window's picture and back. The
-/// two sizes are the exact scale factors. All steps are in whole numbers, so
-/// a point does not move with the size of the picture.
+/// Where a pixel of the sent picture is in the picture given to `encode`, and
+/// back. The two sizes are the exact scale factors, and all steps are in whole
+/// numbers. These are never pixels of the screen: the driver may have shrunk
+/// the window for its picture, and desktop/protocol.rs does that last step.
+/// A point on a grid of 0 to 1000 is not a sent pixel either. live_brain.py
+/// takes it straight to `source`, which is more exact than through here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Map {
     pub(crate) source: [u32; 2],
@@ -151,12 +156,12 @@ pub(crate) struct Map {
 }
 
 impl Map {
-    /// The window's pixel under the middle of a sent pixel. None outside the picture.
+    /// The source pixel under the middle of a sent pixel. None outside the picture.
     pub(crate) fn to_source(self, point: [u32; 2]) -> Option<[u32; 2]> {
         middle(point, self.sent, self.source)
     }
 
-    /// The sent pixel that shows this pixel of the window.
+    /// The sent pixel that shows this source pixel.
     pub(crate) fn to_sent(self, point: [u32; 2]) -> Option<[u32; 2]> {
         middle(point, self.source, self.sent)
     }
@@ -174,7 +179,8 @@ fn middle(point: [u32; 2], from: [u32; 2], to: [u32; 2]) -> Option<[u32; 2]> {
 /// Tells whether a picture is the last one again. live_voice.py and
 /// live_brain.py compare SHA-256 values, so a picture is the same only if
 /// every byte is. A looser test would call a click that moved a caret or
-/// ticked a small box a click without effect.
+/// ticked a small box a click without effect. For that question take the
+/// window's PNG, as live_brain.py does: a smaller JPEG may not show the caret.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Print([u8; 32]);
 
@@ -260,25 +266,46 @@ fn within(source: [u32; 2], [width, height]: [u32; 2]) -> [u32; 2] {
 /// Makes the picture on the calling thread. `stop` is asked before each step
 /// and once more at the end, so a stopped task never gets one.
 pub(crate) fn encode(source: Source<'_>, recipe: &Recipe, stop: &dyn Fn() -> bool) -> Result<Jpeg> {
-    let go_on = || if stop() { Err(Refused::Cancelled) } else { Ok(()) };
-    go_on()?;
+    go_on(stop)?;
     let full = pixels::read(source, recipe.alpha)?;
-    let mut size = recipe.fit.size(full.size);
     let codec = wic::Codec::open()?;
+    let (bytes, sent) = first_that_fits(&full, recipe, stop, &|picture, quality| {
+        codec.jpeg(picture, quality, recipe.max_bytes)
+    })?;
+    let source = full.size;
+    Ok(Jpeg {
+        bytes,
+        map: Map { source, sent },
+    })
+}
+
+fn go_on(stop: &dyn Fn() -> bool) -> Result<()> {
+    if stop() {
+        return Err(Refused::Cancelled);
+    }
+    Ok(())
+}
+
+/// A picture at one quality, or None if it is over the limit.
+type Try<'a> = &'a dyn Fn(&pixels::Bgr, u8) -> Result<Option<Vec<u8>>>;
+
+fn first_that_fits(
+    full: &pixels::Bgr,
+    recipe: &Recipe,
+    stop: &dyn Fn() -> bool,
+    make: Try<'_>,
+) -> Result<(Vec<u8>, [u32; 2])> {
+    let mut size = recipe.fit.size(full.size);
     for _ in 0..recipe.sizes {
-        go_on()?;
-        // Always from the window's own pixels. Python scales the last try again.
-        let smaller = (size != full.size).then(|| scale::scale(&full, size, recipe.filter));
-        let picture = smaller.as_ref().unwrap_or(&full);
+        go_on(stop)?;
+        // Always from the full picture. Python scales the last try again.
+        let smaller = (size != full.size).then(|| scale::scale(full, size, recipe.filter));
+        let picture = smaller.as_ref().unwrap_or(full);
         for &quality in recipe.qualities {
-            go_on()?;
-            if let Some(bytes) = codec.jpeg(picture, quality, recipe.max_bytes)? {
-                go_on()?;
-                let map = Map {
-                    source: full.size,
-                    sent: size,
-                };
-                return Ok(Jpeg { bytes, map });
+            go_on(stop)?;
+            if let Some(bytes) = make(picture, quality)? {
+                go_on(stop)?;
+                return Ok((bytes, size));
             }
         }
         let next = size.map(three_quarters);

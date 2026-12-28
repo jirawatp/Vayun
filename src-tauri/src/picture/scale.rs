@@ -1,11 +1,12 @@
-//! Smaller pictures with the filters that Pillow uses. The scaler of Windows
-//! differs from version to version, and small text has to stay readable.
+//! Smaller pictures with the filters that Pillow uses, so that they do not
+//! depend on the Windows version and small text stays as readable.
 use super::pixels::Bgr;
 use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Filter {
-    /// `Image.thumbnail`.
+    /// `Image.thumbnail`. From a side four times as large or more, Pillow
+    /// first takes means of whole pixels to save time. That step is left out.
     Bicubic,
     /// `Image.LANCZOS`.
     Lanczos,

@@ -157,7 +157,11 @@ fn limits_are_those_of_python() {
     for recipe in [Recipe::VOICE_TASK, Recipe::VOICE_SCREEN] {
         assert_eq!((recipe.max_bytes, recipe.qualities), (196_608, &[60][..]));
     }
-    assert_eq!(Recipe::realtime(0).max_bytes, 150_000);
+    // What the realtime connection takes, in base64.
+    let most = crate::native_voice::realtime::brain::PICTURE_B64_MAX;
+    for recipe in [Recipe::realtime(0), Recipe::realtime(1000)] {
+        assert!(recipe.max_bytes.div_ceil(3) * 4 <= most && (recipe.max_bytes + 1).div_ceil(3) * 4 > most);
+    }
     for (chars, recipe) in [(768 * 1024, Recipe::CHAT), (192 * 1024, Recipe::CHAT_COMPACT)] {
         let url = |bytes: usize| "data:image/jpeg;base64,".len() + bytes.div_ceil(3) * 4;
         assert!(url(recipe.max_bytes) <= chars && url(recipe.max_bytes + 1) > chars);
@@ -521,6 +525,63 @@ fn the_ladder_ends_under_the_limit_or_without_a_picture() {
     };
     assert_eq!(sent(&one(length)).unwrap().bytes().len(), length);
     assert_eq!(sent(&one(length - 1)).err(), Some(Refused::OverLimit));
+}
+
+/// Runs with an encoder of its own, as the one of Wine has a single quality.
+#[test]
+fn the_ladder_takes_the_steps_of_python_in_their_order() {
+    let full = Bgr {
+        data: noise([127, 81])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect(),
+        size: [127, 81],
+    };
+    let climb = |recipe: &Recipe, fits: usize| {
+        let tries = std::cell::RefCell::new(Vec::new());
+        let made = first_that_fits(&full, recipe, &go, &|picture, quality| {
+            // Each try is made from the full picture, not from the last try.
+            let wanted = scale::scale(&full, picture.size, recipe.filter);
+            assert!(picture.data == wanted.data);
+            let mut tries = tries.borrow_mut();
+            tries.push((picture.size, quality));
+            Ok((tries.len() == fits).then(|| vec![quality]))
+        });
+        (made, tries.into_inner())
+    };
+    // live_brain.within_limit.
+    let sizes = [
+        [127, 81],
+        [95, 61],
+        [71, 46],
+        [53, 34],
+        [40, 26],
+        [30, 20],
+        [22, 15],
+        [16, 11],
+    ];
+    let steps: Vec<_> = sizes.iter().flat_map(|size| [80, 65, 50].map(|q| (*size, q))).collect();
+    let (made, tries) = climb(&Recipe::realtime(0), usize::MAX);
+    assert!(made == Err(Refused::OverLimit) && tries == steps);
+    // The first one that fits is the answer, and nothing is tried after it.
+    for fits in 1..=steps.len() {
+        let (made, tries) = climb(&Recipe::realtime(0), fits);
+        let (size, quality) = steps[fits - 1];
+        assert!(made == Ok((vec![quality], size)) && tries == steps[..fits]);
+    }
+    let first = |recipe| climb(&recipe, usize::MAX).1;
+    assert_eq!(
+        first(Recipe::realtime(100))[..4],
+        [85, 80, 65, 50].map(|q| ([100, 64], q))
+    );
+    assert_eq!(first(Recipe::CHAT), [85, 65, 45, 30].map(|q| ([127, 81], q)));
+    assert_eq!(first(Recipe::CHAT_COMPACT), [65, 45, 30].map(|q| ([127, 81], q)));
+    assert_eq!(first(Recipe::VOICE_TASK), [([127, 81], 60)]);
+    // A failure of the encoder is not taken for a picture over the limit.
+    let failed = first_that_fits(&full, &Recipe::CHAT, &go, &|_, _| Err(Refused::Codec));
+    assert_eq!(failed, Err(Refused::Codec));
 }
 
 /// Wine stores the quality and then encodes at its own.

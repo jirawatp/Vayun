@@ -6,7 +6,8 @@ use windows::{
         Foundation::{HGLOBAL, RPC_E_CHANGED_MODE},
         Graphics::Imaging::{
             CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_VendorMicrosoftBuiltIn,
-            GUID_WICPixelFormat24bppBGR, IWICImagingFactory, WICBitmapEncoderNoCache, WICJpegYCrCbSubsampling420,
+            GUID_WICPixelFormat24bppBGR, IWICBitmapEncoder, IWICBitmapFrameEncode, IWICImagingFactory,
+            WICBitmapEncoderNoCache, WICJpegYCrCbSubsampling420,
         },
         System::{
             Com::{
@@ -79,17 +80,7 @@ impl Codec {
         // a pixel, which is the exact length of the data.
         unsafe {
             let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
-            // Windows' own encoder, even if another one is installed.
-            let encoder = self
-                .factory
-                .CreateEncoder(&GUID_ContainerFormatJpeg, &GUID_VendorMicrosoftBuiltIn)?;
-            encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
-            let (mut frame, mut options) = (None, None);
-            encoder.CreateNewFrame(&mut frame, &mut options)?;
-            let (Some(frame), Some(options)) = (frame, options) else {
-                return Err(windows::core::Error::empty());
-            };
-            choose(&options, quality)?;
+            let (encoder, frame, options) = self.begin(&stream, quality)?;
             frame.Initialize(&options)?;
             frame.SetSize(width, height)?;
             frame.SetResolution(96., 96.)?;
@@ -103,6 +94,31 @@ impl Codec {
             encoder.Commit()?;
             read(&stream, most)
         }
+    }
+
+    /// An encoder with one empty frame and the options for it.
+    fn begin(
+        &self,
+        stream: &IStream,
+        quality: u8,
+    ) -> windows::core::Result<(IWICBitmapEncoder, IWICBitmapFrameEncode, IPropertyBag2)> {
+        let (mut frame, mut options) = (None, None);
+        // SAFETY: the stream is alive, and the encoder keeps its own hold on
+        // it. The two locals are empty and take what the encoder makes.
+        let encoder = unsafe {
+            // Prefers Windows' own encoder to another one that is installed.
+            let encoder = self
+                .factory
+                .CreateEncoder(&GUID_ContainerFormatJpeg, &GUID_VendorMicrosoftBuiltIn)?;
+            encoder.Initialize(stream, WICBitmapEncoderNoCache)?;
+            encoder.CreateNewFrame(&mut frame, &mut options)?;
+            encoder
+        };
+        let (Some(frame), Some(options)) = (frame, options) else {
+            return Err(windows::core::Error::empty());
+        };
+        choose(&options, quality)?;
+        Ok((encoder, frame, options))
     }
 }
 
@@ -154,25 +170,20 @@ fn read(stream: &IStream, most: usize) -> windows::core::Result<Option<Vec<u8>>>
 impl Codec {
     /// The quality and the color choice as the encoder has stored them.
     pub(super) fn chosen(&self, quality: u8) -> windows::core::Result<(f32, u8)> {
+        use windows::Win32::System::Variant::{VT_R4, VT_UI1};
         // SAFETY: as in `write`. Read gets one value and one result to fill.
         unsafe {
-            let encoder = self
-                .factory
-                .CreateEncoder(&GUID_ContainerFormatJpeg, &GUID_VendorMicrosoftBuiltIn)?;
-            encoder.Initialize(
-                &CreateStreamOnHGlobal(HGLOBAL::default(), true)?,
-                WICBitmapEncoderNoCache,
-            )?;
-            let (mut frame, mut options) = (None, None);
-            encoder.CreateNewFrame(&mut frame, &mut options)?;
-            let options = options.unwrap();
-            choose(&options, quality)?;
+            let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+            let (_encoder, _frame, options) = self.begin(&stream, quality)?;
             let stored = |name| {
                 let (mut value, mut result) = (VARIANT::default(), Default::default());
                 options.Read(1, &option(name), None, &mut value, &mut result)?;
                 result.ok().map(|()| value)
             };
-            let [quality, color] = [stored(QUALITY)?, stored(COLOR)?].map(|v| v.Anonymous.Anonymous.Anonymous.clone());
+            let [quality, color] = [stored(QUALITY)?, stored(COLOR)?];
+            // The types that Windows documents for these two options.
+            assert_eq!((quality.vt(), color.vt()), (VT_R4, VT_UI1));
+            let [quality, color] = [quality, color].map(|v| v.Anonymous.Anonymous.Anonymous.clone());
             Ok((quality.fltVal, color.bVal))
         }
     }
