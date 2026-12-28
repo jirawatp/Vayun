@@ -114,7 +114,11 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
         (None, "stopped"),
         (Some(json!({"type":"stop","task":"v"})), "stopped"),
         (Some(json!({"type":"private_mode","on":true})), "failed"),
-        (Some(json!({"type":"input_settings","pause_on_input":false})), "failed"),
+        // The task stays paused. Only its question goes.
+        (
+            Some(json!({"type":"input_settings","pause_on_input":false})),
+            "thinking",
+        ),
         (Some(json!({"type":"set_mode","mode":"dry"})), "failed"),
     ] {
         let events = Events::default();
@@ -143,6 +147,11 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
         assert_eq!(events.take().last().unwrap()["type"], terminal);
         e.accept(deny(&id), &token());
         assert!(events.take().is_empty());
+        if terminal == "thinking" {
+            let task = e.task.as_ref().unwrap();
+            assert!(task.paused && task.waiting.is_none());
+            e.accept(json!({"type":"stop","task":"v"}), &token());
+        }
         assert!(e.task.is_none() && e.desktop.is_none());
     }
 }
@@ -443,8 +452,8 @@ fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
         e.accept(deny(&initial["id"]), &token());
         assert!(events.take().is_empty());
         e.accept(json!({"type":change,"task":"v"}), &token());
-        if change == "pause" {
-            assert_eq!(events.take().last().unwrap()["type"], "paused");
+        if matches!(change, "pause" | "input_settings") {
+            assert!(events.take().iter().any(|event| event["type"] == "paused"));
             assert!(!e.task.as_ref().unwrap().checking_plan());
             e.accept(json!({"type":"resume","task":"v"}), &token());
             let fresh = events.take().pop().unwrap();
@@ -500,8 +509,8 @@ fn bar_plan_checks_use_individual_approvals_and_no_drive_or_provider_authority()
             "settings" => e.accept(json!({"type":"input_settings","pause_on_input":false}), &token()),
             other => e.accept(json!({"type":other,"task":"v"}), &token()),
         }
-        if matches!(control, "pause" | "manual") {
-            assert_eq!(events.take().last().unwrap()["type"], "paused");
+        if matches!(control, "pause" | "manual" | "settings") {
+            assert!(events.take().iter().any(|event| event["type"] == "paused"));
             assert!(!e.task.as_ref().unwrap().checking_plan());
             e.accept(json!({"type":"resume","task":"v"}), &token());
             let fresh = prompt(&events, &[APP, MODEL, "image"]);

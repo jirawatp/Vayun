@@ -247,7 +247,20 @@ mod tests {
         engine.accept(request, &cancelled);
         assert_eq!(last()["type"], "confirm");
         assert_ne!(last()["id"], prompt["id"]);
+        // The switches change no destination. The question goes, and the task
+        // waits for Resume, which asks again.
+        let open = last();
         engine.accept(json!({"type":"input_settings","pause_on_input":false}), &cancelled);
+        let stale = json!({"dir":"command","type":"answer","task":"t","id":open["id"],"allow":true});
+        engine.accept(stale.clone(), &cancelled);
+        assert!(events.borrow().iter().any(|event| event["type"] == "paused"));
+        assert!(engine.task.as_ref().unwrap().paused);
+        engine.accept(json!({"type":"resume","task":"t"}), &cancelled);
+        assert_eq!(last()["type"], "confirm");
+        assert!(last()["id"] != open["id"] && last()["question"].as_str().unwrap().contains(model_name));
+        engine.accept(stale, &cancelled);
+        assert_eq!(last()["type"], "confirm");
+        engine.accept(json!({"type":"private_mode","on":true}), &cancelled);
         assert_eq!(last()["type"], "failed");
         assert!(engine.task.is_none() && engine.desktop.is_none());
     }

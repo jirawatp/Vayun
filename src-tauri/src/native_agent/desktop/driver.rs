@@ -45,7 +45,8 @@ const TIMEOUT_MS: u64 = 6_000;
 pub(super) struct CaptureScope {
     until: Instant,
     revoked: Arc<AtomicBool>,
-    tick: u32,
+    /// None while the person works on with the pause on input off.
+    tick: Option<u32>,
     window: Foreground,
 }
 
@@ -55,10 +56,11 @@ impl CaptureScope {
     }
 
     fn until(until: Instant, revoked: Arc<AtomicBool>, window: &Foreground) -> Result<Arc<Self>> {
+        let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
         let scope = Arc::new(Self {
             until,
             revoked,
-            tick: super::super::input_monitor::observed_tick().ok_or(BLOCKED)?,
+            tick: (!super::super::input_monitor::lenient()).then_some(tick),
             window: window.clone(),
         });
         scope.active()?;
@@ -76,7 +78,10 @@ impl CaptureScope {
     fn verify(&self) -> Result<()> {
         self.active()?;
         self.window.check()?;
-        if !super::super::input_monitor::unchanged(self.tick) {
+        if self
+            .tick
+            .is_some_and(|tick| !super::super::input_monitor::unchanged(tick))
+        {
             return Err(BLOCKED);
         }
         self.active()
@@ -749,7 +754,9 @@ impl Driver {
         // tick across native lookup, queueing and the final pipe write.
         let background_tick = if self.access.window_only() {
             super::super::input_monitor::before_dispatch()?;
-            Some(super::super::input_monitor::observed_tick().ok_or(BLOCKED)?)
+            let tick = super::super::input_monitor::observed_tick().ok_or(BLOCKED)?;
+            // A read with the pause off may run while the person types elsewhere.
+            (guard.is_some() || !super::super::input_monitor::lenient()).then_some(tick)
         } else {
             None
         };

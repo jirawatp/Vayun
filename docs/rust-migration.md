@@ -841,6 +841,18 @@ as read only after a successful model reply. A late or unsupported
 change cannot start another worker. It does not change Drive or Handoff,
 and an MCP client cannot send one.
 
+### Pause on input switched off
+
+A native worker takes `--no-pause-on-input` right after `--native-agent`.
+Anywhere else, or twice, it is an unknown argument. The marker changes no
+other permission of a worker. With it, using the mouse or keyboard does not
+pause a task. Every step still compares the desktop's input counter just
+before its input is sent, and an input at that moment holds the step back.
+Live frames of a window are only offered while a touch can stop them.
+Changing the switch, or another approval switch, during a bar or Handoff
+task drops its open question and waits for Resume. In Drive only the open
+step is dropped. Pause, Stop and Esc do not depend on the switch.
+
 ### Local overlay follow-ups
 
 After a local overlay task, the next typed request can stay in Rust.
@@ -1407,9 +1419,9 @@ also use the [checked plan subset](#checked-plans-on-the-windows-bar).
 The local model can propose a plan after an approved foreground image.
 Vayun asks locally for each check and input, including when the client
 supports forms. The client receives task status and the summary. The
-approval text, OCR rows and comparison pixels stay local. Changing mode,
-changing input settings or entering Private mode ends the task. A pause
-discards the pending plan. Neither an MCP field nor a planner reply
+approval text, OCR rows and comparison pixels stay local. Changing mode or
+entering Private mode ends the task. A pause or a changed input setting
+discards the pending plan and waits for Resume. Neither an MCP field nor a planner reply
 can enable this worker or supply an existing approval.
 
 The separate bar flag `VAYUN_LOCAL_VISUAL_AGENT` cannot enable this

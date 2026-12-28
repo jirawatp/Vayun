@@ -171,7 +171,7 @@ pub(crate) fn invocation(
         invocation.args.push("--fake".into());
     }
     if !settings.pause_on_input {
-        invocation.args.push("--no-pause-on-input".into());
+        invocation.args.push(KEEP_ON.into());
     }
     if settings.private_mode
         || settings.brain().is_some()
@@ -205,11 +205,25 @@ pub(crate) fn selected(launch: &Invocation) -> bool {
     launch.program.as_os_str().is_empty() && launch.args.first().is_some_and(|arg| arg == "--native-agent")
 }
 
+/// The person's switch for pausing on their own input. It is a setting, not
+/// a kind of worker, so a profile is checked without it. Core puts it right
+/// after the first argument. Anywhere else, or twice, it is an unknown flag.
+pub(crate) const KEEP_ON: &str = "--no-pause-on-input";
+
+pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
+    if launch.args.get(1).is_none_or(|arg| arg != KEEP_ON) || launch.args[2..].iter().any(|arg| arg == KEEP_ON) {
+        return std::borrow::Cow::Borrowed(launch);
+    }
+    let mut plain = launch.clone();
+    plain.args.remove(1);
+    std::borrow::Cow::Owned(plain)
+}
+
 /// Only select an in-process local task if the planner would accept this
 /// exact destination. No client, credential lookup or network probe here.
 pub(crate) fn supports_local(launch: &Invocation) -> bool {
     selected(launch)
-        && launch.args.iter().skip(1).all(|arg| arg == "--no-pause-on-input")
+        && launch.args.iter().skip(1).all(|arg| arg == KEEP_ON)
         && planner::endpoint(launch).is_ok()
 }
 
@@ -271,7 +285,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        if !dry_handoff_config(launch) {
+        if !dry_handoff_config(&profile(launch)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::DryHandoff)
@@ -292,7 +306,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let origin = if background_drive::handoff(launch) {
+        let origin = if background_drive::handoff(&profile(launch)) {
             WorkerOrigin::BackgroundHandoff
         } else {
             WorkerOrigin::VisualHandoff
@@ -308,6 +322,9 @@ impl Backend {
         local_bar: Option<NotePolicy>,
         origin: WorkerOrigin,
     ) -> io::Result<Self> {
+        let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
+        let plain = profile(launch);
+        let launch = plain.as_ref();
         let text_handoff = origin == WorkerOrigin::TextHandoff;
         if text_handoff_requested(launch) != text_handoff
             || (text_handoff && (local_bar.is_some() || captures.is_some() || !text_handoff_profile(launch)))
@@ -436,6 +453,7 @@ impl Backend {
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
+                monitor.pause_on_input(pausing);
                 let mut engine = session::Engine::with_sink(config, emit);
                 engine.controls = shared;
                 #[cfg(all(windows, feature = "native-runtime"))]

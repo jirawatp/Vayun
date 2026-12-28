@@ -6,6 +6,8 @@ type Events = Arc<Mutex<Vec<Value>>>;
 
 #[cfg(windows)]
 mod dry;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod pause_off;
 
 #[cfg(windows)]
 #[test]

@@ -26,6 +26,9 @@ thread_local! {
     // Whether the approved step under way may have sent input. Set just before
     // the driver can act and cleared only when its writer refused to.
     static SENT: Cell<bool> = const { Cell::new(false) };
+    // The person switched the pause off. Their input then only moves the
+    // counter that the next step is compared with.
+    static LENIENT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(all(windows, not(test)))]
@@ -59,8 +62,30 @@ fn arm(active: bool) {
     if !active {
         PHASE.set(Phase::Off);
     } else if matches!(PHASE.get(), Phase::Off) {
-        PHASE.set(last_input().map_or(Phase::Interrupted, Phase::Armed));
+        PHASE.set(last_input().map_or(unknown(), Phase::Armed));
     }
+}
+
+/// Without a counter the last check before input cannot work. That is a pause,
+/// or with the pause off a refusal by every step that needs the check.
+fn unknown() -> Phase {
+    if LENIENT.get() {
+        Phase::Off
+    } else {
+        Phase::Interrupted
+    }
+}
+
+/// Whether a read may go on while the person works. Input always compares
+/// the exact counter just before it is sent.
+#[cfg(windows)]
+pub(super) fn lenient() -> bool {
+    LENIENT.get()
+}
+
+/// Whether a touch would stop what runs now. Live frames of a window need it.
+pub(super) fn attended() -> bool {
+    armed() && !LENIENT.get()
 }
 
 pub(super) fn armed() -> bool {
@@ -87,7 +112,12 @@ pub(super) fn interrupted() -> bool {
         Phase::Off => false,
         Phase::Interrupted => true,
         // Equality, not timestamp ordering: the counter wraps and may regress.
-        Phase::Armed(tick) => last_input() != Some(tick),
+        Phase::Armed(tick) if last_input() == Some(tick) => false,
+        Phase::Armed(_) if LENIENT.get() => {
+            PHASE.set(last_input().map_or(Phase::Off, Phase::Armed));
+            false
+        }
+        Phase::Armed(_) => true,
         #[cfg(any(windows, test))]
         Phase::Dispatch { stationary, .. } => stationary.is_some_and(|at| cursor() != Some(at)),
     };
@@ -133,7 +163,7 @@ pub(super) fn dispatch_sent(pointer: bool) -> Result<(), &'static str> {
     before_dispatch()?;
     dispatching();
     if let Phase::Armed(prior) = PHASE.get() {
-        let stationary = if pointer {
+        let stationary = if pointer || LENIENT.get() {
             None
         } else if let Some(at) = cursor() {
             Some(at)
@@ -153,7 +183,7 @@ pub(super) fn after_dispatch(success: bool) {
         if !interrupted() {
             // Do not attribute an unexpected input to a failed dispatch.
             let tick = if success { last_input() } else { Some(prior) };
-            PHASE.set(tick.map_or(Phase::Interrupted, Phase::Armed));
+            PHASE.set(tick.map_or(unknown(), Phase::Armed));
         }
     }
 }
@@ -165,17 +195,26 @@ pub(super) struct Monitor {
 
 impl Monitor {
     pub(super) fn new(config: &Invocation) -> Self {
-        arm(false);
-        Self {
-            enabled: !config.args.iter().any(|s| s == "--no-pause-on-input"),
+        let mut monitor = Self {
+            enabled: true,
             last_command: Instant::now(),
-        }
+        };
+        monitor.pause_on_input(!config.args.iter().any(|arg| arg == super::KEEP_ON));
+        monitor
+    }
+
+    /// Start again from the counter of now. The press that changed the switch
+    /// is not a reason to pause, and an earlier one no longer is.
+    pub(super) fn pause_on_input(&mut self, on: bool) {
+        self.enabled = on;
+        LENIENT.set(!on);
+        arm(false);
     }
 
     fn watch(&self, engine: &Engine<impl Fn(String)>, answering: bool) -> bool {
-        let active = cfg!(any(windows, test)) && self.enabled && engine.watching_input(answering);
-        arm(active);
-        active
+        let watching = cfg!(any(windows, test)) && engine.watching_input(answering);
+        arm(watching);
+        watching && self.enabled
     }
 
     /// A poll must never extend the driver's existing idle lifetime.
@@ -218,7 +257,12 @@ impl Monitor {
     pub(super) fn accept(&mut self, engine: &mut Engine<impl Fn(String)>, message: Message) {
         let kind = message.command["type"].as_str().unwrap_or_default();
         if kind == "input_settings" {
-            self.enabled = message.command["pause_on_input"].as_bool().unwrap_or(self.enabled);
+            if let Some(on) = message.command["pause_on_input"].as_bool() {
+                // Only a change. Saving another switch must not forget a touch.
+                if on != self.enabled {
+                    self.pause_on_input(on);
+                }
+            }
         }
         // Ignore the press that answered a prompt. Resume watching before
         // the answer is executed. A queued resume cannot clear a new pause.
@@ -505,6 +549,155 @@ mod tests {
             monitor.accept(&mut engine, command("stop"));
             assert_eq!(monitor.timeout(&engine), None);
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Desk {
+        Start,
+        /// Something moved the desktop's counter.
+        Input,
+        Act,
+        Acted,
+        Unreadable,
+    }
+
+    fn at_the_desk(steps: &[Desk]) {
+        LENIENT.set(false);
+        arm(false);
+        let mut count = 100;
+        INPUT.set(Some(count));
+        POSITION.set(Some([1, 2]));
+        for step in steps {
+            match step {
+                Desk::Start => {
+                    arm(false);
+                    arm(true);
+                }
+                Desk::Input => {
+                    count += 1;
+                    INPUT.set(Some(count));
+                }
+                Desk::Act => {
+                    let _ = dispatch_sent(true);
+                }
+                Desk::Acted => after_dispatch(true),
+                Desk::Unreadable => INPUT.set(None),
+            }
+        }
+    }
+
+    // The cases of bridge/tests/test_hands_off.py. The bridge knows how long
+    // ago the last input was and forgives it for up to two seconds after a
+    // start. This worker compares the desktop's counter, so any input after
+    // the start or outside its own step counts at once.
+    #[test]
+    fn the_hands_off_cases_of_the_bridge_hold_and_none_is_looser() {
+        use Desk::{Act, Acted, Input, Start, Unreadable};
+        for (case, steps, active) in [
+            ("no input lately", &[Input, Start][..], false),
+            ("a move just before a step", &[Start, Input], true),
+            ("typing the task and pressing Enter", &[Input, Input, Start], false),
+            ("pressing Resume", &[Start, Input, Start], false),
+            ("the agent's own click", &[Start, Act, Input, Acted], false),
+            ("while the agent still clicks", &[Start, Act, Input], false),
+            ("after the agent's click", &[Start, Act, Input, Acted, Input], true),
+            (
+                "input of the step before a step that sent none",
+                &[Start, Act, Input, Acted, Act, Acted],
+                false,
+            ),
+            (
+                "between two of the agent's steps",
+                &[Start, Act, Input, Acted, Input, Act, Acted],
+                true,
+            ),
+            ("a press soon after the start", &[Start, Input], true),
+            ("a resume forgives the touch that paused", &[Start, Input, Start], false),
+            ("but not the next one", &[Start, Input, Start, Input], true),
+            // The bridge goes on when it cannot tell. This worker does not.
+            ("without a way to tell", &[Start, Unreadable], true),
+        ] {
+            at_the_desk(steps);
+            assert_eq!(interrupted(), active, "{case}");
+            assert_eq!(before_dispatch().is_err(), active, "{case}");
+        }
+        arm(false);
+    }
+
+    #[test]
+    fn with_the_pause_off_a_touch_moves_the_counter_but_a_step_still_compares_it() {
+        use Desk::{Act, Acted, Input, Start};
+        for steps in [&[Start][..], &[Start, Act, Input, Acted]] {
+            at_the_desk(steps);
+            LENIENT.set(true);
+            for next in 200..203 {
+                let before = PHASE.get();
+                INPUT.set(Some(next));
+                // The writer's own check, right before input, sees the touch.
+                #[cfg(windows)]
+                assert!(matches!(before, Phase::Armed(tick) if !unchanged(tick)));
+                assert!(matches!(before, Phase::Armed(_)));
+                assert!(before_dispatch().is_ok() && armed() && !attended());
+                assert!(matches!(PHASE.get(), Phase::Armed(tick) if tick == next));
+            }
+            // Typing goes on while the person moves the pointer elsewhere.
+            dispatch_sent(false).unwrap();
+            POSITION.set(Some([9, 9]));
+            assert!(!interrupted());
+            after_dispatch(true);
+            assert!(armed());
+            // Without a counter nothing pauses, and no step may use the check.
+            INPUT.set(None);
+            assert!(!interrupted() && !armed());
+            #[cfg(windows)]
+            assert!(observed_tick().is_none());
+        }
+        LENIENT.set(false);
+        arm(false);
+    }
+
+    #[test]
+    fn switching_the_pause_off_and_on_never_ends_the_task_or_forgets_a_touch() {
+        INPUT.set(Some(1));
+        let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
+        let mut monitor = Monitor::new(&config);
+        let events = Mutex::new(Vec::new());
+        let mut engine = Engine::new(config, |line| {
+            events
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str::<Value>(&line).unwrap());
+        });
+        let take = || std::mem::take(&mut *events.lock().unwrap());
+        let paused = |trace: Vec<Value>| trace.iter().any(|event| event["type"] == "paused");
+        let switch = |on: Value| message(json!({"type":"input_settings","pause_on_input":on,"confirm_all":true}));
+        monitor.accept(&mut engine, message(json!({"type":"drive","task":"t","mode":"act"})));
+        monitor.accept(&mut engine, switch(json!(false)));
+        assert!(!take().iter().any(|event| event["type"] == "failed"));
+        assert!(armed() && !attended() && monitor.timeout(&engine).is_none());
+        for touch in 2..5 {
+            INPUT.set(Some(touch));
+            monitor.poll(&mut engine);
+        }
+        assert!(!paused(take()));
+        // The press that switches it on again is not a touch. The next one is.
+        INPUT.set(Some(6));
+        monitor.accept(&mut engine, switch(json!(true)));
+        assert!(!paused(take()) && attended());
+        INPUT.set(Some(7));
+        // Another switch of the same page must not swallow it.
+        monitor.accept(&mut engine, switch(json!(true)));
+        assert!(paused(take()));
+        // Pause and Stop work the same with it off.
+        monitor.accept(&mut engine, message(json!({"type":"resume","task":"t"})));
+        monitor.accept(&mut engine, switch(json!(false)));
+        take();
+        monitor.accept(&mut engine, message(json!({"type":"pause","task":"t"})));
+        assert!(paused(take()));
+        monitor.accept(&mut engine, message(json!({"type":"stop","task":"t"})));
+        assert_eq!(take().last().unwrap()["type"], "stopped");
+        assert!(!armed());
+        LENIENT.set(false);
     }
 
     #[test]

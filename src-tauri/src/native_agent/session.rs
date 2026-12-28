@@ -1033,24 +1033,16 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let keep = match kind {
-            "set_mode" | "input_settings" | "private_mode"
+            "set_mode" | "private_mode"
                 if self.background_planner() || self.private_bar() || self.classic || self.visual_handoff =>
             {
                 self.end(&mut task, RESTRICTED);
                 false
             }
-            "input_settings"
-                if (self.visual()
-                    || self.cloud_bar()
-                    || self.text_act()
-                    || self.local_guide(&task)
-                    || self.scoped_drive
-                    || self.background_read
-                    || self.dry_plan())
-                    && msg["pause_on_input"] == false =>
-            {
-                self.end(&mut task, RESTRICTED);
-                false
+            // These switches never widen what the task may reach. Its open
+            // question goes and the next one is asked under the new switches.
+            "input_settings" if !task.drive() && msg["background"] != true => {
+                self.pause_for_review(&mut task, "Settings changed. Resume to review the next step.")
             }
             "stop" => {
                 self.clear(&mut task, "stopped", "Stopped.");
@@ -1073,8 +1065,8 @@ impl<F: Fn(String)> Engine<F> {
                 self.controls.resume(Release::Button);
                 true
             }
-            "input_settings" | "private_mode" | "set_mode"
-                if (task.planning() || (kind == "input_settings" && !task.drive()))
+            "private_mode" | "set_mode"
+                if task.planning()
                     && !self.private
                     && msg["background"] != true
                     && (kind != "set_mode" || (self.mode == "act" && !self.preview_only())) =>
@@ -1086,7 +1078,11 @@ impl<F: Fn(String)> Engine<F> {
                 if kind == "set_mode" {
                     task.mode = self.mode.clone();
                 }
-                if self.private || !task.drive() || !supported_mode(&task.mode) || msg["background"] == true {
+                if (self.private && kind != "input_settings")
+                    || !task.drive()
+                    || !supported_mode(&task.mode)
+                    || msg["background"] == true
+                {
                     self.end(&mut task, RESTRICTED);
                     false
                 } else if task.paused {
@@ -1891,7 +1887,7 @@ impl<F: Fn(String)> Engine<F> {
             && task.mode == "act"
             && !self.fake
             && !self.private
-            && input_monitor::armed()
+            && input_monitor::attended()
             && data["app"].as_str().is_some_and(|name| !name.trim().is_empty())
         {
             self.captures
@@ -2029,7 +2025,7 @@ impl<F: Fn(String)> Engine<F> {
             || op
                 .stream
                 .as_ref()
-                .is_some_and(|flag| !input_monitor::armed() || flag.load(Ordering::Acquire))
+                .is_some_and(|flag| !input_monitor::attended() || flag.load(Ordering::Acquire))
         {
             return self.cut_short(task, id, cancelled, INTERRUPTED);
         }

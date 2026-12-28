@@ -136,9 +136,20 @@ fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_
         stale["allow"] = json!(true);
         assert!(f.send(stale).is_empty());
         let trace = f.send(json!({"type":"input_settings","pause_on_input":false}));
+        assert_eq!(trace[0]["outcome"], "not_run");
+        assert_eq!(trace.last().unwrap()["type"], "thinking");
+        assert!(f.send(deny(&next)).is_empty());
+        // Without the pause the scope and the question of each read stay.
+        assert_eq!(
+            f.send(step("other", "computer.read()"))[0]["note"],
+            background_drive::REFUSAL
+        );
+        let later = f.question("later", code);
+        assert_ne!(later, next);
+        let trace = f.send(json!({"type":"private_mode","on":true}));
         assert_eq!(trace.last().unwrap()["type"], "failed");
         assert!(f.engine.task.is_none());
-        assert!(f.send(deny(&next)).is_empty());
+        assert!(f.send(deny(&later)).is_empty());
     }
 }
 
@@ -215,8 +226,10 @@ fn editor_settings_are_local_and_missing_evidence_cannot_authorize_typing() {
     );
     let next = f.question("next", "computer.app('Notes').read(view='image')");
     let revoked = f.send(json!({"type":"input_settings","pause_on_input":false}));
-    assert_eq!(revoked.last().unwrap()["type"], "failed");
+    assert_eq!(revoked[0]["outcome"], "not_run");
+    assert_eq!(revoked.last().unwrap()["type"], "thinking");
     assert!(f.send(deny(&next)).is_empty());
+    assert_eq!(f.send(step("still", edit))[0]["outcome"], "not_run");
 }
 
 #[test]
@@ -278,8 +291,10 @@ fn directed_requires_a_fresh_approved_image_and_its_driver_proof() {
     assert!(f.engine.task.as_ref().unwrap().observation.is_none());
     let id = f.question("next", "computer.app('Notes').read(view='image')");
     let trace = f.send(json!({"type":"input_settings","pause_on_input":false}));
-    assert_eq!(trace.last().unwrap()["type"], "failed");
+    assert_eq!(trace[0]["outcome"], "not_run");
+    assert_eq!(trace.last().unwrap()["type"], "thinking");
     assert!(f.send(deny(&id)).is_empty());
+    assert_eq!(f.send(step("still", click))[0]["outcome"], "not_run");
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -365,8 +380,11 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
         assert!(f
             .engine
             .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"image"})));
-        assert_eq!(f.send(revoke).last().unwrap()["type"], "failed");
+        let kept = revoke["type"] == "input_settings";
+        let trace = f.send(revoke);
+        assert_eq!(trace.last().unwrap()["type"], if kept { "thinking" } else { "failed" });
         assert!(f.send(deny(&ask["id"])).is_empty());
+        assert_eq!(f.engine.task.as_ref().is_some_and(|task| task.paused), kept);
     }
 }
 
@@ -415,13 +433,22 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
 #[test]
 fn handoff_requires_a_claimed_origin_and_never_consumes_bar_context_or_a_stream() {
     use crate::native_agent::Backend;
-    let start = json!({"dir":"command","type":"start","task":"p","mode":"act","text":"Read Notes","ui":["confirm_picture"]});
+    let start =
+        json!({"dir":"command","type":"start","task":"p","mode":"act","text":"Read Notes","ui":["confirm_picture"]});
     for flag in [background_drive::HANDOFF, background_drive::HANDOFF_EDITOR] {
         let mut config = launch();
         config.args = vec!["--native-agent".into(), flag.into()];
-        config.env = crate::model_ref::ModelRef::parse("lmstudio/offline-check").unwrap().env().into();
+        config.env = crate::model_ref::ModelRef::parse("lmstudio/offline-check")
+            .unwrap()
+            .env()
+            .into();
         assert!(Backend::start(&config, |_| panic!(), || {}).is_err());
-        for marker in ["--reply-language=th", "--local-visual", "--handoff-plan", "--background-read"] {
+        for marker in [
+            "--reply-language=th",
+            "--local-visual",
+            "--handoff-plan",
+            "--background-read",
+        ] {
             let mut forged = config.clone();
             forged.args.push(marker.into());
             assert!(!background_drive::valid_handoff(&forged));
@@ -438,10 +465,16 @@ fn handoff_requires_a_claimed_origin_and_never_consumes_bar_context_or_a_stream(
         assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
         f.engine.background_handoff = true;
         for (key, value) in [
-            ("type", json!("drive")), ("type", json!("follow_up")), ("background", json!(true)),
-            ("mode", json!("dry")), ("language", json!("th")), ("notes", json!({"Notes":["private"]})),
-            ("front_app", json!("Notes")), ("previous_summary", json!("previous")),
-            ("allow", json!(true)), ("ui", json!([])),
+            ("type", json!("drive")),
+            ("type", json!("follow_up")),
+            ("background", json!(true)),
+            ("mode", json!("dry")),
+            ("language", json!("th")),
+            ("notes", json!({"Notes":["private"]})),
+            ("front_app", json!("Notes")),
+            ("previous_summary", json!("previous")),
+            ("allow", json!(true)),
+            ("ui", json!([])),
         ] {
             let mut invalid = start.clone();
             invalid[key] = value;
