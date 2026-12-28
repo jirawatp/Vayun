@@ -92,32 +92,39 @@ const NO_DEVICE: &str = "Cloud voice stopped. Turn on \"Let desktop apps access 
 const UNSUPPORTED: &str = "This voice request is not supported here.";
 const BUSY: &str = "The last voice session is still closing. Try again in a few seconds.";
 
-/// The languages of Settings as the transcription is told them, a description of the speaker (`languages.py`).
-const LANGUAGES: [(&str, &str); 8] = [
-    ("en", "The speaker mostly talks in English."),
-    ("th", "ผู้พูดใช้ภาษาไทยเป็นหลักและอาจพูดภาษาอังกฤษแทรกบ้าง"),
-    ("zh-CN", "说话人主要讲普通话，有时夹杂英文。"),
-    ("ja", "話者は主に日本語で話し、ときどき英語を交えます。"),
-    ("ko", "화자는 주로 한국어로 말하고, 가끔 영어를 섞어 씁니다."),
+/// The languages of Settings as the transcription is told them (`languages.py`): a code for Gemini, and a description of
+/// the speaker for the others.
+const LANGUAGES: [(&str, &str, &str); 8] = [
+    ("en", "en-US", "The speaker mostly talks in English."),
+    ("th", "th-TH", "ผู้พูดใช้ภาษาไทยเป็นหลักและอาจพูดภาษาอังกฤษแทรกบ้าง"),
+    ("zh-CN", "cmn-Hans-CN", "说话人主要讲普通话，有时夹杂英文。"),
+    ("ja", "ja-JP", "話者は主に日本語で話し、ときどき英語を交えます。"),
+    ("ko", "ko-KR", "화자는 주로 한국어로 말하고, 가끔 영어를 섞어 씁니다."),
     (
         "es",
+        "es-ES",
         "La persona habla sobre todo en español y a veces mezcla palabras en inglés.",
     ),
     (
         "fr",
+        "fr-FR",
         "La personne parle surtout en français et mélange parfois des mots anglais.",
     ),
     (
         "de",
+        "de-DE",
         "Die Person spricht meist Deutsch und mischt manchmal englische Wörter ein.",
     ),
 ];
 
-fn language_prompt(tag: &str) -> Option<&'static str> {
-    LANGUAGES
-        .iter()
-        .find(|(known, _)| *known == tag)
-        .map(|(_, prompt)| *prompt)
+fn language(tag: &str) -> Option<&'static (&'static str, &'static str, &'static str)> {
+    LANGUAGES.iter().find(|(known, ..)| *known == tag)
+}
+
+/// The person's language as this provider's transcription is told it.
+fn language_hint(provider: Provider, tag: &str) -> Option<&'static str> {
+    let (_, code, prompt) = language(tag)?;
+    Some(if provider == Provider::Gemini { code } else { prompt })
 }
 
 fn event(kind: &'static str, fields: Value) -> String {
@@ -169,12 +176,12 @@ fn credential(key: String) -> Option<Credential> {
 }
 
 /// The first settings of a connection.
-fn setup(opening: &session::Opening) -> Setup {
-    let prompt = opening.language.as_deref().and_then(language_prompt);
+fn setup(provider: Provider, opening: &session::Opening) -> Setup {
+    let hint = opening.language.as_deref().and_then(|tag| language_hint(provider, tag));
     Setup {
         instructions: opening.instructions(),
         tools: opening.tools(),
-        language_prompt: prompt.map(str::to_owned),
+        language_prompt: hint.map(str::to_owned),
         task: opening.task.clone(),
     }
 }
@@ -324,7 +331,7 @@ impl Studio for Local {
             cloud_voice: true,
             screen: shares.task,
         };
-        let setup = setup(opening);
+        let setup = setup(self.provider, opening);
         let result = match self.provider {
             Provider::OpenAi => transport::open_voice(consent, setup, budget, options, || {
                 saved(KEY_VARIABLE).and_then(credential)
@@ -430,7 +437,7 @@ fn launch<S: Studio>(
     Ok(Backend {
         provider,
         shares,
-        language: language.filter(|tag| language_prompt(tag).is_some()),
+        language: language.filter(|tag| self::language(tag).is_some()),
         mailbox,
         hub,
         rooms,
@@ -492,7 +499,7 @@ fn request(provider: Provider, granted: Shares, msg: &Value) -> Result<Asked, &'
             // Core puts the person's own setting here in place of the page's (`language::with_language`).
             "language" => {
                 asked.language = value.as_str().map(str::to_owned);
-                asked.language.as_deref().and_then(language_prompt).is_some()
+                asked.language.as_deref().and_then(language).is_some()
             }
             _ => false,
         };

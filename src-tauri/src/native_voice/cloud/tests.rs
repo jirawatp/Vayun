@@ -365,7 +365,7 @@ impl Studio for Stage {
             cloud_voice: true,
             screen: shares.task,
         };
-        let setup = setup(opening);
+        let setup = setup(self.provider(), opening);
         let endpoint = match self.provider() {
             Provider::OpenAi => Endpoint::openai(),
             Provider::Qwen => Endpoint::qwen(Region::ApSoutheast1, "example").unwrap(),
@@ -746,6 +746,32 @@ fn gemini_talking() -> Rig {
     rig.send(serde_json::from_str(Provider::Gemini.opening(true)).unwrap());
     rig.connected();
     rig
+}
+
+#[test]
+fn gemini_is_told_the_saved_language_and_connects_once_more_without_it_if_that_is_refused() {
+    let hints = |refusals: usize| {
+        let mut rig = Rig::new(Stage {
+            gemini: true,
+            refusals: Arc::new(AtomicUsize::new(refusals)),
+            ..Default::default()
+        });
+        let mut msg: Value = serde_json::from_str(Provider::Gemini.opening(true)).unwrap();
+        msg["language"] = json!("th");
+        rig.send(msg);
+        rig.connected();
+        let asked: Vec<_> = {
+            let openings = rig.stage.openings.lock().unwrap();
+            openings.iter().map(|(opening, _)| opening.language.clone()).collect()
+        };
+        let server = rig.stage.server.lock().unwrap();
+        let mut sent = server.sent.iter();
+        let hint = sent.find_map(|m| m.pointer("/setup/inputAudioTranscription"));
+        (asked, hint.unwrap().clone())
+    };
+    let thai = || Some("th".to_owned());
+    assert_eq!(hints(0), (vec![thai()], json!({"languageCodes": ["th-TH"]})));
+    assert_eq!(hints(1), (vec![thai(), None], json!({})));
 }
 
 #[test]
@@ -1174,7 +1200,7 @@ fn the_worker_exits_once_when_dropped_or_given_an_unreadable_command() {
 }
 
 #[test]
-fn every_explicit_language_has_exactly_one_voice_prompt() {
+fn every_explicit_language_has_exactly_one_voice_prompt_and_one_code_for_gemini() {
     use crate::language::Language::*;
     let choices = [
         English,
@@ -1189,11 +1215,17 @@ fn every_explicit_language_has_exactly_one_voice_prompt() {
     assert_eq!(LANGUAGES.len(), choices.len());
     for choice in choices {
         let tag = choice.tag().unwrap();
-        let prompt = language_prompt(tag).unwrap();
-        assert!(!prompt.trim().is_empty());
-        assert_eq!(LANGUAGES.iter().filter(|(id, _)| *id == tag).count(), 1);
+        for provider in [Provider::OpenAi, Provider::OpenRouter] {
+            let prompt = language_hint(provider, tag).unwrap();
+            assert!(prompt.contains(' ') || !prompt.is_ascii(), "it describes the speaker");
+        }
+        let code = language_hint(Provider::Gemini, tag).unwrap();
+        assert!(code.is_ascii() && code.contains('-') && !code.contains(' '));
+        assert_eq!(LANGUAGES.iter().filter(|(id, ..)| *id == tag).count(), 1);
     }
-    assert!(language_prompt("auto").is_none());
+    assert_eq!(language_hint(Provider::Gemini, "th"), Some("th-TH"));
+    assert_eq!(language_hint(Provider::Gemini, "zh-CN"), Some("cmn-Hans-CN"));
+    assert!(language_hint(Provider::Gemini, "auto").is_none());
 }
 
 // --- requests ------------------------------------------------------------------------------------------------------

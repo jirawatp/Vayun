@@ -181,7 +181,7 @@ seconds apart. The new connection is told the state of the task and up to
 eight of your earlier sentences, at most 16 KiB of text, except with Qwen.
 They are kept in memory until a task begins or ends, or voice goes off. The
 selected provider receives conversation instructions, speech
-including a short audio lead-in and voice tool replies. GPT Realtime receives a language hint at setup. OpenRouter can receive it with the transcription. Background voices can trigger the detector. Playback goes
+including a short audio lead-in and voice tool replies. GPT Realtime and Gemini receive a language hint at setup, for Gemini a code such as `th-TH`. OpenRouter can receive it with the transcription. Background voices can trigger the detector. Playback goes
 to the local speaker unless muted. Muting playback leaves the microphone
 on. On request Windows downloads both pinned local speech models, about
 135 MB, from the existing source: the detector, and the recognizer that

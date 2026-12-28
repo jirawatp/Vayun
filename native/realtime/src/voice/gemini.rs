@@ -200,6 +200,15 @@ fn tell(out: &mut Vec<Step>, text: &str) {
     )));
 }
 
+/// `th-TH` or `cmn-Hans-CN`: a language with its script or region. Any other text would have the whole setup refused.
+fn is_code(code: &str) -> bool {
+    code.len() <= 35
+        && code.contains('-')
+        && code.split('-').all(|part| {
+            (2..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
 /// `audio/pcm` at 24 kHz. Anything else would be played as noise.
 fn is_reply_audio(kind: &str) -> bool {
     let mut parts = kind.split(';').map(str::trim);
@@ -260,7 +269,7 @@ impl Session {
     /// A session and its `setup`, to send once the connection is open. Then feed every message to [`Self::setup`]
     /// until it is ready. Without a task it only talks: consent that shares the screen is refused, and it is told no
     /// task, saved text or status afterwards.
-    /// [`Setup::language_prompt`] is not sent: the service takes language codes only, and finds the language itself.
+    /// [`Setup::language_prompt`] goes along as a language code. Without one the service finds the language itself.
     pub fn open(consent: Consent, setup: Setup) -> Result<(Self, Wire), Fault> {
         if !consent.cloud_voice {
             return Err(Fault::NoConsent);
@@ -268,6 +277,14 @@ impl Session {
         if consent.screen && setup.task.is_none() {
             return Err(Fault::AudioOnly);
         }
+        let transcription = match setup
+            .language_prompt
+            .as_deref()
+            .filter(|code| is_code(code))
+        {
+            Some(code) => json!({"languageCodes": [code]}),
+            None => json!({}),
+        };
         let session = Self {
             phase: Phase::Setup,
             instructions: setup.instructions,
@@ -301,7 +318,7 @@ impl Session {
             "tools": declarations,
             "realtimeInputConfig": {"automaticActivityDetection": {"disabled": true}},
             "contextWindowCompression": compression,
-            "inputAudioTranscription": {},
+            "inputAudioTranscription": transcription,
             "outputAudioTranscription": {},
         }});
         Ok((session, Wire::untyped("setup", first)))

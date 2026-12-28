@@ -140,8 +140,9 @@ pub struct Consent {
 pub struct Setup {
     pub instructions: String,
     pub tools: Vec<Tool>,
-    /// The person's language, as a prompt that describes the speaker (no language code: it translated). Not sent to
-    /// Qwen, where a language hint turned speech in another language into the wrong words (`live_qwen`). OpenRouter's
+    /// The person's language as the service takes it. For Gemini that is a code with its region, such as `th-TH`. For the
+    /// others it is a prompt that describes the speaker (no language code: it translated). Not sent to Qwen, where a
+    /// language hint turned speech in another language into the wrong words (`live_qwen`). OpenRouter's
     /// session is not told it either: it goes with each sentence that is written down.
     pub language_prompt: Option<String>,
     /// The task as it is now, idle too. None on OpenRouter or Gemini opens a session that only talks.

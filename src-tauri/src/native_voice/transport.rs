@@ -596,13 +596,17 @@ impl Assembly {
 }
 
 /// How a close is told apart on Gemini, which answers the upgrade first and judges the key and the setup after: a value
-/// it does not take (1007), or a key or model that may not be used (1008).
-fn refuses(status: u16) -> bool {
-    matches!(status, 1007 | 1008)
+/// it does not take (1007), such as a language code, or a key or model that may not be used (1008).
+fn refusal(status: u16) -> Option<TransportFault> {
+    match status {
+        1007 => Some(TransportFault::BadValue),
+        1008 => Some(TransportFault::Refused),
+        _ => None,
+    }
 }
 
-/// Whether the server closed because it refused the session. The reason it gave is overwritten unread.
-fn closed_as_refused(socket: &Socket) -> bool {
+/// Whether the server closed because it refused the session, and what of it. The reason it gave is overwritten unread.
+fn closed_as_refused(socket: &Socket) -> Option<TransportFault> {
     let mut status: u16 = 0;
     let mut reason = [0u8; 123]; // the most a close frame can carry
     let mut length: u32 = 0;
@@ -619,7 +623,7 @@ fn closed_as_refused(socket: &Socket) -> bool {
     };
     reason.fill(0);
     std::hint::black_box(&reason);
-    error == 0 && refuses(status)
+    refusal(status).filter(|_| error == 0)
 }
 
 /// The reader thread: whole, bounded, strict UTF-8 messages to the owner until the first fault or close.
@@ -656,8 +660,8 @@ fn read(socket: &Socket, stopping: &AtomicBool, tx: &mpsc::SyncSender<Message>, 
                     }
                     None
                 }
-                Err(TransportFault::Closed) if takes_binary && closed_as_refused(socket) => {
-                    Some(TransportFault::Refused)
+                Err(TransportFault::Closed) if takes_binary => {
+                    Some(closed_as_refused(socket).unwrap_or(TransportFault::Closed))
                 }
                 Err(fault) => Some(fault),
             }
@@ -964,7 +968,9 @@ mod tests {
         let mut other = Assembly::new(8, false);
         assert_eq!(other.take(UTF8_FRAGMENT, b"{"), Ok(None));
         assert_eq!(other.take(UTF8_MESSAGE, b"}"), Ok(Some("{}".into())));
-        assert!(refuses(1007) && refuses(1008) && !refuses(1000) && !refuses(1011));
+        assert_eq!(refusal(1007), Some(TransportFault::BadValue));
+        assert_eq!(refusal(1008), Some(TransportFault::Refused));
+        assert!(refusal(1000).is_none() && refusal(1011).is_none());
     }
 
     #[test]

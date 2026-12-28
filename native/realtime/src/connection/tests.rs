@@ -605,6 +605,44 @@ fn a_gemini_noise_ends_by_its_timer_and_go_away_asks_for_a_new_connection() {
     assert!(connection.renew_due());
 }
 
+/// `test_live_gemini.py`: 1007 is a value the setup may not have, such as a language code. A refused key (1008) or a
+/// server error is none of that. The transport tells them apart.
+#[test]
+fn a_connection_closed_on_the_setup_says_whether_the_settings_were_refused() {
+    for (closed, told) in [
+        (
+            TransportFault::BadValue,
+            ConnFault::Setup(SetupFault::Refused),
+        ),
+        (
+            TransportFault::Refused,
+            ConnFault::Transport(TransportFault::Refused),
+        ),
+        (
+            TransportFault::Closed,
+            ConnFault::Transport(TransportFault::Closed),
+        ),
+    ] {
+        let (harness, mock, options) = Harness::new(Endpoint::gemini());
+        harness
+            .state
+            .lock()
+            .unwrap()
+            .incoming
+            .push_back(Err(closed));
+        let budget = Budget::new(1.0);
+        let fault = VoiceConnection::open_gemini(mock, VOICE_ON, setup(), budget, options).err();
+        assert_eq!(fault, Some(told));
+        assert!(harness.closed());
+    }
+    // Later it is about something else that was sent, and no setup is to blame.
+    let (harness, mut connection) = gemini_voice(1.0);
+    let closed = Err(TransportFault::BadValue);
+    harness.state.lock().unwrap().incoming.push_back(closed);
+    let fault = connection.pump().err();
+    assert_eq!(fault, Some(ConnFault::Transport(TransportFault::BadValue)));
+}
+
 #[test]
 fn a_gemini_setup_that_is_refused_or_silent_is_not_retried() {
     let (harness, mock, options) = Harness::new(Endpoint::gemini());

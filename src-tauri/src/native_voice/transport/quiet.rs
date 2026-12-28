@@ -43,6 +43,10 @@ fn upgraded(listener: &TcpListener) -> TcpStream {
 
 /// A connection, and the service's side of it.
 fn pair() -> (WinHttpSocket, TcpStream) {
+    pair_as(&Endpoint::openai())
+}
+
+fn pair_as(endpoint: &Endpoint) -> (WinHttpSocket, TcpStream) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let place = Place {
         host: "127.0.0.1",
@@ -54,7 +58,7 @@ fn pair() -> (WinHttpSocket, TcpStream) {
     let service = thread::spawn(move || upgraded(&listener));
     let key = Credential::new("x".repeat(16)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    let socket = connect_to(&place, &Endpoint::openai(), &key, deadline, &|| false).unwrap();
+    let socket = connect_to(&place, endpoint, &key, deadline, &|| false).unwrap();
     (socket, service.join().unwrap())
 }
 
@@ -119,4 +123,21 @@ fn an_end_that_the_service_never_answers_keeps_nothing_open() {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn gemini_closing_over_a_value_is_told_from_a_refused_key_and_from_any_other_end() {
+    let _alone = alone();
+    let ends = |endpoint: &Endpoint, code: u16| {
+        let (mut socket, mut service) = pair_as(endpoint);
+        let [high, low] = code.to_be_bytes();
+        service.write_all(&[0x88, 4, high, low, b'n', b'o']).unwrap();
+        socket.recv(Instant::now() + Duration::from_secs(5)).unwrap_err()
+    };
+    let gemini = Endpoint::gemini();
+    assert_eq!(ends(&gemini, 1007), TransportFault::BadValue);
+    assert_eq!(ends(&gemini, 1008), TransportFault::Refused);
+    assert_eq!(ends(&gemini, 1011), TransportFault::Closed);
+    // The others say it in a message of their own.
+    assert_eq!(ends(&Endpoint::openai(), 1007), TransportFault::Closed);
 }
