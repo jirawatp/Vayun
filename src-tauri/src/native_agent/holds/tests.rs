@@ -114,6 +114,16 @@ fn worker() -> (Arc<Controls>, TaskControl, mpsc::Receiver<Message>) {
     (controls.clone(), TaskControl::new(controls), rx)
 }
 
+/// A conversation with these two switches that reads nothing.
+fn feed(answers: bool, words: bool) -> VoiceFeed {
+    VoiceFeed {
+        send: Arc::new(|_| true),
+        ready: Default::default(),
+        answers,
+        words,
+    }
+}
+
 #[test]
 fn only_a_full_pause_or_a_stop_cuts_the_work_under_way() {
     let (controls, voice, rx) = worker();
@@ -159,7 +169,7 @@ fn voice_never_plays_the_resume_button_or_skips_a_notice() {
 #[test]
 fn a_question_and_a_sentence_never_both_start_first() {
     let (controls, voice, _rx) = worker();
-    voice.may_answer(true);
+    voice.attach(feed(true, false));
     assert!(controls.ask("q", QuestionKind::Input, Some("Click Delete?")));
     let asked = voice.open_question().unwrap();
     assert_eq!(
@@ -167,7 +177,7 @@ fn a_question_and_a_sentence_never_both_start_first() {
         ("q", QuestionKind::Input, None)
     );
     assert!(!voice.soft_hold(), "voice may answer the question that waits");
-    voice.may_hear_questions(true);
+    voice.attach(feed(true, true));
     assert_eq!(voice.open_question().unwrap().text.as_deref(), Some("Click Delete?"));
     assert!(controls.answered("q", true) && voice.open_question().is_none());
     assert!(voice.soft_hold());
@@ -180,7 +190,7 @@ fn a_question_and_a_sentence_never_both_start_first() {
         "never the words of a private question"
     );
     // Without the switch to answer, speaking voids a yes given meanwhile.
-    voice.may_answer(false);
+    voice.attach(feed(false, true));
     assert!(voice.soft_hold() && !controls.answered("q", true));
 }
 
@@ -210,7 +220,7 @@ fn a_finished_task_answers_for_nothing() {
     controls.sync(None, None, false, false);
     assert!(voice.open_question().is_none() && !voice.running());
     assert!(!voice.soft_hold() && !voice.pause(Holder::Voice) && !voice.stop() && !voice.withdraw());
-    assert!(voice.send_change("Use B").is_none());
+    assert!(!voice.steerable());
     controls.sync(Some("two"), None, false, false);
     assert!(voice.running() && voice.open_question().is_none());
 }
@@ -235,22 +245,6 @@ fn a_full_mailbox_loses_no_hold() {
     assert!(voice.pause(Holder::Voice) && controls.standing("one").holder == Some(Holder::Voice));
     assert_eq!(rx.try_iter().count(), 4);
     assert!(voice.stop() || !controls.free());
-}
-
-#[test]
-fn a_change_carries_its_words_once_and_waits_a_bounded_time() {
-    let (controls, voice, _rx) = worker();
-    assert!(voice.send_change("  ").is_none() && voice.send_change(&"a".repeat(4097)).is_none());
-    let answer = voice.send_change(" Use B ").unwrap();
-    let Some(Request::Steer { task, text, taken }) = controls.next_request() else {
-        panic!("expected the change")
-    };
-    assert_eq!((task.as_str(), text.as_str()), ("one", "Use B"));
-    taken.send(true).unwrap();
-    assert!(answer.recv().unwrap());
-    let start = Instant::now();
-    controls.close();
-    assert!(!voice.steer("Too late") && start.elapsed() < STEER_WAIT);
 }
 
 #[test]
@@ -295,5 +289,7 @@ fn a_worker_follows_its_voice_and_ends_without_it() {
         ended.recv_timeout(Duration::from_secs(5)).is_ok(),
         "the handle keeps nothing alive"
     );
-    assert!(!voice.soft_hold() && !voice.steer("Use B"));
+    assert!(!voice.soft_hold() && !voice.steerable());
 }
+
+mod cases;

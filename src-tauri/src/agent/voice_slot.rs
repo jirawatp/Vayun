@@ -3,15 +3,13 @@
 //! No key is read and nothing connects before a person's own switch gets here.
 use super::{Admission, Agent, Invocation, Ordering, Worker, VOICE_LOST};
 use crate::backend::AgentBackend;
+use crate::native_agent::holds::{TaskControl, TaskNote, VoiceFeed};
 use crate::native_voice::bar::Provider;
 use serde_json::Value;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// A conversation that hears "stop" also hears how the task goes. It is called
-/// on the task worker's thread, so it must return at once.
-pub(super) type Listener = Arc<dyn Fn(&str) + Send + Sync>;
 type Emit = Box<dyn Fn(String) + Send + Sync>;
 type Exit = Box<dyn FnOnce() + Send>;
 type Open = dyn Fn(Provider, &Invocation, Emit, Exit) -> io::Result<Opened> + Send + Sync;
@@ -30,7 +28,8 @@ pub(super) struct Opened {
     /// Whether a person can pause and stop a task by talking to it. Without
     /// that, voice may not stay on while a task runs.
     pub(super) controls_tasks: bool,
-    pub(super) listener: Option<Listener>,
+    /// Where it hears of tasks. Only one that controls them gets a seat.
+    pub(super) feed: Option<VoiceFeed>,
 }
 
 fn cloud(provider: Provider, config: &Invocation, emit: Emit, exit: Exit) -> io::Result<Opened> {
@@ -38,7 +37,7 @@ fn cloud(provider: Provider, config: &Invocation, emit: Emit, exit: Exit) -> io:
     Ok(Opened {
         backend: crate::native_voice::cloud::start(provider, config.cwd.clone(), language, emit, exit)?,
         controls_tasks: provider.controls_tasks(),
-        listener: None,
+        feed: None,
     })
 }
 
@@ -47,7 +46,6 @@ struct Conversation {
     alive: Arc<AtomicBool>,
     /// What its last `live_voice` event said.
     on: Arc<AtomicBool>,
-    controls_tasks: bool,
 }
 
 impl Conversation {
@@ -60,7 +58,7 @@ pub(super) struct Slot {
     running: Arc<Mutex<Option<Conversation>>>,
     /// Lines and exits from an earlier conversation are ignored.
     generation: Arc<AtomicU64>,
-    listener: Arc<Mutex<Option<Listener>>>,
+    pub(super) seat: Arc<Mutex<Seat>>,
     pub(super) open: Box<Open>,
 }
 
@@ -69,7 +67,7 @@ impl Default for Slot {
         Self {
             running: Arc::default(),
             generation: Arc::default(),
-            listener: Arc::default(),
+            seat: Arc::default(),
             open: Box::new(cloud),
         }
     }
@@ -87,29 +85,143 @@ impl Slot {
         self.running.lock().unwrap().as_ref().is_some_and(Conversation::is_up)
     }
 
-    /// Whether it is on, and if so whether it can control a task.
-    fn talking(&self) -> Option<bool> {
+    fn talking(&self) -> bool {
         let running = self.running.lock().unwrap();
-        let active = running.as_ref().filter(|c| c.is_up())?;
-        active.on.load(Ordering::SeqCst).then_some(active.controls_tasks)
+        running
+            .as_ref()
+            .is_some_and(|c| c.is_up() && c.on.load(Ordering::SeqCst))
     }
 
-    /// Returns whether the overlay still believes that voice is on.
+    /// Whether a conversation that controls tasks is on or connecting.
+    pub(super) fn controls_tasks(&self) -> bool {
+        self.seat.lock().unwrap().controls_tasks
+    }
+
+    /// Returns whether the overlay still believes that voice is on. No word or
+    /// picture of a task reaches the conversation after this.
     fn retire(&self) -> bool {
         let mut running = self.running.lock().unwrap();
         self.generation.fetch_add(1, Ordering::SeqCst);
-        *self.listener.lock().unwrap() = None;
+        self.seat.lock().unwrap().leave(None);
         running.take().is_some_and(|c| c.on.load(Ordering::SeqCst))
     }
 
-    pub(super) fn tee(&self) -> impl Fn(&str) + Send + Sync + 'static {
-        let listener = self.listener.clone();
+    /// Tells the conversation how a task ended, from the line that says so.
+    /// `own`: Agent wrote the line, so no worker told voice of the change.
+    pub(super) fn tee(&self, own: bool) -> impl Fn(&str) + Send + Sync + 'static {
+        let seat = self.seat.clone();
         move |line| {
-            // Never call it with the lock held: it may end the conversation.
-            let heard = listener.lock().unwrap().clone();
-            if let Some(hear) = heard {
-                hear(line);
+            if let Some(note) = ending(line, own) {
+                // Under the lock, so that nothing arrives after `retire`.
+                seat.lock().unwrap().tell(note);
             }
+        }
+    }
+}
+
+/// Brings the conversation that may control tasks and the worker that runs
+/// them together, whichever comes first.
+#[derive(Default)]
+pub(super) struct Seat {
+    /// The generation of the conversation that sits here.
+    number: u64,
+    feed: Option<VoiceFeed>,
+    task: Option<TaskControl>,
+    controls_tasks: bool,
+}
+
+impl Seat {
+    /// The worker of the next tasks, before any of them can begin.
+    pub(super) fn worker(&mut self, control: TaskControl) {
+        if let Some(feed) = &self.feed {
+            control.attach(feed.clone());
+        }
+        self.task = Some(control);
+    }
+
+    pub(super) fn no_worker(&mut self) {
+        self.task = None;
+    }
+
+    fn sit(&mut self, number: u64, feed: Option<VoiceFeed>) {
+        if let (Some(task), Some(feed)) = (&self.task, &feed) {
+            task.attach(feed.clone());
+        }
+        (self.number, self.feed, self.controls_tasks) = (number, feed, true);
+    }
+
+    /// Only the conversation with this number, or whoever sits here. It keeps
+    /// its hold until it lets go, but learns nothing more.
+    fn leave(&mut self, number: Option<u64>) {
+        if number.is_some_and(|number| number != self.number) {
+            return;
+        }
+        self.controls_tasks = false;
+        if self.feed.take().is_some() {
+            if let Some(task) = &self.task {
+                task.mute();
+            }
+        }
+    }
+
+    /// The feed never waits and never calls back.
+    fn tell(&self, mut note: TaskNote) {
+        let Some(feed) = self.feed.as_ref().filter(|feed| feed.ready.load(Ordering::SeqCst)) else {
+            return;
+        };
+        if let TaskNote::Ended { done: Some(summary), .. } = &mut note {
+            if !self.task.as_ref().is_some_and(TaskControl::may_leave) {
+                summary.clear();
+            }
+        }
+        (feed.send)(note);
+    }
+}
+
+/// The longest line whose summary is passed on.
+const LONGEST: usize = 64 * 1024;
+
+/// The end of a task, or a change that Agent refused. Every other line holds
+/// words that voice gets from the task itself, or not at all.
+fn ending(line: &str, own: bool) -> Option<TaskNote> {
+    if !["done", "failed", "stopped", "not_taken"].iter().any(|word| line.contains(word)) {
+        return None;
+    }
+    let event = serde_json::from_str::<Value>(line).ok()?;
+    let task = event["task"].as_str()?.to_owned();
+    match event["type"].as_str()? {
+        "done" => {
+            let summary = event["summary"].as_str().unwrap_or_default();
+            let done = (line.len() <= LONGEST).then(|| summary.to_owned());
+            Some(TaskNote::Ended { task, done })
+        }
+        "failed" | "stopped" => Some(TaskNote::Ended { task, done: None }),
+        "steer" if own && event["state"] == "not_taken" => Some(TaskNote::NotTaken { task }),
+        _ => None,
+    }
+}
+
+/// Lets go of every task for a conversation whose thread is gone. One that said
+/// goodbye itself has nothing left here.
+#[derive(Clone, Default)]
+struct Farewell(Arc<Mutex<Option<TaskControl>>>);
+
+impl Farewell {
+    fn watch(&self, feed: VoiceFeed) -> VoiceFeed {
+        let (seen, send) = (self.0.clone(), feed.send);
+        let send = Arc::new(move |note| {
+            if let TaskNote::Worker(control) = &note {
+                *seen.lock().unwrap() = Some(control.clone());
+            }
+            send(note)
+        });
+        VoiceFeed { send, ..feed }
+    }
+
+    fn say(&self) {
+        let control = self.0.lock().unwrap().take();
+        if let Some(control) = control {
+            control.let_go(false);
         }
     }
 }
@@ -143,17 +255,25 @@ pub(super) fn is_audio(line: &str) -> bool {
 }
 
 impl Agent {
-    /// The only place that decides between a conversation and a task. Today's
-    /// voice cannot hear "stop", so a task never runs next to it.
+    /// The only place that decides between a conversation and a task. A voice
+    /// that cannot hear "stop" never runs next to one.
     pub(super) fn floor(&self, worker: &Worker) -> Floor {
-        match self.voice.talking() {
-            Some(true) => Floor::Free,
+        if self.voice.controls_tasks() {
+            // Also while it connects: a hold needs no answer from the cloud.
+            Floor::Free
+        } else if self.voice.talking() || self.duplex.requested_or_active() {
             // A pending switch or the pause words of an earlier task count too.
-            None if !self.duplex.requested_or_active() => Floor::Free,
             // A task ends it, also one of an MCP client. Only a Handoff to a
             // local model waits for the person instead.
-            _ => super::silent_handoff(worker).map_or(Floor::End, Floor::Refuse),
+            super::silent_handoff(worker).map_or(Floor::End, Floor::Refuse)
+        } else {
+            Floor::Free
         }
+    }
+
+    /// Whether a request that comes now may have been said to a conversation.
+    pub(crate) fn voiced(&self) -> bool {
+        self.voice.controls_tasks()
     }
 
     pub(super) fn end_voice(&self, event: &str) {
@@ -260,7 +380,7 @@ impl Agent {
         sound: bool,
     ) -> io::Result<()> {
         let mine = self.voice.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        *self.voice.listener.lock().unwrap() = None;
+        self.voice.seat.lock().unwrap().leave(None);
         *slot = None;
         self.pause_words.store(false, Ordering::SeqCst);
         // Keep the click that asked for this one, not the old microphone.
@@ -289,26 +409,34 @@ impl Agent {
             }
         });
         let (sink, duplex, flag, said) = (self.sink.clone(), self.duplex.clone(), alive.clone(), on.clone());
-        let listener = self.voice.listener.clone();
+        let (farewell, seat) = (Farewell::default(), self.voice.seat.clone());
+        let last = farewell.clone();
         let exit = Box::new(move || {
             flag.store(false, Ordering::SeqCst);
+            seat.lock().unwrap().leave(Some(mine));
+            // Nobody is left to end its hold or to let a task begin.
+            last.say();
             if !current() {
                 return;
             }
-            *listener.lock().unwrap() = None;
             if duplex.stop() || said.swap(false, Ordering::SeqCst) {
                 sink(VOICE_LOST.to_owned());
             }
         });
         let opened = (self.voice.open)(provider, config, emit, exit)?;
         if opened.controls_tasks {
-            *self.voice.listener.lock().unwrap() = opened.listener;
+            let feed = opened.feed.map(|feed| farewell.watch(feed));
+            self.voice.seat.lock().unwrap().sit(mine, feed);
+            if !alive.load(Ordering::SeqCst) {
+                // It ended before it sat down.
+                self.voice.seat.lock().unwrap().leave(Some(mine));
+                farewell.say();
+            }
         }
         let started = slot.insert(Conversation {
             backend: opened.backend,
             alive,
             on,
-            controls_tasks: opened.controls_tasks,
         });
         // The switch is rebuilt from its provider: no field of the page's.
         started.backend.send(provider.opening(sound))

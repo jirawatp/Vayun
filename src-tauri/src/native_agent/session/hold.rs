@@ -7,6 +7,8 @@ use super::*;
 use crate::native_agent::desktop::WindowImage;
 
 pub(super) const HOLDING: &str = "Holding…";
+const UNANSWERED: &str = "Voice did not answer. Press Resume to start.";
+const LEFT: &str = "Voice stopped. Press Resume to go on.";
 const TOUCHED: &str = "Paused: you used the mouse or keyboard, or input could not be checked.";
 const TOUCHED_IN_VOICE: &str =
     "Paused: you used the mouse or keyboard while voice held the task. Say 继续 or press Resume";
@@ -27,7 +29,9 @@ const REFUSALS: u8 = 3;
 
 fn reason(by: Holder) -> &'static str {
     match by {
-        Holder::VoiceSoft | Holder::Button => HOLDING,
+        Holder::VoiceSoft => HOLDING,
+        // The session made no such pause itself: voice went away during one.
+        Holder::Button => LEFT,
         Holder::Voice => "Paused by voice",
         Holder::Hands => TOUCHED,
     }
@@ -70,13 +74,6 @@ impl Task {
             && !self.walking()
     }
 
-    /// Voice waits for the fate of the change it heard.
-    pub(super) fn tell_voice(&mut self, words: &Value, taken: bool) {
-        if let Some((_, answer)) = self.spoken.take_if(|(text, _)| words == text.as_str()) {
-            let _ = answer.try_send(taken);
-        }
-    }
-
     /// A question asked for an earlier approval ends with that approval.
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn keep_deadline(&mut self, issued: Instant) {
@@ -111,7 +108,58 @@ impl<F: Fn(String)> Engine<F> {
     /// The words of a question name what is on screen. In Private mode and for
     /// a task bound to one app they stay out of the shared record.
     pub(super) fn words_may_leave(&self) -> bool {
-        !self.private && !self.scoped_drive && !self.private_bar() && !self.policy_image()
+        !self.private
+            && !self.scoped_drive
+            && self.one_app.is_none()
+            && !self.private_bar()
+            && !self.policy_image()
+    }
+
+    /// The task has said "thinking" and nothing else. A conversation that
+    /// listens hears of it now. Until it answers `Controls::free` says no, so
+    /// the first question, step or request is put off like in a hold.
+    pub(super) fn tell_voice(&self, task: &Task, request: &Value) {
+        // The words of an MCP client that drives are not the person's.
+        let request = request.as_str().filter(|_| !task.drive()).unwrap_or_default();
+        self.controls
+            .begin(&task.id, request.trim(), self.words_may_leave(), self.steerable(task));
+    }
+
+    /// Voice cut this task as it began, or has yet to let it go on. `settle`
+    /// follows that, so the cut is no plain end of the task.
+    pub(super) fn voice_decides(&self, task: &Task) -> bool {
+        !self.controls.free() || self.controls.standing(&task.id).epoch != task.epoch
+    }
+
+    /// Say what became of a change, to the overlay and to voice.
+    pub(super) fn steered(&self, task: &Task, words: &Value, taken: bool) {
+        self.controls.steered(words.as_str().unwrap_or_default(), taken);
+        let state = if taken { "taken" } else { "not_taken" };
+        self.event(task, "steer", json!({ "state": state }));
+    }
+
+    pub(super) fn follow_step(&self, task: &Task, title: &str) {
+        if self.words_may_leave() {
+            self.controls.step(task.steps, &self.scrubber.text(title));
+        }
+    }
+
+    pub(in crate::native_agent) fn gate_timeout(&self) -> Option<Duration> {
+        let until = self.controls.gate()?;
+        Some(until.saturating_duration_since(Instant::now()))
+    }
+
+    /// Voice did not say whether the task may start. The person does then.
+    pub(in crate::native_agent) fn advance_gate(&mut self, now: Instant) {
+        if !self.controls.gate_over(now) {
+            return;
+        }
+        if let Some(mut task) = self.task.take() {
+            task.epoch = self.controls.standing(&task.id).epoch;
+            if self.halt(&mut task, Holder::Button, UNANSWERED) {
+                self.task = Some(task);
+            }
+        }
     }
 
     pub(in crate::native_agent) fn pause_for_input(&mut self) {
@@ -133,7 +181,7 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn pause_by(&mut self, task: &mut Task, by: Holder, reason: &str) -> bool {
         // Hands take over a spoken pause, also one that voice just ended, and
         // only then is a paused task told again.
-        if task.paused && !task.drive() && !self.controls.may_take_over(by) {
+        if task.paused && !self.controls.may_take_over(by) {
             return true;
         }
         task.epoch = self.controls.hold(by);
@@ -383,13 +431,6 @@ impl<F: Fn(String)> Engine<F> {
                 let holder = self.controls.standing(&task.id).holder;
                 !matches!(holder, None | Some(Holder::VoiceSoft)) || self.go_on(&mut task, epoch, cancelled)
             }
-            // The overlay owns the request text. It sends the change back as a
-            // command of its own, which `change` admits like any typed one.
-            Request::Steer { text, taken, .. } => {
-                self.event(&task, "voice_steer", json!({"text":text}));
-                task.spoken = Some((text, taken));
-                true
-            }
         };
         if keep {
             self.task = Some(task);
@@ -440,6 +481,9 @@ impl<F: Fn(String)> Engine<F> {
                 self.simple(task, "resumed");
                 self.release(task, cancelled)
             }
+            // Voice let the task begin, or a hold ended before the session saw
+            // it. What was put off for it has nobody else to bring it back.
+            None if !task.paused && task.deferred.is_some() && self.controls.free() => self.release(task, cancelled),
             // Whoever cut the request did not take the task over.
             None if adrift && task.adrift() => self.pause(task, INTERRUPTED),
             _ => true,
@@ -458,6 +502,10 @@ impl<F: Fn(String)> Engine<F> {
             .is_some_and(|task| task.held.is_some() && id == task.id.as_str())
     }
 
+    pub(in crate::native_agent) fn runs(&self, id: &Value) -> bool {
+        self.task.as_ref().is_some_and(|task| id == task.id.as_str())
+    }
+
     pub(in crate::native_agent) fn adrift(&self) -> bool {
         self.task.as_ref().is_some_and(Task::adrift)
     }
@@ -470,6 +518,9 @@ impl<F: Fn(String)> Engine<F> {
             task.is_some_and(|task| task.paused),
             task.is_some_and(|task| task.review.is_some()),
         );
+        if let Some(task) = task {
+            self.controls.profile(self.words_may_leave(), self.steerable(task));
+        }
     }
 
     /// Admit nothing while someone holds the task. The work waits instead.
@@ -517,9 +568,10 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     /// A yes that falls into a hold opens nothing. The same question comes
-    /// again, with a new id, once the hold ends. A no is always a no.
-    pub(super) fn yes_is_void(&mut self, id: &str, allow: bool) -> bool {
-        !self.controls.answered(id, allow) && allow
+    /// again, with a new id, once the hold ends. A no is always a no. `counts`
+    /// is what else a yes needs, and only a yes that counts is told to voice.
+    pub(super) fn yes_is_void(&mut self, id: &str, allow: bool, counts: bool) -> bool {
+        !self.controls.answered(id, allow && counts) && allow
     }
 }
 

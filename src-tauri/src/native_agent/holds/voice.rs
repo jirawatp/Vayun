@@ -4,10 +4,8 @@
 use super::*;
 
 /// How long a task that just began waits for voice. A "stop" may be on its way.
-#[cfg_attr(not(test), allow(dead_code))]
 const GATE_WAIT: Duration = Duration::from_secs(2);
 /// The longest step title a conversation is told, in characters.
-#[cfg_attr(not(test), allow(dead_code))]
 const TITLE: usize = 300;
 
 /// What a task worker tells voice. It has no Debug, which would print words.
@@ -16,7 +14,8 @@ pub(crate) enum TaskNote {
     /// The worker that runs tasks from now on.
     Worker(TaskControl),
     /// The task waits until `open_gate`, `stop` or `withdraw`. The request is
-    /// empty for a task that an MCP client drives.
+    /// empty for a task that an MCP client drives. Compare it with what was
+    /// said. It goes no further unless `may_leave`.
     Begun { task: String, request: String },
     /// No words: they may not leave the task.
     Asked {
@@ -31,7 +30,7 @@ pub(crate) enum TaskNote {
     Steered { task: String, text: String, taken: bool },
     /// The Resume button ended a hold.
     Resumed { task: String },
-    /// A summary only after `done`.
+    /// A summary only after `done`, and an empty one if it may not leave.
     Ended { task: String, done: Option<String> },
     /// Agent itself refused a change, before any worker saw it.
     NotTaken { task: String },
@@ -168,7 +167,6 @@ impl State {
 }
 
 /// The engine's side.
-#[cfg_attr(not(test), allow(dead_code))]
 impl Controls {
     /// A task begins. If a conversation listens, nothing is asked, read or
     /// done before it answered: the person may just have said "stop".
@@ -188,20 +186,25 @@ impl Controls {
         state.line.task.gate = Some(Instant::now() + wait);
     }
 
+    /// The task began, and voice has not said yet whether it may go on.
+    pub(in crate::native_agent) fn gated(&self) -> bool {
+        self.state().arbiter.gated
+    }
+
     /// When the task stops waiting for voice.
     pub(in crate::native_agent) fn gate(&self) -> Option<Instant> {
         self.state().line.task.gate
     }
 
     /// Voice did not answer in time. What it did not say may have been "stop",
-    /// so the task is paused for the person and never starts by itself.
+    /// so the task is paused for the person and never starts by itself. False
+    /// also when the person paused or stopped it meanwhile.
     pub(in crate::native_agent) fn gate_over(&self, now: Instant) -> bool {
         let mut state = self.state();
         if state.line.task.gate.is_none_or(|end| now < end) || !state.open_gate() {
             return false;
         }
-        state.arbiter.pause(Holder::Button, false, now);
-        true
+        state.arbiter.pause(Holder::Button, false, now)
     }
 
     pub(in crate::native_agent) fn profile(&self, leaves: bool, steerable: bool) {

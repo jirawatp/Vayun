@@ -479,6 +479,12 @@ together with the task and the recent steps named there. This now also
 covers a cloud model, and tasks in one background window or in the selected
 Private app. An MCP client cannot change a running task this way.
 
+You can change a task that an MCP client handed over in the same way. Your
+words go to the model that already works on it, after the same question. That
+question never appears in the client. From then on the client gets no step
+titles, questions or answer, only where the task stands. Your app notes do not
+go along.
+
 The manual [Windows check](../qa/foreground/README.md) uses an isolated
 temporary profile under `build/`. Its test window records its own geometry,
 initial cursor position, focus and event counters there. It compares

@@ -1,10 +1,11 @@
 //! A pretend voice worker holds, steers and stops tasks through the handle a
 //! real one will use. No microphone, model, window or input.
 use super::*;
-use crate::native_agent::holds::TaskControl;
+use crate::native_agent::holds::{TaskControl, TaskNote, VoiceFeed};
 use crate::native_agent::Message;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc;
 
 struct Check {
     engine: Engine<Box<dyn Fn(String)>>,
@@ -58,13 +59,33 @@ impl Check {
     /// A planner that has looked at Notes and proposes a click.
     fn planning() -> Self {
         let mut check = Self::new(&["--local-visual"]);
-        check.send(json!({"type":"start","task":"one","mode":"act","text":"Draft A","ui":["confirm_picture"]}));
-        let planner = Planner::fixture_pending_input(&check.engine.invocation);
-        let task = check.engine.task.as_mut().unwrap();
+        check.propose();
+        check
+    }
+
+    fn propose(&mut self) {
+        self.send(json!({"type":"start","task":"one","mode":"act","text":"Draft A","ui":["confirm_picture"]}));
+        let planner = Planner::fixture_pending_input(&self.engine.invocation);
+        let task = self.engine.task.as_mut().unwrap();
         task.route = Route::Model(Box::new(planner));
         task.steps = 1;
-        check.take();
-        check
+        self.take();
+    }
+
+    /// A conversation begins to listen, with these two switches on or off.
+    fn listen(&mut self, answers: bool, words: bool) -> Heard {
+        let (tx, notes) = mpsc::sync_channel(64);
+        self.voice.attach(VoiceFeed {
+            send: Arc::new(move |note| tx.try_send(note).is_ok()),
+            ready: Arc::new(AtomicBool::new(true)),
+            answers,
+            words,
+        });
+        let Ok(TaskNote::Worker(control)) = notes.try_recv() else {
+            panic!("the worker comes first")
+        };
+        self.voice = control;
+        Heard(notes)
     }
 
     fn send(&mut self, mut command: Value) {
@@ -92,6 +113,42 @@ impl Check {
     fn answer(&mut self, id: &Value, allow: bool) -> Vec<Value> {
         self.send(json!({"type":"answer","task":"one","id":id,"allow":allow}));
         self.take()
+    }
+}
+
+/// What the task told the conversation.
+struct Heard(mpsc::Receiver<TaskNote>);
+
+impl Heard {
+    /// One word for each note since the last look. An answer that counted as
+    /// no has a "-" before it.
+    fn notes(&self) -> Vec<&'static str> {
+        self.0
+            .try_iter()
+            .map(|note| match note {
+                TaskNote::Worker(_) => "worker",
+                TaskNote::Begun { .. } => "begun",
+                TaskNote::Asked { words: None, .. } => "asked without words",
+                TaskNote::Asked { .. } => "asked",
+                TaskNote::Answered { allow: true, .. } => "answered",
+                TaskNote::Answered { .. } => "-answered",
+                TaskNote::Steered { taken: true, .. } => "steered",
+                TaskNote::Steered { .. } => "-steered",
+                TaskNote::Resumed { .. } => "resumed",
+                TaskNote::Ended { .. } => "ended",
+                TaskNote::NotTaken { .. } => "not taken",
+            })
+            .collect()
+    }
+
+    fn fates(&self) -> Vec<(String, bool)> {
+        self.0
+            .try_iter()
+            .filter_map(|note| match note {
+                TaskNote::Steered { text, taken, .. } => Some((text, taken)),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -192,7 +249,8 @@ fn an_open_question_survives_a_sentence_and_voice_learns_no_more_than_allowed() 
         (open.id.as_str(), open.kind, open.text),
         (id.as_str().unwrap(), QuestionKind::Input, None)
     );
-    check.voice.may_hear_questions(true);
+    // The person shares the task's window with voice.
+    check.listen(false, true);
     assert!(check.voice.open_question().unwrap().text.is_some());
     check.engine.private = true;
     check.engine.controls.answered("q", true);
@@ -397,11 +455,8 @@ fn a_lost_wake_still_stops_and_pauses_the_task() {
 #[test]
 fn a_spoken_change_goes_through_the_overlay_and_reports_its_fate() {
     let mut check = Check::planning();
-    let answer = check.voice.send_change("Use draft B").unwrap();
-    let trace = check.wake();
-    assert_eq!(kinds(&trace), ["voice_steer"]);
-    assert_eq!(trace[0]["text"], "Use draft B");
-    assert!(answer.try_recv().is_err(), "nothing was taken yet");
+    let heard = check.listen(false, false);
+    assert!(check.voice.steerable() && check.wake().is_empty());
     let change =
         |text: &str| json!({"type":"follow_up","task":"one","text":text,"steer":true,"ui":["confirm_picture"]});
     check.send(change("Use draft B"));
@@ -409,21 +464,21 @@ fn a_spoken_change_goes_through_the_overlay_and_reports_its_fate() {
     assert_eq!(kinds(&trace), ["steer", "confirm"]);
     assert_eq!(trace[0]["state"], "taken");
     assert!(trace[1]["question"].as_str().unwrap().contains("“Use draft B”"));
-    assert!(answer.try_recv().unwrap());
+    assert_eq!(heard.fates(), [("Use draft B".to_owned(), true)]);
     // Declining to share the change ends the task. Nothing was sent.
     let trace = check.answer(question(&trace), false);
     assert_eq!(kinds(&trace), ["stopped"]);
     // A Drive has no model here that could read it.
     let mut check = Check::drive();
-    let answer = check.voice.send_change("Use draft B").unwrap();
-    check.wake();
+    let heard = check.listen(false, false);
+    assert!(!check.voice.steerable());
     check.send(change("Use draft B"));
     let trace = check.take();
     assert_eq!(
         (kinds(&trace), trace[0]["state"].as_str()),
         (vec!["steer"], Some("not_taken"))
     );
-    assert_eq!(answer.recv_timeout(Duration::from_secs(1)), Ok(false));
+    assert_eq!(heard.fates(), [("Use draft B".to_owned(), false)]);
     assert!(check.engine.task.is_some(), "and the Drive goes on");
 }
 
@@ -638,3 +693,6 @@ fn a_check_that_cannot_start_pauses_the_task_instead_of_waiting_for_nobody() {
     assert_eq!((kinds(&trace), &trace[0]["resumable"]), (vec!["paused"], &json!(true)));
     assert!(task.paused);
 }
+
+mod cases;
+mod gate;

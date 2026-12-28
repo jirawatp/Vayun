@@ -131,6 +131,7 @@ impl<F: Fn(String)> Engine<F> {
         self.desktop = None;
         self.mode = "act".into();
         self.simple(&task, "thinking");
+        self.tell_voice(&task, &msg["text"]);
         if request.watch.is_some() {
             if self.begin_watch(&mut task, request) {
                 self.task = Some(task);
@@ -159,6 +160,27 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    /// The question of this route ends then, also when its answer is on the way.
+    fn yes_until(task: &Task, issued: Instant) -> Instant {
+        let deadline = issued.checked_add(expiry::LIFETIME).unwrap_or(issued);
+        match task.route {
+            Route::Locator(Some(cap)) => deadline.min(cap),
+            _ => deadline,
+        }
+    }
+
+    fn exact_yes(&self, msg: &Value, task: &Task, prompt: &Prompt) -> bool {
+        let Approval::Locator(stage) = &prompt.kind else {
+            return false;
+        };
+        msg["dir"] == "command"
+            && msg["allow"] == true
+            && msg.as_object().is_some_and(|obj| obj.len() == 5)
+            && matches!(stage, Stage::Single(_)) == self.locator_click
+            && (!self.locator_watch || matches!(stage, Stage::Watch(_)))
+            && Instant::now() < Self::yes_until(task, prompt.issued)
+    }
+
     // Only an exact response to the current prompt can advance this route.
     // No pause/resume, task replacement, steering, device or settings changes.
     pub(super) fn locator_command(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) {
@@ -182,7 +204,7 @@ impl<F: Fn(String)> Engine<F> {
                 ),
                 "step" => self.reply(field(msg, "id", 256), "no_task", "No active Drive task.", vec![]),
                 "follow_up" if msg["steer"] == true => {
-                    self.event(&task, "steer", json!({"state":"not_taken"}));
+                    self.steered(&task, &msg["text"], false);
                 }
                 _ => {}
             }
@@ -198,7 +220,11 @@ impl<F: Fn(String)> Engine<F> {
             self.task = Some(task);
             return;
         }
-        if self.yes_is_void(msg["id"].as_str().unwrap_or_default(), msg["allow"] == true) {
+        let counts = task
+            .waiting
+            .as_ref()
+            .is_some_and(|prompt| self.exact_yes(msg, &task, prompt));
+        if self.yes_is_void(msg["id"].as_str().unwrap_or_default(), msg["allow"] == true, counts) {
             if let Some(prompt) = task.waiting.take() {
                 self.held_back(&mut task, hold::Deferred::Ask(prompt));
                 self.task = Some(task);
@@ -214,18 +240,8 @@ impl<F: Fn(String)> Engine<F> {
             self.end(&mut task, INTERRUPTED);
             return;
         };
-        let deadline = issued.checked_add(expiry::LIFETIME).unwrap_or(issued);
-        let deadline = match task.route {
-            Route::Locator(Some(cap)) => deadline.min(cap),
-            _ => deadline,
-        };
-        if msg["dir"] != "command"
-            || msg["allow"] != true
-            || msg.as_object().is_none_or(|obj| obj.len() != 5)
-            || matches!(stage, Stage::Single(_)) != self.locator_click
-            || (self.locator_watch && !matches!(stage, Stage::Watch(_)))
-            || Instant::now() >= deadline
-        {
+        let deadline = Self::yes_until(&task, issued);
+        if !counts || Instant::now() >= deadline {
             self.simple(&task, "stopped");
             return;
         }
@@ -369,7 +385,7 @@ mod tests {
         }
 
         fn voice(&self) -> crate::native_agent::holds::TaskControl {
-            let (tx, _) = mpsc::sync_channel(1);
+            let (tx, _) = std::sync::mpsc::sync_channel(1);
             self.engine.controls.connect(tx);
             crate::native_agent::holds::TaskControl::new(self.engine.controls.clone())
         }

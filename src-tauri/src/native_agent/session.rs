@@ -80,7 +80,7 @@ use crate::mcp_native::{
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CAUTION: &str = "Potentially sensitive action. ";
@@ -200,8 +200,6 @@ struct Task {
     /// Why the last step did not run, said before the next one.
     refused: Option<&'static str>,
     refusals: u8,
-    /// A change said aloud that the overlay has yet to send back.
-    spoken: Option<(String, mpsc::SyncSender<bool>)>,
     waiting: Option<Prompt>,
     observation: Option<(String, Instant)>,
 }
@@ -230,7 +228,6 @@ impl Task {
             cut_note: None,
             refused: None,
             refusals: 0,
-            spoken: None,
             waiting: None,
             observation: None,
         }
@@ -467,6 +464,8 @@ impl<F: Fn(String)> Engine<F> {
                     || self.background_read)
                     // In a guide that follows along the person acts, not Vayun.
                     && !task.walking()
+                    // Nothing runs yet. The press that sent the task is no touch.
+                    && !self.controls.gated()
                     // Hands take over a pause that voice asked for.
                     && (!task.paused || task.held == Some(Holder::Voice))
                     && (answering || task.waiting.is_none())
@@ -659,7 +658,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             question
         } else if self.cloud.is_some() {
-            let question = if task.changes.needs_consent() {
+            let question = if task.changes.needs_consent() && self.local_bar.is_some() {
                 self.change_question(task)
             } else {
                 self.hosted_question(task)
@@ -675,7 +674,7 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             };
             question
-        } else if task.changes.needs_consent() {
+        } else if task.changes.needs_consent() && self.local_bar.is_some() {
             let Some(question) = self.change_question(task) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -716,10 +715,12 @@ impl<F: Fn(String)> Engine<F> {
             // Only the bar carries a local note policy. A visual Handoff
             // returns a summary even when questions stay on this PC.
             let sharing = if self.local_bar.is_none() {
-                " The requesting MCP client receives the summary. With client forms it can see proposed text before approval."
+                let receives = "The requesting MCP client receives the summary. With client forms it can see proposed text before approval.";
+                format!(" {}", task.changes.client(receives))
             } else {
-                ""
+                String::new()
             };
+            let client = task.changes.client("The MCP client receives the summary.");
             if self.private_bar() {
                 let Some(app) = super::private_bar::scope(&self.invocation) else {
                     self.end(task, RESTRICTED);
@@ -727,7 +728,7 @@ impl<F: Fn(String)> Engine<F> {
                 };
                 format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to {turns} requests can include the goal, app name, {steps} recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
-                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
+                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. {client} Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
             } else if self.background_handoff {
                 if !self.background_origin() {
                     self.end(task, RESTRICTED);
@@ -740,7 +741,7 @@ impl<F: Fn(String)> Engine<F> {
                 } else {
                     " No typing or shortcuts."
                 };
-                format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to {turns} requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. The MCP client receives the summary. Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
+                format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to {turns} requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. {client} Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
             } else if background_drive::planner_editor(&self.invocation) {
                 let limit = if background_drive::multi_editor(&self.invocation) {
                     "up to three distinct edits with fresh images"
@@ -801,6 +802,8 @@ impl<F: Fn(String)> Engine<F> {
         };
         let question = if self.classic {
             format!("Classic mode. {question}")
+        } else if let Some(notice) = task.changes.notice() {
+            format!("{notice} {question}")
         } else {
             question
         };
@@ -832,6 +835,9 @@ impl<F: Fn(String)> Engine<F> {
         fields["dir"] = json!("event");
         fields["type"] = json!(kind);
         fields["task"] = json!(task.id);
+        if let ("step", Some(title)) = (kind, fields["title"].as_str()) {
+            self.follow_step(task, title);
+        }
         (self.emit)(scrub::line(fields));
     }
 
@@ -846,6 +852,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
+        self.controls.drop_question();
         if let Route::DemoDrive(demo) = &mut task.route {
             if let Some(id) = demo.abort() {
                 self.reply(Some(&id), outcome, note, vec![]);
@@ -925,6 +932,8 @@ impl<F: Fn(String)> Engine<F> {
             || self.background_planner()
             || self.private_bar()
             || self.one_app.is_some()
+            // The person's own words are in it. No client form shows them.
+            || (self.local_bar.is_none() && !task.changes.original())
         {
             "native-private"
         } else if self.dry_plan()
@@ -949,8 +958,8 @@ impl<F: Fn(String)> Engine<F> {
             question,
             issued: Instant::now(),
         };
-        let words = self.words_may_leave().then_some(prompt.question.as_str());
-        if !self.controls.ask(&prompt.id, prompt.kind.about(), words) {
+        let words = self.words_may_leave().then(|| self.scrubber.text(&prompt.question));
+        if !self.controls.ask(&prompt.id, prompt.kind.about(), words.as_deref()) {
             // Someone holds the task. Ask when they let go of it.
             prompt.id.clear();
             return self.held_back(task, hold::Deferred::Ask(prompt));
@@ -1099,7 +1108,12 @@ impl<F: Fn(String)> Engine<F> {
             self.mode = msg["mode"].as_str().unwrap_or("").into();
         }
         let Some(mut task) = self.task.take() else {
-            if matches!(kind, "start" | "drive" | "follow_up") {
+            let recalls = msg.get("previous_request").is_some() || msg.get("previous_summary").is_some();
+            if kind == "follow_up" && msg["steer"] == true && !recalls {
+                // Sent while the task ended. It changes nothing and starts nothing.
+                let task = field(&msg, "task", 256).unwrap_or_default();
+                (self.emit)(json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string());
+            } else if matches!(kind, "start" | "drive" | "follow_up") {
                 self.begin(msg, cancelled);
             } else if kind == "step" {
                 self.reply(field(&msg, "id", 256), "no_task", "No active Drive task.", vec![]);
@@ -1147,15 +1161,14 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == "follow_up" && msg["steer"] == true && task.drive() {
             // The MCP client drives. A change typed here has nobody to read it.
-            task.tell_voice(&msg["text"], false);
-            self.event(&task, "steer", json!({"state":"not_taken"}));
+            self.steered(&task, &msg["text"], false);
             self.task = Some(task);
             return;
         }
         #[cfg(all(windows, feature = "native-runtime"))]
         if kind == "follow_up" && super::locator::marked(&msg) {
             if msg["steer"] == true {
-                self.event(&task, "steer", json!({"state":"not_taken"}));
+                self.steered(&task, &msg["text"], false);
             }
             self.end(&mut task, RESTRICTED);
             return;
@@ -1183,7 +1196,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             "pause" => self.pause(&mut task, "Holding…"),
             "follow_up" if self.classic && msg["steer"] == true => {
-                self.event(&task, "steer", json!({"state":"not_taken"}));
+                self.steered(&task, &msg["text"], false);
                 self.end(
                     &mut task,
                     "Classic stopped. Start a fresh task for the new instruction.",
@@ -1232,7 +1245,7 @@ impl<F: Fn(String)> Engine<F> {
                 let allow = msg["allow"] == true
                     && prompt.issued.elapsed() < expiry::LIFETIME
                     && !cancelled.load(Ordering::Acquire);
-                if self.yes_is_void(&prompt.id, allow) {
+                if self.yes_is_void(&prompt.id, allow, true) {
                     self.held_back(&mut task, hold::Deferred::Ask(prompt));
                     self.task = Some(task);
                     return;
@@ -1499,6 +1512,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.mode = task.mode.clone();
         self.simple(&task, "thinking");
+        self.tell_voice(&task, &msg["text"]);
         let keep = if drive {
             true
         } else if self.fake {
@@ -1514,7 +1528,7 @@ impl<F: Fn(String)> Engine<F> {
             } else if !self.cloud_bar() && self.cloud.is_some_and(|provider| !(self.key_available)(provider)) {
                 self.end(&mut task, NO_KEY);
                 false
-            } else if interrupted(cancelled) {
+            } else if interrupted(cancelled) && !self.voice_decides(&task) {
                 self.simple(&task, "stopped");
                 false
             } else {
@@ -1662,7 +1676,12 @@ impl<F: Fn(String)> Engine<F> {
             let feedback = feedback.map(str::to_owned);
             return self.held_back(task, hold::Deferred::Plan { feedback, image });
         }
-        if self.text_handoff && (!self.text_task(task) || image.is_some() || !input_monitor::armed()) {
+        if self.text_handoff
+            && (!self.text_task(task)
+                || task.changes.needs_consent()
+                || image.is_some()
+                || !input_monitor::armed())
+        {
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -1703,6 +1722,9 @@ impl<F: Fn(String)> Engine<F> {
             }
             let next = planner.dry_fixture(fixture, cancelled);
             return self.planned(task, next, cancelled);
+        }
+        if let Some(image) = image.as_ref().filter(|_| self.controls.wants_shot()) {
+            self.controls.show(image.for_voice());
         }
         let next = planner.next(feedback, image, cancelled);
         self.planned(task, next, cancelled)

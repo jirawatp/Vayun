@@ -39,6 +39,7 @@ fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, v
         command,
         pending,
         fake: false,
+        voiced: false,
         var: &|name| {
             vars.iter()
                 .find(|(key, _)| *key == name)
@@ -119,6 +120,33 @@ fn idle_voice_settings_and_the_saved_mode_never_change_a_typed_task() {
                 assert_eq!(args(pick(bar, &settings, &follow_up(), Some(&pending), &[])), expected);
             }
         }
+    }
+}
+
+// The locator takes typed words only. `bar_worker` tells them by the microphone.
+#[test]
+fn a_request_beside_a_conversation_is_checked_as_a_spoken_one() {
+    let settings = saved("ollama/qwen3-vl:4b");
+    for (mode, name) in [
+        (OverlayMode::Act, "act"),
+        (OverlayMode::Guide, "guide"),
+        (OverlayMode::Dry, "dry"),
+    ] {
+        let command = start(name);
+        let at = |voiced| Ask {
+            dir: Path::new("app"),
+            saved: &settings,
+            command: &command,
+            pending: None,
+            fake: false,
+            voiced,
+            var: &|_| None,
+        };
+        for voiced in [false, true] {
+            let checked = perhaps_spoken(&at(voiced), mode);
+            assert_eq!((checked.mic_on, checked.voice_source.is_some()), (voiced, voiced));
+        }
+        assert_eq!(args(bar(&at(true))), args(bar(&at(false))), "and gets the same worker");
     }
 }
 
@@ -552,6 +580,7 @@ fn a_demo_plays_whatever_else_is_saved_and_reaches_nothing() {
         command: &start("act"),
         pending: None,
         fake: true,
+        voiced: false,
         var: &|_| None,
     };
     assert_eq!(args(bar(&ask))[..2], ["--fake", "--ui-demo"]);
