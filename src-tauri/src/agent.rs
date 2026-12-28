@@ -416,7 +416,8 @@ impl Agent {
         if remote && kind == "follow_up" && command["steer"] == true {
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                self.report(
+                // Not to voice, which would take it for the person's own.
+                (self.sink)(
                     serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
                 );
             }

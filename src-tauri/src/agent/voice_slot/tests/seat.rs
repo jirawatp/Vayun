@@ -242,6 +242,17 @@ fn a_task_that_starts_while_voice_opens_does_not_end_it() {
     bench.says("stopped");
 }
 
+#[test]
+fn a_change_that_a_remote_client_may_not_make_is_no_answer_to_a_spoken_one() {
+    let bench = bench(true);
+    let _talk = bench.talk();
+    let voice = bench.waiting("one");
+    assert!(voice.open_gate());
+    bench.agent.send_remote(&steer("one"));
+    assert_eq!(bench.says("steer")["state"], "not_taken");
+    bench.silent();
+}
+
 // Its worker stays until the next switch. That alone says nothing of who asked.
 #[test]
 fn a_request_counts_as_spoken_only_while_a_conversation_could_have_said_it() {
