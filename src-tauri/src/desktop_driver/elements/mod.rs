@@ -134,7 +134,10 @@ fn wanted(parameters: &Map<String, Value>) -> Result<Wanted> {
 fn place(rect: &Value) -> Result<[i32; 4]> {
     let numbers = rect.as_array().filter(|numbers| numbers.len() == 4);
     let mut place = [0; 4];
-    for (side, number) in place.iter_mut().zip(numbers.ok_or(Failure::invalid("the place has not four numbers"))?) {
+    for (side, number) in place
+        .iter_mut()
+        .zip(numbers.ok_or(Failure::invalid("the place has not four numbers"))?)
+    {
         *side = number
             .as_i64()
             .and_then(|number| i32::try_from(number).ok())

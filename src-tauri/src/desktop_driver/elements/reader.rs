@@ -27,6 +27,8 @@ const NAME: usize = 300;
 const TEXT: usize = 200_000;
 /// Steps from an element up to its window.
 const ANCESTORS: usize = 256;
+/// Elements next to one, looked at for a second one like it.
+const BESIDE: usize = 500;
 /// Windows whose last list is kept.
 const WINDOWS: usize = 4;
 const NUMBERS: usize = 20_000;
@@ -350,6 +352,7 @@ impl<T: Tree> Reader<T> {
         let root = self.root(window)?;
         // Moved to another window, or taken out of this one?
         let mut above = Some(listed.clone());
+        let mut holder = None;
         let mut inside = false;
         for _ in 0..ANCESTORS {
             request.check()?;
@@ -359,6 +362,7 @@ impl<T: Tree> Reader<T> {
                 break;
             }
             above = self.tree.parent(&node).map_err(unread)?;
+            holder = holder.or_else(|| above.clone());
         }
         if !inside {
             return Err(CHANGED);
@@ -379,6 +383,21 @@ impl<T: Tree> Reader<T> {
         let moved = wanted.rect.is_some() && wanted.rect != now.rect;
         if old.id != now.id || person(&old) != person(&now) || !state || moved {
             return Err(CHANGED);
+        }
+        // Something that looks the same and lies in the same place came in.
+        // Nobody can say any more which one the person meant.
+        if let Some(holder) = holder.filter(|_| wanted.rect.is_some()) {
+            let mut next = self.tree.first_child(&holder).map_err(unread)?;
+            let mut left = BESIDE;
+            while let Some(node) = next {
+                request.check()?;
+                let other = self.tree.facts(&node);
+                if left == 0 || (other.id != now.id && other.rect == now.rect && person(&other) == person(&now)) {
+                    return Err(CHANGED);
+                }
+                left -= 1;
+                next = self.tree.next_sibling(&node).map_err(unread)?;
+            }
         }
         match wanted.action {
             Some(action) if !now.actions().contains(&action) => {

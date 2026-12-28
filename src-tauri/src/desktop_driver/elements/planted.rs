@@ -65,10 +65,11 @@ pub(super) fn open() -> Result<Box<dyn Inside>> {
 /// moves the first button, 3 renames it, 4 repeats it, 5 disables it, and 6
 /// empties the window.
 fn plant(fake: &Fake, seed: usize) {
-    fake.pane().items.truncate(1);
     if seed == 6 {
+        fake.pane().items.iter_mut().skip(1).for_each(|item| item.gone = true);
         return;
     }
+    fake.pane().items.truncate(1);
     for (role, name, _) in PLANTS {
         fake.add(Some(0), role, name, |item| {
             let facts = &mut item.facts;
@@ -95,7 +96,14 @@ fn plant(fake: &Fake, seed: usize) {
                         value: true,
                         ..Offers::default()
                     };
-                    item.text = Some(if name == "Password" { "hunter-seventeen" } else { "draft" }.into());
+                    item.text = Some(
+                        if name == "Password" {
+                            "hunter-seventeen"
+                        } else {
+                            "draft"
+                        }
+                        .into(),
+                    );
                 }
                 _ => {}
             }
@@ -190,7 +198,9 @@ impl Inside for Planted {
             if (wanted.action, place) == (Some(Action::Invoke), 1) {
                 plot.fake.change(STATUS, |item| item.facts.name = "Opened".into());
             }
-            let kind = Action::ALL.iter().position(|(action, _)| Some(*action) == wanted.action);
+            let kind = Action::ALL
+                .iter()
+                .position(|(action, _)| Some(*action) == wanted.action);
             // SAFETY: plain numbers for the window of the test.
             unsafe { PostMessageW(window.hwnd().raw(), DONE, place, kind.unwrap_or(99) as isize) };
         }
