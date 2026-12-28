@@ -256,6 +256,7 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
     start = perf_counter_ns()
     process.stdin.close()
     require(await line(stream) == case.closed, "Missing worker shutdown")
+    acknowledged = perf_counter_ns()
     if rust:
         result = await line(stream)
         if result == b".":
@@ -268,9 +269,16 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
         require(not tail.strip(), "Unexpected trailing output")
     else:
         raise ValueError("Excessive output")
+    drained = perf_counter_ns()
     require(await process.wait() == 0, "Unexpected worker exit")
+    exited = perf_counter_ns()
     await audit.check("closed", snapshots["warm"]["console"])
-    close_ms = elapsed(start)
+    audited = perf_counter_ns()
+    # Preserve the full wall-clock interval. These sequential spans include
+    # any scheduling delay before the consumer can observe each boundary.
+    close_ms = (audited - start) / 1_000_000
+    close_ns = dict(acknowledgement=acknowledged - start, stdout_eof=drained - acknowledged,
+                    process_wait=exited - drained, job_audit=audited - exited)
     require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
     cpu = snapshots["cold"]["cpu_ms"]
     warm_cpu = snapshots["warm"]["cpu_ms"] - cpu
@@ -278,7 +286,8 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
     return dict(trace=case.trace, denied=1 + WARM, executed=0,
                 ready_ms=ready, launch_through_first_denial_ms=first_denial, drive_ms=drive,
                 cold_denial_ms=cold, warm_denial_ms=dict(samples=warm, median=median(warm), p95=sorted(warm)[28]),
-                warm_batch_ms=batch, finish_ms=finish, close_ms=close_ms, snapshots=snapshots,
+                warm_batch_ms=batch, finish_ms=finish, close_ms=close_ms, close_ns=close_ns,
+                snapshots=snapshots,
                 cpu_ms=dict(cold=cpu, warm=warm_cpu), leftover_processes=0, **audit.report())
 
 

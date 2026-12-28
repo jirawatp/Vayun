@@ -148,6 +148,21 @@ The background host took 324.29 ms to close on this sample, up from
 5.16 ms. There was no second launch to investigate that outlier.
 Actual background delivery latency and resource usage remain unmeasured.
 
+The background task's final `done` response took 2.5908 ms in 04 and
+2.1771 ms in 05. The long interval began **after** that response. The
+fixture does not start a desktop driver. Its close interval covers
+closing stdin, the fixture acknowledging EOF, draining test output, the
+OS reporting process exit and the job audit. The pipe-only run observed
+no console, so the optional console wait did not apply. These samples
+cannot isolate the source of the delay.
+
+For the next run the instrumented background and Private harness records
+`close_ns` for those four consecutive intervals, from closing stdin to
+acknowledgement, through stdout EOF, process wait and the final job check.
+The sum still determines `close_ms`. Each interval includes any scheduling
+delay. This instrumentation was added after the paired runs. Neither
+historical file has been rewritten or assigned an estimated split.
+
 ## Verification and limits
 
 [Terminal job records](surface-05/jobs.csv) include the failed
@@ -177,7 +192,7 @@ configuration and `src-tauri/native-release.toml`.
 | `cargo test --lib -- --test-threads=1` | 956 passed, 27 ignored |
 | `cargo clippy --tests -- -D warnings` with and without `native-runtime` | Both passed |
 | `scripts/build-windows-native-runtime.ps1 -Name native-runtime-05 -UseReleaseCache` then `-AuditOnly` | Both audits found 17 files and no Python runtime |
-| `python -B -m unittest scripts.tests.test_native_runtime scripts.tests.test_local_visual_bench scripts.tests.test_private_drive_bench` | 21 passed |
+| `python -B -m unittest scripts.tests.test_native_runtime scripts.tests.test_local_visual_bench scripts.tests.test_private_drive_bench` | 21 passed at staging, 22 passed with the added close timing test |
 | `qa/check_native_runtime.py` with an empty Demo profile | Exit 0 with local locator and cloud voice warnings |
 | `cargo test --release --lib --features native-runtime --no-run` | Compiled, job peak 1,723.2 MiB |
 

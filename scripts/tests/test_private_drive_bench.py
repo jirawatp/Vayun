@@ -129,6 +129,18 @@ class BackgroundDrive(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(native_argv[1:4],
                              ["--ignored", "--exact", "native_agent::background_bench::background_drive_benchmark"])
 
+    async def test_shutdown_phases_cover_the_original_interval_without_another_launch(self):
+        for case in (BACKGROUND, bench.PRIVATE):
+            for rust in (True, False):
+                worker = child(rust, case=case)
+                result = await measure(worker, rust, case=case)
+                durations = result["close_ns"]
+                self.assertEqual(list(durations), ["acknowledgement", "stdout_eof", "process_wait", "job_audit"])
+                self.assertTrue(all(isinstance(v, int) and v >= 0 for v in durations.values()))
+                self.assertEqual(sum(durations.values()) / 1_000_000, result["close_ms"])
+                worker.stdin.close.assert_called_once_with()
+                worker.wait.assert_awaited_once_with()
+
     async def test_only_counts_the_fixed_global_click_and_matching_refusals(self):
         for rust in (True, False):
             worker = child(rust, case=BACKGROUND)
