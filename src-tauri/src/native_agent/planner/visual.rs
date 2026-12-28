@@ -307,7 +307,6 @@ fn prepare_image(
             prompt.as_str().ok_or(LOCAL)?,
             super::batch::rules(capacity)
         ));
-        body["max_tokens"] = json!(2048);
     }
     let text = body["messages"][1]["content"].take();
     let mut parts = json!([{"type":"text"},{"type":"image_url","image_url":{"url":"data:image/png;base64,"}}]);

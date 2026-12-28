@@ -2,7 +2,7 @@
 //! from a field on a command. A follow-up must match this worker's last
 //! completed turn. The proof carries no prior permission or observation.
 use super::{Engine, Invocation, Value};
-use crate::native_agent;
+use crate::native_agent::{self, hosted};
 
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) struct Completion([u8; 32]);
@@ -12,12 +12,16 @@ impl Completion {
     // Retain a single digest rather than a second copy of the conversation.
     // Lengths make boundaries unambiguous, even for multiline summaries.
     fn new(launch: &Invocation, task: &str, request: &str, summary: &str) -> Option<Self> {
-        let (provider, model) = native_agent::hosted_follow_up_model(launch)?;
+        native_agent::hosted_follow_up_model(launch)?;
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        for part in [provider, model, task, request, summary] {
+        let mut add = |part: &str| {
             hash.update(&(part.len() as u64).to_be_bytes());
             hash.update(part.as_bytes());
-        }
+        };
+        // The mode is among the arguments. The address of a custom server is among the values.
+        launch.args.iter().for_each(|part| add(part));
+        launch.env.iter().for_each(|(_, part)| add(part));
+        [task, request, summary].into_iter().for_each(add);
         Some(Self(hash.finish().as_ref().try_into().ok()?))
     }
 
@@ -69,18 +73,36 @@ impl<F: Fn(String)> Engine<F> {
             && !self.fake
             && !self.private
             && self.captures.is_none()
-            && native_agent::hosted_follow_up_model(&self.invocation)
-                .is_some_and(|(provider, model)| self.cloud == Some(provider) && self.scrubber.text(model) == model)
+            && native_agent::hosted_follow_up_model(&self.invocation).is_some_and(|(id, _)| self.cloud == Some(id))
+            && self.recipient().is_some()
     }
 
-    pub(super) fn valid_cloud_bar_start(&self, command: &Value, hosted: bool) -> bool {
-        if !self.cloud_bar() {
-            return self.local_bar.is_none() || !self.invocation.args.iter().any(|flag| flag == "--cloud-handoff");
+    pub(super) fn valid_cloud_bar_start(&self, command: &Value, mode: &str, hosted: bool) -> bool {
+        let Some(worker) = self.hosted_worker() else {
+            // A misplaced marker is refused, never ignored.
+            return !self.invocation.args.iter().any(|flag| {
+                matches!(
+                    flag.as_str(),
+                    "--cloud-bar" | "--realtime-bar" | "--cloud-handoff" | hosted::GUIDE | hosted::DRY
+                )
+            });
+        };
+        if worker.mode.name() != mode {
+            return false;
+        }
+        if worker.origin == hosted::Origin::Handoff {
+            // Agent removed the person's notes and the app in front. None of them may arrive another way.
+            return self.cloud.is_some()
+                && self.local_bar.is_none()
+                && command["type"] == "start"
+                && ["notes", "front_app", "language", "previous_request", "previous_summary"]
+                    .iter()
+                    .all(|key| command.get(key).is_none());
         }
         // Neither path resolves a credential. Check the entire command
         // after consuming the bar's verified language marker.
         self.direct_hosted()
-            && (native_agent::visual_start(command) || (hosted && super::follow_up::fields(command).is_some()))
+            && (native_agent::overlay_start(command, mode) || (hosted && super::follow_up::fields(command).is_some()))
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -88,7 +110,10 @@ impl<F: Fn(String)> Engine<F> {
         let super::Route::Model(planner) = &task.route else {
             return None;
         };
-        if task.mode != "act" || task.paused || task.waiting.is_some() || !self.direct_hosted() {
+        let same = self
+            .hosted_worker()
+            .is_some_and(|worker| worker.mode.name() == task.mode);
+        if !same || task.paused || task.waiting.is_some() || !self.direct_hosted() {
             return None;
         }
         Completion::new(&self.invocation, &task.id, planner.completed_request(), summary)
@@ -96,16 +121,19 @@ impl<F: Fn(String)> Engine<F> {
 
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn awaiting_hosted_follow_up(&self, msg: &Value) -> bool {
-        // The only allowed sequence is done -> set_mode(act) -> follow_up.
+        // The only allowed sequence is done -> set_mode(this worker's) -> follow_up.
         // Settings, a stop, another mode or an intervening command revoke it.
+        let Some(worker) = self.hosted_worker() else {
+            return false;
+        };
         if self.task.is_some() || msg["dir"] != "command" {
             return false;
         }
         if self.follow_mode {
-            return msg["type"] == "follow_up" && self.mode == "act";
+            return msg["type"] == "follow_up" && self.mode == worker.mode.name();
         }
         msg["type"] == "set_mode"
-            && msg["mode"] == "act"
+            && msg["mode"] == worker.mode.name()
             && msg.get("background").is_none_or(|v| v == false)
             && msg.as_object().is_some_and(|fields| {
                 fields
@@ -128,18 +156,6 @@ impl<F: Fn(String)> Engine<F> {
             let _ = command;
             false
         }
-    }
-
-    pub(super) fn hosted_recap_question(&self) -> Option<String> {
-        if !self.direct_hosted() {
-            return None;
-        }
-        let (provider, model) = native_agent::hosted_follow_up_model(&self.invocation)?;
-        Some(format!(
-            "Send this follow-up, the previous request and summary over the network to {provider}/{model}? \
-             Up to 16 paid requests may also share the last four actions (including typed text) and short app captions. \
-             No screenshots or OCR. Each desktop action needs separate approval."
-        ))
     }
 }
 
@@ -238,7 +254,8 @@ mod tests {
         assert_eq!(prompt["type"], "confirm");
         assert!(prompt["id"].as_str().unwrap().starts_with("native-private-"));
         let question = prompt["question"].as_str().unwrap();
-        for part in [model_name, "16 paid requests", "typed text", "No screenshots or OCR"] {
+        let requests = format!("{} paid requests", super::super::MAX_TURNS);
+        for part in [model_name, &requests, "typed text", "No screenshots or OCR"] {
             assert!(question.contains(part));
         }
         let decline = json!({"dir":"command","type":"answer","task":"t","id":prompt["id"],"allow":false});

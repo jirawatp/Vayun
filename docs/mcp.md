@@ -223,16 +223,16 @@ a single edit. Use the same `run_task` in Act mode. The client receives
 the summary and cannot choose the input profile. Review each request
 in Vayun. Windows behind other apps may be visible in approved images.
 
-For the Rust cloud preview, set `VAYUN_NATIVE_CLOUD_HANDOFF=1` on a desktop
-build that includes it. Launch with MCP enabled and use `run_task` in Act.
+The native Windows build uses a hosted or custom task model for `run_task` in Act,
+Guide and Dry run. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns that off. In the
+compatibility build set the flag to `1` first. Launch with MCP enabled.
 Choose a supported text model under the main task provider. The prompt
 names the provider and model before the first paid request. Inspect the
 proposed window and action in each follow-up question. Captions identify
 the app and size, so a planner cannot verify what the pixels say.
 Use Drive when the caller needs to see the screen and plan directly.
 
-The local preview alone never opts into the cloud preview. Remove the cloud
-flag and relaunch to restore the standard cloud worker. Voice, Private
+The local preview alone never opts into the cloud preview. Voice, Private
 mode, background input and task policies keep their existing workers.
 See the [routing rules](rust-migration.md#windows-mcp-handoff)
 and [privacy details](privacy.md#optional-rust-agent-on-windows).

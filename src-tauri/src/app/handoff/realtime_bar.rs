@@ -5,7 +5,6 @@ use crate::{
     brain::Brain,
     native_agent::{self, reply},
     realtime::brain::QWEN_MODEL,
-    settings::OverlayMode,
 };
 
 pub(super) fn select(
@@ -20,7 +19,6 @@ pub(super) fn select(
         || live
         || settings.model.is_demo()
         || settings.brain() != Some(Brain::QwenOmni)
-        || settings.mode != OverlayMode::Act
         || !settings.pause_on_input
         || settings.private_mode
         || settings.background_input
@@ -28,11 +26,11 @@ pub(super) fn select(
         || settings.mic_on
         || settings.voice_on == Some(true)
         || settings.voice_approvals
-        || !super::cloud_bar_request(settings, command, pending)
     {
         return None;
     }
-    let launch = Invocation {
+    let mode = super::hosted::bar_mode(settings, command, pending)?;
+    let mut launch = Invocation {
         program: Default::default(),
         cwd: dir.to_owned(),
         args: vec!["--native-agent".into(), "--realtime-bar".into()],
@@ -41,6 +39,7 @@ pub(super) fn select(
             ("VAYUN_MODEL".into(), QWEN_MODEL.into()),
         ],
     };
+    launch.args.extend(mode.flag().map(str::to_owned));
     let launch = reply::bind(launch, settings.language)?;
     native_agent::supports_cloud(&launch).then_some(launch)
 }
@@ -48,7 +47,11 @@ pub(super) fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{language::Language, model_ref::ModelRef, settings::TaskModel};
+    use crate::{
+        language::Language,
+        model_ref::ModelRef,
+        settings::{OverlayMode, TaskModel},
+    };
     use serde_json::json;
 
     #[test]
@@ -124,6 +127,24 @@ mod tests {
             }
             assert!(choose(&s, &command).is_none(), "{flag}");
         }
+        for (mode, name) in [(OverlayMode::Guide, "guide"), (OverlayMode::Dry, "dry")] {
+            settings.mode = mode;
+            assert!(choose(&settings, &command).is_none());
+            let mut request = command.clone();
+            request["mode"] = json!(name);
+            let worker = choose(&settings, &request).unwrap();
+            assert_eq!(
+                worker.args,
+                [
+                    "--native-agent",
+                    "--realtime-bar",
+                    &format!("--hosted-{name}"),
+                    "--reply-language=th"
+                ]
+            );
+            assert!(native_agent::supports_cloud(&worker));
+        }
+        settings.mode = OverlayMode::Act;
         settings.language = Language::Auto;
         assert!(choose(&settings, &command).is_none());
     }

@@ -1,0 +1,75 @@
+//! The bounds of one planned task. The consent questions take their numbers
+//! from here, so a question can never promise less than the planner may send.
+use std::time::{Duration, Instant};
+
+/// Proposals in one task, as `max_iterations` in the Python agent. Each model
+/// request takes one. A read that the planner proposes itself takes one too.
+pub(in crate::native_agent) const MAX_TURNS: usize = 40;
+/// Earlier steps that a request may repeat, and their size as JSON. The oldest are left out first.
+pub(in crate::native_agent) const HISTORY: usize = 12;
+pub(super) const HISTORY_BYTES: usize = 16 * 1024;
+/// Time for the model and the driver to work. A waiting question does not use it, see `Clock`.
+pub(in crate::native_agent) const TASK_TIME: Duration = Duration::from_secs(900);
+pub(super) const TURN_TIME: Duration = Duration::from_secs(90);
+/// A whole reply. Thinking comes with it and is dropped, the answer itself has its own 4096 bytes.
+pub(super) const MAX_BODY: usize = 256 * 1024;
+/// An error's text is only matched against known phrases.
+pub(super) const MAX_REFUSAL: usize = 16 * 1024;
+/// Tokens of one reply, thinking included, as `MAX_OUTPUT_TOKENS` in model_config.py.
+pub(super) const REPLY_TOKENS: u64 = 8192;
+
+/// The task's time. It stands still while a question waits for the person or
+/// the task is paused, so neither a slow answer nor a pause ends the task.
+pub(super) struct Clock {
+    pub(super) deadline: Instant,
+    held: Option<Instant>,
+}
+
+impl Clock {
+    pub(super) fn new() -> Self {
+        Self {
+            deadline: Instant::now() + TASK_TIME,
+            held: None,
+        }
+    }
+
+    /// A second hold keeps the first one's start: a pause can follow a question.
+    pub(super) fn hold(&mut self, now: Instant) {
+        self.held.get_or_insert(now);
+    }
+
+    /// The planner works again. Only the time since the hold is given back.
+    pub(super) fn release(&mut self, now: Instant) {
+        if let Some(since) = self.held.take() {
+            self.deadline += now.saturating_duration_since(since);
+        }
+    }
+
+    pub(super) fn left(&self, now: Instant) -> Duration {
+        self.deadline.saturating_duration_since(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_question_costs_no_time_and_a_hold_adds_none() {
+        let mut clock = Clock::new();
+        let start = clock.deadline - TASK_TIME;
+        let at = |secs| start + Duration::from_secs(secs);
+        assert_eq!(clock.left(at(100)), TASK_TIME - Duration::from_secs(100));
+        clock.hold(at(100));
+        clock.hold(at(150)); // a pause while the question waits
+        clock.release(at(400));
+        assert_eq!(clock.left(at(400)), TASK_TIME - Duration::from_secs(100));
+        // Nothing is given back twice, or for time that was worked.
+        clock.release(at(500));
+        assert_eq!(clock.left(at(500)), TASK_TIME - Duration::from_secs(200));
+        clock.hold(at(600));
+        clock.release(at(550));
+        assert_eq!(clock.left(at(600)), TASK_TIME - Duration::from_secs(300));
+        assert!(clock.left(at(5000)).is_zero());
+    }
+}

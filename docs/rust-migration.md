@@ -316,13 +316,14 @@ connecting or active sockets, including readers awaiting shutdown, can
 hold a slot. A slow synchronous Windows call may outlive cancellation.
 Each worker checks cancellation again before using a result.
 
-- A fresh typed foreground Act task can use the saved Qwen Omni task model
+- A typed foreground Act, Guide or Dry run task can use the saved Qwen Omni task model
   with pause on input enabled. Leave the visual override unset. No demo,
   voice, early start, background input, Private mode or MCP task
   can select this worker. Only after local approval does the planner resolve
   DashScope credentials and use the workspace in `DASHSCOPE_REGION` and
   `DASHSCOPE_WORKSPACE_ID`. It sends text only and starts a fresh connection
-  for each proposal so the history stays within four recent steps.
+  for each proposal so the history stays within the shared
+  [planner limits](../src-tauri/src/native_agent/planner/limits.rs).
   This uses the ordinary JSON action parser, read checks, input monitor
   and separate per-action approval. There are no provider tools.
   The app shares one reported-usage budget across Qwen tasks until exit
@@ -648,7 +649,7 @@ does not establish that the task succeeded.
 
 A correction can interrupt the request before the first step is shown.
 Resuming or revising it requires fresh consent. Only requests issued count
-toward the original limit of 16 calls. See the
+toward the original limit of 40 calls. See the
 [offline comparison](../qa/windows-runtime/dry-plan.md) for the
 isolated session and the checks still needed before installation.
 
@@ -711,10 +712,10 @@ start, Private mode or background input. Leave the Handoff rollback
 switch unset. The option does not require MCP.
 
 Read the [privacy notes](privacy.md#windows-setup-and-local-previews)
-before enabling it. Check for the named local model and the 16-request
+before enabling it. Check for the named local model and the 40-request
 limit in the first prompt. Each approved image request adds one PNG to
 one local request, up to 1,280 pixels per side and 6 MiB encoded.
-The four recent steps keep captions and action data. Immediately after
+The 12 recent steps keep captions and action data. Immediately after
 each successful input Rust proposes another read of the same app.
 The user still decides whether to share a new image. The proposal uses
 one turn of the existing budget but needs no model round trip. A refused,
@@ -730,7 +731,8 @@ direction and page count or both drag endpoints. It presents the exact
 action before dispatch. Text-only and cloud planners reject these gestures.
 The existing driver checks foreground identity, pixels and focus again
 before dispatch. An interruption revokes pending work. The planner
-allows 45 seconds per call within a four-minute budget.
+allows 90 seconds per call within 15 minutes of work. A question that waits
+for you does not use that time.
 
 For a subsequent turn see [local follow-ups](#local-overlay-follow-ups).
 Ineligible profiles and starts with extra context keep their normal
@@ -1421,17 +1423,22 @@ No local server or real desktop was exercised in this comparison.
 
 #### Experimental cloud Handoff
 
-An independent `VAYUN_NATIVE_CLOUD_HANDOFF=1` selects the Rust
-[cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) for
-eligible Act tasks with OpenAI, Anthropic, Google, DeepSeek or OpenRouter.
-It works with the main switch unset or set to `1`. The main rollback
+In a `native-runtime` build the Rust
+[cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) serves
+eligible Act, Guide and Dry run tasks with OpenAI, Anthropic, Google, DeepSeek,
+OpenRouter or a custom server. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns it off for
+MCP, and the refusal names that switch. The compatibility build still needs
+the value `1`. It works with the main switch unset or set to `1`. The main rollback
 value `0` disables both previews. The desktop alone can select a hosted
-route. No custom address or API key can enter the invocation. The main
+route. Its address comes from the built-in list or, for a custom server, from
+Settings or `VAYUN_API_BASE`. No API key can enter the invocation. The main
 model name remains configurable and must support the provider's text
 interface and JSON output. See [destinations and data](privacy.md#optional-rust-agent-on-windows).
 
 One worker owns the request, deadline and action history. The budget is
-16 turns, 45 seconds per turn, 240 seconds per plan and 16 KiB per reply.
+40 turns, 90 seconds per turn, 15 minutes of model and driver time per plan and
+4 KiB per answer. A reply with its thinking can have 256 KiB. The numbers in the
+questions come from [one file](../src-tauri/src/native_agent/planner/limits.rs).
 The connection timeout is 3 seconds for loopback and 15 seconds for
 hosted HTTPS, within the same turn. A denial (403) and missing resource
 (404) produce separate fixed messages. Provider error bodies stay out
@@ -1478,8 +1485,8 @@ the switch to return to the standard backend. This is not enabled by an update.
   [local visual Handoff](#local-visual-handoff-on-windows), feedback
   includes only a short caption. The planner cannot infer
   visual targets from that caption alone. It requires an app read before and
-  after input and limits each task to 16 calls, 45 seconds per call and a
-  four-minute planning deadline. Private mode, task policies and voice require
+  after input and limits each task to 40 calls, 90 seconds per call and
+  15 minutes of model and driver time. Private mode, task policies and voice require
   the standard backend. See [privacy](privacy.md#optional-rust-agent-on-windows).
 - The [driver adapter](../src-tauri/src/native_agent/desktop.rs) communicates
   directly with the packaged C# driver over protocol 6. One observation can

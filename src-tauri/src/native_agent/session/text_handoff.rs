@@ -45,9 +45,9 @@ impl<F: Fn(String)> Engine<F> {
             return None;
         }
         let scope = if task.mode == "guide" {
-            "Up to two requests may include the goal and one short foreground window caption. Ask before reading. Show up to 16 suggestions without sending input."
+            "Up to two requests may include the goal and one short foreground window caption. Ask before reading. Show up to 16 suggestions without sending input.".into()
         } else {
-            "Up to 16 requests may include the goal, four recent actions with typed text and short foreground window captions. Each read and input needs separate approval."
+            format!("Up to {MAX_TURNS} requests may include the goal, {HISTORY} recent actions with typed text and short foreground window captions. Each read and input needs separate approval.")
         };
         Some(format!(
             "Send this MCP task to {provider}/{model} on this PC? {scope} No images or OCR go to the model. The server may retain or forward data. The requesting MCP client receives step titles and the answer or summary. Client forms can show proposed text before approval."

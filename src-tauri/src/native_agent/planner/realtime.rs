@@ -1,35 +1,44 @@
 //! One approved, text-only Qwen proposal. Open a fresh session for each
 //! turn so the server sees at most the history described on the card.
 //! It cannot acquire a microphone, image lease, tools or a desktop driver.
-use super::{
-    cloud, interrupted, proposal, Duration, Instant, Invocation, Request, Turn, INVALID, LIMIT, STOPPED, UNAVAILABLE,
-};
+use super::{cloud, interrupted, Duration, Instant, Invocation, Request, Turn, INVALID, LIMIT, STOPPED, UNAVAILABLE};
 use crate::realtime::{
     brain::{Provider, Region, QWEN_MODEL},
     connection::{BrainConnection, Cancel, Credential, Endpoint, Options, Transport, TransportFault},
     wire::Budget,
 };
-use crate::{brain, keys, login_env, native_agent::reply, realtime_transport};
+use crate::{
+    brain::{self, Brain},
+    keys, login_env,
+    native_agent::hosted,
+    realtime_transport,
+};
 use std::sync::{atomic::AtomicBool, Mutex};
 
 const CONFIGURE: &str = "Check the Qwen Omni key, region and workspace in the shell.";
+/// One message of the socket, which carries a reply in pieces.
+const MAX_FRAME: usize = 64 * 1024;
 const CAPPED: &str = "The realtime task model has reached its spending limit.";
 
 // This worker has no Python bridge. Keep the cap for the whole native app,
 // independent of task replacement. Do not queue behind another paid request.
 static ACCOUNT: Mutex<Option<Budget>> = Mutex::new(None);
 
-pub(super) fn selected(launch: &Invocation) -> bool {
-    let [(p, provider), (m, model)] = launch.env.as_slice() else {
-        return false;
+/// The one model of each brain. Any other name in a worker's arguments is refused.
+pub(super) fn model(_: Brain) -> &'static str {
+    QWEN_MODEL
+}
+
+pub(super) fn selected(launch: &Invocation) -> Option<Brain> {
+    let [(p, provider), (m, name)] = launch.env.as_slice() else {
+        return None;
     };
-    launch.program.as_os_str().is_empty()
-        && launch.args.get(1).is_some_and(|flag| flag == "--realtime-bar")
-        && reply::language(launch).is_some()
-        && p == "VAYUN_PROVIDER"
-        && provider == brain::Brain::QwenOmni.id()
-        && m == "VAYUN_MODEL"
-        && model == QWEN_MODEL
+    if hosted::worker(launch)?.origin != hosted::Origin::Realtime || p != "VAYUN_PROVIDER" || m != "VAYUN_MODEL" {
+        return None;
+    }
+    [Brain::QwenOmni]
+        .into_iter()
+        .find(|brain| provider == brain.id() && name == model(*brain))
 }
 
 #[derive(Clone, Copy)]
@@ -74,7 +83,7 @@ impl<T: Transport> Transport for Bound<'_, T> {
     }
 }
 
-pub(super) fn ask(body: Request, stop: &AtomicBool, timeout: Duration) -> Result<Turn, &'static str> {
+pub(super) fn ask(_: Brain, body: Request, stop: &AtomicBool, timeout: Duration) -> Result<Turn, &'static str> {
     let window = Window {
         stop,
         until: Instant::now() + timeout,
@@ -114,9 +123,7 @@ fn exchange(
         return Err(CAPPED);
     }
     window.check()?;
-    let Request::Json(body) = body else {
-        return Err(INVALID);
-    };
+    let (body, expect) = body.text()?;
     let messages = &body["messages"];
     let instructions = messages[0]["content"].as_str().ok_or(INVALID)?;
     let text = messages[1]["content"].as_str().ok_or(INVALID)?;
@@ -124,7 +131,7 @@ fn exchange(
         return Err(INVALID);
     }
     let mut options = Options::new(Cancel::default());
-    options.limits.max_frame = super::MAX_BODY;
+    options.limits.max_frame = MAX_FRAME;
     options.limits.poll = Duration::from_millis(100);
     let mut link = BrainConnection::open(
         Bound(window, socket),
@@ -143,7 +150,7 @@ fn exchange(
     }
     // Run the exact same parser and secret checks as hosted chat. The
     // planner still verifies read-before-input and the engine gates actions.
-    cloud::protected_turn(proposal(&reply.text).ok_or(INVALID)?, protected)
+    cloud::protected_turn(&reply.text, Some(protected), &expect)
 }
 
 #[cfg(test)]

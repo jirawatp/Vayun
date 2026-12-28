@@ -1,0 +1,314 @@
+//! No socket and no credential: the model's answer is handed to the engine.
+use super::*;
+use crate::model_ref::ModelRef;
+use std::cell::RefCell;
+
+type Events = RefCell<Vec<Value>>;
+
+const FINAL: bool = cfg!(all(windows, feature = "native-runtime"));
+
+fn launch(marker: &str, mode: Mode, model: &str, address: Option<&str>) -> Invocation {
+    let mut env: Vec<(String, String)> = ModelRef::parse(model).unwrap().env().into();
+    env.extend(address.map(|base| ("VAYUN_API_BASE".to_owned(), base.to_owned())));
+    let mut args = vec!["--native-agent".to_owned(), marker.to_owned()];
+    args.extend(mode.flag().map(str::to_owned));
+    Invocation {
+        program: Default::default(),
+        cwd: Default::default(),
+        args,
+        env,
+    }
+}
+
+fn engine(config: Invocation, events: &Events) -> Engine<impl Fn(String) + '_> {
+    let bar = !config.args.iter().any(|flag| flag == "--cloud-handoff");
+    let mut e = Engine::new(config, move |s| {
+        events.borrow_mut().push(serde_json::from_str(&s).unwrap());
+    });
+    e.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
+    e.key_available = move |_| true;
+    if bar {
+        e.key_available = |_| panic!("approval must precede credential lookup");
+        e.local_bar = Some(Arc::new(|_| false));
+    }
+    e
+}
+
+fn start(mode: Mode) -> Value {
+    json!({"dir":"command","type":"start","task":"t","text":"Export from Notes","mode":mode.name(),"ui":["confirm_picture"]})
+}
+
+fn token() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
+/// Every supported origin and mode, with the worker's marker.
+fn workers() -> Vec<(&'static str, Mode)> {
+    let markers: &[&str] = if FINAL {
+        &["--cloud-bar", "--cloud-handoff"]
+    } else {
+        &["--cloud-handoff"]
+    };
+    markers
+        .iter()
+        .flat_map(|marker| [Mode::Act, Mode::Guide, Mode::Dry].map(|mode| (*marker, mode)))
+        .collect()
+}
+
+fn asked(events: &Events) -> Value {
+    let trace = events.take();
+    let last = trace.last().unwrap().clone();
+    assert_eq!(last["type"], "confirm", "{last}");
+    assert_eq!(trace.iter().filter(|event| event["type"] == "confirm").count(), 1);
+    last
+}
+
+#[test]
+fn each_mode_says_what_it_sends_where_and_to_whom() {
+    for (marker, mode) in workers() {
+        for (model, address, name, link) in [
+            ("anthropic/chosen", None, "anthropic/chosen", "over the network"),
+            (
+                "custom/chosen",
+                Some("https://models.example.test/v1"),
+                "custom/chosen at models.example.test",
+                "over the network",
+            ),
+            (
+                "custom/chosen",
+                Some("http://127.0.0.1:8123/v1"),
+                "custom/chosen at 127.0.0.1:8123",
+                "on this PC",
+            ),
+            (
+                "custom/chosen",
+                Some("http://models.example.test:8000/v1"),
+                "custom/chosen at models.example.test:8000",
+                "over the network without encryption",
+            ),
+        ] {
+            let events = Events::default();
+            let mut e = engine(launch(marker, mode, model, address), &events);
+            let cancelled = token();
+            e.accept(start(mode), &cancelled);
+            let ask = asked(&events);
+            let bar = marker == "--cloud-bar";
+            assert_eq!(ask["id"].as_str().unwrap().starts_with("native-private-"), bar);
+            let question = ask["question"].as_str().unwrap();
+            assert!(question.len() <= 4096);
+            for part in [name, link, "The provider may keep what it gets."] {
+                assert!(question.contains(part), "{part}: {question}");
+            }
+            assert_eq!(question.contains("paid"), model.starts_with("anthropic"), "{question}");
+            assert_eq!(question.contains("requesting MCP client"), !bar);
+            let says: &[&str] = match mode {
+                Mode::Act => &[
+                    "Up to 40",
+                    "last 12 actions",
+                    "typed text",
+                    "short app captions",
+                    "separate approval",
+                ],
+                Mode::Guide => &[
+                    "16 steps",
+                    "Up to two",
+                    "one short app caption",
+                    "separate approval",
+                    "input.",
+                ],
+                Mode::Dry => &["one dry run", "One ", "No desktop access or input"],
+            };
+            for part in says {
+                assert!(question.contains(part), "{part}: {question}");
+            }
+            assert_eq!(question.contains("No screenshots"), mode != Mode::Dry);
+            assert_eq!(question.contains("Vayun sends no key"), link.contains("without"));
+            assert_eq!(
+                question.contains("VAYUN_API_KEY"),
+                model.starts_with("custom") && !link.contains("without")
+            );
+            // Neither the task nor a path of the address is repeated.
+            assert!(!question.contains("Export") && !question.contains("/v1"));
+            assert!(!e.has_driver());
+            e.accept(
+                json!({"dir":"command","type":"answer","task":"t","allow":false,"id":ask["id"]}),
+                &cancelled,
+            );
+            assert_eq!(events.take().last().unwrap()["type"], "stopped");
+            assert!(e.task.is_none() && !e.has_driver());
+        }
+    }
+}
+
+#[test]
+fn a_worker_serves_only_its_own_mode_and_a_change_revokes_the_question() {
+    for (marker, mode) in workers() {
+        for other in [Mode::Act, Mode::Guide, Mode::Dry] {
+            let events = Events::default();
+            let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
+            let cancelled = token();
+            e.accept(start(other), &cancelled);
+            if other != mode {
+                assert_eq!(events.take().last().unwrap()["type"], "failed");
+                assert!(e.task.is_none() && !e.has_driver());
+                continue;
+            }
+            let ask = asked(&events);
+            e.accept(json!({"dir":"command","type":"set_mode","mode":"act"}), &cancelled);
+            let revoked = e.task.is_none();
+            assert_eq!(revoked, mode != Mode::Act);
+            if revoked {
+                assert_eq!(events.take().last().unwrap()["type"], "failed");
+                e.accept(
+                    json!({"dir":"command","type":"answer","task":"t","allow":true,"id":ask["id"]}),
+                    &cancelled,
+                );
+                assert!(events.take().is_empty() && e.task.is_none() && !e.has_driver());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_remote_task_never_carries_the_persons_notes_app_or_earlier_turn() {
+    for mode in [Mode::Act, Mode::Guide, Mode::Dry] {
+        for (field, value) in [
+            ("notes", json!({"Notes":["private note"]})),
+            ("front_app", json!("Notes")),
+            ("language", json!("th")),
+            ("previous_request", json!("earlier")),
+            ("previous_summary", json!("earlier")),
+            ("type", json!("follow_up")),
+            ("background", json!(true)),
+        ] {
+            let events = Events::default();
+            let mut e = engine(launch("--cloud-handoff", mode, "openai/chosen", None), &events);
+            let mut message = start(mode);
+            message[field] = value;
+            e.accept(message, &token());
+            let trace = events.take();
+            assert_eq!(trace.last().unwrap()["type"], "failed", "{field}");
+            assert!(!json!(trace).to_string().contains("private note"));
+            assert!(e.task.is_none());
+        }
+    }
+    // Nor does a task that got them some other way reach a question.
+    let events = Events::default();
+    let e = engine(launch("--cloud-handoff", Mode::Act, "openai/chosen", None), &events);
+    let notes = Some(Box::new(json!({"Notes":["private note"]})));
+    let route = Route::PlannerConsent("goal".into(), None);
+    assert!(e.hosted_question(&Task::new("t", "act", route, notes)).is_none());
+}
+
+#[test]
+fn a_model_name_that_holds_a_protected_word_gets_no_question() {
+    let events = Events::default();
+    let mut e = engine(launch("--cloud-handoff", Mode::Act, "openai/chosen", None), &events);
+    let secret = "sk-proj-abcdefghijklmnopqrstuvwxyz012345";
+    assert_ne!(e.scrubber.text(secret), secret);
+    e.invocation.env[1].1 = format!("vendor/{secret}");
+    e.accept(start(Mode::Act), &token());
+    let trace = events.take();
+    assert_eq!(trace.last().unwrap()["type"], "failed");
+    assert!(!json!(trace).to_string().contains(secret));
+}
+
+#[test]
+fn a_refusal_names_its_reason_and_starts_nothing() {
+    for (why, word) in [
+        (hosted::Refusal::HandoffOff, "VAYUN_NATIVE_CLOUD_HANDOFF"),
+        (hosted::Refusal::Address, "Settings"),
+    ] {
+        let events = Events::default();
+        let mut e = Engine::new(hosted::refuse(why), |s| {
+            events.borrow_mut().push(serde_json::from_str(&s).unwrap());
+        });
+        for mode in [Mode::Act, Mode::Guide, Mode::Dry] {
+            e.accept(start(mode), &token());
+            let trace = events.take();
+            assert_eq!(trace.len(), 1);
+            assert_eq!(trace[0]["type"], "failed");
+            let reason = trace[0]["reason"].as_str().unwrap();
+            assert!(reason.contains(word) && reason.ends_with("No action was sent."));
+            assert!(e.task.is_none() && !e.has_driver());
+        }
+    }
+    let mut odd = hosted::refuse(hosted::Refusal::Address);
+    odd.args.push("--cloud-bar".into());
+    assert!(hosted::refused(&odd).is_none());
+}
+
+fn planning(e: &Engine<impl Fn(String)>, mode: Mode) -> Task {
+    let planner = Planner::new(&e.invocation, "Export from Notes").unwrap();
+    Task::new("t", mode.name(), Route::Model(Box::new(planner)), None)
+}
+
+#[test]
+fn a_dry_run_shows_fixed_titles_and_never_opens_the_desktop() {
+    for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode == Mode::Dry) {
+        let events = Events::default();
+        let mut e = engine(launch(marker, mode, "google/chosen", None), &events);
+        let cancelled = token();
+        let mut task = planning(&e, mode);
+        let steps = vec!["Preview reading the app window".into(), "Preview a click".into()];
+        assert!(!e.planned(&mut task, Ok(Turn::DryPlan(steps)), &cancelled));
+        let trace = events.take();
+        assert_eq!(trace.iter().filter(|event| event["type"] == "step").count(), 2);
+        assert_eq!(trace.last().unwrap()["type"], "done");
+        assert!(trace.last().unwrap()["summary"]
+            .as_str()
+            .unwrap()
+            .contains("No input was sent"));
+        // A read or an input is refused before it becomes a question.
+        for action in [
+            json!({"version":1,"kind":"read","app":"Notes"}),
+            json!({"version":1,"kind":"click","app":"Notes","x":1,"y":1}),
+        ] {
+            let mut task = planning(&e, mode);
+            assert!(!e.planned(&mut task, Ok(Turn::Action(action)), &cancelled));
+            let trace = events.take();
+            assert!(trace.iter().all(|event| event["type"] != "confirm"));
+            assert_eq!(trace.last().unwrap()["type"], "failed");
+        }
+        assert!(!e.has_driver());
+    }
+}
+
+#[cfg(all(windows, feature = "native-drive"))]
+#[test]
+fn a_guide_asks_before_its_read_and_shows_steps_only_for_a_fresh_one() {
+    for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode == Mode::Guide) {
+        for scenario in ["valid", "no read", "expired", "paused", "private", "act"] {
+            let events = Events::default();
+            let mut e = engine(launch(marker, mode, "deepseek/chosen", None), &events);
+            let cancelled = token();
+            let mut task = planning(&e, mode);
+            if scenario != "no read" {
+                let age = if scenario == "expired" { FRESH } else { Duration::ZERO };
+                task.observation = Some(("Notes".into(), Instant::now() - age));
+                task.steps = 1;
+            }
+            task.paused = scenario == "paused";
+            e.private = scenario == "private";
+            if scenario == "act" {
+                task.mode = "act".into();
+            }
+            let steps = vec!["Click File".into(), "Review the current window".into()];
+            assert!(!e.planned(&mut task, Ok(Turn::GuidePlan(steps)), &cancelled));
+            let trace = events.take();
+            let shown = trace.iter().filter(|event| event["type"] == "guide").count();
+            assert_eq!(shown, if scenario == "valid" { 2 } else { 0 }, "{scenario}");
+            let end = if scenario == "valid" { "done" } else { "failed" };
+            assert_eq!(trace.last().unwrap()["type"], end, "{scenario}");
+            assert!(!e.has_driver());
+        }
+        let events = Events::default();
+        let mut e = engine(launch(marker, mode, "deepseek/chosen", None), &events);
+        let cancelled = token();
+        let mut task = planning(&e, mode);
+        let read = json!({"version":1,"kind":"read","app":"Notes"});
+        assert!(e.planned(&mut task, Ok(Turn::Action(read)), &cancelled));
+        assert!(asked(&events)["question"].as_str().unwrap().contains("Notes"));
+        assert!(!e.has_driver());
+    }
+}

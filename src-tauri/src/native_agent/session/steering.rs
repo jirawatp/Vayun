@@ -121,7 +121,7 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
         };
-        Some(format!("Share the updated task{prior} and up to four recent actions with {provider}/{model} on this PC? The local service may retain or forward data. The original limit of 16 requests still applies. {detail}"))
+        Some(format!("Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{model} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies. {detail}"))
     }
 
     pub(super) fn review_change(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {

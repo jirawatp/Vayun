@@ -8,6 +8,7 @@ mod demo_drive;
 mod dry;
 mod expiry;
 mod follow_up;
+mod hosted;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -45,6 +46,7 @@ fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
     assert!(wake <= Duration::from_secs(600) && !wake.is_zero());
 }
 
+use super::planner::limits::{HISTORY, MAX_TURNS};
 use super::{
     background_drive,
     desktop::Desktop,
@@ -428,20 +430,26 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.clear(task, "not_run", INTERRUPTED);
         task.paused = true;
+        task.hold();
         self.event(task, "paused", json!({"reason":reason,"resumable":true}));
         true
     }
 
     fn preview_only(&self) -> bool {
-        self.invocation
-            .args
-            .iter()
-            .any(|flag| matches!(flag.as_str(), "--local-preview" | "--local-dry"))
+        self.invocation.args.iter().any(|flag| {
+            matches!(
+                flag.as_str(),
+                "--local-preview" | "--local-dry" | super::hosted::GUIDE | super::hosted::DRY
+            )
+        })
     }
 
     fn local_guide(&self, task: &Task) -> bool {
         if self.text_handoff {
             return task.mode == "guide" && self.text_task(task);
+        }
+        if self.hosted_guide(task) {
+            return true;
         }
         cfg!(all(windows, feature = "native-drive"))
             && task.mode == "guide"
@@ -579,8 +587,15 @@ impl<F: Fn(String)> Engine<F> {
                 "Identify the foreground window on this PC? Vayun checks its app, title and focus locally. No image or model request yet. You can review the app before sharing an image.".into(),
             );
         }
+        let (turns, steps) = (MAX_TURNS, HISTORY);
         let question = if self.text_handoff {
             let Some(question) = self.text_question(task) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            question
+        } else if self.cloud.is_some() {
+            let Some(question) = self.hosted_question(task) else {
                 self.end(task, RESTRICTED);
                 return false;
             };
@@ -597,12 +612,6 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             };
             question
-        } else if self.cloud_bar() && matches!(task.route, Route::PlannerConsent(_, Some(_))) {
-            let Some(question) = self.hosted_recap_question() else {
-                self.end(task, RESTRICTED);
-                return false;
-            };
-            question
         } else if matches!(task.route, Route::PlannerConsent(_, Some(_))) {
             let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
@@ -612,16 +621,16 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            let detail = if self.visual() {
-                "Requests can include the four recent actions, typed text and the latest approved window image. Each read and input needs separate approval."
+            let detail: String = if self.visual() {
+                format!("Requests can include the {steps} recent actions, typed text and the latest approved window image. Each read and input needs separate approval.")
             } else if self.text_act() {
-                "Requests can include four recent actions, typed text and short window captions. No screenshots or OCR. Each read and input needs separate approval."
+                format!("Requests can include {steps} recent actions, typed text and short window captions. No screenshots or OCR. Each read and input needs separate approval.")
             } else if self.local_guide(task) {
-                "One optional read needs separate approval. Share only a short app caption. Show up to 16 suggestions without sending input."
+                "One optional read needs separate approval. Share only a short app caption. Show up to 16 suggestions without sending input.".into()
             } else {
-                "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it."
+                "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it.".into()
             };
-            format!("Include the previous request and summary with this follow-up to {provider}/{model} on this PC? Up to 16 requests. The local service may retain or forward data. {detail}")
+            format!("Include the previous request and summary with this follow-up to {provider}/{model} on this PC? Up to {turns} requests. The local service may retain or forward data. {detail}")
         } else if self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
@@ -643,9 +652,9 @@ impl<F: Fn(String)> Engine<F> {
                     self.end(task, RESTRICTED);
                     return false;
                 };
-                format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, app name, four recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
+                format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to {turns} requests can include the goal, app name, {steps} recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
-                format!("Let {provider}/{model} on this PC plan the MCP task? Up to 16 requests can include the task, four recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
+                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
             } else if self.background_handoff {
                 if !self.background_origin() {
                     self.end(task, RESTRICTED);
@@ -658,20 +667,20 @@ impl<F: Fn(String)> Engine<F> {
                 } else {
                     " No typing or shortcuts."
                 };
-                format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to 16 requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. The MCP client receives the summary. Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
+                format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to {turns} requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. The MCP client receives the summary. Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
             } else if background_drive::planner_editor(&self.invocation) {
                 let limit = if background_drive::multi_editor(&self.invocation) {
                     "up to three distinct edits with fresh images"
                 } else {
                     "at most one edit"
                 };
-                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests may share your task, recent actions and approved images even if covered. Images can show typed text. The server may retain or forward data. Ask in Vayun before each image, click, scroll, drag and {limit} of an already focused text box. No shortcuts or focus changes.")
+                format!("Let {provider}/{model} on this PC work in one background window? Up to {turns} requests may share your task, recent actions and approved images even if covered. Images can show typed text. The server may retain or forward data. Ask in Vayun before each image, click, scroll, drag and {limit} of an already focused text box. No shortcuts or focus changes.")
             } else if background_drive::gestures(&self.invocation) {
-                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include your task, recent actions and the latest approved image even if covered. The server may retain or forward data. Each image, left, right or double click, scroll and drag needs a separate approval. No typing or shortcuts.")
+                format!("Let {provider}/{model} on this PC work in one background window? Up to {turns} requests can include your task, recent actions and the latest approved image even if covered. The server may retain or forward data. Each image, left, right or double click, scroll and drag needs a separate approval. No typing or shortcuts.")
             } else if self.background_planner() {
-                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include the goal, recent actions and the latest approved image even if covered. The server may retain or forward data. Every image and left click needs separate approval.")
+                format!("Let {provider}/{model} on this PC work in one background window? Up to {turns} requests can include the goal, recent actions and the latest approved image even if covered. The server may retain or forward data. Every image and left click needs separate approval.")
             } else {
-                format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
+                format!("Let {provider}/{model} on this PC plan this task? Up to {turns} requests can include the goal, {steps} recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
             }
         } else if self.text_act() {
             let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
@@ -682,25 +691,15 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and short window captions. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval.")
+            format!("Let {provider}/{model} on this PC plan this task? Up to {turns} requests can include the goal, {steps} recent actions with typed text, and short window captions. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval.")
         } else if self.local_guide(task) {
             "Let the local model suggest up to 16 steps? Up to two requests may send your task and one short app caption. Each read needs approval. No screenshots, OCR or input. The local server may retain or forward data.".into()
         } else if self.preview_only() {
             "Let the local model plan from this task and short app captions? Every read requires approval. Stop at the first suggested input without sending it.".into()
-        } else if let Some(provider) = self.cloud {
-            let Some((_, model)) = self.invocation.env.iter().find(|(key, _)| key == "VAYUN_MODEL") else {
-                self.end(task, RESTRICTED);
-                return false;
-            };
-            format!(
-                "Allow {provider}/{model} to plan this task? Up to 16 paid requests may send the task, \
-                 the last four actions (including typed text) and short app captions. No screenshots or OCR. \
-                 Each desktop action needs separate approval."
-            )
         } else {
             "Send this task and short text results to the configured local model? Each desktop action will require approval.".into()
         };
-        let question = if let Some(notes) = &task.notes {
+        let question = if let Some(notes) = task.notes.as_ref().filter(|_| self.cloud.is_none()) {
             let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -709,12 +708,7 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            let count = notes
-                .as_object()
-                .unwrap()
-                .values()
-                .map(|v| v.as_array().unwrap().len())
-                .sum::<usize>();
+            let count = hosted::note_count(notes);
             format!("Include {count} saved app note(s) for apps named in this request with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
         } else {
             question
@@ -857,6 +851,7 @@ impl<F: Fn(String)> Engine<F> {
             kind,
             issued: Instant::now(),
         });
+        task.hold();
         self.event(task, "confirm", fields);
         true
     }
@@ -1140,7 +1135,7 @@ impl<F: Fn(String)> Engine<F> {
                         match Planner::with_recap(&self.invocation, goal, recap.take()) {
                             Ok(mut planner) => {
                                 if self.local_guide(&task) {
-                                    planner.enable_local_guide();
+                                    planner.enable_guide();
                                 } else if self.bar_plans(&task) {
                                     planner.enable_bar_plans();
                                 }
@@ -1297,7 +1292,7 @@ impl<F: Fn(String)> Engine<F> {
                     )
                     || !super::private_bar::scope(&self.invocation).is_some_and(|app| self.scrubber.text(app) == app)))
             || !notes_ok
-            || !self.valid_cloud_bar_start(msg, hosted)
+            || !self.valid_cloud_bar_start(msg, mode, hosted)
             || self.private
             || !supported_mode(mode)
             || (continuing && !follow_mode)
@@ -1326,15 +1321,14 @@ impl<F: Fn(String)> Engine<F> {
                 && (self.fake
                     || (!continuing && msg["type"] != "start")
                     || !matches!(mode, "dry" | "guide")
-                    || (!continuing && super::planner::endpoint(&self.invocation).is_err())))
-            || (self.invocation.args.iter().any(|a| a == "--cloud-handoff")
-                && (self.cloud.is_none() || msg["type"] != "start" || mode != "act"))
+                    || (!continuing && self.cloud.is_none() && super::planner::endpoint(&self.invocation).is_err())))
             || msg["background"] == true
             || msg["early"] == true
             || msg["steer"] == true
             || self.invocation.args.iter().any(|v| v == "--restricted")
         {
-            self.end(&mut task, RESTRICTED);
+            let reason = super::hosted::refused(&self.invocation).unwrap_or(RESTRICTED);
+            self.end(&mut task, reason);
             return;
         }
         self.mode = task.mode.clone();
@@ -1375,7 +1369,10 @@ impl<F: Fn(String)> Engine<F> {
                         self.end(&mut task, RESTRICTED);
                         return;
                     };
-                    self.event(&task, "task_model", json!({"model":model,"brain":false}));
+                    let brain = self
+                        .hosted_worker()
+                        .is_some_and(|worker| worker.origin == super::hosted::Origin::Realtime);
+                    self.event(&task, "task_model", json!({"model":model,"brain":brain}));
                 }
                 task.route = Route::PlannerConsent(clean, recap);
                 self.consent(&mut task)
@@ -2011,7 +2008,7 @@ impl<F: Fn(String)> Engine<F> {
         {
             return self.refuse(task, id, INTERRUPTED);
         }
-        if let Route::Model(planner) = &task.route {
+        if let Route::Model(planner) = &mut task.route {
             if let Err(reason) = planner.check_budget() {
                 return self.refuse(task, id, reason);
             }

@@ -167,12 +167,17 @@ fn turn(value: &Value) -> Option<Turn> {
     decode(&serde_json::to_vec(value).unwrap())
 }
 
+fn decode_guide(bytes: &[u8], app: Option<&str>) -> Option<Turn> {
+    let expect = Expect::Guide(app.map(str::to_owned));
+    decode_with(bytes, |content| expect.read(content))
+}
+
 #[test]
 fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
     let mut spec = configured("ollama", None);
     spec.args = vec!["--native-agent".into(), "--local-preview".into()];
     let mut planner = Planner::new(&spec, "Export from Notes").unwrap();
-    planner.enable_local_guide();
+    planner.enable_guide();
     let reply = |content: Value| serde_json::to_vec(&answer(&content.to_string())).unwrap();
     let ask = reply(json!({"action":{"version":1,"kind":"read","app":"Notes"}}));
     let plan = reply(json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]}));
@@ -189,7 +194,7 @@ fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
     }
     let token = AtomicBool::new(false);
     let first = planner.next_with(None, None, &token, async |_, _, request, _| {
-        let Request::LocalGuide(body, None) = request else {
+        let Request::Guide(body, None) = request else {
             panic!("unexpected guide transport")
         };
         assert!(body["messages"][0]["content"].as_str().unwrap().contains(guide::START));
@@ -197,7 +202,7 @@ fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
     });
     assert!(matches!(first, Ok(Turn::Action(_))));
     let second = planner.next_with(Some("Notes, 120 x 80"), None, &token, async |_, _, request, _| {
-        let Request::LocalGuide(body, Some(app)) = request else {
+        let Request::Guide(body, Some(app)) = request else {
             panic!("missing approved caption")
         };
         assert_eq!(app, "Notes");
@@ -296,13 +301,13 @@ fn paused_planner_cannot_extend_its_budget_or_restart_a_cancelled_request() {
     let mut planner = Planner::new(&configured("ollama", None), "inspect A").unwrap();
     planner.conversation.check(&read("A"), 8).unwrap();
     let budget = planner.remaining;
-    let deadline = planner.deadline;
+    let deadline = planner.clock.deadline;
     planner.reobserve().unwrap();
     assert_eq!(planner.remaining, budget);
-    assert_eq!(planner.deadline, deadline);
-    planner.deadline = Instant::now();
+    assert_eq!(planner.clock.deadline, deadline);
+    planner.clock.deadline = Instant::now();
     assert_eq!(planner.reobserve(), Err(LIMIT));
-    planner.deadline = deadline;
+    planner.clock.deadline = deadline;
     planner.remaining = 0;
     assert_eq!(planner.reobserve(), Err(LIMIT));
 }

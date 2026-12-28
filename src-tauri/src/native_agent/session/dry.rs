@@ -1,15 +1,21 @@
-//! The local Dry worker can display a proposal, never perform a step.
+//! A Dry worker can display a proposal, never perform a step.
 //! Its model response is reduced to fixed titles before reaching the UI.
 use super::*;
 
 impl<F: Fn(String)> Engine<F> {
     pub(super) fn dry_plan(&self) -> bool {
-        self.invocation.args.iter().any(|flag| flag == "--local-dry")
+        self.invocation
+            .args
+            .iter()
+            .any(|flag| flag == "--local-dry" || flag == crate::native_agent::hosted::DRY)
     }
 
     pub(super) fn dry_origin(&self) -> bool {
         if self.dry_handoff {
             self.local_bar.is_none() && self.captures.is_none() && super::super::dry_handoff_config(&self.invocation)
+        } else if let Some(worker) = self.hosted_worker() {
+            let remote = worker.origin == crate::native_agent::hosted::Origin::Handoff;
+            self.cloud.is_some() && self.captures.is_none() && remote == self.local_bar.is_none()
         } else {
             self.local_bar.is_some()
         }
@@ -17,6 +23,9 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn dry_model(&self) -> Option<String> {
         self.dry_origin().then_some(())?;
+        if self.cloud.is_some() {
+            return self.recipient().map(|to| to.name);
+        }
         let (provider, model) = super::super::planner::overlay_model(&self.invocation, "--local-dry")?;
         let label = format!("{provider}/{model}");
         (self.scrubber.text(&label) == label).then_some(label)
