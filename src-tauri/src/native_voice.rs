@@ -10,6 +10,8 @@ mod desk;
 #[cfg(windows)]
 mod ear;
 #[cfg(windows)]
+mod local;
+#[cfg(windows)]
 mod screen;
 #[cfg(test)]
 mod tests;
