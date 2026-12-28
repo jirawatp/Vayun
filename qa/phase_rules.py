@@ -11,7 +11,7 @@ import re
 from statistics import median, quantiles
 from typing import NamedTuple
 
-FORMAT = 1
+FORMAT, KIT_NAME = 1, "vayun-phase-bench"
 LABEL = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
 # A run is a block of four: reference, end, end, reference. A slow drift of the computer then hits both alike.
 ORDER = (0, 1, 1, 0)
@@ -26,7 +26,7 @@ PASS, FAIL, INCONCLUSIVE, NOISE, MISSING = "pass", "fail", "inconclusive", "nois
 class Metric(NamedTuple):
     unit: str
     about: str
-    kind: str = "value"  # value: one number a run. samples: many a run. once: one a run, and its tail counts too.
+    kind: str = "value"  # value: one number a run. samples: many a run. once: one a run, and its worst case counts too.
     higher: bool = False  # Whether more is better.
 
 
@@ -56,38 +56,41 @@ METRICS = {
     "cpu_start_ms": Metric("ms CPU", "CPU time of the cold start"),
     "cpu_idle_ms": Metric("ms CPU", "CPU time of the idle window"),
     "cpu_active_ms": Metric("ms CPU", "CPU time of the paced work"),
+    "cpu_total_ms": Metric("ms CPU", "CPU time of the whole run up to its last stop"),
     "cpu_active_percent": Metric("% of one core", "CPU use while the work is paced"),
     "private_idle": Metric("bytes", "private bytes, idle"),
-    "private_peak": Metric("bytes", "peak commit of the whole tree"),
+    "private_peak": Metric("bytes", "peak commit of the whole tree", "once"),
     "private_stopped": Metric("bytes", "private bytes after stop"),
     "ws_idle": Metric("bytes", "working set, idle"),
-    "ws_peak": Metric("bytes", "sum of the peak working sets"),
+    "ws_peak": Metric("bytes", "sum of the peak working sets", "once"),
     "ws_stopped": Metric("bytes", "working set after stop"),
     "handles_idle": Metric("handles", "handles, idle"),
-    "handles_peak": Metric("handles", "most handles seen"),
+    "handles_peak": Metric("handles", "most handles seen", "once"),
     "handles_stopped": Metric("handles", "handles after stop"),
     "threads_idle": Metric("threads", "threads, idle"),
-    "threads_peak": Metric("threads", "most threads seen"),
+    "threads_peak": Metric("threads", "most threads seen", "once"),
     "threads_stopped": Metric("threads", "threads after stop"),
     "processes_idle": Metric("processes", "processes, idle"),
-    "processes_peak": Metric("processes", "most processes seen"),
+    "processes_peak": Metric("processes", "most processes seen", "once"),
     "processes_stopped": Metric("processes", "processes after stop"),
     "gpu_idle_percent": Metric("%", "GPU engine use, idle"),
     "gpu_active_percent": Metric("%", "GPU engine use during the paced work"),
     "gpu_memory_idle": Metric("bytes", "GPU memory, idle"),
-    "gpu_memory_peak": Metric("bytes", "most GPU memory seen"),
+    "gpu_memory_peak": Metric("bytes", "most GPU memory seen", "once"),
     "gpu_memory_stopped": Metric("bytes", "GPU memory after stop"),
     "io_read": Metric("bytes", "bytes read, files and pipes together"),
     "io_write": Metric("bytes", "bytes written, files and pipes together"),
     "net_connections": Metric("connections", "most open TCP connections seen"),
     "net_bytes": Metric("bytes", "loopback bytes between the MCP process and the app"),
-    "growth_private": Metric("bytes", "private bytes gained over the paced cycles"),
-    "growth_handles": Metric("handles", "handles gained over the paced cycles"),
-    "growth_threads": Metric("threads", "threads gained over the paced cycles"),
+    "growth_private": Metric("bytes", "private bytes gained over the paced cycles", "once"),
+    "growth_handles": Metric("handles", "handles gained over the paced cycles", "once"),
+    "growth_threads": Metric("threads", "threads gained over the paced cycles", "once"),
 }
-# A program that runs has some of each. A zero here is a counter that does not work, not a saving.
-NEVER_ZERO = {"cpu_start_ms", "io_read", *(f"{name}_{state}" for name in ("private", "ws", "handles", "threads", "processes")
-                                          for state in ("idle", "peak"))}
+# A program that runs has some of each. A zero here is a counter that does not work, not a saving. The CPU time of one
+# short phase is not in the list: Windows adds it up in steps of about 16 ms, and a small program can stay below one.
+NEVER_ZERO = {"cpu_total_ms", "io_read", "io_write", "net_connections", "net_bytes",
+              *(f"{name}_{state}" for name in ("private", "ws", "handles", "threads", "processes")
+                for state in ("idle", "peak", "stopped"))}
 RESOURCES = tuple(name for name in METRICS if name.split("_")[0] in (
     "cpu", "private", "ws", "handles", "threads", "processes", "gpu", "io", "net", "growth"))
 OFFLINE = tuple(name for name in RESOURCES if not name.startswith("net_"))  # Pipes only, no connection to count.
@@ -128,6 +131,10 @@ UNCOVERED = (
     "GPU use while a real window is captured",
     "Installing, upgrading and downgrading: need a clean virtual machine",
 )
+NO_COMMAND = "The reference has no command that opens the driver alone"
+STAGES = ("start", "cold start", "client start", "idle", "requests", "paced work", "back to back",
+          "cancel, stop and reconnect", "close", "warm start")
+OWN_WORDS = {KIT_NAME, "reference", "end", NO_COMMAND, *STAGES, *WORKLOADS, *METRICS}
 
 
 class NotComparable(ValueError):
@@ -156,8 +163,8 @@ def interval(reference, end):
     """How much higher the end build is: the range that holds the shift with at least 95% confidence.
 
     Every end run is paired with every reference run. The range runs from the k-th smallest to the k-th largest of
-    those differences. k comes from counting orders (Mann-Whitney), so no bell curve is assumed and one odd run
-    cannot move it far. None when there are too few runs for any such statement.
+    those differences. k comes from counting orders (Mann-Whitney), so no bell curve is assumed. From seven runs a
+    build on, one odd run cannot move it far. None when there are too few runs for any such statement.
     """
     n, m = len(reference), len(end)
     if not n or not m:
@@ -213,7 +220,8 @@ def series(runs, name):
         return None
     if metric.kind == "value":
         return {"value": values}
-    # One value a run has no tail of its own. The worse run of each block stands in for it.
+    # One value a run has no tail of its own, and a leak in two runs of ten would leave the middle alone. The worse run
+    # of each block stands in for the tail.
     blocks = {}
     for run, value in zip(runs, values, strict=True):
         blocks.setdefault(run["block"], []).append(value)
@@ -229,20 +237,29 @@ def _runs(report, name, side):
     """The runs of a workload, only when both builds were measured in turn as planned."""
     entry = report["workloads"][name]
     runs, slots = entry["runs"], [i for i, which in enumerate(ORDER) if which == side]
+    need(len(runs) == entry["blocks"] * len(slots) > 0, "The runs are not complete blocks of four")
     planned = [(block, slot) for block in range(entry["blocks"]) for slot in slots]
     need([(run["block"], run["slot"]) for run in runs] == planned, "The runs are not complete blocks of four")
     return runs
 
 
+def _interrupted(reference, end):
+    """The workloads that were stopped half way, with the runs they had and how many failed in each build."""
+    pairs = list(zip(reference["interrupted"], end["interrupted"], strict=True))
+    need(all(a["workload"] == b["workload"] for a, b in pairs), "The builds were not measured in turn in one session")
+    return [dict(workload=a["workload"], runs=a["runs"] + b["runs"], failed=[a["failed"], b["failed"]]) for a, b in pairs]
+
+
 def compare(reference, end):
     """Every verdict for two reports of the same session, and the overall one."""
     for report in (reference, end):
-        need(isinstance(report, dict) and report.get("format") == FORMAT and report.get("kit") == "vayun-phase-bench",
+        need(isinstance(report, dict) and report.get("format") == FORMAT and report.get("kit") == KIT_NAME,
              "Not a report of this kit")
     need((reference["role"], end["role"]) == ("reference", "end"), "Give the reference report first, then the end report")
     need(reference["identity"]["digest"] != end["identity"]["digest"], "Both reports are of the same build")
     for key in ("protocol", "machine"):
         need(reference[key] == end[key], f"The two reports differ in their {key}")
+    stopped = _interrupted(reference, end)
     rows = []
     for name, workload in WORKLOADS.items():
         sides = [report["workloads"].get(name) for report in (reference, end)]
@@ -256,7 +273,9 @@ def compare(reference, end):
         need(sides[0]["session"] == sides[1]["session"] and sides[0]["blocks"] == sides[1]["blocks"],
              "The builds were not measured in turn in one session")
         runs = [_runs(report, name, side) for side, report in enumerate((reference, end))]
-        failed = [sum(not run["ok"] for run in part) for part in runs]
+        # A failure does not go away because somebody then stopped the kit and started again.
+        failed = [sum(not run["ok"] for run in part) + sum(item["failed"][side] for item in stopped if item["workload"] == name)
+                  for side, part in enumerate(runs)]
         verdict = FAIL if failed[1] else MISSING if failed[0] else PASS
         rows.append(row(name, "failed_runs", "count", verdict, *failed, note="failed runs are not repeated or dropped"))
         good = [[run for run in part if run["ok"]] for part in runs]
@@ -281,11 +300,16 @@ def compare(reference, end):
     verdicts = {item["verdict"] for item in rows}
     overall = FAIL if FAIL in verdicts else PASS if verdicts == {PASS} else "blocked"
     skipped = {**reference["no_counterpart"], **end["no_counterpart"]}
-    return dict(verdict=overall, rows=rows, no_counterpart=skipped, interrupted=end["interrupted"],
+    return dict(verdict=overall, rows=rows, no_counterpart=skipped, interrupted=stopped,
                 uncovered=list(UNCOVERED))
 
 
 UNSAFE = re.compile(r"[\\/:@%$~\r\n]")
+
+
+def names_someone(text, private):
+    """Whether one of these names stands in the text by itself, also between dashes or dots."""
+    return any(name and re.search(rf"(?<![^\W_]){re.escape(name)}(?![^\W_])", text, re.IGNORECASE) for name in private)
 
 
 def check_private(value, private=()):
@@ -298,8 +322,8 @@ def check_private(value, private=()):
         for item in value:
             check_private(item, private)
     elif isinstance(value, str):
-        words = {word.lower() for word in re.split(r"[^\w.-]+", value)}
-        if len(value) > 120 or UNSAFE.search(value) or any(name.lower() in words for name in private if name):
+        # The kit's own words say nothing about anybody, even where an account is called "end".
+        if len(value) > 120 or UNSAFE.search(value) or (value not in OWN_WORDS and names_someone(value, private)):
             raise ValueError("A report holds text that could be personal")
     elif value is not None and not number(value) and not isinstance(value, bool):
         raise ValueError("A report holds an unexpected value")

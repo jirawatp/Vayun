@@ -6,6 +6,7 @@ from pathlib import Path
 from random import Random
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "qa"))
 import phase_rules as rules
@@ -74,6 +75,9 @@ class Judge(unittest.TestCase):
     def test_there_is_no_tolerance_for_a_small_but_certain_loss(self):
         self.assertEqual(self.verdict([1000, 1001, 1002, 1003], [1004, 1005, 1006, 1007]), rules.FAIL)
 
+    def test_a_range_that_only_touches_worse_neither_passes_nor_fails(self):
+        self.assertEqual(rules.judge([10] * 4, [10, 10, 10, 10.1]), (rules.INCONCLUSIVE, (0, 10.1 - 10)))
+
     def test_a_better_middle_alone_is_not_enough(self):
         reference, end = [100, 104, 108, 112, 116, 120], [98, 102, 107, 110, 117, 119]
         self.assertEqual(self.verdict(reference, end), rules.INCONCLUSIVE)
@@ -85,8 +89,15 @@ class Judge(unittest.TestCase):
         self.assertEqual(self.verdict([10, 20, 30, 40, 50, 60], [200, 300, 400, 500, 600, 700]), rules.FAIL)
 
     def test_one_odd_run_does_not_decide(self):
-        steady = [100, 101, 102, 103, 104, 105, 106, 107]
-        self.assertEqual(self.verdict(steady, [80, 81, 82, 83, 84, 85, 86, 900]), rules.PASS)
+        for runs in range(7, 13):
+            steady, faster = list(range(100, 100 + runs)), list(range(80, 80 + runs))
+            self.assertEqual(self.verdict(steady, [*faster[1:], 900]), rules.PASS, runs)
+
+    def test_with_six_runs_or_fewer_one_odd_run_is_enough_for_doubt(self):
+        for runs in range(4, 7):
+            steady, faster = list(range(100, 100 + runs)), list(range(80, 80 + runs))
+            self.assertEqual(self.verdict(steady, faster), rules.PASS)
+            self.assertIn(self.verdict(steady, [*faster[1:], 900]), (rules.INCONCLUSIVE, rules.NOISE), runs)
 
     def test_more_is_better_for_throughput(self):
         slow, fast = [10, 11, 12, 13, 14], [20, 21, 22, 23, 24]
@@ -132,6 +143,20 @@ class Compare(unittest.TestCase):
         self.assertEqual(verdicts["worst"], rules.FAIL)
         self.assertNotEqual(verdicts["value"], rules.PASS)
 
+    def test_a_leak_or_a_peak_in_two_runs_of_ten_does_not_pass(self):
+        for metric in ("growth_handles", "private_peak"):
+            self.end = report("end", 0.5)
+            for run in self.runs("end")[2:6:2]:
+                run["metrics"][metric] = 5000.0
+            verdicts = found(self.compare(), "mcp-drive", metric)
+            self.assertEqual(verdicts["value"], rules.PASS)
+            self.assertNotEqual(verdicts["worst"], rules.PASS)
+
+    def test_the_worse_run_of_a_block_is_the_slower_start_and_the_lower_throughput(self):
+        runs = [dict(block=0, metrics=dict(work_per_s=rate, start_cold_ms=ms)) for rate, ms in ((5, 70), (3, 90))]
+        self.assertEqual(rules.series(runs, "work_per_s")["worst"], [3])
+        self.assertEqual(rules.series(runs, "start_cold_ms")["worst"], [90])
+
     def test_an_unavailable_counter_blocks(self):
         self.runs("end")[3]["metrics"]["gpu_memory_peak"] = None
         result = self.compare()
@@ -139,12 +164,20 @@ class Compare(unittest.TestCase):
         self.assertEqual(result["verdict"], "blocked")
 
     def test_a_counter_that_reads_zero_for_a_running_program_blocks(self):
+        broken = ("cpu_total_ms", "io_write", "private_stopped", "net_connections", "net_bytes")
         for side in ("reference", "end"):
             for run in self.runs(side):
-                run["metrics"].update(cpu_start_ms=0, cpu_idle_ms=0)
+                run["metrics"].update(dict.fromkeys(broken, 0))
         result = self.compare()
-        self.assertEqual(found(result, "mcp-drive", "cpu_start_ms"), {"": rules.MISSING})
-        self.assertEqual(found(result, "mcp-drive", "cpu_idle_ms"), {"value": rules.PASS})
+        for metric in broken:
+            self.assertEqual(found(result, "mcp-drive", metric), {"": rules.MISSING})
+
+    def test_a_start_below_one_step_of_the_cpu_clock_is_not_a_broken_counter(self):
+        for run in self.runs("end"):
+            run["metrics"].update(cpu_start_ms=0, cpu_idle_ms=0)
+        result = self.compare()
+        for metric in ("cpu_start_ms", "cpu_idle_ms"):
+            self.assertEqual(found(result, "mcp-drive", metric), {"value": rules.PASS})
 
     def test_a_workload_nobody_ran_blocks(self):
         for side in (self.reference, self.end):
@@ -167,6 +200,17 @@ class Compare(unittest.TestCase):
         self.runs("reference")[0].update(ok=False, metrics={})
         result = self.compare()
         self.assertEqual((result["verdict"], found(result, "mcp-drive", "failed_runs")), ("blocked", {"count": "missing"}))
+
+    def test_a_failed_run_still_counts_after_the_kit_was_stopped_and_started_again(self):
+        self.reference["interrupted"] = [dict(workload="mcp-drive", runs=2, failed=0)]
+        self.end["interrupted"] = [dict(workload="mcp-drive", runs=1, failed=0)]
+        result = self.compare()
+        self.assertEqual((result["verdict"], result["interrupted"]),
+                         (rules.PASS, [dict(workload="mcp-drive", runs=3, failed=[0, 0])]))
+        self.end["interrupted"][0]["failed"] = 1
+        result = self.compare()
+        self.assertEqual((result["verdict"], found(result, "mcp-drive", "failed_runs")), (rules.FAIL, {"count": rules.FAIL}))
+        self.assertEqual(found(result, "worker", "failed_runs"), {"count": rules.PASS})
 
     def test_a_connection_past_this_computer_or_a_process_left_behind_fails(self):
         for key in ("net_remote", "leftover"):
@@ -205,6 +249,18 @@ class Compare(unittest.TestCase):
         with self.assertRaises(rules.NotComparable):
             rules.compare(self.end, self.reference)
 
+    def test_a_huge_number_of_blocks_in_a_file_is_refused_before_it_is_counted_out(self):
+        for side in (self.reference, self.end):
+            side["workloads"]["worker"]["blocks"] = 10**12
+
+        def small(*limits):
+            assert max(limits) < 10**6, "Counted out"
+            return range(*limits)
+
+        with patch.object(rules, "range", small, create=True):
+            with self.assertRaises(rules.NotComparable):
+                self.compare()
+
 
 class Private(unittest.TestCase):
     def test_a_report_takes_numbers_and_short_plain_words_only(self):
@@ -218,7 +274,13 @@ class Private(unittest.TestCase):
         for text in ("Somchai", "run of somchai"):
             with self.assertRaises(ValueError):
                 rules.check_private({text: 1}, ["SOMCHAI", ""])
+        for text in ("somchai-build", "old.somchai", "build-pc-7"):
+            with self.assertRaises(ValueError):
+                rules.check_private(text, ["somchai", "PC-7"])
         rules.check_private("somchairs", ["somchai"])
+
+    def test_an_account_with_the_name_of_a_kits_word_can_still_measure(self):
+        rules.check_private(dict(role="end", kit="vayun-phase-bench", stage="cold start"), ["end", "vayun", "start"])
 
     def test_a_number_that_is_none_is_refused(self):
         with self.assertRaises(ValueError):

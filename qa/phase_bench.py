@@ -28,11 +28,11 @@ BLOCKS = 5
 # The slowest launches of a computer come right after another one: scanners and caches are still busy with it.
 GAP_S = 31
 RUN_LIMIT_S = 600
+WATCH_S = 5  # As often as the other Windows test runners look at the memory of the computer.
 # Everything that decides what is measured. Two reports with another version of any of these are not comparable.
 KIT = ("qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_workloads.py", "qa/phase_windows.py", "qa/bench_mcp_batch.py",
        "qa/bench_mcp_decision.py", "qa/bench_mcp_drive.py", "qa/bench_mcp_handoff.py", "qa/bench_native_agent.py",
        "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "scripts/test_windows.py", "bridge/tests/fake_app.py")
-NO_COMMAND = "The reference has no command that opens the driver alone"
 
 
 class Build(NamedTuple):
@@ -112,7 +112,7 @@ def cause(error):
 
 
 def fresh(build, role, machine):
-    return dict(format=rules.FORMAT, kit="vayun-phase-bench", role=role, label=build.label, identity=build.identity,
+    return dict(format=rules.FORMAT, kit=rules.KIT_NAME, role=role, label=build.label, identity=build.identity,
                 protocol=protocol(), machine=machine, workloads={}, no_counterpart={}, interrupted=[])
 
 
@@ -158,9 +158,9 @@ async def session(builds, names, blocks, host, pacer, out, reports, kinds, measu
     private = host.private()
     for name in names:
         if rules.WORKLOADS[name].needs and any(build.python for build in builds):
-            print(f"{name}: skipped. {NO_COMMAND}")
+            print(f"{name}: skipped. {rules.NO_COMMAND}")
             for report in reports:
-                report["no_counterpart"][name] = NO_COMMAND
+                report["no_counterpart"][name] = rules.NO_COMMAND
             save(out, reports, private)
             continue
         identifier, runs = secrets.token_hex(16), [[] for _ in builds]
@@ -178,13 +178,26 @@ async def session(builds, names, blocks, host, pacer, out, reports, kinds, measu
                     print(f"{name}: a build failed every run of the first block. Going on would only repeat that")
                     break
         except BaseException:
-            for report in reports:
-                report["interrupted"].append(dict(workload=name, runs=sum(map(len, runs))))
+            for report, part in zip(reports, runs):
+                report["interrupted"].append(dict(workload=name, runs=len(part), failed=sum(not run["ok"] for run in part)))
             save(out, reports, private)
             raise
         for report, part in zip(reports, runs):
             report["workloads"][name] = dict(session=identifier, blocks=done, runs=part)
         save(out, reports, private)
+
+
+async def watched(work, headroom):
+    """The work, ended when it takes too long or when the computer runs short of memory while it goes on."""
+    task = asyncio.ensure_future(work)
+    try:
+        async with asyncio.timeout(RUN_LIMIT_S):
+            while not (await asyncio.wait({task}, timeout=WATCH_S))[0]:
+                headroom()
+        return task.result()
+    finally:
+        task.cancel()
+        await asyncio.wait({task})  # It still has to end what it started.
 
 
 async def one(kind, build, host, pacer, measure):
@@ -194,8 +207,7 @@ async def one(kind, build, host, pacer, measure):
     # A browser of the app can hold a file of its profile for a moment longer than the app lives.
     with tempfile.TemporaryDirectory(prefix="vayun-phase-", dir=folder, ignore_cleanup_errors=True) as home:
         try:
-            async with asyncio.timeout(RUN_LIMIT_S):
-                metrics = await measure(kind, build, Path(home), host, pacer, stage=where.append)
+            metrics = await watched(measure(kind, build, Path(home), host, pacer, stage=where.append), host.headroom)
             return dict(ok=True, metrics=metrics)
         except host.refused:  # The computer is out of room. That says nothing about the build.
             raise
@@ -225,6 +237,10 @@ def run(args, names):
 
     args.out.mkdir(exist_ok=True)
     reports = prepare(args.out, builds, names, host.machine())
+    try:
+        rules.check_private(reports, host.private())  # Found out later, this would cost the measurement.
+    except ValueError:
+        raise SystemExit("Name the builds without the name of this user or computer") from None
     plan(names, args.blocks)
     print("\nLeave the computer alone until the end. Ctrl+C stops, and only what the kit started ends.\n", flush=True)
     try:
@@ -273,12 +289,13 @@ def report_result(result, every):
     for name, why in result["no_counterpart"].items():
         print(f"No counterpart, so not compared: {name}. {why}.")
     for item in result["interrupted"]:
-        print(f"Stopped by hand or for lack of room, and not counted: {item['workload']} after {item['runs']} runs.")
+        print(f"Stopped by hand or for lack of room: {item['workload']} after {item['runs']} runs. Only their failures "
+              f"count: {item['failed'][0]} of the reference, {item['failed'][1]} of the end build.")
     print("\nNo evidence from this kit, whatever the result above:")
     for text in result["uncovered"]:
         print(" -", text)
     print({rules.PASS: "\nEvery measured metric passed. This is not a permission to install or release.",
-           rules.FAIL: "\nFAIL: at least one metric is worse than in the original build.",
+           rules.FAIL: "\nFAIL: at least one metric is worse than in the original build, or a run of the end build failed.",
            "blocked": "\nBLOCKED: nothing is shown to be worse, but the evidence is not complete."}[result["verdict"]])
 
 
@@ -288,14 +305,18 @@ def compare(args):
     except rules.NotComparable as error:
         print(f"Not comparable: {error}", file=sys.stderr)
         return 2
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError) as error:
+    except Exception as error:  # Whatever is wrong with a file, it must not look like exit code 1, a worse build.
         print(f"Not comparable: a report is missing or not complete ({type(error).__name__})", file=sys.stderr)
         return 2
-    report_result(result, args.all)
-    if args.json:
-        with args.json.open("x", encoding="utf8") as stream:
-            json.dump(result, stream, indent=1)
-            stream.write("\n")
+    try:
+        report_result(result, args.all)
+        if args.json:
+            with args.json.open("x", encoding="utf8") as stream:
+                json.dump(result, stream, indent=1)
+                stream.write("\n")
+    except OSError as error:
+        print(f"The verdict is not shown or not saved. --json needs a new file ({type(error).__name__})", file=sys.stderr)
+        return 2
     return {rules.PASS: 0, rules.FAIL: 1}.get(result["verdict"], 2)
 
 

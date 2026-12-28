@@ -208,10 +208,16 @@ class Job:
     async def close(self):
         """End what is left of this run, and nothing else."""
         if self.handle:
-            handle, self.handle = self.handle, None
+            handle = self.handle
             try:
                 self.host.terminate(handle, 1)
+                # Ending takes a moment, above all for a browser. Until then its files keep the settings folder in use.
+                for _ in range(100):
+                    if not self.pids():
+                        break
+                    await asyncio.sleep(0.05)
             finally:
+                self.handle = None
                 self.host.close(handle)  # The last handle: Windows ends the rest by itself if the call above failed.
             for process in self.started:
                 await asyncio.wait_for(process.wait(), 10)
@@ -240,7 +246,7 @@ class Host:
         self.open_thread = bind("OpenThread", handle, dword, win.BOOL, dword)
         self.close = bind("CloseHandle", win.BOOL, handle)
         if self._named("vayun.exe"):
-            raise SystemExit("Close Vayun first. The kit does not touch a running copy")
+            raise SystemExit("Close Vayun and the apps that use it over MCP first. The kit does not touch a running copy")
         guard()
         try:
             headroom()

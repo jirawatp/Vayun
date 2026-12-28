@@ -5,6 +5,7 @@ counters are invented. It checks the protocol and the bookkeeping. It measures n
 """
 
 import asyncio
+import ctypes as ct
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import find_spec
 import io
@@ -17,7 +18,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "qa"))
@@ -74,6 +75,9 @@ class Computer:
 
     def headroom(self):
         pass
+
+    def machine(self):
+        return dict(windows_build=1)
 
     def private(self):
         return ["someone", "their-pc"]
@@ -235,13 +239,108 @@ class Session(unittest.TestCase):
         with self.assertRaises(Refused):
             self.run_session(["mcp-drive"], measure=full)
         for report in self.saved():
-            self.assertEqual((report["workloads"], report["interrupted"]), ({}, [dict(workload="mcp-drive", runs=0)]))
+            self.assertEqual((report["workloads"], report["interrupted"]), ({}, [dict(workload="mcp-drive", runs=0, failed=0)]))
+
+    def test_memory_running_short_during_a_run_ends_it_and_is_not_held_against_a_build(self):
+        ended = []
+
+        async def long(*args, **more):
+            try:
+                await asyncio.sleep(60)
+            finally:
+                await asyncio.sleep(0)  # Ending the programs takes a moment, and the kit has to wait for it.
+                ended.append(True)
+
+        with patch.object(kit, "WATCH_S", 0.01), patch.object(Computer, "headroom", side_effect=[None, Refused("Low")]):
+            with self.assertRaises(Refused):
+                self.run_session(["mcp-drive"], measure=long)
+        self.assertEqual(ended, [True])
+        self.assertEqual(self.saved()[0]["workloads"], {})
+
+    def test_a_run_that_never_ends_is_a_failed_run(self):
+        async def long(*args, stage, **more):
+            stage("idle")
+            await asyncio.sleep(60)
+
+        with patch.object(kit, "RUN_LIMIT_S", 0.01):
+            self.run_session(["mcp-drive"], 1, long)
+        run = self.saved()[1]["workloads"]["mcp-drive"]["runs"][0]
+        self.assertEqual((run["ok"], run["stage"], run["error"]), (False, "idle", "TimeoutError"))
+
+    def test_stopping_the_kit_does_not_hide_a_run_that_failed(self):
+        async def stopped(kind, build, *args, **more):
+            self.calls.append(build.label)
+            if len(self.calls) == 3:
+                raise asyncio.CancelledError
+            if build.label == "after":
+                raise ValueError
+            return dict(net_remote=0, leftover=0)
+
+        with self.assertRaises(asyncio.CancelledError):
+            self.run_session(["mcp-drive"], measure=stopped)
+        self.assertEqual([report["interrupted"] for report in self.saved()],
+                         [[dict(workload="mcp-drive", runs=1, failed=0)], [dict(workload="mcp-drive", runs=1, failed=1)]])
 
     def test_the_driver_alone_has_no_counterpart_before_phase_1(self):
         self.builds[0] = self.builds[0]._replace(python=ROOT)
         self.run_session(["driver-pipe"])
         self.assertEqual(self.calls, [])
         self.assertEqual([set(report["no_counterpart"]) for report in self.saved()], [{"driver-pipe"}] * 2)
+
+
+class Run(unittest.TestCase):
+    """The run command as a whole, with an invented computer and invented runs."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for name in ("before", "after"):
+            (self.folder / name).mkdir()
+            (self.folder / name / "vayun.exe").write_text(name, encoding="utf8")
+
+    def run_kit(self, *labels):
+        async def measure(*args, **more):
+            return dict(net_remote=0, leftover=0)
+
+        argv = ["run", "--out", str(self.folder / "out"), "--only", "worker", "--blocks", "1"]
+        for label, name in zip(labels, ("before", "after")):
+            argv += ["--build", f"{label}={self.folder / name}"]
+        with (patch.object(kit, "find_spec", return_value=True), patch.object(kit, "Gap"), redirect_stdout(io.StringIO()),
+              patch.object(windows, "Host", Computer), patch.object(workloads, "measure", measure),
+              patch.dict(sys.modules, profile_mcp_calls=SimpleNamespace(Pacer=Pacer))):  # The real one needs mcp.
+            return kit.main(argv)
+
+    def test_it_writes_one_report_for_each_build(self):
+        self.assertEqual(self.run_kit("before", "after"), 0)
+        reports = [json.loads((self.folder / f"out/{name}.json").read_text(encoding="utf8")) for name in ("before", "after")]
+        self.assertEqual([report["role"] for report in reports], ["reference", "end"])
+        self.assertEqual([len(report["workloads"]["worker"]["runs"]) for report in reports], [2, 2])
+        self.assertEqual(rules.compare(*reports)["verdict"], "blocked")
+
+    def test_a_build_named_after_the_person_is_refused_before_anything_runs(self):
+        with self.assertRaisesRegex(SystemExit, "without the name"):
+            self.run_kit("before", "someone-build")
+        self.assertEqual(list((self.folder / "out").iterdir()), [])
+
+    def test_a_start_that_failed_is_followed_by_the_same_gap(self):
+        class Paced:
+            ready, waited, begun = 0, 0, 0
+
+            async def wait(self):
+                self.waited += 1
+
+            def started(self):
+                self.ready, self.begun = 1, self.begun + 1
+
+        async def twice(gap):
+            await gap.wait()  # Nothing says that this start succeeded.
+            await gap.wait()
+
+        paced = Paced()
+        with patch.object(kit.asyncio, "sleep", AsyncMock()) as sleep:
+            asyncio.run(twice(kit.Gap(paced)))
+        self.assertEqual((paced.waited, paced.begun, [call.args[0] for call in sleep.await_args_list]), (2, 2, [0, 1]))
 
 
 class Verdict(unittest.TestCase):
@@ -270,6 +369,15 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.compare(report("reference"), blocked), 2)
         self.assertRegex(self.text.getvalue(), r"worker +gpu_memory_peak .* missing")
 
+    def test_a_verdict_that_cannot_be_saved_does_not_look_like_a_worse_build(self):
+        saved = self.folder / "verdict.json"
+        saved.write_text("earlier", encoding="utf8")
+        self.assertEqual(self.compare(report("reference"), report("end", 0.9), "--json", str(saved)), 2)
+        self.assertEqual(saved.read_text(encoding="utf8"), "earlier")
+        with patch.object(kit, "report_result", side_effect=BrokenPipeError):  # As in "compare ... | head".
+            self.assertEqual(self.compare(report("reference"), report("end", 0.9)), 2)
+        self.assertNotIn(str(self.folder), self.text.getvalue())
+
     def test_half_a_report_or_the_wrong_order_is_no_verdict(self):
         self.assertEqual(self.compare(report("end"), report("reference")), 2)
         self.assertEqual(self.compare({}, report("end")), 2)
@@ -295,9 +403,12 @@ class Workloads(unittest.TestCase):
         self.build = SimpleNamespace(label="reference", folder=ROOT, exe=exe, python=sys.executable)
 
     def measure(self, name, **odd):
+        return self.measure_kind(short(workloads.KINDS[name]), **odd)
+
+    def measure_kind(self, kind, **odd):
         self.host, self.pacer, self.stages = Computer(**odd), Pacer(), []
         return asyncio.run(asyncio.wait_for(workloads.measure(
-            short(workloads.KINDS[name]), self.build, self.home, self.host, self.pacer, idle=0, settle=0,
+            kind, self.build, self.home, self.host, self.pacer, idle=0, settle=0,
             stage=self.stages.append), 60))
 
     def check(self, name):
@@ -306,6 +417,7 @@ class Workloads(unittest.TestCase):
         self.assertEqual(set(values) - set(rules.WORKLOADS[name].metrics), {"leftover", "net_remote"})
         self.assertEqual((values["leftover"], values["net_remote"]), (0, 0))
         self.assertEqual(self.pacer.launches, rules.WORKLOADS[name].launches)
+        self.assertLessEqual(set(self.stages), set(rules.STAGES))
         self.assertTrue(all(job.closed and not job.pids() for job in self.host.jobs))
         rules.check_private(values)
         return values
@@ -339,6 +451,8 @@ class Workloads(unittest.TestCase):
         self.assertEqual((values["private_idle"], values["private_peak"]), (50_000_000, 52_000_000))
         self.assertEqual((values["cpu_start_ms"], values["cpu_idle_ms"], values["cpu_active_ms"]), (15.0, 15.0, 105.0))
         self.assertGreater(values["handles_peak"], values["handles_idle"])
+        # The reading after the last stop: start, idle twice, before and after the work, six cycles, eight questions.
+        self.assertEqual((values["cpu_total_ms"], values["io_read"]), (15.0 * 20, 1000))
 
     def test_a_missing_gpu_counter_stays_missing_and_an_outside_connection_is_kept(self):
         values = self.measure("worker", gpu_percent=None, gpu_memory=None, net_remote=1)
@@ -368,6 +482,126 @@ class Workloads(unittest.TestCase):
         self.assertFalse(settings["checkUpdates"] or settings["micOn"] or settings["voiceOn"] or settings["keepHistory"])
 
 
+class Clock:
+    """Time that only moves when something says so. A sleep takes exactly what it was asked for."""
+
+    now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    async def sleep(self, seconds, *_):
+        self.now += seconds
+
+
+class Arithmetic(unittest.TestCase):
+    """The numbers themselves, with invented work under an invented clock."""
+
+    def setUp(self):
+        self.clock = Clock()
+        for target, name, value in ((workloads, "perf_counter", self.clock), (asyncio, "sleep", self.clock.sleep)):
+            change = patch.object(target, name, value)
+            change.start()
+            self.addCleanup(change.stop)
+
+    def measure(self, tree=Tree, cost=0.4, **odd):
+        clock = self.clock
+
+        class Steady(workloads.Work):
+            cycles, period, burst = 3, 1.0, 4
+
+            async def start(self, job):
+                return 5.0
+
+            async def cycle(self):
+                clock.now += cost
+                self.note("task_ms", clock.now - cost)
+
+            async def close(self):
+                clock.now += 0.25
+
+        host = Computer(**odd)
+        host.job = lambda: host.jobs.append(tree(host)) or host.jobs[-1]
+        return asyncio.run(workloads.measure(Steady, None, Path("unused"), host, Pacer()))
+
+    def test_use_is_a_share_of_one_core_and_throughput_is_work_per_second(self):
+        values = self.measure()
+        # 15 ms of CPU at each of four readings, over three paced seconds.
+        self.assertAlmostEqual(values["cpu_active_ms"], 60.0)
+        self.assertAlmostEqual(values["cpu_active_percent"], 2.0)
+        self.assertAlmostEqual(values["work_per_s"], 1 / 0.4)
+        self.assertAlmostEqual(values["close_ms"], 250.0)
+        self.assertEqual((values["start_cold_ms"], values["start_warm_ms"], values["leftover"]), (5.0, 5.0, 0))
+        # Back to back is another load. Its times are not mixed with those of the paced work.
+        self.assertEqual([round(ms) for ms in values["task_ms"]], [400] * 3)
+
+    def test_the_use_of_a_build_that_cannot_keep_the_pace_is_no_evidence(self):
+        for cost, kept in ((1.0, True), (1.3, True), (1.4, False)):
+            values = self.measure(cost=cost, gpu_percent=3.0)
+            found = [values[name] is not None for name in ("gpu_active_percent", "cpu_active_percent")]
+            self.assertEqual(found, [kept] * 2, cost)
+            self.assertAlmostEqual(values["cpu_active_ms"], 60.0)
+        self.assertEqual(self.measure(gpu_percent=3.0)["gpu_active_percent"], 3.0)
+
+    def test_a_process_that_stays_is_counted_and_waited_for_only_so_long(self):
+        class Stays(Tree):
+            def pids(self):
+                return {7, 8}
+
+        self.assertEqual(self.measure(Stays)["leftover"], 2)
+        self.assertLess(self.clock.now, 60)
+
+    def test_an_outside_connection_of_the_warm_start_alone_is_kept(self):
+        class Later(Tree):
+            def counters(self):
+                return {**super().counters(), "net_remote": int(len(self.host.jobs) > 1)}
+
+        self.assertEqual(self.measure(Later)["net_remote"], 1)
+
+    def test_an_answer_from_memory_is_no_reconnection(self):
+        class App:
+            clients, asked = 1, 0
+
+            async def drop_clients(self):
+                self.clients = 0
+
+            async def request(self, *args, **more):
+                self.asked += 1
+                self.clients = int(self.asked == 3)
+                return {}
+
+        work = workloads.Mcp(None, None)
+        work.app = work.client = App()
+        asyncio.run(work.reconnect())
+        self.assertEqual((work.app.asked, work.times), (3, dict(reconnect_ms=[20.0])))
+
+    def test_cancelling_is_timed_from_the_cancellation(self):
+        clock = self.clock
+
+        class Client:
+            async def send(self, **message):
+                clock.now += 0.001
+
+            async def read(self):
+                clock.now += 0.02
+                return dict(id="old", error=dict(message="Request cancelled"))
+
+        work = workloads.Handoff(None, None)
+        work.app, work.client = SimpleNamespace(busy=True), Client()
+        asyncio.run(work.cancel(lambda: setattr(clock, "now", clock.now + 5), "run_task"))
+        self.assertEqual(work.times, dict(cancel_ms=[21.0]))
+
+    def test_both_directions_of_the_connection_are_counted(self):
+        async def talk():
+            app, reader, written = workloads.ScriptedApp(), asyncio.StreamReader(), []
+            reader.feed_data(b"four\n")
+            line = await workloads.Counted(reader, app).readline()
+            await app._tell(SimpleNamespace(write=written.append, drain=AsyncMock()), "\u00e9")
+            return app.bytes, len(line), sum(map(len, written))
+
+        self.assertEqual(asyncio.run(talk()), (8, 5, 3))
+
+
 class WindowsTables(unittest.TestCase):
     """The parts of the Windows module that only read what Windows filled in."""
 
@@ -395,6 +629,57 @@ class WindowsTables(unittest.TestCase):
         self.assertEqual(windows.gpu_total(items, {7}), 2.5)
         self.assertEqual(windows.gpu_total(items, {9}), 0)
         self.assertIsNone(windows.gpu_total([*items, ("pid_7_x", 0xC0000BC6, 0.0)], {7}))
+
+    def test_a_run_reads_its_own_job_and_is_gone_before_its_files_are(self):
+        class Kernel:
+            """What Job asks of Windows, over two processes of which one takes a moment to end."""
+
+            pids, ending, closed, configured = [70, 7], False, [], None
+            gpu = SimpleNamespace(read=lambda pids: dict(percent=1.5, memory=9))
+
+            def create(self, *args):
+                return 5
+
+            def configure(self, handle, kind, data, size):
+                self.configured = ct.cast(data, ct.POINTER(windows.limits.Limits)).contents.flags
+
+            def query(self, handle, kind, data, size, _):
+                assert handle == 5 and not self.closed
+                if kind == windows.PROCESS_IDS:
+                    found = ct.cast(data, ct.POINTER(windows.Processes)).contents
+                    found.listed = len(self.pids)
+                    found.ids[:len(self.pids)] = self.pids
+                    if self.ending:
+                        self.pids = self.pids[1:]
+                elif kind == windows.IO_ACCOUNTING:
+                    used = ct.cast(data, ct.POINTER(windows.IoAccounting)).contents
+                    used.basic.user, used.basic.kernel, used.io[3], used.io[4] = 20_000, 10_000, 300, 400
+                else:
+                    ct.cast(data, ct.POINTER(windows.limits.Limits)).contents.peak_job_memory = 800
+
+            def tcp(self):
+                loopback = ipaddress.IPv4Address("127.0.0.1")
+                return [(windows.TCP_ESTABLISHED, loopback, loopback, pid) for pid in (7, 8)]
+
+            def terminate(self, handle, code):
+                self.ending = True
+
+            def close(self, handle):
+                assert not self.pids
+                self.closed = [*self.closed, handle]
+
+        totals = dict(processes=2, threads=3, handles=4, private=500, ws=600, peak_ws_sum=700)
+        kernel = Kernel()
+        job = windows.Job(kernel)
+        self.assertTrue(kernel.configured & windows.limits.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)
+        with patch.object(windows, "sample", return_value=(totals, {})) as sample:
+            self.assertEqual(job.counters(), dict(
+                processes=2, threads=3, handles=4, private=500, ws=600, ws_peak=700, private_peak=800, cpu_ms=3.0,
+                io_read=300, io_write=400, net_connections=1, net_remote=0, gpu_percent=1.5, gpu_memory=9))
+        sample.assert_called_once_with({7, 70})
+        asyncio.run(job.close())
+        asyncio.run(job.close())
+        self.assertEqual(kernel.closed, [5])
 
     @unittest.skipIf(sys.platform == "win32", "Would put the tests under the caps")
     def test_measuring_is_refused_elsewhere(self):

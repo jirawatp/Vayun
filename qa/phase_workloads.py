@@ -2,8 +2,8 @@
 
 One run is one build doing one workload: a cold start, an idle window, the same paced work, the same work back to back,
 cancel, stop, a lost connection, a close and a warm start. The scripts of the scripted app come from the existing
-qa/bench_mcp_*.py. No model, key, window, picture of a screen or real input is involved, and every question that Vayun
-asks is declined.
+qa/bench_mcp_*.py. No model, key, window, picture of a screen or real input is involved. Only the scripted Agent of the
+worker gets a yes, for its two pretend steps: that Agent has no way to reach the computer. All else is declined or stopped.
 """
 
 import asyncio
@@ -22,7 +22,7 @@ from bench_mcp_handoff import Client, FakeApp, until
 from bench_native_agent import Bridge
 from phase_rules import METRICS
 
-IDLE_S = 10  # Long enough for a timer that fires once a second to show up as CPU time.
+IDLE_S = 10  # Windows adds up CPU time in steps of about 16 ms. A short window would miss a small steady load.
 SETTLE_S = 2
 REPEATS = 8  # Cancel, stop and reconnect, per run.
 WARM = 20
@@ -431,7 +431,7 @@ class Desktop(Mcp):
         await self.halt()
         await self.timed("begin_ms", self.client.call("begin", goal="Synthetic", mode="act"))
         question = await self.ask("step")
-        # The kit never says yes, not even to a step that Demo only pretends to run.
+        # Declined, although Demo would only pretend to run it.
         await self.client.send(id=question, result=dict(action="decline"))
         answer = await self.client.read()
         expect(answer.get("id") == "step" and "not_run" in answer["result"]["content"][0]["text"])
@@ -502,7 +502,7 @@ class Worker(Work):
     async def cycle(self):
         self.tasks += 1
         started = perf_counter()
-        await self.bridge.agent(f"a{self.tasks}", 0)
+        await self.bridge.agent(f"a{self.tasks}", 0)  # Allows both pretend steps, so that every task does all four.
         self.note("task_ms", started)
 
     async def finish(self, peek):
@@ -593,8 +593,10 @@ async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_
             used = after["cpu_ms"] - before["cpu_ms"]
             # The GPU counter covers the time since the last reading, so the use of the work is their mean.
             shares = [point["gpu_percent"] for point in points]
-            values.update(cpu_active_ms=used, cpu_active_percent=round(used / spent / 10, 4),
-                          gpu_active_percent=None if None in shares else sum(shares) / len(shares))
+            # A build that could not keep the pace was busy in another way than the other one: no evidence for its use.
+            kept = spent <= (work.cycles + 1) * work.period
+            values.update(cpu_active_ms=used, cpu_active_percent=round(used / spent / 10, 4) if kept else None,
+                          gpu_active_percent=sum(shares) / len(shares) if kept and None not in shares else None)
             for name in ("private", "handles", "threads"):
                 first, last = ([point[name] for point in part] for part in (points[:3], points[-3:]))
                 values[f"growth_{name}"] = median(last) - median(first)
@@ -618,7 +620,7 @@ async def measure(kind, build, home, host, pacer, *, idle=IDLE_S, settle=SETTLE_
             last = seen[-1]
             values.update({f"{name}_peak": most(seen, name) for name in ("handles", "threads", "processes", "gpu_memory")})
             values.update(ws_peak=most(seen, "ws_peak"), private_peak=most(seen, "private_peak"), io_read=last["io_read"],
-                          io_write=last["io_write"], net_remote=most(seen, "net_remote"))
+                          io_write=last["io_write"], cpu_total_ms=last["cpu_ms"], net_remote=most(seen, "net_remote"))
             if work.link:
                 values.update(net_connections=most(seen, "net_connections"), net_bytes=work.link.bytes)
             values.update({name: times[0] if METRICS[name].kind == "once" else times
