@@ -9,7 +9,9 @@ use icu_normalizer::ComposingNormalizerBorrowed as Normalizer;
 use regex::{Captures, Regex};
 
 mod known;
+mod wire;
 pub(crate) use known::remember;
+pub(crate) use wire::{credentials, line};
 
 const PROVIDER_VARIABLES: &[&str] = include!(concat!(env!("OUT_DIR"), "/mcp-variables.rs"));
 

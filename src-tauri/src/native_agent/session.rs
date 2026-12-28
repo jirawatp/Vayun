@@ -15,6 +15,8 @@ mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_drive_tests;
 mod review;
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod scrubbed;
 mod steering;
 mod text_handoff;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
@@ -53,7 +55,11 @@ use super::{
     private_drive,
 };
 use crate::backend::Invocation;
-use crate::mcp_native::{action, scrub::Scrubber, DRY, GUIDE};
+use crate::mcp_native::{
+    action,
+    scrub::{self, Scrubber},
+    DRY, GUIDE,
+};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -752,7 +758,7 @@ impl<F: Fn(String)> Engine<F> {
         fields["dir"] = json!("event");
         fields["type"] = json!(kind);
         fields["task"] = json!(task.id);
-        (self.emit)(fields.to_string());
+        (self.emit)(scrub::line(fields));
     }
 
     fn simple(&self, task: &Task, kind: &str) {
@@ -761,11 +767,8 @@ impl<F: Fn(String)> Engine<F> {
 
     fn reply(&self, id: Option<&str>, outcome: &str, note: &str, content: Vec<Value>) {
         let Some(id) = id else { return };
-        (self.emit)(
-            json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
-          "content":content,"note":note,"is_error":outcome=="failed"})
-            .to_string(),
-        );
+        (self.emit)(scrub::line(json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
+          "content":content,"note":note,"is_error":outcome=="failed"})));
     }
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
