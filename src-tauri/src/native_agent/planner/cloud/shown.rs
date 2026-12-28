@@ -12,7 +12,7 @@ static TAKES_NO_PICTURES: LazyLock<Option<Regex>> = LazyLock::new(|| {
     let what = r"[`'\x22]?(image|images|image_url|picture|pictures|vision|multi-?modal)( (input|inputs|content|parts|data|messages))*[`'\x22]?";
     let verb = "(support|accept|process|take)";
     Regex::new(&format!(
-        r"(?i)no endpoints found that {verb} (image|vision)|unknown variant .{{0,3}}image|not a (multi-?modal|vision) model|at most 0 image|content.{{0,6}} (value )?must be a string|(does not|doesn't|do not|don't|cannot|can't) {verb} (any )?{what}\s*([^\w\s]|$|(in|for|on|with|by|at)\b)|\b(images|image_url|vision|image (input|inputs|content|parts|modality|input modality))( is| are)? (not|only) (supported|enabled|allowed|accepted)"
+        r"(?i)no endpoints found that {verb} (image|vision)|unknown variant .{{0,3}}image|not a (multi-?modal|vision) model|at most 0 image|content.{{0,6}} (value )?must be a string|(does not|doesn't|do not|don't|cannot|can't) {verb} (any )?{what}\s*([^\w\s]|$|(in|for|on|by)\b)|\b(images|image_url|vision|image (input|inputs|content|parts|modality|input modality))( is| are)? (not|only) (supported|enabled|allowed|accepted)"
     ))
     .ok()
 });

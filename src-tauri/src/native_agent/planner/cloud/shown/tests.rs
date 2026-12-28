@@ -556,6 +556,8 @@ fn only_words_about_the_model_itself_count_as_a_refusal_of_pictures() {
         "The image could not be processed",
         "Unsupported image format",
         "This model does not support image sizes over 2000 pixels",
+        "This model does not support images with more than 2000 pixels a side",
+        "The model cannot process images at this resolution",
         "The image size is not supported",
         "This image is not supported",
         "model must be a string",
