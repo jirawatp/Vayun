@@ -698,7 +698,12 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
         assert!(answer.is_ok());
         seen
     };
-    for flag in ["--cloud-bar", "--cloud-handoff"] {
+    // Only the final Windows build has the bar's worker.
+    let bar = cfg!(all(windows, feature = "native-runtime"));
+    for flag in ["--cloud-handoff", "--cloud-bar"]
+        .into_iter()
+        .take(1 + usize::from(bar))
+    {
         let mut worker = launch("openai");
         worker.args[1] = flag.into();
         for (goal, said) in [
@@ -720,6 +725,9 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
             let text = rules(&worker, goal);
             assert!(!text.contains("Klingon") && !text.contains("final done message in"));
         }
+    }
+    if !bar {
+        return;
     }
     let mut chosen = launch("openai");
     chosen.args[1] = "--cloud-bar".into();
