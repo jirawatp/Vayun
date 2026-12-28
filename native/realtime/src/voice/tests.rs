@@ -707,6 +707,69 @@ fn too_many_sentences_without_a_reply_fail_closed() {
     assert_eq!(session.speech_start().err(), Some(Fault::Closed));
 }
 
+#[test]
+fn tool_results_are_silent() {
+    let mut session = ready();
+    let steps = session.tool_result("c1", "done").unwrap();
+    assert_eq!(types(&steps), ["conversation.item.create"]);
+}
+
+fn failed(session: &mut Session, item: &str) -> Vec<Step> {
+    let kind = "conversation.item.input_audio_transcription.failed";
+    receive(session, json!({"type": kind, "item_id": item}))
+}
+
+#[test]
+fn a_failed_transcription_ends_the_wait_at_once_and_is_no_word_of_no_speech() {
+    let mut session = ready();
+    say(&mut session);
+    committed(&mut session, "item1");
+    created(&mut session, "r1");
+    receive(&mut session, intent("r1", "c1"));
+    assert_eq!(done(&mut session, "r1", json!({})).len(), 1, "the wait");
+    let got = events(&failed(&mut session, "item1"));
+    let args = json!({"kind": "request", "evidence": "open notes"});
+    assert_eq!(
+        got,
+        [the_call("c1", "intent", args), LiveEvent::TurnDone],
+        "with no words: the caller refuses it"
+    );
+}
+
+#[test]
+fn a_call_on_an_empty_transcript_goes_after_the_word_of_no_speech() {
+    let mut session = ready();
+    say(&mut session);
+    committed(&mut session, "item1");
+    created(&mut session, "r1");
+    receive(&mut session, intent("r1", "c1"));
+    let got = events(&words(&mut session, "item1", "", json!({})));
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0], LiveEvent::Progress(Progress::NoSpeech));
+    assert!(matches!(got[1], LiveEvent::Call(_)));
+}
+
+#[test]
+fn a_sentence_spoken_over_drops_its_audio_and_its_request_waits_for_its_words() {
+    let mut session = ready();
+    say(&mut session);
+    committed(&mut session, "item1");
+    created(&mut session, "r1");
+    session.speech_start().unwrap();
+    for kind in [
+        "response.output_audio.delta",
+        "response.output_audio_transcript.delta",
+    ] {
+        assert!(receive(&mut session, delta(kind, "r1", "AQI=")).is_empty());
+    }
+    assert!(receive(&mut session, intent("r1", "c1")).is_empty());
+    let got = events(&words(&mut session, "item1", "open notes", json!({})));
+    assert!(matches!(
+        got[..],
+        [LiveEvent::Heard { .. }, LiveEvent::Call(_)]
+    ));
+}
+
 // --- Qwen ------------------------------------------------------------------------------------------------------------
 
 fn qwen_in(region: Region, task: Option<TaskView>) -> Session {
@@ -1110,4 +1173,35 @@ fn qwen_is_told_the_task_as_status_and_nothing_of_the_history() {
     );
     assert!(session.context("Earlier: opened Notes").unwrap().is_empty());
     assert!(session.note("Task started").unwrap().is_empty());
+}
+
+#[test]
+fn continuation_after_done_and_no_cached_frame() {
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    let mut session = qwen_with(Region::CnBeijing, shared(), Some(running()));
+    session.speech_start().unwrap();
+    assert!(session.frame(&jpeg).unwrap().is_empty());
+    session.audio(&pcm(&[1, 2])).unwrap();
+    let steps = session.speech_end().unwrap();
+    let ends = ["input_audio_buffer.commit", "response.create"];
+    assert_eq!(types(&steps), ends, "a picture refused is not kept");
+    created(&mut session, "r1");
+    let steps = session.respond("c1", "finished").unwrap();
+    assert_eq!(types(&steps), ["conversation.item.create"]);
+    assert_eq!(
+        types(&done(&mut session, "r1", json!({}))),
+        ["response.create"]
+    );
+    assert!(session.frame(&jpeg).unwrap().is_empty());
+}
+
+#[test]
+fn no_deferred_picture_survives_close() {
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    let mut session = qwen_with(Region::CnBeijing, shared(), Some(running()));
+    session.speech_start().unwrap();
+    session.audio(&pcm(&[1, 2])).unwrap();
+    session.close();
+    assert!(!session.accepts_frame());
+    assert_eq!(session.frame(&jpeg).err(), Some(Fault::Closed));
 }

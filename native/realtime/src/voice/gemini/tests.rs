@@ -654,3 +654,95 @@ fn a_text_read_out_too_late_is_nobodys_answer() {
     session.receive(&words("open notes")).unwrap();
     assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
 }
+
+fn heard(steps: &[Step]) -> Vec<&str> {
+    let events = steps.iter().filter_map(|step| match step {
+        Step::Emit(LiveEvent::Heard { text, .. }) => Some(text.as_str()),
+        _ => None,
+    });
+    events.collect()
+}
+
+#[test]
+fn a_sentence_spoken_over_still_passes_its_call_on_for_the_caller_to_judge() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.speech_start().unwrap();
+    session.receive(&words("open notes")).unwrap();
+    let steps = session.receive(&call("c1", "request")).unwrap();
+    assert_eq!(told(&steps), ["call"]);
+
+    let mut session = ready();
+    say(&mut session, true);
+    session.speech_start().unwrap();
+    assert!(session.receive(&call("c1", "pause")).unwrap().is_empty());
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(told(&steps), ["usage", "call", "done"]);
+}
+
+#[test]
+fn the_next_sentences_words_wait_until_the_one_before_is_answered() {
+    let mut session = ready();
+    say(&mut session, true);
+    let steps = session.receive(&words("first")).unwrap();
+    assert_eq!(heard(&steps), ["first"]);
+    say(&mut session, true);
+    assert!(heard(&session.receive(&words("second")).unwrap()).is_empty());
+    assert_eq!(heard(&session.receive(&done()).unwrap()), ["second"]);
+}
+
+#[test]
+fn words_that_belong_to_no_ended_sentence_never_join_the_next() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.receive(&call("c1", "request")).unwrap();
+    let (id, _) = wait(&session.receive(&done()).unwrap());
+    session.words_timed_out(id).unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert!(heard(&session.receive(&words("yes")).unwrap()).is_empty());
+    session.speech_end().unwrap();
+    let steps = session.receive(&words("open notes")).unwrap();
+    assert_eq!(heard(&steps), ["open notes"]);
+}
+
+#[test]
+fn calls_with_no_id_are_not_taken_for_one_sent_twice() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.receive(&words("wait")).unwrap();
+    assert_eq!(
+        told(&session.receive(&call("", "pause")).unwrap()),
+        ["call"]
+    );
+    let steps = session.receive(&call("", "stop")).unwrap();
+    assert_eq!(refused(&steps), one_call(""), "answered as the second one");
+}
+
+#[test]
+fn the_server_cut_ends_the_reply_and_its_usage_is_counted() {
+    let mut session = ready();
+    say(&mut session, true);
+    let cut = json!({"serverContent": {"interrupted": true}});
+    assert!(session.receive(&cut).unwrap().is_empty());
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(told(&steps), ["usage", "done"]);
+    assert!(session.pending.is_empty());
+}
+
+#[test]
+fn a_pause_goes_at_its_first_words() {
+    let mut session = ready();
+    say(&mut session, true);
+    assert!(session.receive(&call("c1", "pause")).unwrap().is_empty());
+    let steps = session.receive(&words("wait")).unwrap();
+    assert_eq!(told(&steps), ["hearing", "heard", "call"]);
+}
+
+#[test]
+fn speech_with_no_words_is_not_no_speech() {
+    let mut session = ready();
+    say(&mut session, true);
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(told(&steps), ["usage", "done"]);
+}

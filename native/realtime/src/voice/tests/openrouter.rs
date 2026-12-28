@@ -411,3 +411,11 @@ fn a_sentence_spoken_over_still_gets_its_own_words() {
     assert_eq!(heard(&got), ["stop"]);
     assert!(has_call(&got), "the caller decides what of it still counts");
 }
+
+#[test]
+fn its_replys_own_words_reach_voice_for_telling_its_echo() {
+    let mut session = called();
+    let said = delta("response.output_audio_transcript.delta", "r1", "Which one?");
+    let got = events(&receive(&mut session, said));
+    assert_eq!(got, [LiveEvent::Said("Which one?".into())]);
+}
