@@ -32,7 +32,7 @@ pub(crate) mod private_drive;
 pub(crate) mod reply;
 pub(crate) use planner::{preview_goal, visual_model};
 mod session;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;
 
 use crate::backend::{AgentBackend, Invocation};
@@ -263,6 +263,8 @@ impl Backend {
         origin: WorkerOrigin,
     ) -> io::Result<Self> {
         #[cfg(all(windows, feature = "native-runtime"))]
+        let locator_watch = launch.args.last().is_some_and(|v| v == locator::WATCH);
+        #[cfg(all(windows, feature = "native-runtime"))]
         let locator_click = launch.args.last().is_some_and(|v| v == locator::CLICK);
         #[cfg(all(windows, feature = "native-runtime"))]
         let finder = locator::unpack(
@@ -270,7 +272,7 @@ impl Backend {
             origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none(),
         )?;
         #[cfg(all(windows, feature = "native-runtime"))]
-        let planner_locator = finder.is_some() && !locator_click;
+        let planner_locator = finder.is_some() && !locator_click && !locator_watch;
         #[cfg(all(windows, feature = "native-runtime"))]
         let launch = finder.as_ref().unwrap_or(launch);
         let dry_handoff = origin == WorkerOrigin::DryHandoff;
@@ -342,6 +344,7 @@ impl Backend {
         // mutex or a callback allocation. No model or device is opened here.
         let (voice, session) = if classic.is_none()
             && !locator_click
+            && !locator_watch
             && local_bar.is_some()
             && launch
                 .args
@@ -384,6 +387,7 @@ impl Backend {
                     engine.voice = session;
                     engine.planner_locator = planner_locator;
                     engine.locator_click = locator_click;
+                    engine.locator_watch = locator_watch;
                 }
                 engine.captures = captures;
                 // This comes from the admitted worker, never a field on the wire.

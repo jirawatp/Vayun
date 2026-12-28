@@ -48,6 +48,21 @@ afterEach(() => {
   clearMocks();
 });
 
+it("sends the previewed voice to both speech asset commands without choosing or starting it", async () => {
+  const requests: [string, unknown][] = [];
+  app("windows", [], (command, args) => {
+    requests.push([command, args]);
+    return undefined;
+  });
+  const { tauriVoiceSetup } = await import("../src/transport/tauriVoiceSetup");
+  await tauriVoiceSetup.models("openai");
+  await tauriVoiceSetup.download("openai");
+  expect(requests).toEqual([
+    ["voice_models", { source: "openai" }],
+    ["download_voice_models", { source: "openai" }],
+  ]);
+});
+
 it("loads settings, platform and shortcuts once before accepting MCP tasks and refreshes bindings on changes", async () => {
   vi.stubGlobal("ResizeObserver", class { observe(): void {} });
   const asked: string[] = [];

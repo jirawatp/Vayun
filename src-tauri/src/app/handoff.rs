@@ -805,6 +805,8 @@ pub(super) fn locator_launch(
     let mut launch = visual_launch(dir, &profile, demo_from_env(), visual_flag().as_deref())?;
     if crate::native_agent::locator::click_requested(command) {
         launch.args.push(crate::native_agent::locator::CLICK.into());
+    } else if crate::native_agent::locator::watch_requested(command) {
+        launch.args.push(crate::native_agent::locator::WATCH.into());
     }
     Some(launch)
 }
@@ -859,6 +861,14 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let agent = agent.with_overlay(move |command, pending_mode| {
         let fake = demo_from_env();
         let core = overlay.state::<Core>();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if command["type"] == "set_live_voice" {
+            if !standard_agent(std::env::var_os("VAYUN_AGENT").as_deref()) || pending_mode.is_some() {
+                return None;
+            }
+            let dir = bridge_dir(overlay.path().resource_dir().ok());
+            return crate::native_voice::bar::select(&dir, &core.store.load(), command, fake);
+        }
         let settings = overlay_settings(&core, fake);
         #[cfg(all(windows, feature = "native-runtime"))]
         if crate::native_agent::locator::marked(command) {
@@ -1004,7 +1014,7 @@ mod dictated_dry_tests;
 #[cfg(all(test, windows, feature = "native-drive"))]
 mod dry_handoff_tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
     use crate::model_ref::ModelRef;

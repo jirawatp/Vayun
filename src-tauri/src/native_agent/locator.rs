@@ -6,7 +6,10 @@ mod math;
 mod preprocess;
 mod tokenizer;
 mod visual;
+mod watch;
 mod weights;
+pub(super) use inference::{decode, Search};
+pub(super) use watch::{parse_watch, watch_fields, WatchLimits};
 use weights::Failure;
 
 use super::{input_monitor, private_drive, session};
@@ -18,6 +21,7 @@ use std::{
 /// Worker tag attached by the bar selector only. It is not an action,
 /// an environment variable or a message field.
 pub(crate) const PLANNER: &str = "--bar-locator";
+pub(crate) const WATCH: &str = "--bar-watch-and-click";
 pub(crate) const CLICK: &str = "--bar-locate-click";
 
 pub(crate) fn bind(mut launch: super::Invocation, typed: bool, opt_in: bool) -> super::Invocation {
@@ -32,8 +36,10 @@ pub(crate) fn bind(mut launch: super::Invocation, typed: bool, opt_in: bool) -> 
 }
 
 pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::Result<Option<super::Invocation>> {
-    if launch.args.iter().any(|s| s.starts_with(CLICK)) {
-        if !local_only || launch.args != ["--native-agent", "--local-visual", CLICK] || !click_enabled() {
+    if launch.args.iter().any(|s| s.starts_with(CLICK) || s.starts_with(WATCH)) {
+        let allowed = (launch.args == ["--native-agent", "--local-visual", CLICK] && click_enabled())
+            || (launch.args == ["--native-agent", "--local-visual", WATCH] && watch_enabled());
+        if !local_only || !allowed {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
         let mut plain = launch.clone();
@@ -61,6 +67,7 @@ pub(super) struct Request {
     pub(super) app: String,
     pub(super) description: String,
     click: bool,
+    pub(super) watch: Option<WatchLimits>,
 }
 
 impl Request {
@@ -72,9 +79,10 @@ impl Request {
 /// Reserve malformed forms as well. A mis-typed local query cannot fall
 /// through to the main planner, a remote provider or an input proposal.
 pub(crate) fn reserved(goal: &str) -> bool {
-    goal.trim_start()
-        .get(..7)
-        .is_some_and(|v| v.eq_ignore_ascii_case("/locate"))
+    let goal = goal.trim_start();
+    ["/locate", "/watch"]
+        .iter()
+        .any(|prefix| goal.get(..prefix.len()).is_some_and(|v| v.eq_ignore_ascii_case(prefix)))
 }
 
 pub(crate) fn marked(command: &serde_json::Value) -> bool {
@@ -121,6 +129,7 @@ fn parse_fields(goal: &str, click: bool) -> Option<Request> {
         app: app.into(),
         description: description.into(),
         click,
+        watch: None,
     })
 }
 
@@ -130,7 +139,22 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(super) fn request(goal: &str) -> Option<Request> {
+    if watch_enabled() && goal.starts_with("/watch") {
+        return parse_watch(goal);
+    }
     enabled().then(|| typed(goal, click_enabled()))?
+}
+
+pub(super) fn watch_enabled() -> bool {
+    enabled() && std::env::var_os("VAYUN_NATIVE_WATCH_AND_CLICK").is_some_and(|v| v == "1")
+}
+
+pub(crate) fn watch_requested(command: &serde_json::Value) -> bool {
+    super::visual_start(command)
+        && command["text"]
+            .as_str()
+            .and_then(request)
+            .is_some_and(|r| r.watch.is_some())
 }
 
 pub(super) fn click_enabled() -> bool {
@@ -151,7 +175,7 @@ pub(super) fn find(
     cancelled: &AtomicBool,
     valid_until: Instant,
 ) -> Result<String, &'static str> {
-    if query.click {
+    if query.click || query.watch.is_some() {
         return Err("A click cannot use the read-only search.");
     }
     let [x, y] = position(query, image, cancelled, valid_until)?;
@@ -166,34 +190,57 @@ pub(super) fn position(
     cancelled: &AtomicBool,
     valid_until: Instant,
 ) -> Result<[i32; 2], &'static str> {
-    let start = Instant::now();
-    let stop = || {
-        session::interrupted(cancelled)
-            || !input_monitor::armed()
-            || Instant::now() >= valid_until
-            || start.elapsed() >= Duration::from_secs(240)
-    };
-    let unavailable = "Local search stopped or could not verify the image, model or target. No input was sent.";
-    if !enabled() || (query.click && !click_enabled()) || stop() {
-        return Err(unavailable);
+    if query.watch.is_some() {
+        return Err("A watch requires its own search.");
     }
-    let threshold = match std::env::var_os("VAYUN_LOCATE_MIN_SCORE") {
-        None => vayun_vision::locator::MIN_SCORE,
-        Some(value) => value
-            .to_str()
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .ok_or(unavailable)?,
-    };
-    let png = image.into_png(&query.app)?;
-    let candidate = inference::infer(&png, &query.description, threshold, &stop).ok_or(unavailable)?;
-    if stop()
-        || ![candidate.x, candidate.y]
-            .iter()
-            .all(|v| (0.0..=f64::from(i32::MAX)).contains(v) && v.fract() == 0.0)
-    {
-        return Err(unavailable);
+    Search::default().position(query, image, cancelled, valid_until)
+}
+
+impl Search {
+    pub(super) fn position(
+        &mut self,
+        query: &Request,
+        image: super::desktop::WindowImage,
+        cancelled: &AtomicBool,
+        valid_until: Instant,
+    ) -> Result<[i32; 2], &'static str> {
+        let start = Instant::now();
+        let stop = || {
+            session::interrupted(cancelled)
+                || !input_monitor::armed()
+                || Instant::now() >= valid_until
+                || start.elapsed() >= Duration::from_secs(240)
+        };
+        let unavailable = "Local search stopped or could not verify the image, model or target. No input was sent.";
+        if !enabled() || (query.click && !click_enabled()) || (query.watch.is_some() && !watch_enabled()) || stop() {
+            return Err(unavailable);
+        }
+        let threshold = match std::env::var_os("VAYUN_LOCATE_MIN_SCORE") {
+            None => vayun_vision::locator::MIN_SCORE,
+            Some(value) => value
+                .to_str()
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .ok_or(unavailable)?,
+        };
+        let png = image.into_png(&query.app)?;
+        let candidate = self
+            .infer(
+                &png,
+                &query.description,
+                threshold,
+                query.watch.and_then(|w| w.region),
+                &stop,
+            )
+            .ok_or(unavailable)?;
+        if stop()
+            || ![candidate.x, candidate.y]
+                .iter()
+                .all(|v| (0.0..=f64::from(i32::MAX)).contains(v) && v.fract() == 0.0)
+        {
+            return Err(unavailable);
+        }
+        Ok([candidate.x as i32, candidate.y as i32])
     }
-    Ok([candidate.x as i32, candidate.y as i32])
 }
 
 /// Only the explicit CLI diagnostic can request these checks. In particular

@@ -60,6 +60,40 @@ describe("the checklist", () => {
     expect(api.downloads).toBe(0);
   });
 
+  it("checks and downloads only the detector for the OpenAI preview before choosing that voice", async () => {
+    api.missing = { missingBytes: 643_854, problem: null };
+    list.show(CLOUD_SOURCES.openai);
+    await settle();
+    expect(api.checkedModels).toEqual(["gemini", "openai"]);
+    expect(api.source).toBe("dictation");
+    expect(text("[data-part=voice-models]")).toContain("speech detector, 644 KB from GitHub");
+    expect(text("[data-part=voice-models]")).not.toContain("stop");
+    expect(api.downloads).toBe(0);
+    button("Download").click();
+    expect(api.downloadedFor).toEqual(["openai"]);
+    api.finish();
+    await settle();
+    expect(api.checkedModels.at(-1)).toBe("openai");
+    expect(list.ready).toBe(false);
+  });
+
+  it("ignores a stale model result after switching providers, even after returning to the same voice", async () => {
+    let late = (): void => {};
+    api.models = () => new Promise((done) => {
+      late = () => done({ missingBytes: 0, problem: null });
+    });
+    api.source = "openai";
+    list.show(CLOUD_SOURCES.openai);
+    api.models = async () => ({ missingBytes: 643_854, problem: null });
+    list.show(CLOUD_SOURCES.gemini);
+    list.show(CLOUD_SOURCES.openai);
+    await settle();
+    late();
+    await settle();
+    expect(list.ready).toBe(false);
+    expect(text("[data-part=voice-models]")).toContain("644 KB from GitHub");
+  });
+
   it("says that a download runs already, then shows how far it is", async () => {
     api.download = async () => Promise.reject(new Error("The speech models are already downloading."));
     button("Download").click();

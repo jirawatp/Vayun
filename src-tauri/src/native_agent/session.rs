@@ -12,11 +12,11 @@ mod follow_up;
 mod locator;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod policy_read;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_drive_tests;
 mod review;
 mod steering;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
 
 #[test]
@@ -229,6 +229,8 @@ pub(super) struct Engine<F> {
     pub(super) planner_locator: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) locator_click: bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) locator_watch: bool,
     #[cfg(test)]
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
     pub(super) captures: Option<super::CaptureSource>,
@@ -293,6 +295,8 @@ impl<F: Fn(String)> Engine<F> {
             planner_locator: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             locator_click: false,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            locator_watch: false,
             #[cfg(test)]
             dry_response: None,
             captures: None,
@@ -323,7 +327,7 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
     pub(super) fn check_bench_recap(&self, mode: &str) {
         let task = self.task.as_ref().unwrap();
         let Route::PlannerConsent(goal, Some(recap)) = &task.route else {
@@ -1151,7 +1155,7 @@ impl<F: Fn(String)> Engine<F> {
     fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
         // Check the original envelope before any optional fields are removed.
         #[cfg(all(windows, feature = "native-runtime"))]
-        if self.locator_click || super::locator::marked(&message) {
+        if self.locator_click || self.locator_watch || super::locator::marked(&message) {
             self.begin_locator(&message, cancelled);
             return;
         }

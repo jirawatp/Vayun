@@ -1,6 +1,7 @@
-//! The planner and /locate have a terminal, read-only search. A separate
-//! typed-only worker can instead request one verified foreground click.
+//! Terminal image searches. Single and repeated clicks have independent
+//! opt-ins and their own approval states. Neither returns to the planner.
 mod click;
+mod watch;
 use super::*;
 use crate::native_agent::locator::{self as local, Request};
 
@@ -8,6 +9,7 @@ pub(super) enum Stage {
     Process(Request),
     Capture(Request),
     Single(click::Step),
+    Watch(Box<watch::Step>),
 }
 
 #[cfg(test)]
@@ -16,7 +18,12 @@ pub(super) type Fixture = fn(&Request, &AtomicBool) -> Result<String, &'static s
 impl<F: Fn(String)> Engine<F> {
     fn locator_origin(&self) -> bool {
         self.local_visual_bar()
-            && if self.locator_click {
+            && if self.locator_watch {
+                !self.locator_click
+                    && !self.planner_locator
+                    && self.invocation.args == ["--native-agent", "--local-visual"]
+                    && self.watch_enabled()
+            } else if self.locator_click {
                 !self.planner_locator
                     && self.invocation.args == ["--native-agent", "--local-visual"]
                     && self.click_enabled()
@@ -26,7 +33,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn can_offer_lookup(&self, task: &Task) -> bool {
-        !self.locator_click && self.planner_locator && self.initial_visual_task(task)
+        !self.locator_click && !self.locator_watch && self.planner_locator && self.initial_visual_task(task)
     }
 
     pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request) -> bool {
@@ -52,6 +59,9 @@ impl<F: Fn(String)> Engine<F> {
         // declined decision can then restart it or request an action.
         self.desktop = None;
         task.route = Route::Locator(Some(deadline));
+        if query.watch.is_some() {
+            return self.begin_watch(task, query);
+        }
         let question = format!(
             "The local planner proposes finding “{}” in “{}”. Allow GUI-Actor on this PC to search for it? \
              A separate question will ask for the image. No image goes to the planner. No input will be sent.",
@@ -63,6 +73,9 @@ impl<F: Fn(String)> Engine<F> {
     fn locator_request(&self, goal: &str) -> Option<Request> {
         #[cfg(test)]
         if self.locator_fixture.is_some() {
+            if self.locator_watch {
+                return local::parse_watch(goal);
+            }
             return local::typed(goal, self.locator_click);
         }
         local::request(goal)
@@ -77,7 +90,7 @@ impl<F: Fn(String)> Engine<F> {
             .filter(|_| self.locator_origin() && super::super::visual_start(msg) && !interrupted(cancelled))
             .filter(|goal| self.scrubber.text(goal) == *goal)
             .and_then(|goal| self.locator_request(goal))
-            .filter(|request| request.click() == self.locator_click);
+            .filter(|request| request.click() == self.locator_click && request.watch.is_some() == self.locator_watch);
         let Some(request) = request else {
             self.close_policy();
             self.end(&mut task, RESTRICTED);
@@ -86,6 +99,12 @@ impl<F: Fn(String)> Engine<F> {
         self.desktop = None;
         self.mode = "act".into();
         self.simple(&task, "thinking");
+        if request.watch.is_some() {
+            if self.begin_watch(&mut task, request) {
+                self.task = Some(task);
+            }
+            return;
+        }
         if request.click() {
             let question = format!(
                 "Allow GUI-Actor on this PC to look for “{}” in {} for one possible left click? \
@@ -161,6 +180,7 @@ impl<F: Fn(String)> Engine<F> {
             || msg["allow"] != true
             || msg.as_object().is_none_or(|obj| obj.len() != 5)
             || matches!(stage, Stage::Single(_)) != self.locator_click
+            || (self.locator_watch && !matches!(stage, Stage::Watch(_)))
             || Instant::now() >= deadline
         {
             self.simple(&task, "stopped");
@@ -168,6 +188,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.simple(&task, "thinking");
         match stage {
+            Stage::Watch(step) => self.watch_command(task, *step, issued, deadline, cancelled),
             Stage::Single(step) => self.click_command(task, step, issued, deadline, cancelled),
             Stage::Process(request) => {
                 let question = format!(
@@ -220,7 +241,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests {
     use super::*;
     use crate::native_agent::Message;
@@ -327,6 +348,66 @@ mod tests {
                 self.events.borrow().last().unwrap()["type"].as_str(),
                 Some("failed" | "stopped")
             ));
+        }
+    }
+
+    fn watch_start() -> Value {
+        let mut command = start();
+        command["text"] = json!(r#"/watch_and_click {"app":"Notes","target":"Save","max_clicks":2,"max_seconds":10}"#);
+        command
+    }
+
+    #[test]
+    fn watch_uses_three_one_time_consents_and_stops_at_the_limit() {
+        let mut check = Check::new();
+        check.engine.locator_watch = true;
+        check.send(watch_start());
+        let mut approvals = Vec::new();
+        for shown in ["GUI-Actor", "mouse-enabled", "2 left clicks within 10 seconds"] {
+            let answer = check.answer();
+            assert!(check.events.borrow().last().unwrap()["question"]
+                .as_str()
+                .unwrap()
+                .contains(shown));
+            for old in &approvals {
+                check.send(Value::clone(old));
+            }
+            assert_eq!(check.answer(), answer);
+            check.send(answer.clone());
+            approvals.push(answer);
+        }
+        assert!(check.engine.task.is_none());
+        let events = check.events.borrow();
+        assert_eq!(events.last().unwrap()["type"], "done");
+        assert_eq!(events.last().unwrap()["steps"], 2);
+    }
+
+    #[test]
+    fn watch_cannot_reuse_other_routes_and_denial_or_interruption_discards_candidates() {
+        for single in [true, false] {
+            let mut check = Check::new();
+            check.engine.locator_click = single;
+            check.send(watch_start());
+            check.closed();
+        }
+        for stage in 0..3 {
+            for how in 0..4 {
+                let mut check = Check::new();
+                check.engine.locator_watch = true;
+                check.send(watch_start());
+                for _ in 0..stage {
+                    check.send(check.answer());
+                }
+                let mut answer = check.answer();
+                match how {
+                    0 => answer["allow"] = json!(false),
+                    1 => check.token.store(true, std::sync::atomic::Ordering::Release),
+                    2 => answer = json!({"dir":"command","type":"private_mode","on":true}),
+                    _ => answer = json!({"dir":"command","type":"stop","task":"one"}),
+                }
+                check.send(answer);
+                check.closed();
+            }
         }
     }
 

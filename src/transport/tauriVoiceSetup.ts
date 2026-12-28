@@ -16,8 +16,8 @@ export const tauriVoiceSetup: VoiceSetupApi = {
   key: (source) => readable(invoke<VoiceKey>("voice_key", { source })),
   choose: (source) => readable(invoke<void>("choose_voice", { source })),
   storeKey: (variable, key) => readable(invoke<void>("store_key", { variable, key })),
-  models: () => readable(invoke<VoiceModels>("voice_models")),
-  download: () => readable(invoke<void>("download_voice_models")),
+  models: (source) => readable(invoke<VoiceModels>("voice_models", { source })),
+  download: (source) => readable(invoke<void>("download_voice_models", { source })),
   watchDownload: (heard) => void listenJson<{ done: number; total: number } | null>("voice-models", heard),
 };
 

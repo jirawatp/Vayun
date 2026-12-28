@@ -75,7 +75,7 @@ fn scores<R: Read + Seek>(
     .logits_until(features, pointer, stop)
 }
 
-fn decode(bytes: &[u8]) -> Option<(Vec<u8>, [u32; 2])> {
+pub(in crate::native_agent) fn decode(bytes: &[u8]) -> Option<(Vec<u8>, [u32; 2])> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_limits(png::Limits {
         bytes: 16 * 1024 * 1024,
@@ -117,32 +117,57 @@ fn decode(bytes: &[u8]) -> Option<(Vec<u8>, [u32; 2])> {
     Some((rgb, size))
 }
 
-pub(super) fn infer(png: &str, description: &str, threshold: f64, stop: &dyn Fn() -> bool) -> Option<Located> {
-    if stop() || png.len() > 6 * 1024 * 1024 || !(locator::MIN_SCORE..=1.).contains(&threshold) {
-        return None;
-    }
-    let (pixels, size) = decode(&STANDARD.decode(png).ok()?)?;
-    let (json, weights) = weights::model(stop)?;
-    let tokenizer = Tokenizer::from_json(&json)?;
-    if tokenizer.image_id() != 151655 || stop() {
-        return None;
-    }
-    let mut store = Checkpoint::new(weights)?;
-    locator::locate(size, size, None, threshold, |crop| {
-        if stop() {
+// Owned by exactly one query. Retain only the verified file handle and
+// tokenizer across frames, never the user's image or the model activations.
+#[derive(Default)]
+pub(in crate::native_agent) struct Search(Option<(Tokenizer, Checkpoint<std::fs::File>)>);
+
+impl Search {
+    pub(super) fn infer(
+        &mut self,
+        png: &str,
+        description: &str,
+        threshold: f64,
+        region: Option<[i32; 4]>,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Located> {
+        if stop() || png.len() > 6 * 1024 * 1024 || !(locator::MIN_SCORE..=1.).contains(&threshold) {
             return None;
         }
-        let input = preprocess::prepare(&pixels, size[0], size[1], crop)?;
-        let (rows, columns) = (input.rows(), input.columns());
-        let prompt = tokenizer.prompt(description, rows, columns)?;
-        let features = visual::encode(&mut store, &input.pixels, input.grid_thw, stop)?;
-        let pad = language::pointer(&mut store, &prompt, &features, stop)?;
-        let logits = scores(&mut store, &features, &pad, stop)?;
-        if stop() {
-            return None;
+        let (pixels, size) = decode(&STANDARD.decode(png).ok()?)?;
+        let bounds = region.map(|[l, t, r, b]| {
+            [
+                f64::from(l) - 40.,
+                f64::from(t) - 40.,
+                f64::from(r) + 40.,
+                f64::from(b) + 40.,
+            ]
+        });
+        if self.0.is_none() {
+            let (json, weights) = weights::model(stop)?;
+            let tokenizer = Tokenizer::from_json(&json)?;
+            if tokenizer.image_id() != 151655 || stop() {
+                return None;
+            }
+            self.0 = Some((tokenizer, Checkpoint::new(weights)?));
         }
-        locator::point_from_logits(&logits, rows, columns, crop[2] - crop[0], crop[3] - crop[1])
-    })
+        let (tokenizer, store) = self.0.as_mut()?;
+        locator::locate(size, size, bounds, threshold, |crop| {
+            if stop() {
+                return None;
+            }
+            let input = preprocess::prepare(&pixels, size[0], size[1], crop)?;
+            let (rows, columns) = (input.rows(), input.columns());
+            let prompt = tokenizer.prompt(description, rows, columns)?;
+            let features = visual::encode(store, &input.pixels, input.grid_thw, stop)?;
+            let pad = language::pointer(store, &prompt, &features, stop)?;
+            let logits = scores(store, &features, &pad, stop)?;
+            if stop() {
+                return None;
+            }
+            locator::point_from_logits(&logits, rows, columns, crop[2] - crop[0], crop[3] - crop[1])
+        })
+    }
 }
 
 #[cfg(test)]
@@ -167,7 +192,9 @@ mod tests {
         assert_eq!(decode(&opaque), Some((vec![1, 2, 3], [1, 1])));
         assert!(decode(&make(0)).is_none());
         assert!(decode(&opaque[..30]).is_none());
-        assert!(infer(&STANDARD.encode(opaque), "test", 0.1, &|| true).is_none());
+        assert!(Search::default()
+            .infer(&STANDARD.encode(opaque), "test", 0.1, None, &|| true)
+            .is_none());
     }
 
     #[test]

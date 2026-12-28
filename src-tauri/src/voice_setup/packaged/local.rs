@@ -22,7 +22,11 @@ pub(super) fn transducer(dir: &Path) -> bool {
         return false;
     };
     let mut chosen: [Option<(bool, String, PathBuf)>; 3] = [None, None, None];
-    for entry in files {
+    // Bound the status scan just like the native speech worker.
+    for (index, entry) in files.enumerate() {
+        if index >= 4096 {
+            return false;
+        }
         let Ok(entry) = entry else {
             return false;
         };
@@ -114,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    fn relative_overrides_follow_the_bridge_and_cloud_stays_unavailable() {
+    fn relative_overrides_follow_the_bridge_and_no_unspecified_cloud_provider_can_start() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let var = |key: &str| match key {

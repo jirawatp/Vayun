@@ -50,9 +50,8 @@ completion within the 240-second search deadline remain unverified.
 - This route supports one opaque RGB window image and at least four merged
   image tokens. The default minimum score is 0.1. The threshold may be
   raised to 1 using `VAYUN_LOCATE_MIN_SCORE`. Ambiguous or low-score results,
-  invalid grids and failed refinements yield no point. Multi-step planning
-  with search results and continuous `watch_and_click` still require the
-  compatibility implementation.
+  invalid grids and failed refinements yield no point. Using the result as input to a later model step still
+  requires the compatibility implementation.
 
 ### Single verified click in the native Windows build
 
@@ -66,6 +65,41 @@ after verification starts. A changed image, even a blinking caret,
 can stop this attempt. There is no retry. The ordinary model, MCP,
 voice and follow-ups cannot request this click. The installed
 compatibility version does not implement this command.
+
+### Repeated clicks in the native Windows build
+
+Start with the same local Act profile and verified model files used for
+`/locate`. Set `VAYUN_NATIVE_WATCH_AND_CLICK=1` separately. A single-click
+opt-in grants no permission to repeat a click. Type the following in
+the bar, adjusting the example to match your foreground app.
+
+```text
+/watch_and_click {"app":"Notes","target":"Save","max_clicks":2,"max_seconds":10}
+```
+
+The default limits are 600 clicks and 30 seconds. Positive integers are
+capped at 1,000 and 120 respectively. The first limit reached ends the run.
+The optional `"region":[left,top,right,bottom]` uses image pixels and
+exclusive right and bottom edges. Each side must span at least 112 pixels.
+The whole box must fit within the image and cover at most 60% of it.
+A region allows the match to move within the approved area. Omitting it
+binds the run to the original control and its surroundings.
+
+The first two prompts ask for the local search and for a foreground
+capture with a mouse-capable driver. Check the app, the proposed point,
+the target and both limits in the last prompt before approving. This
+approval covers repeated local captures, pointer movement and left
+clicks. Every click needs fresh matching and a final unchanged capture.
+Vayun waits at least 200 ms between clicks. Take over the mouse or
+keyboard, or use Stop, to cancel. An uncertain outcome is never retried.
+
+The opted-in local visual planner can propose the same bounded run
+on the first turn for a literal instruction such as
+`Repeatedly click "Save" in "Notes" up to 2 times for 10 seconds` or
+`คลิก "Save" ซ้ำใน "Notes" ไม่เกิน 2 ครั้ง ภายใน 10 วินาที`.
+The app, target and limits must match. Only the direct command can
+supply a region. Planning ends before the three approvals. MCP,
+voice, follow-ups and remote models cannot open this route.
 
 ## Compatibility runtime
 

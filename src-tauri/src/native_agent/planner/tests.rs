@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
 mod local_visual;
+#[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
 mod verification;
-#[cfg(windows)]
+#[cfg(all(windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 #[test]
 #[ignore = "offline test host for qa/bench_local_visual.py"]
 fn visual_wire_benchmark() {
@@ -337,6 +339,7 @@ impl Planner {
         Self::fixture_local_steps(launch, app, request)
     }
 
+    #[cfg(any(feature = "qa-agent", not(feature = "qa-shell")))]
     pub(in crate::native_agent) fn fixture_wait(launch: &Invocation, app: &str) -> (Self, Turn) {
         let request = json!({"app":app,"steps":[{"kind":"wait","seconds":0.1,
             "title":"Private wait title","expect":{"kind":"screen_change"}}]});

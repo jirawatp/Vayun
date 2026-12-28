@@ -1,7 +1,10 @@
-//! Local pause words for an opted-in, foreground native task. The bar must
-//! still request the microphone through Duplex. No transcript leaves the
-//! recognizer, and no result here can answer a card or resume a task.
+//! Local pause words for a foreground task and a separate audio-only OpenAI worker.
+//! Both require a pending Duplex request. Neither can answer a card or resume a task.
 pub use vayun_realtime as realtime;
+#[cfg(windows)]
+pub(crate) mod bar;
+#[cfg(windows)]
+pub(crate) mod cloud;
 #[cfg(test)]
 mod tests;
 pub mod transport;
@@ -75,6 +78,10 @@ fn open(_: &Path) -> Option<Box<dyn Recognizer>> {
 
 #[cfg(windows)]
 pub(crate) use windows::models_ready;
+#[cfg(windows)]
+pub(crate) fn vad_ready(bridge: &Path) -> bool {
+    cloud::ready(bridge)
+}
 #[cfg(windows)]
 use windows::open;
 

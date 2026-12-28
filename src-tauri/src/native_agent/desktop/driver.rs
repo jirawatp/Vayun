@@ -117,6 +117,8 @@ enum Access {
     // A separate, single-use foreground connection. All reads still need
     // the exact-window permission and only a consuming call may dispatch.
     LocatorClick,
+    // Same narrow wire allowlist, independent authority for a bounded run.
+    Watch,
     Foreground,
 }
 
@@ -127,11 +129,19 @@ impl Access {
     }
 
     fn pinned_capture(self) -> bool {
-        self.window_only() || matches!(self, Self::ForegroundRead | Self::LocatorClick)
+        self.window_only() || self.pinned_foreground()
+    }
+
+    fn locator(self) -> bool {
+        self == Self::LocatorClick || self == Self::Watch
+    }
+
+    fn pinned_foreground(self) -> bool {
+        self == Self::ForegroundRead || self.locator()
     }
 
     fn allows_input(self) -> bool {
-        matches!(self, Self::Foreground | Self::LocatorClick)
+        self == Self::Foreground || self.locator()
     }
 
     fn accepts(self, hello: &Value) -> bool {
@@ -169,7 +179,7 @@ impl Access {
 }
 
 // Outside an exact foreground capture scope, the connection can negotiate
-// once, then only the consuming click_once() call can issue write packets.
+// once, then only a single deadline-bound click can issue write packets.
 fn locator_write_permits(session: &str, approved: bool, method: &str, params: &Value) -> bool {
     if method == "hello" {
         return !approved && session.is_empty() && params == &json!({"globalInputAllowed":true});
@@ -445,6 +455,11 @@ impl Driver {
     }
 
     #[cfg(feature = "native-runtime")]
+    pub(super) fn start_watch(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
+        Self::connect_until(exe, cancelled, Access::Watch, None)
+    }
+
+    #[cfg(feature = "native-runtime")]
     pub(super) fn locator_sample(
         &mut self,
         window: &Foreground,
@@ -453,7 +468,7 @@ impl Driver {
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<(Value, Frame)> {
-        if self.access != Access::LocatorClick || self.scope.is_some() || self.until.is_some() {
+        if !self.access.locator() || self.scope.is_some() || self.until.is_some() {
             return Err(INVALID);
         }
         let until = deadline.min(Instant::now() + super::stream::WINDOW);
@@ -676,13 +691,13 @@ impl Driver {
         if self.access == Access::Background && !background::permits(method, &params) {
             return Err(INVALID);
         }
-        if self.access == Access::LocatorClick
+        if self.access.locator()
             && self.scope.is_none()
             && !locator_write_permits(&self.session, self.until.is_some(), method, &params)
         {
             return Err(INVALID);
         }
-        if self.access == Access::ForegroundRead || (self.access == Access::LocatorClick && self.scope.is_some()) {
+        if self.access == Access::ForegroundRead || (self.access.locator() && self.scope.is_some()) {
             let pin = self
                 .scope
                 .as_ref()
@@ -700,7 +715,7 @@ impl Driver {
             (self.access, &guard),
             (_, None)
                 | (
-                    Access::Foreground | Access::LocatorClick,
+                    Access::Foreground | Access::LocatorClick | Access::Watch,
                     Some(WriteGuard::Foreground(_))
                 )
                 | (Access::Directed, Some(WriteGuard::Directed(_)))
@@ -729,7 +744,7 @@ impl Driver {
         } else {
             None
         };
-        let capture = if method == "capture" || matches!(self.access, Access::ForegroundRead | Access::LocatorClick) {
+        let capture = if method == "capture" || self.access.pinned_foreground() {
             self.scope.clone()
         } else {
             None
@@ -886,7 +901,7 @@ impl Driver {
         {
             return Err(INVALID);
         }
-        if matches!(self.access, Access::ForegroundRead | Access::LocatorClick) {
+        if self.access.pinned_foreground() {
             if !private
                 || !app.is_some_and(super::super::private_drive::valid_name)
                 || self.scope.as_ref().is_none_or(|s| &s.window != window)
@@ -922,9 +937,7 @@ impl Driver {
         if private && !super::protocol::complete(&catalogue) {
             return Err(super::super::private_drive::REFUSAL);
         }
-        if matches!(self.access, Access::ForegroundRead | Access::LocatorClick)
-            && !native_foreground_rows(&exact, &catalogue, &window.title)
-        {
+        if self.access.pinned_foreground() && !native_foreground_rows(&exact, &catalogue, &window.title) {
             return Err(INVALID);
         }
         binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)
@@ -964,7 +977,34 @@ impl Driver {
         cancel: &Arc<AtomicBool>,
         deadline: Instant,
     ) -> Result<()> {
-        if self.access != Access::LocatorClick
+        if self.access != Access::LocatorClick {
+            return Err(INVALID);
+        }
+        self.single_click(intent, guard, cancel, deadline)
+    }
+
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn watch_click(
+        &mut self,
+        intent: Value,
+        guard: Guard,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<()> {
+        if self.access != Access::Watch {
+            return Err(INVALID);
+        }
+        let result = self.single_click(intent, guard, cancel, deadline);
+        self.until = None;
+        if result.is_err() {
+            self.retired = true;
+        }
+        result
+    }
+
+    #[cfg(feature = "native-runtime")]
+    fn single_click(&mut self, intent: Value, guard: Guard, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
+        if !self.access.locator()
             || self.scope.is_some()
             || self.until.is_some()
             || Instant::now() >= deadline
@@ -1014,7 +1054,7 @@ impl Driver {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests {
     use super::*;
 
@@ -1050,6 +1090,23 @@ mod tests {
             *invalid.pointer_mut(path).unwrap() = value;
             assert!(!single_left(&invalid, "s"));
         }
+    }
+
+    #[test]
+    fn only_restricted_locator_sessions_allow_a_pinned_foreground_click() {
+        let mut hello = json!({"platform":"windows","globalInputAllowed":true,"capabilities":[
+            "cancel","requestDedup","nativeOperations","nativeDirectory","nativeWindowTitleSelection",
+            "nativeWindowCatalogue","nativeCapture","nativeCaptureKinds","nativeGlobalWindowClickV1",
+            "nativeGlobalInputIntentsV1","nativeGlobalInput:click"]});
+        assert!(!Access::ForegroundRead.accepts(&hello));
+        assert!(!Access::Foreground.accepts(&hello));
+        for access in [Access::LocatorClick, Access::Watch] {
+            assert!(access.accepts(&hello));
+            assert!(access.pinned_foreground() && access.locator() && !access.window_only());
+        }
+        assert!(hello["capabilities"].as_array_mut().unwrap().pop().is_some());
+        assert!(!Access::Watch.accepts(&hello));
+        assert!(!Access::LocatorClick.accepts(&hello));
     }
 
     #[test]

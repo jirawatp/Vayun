@@ -156,7 +156,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests {
     use super::*;
     use crate::language::Language;

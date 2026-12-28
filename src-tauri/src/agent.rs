@@ -317,6 +317,14 @@ impl Agent {
         }
         let route = idle && (opening || starts || kind == "follow_up");
         let mut worker = match kind {
+            #[cfg(all(windows, feature = "native-runtime"))]
+            "set_live_voice" if opening && idle && !remote && self.duplex.requested_or_active()
+                && crate::mcp_native::parse_json(line.as_bytes()).is_some() => self
+                .overlay
+                .as_ref()
+                .and_then(|select| select(&command, None))
+                .filter(crate::native_voice::bar::selected)
+                .map(Worker::UiLocal),
             "drive" if route => self.drive.as_ref().and_then(|select| {
                 let silent_mcp = remote
                     && command["dir"] == "command"
@@ -355,6 +363,18 @@ impl Agent {
             _ => None,
         }
         .unwrap_or(Worker::Process);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let line = if opening {
+            if !matches!(&worker, Worker::UiLocal(config) if crate::native_voice::bar::selected(config)) {
+                drop(admission);
+                self.duplex.stop();
+                (self.sink)(r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Choose OpenAI audio only outside Private mode and finish the current task before using voice."}"#.to_owned());
+                return;
+            }
+            crate::native_voice::bar::opening(command["voice_sound"] != false)
+        } else {
+            line
+        };
         // The selector sees only current voice state. A deferred restart
         // can clear a pending request just before selection. Never share an
         // admitted remote request with a different backend after that race.
@@ -440,7 +460,10 @@ impl Agent {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_some_and(|r| r.worker != worker)
+                // Give each microphone switch a fresh generation. A late
+                // PCM writer or device error belongs only to the old turn.
+                .is_some_and(|r| r.worker != worker || (cfg!(all(windows, feature = "native-runtime"))
+                    && opening && r.listens))
         {
             self.replace(opening);
         }
@@ -495,6 +518,9 @@ impl Agent {
         if idle && (route || self.handoff.is_none()) {
             if let Err(error) = self.ensure_running(&mut running, worker, || (self.invocation)()) {
                 drop(running);
+                if opening && self.duplex.stop() {
+                    (self.sink)(VOICE_LOST.to_owned());
+                }
                 return self.fail(&format!("Couldn't start the agent: {error}"));
             }
         }
@@ -503,6 +529,9 @@ impl Agent {
             let send_mode = mode.as_deref().map_or(Ok(()), |mode| started.backend.send(mode));
             if let Err(error) = send_mode.and_then(|()| started.backend.send(line)) {
                 drop(running);
+                if opening && self.duplex.stop() {
+                    (self.sink)(VOICE_LOST.to_owned());
+                }
                 self.fail(&format!("Couldn't reach the agent: {error}"));
             }
         }
@@ -564,7 +593,20 @@ impl Agent {
 
     /// Revoke a native cloud task without dispatching a new command to a
     /// replacement worker. Take the same locks in the same order as dispatch.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(crate) fn cancel_realtime_voice(&self) {
+        let _admission = self.admission.lock().unwrap();
+        let voice = self.running.lock().unwrap().as_ref().is_some_and(|active| {
+            matches!(&active.worker, Worker::UiLocal(config) if crate::native_voice::bar::selected(config))
+        });
+        if voice {
+            self.replace(false);
+        }
+    }
+
     pub(crate) fn cancel_cloud(&self) {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.cancel_realtime_voice();
         self.cancel_worker(Revoke::Cloud)
     }
 
@@ -705,7 +747,7 @@ impl Agent {
         let duplex = self.duplex.clone();
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
-                if duplex.receive(&line, write.clone()) {
+                if duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
                     return;
                 }
                 {
@@ -745,6 +787,16 @@ impl Agent {
                 hook();
             }
         };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if crate::native_voice::bar::selected(invocation) {
+            if !matches!(worker, Worker::UiLocal(_)) || !self.duplex.requested_or_active() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            let backend = crate::native_voice::cloud::start(
+                invocation.cwd.clone(), invocation.env.first().map(|(_, value)| value.clone()), on_line, on_exit,
+            )?;
+            return Ok(Running { backend, worker, alive, listens: false });
+        }
         let backend: Box<dyn AgentBackend> = if crate::native_agent::handoff_plan_requested(invocation)
             || crate::native_agent::background_drive::handoff(invocation)
         {
@@ -949,7 +1001,7 @@ fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
     assert!(agent.is_busy());
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod handoff_tests {
     use super::*;
     use serde_json::{json, Value};
@@ -1023,6 +1075,48 @@ mod handoff_tests {
         agent.admission.lock().unwrap().task = Some("current".into());
         agent.tracker.lock().unwrap().sent(&start("current"));
         rx
+    }
+
+    #[cfg(all(windows, feature = "native-runtime", target_arch = "x86_64"))]
+    #[test]
+    fn voice_needs_a_local_pending_switch_and_never_accepts_remote_or_task_input() {
+        use crate::native_voice::bar;
+        let mut settings = crate::settings::Settings::default();
+        settings.model.provider = "ollama".into();
+        settings.voice_source = Some(crate::settings::VoiceSource::OpenAi);
+        let select = move |cmd: &Value, _: Option<&str>| {
+            bar::select(std::path::Path::new("absent-test-runtime"), &settings, cmd, false)
+        };
+        let on = bar::opening(false);
+        let config = select(&serde_json::from_str(on).unwrap(), None).unwrap();
+        let (agent, events) = test_agent(|| panic!("voice cannot use a process"));
+        let agent = agent.with_overlay(select);
+        let (tx, rx) = mpsc::sync_channel(3);
+        *agent.running.lock().unwrap() = Some(Running {
+            backend: Box::new(Mailbox(tx)),
+            worker: Worker::UiLocal(config),
+            alive: Arc::new(AtomicBool::new(true)),
+            listens: false,
+        });
+        agent.send(on);
+        agent.duplex.request();
+        agent.send_remote(on);
+        agent.duplex.request();
+        agent.send(r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai","task":"wrong"}"#);
+        assert!(!agent.duplex.requested_or_active() && rx.try_recv().is_err());
+        assert_eq!(events.try_iter().filter(|e| e["type"] == "live_voice" && e["on"] == false).count(), 3);
+        agent.duplex.request();
+        agent.send(on);
+        assert_eq!(rx.try_recv().unwrap(), serde_json::from_str::<Value>(on).unwrap());
+        assert!(!agent.is_busy());
+        agent.duplex.stop();
+        agent.send(r#"{"dir":"command","type":"set_live_voice","on":false,"why":"switch"}"#);
+        assert_eq!(rx.try_recv().unwrap()["on"], false);
+        assert!(events.try_recv().is_err());
+        let generation = agent.generation.load(Ordering::Acquire);
+        agent.cancel_cloud();
+        assert!(agent.running.lock().unwrap().is_none());
+        assert_ne!(generation, agent.generation.load(Ordering::Acquire));
     }
 
     #[test]

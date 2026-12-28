@@ -770,7 +770,7 @@ impl Hub {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     use super::*;
     use std::sync::mpsc;
@@ -1286,7 +1286,13 @@ mod tests {
     #[test]
     fn local_image_queries_never_reach_the_remote_retry_ui() {
         for kind in ["run_task", "begin"] {
-            for text in ["/locate Notes | Save", "  /Locate", "/LOCATE-broken"] {
+            for text in [
+                "/locate Notes | Save",
+                "  /Locate",
+                "/LOCATE-broken",
+                r#"/watch_and_click {"app":"Notes","target":"Save"}"#,
+                "  /WATCH_AND_CLICK",
+            ] {
                 let request = serde_json::json!({"type":kind,"text":text});
                 assert_eq!(parse_action(&request.to_string()), None);
             }

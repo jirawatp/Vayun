@@ -35,7 +35,18 @@ a window capture. A third asks to check a fresh image. The last shows
 the point and asks for one final local capture followed by one left
 click if the window, image and target still match. No image or point
 goes to a provider. Any interruption or mismatch ends this attempt.
-The regular `/locate` command and planner searches remain read-only.
+The regular `/locate` command and planner position searches remain read-only.
+
+The [repeated click option](local-model.md#repeated-clicks-in-the-native-windows-build)
+requires its own opt-in. The local model and Windows OCR process images
+from a single foreground window. Vayun holds the reference appearance
+and text in memory to check each match. The final approval covers repeated
+reads and pointer input for the displayed scope, time and click limits.
+The optional region restricts the target. Matching still reads the window.
+The direct command runs locally. For a planner proposal the first text
+request goes to the selected local model server, including the user's app,
+target and limits. The planner receives no pixels or OCR from this run.
+Stopping or losing the target ends the run and releases the driver.
 
 An ordinary task on the local visual bar may instead offer the same
 search after its first approved text request to the local model service.
@@ -97,11 +108,29 @@ text and short window captions. Each uses a separate connection.
 Screenshots, OCR, voice, notes, previous tasks and MCP are excluded.
 Every desktop read and input still needs separate approval.
 
-A separate library entry point can connect to
-`wss://api.openai.com/v1/realtime` for OpenAI voice. It takes explicit
-cloud voice consent, a remaining budget and a caller-supplied credential
-resolver. Its caller must enforce Private mode and screen permission.
-The desktop has no native OpenAI microphone or playback loop yet.
+On Windows x64 the native OpenAI voice worker connects to
+`wss://api.openai.com/v1/realtime` using the OpenAI key from the app's
+usual environment or key store. The Decision Model key is separate.
+Choosing GPT Realtime and turning on the bar's voice switch authorizes
+paid audio. A saved on switch can reopen the session when you open the
+bar. Turn it off to stop. Private mode, Demo, remote tasks, screen
+sharing and spoken approvals are excluded. Starting a task ends this
+conversation. A voice reply cannot press a button or approve a request.
+
+The device starts after the local speech detector and the service are
+ready. OpenAI receives the conversation instructions, the selected
+language hint, speech including a short audio lead-in, and replies to
+voice tools. Background voices can trigger the detector. Playback goes
+to the local speaker unless muted. Muting playback leaves the microphone
+on. Windows can download the pinned Silero detector from the existing
+speech model source on request. This conversation needs no local
+transcription model.
+
+The hourly cost estimate uses the existing `live-voice-spend.jsonl`
+beside the app's MCP file. It contains times and amounts. Turning voice
+off and on does not reset that estimate. The app stops at an estimated
+US$5 per hour, with a conservative allowance for missing reports.
+Actual billed charges may exceed that estimate.
 Neither route follows redirects or uses Windows login credentials.
 The transport writes no recordings or task files. Reported usage can
 lag a bill, especially if the connection drops during a reply.

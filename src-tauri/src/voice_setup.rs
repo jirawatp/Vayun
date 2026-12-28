@@ -1,4 +1,4 @@
-//! What cloud voice needs before it can be turned on: a key for the picked provider and two local speech models.
+//! What cloud voice needs before it can be turned on: the picked provider's key and its local speech files.
 //! Windows checks and downloads the models without starting an interpreter, including in a checkout.
 
 #[cfg(windows)]
@@ -19,18 +19,69 @@ pub const NO_ANSWER: &str =
 #[cfg(all(windows, feature = "native-runtime"))]
 pub const NO_ANSWER: &str = "Could not locate the local speech model folder. Check your Windows profile.";
 
-/// Local speech model files and realtime cloud audio are separate capabilities.
-pub const CLOUD_AVAILABLE: bool = !cfg!(all(windows, feature = "native-runtime"));
+#[cfg(not(all(windows, feature = "native-runtime", target_arch = "x86_64")))]
 pub const CLOUD_UNAVAILABLE: &str = "Realtime cloud voice is not available in this build.";
+#[cfg(all(windows, feature = "native-runtime", target_arch = "x86_64"))]
+pub const CLOUD_UNAVAILABLE: &str =
+    "This build supports OpenAI Realtime voice only. Check your OpenAI key and local speech models in Settings.";
 
+/// Transport availability alone grants no permission to listen or use a key.
+pub fn cloud_available(source: VoiceSource) -> bool {
+    if cfg!(all(windows, feature = "native-runtime")) {
+        cfg!(target_arch = "x86_64") && source == VoiceSource::OpenAi
+    } else {
+        source != VoiceSource::Dictation
+    }
+}
+
+/// The native conversation worker cannot share a screen or answer prompts.
+/// Keep other providers' saved picture choices independent of this one.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn audio_only(settings: &Settings, source: VoiceSource) -> bool {
+    !settings.voice_approvals && !settings.voice_pictures.get(&source).is_some_and(|p| p.task || p.idle)
+}
+
+/// The compatibility bridge can check models without selecting a provider.
+/// Native cloud voice requires an explicit supported provider first.
 pub fn cloud_models(bridge_dir: &Path) -> Result<Models, String> {
-    if CLOUD_AVAILABLE {
+    if !cfg!(all(windows, feature = "native-runtime")) {
         models(bridge_dir)
     } else {
         Ok(Models {
             missing_bytes: 0,
             problem: Some(CLOUD_UNAVAILABLE.into()),
         })
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use packaged::openai::key as provider_key;
+
+#[cfg(not(all(windows, feature = "native-runtime")))]
+pub(crate) fn provider_key(
+    source: VoiceSource,
+    settings: &Settings,
+    shell: &dyn Fn(&str) -> Option<String>,
+    vault: &dyn KeyVault,
+) -> Result<VoiceKey, String> {
+    Ok(key(source, settings, shell, vault))
+}
+
+pub(crate) fn provider_on_open(
+    bridge_dir: &Path,
+    settings: impl Fn() -> Settings,
+    shell: &dyn Fn(&str) -> Option<String>,
+    vault: &dyn KeyVault,
+) -> Result<Option<VoiceSource>, String> {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    {
+        packaged::openai::check_open(settings, shell, vault, || {
+            models_for(bridge_dir, Some(VoiceSource::OpenAi))
+        })
+    }
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    {
+        on_open(settings, shell, vault, || cloud_models(bridge_dir))
     }
 }
 
@@ -65,11 +116,18 @@ pub fn on_open(
     vault: &dyn KeyVault,
     models: impl FnOnce() -> Result<Models, String>,
 ) -> Result<Option<VoiceSource>, String> {
-    let Some(source) = starting(&settings(), shell, vault) else {
+    recheck(|| starting(&settings(), shell, vault), models)
+}
+
+fn recheck(
+    start: impl Fn() -> Option<VoiceSource>,
+    models: impl FnOnce() -> Result<Models, String>,
+) -> Result<Option<VoiceSource>, String> {
+    let Some(source) = start() else {
         return Ok(None);
     };
     let Models { missing_bytes, problem } = models()?;
-    let still = starting(&settings(), shell, vault) == Some(source);
+    let still = start() == Some(source);
     Ok((missing_bytes == 0 && problem.is_none() && still).then_some(source))
 }
 
@@ -119,6 +177,10 @@ pub fn key(
         .copied()
         .filter(|name| keys::find_key(name, shell, vault).is_none())
         .collect();
+    key_status(source, settings, missing)
+}
+
+fn key_status(source: VoiceSource, settings: &Settings, missing: Vec<&'static str>) -> VoiceKey {
     let task_key = key_variable(&settings.model.provider);
     let given = in_use(settings) == source || needs(source).iter().all(|name| task_key == Some(name));
     let (state, variables) = match (missing.is_empty(), given) {
@@ -141,18 +203,24 @@ pub struct Models {
     pub problem: Option<String>,
 }
 
+/// The checklist can preview a provider before the person selects it. The
+/// source changes only the local assets needed, never any saved settings.
+pub fn models_for(bridge_dir: &Path, source: Option<VoiceSource>) -> Result<Models, String> {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    match source {
+        None | Some(VoiceSource::Dictation) => {}
+        Some(provider) if cloud_available(provider) => return packaged::detector_status(bridge_dir),
+        Some(_) => return cloud_models(bridge_dir),
+    }
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let _ = source;
+    models(bridge_dir)
+}
+
 /// Use the same environment, folders and overrides as the Windows speech worker.
 #[cfg(windows)]
 pub fn models(bridge_dir: &Path) -> Result<Models, String> {
-    let status = packaged::inspect(bridge_dir, |key| std::env::var_os(key)).ok_or_else(|| NO_ANSWER.to_owned())?;
-    #[cfg(feature = "native-runtime")]
-    if status.problem.is_none() && status.missing_bytes == 0 && !crate::native_voice::models_ready(bridge_dir) {
-        return Ok(Models {
-            missing_bytes: 0,
-            problem: Some("Check the local speech files and model size limits.".into()),
-        });
-    }
-    Ok(status)
+    packaged::inspect(bridge_dir, |key| std::env::var_os(key)).ok_or_else(|| NO_ANSWER.to_owned())
 }
 
 #[cfg(not(windows))]
@@ -179,6 +247,26 @@ enum Said {
     Progress(Progress),
     Failed { error: String },
     Finished { ok: bool },
+}
+
+/// Never download a recognizer on behalf of a detector-only selection.
+pub fn download_for(
+    bridge_dir: &Path,
+    source: Option<VoiceSource>,
+    on_progress: impl Fn(Progress),
+) -> Result<(), String> {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    match source {
+        None | Some(VoiceSource::Dictation) => {}
+        Some(provider) if cloud_available(provider) => {
+            return packaged::download_detector(bridge_dir, on_progress)
+                .map_err(|error| format!("Couldn't download the speech detector: {error}"));
+        }
+        Some(_) => return Err(CLOUD_UNAVAILABLE.into()),
+    }
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let _ = source;
+    download(bridge_dir, on_progress)
 }
 
 /// Fetches the missing models, and returns once they are in place or with why they are not.

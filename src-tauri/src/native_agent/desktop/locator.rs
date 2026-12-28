@@ -1,5 +1,8 @@
 //! A locator position is never an ordinary Drive observation. Each transition
-//! consumes its predecessor. Only the final one can submit a single click.
+//! consumes its predecessor. Repetition requires a distinct Watch driver.
+mod watch;
+pub(in crate::native_agent) use watch::Watch;
+
 use super::{
     check_cancel, protocol::Frame, verified_driver_path, Desktop, Dispatch, Driver, Foreground, Guard, Image, Input,
     Result, WindowImage, STALE,
@@ -7,6 +10,7 @@ use super::{
 use crate::native_agent::input_monitor;
 use serde_json::Value;
 use std::{
+    path::Path,
     sync::{atomic::AtomicBool, Arc},
     time::{Duration, Instant},
 };
@@ -45,6 +49,38 @@ fn active(cancel: &AtomicBool, deadline: Instant) -> Result<()> {
     input_monitor::before_dispatch()
 }
 
+impl Live {
+    fn open(
+        desktop: Desktop,
+        app: &str,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+        start: fn(&Path, &Arc<AtomicBool>) -> Result<Driver>,
+    ) -> Result<(Self, WindowImage, Vec<u8>)> {
+        if !desktop.fresh_locator(app) {
+            return Err(STALE);
+        }
+        active(cancel, deadline)?;
+        let window = Foreground::get()?;
+        let exe = verified_driver_path(&desktop.bridge)?;
+        active(cancel, deadline)?;
+        window.check()?;
+        let mut driver = start(&exe, cancel)?;
+        let (binding, Frame { image, png, bytes }) = driver.locator_sample(&window, app, None, cancel, deadline)?;
+        let pixels = WindowImage::checked(app, png, &bytes)?;
+        Ok((
+            Self {
+                driver,
+                window,
+                binding,
+                image,
+            },
+            pixels,
+            bytes,
+        ))
+    }
+}
+
 impl Desktop {
     pub(in crate::native_agent) fn locator_candidate(
         self,
@@ -53,33 +89,18 @@ impl Desktop {
         deadline: Instant,
         infer: impl FnOnce(WindowImage) -> Result<[i32; 2]>,
     ) -> Result<Candidate> {
-        if !self.fresh_locator(app) {
-            return Err(STALE);
-        }
-        active(cancel, deadline)?;
-        let window = Foreground::get()?;
-        let exe = verified_driver_path(&self.bridge)?;
-        active(cancel, deadline)?;
-        window.check()?;
-        let mut driver = Driver::start_locator(&exe, cancel)?;
-        let (binding, Frame { image, png, bytes }) = driver.locator_sample(&window, app, None, cancel, deadline)?;
-        let pixels = WindowImage::checked(app, png, &bytes)?;
+        let (live, pixels, bytes) = Live::open(self, app, cancel, deadline, Driver::start_locator)?;
         drop(bytes);
         active(cancel, deadline)?;
         let position = infer(pixels)?;
         active(cancel, deadline)?;
-        window.check()?;
-        let physical = image.physical(position, true)?;
+        live.window.check()?;
+        let physical = live.image.physical(position, true)?;
         Ok(Candidate {
             app: app.into(),
             position,
             physical,
-            source: Source::Live(Box::new(Live {
-                driver,
-                window,
-                binding,
-                image,
-            })),
+            source: Source::Live(Box::new(live)),
         })
     }
 }
@@ -89,6 +110,22 @@ fn unchanged(previous: &Image, next: &Image, first_id: Option<&str>) -> bool {
 }
 
 impl Live {
+    fn left_click(&self, [x, y]: [i32; 2], physical: [i32; 2]) -> Result<Value> {
+        let click = Input::Click {
+            x,
+            y,
+            button: "left",
+            count: 1,
+        };
+        let Dispatch::Driver(intent, Some(point)) = self.image.intent(self.binding.clone(), click, true)? else {
+            return Err(STALE);
+        };
+        if point != physical {
+            return Err(STALE);
+        }
+        Ok(intent)
+    }
+
     fn refresh(
         &mut self,
         app: &str,
@@ -164,7 +201,7 @@ impl Verified {
         active(cancel, deadline)?;
         let Candidate {
             app,
-            position: [x, y],
+            position,
             physical,
             source,
         } = self.candidate;
@@ -180,18 +217,7 @@ impl Verified {
         let guard = Guard::arm(live.window.clone(), self.captured, cancel)?.with_point(Some(physical));
         guard.check()?;
         live.refresh(&app, Some(&self.first_id), cancel, deadline)?;
-        let click = Input::Click {
-            x,
-            y,
-            button: "left",
-            count: 1,
-        };
-        let Dispatch::Driver(intent, Some(point)) = live.image.intent(live.binding, click, true)? else {
-            return Err(STALE);
-        };
-        if point != physical {
-            return Err(STALE);
-        }
+        let intent = live.left_click(position, physical)?;
         active(cancel, deadline)?;
         let result = live.driver.click_once(intent, guard, cancel, deadline);
         input_monitor::after_dispatch(result.is_ok());

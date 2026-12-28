@@ -148,7 +148,7 @@ impl Planner {
         Ok(Turn::Action(read.clone()))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
     pub(in crate::native_agent) fn local_check(
         &mut self,
         text: &str,

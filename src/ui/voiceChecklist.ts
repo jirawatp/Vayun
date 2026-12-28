@@ -29,9 +29,10 @@ export interface VoiceSetupApi {
   choose(source: VoiceSource): Promise<void>;
   /** Keeps the key in the system keychain. It is never written to a file. */
   storeKey(variable: string, key: string): Promise<void>;
-  models(): Promise<VoiceModels>;
+  /** Check the voice being previewed, which may differ from the saved voice. */
+  models(source: VoiceSource): Promise<VoiceModels>;
   /** Fetches the missing models, and ends once they are there. */
-  download(): Promise<void>;
+  download(source: VoiceSource): Promise<void>;
   /** Hears how far a download is, whichever window started it, and `null` when it ends. */
   watchDownload(heard: (at: { done: number; total: number } | null) => void): void;
 }
@@ -81,6 +82,7 @@ export class VoiceChecklist {
   private source: CloudSource | null = null;
   private key: Checked<VoiceKey> = null;
   private models: Checked<VoiceModels> = null;
+  private modelCheck = 0;
   /** How much of the download is done, from 0 to 100, or null when none goes on. */
   private percent: number | null = null;
   /** Why the download started here failed. */
@@ -102,6 +104,9 @@ export class VoiceChecklist {
   show(source: CloudSource | null): void {
     this.source = source !== null && keptSource(source) !== null ? source : null;
     this.key = null;
+    this.models = null;
+    this.modelCheck++;
+    if (this.percent === null) this.modelsItem.replaceChildren();
     this.downloadError = "";
     this.drawKey("");
     if (this.source === null) return;
@@ -131,7 +136,12 @@ export class VoiceChecklist {
   }
 
   private async checkModels(): Promise<void> {
-    this.models = await this.api.models().then((is) => ({ is }), (failure: unknown) => ({ failed: reasonOf(failure) }));
+    const source = this.source && keptSource(this.source);
+    if (source === null) return;
+    const check = ++this.modelCheck;
+    const models = await this.api.models(source).then((is) => ({ is }), (failure: unknown) => ({ failed: reasonOf(failure) }));
+    if (this.modelCheck !== check) return;
+    this.models = models;
     if (known(this.models)?.missingBytes === 0) this.downloadError = "";
     this.drawModels();
   }
@@ -211,17 +221,25 @@ export class VoiceChecklist {
     const { missingBytes, problem } = this.models.is;
     if (problem !== null) return [problem];
     if (missingBytes === 0) return ["Speech models are on this computer"];
-    const size = Math.round(missingBytes / 1e6);
-    return [`Needs local speech models, ${size} MB from GitHub. They hear “stop” without the cloud.`,
-      action("Download", () => void this.download())];
+    const source = this.source && keptSource(this.source);
+    if (source === null) return [];
+    const detail = source === "openai" && missingBytes < 1e6
+      ? `Needs a local speech detector, ${Math.ceil(missingBytes / 1000)} KB from GitHub. It detects when you speak.`
+      : `Needs local speech models, ${Math.round(missingBytes / 1e6)} MB from GitHub. They hear “stop” without the cloud.`;
+    return [detail, action("Download", () => void this.download(source))];
   }
 
-  private async download(): Promise<void> {
+  private async download(source: VoiceSource): Promise<void> {
+    if (this.source?.id !== source || this.percent !== null) return;
     this.drawDownload(0);
     try {
-      await this.api.download();
+      await this.api.download(source);
     } catch (error) {
       this.percent = null;
+      if (this.source?.id !== source) {
+        void this.checkModels();
+        return;
+      }
       this.downloadError = reasonOf(error);
       this.drawModels();
     }

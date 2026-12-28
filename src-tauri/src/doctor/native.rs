@@ -139,7 +139,7 @@ pub(super) fn local_capability() -> Line {
     line(
         "local_model",
         Status::Warn,
-        "Fast local model: experimental read-only /locate requires local setup. Automatic locate and watch_and_click are unavailable.".into(),
+        "Fast local model: /locate requires local setup. /locate-click and /watch_and_click require separate opt-ins and approval.".into(),
         None,
     )
 }

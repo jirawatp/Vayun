@@ -115,24 +115,35 @@ impl Duplex {
         self.active.lock().unwrap().take().is_some()
     }
 
-    fn cut(&self) {
-        if let Some(stream) = self.active.lock().unwrap().as_ref() {
+    fn cut(active: &Option<Stream>) {
+        if let Some(stream) = active.as_ref() {
             // Invalidate audio already in the player's hands, and reclaim every queued slot before the next reply.
             stream.generation.fetch_add(1, Ordering::AcqRel);
             stream.speaker.clear();
         }
     }
 
+    #[cfg(test)]
     pub fn receive(&self, line: &str, send: SendLine) -> bool {
+        self.receive_current(line, send, &|| true)
+    }
+
+    pub(crate) fn receive_current(&self, line: &str, send: SendLine, current: &dyn Fn() -> bool) -> bool {
         if !line.contains("voice_") && !line.contains("live_voice") && self.active.lock().unwrap().is_none() {
             return false;
         }
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             return false;
         };
+        // Replacement invalidates the owner before taking this same lock.
+        // An old callback cannot consume the new microphone request, cut
+        // a newer reply or put old audio in the replacement's speaker.
+        let mut active = self.active.lock().unwrap();
+        if !current() {
+            return true;
+        }
         match value["type"].as_str() {
             Some("live_voice") => {
-                let mut active = self.active.lock().unwrap();
                 if value["on"] != true {
                     active.take();
                     if !value["reason"].as_str().unwrap_or_default().is_empty() {
@@ -142,7 +153,6 @@ impl Duplex {
                 false
             }
             Some("voice_ready") => {
-                let mut active = self.active.lock().unwrap();
                 if active.is_none() && self.requested.swap(false, Ordering::AcqRel) {
                     #[cfg(test)]
                     let device = self.test_device.lock().unwrap().unwrap_or(unavailable);
@@ -157,15 +167,15 @@ impl Duplex {
                 true
             }
             Some("stopped" | "failed" | "done") => {
-                self.cut();
+                Self::cut(&active);
                 false
             }
             Some("voice_cut") => {
-                self.cut();
+                Self::cut(&active);
                 true
             }
             Some("voice_audio") => {
-                if let Some(stream) = self.active.lock().unwrap().as_ref() {
+                if let Some(stream) = active.as_ref() {
                     let seq = stream.generation.load(Ordering::Acquire);
                     if let Some(data) = value["pcm"].as_str().filter(|s| s.len() <= 12800) {
                         if let Ok(bytes) = STANDARD.decode(data) {
@@ -233,6 +243,25 @@ mod tests {
     const ON: &str = r#"{"dir":"event","type":"voice_ready"}"#;
     const OFF: &str = r#"{"dir":"event","type":"live_voice","on":false}"#;
     const AUDIO: &str = r#"{"dir":"event","type":"voice_audio","pcm":"AQA="}"#;
+
+    #[test]
+    fn a_retired_session_cannot_consume_or_revoke_a_new_device_request() {
+        let device = Duplex::default();
+        let send: SendLine = Arc::new(|_| panic!("retired callback started the device"));
+        device.request();
+        for event in [ON, r#"{"type":"live_voice","on":false,"reason":"old"}"#] {
+            assert!(device.receive_current(event, send.clone(), &|| false));
+            assert!(device.requested.load(Ordering::Acquire));
+            assert!(device.active.lock().unwrap().is_none());
+        }
+        *device.active.lock().unwrap() = Some(Stream::default());
+        for event in [AUDIO, OFF, r#"{"type":"voice_cut"}"#] {
+            assert!(device.receive_current(event, send.clone(), &|| false));
+        }
+        let active = device.active.lock().unwrap();
+        let stream = active.as_ref().unwrap();
+        assert_eq!(stream.generation.load(Ordering::Acquire), 0);
+    }
 
     #[test]
     fn voice_snapshot_tracks_a_pending_request_a_fake_stream_and_revocation() {

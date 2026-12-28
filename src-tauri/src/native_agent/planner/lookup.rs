@@ -1,5 +1,5 @@
 //! Only the first text request of a fresh, consented local visual task can
-//! propose a terminal image lookup. This is not a desktop action.
+//! propose a terminal image lookup or a separate, bounded watch agreement.
 use super::*;
 use crate::native_agent::locator;
 
@@ -49,15 +49,33 @@ pub(super) fn prepare(body: Request) -> Result<Request, &'static str> {
         return Err(INVALID);
     };
     rules.push_str(EXTRA);
+    if locator::watch_enabled() {
+        rules.push_str(r#"
+Only for the exact pattern 'Repeatedly click "Save" in "Notes" up to 3 times for 10 seconds' or 'คลิก "Save" ซ้ำใน "Notes" ไม่เกิน 3 ครั้ง ภายใน 10 วินาที', you may propose {"watch_and_click":{"app":"Notes","target":"Save","max_clicks":3,"max_seconds":10}}. Copy every field literally from this goal. No coordinates or region. Never propose for an approval, credentials, or any other content. This ends planning. The user must separately approve the local search, capture and repeated clicks."#);
+    }
     Ok(Request::Lookup(body))
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Option<Turn> {
+    decode_with_watch(bytes, locator::watch_enabled())
+}
+
+fn decode_with_watch(bytes: &[u8], watch: bool) -> Option<Turn> {
     decode_with(bytes, |s| {
         if s.len() > 4096 {
             return None;
         }
         let response = parse_json(s.as_bytes())?;
+        if let Some(fields) = response.get("watch_and_click") {
+            if !watch
+                || response.as_object()?.len() != 1
+                || fields.as_object()?.len() != 4
+                || fields.get("region").is_some()
+            {
+                return None;
+            }
+            return locator::watch_fields(fields).map(Turn::Locate);
+        }
         let Some(search) = response.get("locate") else {
             return proposal_value(response, s.len(), valid_action);
         };
@@ -87,6 +105,15 @@ pub(super) fn bound(goal: &str, query: &locator::Request) -> bool {
     // the request. No case folding or normalization of model-authored text.
     let app = &query.app;
     let target = &query.description;
+    if let Some(limits) = query.watch {
+        // A model cannot invent or expand limits, supply pixels, or turn
+        // negated, quoted, or unrelated instructions into repeated input.
+        let (n, t) = (limits.clicks, limits.seconds);
+        return limits.region.is_none()
+            && app != target
+            && (goal == format!(r#"Repeatedly click "{target}" in "{app}" up to {n} times for {t} seconds"#)
+                || goal == format!(r#"คลิก "{target}" ซ้ำใน "{app}" ไม่เกิน {n} ครั้ง ภายใน {t} วินาที"#));
+    }
     let separate = |first: &str, second: &str| {
         phrase_end(goal, first).is_some_and(|end| phrase_end(&goal[end..], second).is_some())
     };
@@ -100,6 +127,34 @@ pub(super) fn bound(goal: &str, query: &locator::Request) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_proposal_needs_an_explicit_matching_goal_and_opt_in() {
+        let data = response(r#"{"watch_and_click":{"app":"Notes","target":"Save","max_clicks":3,"max_seconds":10}}"#);
+        assert!(decode_with_watch(&data, false).is_none());
+        let Some(Turn::Locate(q)) = decode_with_watch(&data, true) else {
+            panic!()
+        };
+        assert!(bound(
+            r#"Repeatedly click "Save" in "Notes" up to 3 times for 10 seconds"#,
+            &q
+        ));
+        assert!(bound(r#"คลิก "Save" ซ้ำใน "Notes" ไม่เกิน 3 ครั้ง ภายใน 10 วินาที"#, &q));
+        assert!(!bound(
+            r#"Repeatedly click "Save" in "Notes" up to 2 times for 10 seconds"#,
+            &q
+        ));
+        assert!(!bound("Find Save in Notes", &q));
+        assert!(!bound(
+            r#"Do not repeatedly click "Save" in "Notes" up to 3 times for 10 seconds"#,
+            &q
+        ));
+        assert!(decode_with_watch(
+            &response(r#"{"watch_and_click":{"app":"Notes","target":"Save"}}"#),
+            true
+        )
+        .is_none());
+    }
 
     fn response(json: &str) -> Vec<u8> {
         serde_json::to_vec(&json!({"choices":[{"finish_reason":"stop",

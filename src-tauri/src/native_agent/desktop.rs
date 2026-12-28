@@ -20,7 +20,7 @@ use driver::Driver;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(in crate::native_agent) use first::FirstWindow;
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(in crate::native_agent) use locator::{Candidate, Verified};
+pub(in crate::native_agent) use locator::{Candidate, Verified, Watch};
 #[cfg(windows)]
 use win32::{Foreground, Guard};
 

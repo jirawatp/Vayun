@@ -1357,6 +1357,16 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     if settings.private_mode || !settings.keep_history {
         core.history.restrict();
     }
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if before.voice_source != settings.voice_source
+        || before.language != settings.language
+        || before.private_mode != settings.private_mode
+        || before.voice_approvals != settings.voice_approvals
+        || before.voice_pictures != settings.voice_pictures
+        || (before.voice_on != settings.voice_on && settings.voice_on != Some(true))
+    {
+        core.agent.cancel_realtime_voice();
+    }
     // Revoke a local plan before a changed provider or scope can use
     // the previous consent. Credential revocation remains cloud-only.
     if before.model != settings.model || before.private_mode != settings.private_mode
@@ -1620,9 +1630,12 @@ async fn store_decision_key(
 
 /// Whether cloud voice can use this provider's key. Async, so a slow login shell never holds up the main thread.
 #[tauri::command]
-async fn voice_key(app: AppHandle, source: VoiceSource) -> voice_setup::VoiceKey {
+async fn voice_key(app: AppHandle, source: VoiceSource) -> Result<voice_setup::VoiceKey, String> {
+    if cfg!(all(windows, feature = "native-runtime")) && demo_from_env() {
+        return Err("Cloud voice is off in Demo mode.".into());
+    }
     let settings = app.state::<Core>().store.load();
-    voice_setup::key(source, &settings, &login_env::lookup, &SystemVault)
+    voice_setup::provider_key(source, &settings, &login_env::lookup, &SystemVault)
 }
 
 /// The voice selected by the person. Keys never select a voice.
@@ -1634,13 +1647,13 @@ async fn voice_in_use(app: AppHandle) -> VoiceSource {
 /// The cloud voice to turn on as the person opens the bar, if any. Check local speech model status outside the async runtime.
 #[tauri::command]
 async fn voice_on_open(app: AppHandle) -> Result<Option<VoiceSource>, String> {
-    if !voice_setup::CLOUD_AVAILABLE {
+    if cfg!(all(windows, feature = "native-runtime")) && demo_from_env() {
         return Ok(None);
     }
     let dir = bridge_dir(app.path().resource_dir().ok());
     tauri::async_runtime::spawn_blocking(move || {
         let settings = || app.state::<Core>().store.load();
-        voice_setup::on_open(settings, &login_env::lookup, &SystemVault, || voice_setup::cloud_models(&dir))
+        voice_setup::provider_on_open(&dir, settings, &login_env::lookup, &SystemVault)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1649,6 +1662,9 @@ async fn voice_on_open(app: AppHandle) -> Result<Option<VoiceSource>, String> {
 /// Keeps the voice the person picked, and with it the consent to use its key.
 #[tauri::command]
 fn choose_voice(app: AppHandle, core: tauri::State<'_, Core>, source: VoiceSource) -> Result<(), String> {
+    if source != VoiceSource::Dictation && !voice_setup::cloud_available(source) {
+        return Err(voice_setup::CLOUD_UNAVAILABLE.into());
+    }
     let settings = Settings { voice_source: Some(source), ..core.store.load() };
     keep_settings(app, core, settings)
 }
@@ -1656,6 +1672,9 @@ fn choose_voice(app: AppHandle, core: tauri::State<'_, Core>, source: VoiceSourc
 /// Keeps where the person left cloud voice's switch, for the next time they open the bar: on with `source`, or off.
 #[tauri::command]
 fn keep_voice_on(app: AppHandle, core: tauri::State<'_, Core>, source: Option<VoiceSource>) -> Result<(), String> {
+    if source.is_some_and(|s| !voice_setup::cloud_available(s)) {
+        return Err(voice_setup::CLOUD_UNAVAILABLE.into());
+    }
     let settings = core.store.load().with_voice_on(source)?;
     keep_settings(app, core, settings)
 }
@@ -1682,9 +1701,9 @@ fn keep_voice_pictures(
 
 /// Which speech models are missing. Check the model files off the async threads.
 #[tauri::command]
-async fn voice_models(app: AppHandle) -> Result<voice_setup::Models, String> {
+async fn voice_models(app: AppHandle, source: Option<VoiceSource>) -> Result<voice_setup::Models, String> {
     let dir = bridge_dir(app.path().resource_dir().ok());
-    tauri::async_runtime::spawn_blocking(move || voice_setup::models(&dir))
+    tauri::async_runtime::spawn_blocking(move || voice_setup::models_for(&dir, source))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -1692,13 +1711,13 @@ async fn voice_models(app: AppHandle) -> Result<voice_setup::Models, String> {
 /// Fetches the missing speech models, telling every window how far it is, and `null` when it ends. The bridge looks for
 /// them once, when it starts, so it starts again after.
 #[tauri::command]
-async fn download_voice_models(app: AppHandle) -> Result<(), String> {
+async fn download_voice_models(app: AppHandle, source: Option<VoiceSource>) -> Result<(), String> {
     static ONE_AT_A_TIME: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
     let _busy = ONE_AT_A_TIME.try_lock().map_err(|_| "The speech models are already downloading.")?;
     let dir = bridge_dir(app.path().resource_dir().ok());
     let teller = app.clone();
     let ended = tauri::async_runtime::spawn_blocking(move || {
-        voice_setup::download(&dir, |progress| {
+        voice_setup::download_for(&dir, source, |progress| {
             let _ = teller.emit("voice-models", progress);
         })
     })
@@ -3255,7 +3274,7 @@ pub fn run() {
         .expect("Vayun failed to start");
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod tests {
     #[test]
     fn only_its_own_menu_choice_hides_the_mascot() {

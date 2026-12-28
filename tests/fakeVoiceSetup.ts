@@ -12,6 +12,8 @@ export class FakeVoiceSetup implements VoiceSetupApi {
   missing: VoiceModels = { missingBytes: 135_013_862, problem: null };
   stored: [string, string][] = [];
   asked: string[] = [];
+  checkedModels: VoiceSource[] = [];
+  downloadedFor: VoiceSource[] = [];
   downloads = 0;
   broken = false;
   refuse: string | null = null;
@@ -38,12 +40,14 @@ export class FakeVoiceSetup implements VoiceSetupApi {
     this.stored.push([variable, key]);
     for (const found of Object.values(this.keys)) if (found.variables[0] === variable) found.state = "found";
   };
-  models = async (): Promise<VoiceModels> => {
+  models = async (source: VoiceSource): Promise<VoiceModels> => {
+    this.checkedModels.push(source);
     if (this.broken) throw new Error("the runtime did not answer");
     return this.missing;
   };
   watchDownload = (heard: (at: { done: number; total: number } | null) => void): void => void this.watchers.push(heard);
-  download = (): Promise<void> => {
+  download = (source: VoiceSource): Promise<void> => {
+    this.downloadedFor.push(source);
     this.downloads++;
     return new Promise((ok, bad) => (this.ended = { ok, bad }));
   };

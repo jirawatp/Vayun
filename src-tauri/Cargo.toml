@@ -30,6 +30,10 @@ mcp-launcher = []
 native-drive = []
 # Isolated Windows candidate. Keep the normal installer until all routes qualify.
 native-runtime = ["native-drive", "dep:vayun-realtime", "windows-sys/Win32_Networking_WinHttp"]
+# Optional unit-test partitions for low-memory Windows builders. Run both.
+# Neither feature alone affects production. With neither or both set, run all tests.
+qa-agent = []
+qa-shell = []
 # Only for the paced offline timing harness. Never enabled by the shipping build.
 mcp-profiler = ["mcp-launcher"]
 

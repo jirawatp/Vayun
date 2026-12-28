@@ -196,6 +196,16 @@ The worker drops the planner, keeps its original deadline and returns the
 result to the person. An explicit `/locate` request remains local from the
 start and is refused at MCP admission before the overlay can offer Retry.
 
+The separate [watch option](local-model.md#repeated-clicks-in-the-native-windows-build)
+binds a typed request or first-turn local proposal to one terminal task.
+Three confirmations cover local processing, capture and bounded input.
+The [worker](../src-tauri/src/native_agent/session/locator/watch.rs) reuses
+one mouse-capable driver and one verified checkpoint for that task.
+An [image reference](../native/vision/src/watch.rs) keeps the approved
+control or region fixed. Each fresh proposal requires another unchanged
+capture before a click. This route is off by default. A model has no
+authority to increase limits, supply a region or continue after approval.
+
 The native [implementation](../src-tauri/src/native_agent/locator.rs)
 uses the pinned local files and does not import a backend or send the
 frame to a provider. The [pointer](../native/vision/src/pointer.rs) and
@@ -225,7 +235,7 @@ and CPU measurements regressed, so this payload remains unqualified.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry tasks. Other local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
-| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Python session still talks to providers and applies the decisions. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only OpenAI conversations. The compatibility session still connects the other voice providers and handles spoken desktop requests. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
 ### What still requires Python on Windows
@@ -259,8 +269,9 @@ sequence for one window. The
 The isolated candidate also supports a checked `region_change` on foreground
 visual plans and the restricted background route below. Conditional local
 tools now include an optional [single verified click](local-model.md#single-verified-click-in-the-native-windows-build).
-Continuous watch-and-click, other background input types and the full
-general agent loop still require other paths.
+A separate opt-in enables bounded repeated foreground clicks. Broader
+background input and returning search results to a continuing planner
+still require other paths.
 
 Before switching that profile, check permission for every read and
 input, freshness of the target, interruption between steps, per-task
@@ -326,9 +337,14 @@ Each worker checks cancellation again before using a result.
 - The [offline transport checks](../qa/windows-runtime/migration-11.md)
   use synthetic frames. Live interoperability is unverified. OpenAI voice
   has an explicit library constructor that checks consent and budget before
-  credential resolution. The compatibility worker still owns the desktop
-  cloud voice activity loop, task binding, playback, session recovery,
-  other providers and live planning profiles beyond the text route.
+  credential resolution.
+- The [native Windows voice worker](../src-tauri/src/native_voice/cloud.rs)
+  links OpenAI Realtime to the existing Duplex microphone and speaker.
+  It uses Silero for speech boundaries and the shared hourly spending
+  ledger. An idle personal bar can request audio after the user selects
+  OpenAI. The task planner, screen sharing, spoken approvals and other
+  voice providers remain outside this worker. See [privacy](privacy.md#native-windows-development-package)
+  for consent, data transmission and costs.
 
 ### Local speech on Windows
 
@@ -486,8 +502,9 @@ bounded regular files into a temporary folder. See [cache handling](privacy.md#w
 A Windows checkout with a `.venv` now checks the interpreter path and
 standard package directories there. Even a broken virtual environment
 takes precedence over the bundle. This is a metadata check, not an
-import test. Other platforms retain the original setup. Cloud voice
-inference and live voice sessions still require the interpreter.
+import test. Other platforms retain the original setup. The Windows native build
+checks the Silero model separately for OpenAI audio. Local dictation
+and pause words still require the full local model set.
 
 In the Windows package, Rust checks the task provider and model, compares
 the installed provider list with the embedded list and handles an explicit

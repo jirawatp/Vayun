@@ -1,5 +1,6 @@
-//! Windows speech ABI 1 and voice-policy ABI 3. Instances are created,
-//! used and freed exclusively on the pause-word worker thread.
+//! Windows speech ABI 1, voice-policy ABI 3 and budget ABI 1. Speech
+//! instances are created, used and freed on the one worker that owns them.
+use super::cloud::{Activity, Detector};
 use super::{Recognizer, FRAME};
 use std::ffi::{c_void, CStr, OsString};
 use std::fs::{self, File, OpenOptions};
@@ -126,7 +127,9 @@ struct Installed {
     _files: Vec<File>,
 }
 
-fn installed(bridge: &Path) -> Option<Installed> {
+/// The packaged adapter, its two runtime libraries and the Silero model,
+/// held open against replacement while they are in use.
+fn vad_files(bridge: &Path) -> Option<(PathBuf, Vec<File>)> {
     if !cfg!(target_arch = "x86_64") {
         return None;
     }
@@ -134,20 +137,29 @@ fn installed(bridge: &Path) -> Option<Installed> {
     if !crate::speech_resources::installed(bridge) {
         return None;
     }
-    let folder = model(bridge, "VAYUN_VOICE_MODEL", ASR)?;
     let vad = model(bridge, "VAYUN_VAD_MODEL", VAD)?;
-    let mut files = check_models(&folder)?;
     let detector = pin(&vad)?;
     if detector.metadata().ok()?.len() > 16 * 1024 * 1024 {
         return None;
     }
-    files.push(detector);
-    files.push(pin(&bridge.join(ADAPTER))?);
+    Some((vad, vec![detector, pin(&bridge.join(ADAPTER))?]))
+}
+
+fn installed(bridge: &Path) -> Option<Installed> {
+    let (vad, mut files) = vad_files(bridge)?;
+    let folder = model(bridge, "VAYUN_VOICE_MODEL", ASR)?;
+    files.extend(check_models(&folder)?);
     Some(Installed {
         folder,
         vad,
         _files: files,
     })
+}
+
+/// Metadata and readable files only, like [`models_ready`]. A spoken cloud
+/// conversation needs the detector, not the local command recognizer.
+pub(super) fn vad_ready(bridge: &Path) -> bool {
+    vad_files(bridge).is_some()
 }
 
 /// Metadata and readable files only. Loading and hash/version checks
@@ -387,5 +399,209 @@ impl Recognizer for Speech {
             return Some(self.step(2, &[])? || hold);
         }
         Some(hold)
+    }
+}
+
+/// Silero alone: where an utterance starts and ends, and nothing about its
+/// words. Created, used and freed on one conversation's thread.
+pub(super) struct Vad {
+    listener: Handle,
+    feed: Feed,
+    free: Free,
+    speaking: bool,
+    _module: Module,
+}
+
+pub(super) fn open_vad(bridge: &Path) -> Option<Vad> {
+    let (vad, _files) = vad_files(bridge)?;
+    let dll = bridge.join(API);
+    let dll = dll.to_str()?.as_bytes();
+    let vad = vad.to_str()?.as_bytes();
+    let module = Module::load(&bridge.join(ADAPTER))?;
+    // SAFETY: ABI 1 listener. Resolve every export before allocating the
+    // handle. Both UTF-8 paths are borrowed for one call, which verifies the
+    // pinned runtime libraries and their version before it loads the model.
+    unsafe {
+        if module.symbol::<Version>(c"vayun_speech_abi")?() != 1 {
+            return None;
+        }
+        let listen: Listen = module.symbol(c"vayun_listener_new")?;
+        let feed: Feed = module.symbol(c"vayun_listener_feed")?;
+        let free: Free = module.symbol(c"vayun_listener_free")?;
+        let listener = listen(SILERO, dll.as_ptr(), dll.len(), vad.as_ptr(), vad.len());
+        if listener.is_null() {
+            return None;
+        }
+        Some(Vad {
+            listener,
+            feed,
+            free,
+            speaking: false,
+            _module: module,
+        })
+    }
+}
+
+impl Drop for Vad {
+    fn drop(&mut self) {
+        // SAFETY: one live handle, freed once and before its module.
+        unsafe { (self.free)(self.listener) };
+    }
+}
+
+impl Detector for Vad {
+    fn feed(&mut self, frame: &[u8; FRAME]) -> Option<Activity> {
+        let mut batch = Batch {
+            speech_s: 0.0,
+            speaking: 0,
+            voiced_now: 0,
+            continuation: 0,
+            count: 0,
+            events: null(),
+        };
+        // SAFETY: exclusive listener, exactly one 20 ms frame and one
+        // writable batch. A single block produces at most one edge.
+        let ok = unsafe { (self.feed)(self.listener, frame.as_ptr(), FRAME, END_BLOCKS, 0, &mut batch) };
+        if ok != 1 || batch.count > 1 || batch.speaking > 1 {
+            return None;
+        }
+        let before = std::mem::replace(&mut self.speaking, batch.speaking == 1);
+        if batch.count == 0 {
+            return match (before, self.speaking) {
+                (false, false) => Some(Activity::Quiet),
+                (true, true) => Some(Activity::Speech),
+                _ => None, // speech never changes without an edge
+            };
+        }
+        // SAFETY: the edge and its preroll belong to the listener until the
+        // next feed or free. Both are copied before this call returns.
+        let edge = unsafe { batch.events.as_ref()? };
+        match edge.kind {
+            1 if !before && self.speaking => {
+                let len = edge.size as usize;
+                if !(2 * FRAME..=15 * FRAME).contains(&len) || !len.is_multiple_of(FRAME) || edge.preroll.is_null() {
+                    return None;
+                }
+                // SAFETY: bounded listener-owned preroll, including this frame.
+                Some(Activity::Start(
+                    unsafe { std::slice::from_raw_parts(edge.preroll, len) }.to_vec(),
+                ))
+            }
+            2 if before && !self.speaking => Some(Activity::End),
+            _ => None,
+        }
+    }
+}
+
+type BudgetNew = unsafe extern "C" fn(*const u8, usize) -> Handle;
+type BudgetRead = unsafe extern "C" fn(Handle, f64, f64, *mut f64) -> f64;
+type BudgetAdd = unsafe extern "C" fn(Handle, f64, f64, f64) -> i32;
+
+/// The hourly spending file every voice on this computer shares
+/// (native/speech/src/budget.rs, ABI 1). Amounts and times only.
+pub(super) struct Ledger {
+    book: Handle,
+    read: BudgetRead,
+    add: BudgetAdd,
+    free: Free,
+    /// A charge that could not be recorded grants no further credit.
+    broken: bool,
+    _module: Module,
+}
+
+// SAFETY: the handle is plain data with no thread affinity (a path and a
+// list of amounts). Every call takes `&mut self`, which serializes them.
+unsafe impl Send for Ledger {}
+
+pub(super) fn open_ledger(bridge: &Path, file: &Path) -> Option<Ledger> {
+    local(bridge)?;
+    let file = file.to_str()?.as_bytes();
+    let module = Module::load(&bridge.join(ADAPTER))?;
+    // SAFETY: budget ABI 1. Resolve every export before allocating. The path
+    // is borrowed for one call, which refuses one that is not absolute.
+    unsafe {
+        if module.symbol::<Version>(c"vayun_budget_abi")?() != 1 {
+            return None;
+        }
+        let open: BudgetNew = module.symbol(c"vayun_budget_new")?;
+        let read: BudgetRead = module.symbol(c"vayun_budget_read")?;
+        let add: BudgetAdd = module.symbol(c"vayun_budget_add")?;
+        let free: Free = module.symbol(c"vayun_budget_free")?;
+        let book = open(file.as_ptr(), file.len());
+        if book.is_null() {
+            return None;
+        }
+        Some(Ledger {
+            book,
+            read,
+            add,
+            free,
+            broken: false,
+            _module: module,
+        })
+    }
+}
+
+/// Seconds since 1970 and since this computer started, as every writer of
+/// the file counts them.
+fn clock() -> Option<(f64, f64)> {
+    let wall = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs_f64();
+    // SAFETY: takes no argument and only reads the system's tick count.
+    let ticks = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    Some((wall, ticks as f64 / 1000.0))
+}
+
+impl Ledger {
+    /// The last hour's spend and its last charge, or None when unknown.
+    pub(super) fn hour(&mut self) -> Option<(f64, f64)> {
+        if self.broken {
+            return None;
+        }
+        let (wall, mono) = clock()?;
+        let mut last = f64::INFINITY;
+        // SAFETY: exclusive live handle and one writable, initialized output.
+        let spent = unsafe { (self.read)(self.book, wall, mono, &mut last) };
+        let known = |usd: f64| usd.is_finite() && usd >= 0.0;
+        (known(spent) && known(last)).then_some((spent, last))
+    }
+
+    pub(super) fn charge(&mut self, usd: f64) {
+        // SAFETY: exclusive live handle and plain numbers.
+        let kept = clock().is_some_and(|(wall, mono)| unsafe { (self.add)(self.book, wall, mono, usd) } == 1);
+        self.broken |= !kept;
+    }
+}
+
+impl Drop for Ledger {
+    fn drop(&mut self) {
+        // SAFETY: one live handle, freed once and before its module.
+        unsafe { (self.free)(self.book) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_without_the_packaged_speech_files_opens_no_detector_or_ledger() {
+        let folder = tempfile::tempdir().unwrap();
+        let bridge = folder.path();
+        assert!(!vad_ready(bridge) && !models_ready(bridge));
+        assert!(open_vad(bridge).is_none());
+        let file = bridge.join("spend.jsonl");
+        assert!(open_ledger(bridge, &file).is_none());
+        assert!(!file.exists());
+        assert!(!vad_ready(Path::new("relative")) && open_vad(Path::new("relative")).is_none());
+    }
+
+    #[test]
+    fn the_ledger_clock_counts_seconds_forward() {
+        let (first, second) = (clock().unwrap(), clock().unwrap());
+        assert!(first.0 > 1.0e9 && first.1 > 0.0);
+        assert!(second.1 >= first.1);
     }
 }
