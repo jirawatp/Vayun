@@ -39,8 +39,7 @@ def resources():
     # Reconstruct the mapping independently from the shipping resource lists.
     provider = "bridge/openskydive_bridge/providers.json"
     result = {provider: provider}
-    for group in ("licenses", "mcp-win", "screen-stream-win", "driver-win", "speech-libs-win",
-                  "speech-win", "vision-win"):
+    for group in ("licenses", "mcp-win", "speech-libs-win", "speech-win", "vision-win"):
         for source, dest in config(f"tauri.{group}.conf.json")["bundle"]["resources"].items():
             if dest in result or not source.startswith("../"):
                 raise ValueError("Duplicate resource or unexpected source")
@@ -51,7 +50,8 @@ def resources():
 class NativeRuntime(unittest.TestCase):
     def test_overlay_replaces_both_resource_maps(self):
         platform = merge(config("tauri.conf.json"), config("tauri.windows.conf.json"))
-        self.assertTrue(any(name.endswith(".py") for name in platform["bundle"]["resources"]))
+        provider = "bridge/openskydive_bridge/providers.json"
+        self.assertEqual(platform["bundle"]["resources"], {f"../{provider}": provider})
         bundle = merge(platform, config("tauri.native-runtime.conf.json"))["bundle"]
         self.assertIs(bundle["active"], False)
         self.assertEqual(bundle["resources"], [])
@@ -65,7 +65,7 @@ class NativeRuntime(unittest.TestCase):
     def test_exact_allowlist_and_no_interpreter_or_python_extensions(self):
         entries = SCRIPT.split("$Resources = [ordered]@{\n", 1)[1].split("\n}", 1)[0].splitlines()
         pairs = [re.fullmatch(r"    '([^']+)' = '([^']+)'", line).groups() for line in entries]
-        self.assertEqual(len(pairs), 16)
+        self.assertEqual(len(pairs), 9)
         self.assertEqual(dict(pairs), resources())
         for dest, source in pairs:
             for path in (dest, source):

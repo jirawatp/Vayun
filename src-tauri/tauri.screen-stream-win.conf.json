@@ -1,7 +1,0 @@
-{
-  "bundle": {
-    "resources": {
-      "../build/native/screen-stream-win/vayun-screen-stream.exe": "bridge/screen-stream-win/vayun-screen-stream.exe"
-    }
-  }
-}
