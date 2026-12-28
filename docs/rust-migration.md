@@ -23,6 +23,9 @@ separate Windows development package. The release installer still carries the
 compatibility runtime. The [native package report](../qa/windows-runtime/native-package.md)
 tracks the two independently. The [03 and 04 measurements](../qa/windows-runtime/surface-04.md)
 include separate cold and warm results and the process-count failures.
+The [04 and 05 comparison](../qa/windows-runtime/surface-05.md) covers
+checked Handoff, directed gestures, prompt expiry and additional
+process-count evidence. The installation gate remains closed.
 
 After staging the ordinary Windows release inputs and WebView distribution,
 `bridge/.venv/Scripts/python.exe -B scripts/test_windows.py native-stage`

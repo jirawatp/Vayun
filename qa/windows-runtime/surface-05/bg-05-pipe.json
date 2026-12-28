@@ -1,0 +1,130 @@
+{
+  "variant": "rust",
+  "process_create_ms": 26026.3939,
+  "pipe_only": true,
+  "job_at_spawn": [
+    4,
+    2,
+    0
+  ],
+  "notifications": {
+    "harness_started": 1,
+    "worker_started": 1,
+    "worker_exit": 1,
+    "other_started": 2,
+    "other_exit": 2,
+    "other_abnormal": 0,
+    "other_paired": 2,
+    "active_limit": 0
+  },
+  "trace": "background_drive_global_click",
+  "denied": 31,
+  "executed": 0,
+  "ready_ms": 26048.1306,
+  "launch_through_first_denial_ms": 26048.9874,
+  "drive_ms": 0.3292,
+  "cold_denial_ms": 0.2268,
+  "warm_denial_ms": {
+    "samples": [
+      0.1801,
+      0.1026,
+      0.0849,
+      0.0688,
+      0.1008,
+      0.0839,
+      0.0733,
+      0.0534,
+      0.0847,
+      0.0975,
+      0.0837,
+      0.0913,
+      0.0899,
+      0.1416,
+      0.1263,
+      0.0966,
+      0.1013,
+      0.1215,
+      0.0958,
+      0.1137,
+      0.0976,
+      0.1002,
+      0.1035,
+      0.1142,
+      0.1066,
+      0.1109,
+      0.0814,
+      0.0792,
+      0.1053,
+      0.0949
+    ],
+    "median": 0.09755,
+    "p95": 0.1416
+  },
+  "warm_batch_ms": 3.9971,
+  "finish_ms": 2.1771,
+  "close_ms": 324.2912,
+  "snapshots": {
+    "cold": {
+      "processes": 1,
+      "threads": 5,
+      "handles": 127,
+      "cpu_ms": 15.625,
+      "private": 1789952,
+      "ws": 9715712,
+      "peak_ws_sum": 9715712,
+      "peak_commit_sum": 1810432,
+      "read_bytes": 629,
+      "write_bytes": 316,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 0
+    },
+    "warm": {
+      "processes": 1,
+      "threads": 5,
+      "handles": 127,
+      "cpu_ms": 15.625,
+      "private": 1789952,
+      "ws": 9719808,
+      "peak_ws_sum": 9719808,
+      "peak_commit_sum": 1810432,
+      "read_bytes": 3830,
+      "write_bytes": 6547,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 0
+    }
+  },
+  "cpu_ms": {
+    "cold": 15.625,
+    "warm": 0.0
+  },
+  "leftover_processes": 0,
+  "process_check": "failed",
+  "unexpected_launches": {
+    "cold": {
+      "total": 4,
+      "active": 2,
+      "expected": 2,
+      "terminated": 0
+    },
+    "warm": {
+      "total": 4,
+      "active": 2,
+      "expected": 2,
+      "terminated": 0
+    },
+    "closed": {
+      "total": 4,
+      "active": 1,
+      "expected": 2,
+      "terminated": 0
+    }
+  }
+}
