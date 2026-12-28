@@ -66,7 +66,8 @@ restart each other.
 - A window that hides itself from captures gets no picture and no pointer
   input. A cloaked window gives no picture.
 - A window that moved or changed its size during a gesture stops it. C#
-  followed the window.
+  followed the window. A window with another scale than in its picture gets no
+  pointer input either.
 - Every point of a drag must be on a display, and the pointer must not be
   confined by another program.
 - A native password field gets no text and no paste. Password fields that a

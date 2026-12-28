@@ -72,7 +72,7 @@ anyway: `a_session_for_pixels_only_is_offered_less_and_says_so`,
 | A field that may hide its text: the question says so, a paste is refused | [`session/reach.rs`](../../src-tauri/src/native_agent/session/reach.rs), [`win32.rs`](../../src-tauri/src/native_agent/desktop/win32.rs) | `text_for_an_unknown_field_says_so_with_visible_pixels_only` |
 | Stop when another window is on top | [`win32.rs`](../../src-tauri/src/native_agent/desktop/win32.rs) | `only_this_process_may_overlap_the_window`, `a_window_that_changes_while_the_question_is_open_gets_no_input` |
 | Stop when the picture is older than 15 seconds | [`protocol.rs`](../../src-tauri/src/native_agent/desktop/protocol.rs) | `only_validated_window_pixels_can_authorize_input` |
-| Stop when the focus, the place, the size or the displays changed | [`input/eyes.rs`](../../src-tauri/src/desktop_driver/input/eyes.rs) | `a_changed_or_blocked_place_gets_no_pointer_input`, `a_changed_or_blocked_field_gets_nothing`, `typing_stops_when_the_field_changes` |
+| Stop when the focus, the place, the size, the scale or the displays changed | [`input/eyes.rs`](../../src-tauri/src/desktop_driver/input/eyes.rs) | `a_changed_or_blocked_place_gets_no_pointer_input`, `a_changed_or_blocked_field_gets_nothing`, `typing_stops_when_the_field_changes` |
 | Stop when a line of text is there twice or lies in another | [`visual.rs`](../../src-tauri/src/native_agent/desktop/visual.rs) | `labels_are_untrusted_and_never_create_driver_segments` |
 | Stop at windows that refuse pictures, a locked screen and secure prompts | [`capture/mod.rs`](../../src-tauri/src/desktop_driver/capture/mod.rs) | `a_window_that_cannot_be_pictured_gives_a_reply_and_no_pixels`, `a_changed_or_locked_desktop_ends_the_capture` |
 | A change of the setting ends the running worker | [`scope_epoch.rs`](../../src-tauri/src/app/scope_epoch.rs) | `visible_pixels_only_revokes_every_worker_in_both_directions` |
@@ -104,10 +104,11 @@ They hold for every worker of this build, with and without the setting.
 | A waiting choice is void after a change of model, permission or window | [`vision.rs`](../../src-tauri/src/remote/vision.rs), [`plan/choice.rs`](../../src-tauri/src/mcp_native/plan/choice.rs) | `the_same_socket_may_claim_a_fresh_frame_once_and_settings_cancel_the_ticket`, `vision_requires_the_same_window_and_png_before_sharing_and_before_input` |
 | Private mode sends no decision request | [`status.rs`](../../src-tauri/src/remote/status.rs) | `only_an_enabled_external_adviser_may_check_an_observed_label_once` |
 
-Two rows were not true before this work. The picture for a decision stayed
+Three rules did not hold before this work. The picture for a decision stayed
 in memory for up to 3 seconds after its client had gone. A picture that
 waited for the end of a sentence stayed as long as the sentence, also when it
-was already too old to be used.
+was already too old to be used. And a changed scale alone did not stop a
+click, a drag or a scroll in the window in front, only in a covered one.
 
 ## The cases the guide asks for
 
@@ -134,6 +135,9 @@ with counts of pictures and requests. That was not measured.
   the visual choice came from the test itself.
 - **The app around it.** The test answers the questions in place of the bar and
   hands messages from the MCP connection to the task worker in place of `app.rs`.
+- **The place.** The whole-path tests run on the virtual display of Wine alone,
+  because they move the real pointer. Anywhere else they return at once and
+  count as passed, so a green run on Windows says nothing about them.
 - **UI Automation.** Wine lacks it, so no test shows what a real program would
   have noticed. The door and the failing adapter are before that call.
 
@@ -147,6 +151,7 @@ with counts of pictures and requests. That was not measured.
    repeat one read. Expected: now it is on.
 2. Click into a password field of a browser and let a task type. Expected: the
    question says that Vayun cannot tell whether the field hides its text.
-3. Move the app to a display with another scale while a question is open, then
-   allow the click. Expected: no click, and Vayun asks for a new look.
+3. Change the scale of the display in the Windows settings while a question for
+   a click is open, then allow it. Repeat it by moving the app to a display with
+   another scale. Expected: no click both times, and Vayun looks again or stops.
 4. Start a Background task. Expected: a reason that names the setting, and no question.

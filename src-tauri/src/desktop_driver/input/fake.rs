@@ -18,6 +18,7 @@ pub(super) struct Window {
     pub(super) shown: bool,
     pub(super) enabled: bool,
     pub(super) rect: Rect,
+    pub(super) dpi: u32,
     pub(super) protected: bool,
     pub(super) password: bool,
 }
@@ -200,6 +201,9 @@ impl System for Fake {
     }
     fn rect(&self, window: Hwnd) -> Option<Rect> {
         self.read(window, |w| w.rect)
+    }
+    fn dpi(&self, window: Hwnd) -> u32 {
+        self.read(window, |w| w.dpi).unwrap_or(0)
     }
     fn protected(&self, window: Hwnd) -> bool {
         self.read(window, |w| w.protected).unwrap_or(true)

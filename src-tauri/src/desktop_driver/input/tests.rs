@@ -98,6 +98,7 @@ impl Desk {
             rect,
             protected: false,
             password: false,
+            dpi: 96,
         };
         {
             let mut state = input.state();
@@ -274,6 +275,7 @@ type Change = (&'static str, fn(&World), Code);
 
 /// Everything that can be wrong with the place of a pointer input.
 const NOT_THERE: &[Change] = &[
+    ("no scale", |w| edit(w, WINDOW, |w| w.dpi = 0), Code::InputUnavailable),
     ("shift", |w| w.input.state().held.push(16), Code::InputUnavailable),
     ("right win", |w| w.input.state().held.push(92), Code::InputUnavailable),
     ("left button", |w| w.input.state().held.push(1), Code::InputUnavailable),
@@ -361,6 +363,8 @@ const CHANGED: &[Change] = &[
         Code::InputUnavailable,
     ),
     ("displays", |w| displays(w, 1920, 1200), Code::InputUnavailable),
+    // Its frame can stay the same while everything in it moves.
+    ("scale", |w| edit(w, WINDOW, |w| w.dpi = 144), Code::InputUnavailable),
     ("ended", |w| w.directory.destroy(WINDOW), Code::StaleTarget),
     (
         "observer",
