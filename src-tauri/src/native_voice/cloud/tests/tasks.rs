@@ -750,3 +750,27 @@ fn news_of_the_task_that_did_not_fit_holds_it_and_ends_voice() {
     assert_eq!(work.rig.off()["reason"], CUT_OFF);
     work.stays_held(Some(Holder::Voice));
 }
+
+#[test]
+fn the_end_of_the_app_waits_for_the_bill_and_not_for_a_connection_that_hangs() {
+    let stage = Stage::default();
+    let mut work = Work::running(stage.clone(), Shares::default());
+    let rooms = work.rig.backend.rooms.clone();
+    work.rig.connected();
+    work.says(SPEECH);
+    work.rig.sent("response.create", 1);
+    stage.server.lock().unwrap().jammed = true;
+    work.rig.send(pcm(START));
+    work.rig.send(pcm(LONG));
+    eventually("nothing was sent", || stage.server.lock().unwrap().stuck);
+    drop(work);
+    let began = Instant::now();
+    assert!(!settled(&rooms, Duration::from_millis(50)));
+    assert!(began.elapsed() < WAIT, "it waited for the network");
+    assert!(stage.charges.lock().unwrap().is_empty());
+    stage.server.lock().unwrap().jammed = false;
+    assert!(settled(&rooms, WAIT));
+    // The one reply that was asked for and never came.
+    assert_eq!(*stage.charges.lock().unwrap(), [0.05]);
+    assert!(settled(&rooms, Duration::ZERO), "with nothing open there is no wait");
+}

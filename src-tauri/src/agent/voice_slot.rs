@@ -10,6 +10,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 type Emit = Box<dyn Fn(String) + Send + Sync>;
 type Exit = Box<dyn FnOnce() + Send>;
@@ -25,6 +26,9 @@ const BUSY: &str = "Finish or stop the current task, then turn Cloud voice on.";
 const ORIGIN: &str = "Turn Cloud voice on from the bar on this computer.";
 const NOT_VOICE: &str =
     "Choose Gemini, OpenAI, OpenRouter or Qwen audio only outside Private mode, then turn Cloud voice on.";
+
+/// The longest that the end of the app waits for voice.
+const EXIT_WAIT: Duration = Duration::from_secs(1);
 
 /// The whole switch of the tray. It names no provider, so nothing of it can
 /// open a connection.
@@ -540,6 +544,16 @@ impl Agent {
         if self.voice.tell(line).is_some_and(|sent| sent.is_err()) {
             self.lose_voice();
         }
+    }
+
+    /// The app is about to exit. The task ends first, so that it does nothing
+    /// more while what the conversation cost is booked.
+    pub(crate) fn end_voice_at_exit(&self) {
+        let _none_starts = self.admission.lock().unwrap();
+        self.replace(false);
+        self.voice.retire();
+        self.duplex.stop();
+        crate::native_voice::cloud::settle(EXIT_WAIT);
     }
 
     /// The person changed something voice depends on: it does not come back

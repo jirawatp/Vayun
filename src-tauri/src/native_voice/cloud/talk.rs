@@ -393,8 +393,10 @@ impl<'a, S: Studio> Talk<'a, S> {
         }
         let id = opening.id;
         self.tally = Tally::default();
-        let Line { inbox, cancels, .. } = self.line;
-        match Wire::open(self.studio, inbox, cancels, opening, self.shares) {
+        let Line {
+            inbox, cancels, rooms, ..
+        } = self.line;
+        match Wire::open(self.studio, inbox, cancels, rooms, opening, self.shares) {
             Some(wire) => self.wires.push(wire),
             None => return Some(Next::Failed(id)),
         }

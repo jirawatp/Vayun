@@ -56,7 +56,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use talk::{Asked, Line, Studio};
 use vayun_speech::budget::Ledger;
 use vayun_voice_session::{self as session, strings, Ear, Unreached};
@@ -380,6 +380,26 @@ impl Studio for Local {
     }
 }
 
+/// The conversations of this app.
+static ROOMS: LazyLock<Arc<Rooms>> = LazyLock::new(Arc::default);
+
+/// For the end of the app, once every conversation was ended: until what the connections cost is booked, and no longer
+/// than `most`. False when one still hangs in a system call. Its last replies then count for nothing.
+pub(crate) fn settle(most: Duration) -> bool {
+    settled(&ROOMS, most)
+}
+
+fn settled(rooms: &Rooms, most: Duration) -> bool {
+    let began = Instant::now();
+    while !rooms.settled() {
+        if began.elapsed() >= most {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
+}
+
 // --- the worker ----------------------------------------------------------------------------------------------------
 
 /// The worker for one opted-in person. `bridge` is the packaged bridge folder, `language` the tag picked in Settings and
@@ -394,7 +414,6 @@ pub(crate) fn open(
     emit: impl Fn(String) + Send + Sync + 'static,
     on_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<(Box<dyn AgentBackend>, VoiceFeed)> {
-    static ROOMS: LazyLock<Arc<Rooms>> = LazyLock::new(Arc::default);
     let studio = Local {
         bridge,
         provider,

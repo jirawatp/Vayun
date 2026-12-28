@@ -1,6 +1,7 @@
 //! One connection to the voice service on a thread of its own, the only one that waits for the network. It does what the
 //! conversation asks in that order, tells it all that comes back, and closes the books at its end: every dollar becomes
 //! one `Usage` event, or one charge once the conversation no longer reads.
+use super::director::Rooms;
 use super::inbox::{Inbox, News};
 use super::talk::{left, Studio};
 use crate::native_voice::bar::Shares;
@@ -94,6 +95,7 @@ impl Wire {
         studio: &Arc<S>,
         inbox: &Inbox,
         cancels: &Cancels,
+        rooms: &Arc<Rooms>,
         opening: Opening,
         shares: Shares,
     ) -> Option<Self> {
@@ -112,7 +114,7 @@ impl Wire {
             cancel: wire.cancel.clone(),
             unsent: wire.unsent.clone(),
         };
-        let done = Done(wire.done.clone());
+        let done = (rooms.bill(), Done(wire.done.clone()));
         let run = move || {
             let _done = done;
             line.run(&opening, shares, &work);

@@ -24,6 +24,8 @@ const LOOK: Duration = Duration::from_millis(100);
 pub(super) struct Rooms {
     running: AtomicUsize,
     newest: AtomicU64,
+    /// Connections whose cost is not all booked yet. One can outlive its conversation while the system keeps it.
+    unpaid: AtomicUsize,
 }
 
 impl Rooms {
@@ -39,9 +41,28 @@ impl Rooms {
         self.newest.load(Ordering::Acquire) == id
     }
 
+    /// Held by a connection from before it opens until its last charge.
+    pub(super) fn bill(self: &Arc<Self>) -> Bill {
+        self.unpaid.fetch_add(1, Ordering::AcqRel);
+        Bill(self.clone())
+    }
+
+    /// Nothing that was spent is still to be booked. A conversation's own connections are counted while it runs.
+    pub(super) fn settled(&self) -> bool {
+        self.running.load(Ordering::Acquire) == 0 && self.unpaid.load(Ordering::Acquire) == 0
+    }
+
     #[cfg(test)]
     pub(super) fn count(&self) -> usize {
         self.running.load(Ordering::Acquire)
+    }
+}
+
+pub(super) struct Bill(Arc<Rooms>);
+
+impl Drop for Bill {
+    fn drop(&mut self) {
+        self.0.unpaid.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

@@ -4,7 +4,6 @@ use super::super::{Running, Sink};
 use super::*;
 use serde_json::json;
 use std::sync::mpsc;
-use std::time::Duration;
 
 const ON: &str = r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"}"#;
 const OFF: &str = r#"{"dir":"command","type":"set_live_voice","on":false,"why":"switch"}"#;
@@ -310,6 +309,24 @@ fn a_voice_that_controls_tasks_stays_on_and_hears_the_task() {
     bench.agent.send(r#"{"dir":"command","type":"stop","task":"one"}"#);
     assert_eq!(bench.next()["type"], "stopped");
     assert!(bench.heard.try_recv().is_err());
+}
+
+#[test]
+fn the_end_of_the_app_ends_the_task_and_the_conversation_and_asks_nobody() {
+    let bench = bench(true);
+    let talk = bench.talk();
+    bench.drive("one");
+    let task = bench.worker();
+    bench.agent.end_voice_at_exit();
+    assert!(task.task().is_none() && !task.running(), "the task went on");
+    let told = |commands: &mpsc::Receiver<Value>| matches!(commands.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(told(&talk.commands), "its worker is still there");
+    assert!(!bench.agent.voice.is_up() && !bench.agent.duplex.requested_or_active());
+    // What either of them still says is for nobody.
+    (talk.emit)(TALKING.to_owned());
+    talk.exit.unwrap()();
+    std::thread::sleep(Duration::from_millis(30));
+    bench.quiet();
 }
 
 #[test]
