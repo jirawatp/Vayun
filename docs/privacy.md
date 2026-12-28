@@ -212,9 +212,9 @@ can capture a covered window. A silent MCP client can receive approved images
 or OCR. A local Background task can send an approved image to Ollama or LM
 Studio, whose server may retain or forward it. The two routes have distinct
 permissions. MCP accepts left, right and double left clicks, anchored
-scrolls and drags within the named window. The local planner accepts
-a single left click by default. An additional opt-in lets it also propose
-the other listed gestures. Each gesture requires a new prompt. The driver may
+scrolls and drags within the named window. The local planner accepts the
+same gestures. Both follow the saved Background input preference. Each
+gesture requires a new prompt. The driver may
 send a local pointer position and display a temporary takeover panel
 during a drag. Rust checks the enabled client area, process, window
 class and geometry of each recipient in memory using Win32. Two local
@@ -223,8 +223,7 @@ is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
 
-An optional multi-edit profile on the local bar or on Handoff allows
-up to three different edits, each with its own approval and new images.
+The local bar and Handoff allow up to three different edits per task, each with its own approval and new images.
 It keeps temporary fingerprints of proposed edits in task memory to
 prevent repeats. Images may reveal what was typed.
 
@@ -232,14 +231,14 @@ The separate [background Handoff](rust-migration.md#background-handoff-on-window
 experiment lets a keyless Ollama or LM Studio model plan a new MCP task.
 The local service can receive the goal, recent actions and the latest
 approved image, including text in a covered window. It may retain or
-forward them. The optional editor removes the input value, key and raw
+forward them. The editor removes the input value, key and raw
 receipt from the recent action history. Images and the summary can still
 reveal them. The requesting MCP client receives the resulting summary.
 Model, image and input questions stay in Vayun. The client gets no image,
 local question, saved notes or form answer through this route. No new
 file or network destination is required.
 
-The optional background editor profile for silent MCP Drive checks
+The background editor for silent MCP Drive checks
 whether a standard text field already has focus during an approved
 image read. Its local checks include the focused control and parent
 windows, process and thread identifiers, the foreground focus, cursor,
@@ -251,9 +250,9 @@ Windows messages. The client receives dispatch status and whether
 the local verification image changed. It needs separate permission
 to read the window again. These checks add no file or network destination.
 
-The optional [local Background editor](rust-migration.md#local-background-editor-on-windows)
+The [local Background editor](rust-migration.md#local-background-editor-on-windows)
 is separate from the MCP editor. It requires a new local task and local
-approval for model access, for each image and for the single edit.
+approval for model access, for each image and for each edit.
 The model can see the request and images, including text that appears
 after an edit. The server may retain or forward them. The recent action
 history sent to that server omits the proposed input value, key and

@@ -1,6 +1,7 @@
 //! The bar's Background mode is Act with an explicit background flag.
-//! Direct control input is a separate Windows preference. Require both,
-//! in addition to the runtime opt-ins checked by the overlay dispatcher.
+//! Direct control input is a separate Windows preference. Require both.
+//! A launcher can take gestures, edits or repeated edits out one by one.
+use super::super::background_part;
 use super::{Invocation, Path, Settings, Value};
 use crate::native_agent::{self, background_drive, reply};
 use crate::settings::OverlayMode;
@@ -21,14 +22,14 @@ pub(super) fn select(
         fake,
         live,
         bar_flag(
-            std::env::var_os("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
-            std::env::var_os("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").as_deref(),
-            std::env::var_os("VAYUN_BACKGROUND_MULTI_EDIT").as_deref(),
+            background_part("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
+            background_part("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").as_deref(),
+            background_part("VAYUN_BACKGROUND_MULTI_EDIT").as_deref(),
         ),
     )
 }
 
-// Separate local opt-in. The MCP editor flag is deliberately not read
+// Separate from Drive. The MCP editor flag is deliberately not read
 // here and a request cannot provide a profile or elevate its capabilities.
 fn bar_flag(
     gestures: Option<&std::ffi::OsStr>,

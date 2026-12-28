@@ -132,8 +132,8 @@ In this package the following restrictions apply.
   independent. Cloud Handoff remains experimental.
 - A saved background preference permits reads over an otherwise eligible
   silent MCP connection. `VAYUN_NATIVE_BACKGROUND_READ=0` disables that
-  route. [Directed input](#directed-background-input-on-windows) requires
-  an independent opt-in.
+  route. [Directed input](#directed-background-input-on-windows) follows
+  the same preference and can be taken out part by part.
 - A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to one approved
   foreground image and one text reply. It must match the selected Private app
   and the selected keyless local server. A tree, additional action, unrelated
@@ -968,11 +968,22 @@ and Act keep their own policies.
 
 ### Directed background input on Windows
 
-Only the isolated `native-runtime` build has this experimental path.
-Enable the saved Windows background input preference, keep pause on input
-on and set `VAYUN_NATIVE_BACKGROUND_INPUT=1`. Leave
-`VAYUN_NATIVE_BACKGROUND_READ` unset. Its explicit read-only or disabled
-selection takes precedence. The installer defaults have not changed.
+Only the isolated `native-runtime` build has this path. Turn on the saved
+Windows background input preference and keep pause on input on. Gestures
+and edits then belong to the normal background profile. Every one still
+has its own question. Set one of these on the desktop process to `0` to
+take that part out.
+
+| Variable | What `0` removes |
+| --- | --- |
+| `VAYUN_NATIVE_BACKGROUND_INPUT` | All background input. MCP Drive keeps its reads. |
+| `VAYUN_NATIVE_BACKGROUND_EDITOR` | Typing and editing keys for MCP Drive. |
+| `VAYUN_NATIVE_BACKGROUND_GESTURES` | For the bar, everything but one left click. |
+| `VAYUN_NATIVE_BACKGROUND_BAR_EDITOR` | Typing and editing keys for the bar. |
+| `VAYUN_BACKGROUND_MULTI_EDIT` | The second and third edit in one bar task. |
+
+Leave `VAYUN_NATIVE_BACKGROUND_READ` unset. Its explicit read-only or
+disabled selection takes precedence.
 
 - MCP requires a fresh silent Drive. Request an image of one named window,
   then request one left click, right click, double left click, anchored
@@ -987,10 +998,8 @@ selection takes precedence. The installer defaults have not changed.
   that image. The worker pins window identity across the task. There is
   no batch, recap, note sharing, voice, steering or remote start. The
   next step after input is a separate approval to verify by image.
-  Set `VAYUN_NATIVE_BACKGROUND_GESTURES=1` to also allow the local
-  planner to propose a right or double click, scroll or drag within
-  that image. These settings alone cannot enable background keyboard
-  messages. The local editor requires a separate explicit selection.
+  The local planner can also propose a right or double click, scroll or
+  drag within that image and the edits described below.
 
 Each read and gesture needs separate approval. The client checks the
 window, geometry, image digest, human input and fresh capture ID. It uses
@@ -1013,7 +1022,9 @@ ends the attempt. The pointer route has no keyboard input, activation,
 held-drag session or global fallback. Protocol 6 keyboard requests can
 prepare a different editor before sending input.
 
-For a separate MCP experiment, also set `VAYUN_NATIVE_BACKGROUND_EDITOR=1`.
+A window without a verified route takes no background input. Vayun says so,
+sends nothing and keeps the Drive task. It never uses global input instead.
+
 An approved image read can identify one focused Unicode Edit, RichEdit20W
 or RichEdit50W child in the same process and thread. Some apps clear
 focus in the background, which prevents edits. A text-only observation,
@@ -1039,8 +1050,8 @@ In the isolated `native-runtime` package, start a new authenticated MCP
 task model. Keep voice, early start and Private mode off. Use the saved
 background input preference, pause on input and the directed background
 settings above. Enable local visual Handoff with
-`VAYUN_NATIVE_HANDOFF_VISUAL=1`. On the desktop process, also select one
-of the following values for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
+`VAYUN_NATIVE_HANDOFF_VISUAL=1`. The profile is `multi-editor` unless the
+desktop process selects another value for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
 
 | Value | Proposals after a separately approved image |
 | --- | --- |
@@ -1048,7 +1059,7 @@ of the following values for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
 | `editor` | The same gestures and at most one edit of an already focused text box per task. |
 | `multi-editor` | The same gestures and up to three distinct edits with independent approvals and fresh images. |
 
-An absent or unrecognized value disables this path. Selecting Background
+An unrecognized value disables this path. Selecting Background
 on the bar is independent. The Drive and bar editor switches cannot grant
 editor permission to Handoff. Keep `VAYUN_NATIVE_BACKGROUND_READ` unset.
 The client cannot select a profile, pass a background flag to override
@@ -1070,20 +1081,17 @@ windows still requires a separate controlled check.
 
 ### Local Background editor on Windows
 
-The local Agent has its own opt-in. Start the isolated desktop with
-the Background bar and gesture settings above plus
-`VAYUN_NATIVE_BACKGROUND_BAR_EDITOR=1`. No MCP editor option is needed.
-Conversely, that local setting never grants MCP access to an editor.
-The default Background bar still offers one left click at a time.
+The Background bar can propose edits with the settings above. The bar
+and MCP Drive have separate variables, so taking edits out of one keeps
+them in the other.
 
-The local bar allows up to three edits only when the existing bar
-editor and `VAYUN_BACKGROUND_MULTI_EDIT=1` are both enabled. Handoff
-has its own `multi-editor` choice. These profiles reject repeated edits
+The local bar and Handoff allow up to three edits per task. These
+profiles reject repeated edits
 even after they leave the model history. Typed text must be part of the
 literal goal and key names must be canonical. A fresh approved image is
 required between edits. A revoked proposal ends further editing.
 
-The ordinary editor allows **one edit per task** subject to the
+With `VAYUN_BACKGROUND_MULTI_EDIT=0` the bar allows **one edit per task** subject to the
 same bounds and Windows checks as MCP. It must request an image first.
 The read prompt explains the local focus and masking checks. The
 edit gets a separate local prompt showing the proposed action and
@@ -1097,8 +1105,8 @@ driver receipt are removed there. Both the task and images can contain
 sensitive text. Only the selected local Ollama or LM Studio endpoint
 receives them. No previous task, notes, stream, custom endpoint,
 remote caller, voice, Private mode or checked batch can join this
-profile. Disable the bar editor by removing its flag and restarting
-the isolated desktop.
+profile. Disable the bar editor by setting its variable to `0` and
+restarting the isolated desktop.
 
 A separate local capture checks for a visible change after dispatch.
 The driver can acknowledge dispatch without confirming the effect of

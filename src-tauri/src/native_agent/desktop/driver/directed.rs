@@ -17,8 +17,10 @@ use crate::native_agent::input_monitor;
 use gesture::Gesture;
 
 const NO_EDITOR: &str =
-    "An approved image of a background window with a focused, writable native text box is required.";
-const DENIED: &str = "No verified background input route for this window. No input was sent.";
+    "Typing in the background needs a window image and a standard Windows text box that already has the focus. Many apps have none. Use the app in front instead. No input was sent.";
+// Never escalate to global input. Say what the person or the client can do.
+const DENIED: &str =
+    "This window has no verified way to take input in the background. Use it yourself, or turn Background input off and use it in front. No input was sent.";
 
 pub(super) fn contract(hello: &Value) -> Option<&'static str> {
     let capabilities = hello["capabilities"].as_array()?;

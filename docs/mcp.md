@@ -139,7 +139,8 @@ keep one line of up to 200 units. `key` takes one key or one chord with `ctrl`, 
 including `Escape` and `F1` to `F24`. The question names a shortcut that closes, sends, deletes or leaves
 the window, and any other shortcut that is not known to be harmless. Ctrl+Alt+Delete is always refused.
 Escape goes to the app for that one approved step, and your Esc Esc stop works again right after it.
-No text goes into a field that hides it, such as a password.
+No text goes into a field that Windows reports as a password field. An app that hides this from
+Windows can still get it, so never send a password as `type` text.
 
 Existing clients can still send a single supported SDK call with literal arguments in `code`,
 such as `computer.app("Notes").element(7).click()`. Rust validates both formats before
@@ -248,8 +249,8 @@ visual Handoff always asks in Vayun. Use Drive if you want the calling
 agent to plan the task itself.
 
 For [background Handoff on Windows](rust-migration.md#background-handoff-on-windows),
-the isolated build requires a separate desktop opt-in for gestures or
-a single edit. Use the same `run_task` in Act mode. The client receives
+the isolated build follows the saved Background input preference. It allows
+gestures and up to three edits per task. Use the same `run_task` in Act mode. The client receives
 the summary and cannot choose the input profile. Review each request
 in Vayun. Windows behind other apps may be visible in approved images.
 
@@ -270,8 +271,9 @@ and [privacy details](privacy.md#optional-rust-agent-on-windows).
 ## Testing background pointer input on Windows
 
 The [isolated native package](rust-migration.md#directed-background-input-on-windows)
-can address an approved background window. A new Drive must start
-with the desktop opt-in set. Use `observe` on the one named app, select
+can address an approved background window. Turn on **Background input** in Settings and
+start a new Drive. Clicks, scrolls, drags and edits then come together, each with its own
+question. Use `observe` on the one named app, select
 an image and give `act` a new request ID. For example, a scroll in Notes
 could use this action if the indicated point is in that image.
 
@@ -280,16 +282,13 @@ could use this action if the indicated point is in that image.
 ```
 
 A drag uses `x`, `y`, `end_x` and `end_y` in the same window image.
-The separate Background bar editor option cannot grant MCP permission.
 A new read is required for the next gesture. Inspect the application
-result before proceeding. Never replay an uncertain dispatch. The
-read-only option, the foreground driver and the installed application
-keep their previous behavior.
+result before proceeding. Never replay an uncertain dispatch.
 
-With the additional `VAYUN_NATIVE_BACKGROUND_EDITOR=1` opt-in,
-the isolated Windows desktop may offer a separate local confirmation
-for `type` or `key` in a standard text field that already holds focus.
-Start a fresh silent Drive and obtain a new approved image of the exact
+Vayun can also ask to `type` or press a `key` in a standard text field that already holds focus.
+Many apps draw their own fields and cannot take this input. Vayun then says so and sends nothing.
+It never falls back to global input, changes the focus, opens an app or brings a window forward
+on this route. `list_apps` works here with its own question. Obtain a new approved image of the exact
 named app before each edit. Use the same app and supply `text` without
 coordinates or element IDs. For example, the action object for a test
 field in Notes could be `{"version":1,"kind":"type","app":"Notes","text":"Example"}`.
@@ -297,6 +296,8 @@ Use a single line of at most 200 BMP characters. The editing key names
 are `BackSpace`, `Delete`, `space`, `Home`, `End`, `Left`, `Right`, `Up`,
 `Down`, `Page_Up` and `Page_Down`. The recipient may refuse an edit or
 accept only a prefix. Always check the result with a new approved read.
+To take edits out, start the desktop with `VAYUN_NATIVE_BACKGROUND_EDITOR=0`. Use
+`VAYUN_NATIVE_BACKGROUND_INPUT=0` for reads only, or `VAYUN_NATIVE_BACKGROUND_READ=0` to turn the route off.
 
 The experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
 can also propose a checked foreground plan inside `run_task`. The local

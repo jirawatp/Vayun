@@ -983,7 +983,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 return Some(launch);
             }
             let background = if settings.background_input && super::directed_background_enabled() {
-                std::env::var_os("VAYUN_NATIVE_HANDOFF_BACKGROUND")
+                std::env::var_os("VAYUN_NATIVE_HANDOFF_BACKGROUND").or_else(|| Some("multi-editor".into()))
             } else {
                 None
             };
