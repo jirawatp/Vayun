@@ -11,12 +11,12 @@
 //! * Only such a reply is played; speech next to calls never is. Speech onset cancels it.
 //! * Speech goes up at 24 kHz, upsampled here; the reply is 24 kHz PCM.
 //!
-//! [`Session::open_qwen`] is the same session on Qwen's realtime API (`live_qwen.QwenLive`). It differs in its setup and
-//! event names, in the speech (16 kHz, as the device gives it), in how a picture goes and in what a reply costs: its
-//! region's prices, or a fixed charge when it does not say. It is told nothing of what was said before.
+//! [`Session::open_qwen`] is the same session on Qwen's realtime API (`live_qwen.QwenLive`), audio only. It differs in
+//! its setup and event names, in the speech (16 kHz, as the device gives it) and in what a reply costs: its region's
+//! prices, or a fixed charge when it does not say. No picture is ever sent there.
 //!
-//! [`Session::open_openrouter`] is the first one relayed by OpenRouter as it is (`live_openrouter.OpenRouterRealtime`).
-//! OpenRouter writes down no words in a session, so every sentence is also a [`Step::WriteDown`], answered
+//! [`Session::open_openrouter`] is the first one relayed by OpenRouter as it is (`live_openrouter.OpenRouterRealtime`),
+//! audio only. OpenRouter writes down no words in a session, so every sentence is also a [`Step::WriteDown`], answered
 //! with [`Session::written_down`]: no call is passed on without the words of its own sentence, and a transcript in the
 //! session's events is never one.
 //!
@@ -145,8 +145,8 @@ pub enum Step {
 pub enum Fault {
     /// Cloud voice was not turned on.
     NoConsent,
-    /// The screen was shared with a voice that the host connects for talk alone. Only a host says so: every session
-    /// here can take a picture, and does so only with [`Consent::screen`].
+    /// The screen was shared with Qwen, Gemini or OpenRouter, which only hear, or a task with one of the last two:
+    /// nothing was sent.
     AudioOnly,
     /// A model with no known price was asked for: its spend could not be held to the cap, so nothing was sent.
     UnpricedModel,
@@ -316,7 +316,8 @@ pub struct Session {
     speaking: bool,
     has_audio: bool,
     sent_frame: bool,
-    told: Told,
+    told_progress: String,
+    told_question: String,
     up: Upsampler,
     /// OpenRouter only: the sentence being said as the device gave it, at most [`words::MAX_PCM`], and the language it is
     /// written down with.
@@ -331,12 +332,14 @@ impl Session {
         Self::open_on(Host::OpenAi, consent, setup)
     }
 
-    /// The same relayed by OpenRouter. Its words come from [`Step::WriteDown`].
+    /// The same relayed by OpenRouter, for talk alone: consent that shares the screen, or a task, is refused, and it is
+    /// told no saved text and no status.
     pub fn open_openrouter(consent: Consent, setup: Setup) -> Result<(Self, Wire), Fault> {
         Self::open_on(Host::OpenRouter, consent, setup)
     }
 
-    /// The same on Qwen, billed at `region`'s prices.
+    /// The same on Qwen, billed at `region`'s prices. It only hears: consent that shares the screen is refused, so
+    /// that nobody takes a picture for it.
     pub fn open_qwen(
         region: Region,
         consent: Consent,
@@ -348,6 +351,11 @@ impl Session {
     fn open_on(host: Host, consent: Consent, setup: Setup) -> Result<(Self, Wire), Fault> {
         if !consent.cloud_voice {
             return Err(Fault::NoConsent);
+        }
+        if (consent.screen && host != Host::OpenAi)
+            || (setup.task.is_some() && host == Host::OpenRouter)
+        {
+            return Err(Fault::AudioOnly);
         }
         let session = Self {
             host,
@@ -363,7 +371,8 @@ impl Session {
             speaking: false,
             has_audio: false,
             sent_frame: false,
-            told: Told::default(),
+            told_progress: String::new(),
+            told_question: String::new(),
             up: Upsampler::default(),
             sentence: Vec::new(),
             language_prompt: setup.language_prompt,
@@ -453,9 +462,11 @@ impl Session {
         }
     }
 
-    /// The task as the caller sees it now; told to the model before the next sentence.
+    /// The task as the caller sees it now; told to the model before the next sentence, but never to OpenRouter.
     pub fn set_task(&mut self, task: Option<TaskView>) {
-        self.task = task;
+        if self.host != Host::OpenRouter {
+            self.task = task;
+        }
     }
 
     fn ready(&self) -> Result<(), Fault> {
@@ -941,15 +952,12 @@ impl Session {
     pub fn frame(&mut self, jpeg: &[u8]) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if self.accepts_frame() && is_picture(jpeg) {
+        if self.accepts_frame()
+            && jpeg.starts_with(&[0xFF, 0xD8, 0xFF])
+            && jpeg.len() <= MAX_FRAME_BYTES
+        {
             self.sent_frame = true;
-            let data = STANDARD.encode(jpeg);
-            if matches!(self.host, Host::Qwen(_)) {
-                let fields = json!({"image": data});
-                send(&mut out, "input_image_buffer.append", fields);
-                return Ok(out);
-            }
-            let url = format!("data:image/jpeg;base64,{data}");
+            let url = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
             let content = json!([{"type": "input_image", "image_url": url}]);
             send(
                 &mut out,
@@ -1018,29 +1026,54 @@ impl Session {
         );
     }
 
-    /// What came before, said by this machine, as untrusted context. Qwen is told nothing of it, as in `live_qwen`.
+    /// What came before, said by this machine, as untrusted context. Qwen is told nothing of it, as in `live_qwen`, nor is
+    /// OpenRouter, which only hears.
     pub fn context(&mut self, summary: &str) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if !summary.is_empty() && !matches!(self.host, Host::Qwen(_)) {
+        if !summary.is_empty() && self.host == Host::OpenAi {
             Self::item_text(&mut out, &format!("{CONTEXT_HEAD}\n{summary}"));
         }
         Ok(out)
     }
 
-    /// A line of status that asks for no reply. Not sent to Qwen either.
+    /// A line of status that asks for no reply. Not sent to Qwen or OpenRouter either.
     pub fn note(&mut self, text: &str) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if !matches!(self.host, Host::Qwen(_)) {
+        if self.host == Host::OpenAi {
             Self::item_text(&mut out, text);
         }
         Ok(out)
     }
 
+    /// The task's progress and the question on screen, when they changed: status from this machine, as data.
     fn refresh_notes(&mut self, out: &mut Vec<Step>) {
-        for note in self.told.news(self.task.as_ref()) {
-            Self::item_text(out, &note);
+        let Some(task) = &self.task else {
+            self.told_progress.clear();
+            self.told_question.clear();
+            return;
+        };
+        let state = TaskState::of(task);
+        let progress = task
+            .progress
+            .as_deref()
+            .filter(|_| state.tells_progress())
+            .unwrap_or_default();
+        if !progress.is_empty() && progress != self.told_progress {
+            self.told_progress = progress.to_owned();
+            Self::item_text(out, &format!("{PROGRESS_NOTE}{progress}"));
+        }
+        let words = task
+            .question
+            .as_deref()
+            .filter(|_| state.confirm)
+            .unwrap_or_default();
+        if words.is_empty() {
+            self.told_question.clear();
+        } else if words != self.told_question {
+            self.told_question = words.to_owned();
+            Self::item_text(out, &format!("{QUESTION_NOTE}{words}"));
         }
     }
 
@@ -1111,51 +1144,6 @@ impl Session {
         self.forget_sentence();
         out
     }
-}
-
-/// The status a connection was told last, so that each line goes once.
-#[derive(Default)]
-struct Told {
-    progress: String,
-    question: String,
-}
-
-impl Told {
-    /// The task's progress and the question on screen, when they changed: status from this machine, as data.
-    fn news(&mut self, task: Option<&TaskView>) -> Vec<String> {
-        let mut news = Vec::new();
-        let Some(task) = task else {
-            *self = Self::default();
-            return news;
-        };
-        let state = TaskState::of(task);
-        let progress = task
-            .progress
-            .as_deref()
-            .filter(|_| state.tells_progress())
-            .unwrap_or_default();
-        if !progress.is_empty() && progress != self.progress {
-            self.progress = progress.to_owned();
-            news.push(format!("{PROGRESS_NOTE}{progress}"));
-        }
-        let question = task
-            .question
-            .as_deref()
-            .filter(|_| state.confirm)
-            .unwrap_or_default();
-        if question.is_empty() {
-            self.question.clear();
-        } else if question != self.question {
-            self.question = question.to_owned();
-            news.push(format!("{QUESTION_NOTE}{question}"));
-        }
-        news
-    }
-}
-
-/// A JPEG small enough to go with a sentence.
-fn is_picture(jpeg: &[u8]) -> bool {
-    jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) && jpeg.len() <= MAX_FRAME_BYTES
 }
 
 fn harmless(host: Host, event: &Value) -> bool {

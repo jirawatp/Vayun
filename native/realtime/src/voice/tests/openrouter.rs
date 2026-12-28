@@ -107,48 +107,19 @@ fn the_setup_asks_for_no_transcription_and_no_server_turns() {
 }
 
 #[test]
-fn consent_is_needed_and_a_picture_goes_only_with_the_screen_shared_too() {
+fn consent_is_needed_and_a_screen_or_a_task_is_refused() {
     let open = |consent, task| Session::open_openrouter(consent, setup(task)).err();
     assert_eq!(open(Consent::default(), None), Some(Fault::NoConsent));
-    let screen_alone = Consent {
-        cloud_voice: false,
+    let shared = Consent {
+        cloud_voice: true,
         screen: true,
     };
-    assert_eq!(open(screen_alone, None), Some(Fault::NoConsent));
-    for screen in [false, true] {
-        let consent = Consent {
-            cloud_voice: true,
-            screen,
-        };
-        let (mut session, _) = Session::open_openrouter(consent, setup(None)).unwrap();
-        session.setup(&json!({"type": "session.updated"})).unwrap();
-        session.speech_start().unwrap();
-        session.audio(&pcm(&[1, 2])).unwrap();
-        let picture = session.frame(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
-        assert_eq!(!picture.is_empty(), screen);
-    }
-}
-
-#[test]
-fn openrouter_is_told_the_task_and_what_came_before_as_openai_is() {
-    let running = TaskView {
-        running: true,
-        ..TaskView::default()
-    };
-    let steps = |mut session: Session| {
-        let mut steps = session.context("Earlier: opened Notes").unwrap();
-        session.set_task(Some(TaskView {
-            question: Some("Allow paste?".into()),
-            ..running.clone()
-        }));
-        steps.extend(session.speech_start().unwrap());
-        steps.extend(session.note("Task started").unwrap());
-        steps.extend(session.keep_alive().unwrap());
-        steps
-    };
-    let relayed = steps(open_router(setup(Some(running.clone()))));
-    assert_eq!(relayed, steps(ready_with(on(), Some(running.clone()))));
-    assert_eq!(relayed.len(), 5);
+    assert_eq!(open(shared, None), Some(Fault::AudioOnly));
+    assert_eq!(
+        open(on(), Some(TaskView::default())),
+        Some(Fault::AudioOnly)
+    );
+    assert_eq!(open(on(), None), None);
 }
 
 #[test]

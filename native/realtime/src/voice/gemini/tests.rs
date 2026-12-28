@@ -5,7 +5,6 @@ use serde_json::{json, Value};
 use super::*;
 use crate::port::intent_tool;
 use crate::rules::TaskView;
-use crate::voice::{PROGRESS_NOTE, QUESTION_NOTE};
 
 const ON: Consent = Consent {
     cloud_voice: true,
@@ -22,11 +21,7 @@ fn settings() -> Setup {
 }
 
 fn ready() -> Session {
-    ready_with(ON, None)
-}
-
-fn ready_with(consent: Consent, task: Option<TaskView>) -> Session {
-    let (mut session, _) = Session::open(consent, Setup { task, ..settings() }).unwrap();
+    let (mut session, _) = Session::open(ON, settings()).unwrap();
     assert_eq!(session.speech_start(), Err(Fault::NotReady));
     assert_eq!(session.setup(&json!({"other": {}})), Ok(false));
     assert_eq!(session.setup(&json!({"setupComplete": {}})), Ok(true));
@@ -152,16 +147,19 @@ fn the_setup_is_the_measured_one_with_manual_activity_and_audio_only() {
 }
 
 #[test]
-fn no_consent_or_a_refused_setup_opens_nothing() {
+fn no_consent_a_shared_screen_or_a_task_opens_nothing() {
     let off = Consent::default();
-    let screen_alone = Consent {
-        screen: true,
-        ..off
+    let shares = Consent { screen: true, ..ON };
+    assert_eq!(Session::open(off, settings()).err(), Some(Fault::NoConsent));
+    assert_eq!(
+        Session::open(shares, settings()).err(),
+        Some(Fault::AudioOnly)
+    );
+    let task = Setup {
+        task: Some(TaskView::default()),
+        ..settings()
     };
-    for consent in [off, screen_alone] {
-        let opened = Session::open(consent, settings());
-        assert_eq!(opened.err(), Some(Fault::NoConsent));
-    }
+    assert_eq!(Session::open(ON, task).err(), Some(Fault::AudioOnly));
     let (mut session, _) = Session::open(ON, settings()).unwrap();
     let refused = session.setup(&json!({"error": {"message": "private detail"}}));
     assert_eq!(refused, Err(SetupFault::Failed));
@@ -459,206 +457,4 @@ fn too_many_sentences_without_a_reply_close_the_session() {
     session.audio(&[1; 4]).unwrap();
     assert_eq!(session.speech_end(), Err(Fault::Backlog));
     assert!(session.close().is_empty());
-}
-
-/// The text of a turn that asks for no reply.
-fn note(message: &Value) -> &str {
-    let content = &message["clientContent"];
-    assert_eq!(content["turnComplete"], false, "{message}");
-    assert_eq!(content["turns"][0]["role"], "user");
-    content["turns"][0]["parts"][0]["text"].as_str().unwrap()
-}
-
-fn instructions(message: &Value) -> &str {
-    let update = &message["contextUpdate"];
-    assert!(update["tools"]["tools"][0]["functionDeclarations"].is_array());
-    update["systemInstruction"]["parts"][0]["text"]
-        .as_str()
-        .unwrap()
-}
-
-#[test]
-fn the_task_state_and_status_are_told_before_a_sentence_once() {
-    let running = TaskView {
-        running: true,
-        ..TaskView::default()
-    };
-    let setup = Setup {
-        task: Some(running.clone()),
-        ..settings()
-    };
-    let (_, first) = Session::open(ON, setup).unwrap();
-    assert!(first.as_str().contains("Current task state: running"));
-
-    let mut session = ready_with(ON, Some(running.clone()));
-    let begins = sent(&session.speech_start().unwrap());
-    assert_eq!(begins.len(), 1, "configured for this state already");
-    session.audio(&[1; 4]).unwrap();
-    session.speech_end().unwrap();
-
-    let paused = TaskView {
-        paused: true,
-        progress: Some("Step 2 of 3".into()),
-        ..running
-    };
-    session.set_task(Some(paused.clone()));
-    let steps = sent(&session.speech_start().unwrap());
-    let told = instructions(&steps[0]);
-    assert!(told.starts_with("PROMPT") && told.contains("Current task state: paused"));
-    assert_eq!(note(&steps[1]), format!("{PROGRESS_NOTE}Step 2 of 3"));
-    assert_eq!(steps[2], json!({"realtimeInput": {"activityStart": {}}}));
-    assert_eq!(steps.len(), 3, "all of it before the sentence");
-    assert!(session.speech_start().unwrap().is_empty(), "told once");
-
-    session.set_task(Some(TaskView {
-        question: Some("Allow paste?".into()),
-        ..paused
-    }));
-    let steps = sent(&session.speech_start().unwrap());
-    assert!(instructions(&steps[0]).contains("kind answer with answer allow"));
-    assert_eq!(note(&steps[1]), format!("{QUESTION_NOTE}Allow paste?"));
-    assert_eq!(steps.len(), 2, "no progress line while a question is asked");
-    let alive = sent(&session.keep_alive().unwrap());
-    assert_eq!(alive, steps[..1], "an idle one is told the same again");
-}
-
-#[test]
-fn what_came_before_is_marked_as_no_instruction_and_asks_for_no_reply() {
-    let mut session = ready();
-    assert!(session.context("").unwrap().is_empty());
-    let steps = sent(&session.context("Earlier: opened Notes").unwrap());
-    assert_eq!(
-        note(&steps[0]),
-        format!("{CONTEXT_HEAD}\nEarlier: opened Notes")
-    );
-    let steps = sent(&session.note("Task started").unwrap());
-    assert_eq!(note(&steps[0]), "Task started");
-    session.close();
-    assert_eq!(session.context("late"), Err(Fault::Closed));
-}
-
-#[test]
-fn one_picture_a_sentence_and_only_with_screen_consent() {
-    let jpeg: [u8; 6] = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
-    let mut session = ready();
-    session.speech_start().unwrap();
-    session.audio(&[1; 4]).unwrap();
-    assert!(!session.accepts_frame(), "the screen was not shared");
-    assert!(session.frame(&jpeg).unwrap().is_empty());
-
-    let mut session = ready_with(Consent { screen: true, ..ON }, None);
-    assert!(session.frame(&jpeg).unwrap().is_empty(), "outside one");
-    session.speech_start().unwrap();
-    let early = session.frame(&jpeg).unwrap();
-    assert!(early.is_empty(), "only alongside speech");
-    session.audio(&[1; 4]).unwrap();
-    assert!(session.frame(b"not a jpeg").unwrap().is_empty());
-    let mut big = vec![0; MAX_FRAME_BYTES + 1];
-    big[..3].copy_from_slice(&jpeg[..3]);
-    assert!(session.frame(&big).unwrap().is_empty());
-    let picture = json!({"data": STANDARD.encode(jpeg), "mimeType": "image/jpeg"});
-    assert_eq!(
-        inputs(&session.frame(&jpeg).unwrap()),
-        [json!({"video": picture})]
-    );
-    assert!(session.frame(&jpeg).unwrap().is_empty(), "one a sentence");
-    session.speech_end().unwrap();
-    assert!(session.frame(&jpeg).unwrap().is_empty(), "never after it");
-    session.speech_start().unwrap();
-    session.audio(&[1; 4]).unwrap();
-    assert_eq!(session.frame(&jpeg).unwrap().len(), 1);
-}
-
-fn inputs(steps: &[Step]) -> Vec<Value> {
-    sent(steps)
-        .into_iter()
-        .map(|m| m["realtimeInput"].clone())
-        .collect()
-}
-
-#[test]
-fn text_to_read_out_is_sent_as_a_turn_of_its_own_and_its_reply_is_played() {
-    let mut session = ready();
-    let steps = session.say("Tell the user: 130,543").unwrap();
-    let text = json!({"text": "Tell the user: 130,543"});
-    assert_eq!(
-        inputs(&steps),
-        [
-            json!({"activityStart": {}}),
-            text,
-            json!({"activityEnd": {}})
-        ]
-    );
-    assert_eq!(wait(&steps).1, REPLY_WAIT);
-    assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
-    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
-    assert!(session.pending.is_empty());
-}
-
-#[test]
-fn a_text_to_read_out_that_gets_no_reply_ends_unanswered() {
-    let mut session = ready();
-    let (id, _) = wait(&session.say("Read this").unwrap());
-    let steps = session.words_timed_out(id).unwrap();
-    assert_eq!(told(&steps), ["usage", "done"]);
-}
-
-#[test]
-fn an_answer_said_before_the_text_is_read_out_keeps_its_own_reply() {
-    let cut = json!({"serverContent": {"interrupted": true}});
-    for ends in [vec![cut, done()], vec![done()], vec![]] {
-        let mut session = ready();
-        session.say("Read this question").unwrap();
-        let steps = say(&mut session, true);
-        assert_eq!(
-            told(&steps),
-            ["usage", "done"],
-            "the text's reply never comes"
-        );
-        for late in &ends {
-            let told = told(&session.receive(late).unwrap());
-            assert!(!told.contains(&"done"), "that end is not the answer's");
-        }
-        assert!(session.pending.len() == 1 && !session.pending[0].interrupted);
-        assert_eq!(
-            told(&session.receive(&words("stop")).unwrap()),
-            ["hearing", "heard"]
-        );
-        session.receive(&call("c1", "stop")).unwrap();
-        let steps = session.receive(&done()).unwrap();
-        let (id, _) = wait(&steps); // more of its words may still come
-        assert_eq!(told(&steps), ["usage"]);
-        let steps = session.words_timed_out(id).unwrap();
-        assert_eq!(told(&steps), ["call", "done"]);
-        assert!(session.pending.is_empty());
-    }
-}
-
-#[test]
-fn the_end_of_a_cut_text_that_comes_while_the_person_speaks_ends_nothing_later() {
-    let mut session = ready();
-    session.say("Read this question").unwrap();
-    session.speech_start().unwrap();
-    session.audio(&[1; 640]).unwrap();
-    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
-    session.speech_end().unwrap();
-    let steps = session.receive(&done()).unwrap();
-    assert_eq!(
-        told(&steps),
-        ["usage", "done"],
-        "the sentence's own silent reply"
-    );
-}
-
-#[test]
-fn nothing_is_read_out_while_the_person_speaks_or_a_reply_is_owed() {
-    let mut session = ready();
-    session.speech_start().unwrap();
-    assert!(session.say("Read this").unwrap().is_empty());
-    session.audio(&[1; 640]).unwrap();
-    session.speech_end().unwrap();
-    assert!(session.say("Read this").unwrap().is_empty());
-    session.receive(&done()).unwrap();
-    assert!(session.say("  ").unwrap().is_empty());
-    assert_eq!(inputs(&session.say("Read this").unwrap()).len(), 3);
 }

@@ -544,27 +544,33 @@ impl Voice {
         each!(self, s => s.close())
     }
 
+    // Gemini only talks: a picture, saved text, a note or a task has no way to it.
+
     fn frame(&mut self, jpeg: &[u8]) -> Steps {
-        each!(self, s => s.frame(jpeg))
+        match self {
+            Self::Realtime(s) => s.frame(jpeg),
+            Self::Gemini(_) => Ok(Vec::new()),
+        }
     }
 
     fn context(&mut self, summary: &str) -> Steps {
-        each!(self, s => s.context(summary))
+        match self {
+            Self::Realtime(s) => s.context(summary),
+            Self::Gemini(_) => Ok(Vec::new()),
+        }
     }
 
     fn note(&mut self, text: &str) -> Steps {
-        each!(self, s => s.note(text))
+        match self {
+            Self::Realtime(s) => s.note(text),
+            Self::Gemini(_) => Ok(Vec::new()),
+        }
     }
 
     fn set_task(&mut self, task: Option<TaskView>) {
-        each!(self, s => s.set_task(task))
-    }
-
-    // Only Gemini reads out a text that is nobody's sentence.
-    fn say(&mut self, text: &str) -> Steps {
         match self {
-            Self::Realtime(_) => Ok(Vec::new()),
-            Self::Gemini(s) => s.say(text),
+            Self::Realtime(s) => s.set_task(task),
+            Self::Gemini(_) => {}
         }
     }
 
@@ -694,8 +700,8 @@ impl<T: Transport> VoiceConnection<T> {
         })
     }
 
-    /// The same on Qwen, billed at the prices of `expected`'s region. The transport must have reached exactly
-    /// `expected`, workspace included.
+    /// The same on Qwen, audio only, billed at the prices of `expected`'s region. The transport must have reached
+    /// exactly `expected`, workspace included; consent that shares the screen is refused ([`voice::Fault::AudioOnly`]).
     pub fn open_qwen(
         transport: T,
         expected: &Endpoint,
@@ -717,8 +723,8 @@ impl<T: Transport> VoiceConnection<T> {
         }
     }
 
-    /// The same on Gemini Live, on a transport connected to [`Endpoint::gemini`]: always [`gemini::MODEL`], billed at its
-    /// prices.
+    /// The same on Gemini Live, on a transport connected to [`Endpoint::gemini`]: audio only, always [`gemini::MODEL`],
+    /// billed at its prices. Consent that shares the screen, or a task, is refused ([`voice::Fault::AudioOnly`]).
     pub fn open_gemini(
         transport: T,
         consent: Consent,
@@ -738,8 +744,9 @@ impl<T: Transport> VoiceConnection<T> {
         })
     }
 
-    /// The OpenAI voice relayed by OpenRouter, on a transport connected to [`Endpoint::openrouter`], at OpenAI's prices.
-    /// `scribe` posts each sentence to [`words::URL`] for its words, which a call needs to be passed on.
+    /// The OpenAI voice relayed by OpenRouter, on a transport connected to [`Endpoint::openrouter`]: audio only, at
+    /// OpenAI's prices. `scribe` posts each sentence to [`words::URL`] for its words, which a call needs to be passed on.
+    /// Consent that shares the screen, or a task, is refused ([`voice::Fault::AudioOnly`]).
     pub fn open_openrouter(
         transport: T,
         scribe: Box<dyn Scribe>,
@@ -930,7 +937,7 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]).
+    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]); never on Qwen or Gemini.
     pub fn frame(&mut self, jpeg: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         let steps = self.session.frame(jpeg);
@@ -999,18 +1006,6 @@ impl<T: Transport> VoiceConnection<T> {
             return Err(ConnFault::TooLarge);
         }
         let steps = self.session.respond(call_id, result);
-        self.run(steps)
-    }
-
-    /// A text of this computer to read out, on Gemini between sentences only. Elsewhere, while the person speaks or while
-    /// a reply is owed, nothing is sent and no reply comes. The text goes to the provider: only what the person agreed
-    /// to have read out, without keys.
-    pub fn say(&mut self, text: &str) -> Result<Vec<LiveEvent>, ConnFault> {
-        self.gate(true)?;
-        if text.len() > MAX_NOTE {
-            return Err(ConnFault::TooLarge);
-        }
-        let steps = self.session.say(text);
         self.run(steps)
     }
 

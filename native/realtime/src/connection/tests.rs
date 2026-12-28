@@ -495,23 +495,6 @@ fn a_gemini_question_goes_up_and_only_its_owed_reply_comes_back_as_audio() {
 }
 
 #[test]
-fn only_gemini_reads_out_a_text_of_this_computer_and_never_past_the_budget() {
-    let (harness, mut connection) = gemini_voice(1.0);
-    connection.say("Read this question").unwrap();
-    let said = ["setup", "activityStart", "text", "activityEnd"];
-    assert_eq!(gemini_sent(&harness), said);
-    let long = "a".repeat(MAX_NOTE + 1);
-    assert_eq!(connection.say(&long), Err(ConnFault::TooLarge));
-    connection.budget.charge(1.0);
-    assert_eq!(connection.say("Read this"), Err(ConnFault::Capped));
-    assert_eq!(gemini_sent(&harness), said);
-    let (harness, mut other) = voice(1.0);
-    let before = harness.state.lock().unwrap().sent.len();
-    assert_eq!(other.say("Read this"), Ok(Vec::new()));
-    assert_eq!(harness.state.lock().unwrap().sent.len(), before);
-}
-
-#[test]
 fn gemini_and_the_other_services_never_share_a_connection() {
     for reached in [Endpoint::openai(), qwen_endpoint()] {
         let (harness, mock, options) = Harness::new(reached);
@@ -535,7 +518,7 @@ fn gemini_and_the_other_services_never_share_a_connection() {
 }
 
 #[test]
-fn gemini_is_told_the_task_but_shown_no_screen_that_is_not_shared() {
+fn gemini_is_told_nothing_but_speech() {
     let (harness, mut connection) = gemini_voice(1.0);
     connection.set_task(Some(TaskView {
         running: true,
@@ -544,27 +527,16 @@ fn gemini_is_told_the_task_but_shown_no_screen_that_is_not_shared() {
     }));
     connection.speech_start().unwrap();
     connection.audio(&[1; 640]).unwrap();
+    assert!(connection.context("saved text").unwrap().is_empty());
+    assert!(connection.note("status").unwrap().is_empty());
     let picture = connection.frame(&[0xFF, 0xD8, 0xFF]).unwrap();
     assert!(picture.is_empty());
-    let mut expected = vec![
-        "setup",
-        "contextUpdate",
-        "clientContent",
-        "activityStart",
-        "audio",
-    ];
-    assert_eq!(gemini_sent(&harness), expected);
-    connection.speech_end().unwrap();
-    connection.context("saved text").unwrap();
-    connection.note("status").unwrap();
-    expected.extend(["activityEnd", "clientContent", "clientContent"]);
-    assert_eq!(gemini_sent(&harness), expected);
-    let too_long = "x".repeat(MAX_NOTE + 1);
-    assert_eq!(connection.context(&too_long), Err(ConnFault::TooLarge));
+    let sent = gemini_sent(&harness);
+    assert_eq!(sent, ["setup", "activityStart", "audio"]);
     for consent in [
         Consent::default(),
         Consent {
-            cloud_voice: false,
+            cloud_voice: true,
             screen: true,
         },
     ] {
@@ -689,9 +661,9 @@ fn qwen_voice_opens_only_on_exactly_the_workspace_expected() {
 }
 
 #[test]
-fn qwen_voice_sends_nothing_without_consent_or_a_budget_and_no_picture_of_a_screen_not_shared() {
-    let screen_alone = Consent {
-        cloud_voice: false,
+fn qwen_voice_sends_nothing_without_consent_a_budget_or_with_the_screen_shared() {
+    let shared = Consent {
+        cloud_voice: true,
         screen: true,
     };
     for (consent, budget, fault) in [
@@ -700,7 +672,7 @@ fn qwen_voice_sends_nothing_without_consent_or_a_budget_and_no_picture_of_a_scre
             1.0,
             ConnFault::Voice(voice::Fault::NoConsent),
         ),
-        (screen_alone, 1.0, ConnFault::Voice(voice::Fault::NoConsent)),
+        (shared, 1.0, ConnFault::Voice(voice::Fault::AudioOnly)),
         (VOICE_ON, 0.0, ConnFault::Capped),
     ] {
         let (harness, opened) = open_qwen(qwen_endpoint(), &qwen_endpoint(), consent, budget);
