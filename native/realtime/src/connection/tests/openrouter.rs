@@ -15,7 +15,7 @@ struct Log {
 
 /// What the test sees of the scribe the connection owns.
 #[derive(Clone, Default)]
-struct Script(Arc<Mutex<Log>>);
+pub(super) struct Script(Arc<Mutex<Log>>);
 
 struct MockScribe {
     url: &'static str,
@@ -61,12 +61,12 @@ impl Script {
         self.0.lock().unwrap().started[at].0
     }
 
-    fn body(&self, at: usize) -> Value {
+    pub(super) fn body(&self, at: usize) -> Value {
         serde_json::from_slice(&self.0.lock().unwrap().started[at].1).unwrap()
     }
 
     /// The sound of a started request, without its WAV header.
-    fn sound(&self, at: usize) -> Vec<u8> {
+    pub(super) fn sound(&self, at: usize) -> Vec<u8> {
         let body = self.body(at);
         let wav = STANDARD
             .decode(body["input_audio"]["data"].as_str().unwrap())
@@ -94,13 +94,13 @@ fn written(text: &str, usd: f64) -> Vec<u8> {
         .into_bytes()
 }
 
-struct Opened {
-    harness: Harness,
-    script: Script,
-    result: Result<VoiceConnection<Mock>, ConnFault>,
+pub(super) struct Opened {
+    pub harness: Harness,
+    pub script: Script,
+    pub result: Result<VoiceConnection<Mock>, ConnFault>,
 }
 
-fn open_with(
+pub(super) fn open_with(
     reached: Endpoint,
     url: &'static str,
     consent: Consent,
@@ -618,7 +618,7 @@ fn a_scribe_that_writes_elsewhere_is_refused() {
 }
 
 #[test]
-fn no_consent_a_shared_screen_a_task_or_no_budget_sends_nothing() {
+fn no_consent_a_shared_screen_without_a_task_or_no_budget_sends_nothing() {
     let shared = Consent {
         cloud_voice: true,
         screen: true,
@@ -631,9 +631,9 @@ fn no_consent_a_shared_screen_a_task_or_no_budget_sends_nothing() {
     let audio_only = ConnFault::Voice(voice::Fault::AudioOnly);
     for (consent, setup, budget, expected) in [
         (Consent::default(), setup(), 1.0, no_consent),
+        (Consent::default(), task(), 1.0, no_consent),
         (shared, setup(), 1.0, audio_only),
-        (VOICE_ON, task(), 1.0, audio_only),
-        (VOICE_ON, setup(), 0.0, ConnFault::Capped),
+        (shared, task(), 0.0, ConnFault::Capped),
     ] {
         let opened = open_with(Endpoint::openrouter(), words::URL, consent, setup, budget);
         assert_eq!(opened.result.err(), Some(expected));
@@ -643,7 +643,7 @@ fn no_consent_a_shared_screen_a_task_or_no_budget_sends_nothing() {
 }
 
 #[test]
-fn openrouter_is_told_nothing_but_speech() {
+fn openrouter_with_no_task_is_told_nothing_but_speech() {
     let (harness, _, mut connection) = router(1.0);
     connection.set_task(Some(TaskView {
         running: true,

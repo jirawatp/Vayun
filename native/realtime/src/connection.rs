@@ -23,7 +23,9 @@ use serde_json::Value;
 use crate::brain::{self, BrainFault, BrainWire, Provider, Region, Reply};
 use crate::port::{CloseReason, LiveEvent, SetupFault, Tool};
 use crate::rules::TaskView;
-use crate::voice::{self, gemini, words, Consent, Session, Setup, Step, TurnId};
+use crate::voice::{
+    self, gemini, words, Capabilities, Consent, Picture, Session, Setup, Step, TurnId,
+};
 use crate::wire::{Budget, Wire};
 
 /// The largest text frame either way: a voice reply's audio delta is at most 384 KiB of base64.
@@ -33,6 +35,9 @@ const MAX_TIMERS: usize = 16;
 /// Events before the setup ends, and in one reply of the task model, at most.
 const MAX_SETUP_EVENTS: usize = 256;
 const MAX_REPLY_EVENTS: usize = 65_536;
+/// A text to read out, with what the model is asked to do with it. The caller cuts what it reads to 600 characters
+/// (`live_voice.SAID_MOST`): a longer reply would be spoken, and paid for, before its cost is known.
+pub const MAX_SAID: usize = 4 * 1024;
 /// Text a context or note may carry.
 const MAX_NOTE: usize = 64 * 1024;
 
@@ -47,6 +52,20 @@ pub enum Service {
     Gemini,
     /// GPT Realtime relayed by OpenRouter, for the voice only.
     OpenRouter,
+}
+
+impl Service {
+    /// What this service's voice takes: the one place to ask, instead of telling the services apart. The person's consent
+    /// is needed all the same, and a session on OpenRouter or Gemini that was opened with no task ([`Setup::task`]) only
+    /// talks: it takes none of it but a text to read out.
+    pub const fn capabilities(self) -> Capabilities {
+        match self {
+            Self::OpenAi => voice::OPENAI,
+            Self::Qwen(_) => voice::QWEN,
+            Self::Gemini => gemini::TAKES,
+            Self::OpenRouter => voice::OPENROUTER,
+        }
+    }
 }
 
 /// One of the known realtime addresses, split for a transport. It can be made only from [`voice::URL`],
@@ -544,33 +563,31 @@ impl Voice {
         each!(self, s => s.close())
     }
 
-    // Gemini only talks: a picture, saved text, a note or a task has no way to it.
-
-    fn frame(&mut self, jpeg: &[u8]) -> Steps {
-        match self {
-            Self::Realtime(s) => s.frame(jpeg),
-            Self::Gemini(_) => Ok(Vec::new()),
-        }
+    fn picture(&mut self, picture: Picture, jpeg: &[u8]) -> Steps {
+        each!(self, s => s.picture(picture, jpeg))
     }
 
     fn context(&mut self, summary: &str) -> Steps {
-        match self {
-            Self::Realtime(s) => s.context(summary),
-            Self::Gemini(_) => Ok(Vec::new()),
-        }
+        each!(self, s => s.context(summary))
     }
 
     fn note(&mut self, text: &str) -> Steps {
-        match self {
-            Self::Realtime(s) => s.note(text),
-            Self::Gemini(_) => Ok(Vec::new()),
-        }
+        each!(self, s => s.note(text))
     }
 
     fn set_task(&mut self, task: Option<TaskView>) {
+        each!(self, s => s.set_task(task))
+    }
+
+    fn share_idle_screen(&mut self, on: bool) {
+        each!(self, s => s.share_idle_screen(on))
+    }
+
+    // Only Gemini reads out a text that is nobody's sentence.
+    fn say(&mut self, text: &str) -> Steps {
         match self {
-            Self::Realtime(s) => s.set_task(task),
-            Self::Gemini(_) => {}
+            Self::Realtime(_) => Ok(Vec::new()),
+            Self::Gemini(s) => s.say(text),
         }
     }
 
@@ -700,8 +717,8 @@ impl<T: Transport> VoiceConnection<T> {
         })
     }
 
-    /// The same on Qwen, audio only, billed at the prices of `expected`'s region. The transport must have reached
-    /// exactly `expected`, workspace included; consent that shares the screen is refused ([`voice::Fault::AudioOnly`]).
+    /// The same on Qwen, billed at the prices of `expected`'s region. The transport must have reached exactly `expected`,
+    /// workspace included; consent that shares the screen is refused without a task ([`voice::Fault::AudioOnly`]).
     pub fn open_qwen(
         transport: T,
         expected: &Endpoint,
@@ -723,8 +740,9 @@ impl<T: Transport> VoiceConnection<T> {
         }
     }
 
-    /// The same on Gemini Live, on a transport connected to [`Endpoint::gemini`]: audio only, always [`gemini::MODEL`],
-    /// billed at its prices. Consent that shares the screen, or a task, is refused ([`voice::Fault::AudioOnly`]).
+    /// The same on Gemini Live, on a transport connected to [`Endpoint::gemini`]: always [`gemini::MODEL`], billed at its
+    /// prices. Without a task it only talks, and consent that shares the screen is refused
+    /// ([`voice::Fault::AudioOnly`]).
     pub fn open_gemini(
         transport: T,
         consent: Consent,
@@ -744,9 +762,9 @@ impl<T: Transport> VoiceConnection<T> {
         })
     }
 
-    /// The OpenAI voice relayed by OpenRouter, on a transport connected to [`Endpoint::openrouter`]: audio only, at
-    /// OpenAI's prices. `scribe` posts each sentence to [`words::URL`] for its words, which a call needs to be passed on.
-    /// Consent that shares the screen, or a task, is refused ([`voice::Fault::AudioOnly`]).
+    /// The OpenAI voice relayed by OpenRouter, on a transport connected to [`Endpoint::openrouter`], at OpenAI's prices.
+    /// `scribe` posts each sentence to [`words::URL`] for its words, which a call needs to be passed on. Without a task it
+    /// only talks, and consent that shares the screen is refused ([`voice::Fault::AudioOnly`]).
     pub fn open_openrouter(
         transport: T,
         scribe: Box<dyn Scribe>,
@@ -937,11 +955,24 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]); never on Qwen or Gemini.
-    pub fn frame(&mut self, jpeg: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
+    /// One JPEG with the sentence being said, after some of its speech: at most one a sentence, only while the person
+    /// shares that picture ([`Picture`]) and the task last told ([`Self::set_task`]) is as the picture needs it. One that
+    /// may not go changes nothing.
+    pub fn picture(&mut self, picture: Picture, jpeg: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
-        let steps = self.session.frame(jpeg);
+        let steps = self.session.picture(picture, jpeg);
         self.run(steps)
+    }
+
+    /// The running task's picture ([`Picture::Task`]).
+    pub fn frame(&mut self, jpeg: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.picture(Picture::Task, jpeg)
+    }
+
+    /// The person's own choice to show the whole screen while no task runs ([`Picture::Idle`]), never command or model
+    /// data. It is off until this is called, also with [`Consent::screen`].
+    pub fn share_idle_screen(&mut self, on: bool) {
+        self.session.share_idle_screen(on);
     }
 
     /// The sentence ended: committed, and its reply asked for.
@@ -957,6 +988,8 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
+    /// What the person said before, as context the model does not answer. Not sent where notes are not taken
+    /// ([`Service::capabilities`]).
     pub fn context(&mut self, summary: &str) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         if summary.len() > MAX_NOTE {
@@ -966,6 +999,8 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
+    /// A line of status the model does not answer: only what the person agreed to have told. Not sent where notes are not
+    /// taken.
     pub fn note(&mut self, text: &str) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(false)?;
         if text.len() > MAX_NOTE {
@@ -975,6 +1010,8 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
+    /// The task as it is now, told before the next sentence. The words of its question and its progress go only with
+    /// [`Consent::screen`]: give them here all the same, so that the model knows that a question may be answered aloud.
     pub fn set_task(&mut self, task: Option<TaskView>) {
         self.session.set_task(task);
     }
@@ -1006,6 +1043,18 @@ impl<T: Transport> VoiceConnection<T> {
             return Err(ConnFault::TooLarge);
         }
         let steps = self.session.respond(call_id, result);
+        self.run(steps)
+    }
+
+    /// A text of this computer to read out, at most [`MAX_SAID`], on Gemini between sentences only. Elsewhere, while the
+    /// person speaks or while a reply is owed, nothing is sent and no reply comes. The text goes to the provider: only
+    /// what the person agreed to have read out, without keys.
+    pub fn say(&mut self, text: &str) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(true)?;
+        if text.len() > MAX_SAID {
+            return Err(ConnFault::TooLarge);
+        }
+        let steps = self.session.say(text);
         self.run(steps)
     }
 

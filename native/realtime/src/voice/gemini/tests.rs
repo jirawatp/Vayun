@@ -147,7 +147,7 @@ fn the_setup_is_the_measured_one_with_manual_activity_and_audio_only() {
 }
 
 #[test]
-fn no_consent_a_shared_screen_or_a_task_opens_nothing() {
+fn no_consent_or_a_shared_screen_without_a_task_opens_nothing() {
     let off = Consent::default();
     let shares = Consent { screen: true, ..ON };
     assert_eq!(Session::open(off, settings()).err(), Some(Fault::NoConsent));
@@ -159,7 +159,7 @@ fn no_consent_a_shared_screen_or_a_task_opens_nothing() {
         task: Some(TaskView::default()),
         ..settings()
     };
-    assert_eq!(Session::open(ON, task).err(), Some(Fault::AudioOnly));
+    assert_eq!(Session::open(off, task).err(), Some(Fault::NoConsent));
     let (mut session, _) = Session::open(ON, settings()).unwrap();
     let refused = session.setup(&json!({"error": {"message": "private detail"}}));
     assert_eq!(refused, Err(SetupFault::Failed));
@@ -457,4 +457,438 @@ fn too_many_sentences_without_a_reply_close_the_session() {
     session.audio(&[1; 4]).unwrap();
     assert_eq!(session.speech_end(), Err(Fault::Backlog));
     assert!(session.close().is_empty());
+}
+
+fn inputs(steps: &[Step]) -> Vec<Value> {
+    sent(steps)
+        .into_iter()
+        .map(|m| m["realtimeInput"].clone())
+        .collect()
+}
+
+#[test]
+fn text_to_read_out_is_sent_as_a_turn_of_its_own_and_its_reply_is_played() {
+    let mut session = ready();
+    let steps = session.say("Tell the user: 130,543").unwrap();
+    let text = json!({"text": "Tell the user: 130,543"});
+    assert_eq!(
+        inputs(&steps),
+        [
+            json!({"activityStart": {}}),
+            text,
+            json!({"activityEnd": {}})
+        ]
+    );
+    assert_eq!(wait(&steps).1, REPLY_WAIT);
+    assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+    assert!(session.pending.is_empty());
+}
+
+#[test]
+fn a_text_to_read_out_that_gets_no_reply_ends_unanswered() {
+    let mut session = ready();
+    let (id, _) = wait(&session.say("Read this").unwrap());
+    let steps = session.words_timed_out(id).unwrap();
+    assert_eq!(told(&steps), ["usage", "done"]);
+}
+
+#[test]
+fn an_answer_said_before_the_text_is_read_out_keeps_its_own_reply() {
+    let cut = json!({"serverContent": {"interrupted": true}});
+    for ends in [vec![cut, done()], vec![done()], vec![]] {
+        let mut session = ready();
+        session.say("Read this question").unwrap();
+        let steps = say(&mut session, true);
+        assert_eq!(
+            told(&steps),
+            ["usage", "done"],
+            "the text's reply never comes"
+        );
+        for late in &ends {
+            let told = told(&session.receive(late).unwrap());
+            assert!(!told.contains(&"done"), "that end is not the answer's");
+        }
+        assert!(session.pending.len() == 1 && !session.pending[0].interrupted);
+        assert_eq!(
+            told(&session.receive(&words("stop")).unwrap()),
+            ["hearing", "heard"]
+        );
+        session.receive(&call("c1", "stop")).unwrap();
+        let steps = session.receive(&done()).unwrap();
+        let (id, _) = wait(&steps); // more of its words may still come
+        assert_eq!(told(&steps), ["usage"]);
+        let steps = session.words_timed_out(id).unwrap();
+        assert_eq!(told(&steps), ["call", "done"]);
+        assert!(session.pending.is_empty());
+    }
+}
+
+#[test]
+fn the_end_of_a_cut_text_that_comes_while_the_person_speaks_ends_nothing_later() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    session.speech_end().unwrap();
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(
+        told(&steps),
+        ["usage", "done"],
+        "the sentence's own silent reply"
+    );
+}
+
+#[test]
+fn nothing_is_read_out_while_the_person_speaks_or_a_reply_is_owed() {
+    let mut session = ready();
+    session.speech_start().unwrap();
+    assert!(session.say("Read this").unwrap().is_empty());
+    session.audio(&[1; 640]).unwrap();
+    session.speech_end().unwrap();
+    assert!(session.say("Read this").unwrap().is_empty());
+    session.receive(&done()).unwrap();
+    assert!(session.say("  ").unwrap().is_empty());
+    assert_eq!(inputs(&session.say("Read this").unwrap()).len(), 3);
+}
+
+/// The calls answered here, with what they were told.
+fn refused(steps: &[Step]) -> Vec<(String, String)> {
+    let results = sent(steps)
+        .into_iter()
+        .map(|m| m["toolResponse"]["functionResponses"][0].clone());
+    results
+        .map(|r| {
+            assert_eq!(r["scheduling"], "SILENT", "nothing is said about it");
+            let text = |v: &Value| v.as_str().unwrap().to_owned();
+            (text(&r["id"]), text(&r["response"]["result"]))
+        })
+        .collect()
+}
+
+fn one_call(id: &str) -> Vec<(String, String)> {
+    vec![(id.to_owned(), ONE_CALL.to_owned())]
+}
+
+#[test]
+fn a_text_that_is_read_out_can_call_nothing() {
+    for kind in ["request", "answer", "question", "stop"] {
+        let mut session = ready();
+        session.say("Read this question").unwrap();
+        let steps = session.receive(&call("c1", kind)).unwrap();
+        assert_eq!((told(&steps), refused(&steps)), (vec![], one_call("c1")));
+        let again = session.receive(&call("c1", kind)).unwrap();
+        assert!(again.is_empty(), "sent twice, it gets one answer");
+        assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
+        session.speech_start().unwrap();
+        let steps = session.receive(&call("c2", kind)).unwrap();
+        assert_eq!((told(&steps), refused(&steps)), (vec![], one_call("c2")));
+        assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+    }
+}
+
+#[test]
+fn what_is_left_of_a_cut_text_is_never_taken_for_the_answer_to_the_person() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    session.speech_start().unwrap();
+    let steps = session.receive(&call("c1", "answer")).unwrap();
+    assert_eq!((told(&steps), refused(&steps)), (vec![], one_call("c1")));
+    session.audio(&[1; 640]).unwrap();
+    session.speech_end().unwrap();
+    let steps = session.receive(&call("c2", "request")).unwrap();
+    assert_eq!((told(&steps), refused(&steps)), (vec![], one_call("c2")));
+    assert!(session.receive(&speaks()).unwrap().is_empty());
+    let said = json!({"serverContent": {"outputTranscription": {"text": "Shall I"}}});
+    assert!(session.receive(&said).unwrap().is_empty());
+    assert!(!session.pending[0].started, "none of it was their reply");
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    session.receive(&words("open notes")).unwrap();
+    let steps = session.receive(&call("c3", "request")).unwrap();
+    assert_eq!(told(&steps), ["call"]);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+}
+
+#[test]
+fn a_call_that_beats_its_words_is_the_persons_once_the_server_heard_them() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    say(&mut session, true);
+    assert!(session.receive(&call("c1", "request")).unwrap().is_empty());
+    let steps = session.receive(&words("open notes")).unwrap();
+    assert_eq!(told(&steps), ["hearing", "heard", "call"]);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+}
+
+#[test]
+fn a_cut_text_stays_cut_while_no_sentence_was_sent() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    session.speech_start().unwrap();
+    assert_eq!(session.speech_end(), Err(Fault::NoSpeech));
+    session.speech_start().unwrap();
+    let steps = session.receive(&call("c1", "answer")).unwrap();
+    assert_eq!((told(&steps), refused(&steps)), (vec![], one_call("c1")));
+    session.audio(&[1; 640]).unwrap();
+    let steps = session.speech_end().unwrap();
+    let (id, _) = wait(&steps);
+    let steps = session.words_timed_out(id).unwrap();
+    assert_eq!(told(&steps), ["no_speech", "usage", "done"]);
+    say(&mut session, true);
+    let ended = session.receive(&done()).unwrap();
+    assert_eq!(told(&ended), ["usage", "done"], "a later sentence's own");
+}
+
+#[test]
+fn a_text_read_out_too_late_is_nobodys_answer() {
+    let mut session = ready();
+    let (id, _) = wait(&session.say("Read this question").unwrap());
+    session.words_timed_out(id).unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    session.speech_end().unwrap();
+    let steps = session.receive(&call("c1", "answer")).unwrap();
+    assert_eq!((told(&steps), refused(&steps)), (vec![], one_call("c1")));
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    session.receive(&words("open notes")).unwrap();
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+}
+
+#[test]
+fn a_text_the_server_never_answered_does_not_silence_the_next_one() {
+    let cut = json!({"serverContent": {"interrupted": true}});
+    for spoke in [false, true] {
+        for ends in [vec![], vec![done()], vec![cut.clone(), done()]] {
+            let mut session = ready();
+            let (id, _) = wait(&session.say("Read this question").unwrap());
+            if spoke {
+                session.speech_start().unwrap();
+                assert_eq!(session.speech_end(), Err(Fault::NoSpeech));
+            } else {
+                session.words_timed_out(id).unwrap();
+            }
+            // With what the server owed all here, another end would be the next one's own.
+            for _ in 0..if ends.is_empty() { 2 } else { 1 } {
+                session.say("Read this result").unwrap();
+                for late in &ends {
+                    let told = told(&session.receive(late).unwrap());
+                    assert!(!told.contains(&"done"), "that end is the first text's");
+                }
+                assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
+                let steps = session.receive(&call("c1", "answer")).unwrap();
+                assert!(told(&steps).is_empty(), "it still can call nothing");
+                assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_end_that_never_comes_for_a_cut_text_is_not_looked_for_in_later_sentences() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    say(&mut session, true);
+    session.receive(&words("thanks")).unwrap();
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "the end of what was just heard");
+    say(&mut session, true);
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "and of the one after it");
+
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    say(&mut session, true);
+    session.speech_start().unwrap();
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "spoken over in its turn");
+
+    let (mut session, id) = owed();
+    session.words_timed_out(id).unwrap();
+    say(&mut session, true);
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "no text was read out at all");
+}
+
+#[test]
+fn a_text_read_out_too_late_is_not_the_answer_to_a_question_either() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.receive(&words("why")).unwrap();
+    session.receive(&call("c1", "question")).unwrap();
+    session.receive(&done()).unwrap();
+    let (id, _) = wait(&session.say("Read this result").unwrap());
+    session.words_timed_out(id).unwrap();
+    session.respond("c1", "answer it").unwrap();
+    assert!(session.receive(&speaks()).unwrap().is_empty());
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+}
+
+#[test]
+fn the_cost_of_a_cut_text_does_not_pay_for_the_persons_reply() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    say(&mut session, true);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    session.receive(&words("thanks")).unwrap();
+    let unpriced = json!({"serverContent": {"turnComplete": true}});
+    let steps = session.receive(&unpriced).unwrap();
+    let cost = LiveEvent::Usage(uncounted(UNREPORTED_REPLY_USD));
+    assert_eq!(steps, [Step::Emit(cost), Step::Emit(LiveEvent::TurnDone)]);
+}
+
+fn heard(steps: &[Step]) -> Vec<&str> {
+    let events = steps.iter().filter_map(|step| match step {
+        Step::Emit(LiveEvent::Heard { text, .. }) => Some(text.as_str()),
+        _ => None,
+    });
+    events.collect()
+}
+
+#[test]
+fn a_sentence_spoken_over_still_passes_its_call_on_for_the_caller_to_judge() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.speech_start().unwrap();
+    session.receive(&words("open notes")).unwrap();
+    let steps = session.receive(&call("c1", "request")).unwrap();
+    assert_eq!(told(&steps), ["call"]);
+
+    let mut session = ready();
+    say(&mut session, true);
+    session.speech_start().unwrap();
+    assert!(session.receive(&call("c1", "pause")).unwrap().is_empty());
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(told(&steps), ["usage", "call", "done"]);
+}
+
+#[test]
+fn the_next_sentences_words_wait_until_the_one_before_is_answered() {
+    let mut session = ready();
+    say(&mut session, true);
+    let steps = session.receive(&words("first")).unwrap();
+    assert_eq!(heard(&steps), ["first"]);
+    say(&mut session, true);
+    assert!(heard(&session.receive(&words("second")).unwrap()).is_empty());
+    assert_eq!(heard(&session.receive(&done()).unwrap()), ["second"]);
+}
+
+#[test]
+fn words_that_belong_to_no_ended_sentence_never_join_the_next() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.receive(&call("c1", "request")).unwrap();
+    let (id, _) = wait(&session.receive(&done()).unwrap());
+    session.words_timed_out(id).unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert!(heard(&session.receive(&words("yes")).unwrap()).is_empty());
+    session.speech_end().unwrap();
+    let steps = session.receive(&words("open notes")).unwrap();
+    assert_eq!(heard(&steps), ["open notes"]);
+}
+
+#[test]
+fn calls_with_no_id_are_not_taken_for_one_sent_twice() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.receive(&words("wait")).unwrap();
+    assert_eq!(
+        told(&session.receive(&call("", "pause")).unwrap()),
+        ["call"]
+    );
+    let steps = session.receive(&call("", "stop")).unwrap();
+    assert_eq!(refused(&steps), one_call(""), "answered as the second one");
+}
+
+#[test]
+fn the_server_cut_ends_the_reply_and_its_usage_is_counted() {
+    let mut session = ready();
+    say(&mut session, true);
+    let cut = json!({"serverContent": {"interrupted": true}});
+    assert!(session.receive(&cut).unwrap().is_empty());
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(told(&steps), ["usage", "done"]);
+    assert!(session.pending.is_empty());
+}
+
+#[test]
+fn a_pause_goes_at_its_first_words() {
+    let mut session = ready();
+    say(&mut session, true);
+    assert!(session.receive(&call("c1", "pause")).unwrap().is_empty());
+    let steps = session.receive(&words("wait")).unwrap();
+    assert_eq!(told(&steps), ["hearing", "heard", "call"]);
+}
+
+#[test]
+fn speech_with_no_words_is_not_no_speech() {
+    let mut session = ready();
+    say(&mut session, true);
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(told(&steps), ["usage", "done"]);
+}
+
+#[test]
+fn a_text_read_out_ends_an_activity_left_open_and_the_next_sentence_has_its_own_picture() {
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    let running = TaskView {
+        running: true,
+        ..TaskView::default()
+    };
+    let setup = Setup {
+        task: Some(running),
+        ..settings()
+    };
+    let shared = Consent { screen: true, ..ON };
+    let (mut session, _) = Session::open(shared, setup).unwrap();
+    session.setup(&json!({"setupComplete": {}})).unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert_eq!(session.frame(&jpeg).unwrap().len(), 1);
+    session.speech_start().unwrap();
+    assert_eq!(session.speech_end(), Err(Fault::NoSpeech));
+    let steps = session.say("Read this result").unwrap();
+    let input: Vec<_> = sent(&steps)
+        .iter()
+        .map(|v| v["realtimeInput"].clone())
+        .collect();
+    let expected = [
+        json!({"text": "Read this result"}),
+        json!({"activityEnd": {}}),
+    ];
+    assert_eq!(input, expected, "it is not begun again");
+    session.receive(&speaks()).unwrap();
+    session.receive(&done()).unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert_eq!(session.frame(&jpeg).unwrap().len(), 1);
+    assert!(session.frame(&jpeg).unwrap().is_empty(), "and only one");
+}
+
+#[test]
+fn one_picture_a_sentence_and_only_with_screen_consent() {
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    for screen in [false, true] {
+        let running = TaskView {
+            running: true,
+            ..TaskView::default()
+        };
+        let setup = Setup {
+            task: Some(running),
+            ..settings()
+        };
+        let (mut session, _) = Session::open(Consent { screen, ..ON }, setup).unwrap();
+        session.setup(&json!({"setupComplete": {}})).unwrap();
+        session.speech_start().unwrap();
+        assert!(!session.accepts_frame(), "only alongside speech");
+        session.audio(&[1; 640]).unwrap();
+        assert_eq!(session.accepts_frame(), screen);
+        assert_eq!(session.frame(&jpeg).unwrap().len(), usize::from(screen));
+        assert!(!session.accepts_frame() && session.frame(&jpeg).unwrap().is_empty());
+        session.close();
+        assert_eq!(session.frame(&jpeg), Err(Fault::Closed));
+    }
 }
