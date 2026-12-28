@@ -2,6 +2,43 @@
 
 # Local execution and performance
 
+## Rust migration phase comparisons
+
+Measure each phase from its own original version through its completed
+version. Only these pairs determine performance acceptance. Checks during
+a phase document behaviour and help investigate changes. Older reports
+below retain their historical methodology, including comparisons to
+intermediate builds. Do not carry those extra comparisons into a phase
+decision.
+
+| Phase | Original version | End version |
+|---|---|---|
+| 1 · Python | [`70aabdfa`](https://github.com/jirawatp/Vayun/commit/70aabdfafb1513f54b5112568661c4c000f26b0c), immediately before the first Rust Handoff port | Fully functional build with no Python runtime, extensions or fallback. Pending. |
+| 2 · C# | Version immediately before the first C# removal | Fully functional build with the Windows helpers migrated to Rust |
+| 3 · TypeScript and WebView | Version immediately before replacing the UI | Fully functional native Rust UI and runtime |
+
+Freeze the actual source revision, executable and dependency identities,
+settings, workloads and raw reports at each start. Keep cold startup, first
+request, warm operations, shutdown and resource counters separate. The
+[phase requirements](rust-migration.md#functional-checks-and-phase-benchmarks)
+apply to the complete process tree. When the test harness changes, repeat
+the same workload for both versions with the same pacing. Use the original
+phase source for the repeat. Preserve the existing data separately.
+
+The [Rust checker](../native/phase-check/README.md) pins the Phase 1
+[Drive](../qa/drive/70aabdfa.json), [Handoff](../qa/handoff/70aabdfa.json)
+and [Decision](../qa/decision/70aabdfa.json) reports. Each covers five
+rounds of a scripted app. The [Handoff repeat](../qa/handoff/70aabdfa-repeat.json)
+is recorded separately. The newer [07 package](../qa/windows-runtime/surface-07.md)
+is intermediate evidence. It cannot serve as the original for Phase 1.
+
+The archived MCP data alone cannot qualify desktop startup, window input,
+Agent, voice, frame streaming or whole-application resource use. Where
+equivalent measurements are missing, run the original and completed builds
+under the same controlled conditions after the migration. Track features
+without an original equivalent separately. Keep installation on hold until
+the phase checks pass.
+
 ## Native Agent and background input
 
 The [Windows comparison](../qa/windows-runtime/surface.md) separates MCP cold
@@ -417,7 +454,7 @@ could be sampling noise. The strict gate still counts every increase and blocks 
 These timings exclude the real driver, approval delays, network and model inference.
 They establish no model accuracy, GPU, long-session, full installer or live desktop result.
 The default release still ships the Python runtime. The remaining
-[release checks](rust-migration.md#mandatory-gates-for-every-change-and-every-phase) apply.
+[release checks](rust-migration.md#functional-checks-and-phase-benchmarks) apply.
 
 ## Standalone MCP launcher
 

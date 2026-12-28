@@ -18,9 +18,10 @@ See the [Windows measurements](../qa/compact-drive/README.md).
 **Status — Phase 1 in progress.** The current app and installer stay in place.
 Start with Windows. Remove **all Python first, then all C#, then TypeScript and the WebView**.
 Complete functionality, privacy checks and dependency removal in that order
-for each phase. Record the before and after measurements as development
-proceeds. Tune performance after functional migration. Keep the installed
-build until every performance and resource gate passes.
+for each phase. Freeze the original build immediately before each phase.
+Compare it directly with the completed phase. Keep intermediate results
+for diagnosis only. Finish removing Python before tuning Phase 1. Keep
+the installed build until every performance and resource gate passes.
 
 ### Isolated native Windows development package
 
@@ -38,14 +39,35 @@ cover local Agent editing, separate origins and diagnostic timings.
 Installation remains on hold. Complete the Python migration before
 tuning performance across the full application.
 
+The development checkout now includes a [Rust Windows job runner](../native/guard/README.md).
+Each invocation limits a single process tree and checks resource headroom.
+After bootstrapping it, native checks and builds can run under the same
+limits without the checkout interpreter. Do not run jobs in parallel.
+
+The [dependency stager](../scripts/stage-windows-native-deps.ps1) can reuse
+a reviewed native snapshot on a local disk. For example, inside one limited
+PowerShell job, `-SourceName native-runtime-07 -Name native-deps-01`
+stages six driver files and two speech libraries in `build/native-deps-01`.
+The native packager's `-DepsName native-deps-01` selects those eight inputs.
+It verifies the closed inventory, driver revision, file lengths and SHA-256
+pins. The remaining resources must still be provided by the current build.
+This option requires an existing approved snapshot. It cannot provision an
+empty machine or rebuild the third-party driver from source.
+
 After staging the ordinary Windows release inputs and WebView distribution,
-`bridge/.venv/Scripts/python.exe -B scripts/test_windows.py native-stage`
-runs the offline [packager](../scripts/build-windows-native-runtime.ps1)
-under the Windows job limits. Use an idle release cache. The script snapshots
+run the offline [packager](../scripts/build-windows-native-runtime.ps1)
+with the Rust guard. Use an idle release cache. Choose unused names.
+
+```powershell
+$PowerShellPath = (Get-Command pwsh.exe).Source
+& build/rust-guard/debug/vayun-guard.exe --idle --suite native-stage -- $PowerShellPath -NoProfile -NonInteractive -File scripts/build-windows-native-runtime.ps1 -Name native-runtime-08 -UseReleaseCache -DepsName native-deps-01
+```
+
+The script snapshots
 its previous desktop files, applies the native-only Tauri configuration,
 verifies the compiled features, restores the previous executable and stages
-an allowlist under `build/native-runtime`. It refuses an existing destination.
-The checkout interpreter runs developer tooling only. Neither the staging
+an allowlist under the new build directory. It refuses an existing destination.
+Neither the staging
 command nor the audit installs an application or modifies a client.
 
 In this package the following restrictions apply.
@@ -90,8 +112,32 @@ An expired Agent request ends the task. A late answer grants no permission.
 The image-only policy, local pause, Private visual Act and Classic bar cover
 specific uses. General agent
 tools, alternate provider combinations, realtime voice and live planning,
-optional GUI-Actor inference, installed-client compatibility and clean-VM
+multi-step GUI-Actor tools, installed-client compatibility and clean-VM
 qualification remain part of the Phase 1 exit gate.
+
+### Experimental local image search
+
+The new [read-only Windows query](local-model.md#read-only-search-in-the-native-windows-build)
+has a separate two-confirmation session. A single `ForegroundRead` driver
+verifies the foreground app and frame without negotiating global input.
+This route excludes Handoff, Private, Classic, dictation, live sessions,
+notes, recent context and edits. The result cannot be reused as a mouse
+command. The feature remains off by default.
+
+With the same opt-in, the local Act [planner](../src-tauri/src/native_agent/planner/lookup.rs)
+can propose one search on its first text-only turn. Core tags the eligible
+local worker. A model cannot change that tag, supply a screenshot or add an
+action. A separate prompt names the target before the capture prompt.
+The worker drops the planner, keeps its original deadline and returns the
+result to the person. An explicit `/locate` request remains local from the
+start and is refused at MCP admission before the overlay can offer Retry.
+
+The native [implementation](../src-tauri/src/native_agent/locator.rs)
+uses the pinned local files and does not import a backend or send the
+frame to a provider. The [pointer](../native/vision/src/pointer.rs) and
+[geometry](../native/vision/src/locator.rs) are also available to Rust
+callers. Synthetic checks are separate from live model qualification.
+No timing gate is claimed for this implementation.
 
 ### Phase 1 progress on Windows
 
@@ -166,13 +212,13 @@ and verify Handoff separately.
 2. For Windows speech, compare transcripts and the timing of holds with
    the existing command and Silero models. Verify interruption and session
    cleanup. Move the remaining turn handling, queue ownership and
-   realtime provider connections off Python. Optional vision inference
-   also needs a native route.
+   realtime provider connections off Python. Verify the native locator
+   against the original and complete the missing multi-step tools.
 3. Retire the interpreter discovery and runtime checks only after replacing
    their work. Inspect all files, loaded libraries and child processes for
    each supported configuration on Windows without Python. Keep the
    [Phase 1 exit criteria](#phase-1--remove-all-python) separate from the
-   [performance checks](#mandatory-gates-for-every-change-and-every-phase).
+   [performance checks](#functional-checks-and-phase-benchmarks).
 
 ### Local speech on Windows
 
@@ -1350,14 +1396,22 @@ Retire frontend assets and WebView dependencies from [packaging](building.md) af
 **Exit gate.** Verify the full installed app and helpers in a clean Windows VM. No production
 path may rely on TypeScript, JavaScript, Node.js, a WebView, C# or Python.
 
-## Mandatory gates for every change and every phase
+<a id="mandatory-gates-for-every-change-and-every-phase"></a>
+## Functional checks and phase benchmarks
+
+The [phase comparison](performance.md#rust-migration-phase-comparisons)
+defines each pair. Phase 1 starts at `70aabdfa`. Phase 2 starts immediately
+before C# removal. Phase 3 starts immediately before TypeScript and WebView
+removal. Each phase keeps one fixed reference through all its fixes.
 
 - Use generated frames, fake inputs, mock providers and disposable settings. No personal desktop,
   credentials, live model calls or external services in automated checks. Keep the existing
-  [Windows test limits](../scripts/test_windows.py) across all child processes and run suites serially.
-- Require matching outcomes, no unintended input and no privacy regressions. Compare each candidate
-  with **both** the immediately preceding accepted build and the frozen original baseline.
-  Use matched release builds on the same machine with the same workloads, settings and test limits.
+  [Windows test limits](../native/guard/README.md) across all child processes and run suites serially.
+- Check behaviour, approvals, interruption and privacy during development. Intermediate
+  performance measurements are optional diagnostics. A change in timing or memory during
+  migration does not stop functional work.
+- After feature migration, compare the phase-end release build directly with that phase's
+  original release. Use the same machine, workloads, settings, pacing and test limits.
   Repeat cold, warm, idle, active, cancel, stop and reconnect runs. Publish [measurements](performance.md),
   variability, failed runs, package size and the protocol used to collect each metric.
 - Performance must never worsen. Check median and tail latency separately for startup, observation,
@@ -1365,10 +1419,10 @@ path may rely on TypeScript, JavaScript, Node.js, a WebView, C# or Python.
 - Resource use must never increase. Check CPU time and utilization, RAM (steady, peak and after stop,
   including committed memory and working set), GPU utilization and memory, handles, threads, disk space,
   disk I/O and network requests and bytes across the entire process tree. Check for growth over cycles.
-- Each metric must pass independently for every workload against both references. No averages across
-  cases and no trade-offs between speed and resources. Missing, noisy or inconclusive evidence blocks
-  installation, default rollout and release. Record regressions even when
-  moving on to implement the remaining functionality. Repeat controlled measurements or fix the implementation before proceeding.
+- Each metric must pass independently for every workload against the original build of that phase.
+  No averages across cases and no trade-offs between speed and resources. Missing, noisy or
+  inconclusive evidence blocks installation, default rollout and release. If tuning is needed,
+  compare the corrected end build against the same frozen reference.
 - Roll out by opt-in builds. Switch only when idle. Keep the previous installer and backward-readable
   settings, protect existing credentials and test downgrade. On failure stop, discard pending input,
   restore the prior build and require a fresh observation. Never replay an interrupted action.

@@ -1,0 +1,9 @@
+[package]
+name = "vayun-phase-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+sha2 = "=0.10.9"
