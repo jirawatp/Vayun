@@ -12,11 +12,15 @@ Phase 1 and 4.3 hours for the six of Phase 2.
 
 - It starts `vayun.exe` and its workers from the two folders you name, in Demo or against a scripted app, with a new
   settings folder per run under `build\`. The Demo bar appears on the screen. Nothing is clicked or typed.
-- It needs no key, no model and no network. The kit answers every question with Decline.
+- It needs no key, no model and no network. In `worker` it allows the two pretend steps of the scripted Agent, which has
+  no way to reach the computer. It declines every other question or stops the task.
 - Everything together, the kit included, stays under the
   [limits for Windows tests](../../native/guard/README.md): 10% CPU, 1,920 MiB, 32 processes, below normal priority.
+- It looks at the free memory every five seconds, and stops when the PC runs short of it.
 - It never installs, updates or removes anything. It refuses a folder with an uninstaller, and it does not start while
-  a Vayun is open. It ends only processes it started.
+  a Vayun is open, also one that an MCP client started. It ends only processes it started.
+- The desktop app makes its folder `%LOCALAPPDATA%\com.jirawatp.vayun` if it is missing. Settings and the browser profile
+  go to the folder of the run instead. Step 3 checks that.
 - It writes two JSON files into the folder after `--out`. They hold numbers, digests, the Windows build number, the
   number of processors and the memory size. A path, a user name or a computer name stops the report from being saved.
 
@@ -85,8 +89,8 @@ $Reference = "$Work\reference"
 
 Both sides are native packages. The original is the commit immediately before the first C# removal, and it stays the
 same through every fix. Build it in its own worktree with the command above (run `npm ci` and stage `native-deps-01`
-there first), and copy its `build\native-runtime-N` to `$Work\reference`. The end build comes from the commit that ends the phase. If the standard installer uses the native
-package by then, the folder it is made from is still the right one.
+there first), and copy its `build\native-runtime-N` to `$Work\reference`. The end build comes from the commit that ends
+the phase. If the standard installer uses the native package by then, the folder it is made from is still the right one.
 
 ## 3. Try one block
 
@@ -94,6 +98,11 @@ Close Vayun from its tray menu, and everything else that works in the background
 the PC from sleeping. One block takes 7 to 14 minutes and shows whether both builds run. It is too little for a verdict.
 
 ```powershell
+function Get-VayunFiles {
+  Get-ChildItem "$env:APPDATA\com.jirawatp.vayun", "$env:LOCALAPPDATA\com.jirawatp.vayun" -Recurse -Force -File -ErrorAction Ignore |
+    ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" }
+}
+$Before = @(Get-VayunFiles)
 & $Py -I -B qa\phase_bench.py run --blocks 1 --only mcp-drive `
   --build "reference=$Reference" --build "end=$End" --out "$Work\trial"
 & $Py -I -B qa\phase_bench.py run --blocks 1 --only desktop-demo `
@@ -101,6 +110,12 @@ the PC from sleeping. One block takes 7 to 14 minutes and shows whether both bui
 ```
 
 Every line should end in `ok`. A line with `FAILED` names the step and the kind of error. Solve that before a full run.
+
+Then check that the trial left the files of an installed Vayun alone. The last command must print nothing.
+
+```powershell
+Compare-Object $Before @(Get-VayunFiles)
+```
 
 ## 4. Measure
 
@@ -111,14 +126,14 @@ Windows build or another build folder starts a new report.
 ```powershell
 $Report = "$Work\report"
 $Run = "qa\phase_bench.py", "run", "--build", "reference=$Reference", "--build", "end=$End", "--out", $Report
-& $Py -I -B @Run --only mcp-handoff --only mcp-drive     # about 1.3 hours
+& $Py -I -B @Run --only mcp-handoff --only mcp-drive     # about 1.2 hours
 & $Py -I -B @Run --only mcp-decision --only worker       # about 1.3 hours
-& $Py -I -B @Run --only desktop-demo                     # about 1.2 hours
+& $Py -I -B @Run --only desktop-demo                     # about 1.1 hours
 & $Py -I -B @Run --only driver-pipe                      # about 0.6 hours in Phase 2, a second in Phase 1
 ```
 
-Ctrl+C stops the kit and what it started. The workloads that are done are kept. The open one is noted as interrupted and
-has to be run again.
+Ctrl+C stops the kit and what it started. The workloads that are done are kept. The open one is noted as interrupted,
+with the runs that had failed by then, and has to be run again.
 
 ## 5. Compare
 
@@ -130,8 +145,8 @@ $LASTEXITCODE
 | Exit code | Meaning |
 | ---: | --- |
 | 0 | Every measured metric passed. Not a permission to install: see the list the command prints. |
-| 1 | At least one metric is worse than in the original build. |
-| 2 | Evidence is missing, noisy or inconclusive, or the two files cannot be compared. |
+| 1 | At least one metric is worse than in the original build, or a run of the end build failed. |
+| 2 | Evidence is missing, noisy or inconclusive, the two files cannot be compared, or the verdict could not be shown or saved. |
 
 Without `--all` it lists only what did not pass. For `inconclusive`, measure again with more blocks (`--blocks 10`) into
 a new folder. For `noisy`, first find out what else ran on the PC. Do not choose between two reports: keep both, and say
@@ -143,6 +158,7 @@ commits of both builds.
 ```powershell
 git worktree remove --force "$Kit\..\vayun-70aabdfa"
 Remove-Item -Recurse "$Work\trial"
+Remove-Item -Recurse "$Kit\build\vayun-phase-*"   # Only there when Windows still had a file of a run in use.
 ```
 
 Keep `$Work\reference` until the phase is accepted. Every fix is compared with that same folder.

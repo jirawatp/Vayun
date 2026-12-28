@@ -65,12 +65,13 @@ The end build's other test commands (`qa/bench_ui_demo.py`, `bench_local_visual.
 
 **The verdicts.** Every end run is paired with every original run of the same workload, and the kit looks at all those
 differences. It takes the range that holds the real difference with at least 95% confidence. The range comes from
-counting orders and assumes no bell curve, so a single odd run cannot move it far.
+counting orders and assumes no bell curve. From seven runs per build on, a single odd run cannot move it far. With fewer,
+one is enough to turn a `pass` into `inconclusive`.
 
 | Verdict | In plain words |
 |---|---|
 | `pass` | The whole range says "not worse". The same value in every run also passes. |
-| `fail` | The whole range says "worse", by however little. There is no tolerance. A failed run, a process left behind or a connection past this computer in the end build fails too. |
+| `fail` | The whole range says "worse", by however little. There is no tolerance. A failed run, a process left behind or a connection past this computer in the end build fails too. A failed run counts even when the kit was stopped after it and started again. |
 | `inconclusive` | The range includes both "better" and "worse". More blocks make it narrower. |
 | `noisy` | The same, and one build disagrees with itself: the middle half of its runs is spread over more than a quarter of the median. Quiet the PC first. |
 | `missing` | A counter was unavailable in a run, or read zero for a running program. Or there were too few runs, or the original build had a failed run. |
@@ -79,23 +80,30 @@ Only `pass` counts. Everything else blocks. Two builds that are equally fast but
 `inconclusive`, not as `pass`: the phase requirement asks for evidence that nothing got worse, and a lack of evidence is
 not that. Such a row needs a decision by a person. The kit does not make it.
 
-Latencies have two rows, `median` and `p95`. A value that a run has only once, such as its cold start, has `value` and
-`worst`, the slower of the two runs of each block. A verdict needs at least four values per build, so four blocks for a
-`worst` row. With 42 to 62 rows per workload a chance `fail` can happen: each has up to a 2.5% chance when nothing
-changed. Measure again into a new folder and keep both reports.
+Latencies have two rows, `median` and `p95`. With up to 20 samples in a run, `p95` is its slowest one. A start, a close, a
+peak and the growth over the cycles exist only once per run. They have `value` and `worst`, the worse of the two runs of
+each block, so that a leak in a few runs is not lost behind the others. A `worst` row has only five values per build by
+default, and four are the least for a verdict. With 52 to 72 rows per workload a chance `fail` can happen: each has up to a
+2.5% chance when nothing changed. Measure again into a new folder and keep both reports.
 
 **Limits of the numbers.**
 
 - Everything shares the 10% CPU cap of the [Windows test limits](../native/guard/README.md), so times are longer than
   in daily use. They compare two builds and say little about either alone.
-- CPU use is taken at a fixed pace. Back to back, a faster build would look busier because it finishes more.
+- `cpu_active_percent` and `gpu_active_percent` are taken at a fixed pace. Back to back, a faster build would look busier
+  because it finishes more. When a build cannot keep the pace, both are `missing`.
+- Windows adds up CPU time in steps of about 16 ms. A small program can show 0 for its start or its idle window. Only a
+  `cpu_total_ms` of zero counts as a broken counter.
 - `io_read` and `io_write` are what Windows counts per process: files, pipes and devices together. `net_bytes` is counted
   by the kit at its end of the loopback connection. `net_remote` is looked up at each reading, so it can miss a
   connection that lives for less than that. It covers TCP only.
 - `private_peak` is the peak commit of the whole process tree. `ws_peak` is the sum of each process's own peak.
 - In Demo, both builds hold an observation for one second. `observe_ms` of `desktop-demo` includes it. The scripted
   Agent steps have slightly different pauses in the two builds, so the kit does not time them there.
-- `approval_ms` ends when the question reaches the MCP client. When it is visible on the bar is not measured.
+- `start_cold_ms` and `start_warm_ms` end at the first answer to a client. In `desktop-demo` they end when the app has
+  published its connection for MCP clients. That says nothing about what is on the screen by then.
+- `approval_ms` ends when the question reaches the MCP client. When it is visible on the bar is not measured. In `worker`
+  it runs from the start of a task to its first question.
 
 **What it cannot show.** Reading, capturing and streaming a real window, real input, voice, live models and the installer
 need a prepared PC and a person. The kit prints that list with every result. Until those have evidence of their own, a
