@@ -64,8 +64,8 @@ uv pip install -q --python "$Runtime\python.exe" --link-mode copy --break-system
   opentelemetry-exporter-otlp-proto-common "sherpa-onnx==2.0.4" "sherpa-onnx-core==2.0.4"
 Run "Installing computer-use into the runtime"
 $Reader = "$Runtime\Lib\site-packages\computer_use\interaction\read\accessibility\_ax_read.pyd"
-& "$Runtime\python.exe" -I -B "$PSScriptRoot\check_windows_paths.py" $Reader
-Run "Checking the Windows accessibility reader for local paths"
+. "$PSScriptRoot\windows-artifact.ps1"
+Assert-VayunExecutable $Reader
 # Windows never bundles the local model's MLX backend, so the packages only it needs go too, except those the extras
 # above bundle (left-out-unless-mlx.txt also serves the Linux and Intel Mac runtimes, which have no Cloud voice).
 $Bundled = @("websockets")

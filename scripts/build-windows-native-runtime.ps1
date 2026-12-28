@@ -5,6 +5,8 @@
 param(
     [ValidatePattern('\Anative-runtime(?:-[0-9]{1,6})?\z')]
     [string]$Name = 'native-runtime',
+    [ValidatePattern('\Anative-deps-[0-9]{1,6}\z')]
+    [string]$DepsName,
     [switch]$UseReleaseCache,
     [switch]$AuditOnly
 )
@@ -12,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess) { throw 'Requires x64 Windows.' }
 $Root = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $Build = Join-Path $Root 'build'
+$Deps = if ($DepsName) { Join-Path $Build $DepsName } else { $Build }
 $Output = Join-Path $Build $Name
 $Work = Join-Path $Build "$Name-work"
 $Stage = Join-Path $Work 'stage'
@@ -70,7 +73,10 @@ function Assert-VayunLibraries($Hashes) {
         $Hashes['bridge/windows-speech/lib/sherpa-onnx-c-api.dll'] -ne 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a') {
         throw 'The pinned native speech libraries changed.'
     }
-    $Driver = Join-Path $Build 'windows-driver'
+    if ($DepsName -and $Hashes['bridge/windows-driver/manifest.json'] -ne '8bbd582b1c9f7fac3af8e4daa5f7b75c3b3786060c23fa48a80d8c09a80b7211') {
+        throw 'The isolated driver manifest differs from the approved snapshot.'
+    }
+    $Driver = Join-Path $Deps 'windows-driver'
     $Backend = Get-Content -LiteralPath (Join-Path $Driver 'backend.json') -Raw | ConvertFrom-Json
     $Manifest = Get-Content -LiteralPath (Join-Path $Driver 'manifest.json') -Raw | ConvertFrom-Json
     if ($Backend.format -ne 1 -or $Backend.protocol -ne 6 -or $Backend.target -cne 'windows-x86_64' -or
@@ -212,9 +218,22 @@ if ((Get-Item -LiteralPath $Root -Force).Attributes -band [IO.FileAttributes]::R
     throw 'Unexpected redirected checkout.'
 }
 Assert-VayunPlainPath $Build -Directory
+if ($DepsName) {
+    Assert-VayunPlainPath $Deps -Directory
+    & (Join-Path $PSScriptRoot 'stage-windows-native-deps.ps1') -Name $DepsName -AuditOnly
+}
+$Sources = @{}
 $Hashes = @{}
 foreach ($Key in $Resources.Keys) {
-    $Source = Join-Path $Root $Resources[$Key]
+    # Override only these eight pinned files. The licence, launcher,
+    # first-party DLLs and other inputs must still come from this build.
+    $Relative = $Resources[$Key]
+    $Source = if ($Relative.StartsWith('build/windows-driver/') -or $Relative.StartsWith('build/windows-speech/')) {
+        Join-Path $Deps $Relative.Substring('build/'.Length)
+    } else {
+        Join-Path $Root $Relative
+    }
+    $Sources[$Key] = $Source
     $FromCargo = $Key -in @('bridge/openskydive_bridge/vayun_speech.dll','bridge/openskydive_bridge/vayun_vision.dll')
     $Hashes[$Key] = Get-VayunDigest $Source -CargoFile:$FromCargo
 }
@@ -238,7 +257,7 @@ if ($AuditOnly) {
         $Parent = [IO.Path]::GetDirectoryName($File)
         [IO.Directory]::CreateDirectory($Parent) | Out-Null
         Assert-VayunPlainPath $Parent -Directory
-        [IO.File]::Copy((Join-Path $Root $Resources[$Key]), $File)
+        [IO.File]::Copy($Sources[$Key], $File)
     }
     Assert-VayunInventory $Stage $Hashes
     [IO.File]::WriteAllText($Receipt, $Hashes['vayun.exe'], [Text.Encoding]::ASCII)
