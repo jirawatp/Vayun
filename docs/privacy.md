@@ -18,6 +18,33 @@ of the temporary profile on exit.
 This page describes what Vayun sends, to whom, and what it keeps on your computer. The
 [README](../README.md#what-leaves-your-computer) has the short version.
 
+## Native Windows development package
+
+The `native-runtime` development package uses the same Windows desktop driver,
+provider catalogue, and existing local model origins. Its read-only launcher
+policy permits one approved image of the selected Private app and the request
+to go to the matching keyless Ollama or LM Studio server. The server can retain
+or forward them. This route has no saved notes, accessibility tree, OCR, input,
+or follow-up. A text-only local Act request can share recent actions, including
+typed text, and short window captions with the selected local server. Visual
+Act requires a separate opt-in and approval for each image.
+
+Local pause words are off by default. In this development build,
+`VAYUN_LOCAL_PAUSE=1` offers a tray control for a local foreground task waiting
+for approval. Opening the microphone requires a physical F8 in a visible native
+dialog within 20 seconds. Audio is processed locally by the packaged recognizer.
+A bounded queue holds at most 12 pending 20 ms frames. The recognizer can
+interrupt a task. It cannot grant permission, start another task, or resume it.
+Use the tray item again to turn listening off. Pausing, closing the task or
+changing scope ends listening. No audio or transcript is sent to a provider
+or saved by this path. It uses the existing speech model cache. Cloud
+conversation is unavailable in this package.
+
+The offline build writes a separate staging directory in `build/`, its SHA-256
+receipt and a temporary release snapshot in the matching work directory. The
+benchmark and demo-profile doctor write file sizes, resource counts, timings,
+hashes and check statuses. The normal installer and active profile are unchanged.
+
 ## Optional Rust Agent on Windows
 
 Foreground MCP Drive uses Rust by default on Windows builds with the

@@ -1,0 +1,274 @@
+# Offline Windows development package. Run inside the Windows resource guard.
+# Use the reviewed dist, staged launcher, speech, vision and driver inputs.
+# No installer. The optional release cache is exclusive for the duration.
+[CmdletBinding()]
+param(
+    [ValidatePattern('\Anative-runtime(?:-[0-9]{1,6})?\z')]
+    [string]$Name = 'native-runtime',
+    [switch]$UseReleaseCache,
+    [switch]$AuditOnly
+)
+$ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess) { throw 'Requires x64 Windows.' }
+$Root = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
+$Build = Join-Path $Root 'build'
+$Output = Join-Path $Build $Name
+$Work = Join-Path $Build "$Name-work"
+$Stage = Join-Path $Work 'stage'
+$Receipt = Join-Path $Work 'native.sha256'
+$Target = if ($UseReleaseCache) { Join-Path $Root 'src-tauri/target' } else { Join-Path $Build 'native-runtime-cargo' }
+$Release = Join-Path $Target 'release'
+$Desktop = Join-Path $Release 'vayun.exe'
+$Overlay = Join-Path $Root 'src-tauri/tauri.native-runtime.conf.json'
+
+# Keep destinations and inputs literal. Never copy a release directory, a
+# wildcard or an entry from a generated driver manifest.
+$Resources = [ordered]@{
+    'LICENSE' = 'LICENSE'
+    'NOTICE' = 'NOTICE'
+    'THIRD_PARTY_LICENSES.txt' = 'build/THIRD_PARTY_LICENSES.txt'
+    'vayun-mcp.exe' = 'build/launcher/vayun-mcp.exe'
+    'bridge/openskydive_bridge/providers.json' = 'bridge/openskydive_bridge/providers.json'
+    'bridge/openskydive_bridge/vayun_speech.dll' = 'build/speech/release/vayun_speech.dll'
+    'bridge/openskydive_bridge/vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'
+    'bridge/windows-speech/lib/onnxruntime.dll' = 'build/windows-speech/lib/onnxruntime.dll'
+    'bridge/windows-speech/lib/sherpa-onnx-c-api.dll' = 'build/windows-speech/lib/sherpa-onnx-c-api.dll'
+    'bridge/screen-stream-win/vayun-screen-stream.exe' = 'build/native/screen-stream-win/vayun-screen-stream.exe'
+    'bridge/windows-driver/backend.json' = 'build/windows-driver/backend.json'
+    'bridge/windows-driver/manifest.json' = 'build/windows-driver/manifest.json'
+    'bridge/windows-driver/os_adapter/windows/.build/Interop.NativeUIA.dll' = 'build/windows-driver/os_adapter/windows/.build/Interop.NativeUIA.dll'
+    'bridge/windows-driver/os_adapter/windows/.build/computer-use-capture.exe' = 'build/windows-driver/os_adapter/windows/.build/computer-use-capture.exe'
+    'bridge/windows-driver/os_adapter/windows/.build/computer-use-child-session.exe' = 'build/windows-driver/os_adapter/windows/.build/computer-use-child-session.exe'
+    'bridge/windows-driver/os_adapter/windows/.build/computer-use-driver.exe' = 'build/windows-driver/os_adapter/windows/.build/computer-use-driver.exe'
+}
+
+function Assert-VayunPlainPath([string]$Path, [switch]$Directory, [switch]$CargoFile) {
+    $Full = [IO.Path]::GetFullPath($Path)
+    if (!$Full.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Expected a checkout path.' }
+    $At = $Root
+    foreach ($Part in $Full.Substring($Root.Length + 1).Split('\')) {
+        $At = Join-Path $At $Part
+        $Item = Get-Item -LiteralPath $At -Force
+        if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected path in native build.' }
+        if ($Item.PSIsContainer -ne ($At -ne $Full -or $Directory.IsPresent)) { throw 'Unexpected path type.' }
+        # Cargo can hard-link final artifacts to its own deps directory.
+        # Copies in the finished package must always be independent.
+        if (!$Item.PSIsContainer -and !$CargoFile -and $Item.LinkType) { throw 'Linked resource in native build.' }
+    }
+}
+
+function Get-VayunDigest([string]$Path, [switch]$CargoFile) {
+    Assert-VayunPlainPath $Path -CargoFile:$CargoFile
+    $Length = (Get-Item -LiteralPath $Path -Force).Length
+    if ($Length -le 0 -or $Length -gt 64MB) { throw 'Unexpected native file size.' }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+
+function Assert-VayunExecutable([string]$Path) {
+    $Bytes = [IO.File]::ReadAllBytes($Path)
+    $Offset = [BitConverter]::ToInt32($Bytes, 60)
+    if ([BitConverter]::ToUInt16($Bytes, 0) -ne 0x5A4D -or $Offset -lt 64 -or
+        [BitConverter]::ToInt32($Bytes, $Offset) -ne 0x4550 -or
+        [BitConverter]::ToUInt16($Bytes, $Offset + 4) -ne 0x8664 -or
+        [BitConverter]::ToUInt16($Bytes, $Offset + 24) -ne 0x20B) { throw 'Expected an x64 PE application.' }
+    # Preserve byte offsets while checking both encodings, including unaligned strings.
+    $Latin = [Text.Encoding]::GetEncoding(28591)
+    $Text = $Latin.GetString($Bytes)
+    if ($Text.Contains('VAYUN_MCP_PROFILE')) { throw 'A profiling binary cannot enter the development package.' }
+    foreach ($Prefix in $HOME, $Root) {
+        foreach ($Form in $Prefix, $Prefix.Replace('\','/')) {
+            foreach ($Encoding in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
+                if ($Text.IndexOf($Latin.GetString($Encoding.GetBytes($Form)), [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    throw 'Application contains a local build path.'
+                }
+            }
+        }
+    }
+}
+
+function Assert-VayunLibraries($Hashes) {
+    if ($Hashes['bridge/windows-speech/lib/onnxruntime.dll'] -ne '7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25' -or
+        $Hashes['bridge/windows-speech/lib/sherpa-onnx-c-api.dll'] -ne 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a') {
+        throw 'The pinned native speech libraries changed.'
+    }
+    $Driver = Join-Path $Build 'windows-driver'
+    $Backend = Get-Content -LiteralPath (Join-Path $Driver 'backend.json') -Raw | ConvertFrom-Json
+    $Manifest = Get-Content -LiteralPath (Join-Path $Driver 'manifest.json') -Raw | ConvertFrom-Json
+    if ($Backend.format -ne 1 -or $Backend.protocol -ne 6 -or $Backend.target -cne 'windows-x86_64' -or
+        @($Backend.files.PSObject.Properties).Count -ne 4 -or @($Manifest.PSObject.Properties).Count -ne 5) {
+        throw 'Unexpected Windows driver protocol or inventory.'
+    }
+    $Prefix = 'bridge/windows-driver/'
+    foreach ($File in $Resources.Keys) {
+        if (!$File.StartsWith($Prefix) -or $File -eq 'bridge/windows-driver/manifest.json') { continue }
+        $Key = $File.Substring($Prefix.Length)
+        if ($Manifest.$Key -ne $Hashes[$File] -or ($Key -ne 'backend.json' -and $Backend.files.$Key.sha256 -ne $Hashes[$File])) {
+            throw 'Windows driver fingerprint mismatch.'
+        }
+    }
+}
+
+function Assert-VayunInventory([string]$Folder, $Hashes) {
+    Assert-VayunPlainPath $Folder -Directory
+    $Directories = @{}
+    $Files = @()
+    foreach ($Key in $Hashes.Keys) {
+        $File = [IO.Path]::GetFullPath((Join-Path $Folder $Key))
+        if (!$File.StartsWith("$Folder\", [StringComparison]::Ordinal)) { throw 'Invalid package destination.' }
+        if ((Get-VayunDigest $File) -cne $Hashes[$Key]) { throw "Stale or altered native asset $Key" }
+        $Files += $File
+        $Dir = [IO.Path]::GetDirectoryName($File)
+        while ($Dir -ne $Folder) {
+            $Directories[$Dir] = $true
+            $Dir = [IO.Path]::GetDirectoryName($Dir)
+        }
+    }
+    foreach ($Dir in @($Folder) + @($Directories.Keys)) {
+        foreach ($Entry in Get-ChildItem -Force -LiteralPath $Dir) {
+            if ($Entry.FullName -cnotin $Files -and $Entry.FullName -cnotin $Directories.Keys) {
+                throw 'Unexpected file or directory in native package.'
+            }
+        }
+    }
+    Assert-VayunExecutable (Join-Path $Folder 'vayun.exe')
+    Assert-VayunExecutable (Join-Path $Folder 'vayun-mcp.exe')
+}
+
+# A release cache can include a large interpreter tree. Only the bridge
+# entries addressable by the two automatic Tauri maps need a fingerprint.
+function Get-VayunBridgeSnapshot {
+    $Folder = Join-Path $Release 'bridge/openskydive_bridge'
+    Assert-VayunPlainPath $Folder -Directory
+    foreach ($Entry in Get-ChildItem -Force -LiteralPath $Folder | Sort-Object Name) {
+        $Digest = Get-VayunDigest $Entry.FullName
+        "$($Entry.Name) $Digest $($Entry.LastWriteTimeUtc.Ticks)"
+    }
+}
+
+function Invoke-VayunNativeCargo {
+    # tauri-build merges TAURI_CONFIG after tauri.windows.conf.json. Empty
+    # arrays replace the resource maps. An empty object would keep the old map.
+    Assert-VayunPlainPath $Overlay
+    $ConfigText = Get-Content -LiteralPath $Overlay -Raw
+    $Bundle = ($ConfigText | ConvertFrom-Json).bundle
+    if ($Bundle.active -ne $false -or $Bundle.resources -isnot [array] -or $Bundle.resources.Length -or
+        $Bundle.externalBin -isnot [array] -or $Bundle.externalBin.Length -or
+        $Bundle.windows.webviewInstallMode.type -cne 'skip') { throw 'Invalid native Tauri overlay.' }
+    $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
+    $ConfigBefore = $env:TAURI_CONFIG
+    Push-Location -LiteralPath $Root
+    try {
+        . "$PSScriptRoot\windows-rustflags.ps1"
+        $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
+        $env:TAURI_CONFIG = $ConfigText
+        $Found = 0
+        $Embedded = $false
+        $Options = @('--features', 'native-runtime,tauri/custom-protocol', '--config', 'src-tauri/native-release.toml',
+                     '--target-dir', $Target, '--message-format=json-render-diagnostics')
+        cargo build --offline --locked --release --jobs 1 --manifest-path src-tauri/Cargo.toml --bin vayun @Options | ForEach-Object {
+            if ($_ -match '"reason":"compiler-artifact"' -and $_ -match '"name":"(vayun|tauri)"') {
+                $Artifact = $_ | ConvertFrom-Json
+                if ($Artifact.target.name -ceq 'tauri' -and 'custom-protocol' -cin $Artifact.features) {
+                    $Embedded = $true
+                }
+                if ($Artifact.target.name -ceq 'vayun' -and 'bin' -cin $Artifact.target.kind) {
+                    if ($Artifact.executable -ne $Desktop -or $Artifact.profile.test -ne $false -or
+                        'native-runtime' -cnotin $Artifact.features -or 'native-drive' -cnotin $Artifact.features -or
+                        'mcp-profiler' -cin $Artifact.features -or 'portable-demo' -cin $Artifact.features) {
+                        throw 'Unexpected Cargo artifact profile.'
+                    }
+                    $Found++
+                }
+            }
+        }
+        if ($LASTEXITCODE -or $Found -ne 1 -or !$Embedded) { throw 'No validated native runtime desktop build.' }
+    } finally {
+        $env:TAURI_CONFIG = $ConfigBefore
+        $env:CARGO_ENCODED_RUSTFLAGS = $FlagsBefore
+        Pop-Location
+    }
+}
+
+function New-VayunDesktop {
+    $Saved = @{}
+    if ($UseReleaseCache) {
+        $BridgeBefore = @(Get-VayunBridgeSnapshot)
+        foreach ($File in 'vayun.exe','vayun.d','vayun.pdb','LICENSE','NOTICE','THIRD_PARTY_LICENSES.txt') {
+            $Live = Join-Path $Release $File
+            $Saved[$File] = Get-VayunDigest $Live -CargoFile
+            $Backup = Join-Path $Work "$File.before"
+            [IO.File]::Copy($Live, $Backup)
+            if ((Get-VayunDigest $Backup) -cne $Saved[$File]) { throw 'Could not preserve the prior release.' }
+        }
+    }
+    try {
+        Invoke-VayunNativeCargo
+        $Digest = Get-VayunDigest $Desktop -CargoFile
+        if ($UseReleaseCache -and $Saved['vayun.exe'] -eq $Digest) { throw 'Native runtime matches the prior executable.' }
+        [IO.File]::Copy($Desktop, (Join-Path $Stage 'vayun.exe'))
+    } finally {
+        # Never write through a Cargo hard link. Preserve changed artifacts
+        # alongside the snapshots, outside both the package and release.
+        $Failures = @()
+        foreach ($File in $Saved.Keys) {
+            try {
+                $Live = Join-Path $Release $File
+                $Backup = Join-Path $Work "$File.before"
+                if (!(Test-Path -LiteralPath $Live)) {
+                    [IO.File]::Move($Backup, $Live)
+                } else {
+                    Assert-VayunPlainPath $Live -CargoFile
+                    if ((Get-FileHash -LiteralPath $Live -Algorithm SHA256).Hash -cne $Saved[$File]) {
+                        [IO.File]::Replace($Backup, $Live, (Join-Path $Work "$File.compiled"))
+                    }
+                }
+                if ((Get-VayunDigest $Live -CargoFile) -cne $Saved[$File]) { throw 'Changed baseline.' }
+            } catch {
+                $Failures += $File
+            }
+        }
+        if ($Failures.Count) { throw "Check preserved release snapshots in $Name-work for $($Failures -join ', ')." }
+        if ($UseReleaseCache -and (Compare-Object $BridgeBefore @(Get-VayunBridgeSnapshot) -CaseSensitive)) {
+            throw 'The previous Windows bridge changed during the build.'
+        }
+    }
+    return $Digest
+}
+
+if ((Get-Item -LiteralPath $Root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw 'Unexpected redirected checkout.'
+}
+Assert-VayunPlainPath $Build -Directory
+$Hashes = @{}
+foreach ($Key in $Resources.Keys) {
+    $Source = Join-Path $Root $Resources[$Key]
+    $FromCargo = $Key -in @('bridge/openskydive_bridge/vayun_speech.dll','bridge/openskydive_bridge/vayun_vision.dll')
+    $Hashes[$Key] = Get-VayunDigest $Source -CargoFile:$FromCargo
+}
+Assert-VayunLibraries $Hashes
+if ($AuditOnly) {
+    Assert-VayunPlainPath $Receipt
+    $Hashes['vayun.exe'] = (Get-Content -LiteralPath $Receipt -Raw).Trim()
+    Assert-VayunInventory $Output $Hashes
+} else {
+    if ((Test-Path -LiteralPath $Output) -or (Test-Path -LiteralPath $Work)) {
+        throw 'Choose a fresh -Name such as native-runtime-02. Earlier packages and work files are retained.'
+    }
+    Assert-VayunPlainPath (Join-Path $Root 'dist/index.html')
+    if (Test-Path -LiteralPath $Target) { Assert-VayunPlainPath $Target -Directory }
+    if (Test-Path -LiteralPath $Release) { Assert-VayunPlainPath $Release -Directory }
+    New-Item -ItemType Directory -Path $Work | Out-Null
+    New-Item -ItemType Directory -Path $Stage | Out-Null
+    $Hashes['vayun.exe'] = New-VayunDesktop
+    foreach ($Key in $Resources.Keys) {
+        $File = Join-Path $Stage $Key
+        $Parent = [IO.Path]::GetDirectoryName($File)
+        [IO.Directory]::CreateDirectory($Parent) | Out-Null
+        Assert-VayunPlainPath $Parent -Directory
+        [IO.File]::Copy((Join-Path $Root $Resources[$Key]), $File)
+    }
+    Assert-VayunInventory $Stage $Hashes
+    [IO.File]::WriteAllText($Receipt, $Hashes['vayun.exe'], [Text.Encoding]::ASCII)
+    [IO.Directory]::Move($Stage, $Output)
+}
+Write-Output "Audited $($Hashes.Count) files in build/$Name. Native runtime SHA256 $($Hashes['vayun.exe'])."

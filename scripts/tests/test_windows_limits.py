@@ -19,6 +19,13 @@ class WindowsRunner(unittest.TestCase):
         self.assertTrue((test_windows.ROOT / command[3]).is_file())
         self.assertNotIn("calls", test_windows.suites())
 
+    def test_native_stage_is_explicit_and_builds_without_installing_or_opening_the_app(self):
+        self.assertNotIn("native-stage", test_windows.suites())
+        self.assertEqual(list(test_windows.native_stage_commands()), [
+            ["pwsh", "-NoProfile", "-NonInteractive", "-File",
+             "scripts/build-windows-native-runtime.ps1", "-UseReleaseCache"]
+        ])
+
     def test_building_the_profiler_never_starts_an_mcp_client(self):
         self.assertNotIn("profiler-build", test_windows.suites())
         commands = list(test_windows.profiler_build_commands())

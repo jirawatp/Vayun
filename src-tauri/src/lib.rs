@@ -39,6 +39,8 @@ pub mod mcp_mode;
 mod mcp_native;
 pub mod model_ref;
 mod native_agent;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod native_voice;
 pub mod notes;
 pub mod permissions;
 pub mod providers;

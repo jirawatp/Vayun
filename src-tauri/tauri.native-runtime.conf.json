@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "active": false,
+    "resources": [],
+    "externalBin": [],
+    "windows": {
+      "nsis": null,
+      "webviewInstallMode": { "type": "skip" }
+    }
+  }
+}

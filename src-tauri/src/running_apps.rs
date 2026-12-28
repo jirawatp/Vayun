@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(windows), all(test, not(feature = "native-runtime"))))]
 use crate::{backend::python, login_env::run_with_timeout};
 
 #[cfg(any(windows, test))]
@@ -14,7 +14,7 @@ mod windows;
 /// Listing starts the computer-use helper, which takes a few seconds.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(windows), all(test, not(feature = "native-runtime"))))]
 /// Runs `openskydive_bridge.running_apps` from the bridge folder, which needs no working directory.
 const LISTER: &str =
     "import sys; sys.path.insert(0, sys.argv[1]); from openskydive_bridge.running_apps import main; main()";
@@ -35,7 +35,7 @@ pub fn list(bridge_dir: &Path) -> Result<Vec<String>, String> {
     list_with(bridge_dir, LISTER)
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(windows), all(test, not(feature = "native-runtime"))))]
 fn list_with(bridge_dir: &Path, script: &str) -> Result<Vec<String>, String> {
     let python = python(bridge_dir, cfg!(windows));
     let dir = bridge_dir.to_string_lossy();
@@ -62,6 +62,7 @@ mod tests {
         assert_eq!(parse("[1, 2]"), None);
     }
 
+    #[cfg(not(all(windows, feature = "native-runtime")))]
     #[test]
     fn the_bridge_lists_the_running_apps_through_its_own_python() {
         let bridge = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bridge");

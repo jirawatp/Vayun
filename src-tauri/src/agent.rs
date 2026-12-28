@@ -3,12 +3,16 @@
 
 #[cfg(all(test, windows))]
 pub(crate) mod demo_bench;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod local_pause;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::backend::{AgentBackend, Invocation, ProcessBackend};
+use crate::backend::{AgentBackend, Invocation};
+#[cfg(not(all(windows, feature = "native-runtime")))]
+use crate::backend::ProcessBackend;
 use crate::tracker::TaskTracker;
 
 pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
@@ -67,6 +71,8 @@ struct Admission {
     task: Option<String>,
     pending_mode: Option<String>,
     local_overlay: bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    local_turn: u64,
     local_dry: bool,
     stop_sent: bool,
     drive: bool,
@@ -284,6 +290,12 @@ impl Agent {
             return;
         }
         let opening = turns_voice_on(&command);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if opening && !idle && admission.local_overlay {
+            drop(admission);
+            self.reject_page_voice();
+            return;
+        }
         let replacing = idle && self.stale.swap(false, Ordering::SeqCst);
         // Replacing a stale worker clears pending voice state. It must
         // not make a Drive or Dry request during voice startup look silent.
@@ -314,7 +326,7 @@ impl Agent {
                     if config
                         .args
                         .iter()
-                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual" | "--local-dry"))
+                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual" | "--local-dry" | "--local-act" | "--policy-image"))
                     {
                         Worker::UiLocal(config)
                     } else {
@@ -405,6 +417,10 @@ impl Agent {
             self.replace(opening);
         }
         let mode = if idle && (starts || kind == "follow_up") {
+            #[cfg(all(windows, feature = "native-runtime"))]
+            {
+                admission.local_turn = admission.local_turn.wrapping_add(1);
+            }
             admission.task = command["task"].as_str().map(str::to_owned);
             admission.stop_sent = false;
             admission.drive = kind == "drive";
@@ -720,7 +736,17 @@ impl Agent {
                 matches!(worker, Worker::UiLocal(_)).then(|| self.note_policy.clone()),
             )?)
         } else {
-            Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
+            #[cfg(not(all(windows, feature = "native-runtime")))]
+            {
+                Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
+            }
+            #[cfg(all(windows, feature = "native-runtime"))]
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "This Windows build has no external task worker.",
+                ));
+            }
         };
         Ok(Running {
             backend,
@@ -731,21 +757,23 @@ impl Agent {
     }
 }
 
-/// A Windows release must never embed or launch Python from the developer's checkout.
+/// Windows releases and native-only development builds stay in their own folder.
 /// A missing installation should point to the missing runtime, not a different interpreter.
 pub fn bridge_dir(resources: Option<PathBuf>) -> PathBuf {
+    // A packaged native worker loads code only from the packaged directory.
+    #[cfg(not(all(windows, feature = "native-runtime")))]
     if let Ok(dir) = std::env::var("VAYUN_BRIDGE_DIR") {
         return PathBuf::from(dir);
     }
     let bundled = resources.map(|dir| without_verbatim_prefix(dir).join("bridge"));
-    #[cfg(all(windows, not(debug_assertions)))]
+    #[cfg(all(windows, any(not(debug_assertions), feature = "native-runtime")))]
     {
         bundled.unwrap_or_else(|| {
             let exe = std::env::current_exe().expect("the path of the running Windows application");
             without_verbatim_prefix(exe).with_file_name("bridge")
         })
     }
-    #[cfg(any(not(windows), debug_assertions))]
+    #[cfg(any(not(windows), all(debug_assertions, not(feature = "native-runtime"))))]
     match bundled {
         Some(dir) if dir.join("runtime").is_dir() => dir,
         _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("bridge"),
@@ -780,7 +808,7 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 mod bridge_dir_tests {
     use super::*;
 
-    #[cfg(any(not(windows), debug_assertions))]
+    #[cfg(any(not(windows), all(debug_assertions, not(feature = "native-runtime"))))]
     fn checkout_bridge() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("bridge")
     }
@@ -828,12 +856,26 @@ mod bridge_dir_tests {
         assert!(!bridge_dir(Some(canonical)).to_str().unwrap().starts_with(r"\\?\"));
     }
 
-    #[cfg(any(not(windows), debug_assertions))]
+    #[cfg(any(not(windows), all(debug_assertions, not(feature = "native-runtime"))))]
     #[test]
     fn an_app_without_a_bundled_runtime_uses_the_checkout() {
         let resources = tempfile::tempdir().unwrap();
         assert_eq!(bridge_dir(Some(resources.path().to_path_buf())), checkout_bridge());
         assert_eq!(bridge_dir(None), checkout_bridge());
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn native_runtime_never_selects_the_checkout_when_resources_are_missing_or_incomplete() {
+        let resources = tempfile::tempdir().unwrap();
+        let root = resources.path();
+        let package = root.join("bridge");
+        assert_eq!(bridge_dir(Some(root.to_owned())), package);
+        std::fs::create_dir_all(package.join(".venv")).unwrap();
+        std::fs::write(package.join("windows-driver"), b"broken").unwrap();
+        assert_eq!(bridge_dir(Some(root.to_owned())), package);
+        let exe = without_verbatim_prefix(std::env::current_exe().unwrap());
+        assert_eq!(bridge_dir(None), exe.with_file_name("bridge"));
     }
 
     #[cfg(all(windows, not(debug_assertions)))]

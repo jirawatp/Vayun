@@ -31,12 +31,6 @@ pub(super) const PACKAGES: &[&str] = &[
     "httpcore/__init__.py",
     "trafilatura/__init__.py",
 ];
-pub(super) const DRIVER: &[&str] = &[
-    "computer-use-driver.exe",
-    "computer-use-capture.exe",
-    "computer-use-child-session.exe",
-    "Interop.NativeUIA.dll",
-];
 const DEFAULT_REASON: &str = "no local model backend: MLX needs Apple silicon, not win32/AMD64; \
     PyTorch is not installed (torch, torchvision, transformers, safetensors missing)";
 

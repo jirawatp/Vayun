@@ -28,6 +28,8 @@ default = ["native-drive"]
 mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.
 native-drive = []
+# Isolated Windows candidate. Keep the normal installer until all routes qualify.
+native-runtime = ["native-drive"]
 # Only for the paced offline timing harness. Never enabled by the shipping build.
 mcp-profiler = ["mcp-launcher"]
 
@@ -86,7 +88,7 @@ windows-sys = { version = "0.101", features = ["Win32_System_Memory"] }
 bzip2 = "=0.6.1"
 tar = { version = "=0.4.47", default-features = false }
 tempfile = "=3.27.0"
-windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_LibraryLoader"] }
 # Cloud voice audio (src/voice/windows.rs): WASAPI and the Voice Capture DSP are COM interfaces, which windows-sys lacks.
 # The same version tauri already builds.
 # The bar's glass (src/glass.rs) uses its compositor bindings.

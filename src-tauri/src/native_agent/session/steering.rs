@@ -111,6 +111,8 @@ impl<F: Fn(String)> Engine<F> {
         };
         let detail = if self.visual() {
             "Recent actions can include typed text and the latest approved window image. Each read and input needs separate approval."
+        } else if self.text_act() {
+            "Recent actions can include typed text and short app captions. No screenshots or OCR. Each read and input needs separate approval."
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
         };

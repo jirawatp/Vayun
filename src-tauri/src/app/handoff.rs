@@ -115,7 +115,10 @@ fn configured() -> Routing {
     }
     with_cloud(
         with_preview(
-            routing(std::env::var_os("VAYUN_NATIVE_HANDOFF").as_deref()),
+            match std::env::var_os("VAYUN_NATIVE_HANDOFF") {
+                None if cfg!(all(windows, feature = "native-runtime")) => Routing::Local,
+                value => routing(value.as_deref()),
+            },
             std::env::var_os("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(),
         ),
         std::env::var_os("VAYUN_NATIVE_CLOUD_HANDOFF").as_deref(),
@@ -736,6 +739,25 @@ pub(crate) fn timed_handoff(profile: &Settings, fake: bool, command: &Value) -> 
 }
 
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if let Some(raw) = std::env::var_os("VAYUN_TASK_POLICY") {
+        let overlay = app.clone();
+        let claimed = std::sync::atomic::AtomicBool::new(false);
+        return agent.with_overlay(move |request, pending| {
+            if pending.is_some() || demo_from_env() || std::env::var_os("VAYUN_NATIVE_AGENT").is_some()
+                || !super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
+            {
+                return None;
+            }
+            let core = overlay.state::<Core>();
+            if core.agent.duplex.requested_or_active() {
+                return None;
+            }
+            let dir = bridge_dir(overlay.path().resource_dir().ok());
+            let launch = crate::native_agent::policy_image::launch(&dir, &raw, &core.store.load(), request)?;
+            (!claimed.swap(true, std::sync::atomic::Ordering::AcqRel)).then_some(launch)
+        });
+    }
     let route = configured();
     if route == Routing::Legacy {
         return agent;
@@ -750,6 +772,9 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     let dry = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
     let visual = visual_flag();
+    let native_default = cfg!(all(windows, feature = "native-runtime"))
+        && dry
+        && std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_none();
     let agent = agent.with_overlay(move |command, pending_mode| {
         let fake = demo_from_env();
         let core = overlay.state::<Core>();
@@ -760,6 +785,14 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
             if !dry && preview.is_none() && visual.is_none() {
                 return None;
+            }
+            if native_default {
+                let mode = requested_mode(command, pending_mode)?;
+                if matches!(mode.as_str(), "act" | "guide") {
+                    let dir = bridge_dir(overlay.path().resource_dir().ok());
+                    return native_bar::select(&dir, settings, command, pending_mode, &mode,
+                        fake, core.agent.duplex.requested_or_active());
+                }
             }
             bar_selection(
                 settings,
@@ -796,8 +829,30 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 return Some(launch);
             }
         }
+        let route = if cfg!(all(windows, feature = "native-runtime"))
+            && dry_remote && command["mode"] == "guide" && route == Routing::Local {
+            Routing::LocalPreview
+        } else {
+            route
+        };
         select(&dir, &settings, fake, route, command)
     })
+}
+
+mod native_bar;
+
+fn requested_mode(command: &Value, pending: Option<&str>) -> Option<String> {
+    match command["type"].as_str()? {
+        "start" if pending.is_none() => Some(command["mode"].as_str()?.to_owned()),
+        "follow_up" => {
+            let mode = crate::mcp_native::parse_json(pending?.as_bytes())?;
+            if mode["dir"] != "command" || mode["type"] != "set_mode" || has_overrides(&mode) {
+                return None;
+            }
+            Some(mode["mode"].as_str()?.to_owned())
+        }
+        _ => None,
+    }
 }
 
 #[cfg(all(test, windows, feature = "native-drive"))]

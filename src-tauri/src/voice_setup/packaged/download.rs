@@ -16,7 +16,7 @@ use std::{
 const RELEASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/";
 const BUSY: &str = "The speech models are already downloading.";
 const DISK: &str = "Could not write the speech models. Check disk space and permissions.";
-const UNSAFE: &str = "The speech model cache contains a link or an unexpected file. Check the cache before continuing.";
+pub(super) const UNSAFE: &str = "The speech model cache contains a link or an unexpected file. Check the cache before continuing.";
 const NETWORK: &str = "Could not download the speech models from GitHub. Check the connection and try again.";
 const MISMATCH: &str = "What GitHub sent is not the expected file, so it was not kept. Try again.";
 const CHUNK: usize = 64 * 1024;

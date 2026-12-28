@@ -1,6 +1,6 @@
 //! The packaged Windows interpreter is needed only for its own dependency
 //! checks. Never pass it the task model, a key, a policy or an endpoint.
-use super::{line, render_local_model, Invocation, Line, LocalModel, Status, PROBE_TIMEOUT};
+use super::{native::unknown_local, render_local_model, Invocation, Line, LocalModel, PROBE_TIMEOUT};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
@@ -21,15 +21,6 @@ pub(super) enum Scope {
 
 pub(super) fn packaged(dir: &Path) -> bool {
     !dir.join(".venv").is_dir()
-}
-
-pub(super) fn unknown_local() -> Line {
-    line(
-        "local_model",
-        Status::Warn,
-        "Fast local model: availability could not be verified.".into(),
-        None,
-    )
 }
 
 pub(super) fn status_line(result: Result) -> Line {

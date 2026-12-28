@@ -11,10 +11,28 @@ use serde::{Deserialize, Serialize};
 use crate::keys::{self, key_variable, KeyVault};
 use crate::settings::{Settings, VoiceSource};
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(windows), all(test, not(feature = "native-runtime"))))]
 const MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(not(all(windows, feature = "native-runtime")))]
 pub const NO_ANSWER: &str =
     "The agent's runtime did not answer. Reinstall Vayun, or run scripts/start.sh in a checkout.";
+#[cfg(all(windows, feature = "native-runtime"))]
+pub const NO_ANSWER: &str = "Could not locate the local speech model folder. Check your Windows profile.";
+
+/// Local speech model files and realtime cloud audio are separate capabilities.
+pub const CLOUD_AVAILABLE: bool = !cfg!(all(windows, feature = "native-runtime"));
+pub const CLOUD_UNAVAILABLE: &str = "Realtime cloud voice is not available in this build.";
+
+pub fn cloud_models(bridge_dir: &Path) -> Result<Models, String> {
+    if CLOUD_AVAILABLE {
+        models(bridge_dir)
+    } else {
+        Ok(Models {
+            missing_bytes: 0,
+            problem: Some(CLOUD_UNAVAILABLE.into()),
+        })
+    }
+}
 
 /// The variables a provider needs. Qwen's say which workspace to reach as well.
 fn needs(source: VoiceSource) -> &'static [&'static str] {
@@ -126,7 +144,15 @@ pub struct Models {
 /// Use the same environment, folders and overrides as the Windows speech worker.
 #[cfg(windows)]
 pub fn models(bridge_dir: &Path) -> Result<Models, String> {
-    packaged::inspect(bridge_dir, |key| std::env::var_os(key)).ok_or_else(|| NO_ANSWER.into())
+    let status = packaged::inspect(bridge_dir, |key| std::env::var_os(key)).ok_or_else(|| NO_ANSWER.to_owned())?;
+    #[cfg(feature = "native-runtime")]
+    if status.problem.is_none() && status.missing_bytes == 0 && !crate::native_voice::models_ready(bridge_dir) {
+        return Ok(Models {
+            missing_bytes: 0,
+            problem: Some("Check the local speech files and model size limits.".into()),
+        });
+    }
+    Ok(status)
 }
 
 #[cfg(not(windows))]
@@ -189,7 +215,7 @@ pub fn download(bridge_dir: &Path, on_progress: impl Fn(Progress)) -> Result<(),
     ended.into_inner().unwrap()
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(not(windows), all(test, not(feature = "native-runtime"))))]
 fn command(bridge_dir: &Path, download: bool) -> std::process::Command {
     let mut command = crate::backend::Invocation::voice_models(bridge_dir, download, cfg!(windows)).command();
     crate::update::hide_console(&mut command);

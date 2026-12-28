@@ -115,8 +115,8 @@ fn driver_path(bridge: &Path) -> std::path::PathBuf {
     const DRIVER: &str = "computer-use-driver.exe";
     // A checkout may use the SDK's development build. An incomplete
     // package, broken link or failed metadata check is never a checkout.
-    // Release resolves a single path without probing any Python files.
-    #[cfg(debug_assertions)]
+    // Releases and native-only builds always use the verified standalone package.
+    #[cfg(all(debug_assertions, not(all(windows, feature = "native-runtime"))))]
     {
         let absent = |name: &str| matches!(bridge.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         if absent("windows-driver") && absent("runtime") && bridge.join(".venv").is_dir() {
@@ -134,7 +134,7 @@ fn driver_path(bridge: &Path) -> std::path::PathBuf {
 #[cfg(any(windows, test))]
 fn verified_driver_path(bridge: &Path) -> Result<std::path::PathBuf> {
     let exe = driver_path(bridge);
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(all(windows, feature = "native-runtime"))))]
     if exe.starts_with(bridge.join(".venv")) {
         return Ok(exe);
     }
@@ -257,6 +257,21 @@ impl Desktop {
     #[cfg(not(windows))]
     pub(super) fn batch_origin(&self, _: &str) -> Result<(u64, [u8; 32])> {
         Err("Local visual tasks require Windows.")
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn policy_image(
+        bridge: &Path,
+        app: &str,
+        data: &Value,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<WindowImage> {
+        if data["kind"] != "read" || data["view"] != "image" || !super::private_drive::allowed(app, data) {
+            return Err(super::private_drive::REFUSAL);
+        }
+        let mut desktop = Desktop::new(bridge);
+        desktop.shared = Some(app.to_owned());
+        desktop.local_image(data, cancelled).map(|(_, image)| image)
     }
 
     pub(super) fn perform_private(
@@ -724,6 +739,7 @@ mod driver_paths {
         assert_eq!(driver_path(&Desktop::new(root).bridge), expected);
     }
 
+    #[cfg(not(all(windows, feature = "native-runtime")))]
     #[test]
     fn checkout_uses_the_driver_in_the_venv_without_starting_an_interpreter() {
         let base = tempfile::tempdir().unwrap();
@@ -736,6 +752,18 @@ mod driver_paths {
         // An incomplete old package must not be mistaken for a checkout.
         fs::create_dir(root.join("runtime")).unwrap();
         selected(root, &packaged);
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn native_runtime_refuses_an_sdk_driver_even_when_no_package_markers_exist() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path();
+        let dev = root.join(".venv").join(SDK);
+        fs::create_dir_all(dev.parent().unwrap()).unwrap();
+        fs::write(dev, b"test fixture").unwrap();
+        selected(root, &root.join(PACKAGE));
+        assert!(verified_driver_path(root).is_err());
     }
 
     #[test]

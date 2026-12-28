@@ -4,6 +4,8 @@ mod batch;
 mod demo_drive;
 mod dry;
 mod follow_up;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod policy_read;
 #[cfg(test)]
 mod private_drive_tests;
 mod review;
@@ -57,7 +59,11 @@ const LIMIT: usize = 4096;
 const FRESH: Duration = Duration::from_secs(15);
 const EXPIRED: &str = "The observation expired. Read the foreground window again.";
 const INVALID: &str = "Unsupported native action. No input was sent.";
-const RESTRICTED: &str = "This mode requires the standard agent. No action was sent.";
+const RESTRICTED: &str = if cfg!(all(windows, feature = "native-runtime")) {
+    "This task or setting is unavailable in the native Windows build. No action was sent."
+} else {
+    "This mode requires the standard agent. No action was sent."
+};
 const INTERRUPTED: &str = "Interrupted. Check the window before continuing.";
 const NO_KEY: &str = "The selected cloud model needs an API key.";
 
@@ -71,6 +77,8 @@ struct Operation {
 }
 
 enum Approval {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Policy(String),
     Model,
     Operation(Operation),
 }
@@ -150,6 +158,10 @@ pub(super) struct Engine<F> {
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) voice: crate::native_voice::Session,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    policy: Option<super::policy::Session>,
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
     invocation: Invocation,
@@ -188,6 +200,10 @@ impl<F: Fn(String)> Engine<F> {
             #[cfg(test)]
             dry_response: None,
             captures: None,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            voice: Default::default(),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            policy: super::policy_image::from_environment(&invocation).ok(),
             local_bar: None,
             dry_handoff: false,
             cloud: super::planner::cloud_provider(&invocation),
@@ -258,6 +274,12 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn pause(&mut self, task: &mut Task, reason: &str) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.policy_image() {
+            self.close_policy();
+            self.end(task, INTERRUPTED);
+            return false;
+        }
         if task.paused && !task.drive() {
             return true;
         }
@@ -288,6 +310,14 @@ impl<F: Fn(String)> Engine<F> {
             .args
             .iter()
             .any(|flag| matches!(flag.as_str(), "--local-preview" | "--local-dry"))
+    }
+
+    fn policy_image(&self) -> bool {
+        self.invocation.args.iter().any(|v| v == "--policy-image")
+    }
+
+    fn text_act(&self) -> bool {
+        self.invocation.args.iter().any(|flag| flag == "--local-act")
     }
 
     fn visual(&self) -> bool {
@@ -349,6 +379,8 @@ impl<F: Fn(String)> Engine<F> {
             }
             let detail = if self.visual() {
                 "Requests can include the four recent actions, typed text and the latest approved window image. Each read and input needs separate approval."
+            } else if self.text_act() {
+                "Requests can include four recent actions, typed text and short window captions. No screenshots or OCR. Each read and input needs separate approval."
             } else {
                 "Each read requires approval. Only short app captions can be shared. Stop at the first suggested input without sending it."
             };
@@ -370,6 +402,16 @@ impl<F: Fn(String)> Engine<F> {
                 ""
             };
             format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
+        } else if self.text_act() {
+            let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            if self.scrubber.text(model) != model {
+                self.end(task, RESTRICTED);
+                return false;
+            }
+            format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and short window captions. No screenshots or OCR. The local server may retain or forward data. Each read and input needs separate approval.")
         } else if self.preview_only() {
             "Let the local model plan from this task and short app captions? Every read requires approval. Stop at the first suggested input without sending it.".into()
         } else if let Some(provider) = self.cloud {
@@ -487,7 +529,7 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         // A presentation hint for the bar. The random id is still single-use.
-        let prefix = if self.scoped_drive {
+        let prefix = if self.scoped_drive || self.policy_image() {
             "native-private"
         } else if self.dry_plan()
             || task.notes.is_some()
@@ -524,7 +566,59 @@ impl<F: Fn(String)> Engine<F> {
         true
     }
 
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn retire_voice(&mut self) {
+        if self.private || self.task.as_ref().is_none_or(|task| task.paused) {
+            self.voice.close(&self.emit);
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn handle_voice(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) -> bool {
+        use crate::native_voice::{Context, Outcome};
+        let consent = (self.voice.active() || msg["type"] == "set_live_voice")
+            && self.local_bar.is_some()
+            && !self.fake
+            && self.cloud.is_none()
+            && !self.dry_handoff
+            && !self.scoped_drive
+            && !self.background_read
+            && std::env::var_os("VAYUN_LOCAL_PAUSE").is_some_and(|v| v == "1");
+        let context = Context {
+            consent,
+            private: self.private,
+            task: self
+                .task
+                .as_ref()
+                .filter(|task| {
+                    !task.paused
+                        && (self.voice.active() || task.waiting.is_some())
+                        && matches!(task.route, Route::Model(_))
+                })
+                .map(|task| task.id.as_str()),
+        };
+        match self
+            .voice
+            .handle(msg, &self.invocation.cwd, context, cancelled, &self.emit)
+        {
+            Outcome::Unrelated => false,
+            Outcome::Consumed => true,
+            Outcome::Hold => {
+                if let Some(mut task) = self.task.take() {
+                    if task.paused || self.pause_for_review(&mut task, "Voice interruption. Review before resuming.") {
+                        self.task = Some(task);
+                    }
+                }
+                true
+            }
+        }
+    }
+
     pub(super) fn accept(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.handle_voice(&msg, cancelled) {
+            return;
+        }
         let kind = msg["type"].as_str().unwrap_or("");
         if kind != "follow_up" {
             self.follow_mode = kind == "set_mode"
@@ -598,9 +692,21 @@ impl<F: Fn(String)> Engine<F> {
                 return;
             }
         }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.policy_image() {
+            let keep = self.policy_command(&mut task, &msg, cancelled);
+            if keep {
+                self.task = Some(task);
+            }
+            return;
+        }
         let keep = match kind {
             "input_settings"
-                if (self.visual() || self.scoped_drive || self.background_read || self.dry_plan())
+                if (self.visual()
+                    || self.text_act()
+                    || self.scoped_drive
+                    || self.background_read
+                    || self.dry_plan())
                     && msg["pause_on_input"] == false =>
             {
                 self.end(&mut task, RESTRICTED);
@@ -787,23 +893,37 @@ impl<F: Fn(String)> Engine<F> {
             waiting: None,
             observation: None,
         };
-        let continuing = msg["type"] == "follow_up" && (self.visual() || self.preview_only());
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.policy_image() {
+            if self.policy_start(&mut task, msg, cancelled) {
+                self.task = Some(task);
+            }
+            return;
+        }
+        let continuing = msg["type"] == "follow_up" && (self.visual() || self.text_act() || self.preview_only());
         if !language_ok
             || !notes_ok
             || self.private
             || !supported_mode(mode)
             || (continuing && !follow_mode)
-            || ((self.visual() || self.preview_only()) && msg.get("language").is_some())
+            || ((self.visual() || self.text_act() || self.preview_only()) && msg.get("language").is_some())
             || (self.scoped_drive && (!drive || private_drive::scope(&self.invocation).is_none()))
             || (self.background_read
                 && (!drive
                     || msg["dir"] != "command"
                     || !background_drive::valid(&self.invocation)
-                    || ["early", "background", "steer"].iter().any(|k| msg.get(*k).is_some_and(|v| v != false))))
+                    || ["early", "background", "steer"]
+                        .iter()
+                        .any(|k| msg.get(*k).is_some_and(|v| v != false))))
             || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
             || (self.visual()
                 && (mode != "act"
                     || (!continuing && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))))
+            || (self.text_act()
+                && (self.local_bar.is_none()
+                    || mode != "act"
+                    || super::follow_up_model(&self.invocation).is_none()
+                    || (!continuing && !super::visual_start(msg))))
             || (self.dry_handoff && (!self.dry_origin() || !super::dry_start(msg)))
             || (self.dry_plan()
                 && (mode != "dry" || self.dry_model().is_none() || (!continuing && !super::dry_start(msg))))
@@ -969,7 +1089,7 @@ impl<F: Fn(String)> Engine<F> {
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        if self.visual() && !input_monitor::armed() {
+        if (self.visual() || self.text_act()) && !input_monitor::armed() {
             self.end(task, INTERRUPTED);
             return false;
         }

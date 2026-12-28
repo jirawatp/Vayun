@@ -150,6 +150,9 @@ fn cut_long_mismatched_or_interrupted_download_cannot_replace_an_existing_asset(
     let dir = layout.folder().join(ASR);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("tokens.txt"), b"existing").unwrap();
+    for file in ["encoder.onnx", "decoder.onnx", "joiner.onnx"] {
+        fs::write(dir.join(file), b"existing").unwrap();
+    }
     for data in [b"va".as_slice(), b"vadx", b"bad"] {
         assert_eq!(
             sample(&layout, &asr, |_, sink| sink(data), |_| {}).unwrap_err(),

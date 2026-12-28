@@ -225,6 +225,12 @@ def native_commands(through, *, launcher=False, stress=False):
         yield [python, "-I", "-B", f"qa/compare_mcp_{group}.py"]
 
 
+def native_stage_commands():
+    """Opt-in offline build of the isolated package. Never launch a client or install it."""
+    yield ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-native-runtime.ps1",
+           "-UseReleaseCache"]
+
+
 def profiler_build_commands():
     """Only build the instrumented launcher. Do not start any MCP process."""
     yield ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-mcp.ps1", "-Profiler"]
@@ -240,7 +246,8 @@ def call_command(prior, candidate, instrumented=False):
 def main():
     groups = suites()
     builds = ("handoff", "drive", "decision", "launcher")
-    releases = {"profiler-build": profiler_build_commands, "release-sample": release_sample_commands}
+    releases = {"profiler-build": profiler_build_commands, "release-sample": release_sample_commands,
+                "native-stage": native_stage_commands}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", nargs="?", default="all", choices=["all", "calls", *builds, *releases, *groups])
     parser.add_argument("--prior", type=Path, help="Previous standalone Rust launcher for the calls suite")

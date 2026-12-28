@@ -55,6 +55,8 @@ mod drive_bench;
 #[cfg(all(test, windows, feature = "native-drive"))]
 mod quiet_drive_tests;
 mod handoff;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod local_pause;
 mod scope_epoch;
 #[cfg(all(windows, feature = "portable-demo"))]
 pub(crate) mod demo_window;
@@ -443,8 +445,11 @@ fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
         let dir = bridge_dir(app.path().resource_dir().ok());
         return Some(crate::native_agent::private_drive::launch(&dir, name));
     }
+    let background = std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ").or_else(|| {
+        cfg!(all(windows, feature = "native-runtime")).then(|| std::ffi::OsString::from("1"))
+    });
     if settings.background_input && background_reads(
-        &settings, demo, policy, silent_mcp, std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ").as_deref(),
+        &settings, demo, policy, silent_mcp, background.as_deref(),
     ) {
         let dir = bridge_dir(app.path().resource_dir().ok());
         return Some(crate::native_agent::background_drive::launch(&dir));
@@ -471,6 +476,12 @@ fn foreground_launch(
 }
 
 fn bridge_invocation(app: &AppHandle) -> Invocation {
+    // Only an admitted task can choose a worker in this build. In
+    // particular, a declined selector must never look up provider keys
+    // or launch the developers' Python checkout.
+    if cfg!(all(windows, feature = "native-runtime")) {
+        return crate::native_agent::unavailable();
+    }
     let settings = app.state::<Core>().store.load();
     let dir = bridge_dir(app.path().resource_dir().ok());
     if std::env::var("VAYUN_NATIVE_AGENT").as_deref() == Ok("1") {
@@ -503,6 +514,9 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
 /// Prepare a bridge off the main thread when the current mode needs a warm start.
 /// If a task is active, Agent::restart postpones bridge replacement until the next task.
 fn start_bridge(app: &AppHandle) {
+    if cfg!(all(windows, feature = "native-runtime")) {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         let core = app.state::<Core>();
@@ -659,7 +673,12 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
-    let line = crate::language::with_language(with_app_notes(&core, command.line), language);
+    let line = if cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some() {
+        // One-shot policy requests cannot acquire saved app or front-window context.
+        command.line
+    } else {
+        crate::language::with_language(with_app_notes(&core, command.line), language)
+    };
     let queued = if let Some((_, pending)) = &command.remote {
         Queued::RemoteStart { line, generation: pending.generation, drive_epoch }
     } else {
@@ -1273,6 +1292,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     // Revoke a local plan before a changed provider or scope can use
     // the previous consent. Credential revocation remains cloud-only.
     if before.model != settings.model || before.private_mode != settings.private_mode
+        || before.shared_app() != settings.shared_app()
         || before.background_input != settings.background_input || before.language != settings.language
         || before.brain() != settings.brain() || before.early_start != settings.early_start
         || before.mic_on != settings.mic_on || before.voice_on != settings.voice_on
@@ -1546,10 +1566,13 @@ async fn voice_in_use(app: AppHandle) -> VoiceSource {
 /// The cloud voice to turn on as the person opens the bar, if any. Check local speech model status outside the async runtime.
 #[tauri::command]
 async fn voice_on_open(app: AppHandle) -> Result<Option<VoiceSource>, String> {
+    if !voice_setup::CLOUD_AVAILABLE {
+        return Ok(None);
+    }
     let dir = bridge_dir(app.path().resource_dir().ok());
     tauri::async_runtime::spawn_blocking(move || {
         let settings = || app.state::<Core>().store.load();
-        voice_setup::on_open(settings, &login_env::lookup, &SystemVault, || voice_setup::models(&dir))
+        voice_setup::on_open(settings, &login_env::lookup, &SystemVault, || voice_setup::cloud_models(&dir))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -2338,6 +2361,12 @@ fn tray_menu(app: &AppHandle, update: Option<&Update>) -> tauri::Result<Menu<tau
         Some(update) => menu.text("update", format!("Update available: {}", update.version)),
         None => menu,
     };
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let menu = if local_pause::enabled() {
+        menu.text("local-pause", "Local pause words…")
+    } else {
+        menu
+    };
     menu.separator()
         .text("open", "Open Vayun")
         .text("history", "History")
@@ -2373,6 +2402,8 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         }
     })
     .on_menu_event(|app, event| match event.id.as_ref() {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        "local-pause" => local_pause::choose(app),
         "open" | "about" => shortcut_fired(app, "toggle"),
         "history" => show_settings(app, "history"),
         "settings" => show_settings(app, "start"),

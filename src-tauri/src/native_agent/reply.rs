@@ -80,13 +80,13 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
     match launch.args.as_slice() {
         [base, flag]
             if base == "--native-agent"
-                && matches!(flag.as_str(), "--local-visual" | "--local-preview" | "--local-dry") =>
+                && matches!(flag.as_str(), "--local-visual" | "--local-preview" | "--local-dry" | "--local-act") =>
         {
             Some(Language::Auto)
         }
         [base, flag, marker]
             if base == "--native-agent"
-                && matches!(flag.as_str(), "--local-visual" | "--local-preview" | "--local-dry") =>
+                && matches!(flag.as_str(), "--local-visual" | "--local-preview" | "--local-dry" | "--local-act") =>
         {
             let tag = marker.strip_prefix(PREFIX)?;
             LANGUAGES

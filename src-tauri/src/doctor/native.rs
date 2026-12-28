@@ -1,17 +1,21 @@
-//! Windows package diagnostics. The full check requires runtime import evidence.
-//! Both paths keep model checks and the single optional ping in this process.
+//! Windows diagnostics keep model checks and the single optional ping in this
+//! process. Only releases that ship an interpreter need import evidence.
 mod package;
 mod ping;
 
 #[cfg(test)]
 pub(super) use package::tests::put_driver;
+#[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) use package::{driver, DriverCheck};
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use package::speech_installed;
 
 use super::{
     key_line, line, local_model_line, model_line, ping_line, runtime_line, KeySource, Line, ModelRef, Ping, Probe,
     Status,
 };
 use crate::providers;
+#[cfg(any(test, not(feature = "native-runtime")))]
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -20,6 +24,7 @@ const INVALID_MODEL: &str = "Choose a valid provider and model in Settings → M
 const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or set VAYUN_API_BASE.";
 const BAD_ADDRESS: &str = "Check the custom model server address. Use HTTPS outside this computer.";
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) fn selected(dir: &Path, value: Option<&OsStr>) -> bool {
     value == Some(OsStr::new("1")) && !dir.join(".venv").is_dir()
 }
@@ -34,20 +39,48 @@ pub(super) struct Inputs<'a> {
     pub ping: bool,
 }
 
+#[cfg(not(all(windows, feature = "native-runtime")))]
 pub(super) fn checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let files = package::inspect(dir).map(|()| super::packaged::inspect(dir, |name| std::env::var_os(name)));
     evaluate(input, Evidence::Files(files), ping::send)
 }
 
+#[cfg(not(all(windows, feature = "native-runtime")))]
 pub(super) fn full_checks(dir: &Path, background: bool, input: Inputs<'_>) -> Vec<Line> {
     let report =
         package::bridge(dir).and_then(|()| super::runtime::inspect(dir, background, super::runtime::Scope::Imports));
     evaluate(input, Evidence::Imports(report), ping::send)
 }
 
+pub(super) fn verify_driver(dir: &Path) -> bool {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let result = package::standalone(dir, package::DriverCheck::Contents);
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let result = driver(dir, DriverCheck::Contents);
+    result.is_some()
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
+    evaluate(input, Evidence::Native(package::native_files(dir)), ping::send)
+}
+
+pub(super) fn local_capability() -> Line {
+    line(
+        "local_model",
+        Status::Warn,
+        "Fast local model: this build does not offer locate or watch_and_click.".into(),
+        None,
+    )
+}
+
 enum Evidence {
-    Files(super::runtime::Result),
-    Imports(super::runtime::Result),
+    #[cfg(any(test, not(feature = "native-runtime")))]
+    Files(Result<Option<super::LocalModel>, &'static str>),
+    #[cfg(any(test, not(feature = "native-runtime")))]
+    Imports(Result<Option<super::LocalModel>, &'static str>),
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Native(Result<(), &'static str>),
 }
 
 // A misplaced credential can pass model syntax even with no configured
@@ -81,9 +114,17 @@ fn task_model_id(model: &str) -> Option<&str> {
 }
 
 fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Target<'_>) -> Ping) -> Vec<Line> {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let native = matches!(evidence, Evidence::Native(_));
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let native = false;
     let (imports, files) = match evidence {
+        #[cfg(any(test, not(feature = "native-runtime")))]
         Evidence::Files(result) => (false, result),
+        #[cfg(any(test, not(feature = "native-runtime")))]
         Evidence::Imports(result) => (true, result),
+        #[cfg(all(windows, feature = "native-runtime"))]
+        Evidence::Native(result) => (false, result.map(|()| None)),
     };
     let key = input.key.and_then(|(secret, source)| {
         let trimmed = secret.trim();
@@ -123,6 +164,13 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
     let result = Ok(probe);
     let runtime = if missing || imports {
         runtime_line(&result, false)
+    } else if native {
+        line(
+            "agent_runtime",
+            Status::Ok,
+            "Native runtime: package files and Windows driver hashes checked. No desktop input was tested.".into(),
+            None,
+        )
     } else {
         // A static file inventory cannot prove Python modules load. Never
         // report the doctor import check as passed, even for a stock package.
@@ -133,8 +181,10 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
             Some(VERIFY.into()),
         )
     };
-    let local = if local_unknown && imports {
-        super::runtime::unknown_local()
+    let local = if native {
+        local_capability()
+    } else if local_unknown && imports {
+        unknown_local()
     } else if local_unknown {
         line(
             "local_model",
@@ -151,6 +201,15 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         runtime,
         local,
     ];
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if native {
+        checks.push(line(
+            "cloud_voice",
+            Status::Warn,
+            crate::voice_setup::CLOUD_UNAVAILABLE.into(),
+            None,
+        ));
+    }
     if input.ping {
         checks.push(if missing && !model.is_demo() {
             line(
@@ -166,11 +225,20 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
     checks
 }
 
+pub(super) fn unknown_local() -> Line {
+    line(
+        "local_model",
+        Status::Warn,
+        "Fast local model: availability could not be verified.".into(),
+        None,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(windows, target_arch = "x86_64", not(feature = "native-runtime")))]
     #[test]
     #[ignore = "offline staged Windows package, under the job guard"]
     fn measure_package_doctor() {
@@ -210,7 +278,7 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, not(feature = "native-runtime")))]
     #[test]
     #[ignore = "run once with an isolated Windows bridge and VAYUN_LOCATE=off under the job guard"]
     fn offline_packaged_imports() {

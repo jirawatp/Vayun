@@ -99,10 +99,9 @@ impl TaskPolicy {
     }
 }
 
-// The agent remains restricted. Compile the binding and prompt surface
-// only in tests until the one-task lifetime, per-read approvals and exact
-// capture modes are enforced together by the native agent.
-#[cfg(test)]
+// The native worker restricts this surface further to a single image-only
+// session. A bound policy or a prompt is never permission to capture.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) mod restricted {
     use super::*;
 
@@ -111,6 +110,10 @@ pub(crate) mod restricted {
     pub(crate) struct BoundTask<'a>(&'a TaskPolicy);
 
     impl TaskPolicy {
+        pub(crate) fn image_only(&self) -> bool {
+            self.0.actions == [ReadView::Image]
+        }
+
         pub(crate) fn bind(
             &self,
             private_app: Option<&str>,

@@ -1,29 +1,34 @@
 //! `Vayun --doctor [--ping] [--json]` says what the agent needs, what is missing and how to fix it.
 //! On packaged Windows, Rust handles the model and optional ping. A separate
-//! helper checks Python imports unless a file-only inspection was requested.
+//! helper checks imports in builds that ship an interpreter. The Windows
+//! native runtime uses only its packaged driver and libraries.
 
 #[cfg(any(test, windows))]
 mod native;
-#[cfg(any(test, windows))]
+#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
 mod packaged;
-#[cfg(any(test, windows))]
+#[cfg(all(any(test, windows), not(all(windows, feature = "native-runtime"))))]
 mod runtime;
-#[cfg(all(windows, target_arch = "x86_64", test))]
+#[cfg(all(windows, target_arch = "x86_64", test, not(feature = "native-runtime")))]
 mod settings_bench;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
+#[cfg(not(all(windows, feature = "native-runtime")))]
 use std::time::Duration;
 
 use serde::Deserialize;
 
+#[cfg(not(all(windows, feature = "native-runtime")))]
 use crate::backend::Invocation;
 use crate::keys::{self, key_variable, KeySource, SystemVault};
 use crate::login_env;
 use crate::mcp_mode::after_flag;
 use crate::model_ref::ModelRef;
-use crate::permissions::{self, tcc_services, Permission, Permissions, HELPER_BUNDLE, SETUP_ITEM};
+#[cfg(not(all(windows, feature = "native-runtime")))]
+use crate::permissions;
+use crate::permissions::{tcc_services, Permission, Permissions, HELPER_BUNDLE, SETUP_ITEM};
 use crate::providers::required_variable;
 
 const FLAG: &str = "--doctor";
@@ -31,6 +36,7 @@ const PING: &str = "--ping";
 const JSON: &str = "--json";
 /// The probe imports every module of the agent, about 16 s warm on Windows; a cold start was not measured.
 /// With `--ping` it waits up to 20 s for the model.
+#[cfg(not(all(windows, feature = "native-runtime")))]
 const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
 const HELPER_APP: &str = "Jiuwen CUA";
 /// Where docs/local-model.md says how to add the local model, for an installed app and for a checkout.
@@ -119,7 +125,7 @@ pub struct LocalModel {
     pub stream: Option<String>,
 }
 
-/// What the bridge's Python found: each field is a problem in plain words, or none.
+/// Each field describes a setup problem in plain words, or none.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Probe {
     pub runtime: Option<String>,
@@ -361,11 +367,20 @@ fn ping_line(model: &ModelRef, probe: &Result<Probe, String>) -> Line {
 /// a provider catalogue or any installed Python modules.
 #[cfg(any(windows, test))]
 pub(crate) fn verify_driver(bridge: &Path) -> bool {
-    native::driver(bridge, native::DriverCheck::Contents).is_some()
+    native::verify_driver(bridge)
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use native::speech_installed;
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn settings_local_model(_bridge_dir: &Path, _model: &ModelRef, _background: bool) -> Line {
+    native::local_capability()
 }
 
 /// Settings asks about one optional model. Keep the full runtime check
 /// for the doctor and for installations where the answer depends on Python.
+#[cfg(not(all(windows, feature = "native-runtime")))]
 pub(crate) fn settings_local_model(bridge_dir: &Path, model: &ModelRef, background: bool) -> Line {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(found) = packaged::inspect(bridge_dir, |key| std::env::var_os(key)) {
@@ -465,7 +480,12 @@ pub fn report(lines: &[Line], ping_asked: bool) -> (String, bool) {
         let _ = writeln!(text, "{:<8} {}", check.status.name(), check.text);
     }
     let fixes: Vec<&String> = lines.iter().filter_map(|check| check.fix.as_ref()).collect();
-    if fixes.is_empty() {
+    if cfg!(all(windows, feature = "native-runtime"))
+        && fixes.is_empty()
+        && lines.iter().any(|item| item.status == Status::Warn)
+    {
+        text.push_str("\nReview the warnings above.\n");
+    } else if fixes.is_empty() {
         text.push_str("\nEverything Vayun needs is in place.\n");
     } else {
         text.push_str("\nTo fix:\n");
@@ -508,6 +528,7 @@ pub fn parse_probe(output: &str) -> Option<Probe> {
     output.lines().rev().find_map(|line| serde_json::from_str(line).ok())
 }
 
+#[cfg(not(all(windows, feature = "native-runtime")))]
 fn desktop(bridge_dir: &Path) -> Desktop {
     if cfg!(target_os = "macos") {
         Desktop::MacOs(permissions::check(bridge_dir))
@@ -524,6 +545,7 @@ fn desktop(bridge_dir: &Path) -> Desktop {
     }
 }
 
+#[cfg(not(all(windows, feature = "native-runtime")))]
 fn probe_invocation(bridge_dir: &Path, model: &ModelRef, ping: bool, windows: bool, background: bool) -> Invocation {
     let mut invocation = Invocation::doctor(bridge_dir, ping, windows);
     invocation.env.extend(model.env());
@@ -533,6 +555,7 @@ fn probe_invocation(bridge_dir: &Path, model: &ModelRef, ping: bool, windows: bo
     invocation
 }
 
+#[cfg(not(all(windows, feature = "native-runtime")))]
 pub fn probe(
     bridge_dir: &Path,
     model: &ModelRef,
@@ -547,6 +570,7 @@ pub fn probe(
     parse_probe(&output).ok_or_else(missing)
 }
 
+#[cfg(not(all(windows, feature = "native-runtime")))]
 #[test]
 fn background_input_reaches_the_windows_tool_probe() {
     let model = crate::settings::Settings::default().model;
@@ -573,7 +597,7 @@ pub fn check(
     let variable = key_variable(&model.provider);
     let found = variable.and_then(|name| keys::locate_key(name, &login_env::lookup, &SystemVault));
     #[cfg(windows)]
-    if runtime::packaged(bridge_dir) {
+    let windows_check = || {
         // A non-Unicode policy is invalid, never equivalent to an absent policy.
         let policy = std::env::var_os("VAYUN_TASK_POLICY");
         let input = native::Inputs {
@@ -586,6 +610,9 @@ pub fn check(
             policy: policy.as_ref().map(|raw| raw.to_str().unwrap_or_default()),
             ping: asked.ping,
         };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let checks = native::windows_checks(bridge_dir, input);
+        #[cfg(not(feature = "native-runtime"))]
         let checks = if cfg!(target_arch = "x86_64")
             && native::selected(bridge_dir, std::env::var_os("VAYUN_NATIVE_DOCTOR").as_deref())
         {
@@ -593,28 +620,40 @@ pub fn check(
         } else {
             native::full_checks(bridge_dir, background, input)
         };
-        return print_checks(&checks, asked);
-    }
-    let facts = Facts {
-        desktop: desktop(bridge_dir),
-        model: model.clone(),
-        key: variable.map(|name| (name, found.as_ref().map(|(_, source)| *source))),
-        probe: probe(
-            bridge_dir,
-            model,
-            variable
-                .map(String::from)
-                .zip(found.map(|(value, _)| value))
-                .into_iter()
-                .chain(address)
-                .collect(),
-            asked,
-            background,
-        ),
-        ping_asked: asked.ping,
-        checkout: bridge_dir.join(".venv").is_dir(),
+        print_checks(&checks, asked)
     };
-    print_checks(&lines(&facts), asked)
+    #[cfg(all(windows, feature = "native-runtime"))]
+    {
+        let _ = background;
+        windows_check()
+    }
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    {
+        #[cfg(windows)]
+        if runtime::packaged(bridge_dir) {
+            return windows_check();
+        }
+        let facts = Facts {
+            desktop: desktop(bridge_dir),
+            model: model.clone(),
+            key: variable.map(|name| (name, found.as_ref().map(|(_, source)| *source))),
+            probe: probe(
+                bridge_dir,
+                model,
+                variable
+                    .map(String::from)
+                    .zip(found.map(|(value, _)| value))
+                    .into_iter()
+                    .chain(address)
+                    .collect(),
+                asked,
+                background,
+            ),
+            ping_asked: asked.ping,
+            checkout: bridge_dir.join(".venv").is_dir(),
+        };
+        print_checks(&lines(&facts), asked)
+    }
 }
 
 fn print_checks(checks: &[Line], asked: Options) -> i32 {

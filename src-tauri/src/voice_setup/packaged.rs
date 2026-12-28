@@ -2,6 +2,8 @@
 //! cross-process cache lock. Status only reads metadata. The explicit Download
 //! command fetches missing files and never writes to a configured override.
 mod download;
+#[cfg(feature = "native-runtime")]
+mod local;
 
 use super::{Models, Progress, NO_ANSWER};
 use std::ffi::OsString;
@@ -18,6 +20,7 @@ const BROKEN_SPEECH: &str = "The installed speech runtime is incomplete. Reinsta
 // The package uses the Rust adapters and the two x64 DLLs pinned in
 // native/speech/src/loader.rs. The loader verifies their digests on use.
 // A status refresh only reads metadata. Release-built files vary in size.
+#[cfg(not(feature = "native-runtime"))]
 const SPEECH_FILES: &[&str] = &[
     "openskydive_bridge/local_words.py",
     "openskydive_bridge/speech_detect.py",
@@ -26,6 +29,7 @@ const SPEECH_FILES: &[&str] = &[
     "openskydive_bridge/vayun_speech.dll",
 ];
 
+#[cfg(not(feature = "native-runtime"))]
 fn speech_installed(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
@@ -45,6 +49,13 @@ struct Layout {
 }
 
 impl Layout {
+    #[cfg(feature = "native-runtime")]
+    fn new(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+        let problem = (!crate::doctor::speech_installed(dir)).then(|| BROKEN_SPEECH.into());
+        Self::paths(dir, var, problem)
+    }
+
+    #[cfg(not(feature = "native-runtime"))]
     fn new(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
         // Mirror backend::python. A broken checkout cannot borrow a working
         // bundle's packages or report a model download as sufficient.
@@ -59,17 +70,6 @@ impl Layout {
             return None;
         }
         let site = runtime.join("Lib/site-packages");
-        let profile = match var("USERPROFILE").filter(|v| !v.is_empty()) {
-            Some(home) => PathBuf::from(home),
-            None => {
-                let mut home = var("HOMEDRIVE").unwrap_or_default();
-                home.push(var("HOMEPATH")?);
-                PathBuf::from(home)
-            }
-        };
-        if !profile.is_absolute() || profile.components().any(|c| c == Component::ParentDir) {
-            return None;
-        }
         let required: &[&str] = if in_checkout {
             &["sherpa_onnx", "numpy", "websockets"]
         } else {
@@ -90,6 +90,21 @@ impl Layout {
         } else {
             None
         };
+        Self::paths(dir, var, packages)
+    }
+
+    fn paths(dir: &Path, var: impl Fn(&str) -> Option<OsString>, packages: Option<String>) -> Option<Self> {
+        let profile = match var("USERPROFILE").filter(|v| !v.is_empty()) {
+            Some(home) => PathBuf::from(home),
+            None => {
+                let mut home = var("HOMEDRIVE").unwrap_or_default();
+                home.push(var("HOMEPATH")?);
+                PathBuf::from(home)
+            }
+        };
+        if !profile.is_absolute() || profile.components().any(|c| c == Component::ParentDir) {
+            return None;
+        }
         let overrides = VARIABLES.map(|name| var(name).filter(|v| !v.is_empty()).map(|v| dir.join(v)));
         Some(Self {
             profile,
@@ -105,7 +120,11 @@ impl Layout {
     fn missing(&self) -> [bool; 2] {
         let model = self.overrides[0].clone().unwrap_or_else(|| self.folder().join(ASR));
         let vad = self.overrides[1].clone().unwrap_or_else(|| self.folder().join(VAD));
-        [!model.join("tokens.txt").is_file(), !vad.is_file()]
+        #[cfg(feature = "native-runtime")]
+        let missing = [!local::transducer(&model), !local::nonempty(&vad)];
+        #[cfg(not(feature = "native-runtime"))]
+        let missing = [!model.join("tokens.txt").is_file(), !vad.is_file()];
+        missing
     }
 
     fn status(&self) -> Models {
@@ -114,6 +133,8 @@ impl Layout {
             .find(|&i| self.overrides[i].is_some() && missing[i])
             .map(|i| format!("{} is set, but there is no speech model at its path.", VARIABLES[i]))
             .or_else(|| self.packages.clone());
+        #[cfg(feature = "native-runtime")]
+        let problem = problem.or_else(|| local::incomplete(&self.folder(), missing));
         Models {
             missing_bytes: u64::from(missing[0]) * ASR_BYTES + u64::from(missing[1]) * VAD_BYTES,
             problem,
@@ -130,7 +151,7 @@ pub(super) fn download(dir: &Path, progress: impl Fn(Progress)) -> Result<(), St
     download::run(&layout, progress)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "native-runtime")))]
 mod tests {
     use super::*;
     use std::fs;

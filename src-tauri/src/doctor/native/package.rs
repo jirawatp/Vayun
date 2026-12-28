@@ -1,6 +1,13 @@
 //! Inspect only known relative paths. Manifest entries are data, never
 //! filenames to open. This checks package consistency, not authenticity.
-use super::super::packaged::{DRIVER, FILES, PACKAGES};
+#[cfg(any(test, not(feature = "native-runtime")))]
+use super::super::packaged::{FILES, PACKAGES};
+#[cfg(all(windows, feature = "native-runtime"))]
+mod windows;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) use self::windows::inspect as native_files;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use self::windows::speech_installed;
 use crate::native_agent::WINDOWS_DRIVER_BUILD;
 use ring::digest::{digest, Context, SHA256};
 use serde_json::Value;
@@ -12,12 +19,20 @@ const BAD_RUNTIME: &str = "Missing or unreadable packaged agent files.";
 const BAD_DRIVER: &str = "The Windows driver package is incomplete or does not match its manifest.";
 const BAD_CATALOG: &str = "The packaged provider catalogue does not match this release.";
 const PROVIDERS: &[u8] = include_bytes!("../../../../bridge/openskydive_bridge/providers.json");
+const DRIVER: &[&str] = &[
+    "computer-use-driver.exe",
+    "computer-use-capture.exe",
+    "computer-use-child-session.exe",
+    "Interop.NativeUIA.dll",
+];
+#[cfg(any(test, not(feature = "native-runtime")))]
 const SITE: &str = "runtime/Lib/site-packages";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const ASSET_LIMIT: u64 = 32 * 1024 * 1024;
 
 // Entry points exercised by the doctor and bundle checks. The regular
 // doctor additionally resolves imports, symbols and platform dependencies.
+#[cfg(any(test, not(feature = "native-runtime")))]
 const BRIDGE: &[&str] = &[
     "openskydive_bridge/__main__.py",
     "openskydive_bridge/jiuwen_agent.py",
@@ -35,6 +50,7 @@ const BRIDGE: &[&str] = &[
     "openskydive_bridge/same_control.py",
     "openskydive_bridge/vayun_vision.dll",
 ];
+#[cfg(any(test, not(feature = "native-runtime")))]
 const EXTRA: &[&str] = &[
     "openjiuwen/core/context_engine/schema/config.py",
     "openjiuwen/core/single_agent/__init__.py",
@@ -48,6 +64,7 @@ const EXTRA: &[&str] = &[
     "win32/lib/pywintypes.py",
     "certifi/__init__.py",
 ];
+#[cfg(any(test, not(feature = "native-runtime")))]
 const VOICE_PACKAGES: &[&str] = &["numpy/__init__.py", "websockets/__init__.py"];
 
 fn metadata(path: &Path) -> Option<Vec<u8>> {
@@ -160,18 +177,28 @@ fn layout(root: &Path, chain: &str, retired: bool) -> Option<()> {
 pub(in crate::doctor) enum DriverCheck {
     // Settings answers only a model availability question. Check the
     // manifest pair without reading every executable on a status refresh.
+    #[cfg(any(test, not(feature = "native-runtime")))]
     Manifest,
     Contents,
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 pub(in crate::doctor) fn driver(dir: &Path, check: DriverCheck) -> Option<()> {
+    if !dir.is_absolute() {
+        return None;
+    }
+    let (_, chain) = WINDOWS_DRIVER_BUILD.split_once('/')?;
+    layout(&dir.join(SITE).join("computer_use/_resources"), chain, true)?;
+    standalone(dir, check)
+}
+
+pub(super) fn standalone(dir: &Path, check: DriverCheck) -> Option<()> {
     if !dir.is_absolute() {
         return None;
     }
     let (name, chain) = WINDOWS_DRIVER_BUILD.split_once('/')?;
     let root = dir.join(name);
     let build = dir.join(WINDOWS_DRIVER_BUILD);
-    layout(&dir.join(SITE).join("computer_use/_resources"), chain, true)?;
     layout(&root, chain, false)?;
     let meta = metadata(&root.join("backend.json"))?;
     let backend = crate::mcp_native::parse_json(&meta)?;
@@ -201,6 +228,7 @@ pub(in crate::doctor) fn driver(dir: &Path, check: DriverCheck) -> Option<()> {
     Some(())
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 fn present(root: &Path, files: &[&str]) -> bool {
     files.iter().all(|name| {
         fs::symlink_metadata(root.join(name))
@@ -208,6 +236,7 @@ fn present(root: &Path, files: &[&str]) -> bool {
     })
 }
 
+#[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) fn inspect(dir: &Path) -> Result<(), &'static str> {
     bridge(dir)?;
     let site = dir.join(SITE);
@@ -220,6 +249,7 @@ pub(super) fn inspect(dir: &Path) -> Result<(), &'static str> {
 
 // Import discovery skips __main__ and cannot catch a well-formed but
 // mismatched provider list. Compare it to the list used for native pings.
+#[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) fn bridge(dir: &Path) -> Result<(), &'static str> {
     if !dir.is_absolute() || !present(dir, FILES) || !present(dir, BRIDGE) {
         return Err(BAD_RUNTIME);
@@ -229,6 +259,10 @@ pub(super) fn bridge(dir: &Path) -> Result<(), &'static str> {
     if !present(&site, VOICE_PACKAGES) || !crate::speech_resources::installed(dir) {
         return Err(BAD_RUNTIME);
     }
+    catalogue(dir)
+}
+
+fn catalogue(dir: &Path) -> Result<(), &'static str> {
     let catalogue = metadata(&dir.join("openskydive_bridge/providers.json")).ok_or(BAD_CATALOG)?;
     let supplied = crate::mcp_native::parse_json(&catalogue).ok_or(BAD_CATALOG)?;
     if supplied != serde_json::from_slice::<Value>(PROVIDERS).map_err(|_| BAD_CATALOG)? {
@@ -387,6 +421,8 @@ pub(in crate::doctor) mod tests {
         fs::create_dir_all(old.join(DRIVER_PATH)).unwrap();
         assert!(verify_driver(dir));
         put(&old.join("backend.json"), b"{}");
+        assert_eq!(driver(dir, DriverCheck::Contents), None);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         assert!(!verify_driver(dir));
     }
 

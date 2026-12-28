@@ -20,6 +20,10 @@ mod input_monitor;
 #[cfg(windows)]
 mod ocr;
 mod planner;
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+mod policy;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) mod policy_image;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
 pub(crate) use planner::{preview_goal, visual_model};
@@ -47,8 +51,7 @@ pub(crate) fn visual_start(command: &Value) -> bool {
 }
 
 fn dry_handoff_config(launch: &Invocation) -> bool {
-    launch.args == ["--native-agent", "--local-dry"]
-        && planner::overlay_model(launch, "--local-dry").is_some()
+    launch.args == ["--native-agent", "--local-dry"] && planner::overlay_model(launch, "--local-dry").is_some()
 }
 
 pub(crate) fn dry_start(command: &Value) -> bool {
@@ -114,6 +117,17 @@ pub(crate) fn invocation(
     invocation
 }
 
+// No environment or directory can turn this sentinel into an execution
+// path. Engine::begin rejects it before accessing a model or a device.
+pub(crate) fn unavailable() -> Invocation {
+    Invocation {
+        program: Default::default(),
+        args: vec!["--native-agent".into(), "--restricted".into()],
+        cwd: Default::default(),
+        env: Vec::new(),
+    }
+}
+
 pub(crate) fn selected(launch: &Invocation) -> bool {
     launch.program.as_os_str().is_empty() && launch.args.first().is_some_and(|arg| arg == "--native-agent")
 }
@@ -136,6 +150,8 @@ struct Message {
 }
 
 pub(crate) struct Backend {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    voice: crate::native_voice::Ingress,
     tx: Option<mpsc::SyncSender<Message>>,
     planning_task: Option<String>,
     token: Arc<AtomicBool>,
@@ -207,6 +223,32 @@ impl Backend {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        if launch.args.iter().any(|a| a == "--local-act")
+            && (local_bar.is_none() || dry_handoff || planner::overlay_model(launch, "--local-act").is_none())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let (voice, session) = {
+            let voice = crate::native_voice::Ingress::default();
+            let wake = tx.clone();
+            let session = voice.session(move |cancelled| {
+                let _ = wake.send(Message {
+                    command: Value::Null,
+                    cancelled,
+                });
+            });
+            (voice, session)
+        };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if policy_image::requested(launch)
+            && (local_bar.is_none()
+                || dry_handoff
+                || captures.is_some()
+                || policy_image::from_environment(launch).is_err())
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut config = launch.clone();
         config
             .env
@@ -215,6 +257,10 @@ impl Backend {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
                 let mut engine = session::Engine::new(config, emit);
+                #[cfg(all(windows, feature = "native-runtime"))]
+                {
+                    engine.voice = session;
+                }
                 engine.captures = captures;
                 // This comes from the admitted worker, never a field on the wire.
                 engine.local_bar = local_bar;
@@ -225,6 +271,8 @@ impl Backend {
                             Ok(message) => message,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 monitor.poll(&mut engine);
+                                #[cfg(all(windows, feature = "native-runtime"))]
+                                engine.retire_voice();
                                 continue;
                             }
                             Err(_) => break,
@@ -238,12 +286,16 @@ impl Backend {
                         break;
                     }
                     monitor.accept(&mut engine, message);
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    engine.retire_voice();
                 }
             }));
             done.store(true, Ordering::Release);
             on_exit();
         })?;
         Ok(Self {
+            #[cfg(all(windows, feature = "native-runtime"))]
+            voice,
             tx: Some(tx),
             planning_task: None,
             token: Arc::new(AtomicBool::new(false)),
@@ -254,6 +306,8 @@ impl Backend {
     fn shutdown(&mut self) {
         self.closed.store(true, Ordering::Release);
         self.token.store(true, Ordering::Release);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.voice.shutdown();
         self.tx.take();
     }
 }
@@ -274,6 +328,10 @@ impl AgentBackend for Backend {
                 "Invalid native task command",
             ));
         };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.voice.intercept(&command, &mut self.token) {
+            return Ok(());
+        }
         let kind = command["type"].as_str();
         let task = command["task"].as_str();
         let steering = kind == Some("follow_up") && command["steer"] == true;
@@ -325,6 +383,8 @@ impl Drop for Backend {
 fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
     let (tx, rx) = mpsc::sync_channel(4);
     let mut backend = Backend {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        voice: Default::default(),
         tx: Some(tx),
         planning_task: None,
         token: Arc::default(),
@@ -353,6 +413,8 @@ fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
 fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
     let (tx, rx) = mpsc::sync_channel(4);
     let mut backend = Backend {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        voice: Default::default(),
         tx: Some(tx),
         planning_task: None,
         token: Arc::default(),
