@@ -658,7 +658,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             question
         } else if self.cloud.is_some() {
-            let question = if task.changes.needs_consent() {
+            let question = if task.changes.needs_consent() && self.local_bar.is_some() {
                 self.change_question(task)
             } else {
                 self.hosted_question(task)
@@ -674,7 +674,7 @@ impl<F: Fn(String)> Engine<F> {
                 return false;
             };
             question
-        } else if task.changes.needs_consent() {
+        } else if task.changes.needs_consent() && self.local_bar.is_some() {
             let Some(question) = self.change_question(task) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -715,10 +715,12 @@ impl<F: Fn(String)> Engine<F> {
             // Only the bar carries a local note policy. A visual Handoff
             // returns a summary even when questions stay on this PC.
             let sharing = if self.local_bar.is_none() {
-                " The requesting MCP client receives the summary. With client forms it can see proposed text before approval."
+                let receives = "The requesting MCP client receives the summary. With client forms it can see proposed text before approval.";
+                format!(" {}", task.changes.client(receives))
             } else {
-                ""
+                String::new()
             };
+            let client = task.changes.client("The MCP client receives the summary.");
             if self.private_bar() {
                 let Some(app) = super::private_bar::scope(&self.invocation) else {
                     self.end(task, RESTRICTED);
@@ -726,7 +728,7 @@ impl<F: Fn(String)> Engine<F> {
                 };
                 format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to {turns} requests can include the goal, app name, {steps} recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
-                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
+                format!("Let {provider}/{model} on this PC plan the MCP task? Up to {turns} requests can include the task, {steps} recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. {client} Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
             } else if self.background_handoff {
                 if !self.background_origin() {
                     self.end(task, RESTRICTED);
@@ -739,7 +741,7 @@ impl<F: Fn(String)> Engine<F> {
                 } else {
                     " No typing or shortcuts."
                 };
-                format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to {turns} requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. The MCP client receives the summary. Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
+                format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to {turns} requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. {client} Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
             } else if background_drive::planner_editor(&self.invocation) {
                 let limit = if background_drive::multi_editor(&self.invocation) {
                     "up to three distinct edits with fresh images"
@@ -800,6 +802,8 @@ impl<F: Fn(String)> Engine<F> {
         };
         let question = if self.classic {
             format!("Classic mode. {question}")
+        } else if let Some(notice) = task.changes.notice() {
+            format!("{notice} {question}")
         } else {
             question
         };
@@ -928,6 +932,8 @@ impl<F: Fn(String)> Engine<F> {
             || self.background_planner()
             || self.private_bar()
             || self.one_app.is_some()
+            // The person's own words are in it. No client form shows them.
+            || (self.local_bar.is_none() && !task.changes.original())
         {
             "native-private"
         } else if self.dry_plan()
@@ -1670,7 +1676,12 @@ impl<F: Fn(String)> Engine<F> {
             let feedback = feedback.map(str::to_owned);
             return self.held_back(task, hold::Deferred::Plan { feedback, image });
         }
-        if self.text_handoff && (!self.text_task(task) || image.is_some() || !input_monitor::armed()) {
+        if self.text_handoff
+            && (!self.text_task(task)
+                || task.changes.needs_consent()
+                || image.is_some()
+                || !input_monitor::armed())
+        {
             self.end(task, INTERRUPTED);
             return false;
         }

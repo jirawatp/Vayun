@@ -908,7 +908,9 @@ checks still apply. [Offline comparison](../qa/windows-runtime/notes.md).
 
 The Windows bar can revise an active Dry run, Guide or Act task on its own
 worker at any moment, also with a cloud model, in one background window
-or in the selected Private app. A change that comes while the model works
+or in the selected Private app. It can revise an MCP Handoff the same way.
+Such a task is then yours: its questions stay on this computer, and the MCP
+client learns only where the task stands. A change that comes while the model works
 cuts that request. The request still counts, and its answer is dropped. An
 accepted correction replaces the pending prompt and clears the last
 observation. If paused, the task stays paused. Review the new question in
@@ -921,8 +923,12 @@ The original request plus up to eight corrections and any prior recap
 must fit in 4,096 UTF-8 bytes. A running planner keeps its original
 deadline, remaining calls and action history. The bar reports the change
 as read only after a successful model reply. A late or unsupported
-change cannot start another worker. It does not change Drive or Handoff,
-and an MCP client cannot send one.
+change cannot start another worker. An MCP client cannot send one.
+
+These tasks go on as they were, and the bar says the change was not taken:
+Drive, whose next step another agent decides; Classic and the Demo, with a
+fixed set of steps; and an image search with `/locate` or a task policy, whose
+approval covers one look with the words it named.
 
 ### Pause on input switched off
 
@@ -1032,8 +1038,8 @@ Ollama or LM Studio task model.
   Act shares approved pictures with a model that accepts images and
   short captions with any other. Guide shares one caption and sends no input.
   Dry run looks at no window. Changing the scope, the mode or an input
-  setting retires the task. A change of the request in mid-task is not
-  taken. A follow-up in the same mode asks before it shares the previous
+  setting retires the task. A change of the request in mid-task keeps the
+  same app and asks again. A follow-up in the same mode asks before it shares the previous
   request and summary. No stream, notes, batch or cloud provider may enter
   this route. An MCP `run_task` gets a worker of its own for the same app. It
   shares captions and takes no follow-up. The one-image launcher policy remains
@@ -1108,7 +1114,7 @@ disabled selection takes precedence.
   preference on. Use a keyless local Ollama or LM Studio task model that
   accepts images. The model can propose an image read and a left click using
   that image. The worker pins window identity across the task. There is
-  no batch, note sharing, voice, steering or remote start. The next request
+  no batch, note sharing, voice or remote start. The next request
   can continue the last one. It asks again, naming the previous request and
   summary, and starts with no picture, pinned window or used edit. The
   next step after input is a separate approval to verify by image.
@@ -1184,7 +1190,8 @@ fresh question inside Vayun. The local verification and profile limits
 described below apply. Only the approved local model receives
 the task and approved images for planning. A new task cannot reuse the
 window binding or capture from another task. There is no stream, batch,
-voice, note, prior task or steering channel on this route. Changing the
+voice, note or prior task on this route. Only you can
+[change it](#changing-a-local-instruction) while it runs. Changing the
 background preference or disabling MCP cancels the active Handoff.
 Handoff also checks the original scope while the request is waiting
 for the overlay and again at worker admission. Changing scope twice

@@ -125,6 +125,25 @@ impl Worker {
     fn hosted_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if crate::native_agent::supports_cloud(&profile(config)))
     }
+
+    /// A change of the running task without what this worker refused at the
+    /// start. Core cannot tell who runs the task when it adds notes or the
+    /// reply language. None: the line may go as it is.
+    fn change(&self, line: &str) -> Option<String> {
+        let refused: &[&str] = match self {
+            Self::Handoff(_) => &["notes", "front_app", "language"],
+            Self::UiLocal(config) if {
+                let config = profile(config);
+                crate::native_agent::follow_up_model(&config).is_none() && !crate::native_agent::supports_cloud(&config)
+            } => &["notes", "front_app"],
+            _ => return None,
+        };
+        let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+        let fields = command.as_object_mut()?;
+        let had = fields.len();
+        fields.retain(|key, _| !refused.contains(&key.as_str()));
+        (fields.len() < had).then(|| command.to_string())
+    }
 }
 
 /// The command without a background flag, if it has one.
@@ -392,6 +411,17 @@ impl Agent {
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"Another task is running","detail":"nothing changed"})
                     .to_string(),
+                );
+            }
+            return;
+        }
+        // Only the person at this computer changes a task that runs.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if remote && kind == "follow_up" && command["steer"] == true {
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                self.report(
+                    serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
                 );
             }
             return;
@@ -804,6 +834,9 @@ impl Agent {
         {
             isolated = without_saved_context(line);
             // Invalid encodings retain the original line for rejection.
+            isolated.as_deref().unwrap_or(line)
+        } else if !idle && kind == "follow_up" && command["steer"] == true {
+            isolated = running.as_ref().and_then(|active| active.worker.change(line));
             isolated.as_deref().unwrap_or(line)
         } else {
             line
@@ -1396,6 +1429,8 @@ fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
 
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod handoff_tests {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    mod changes;
     #[cfg(all(windows, feature = "native-drive"))]
     mod text;
 

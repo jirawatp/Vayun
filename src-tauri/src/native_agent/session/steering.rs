@@ -2,7 +2,11 @@
 //! an old proposal, replay an interrupted action, or restart the budget.
 use super::*;
 use crate::native_agent::{
-    follow_up_model, hosted_follow_up_model, planner::Resumed, preview_goal, reply, visual_model,
+    follow_up_model,
+    hosted::Origin,
+    hosted_follow_up_model,
+    planner::Resumed,
+    preview_goal, reply, visual_handoff_profile, visual_model,
 };
 
 /// Changes of one task. Each needs an answer of its own.
@@ -18,7 +22,6 @@ pub(super) struct Changes {
 }
 
 impl Changes {
-    #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn original(&self) -> bool {
         self.count == 0
     }
@@ -31,19 +34,32 @@ impl Changes {
         self.consent = false;
         self.words.clear();
     }
+
+    /// Comes before the question that shares the changed task.
+    pub(super) fn notice(&self) -> Option<String> {
+        self.consent
+            .then(|| format!("The task now also says: “{}”.", self.words))
+    }
+
+    /// What a question about an MCP task says of the client. A task with the
+    /// person's own words in it is no longer the client's (`RemoteHub::relay`).
+    pub(super) fn client<'a>(&self, receives: &'a str) -> &'a str {
+        if self.original() {
+            receives
+        } else {
+            "The requests already made count. The MCP client no longer gets step titles, questions or the answer, only where the task stands."
+        }
+    }
 }
 
-// Every bar worker with a model of its own. Classic has a fixed set of steps,
-// and a remote client has no bar.
+// Every bar worker with a model of its own. Classic has a fixed set of steps.
 fn model(launch: &Invocation) -> Option<(&str, &str)> {
     follow_up_model(launch)
         .or_else(|| hosted_follow_up_model(launch))
         .or_else(|| visual_model(launch))
 }
 
-fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
-    model(launch)?;
-    let tag = reply::language(launch)?.tag();
+fn instruction<'a>(tag: Option<&str>, msg: &'a Value) -> Option<&'a str> {
     if msg["dir"] != "command"
         || msg["type"] != "follow_up"
         || msg["steer"] != true
@@ -65,15 +81,40 @@ fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
 }
 
 impl<F: Fn(String)> Engine<F> {
+    // Every task with a planner. Its app, mode and permissions stay as they
+    // are, and the changed words go nowhere before the person agrees.
     fn takes_changes(&self) -> bool {
-        self.local_bar.is_some()
-            && self.one_app.is_none()
-            && !self.fake
+        !self.fake
             && !self.private
             && !self.classic
-            && (self.cloud.is_none() || self.direct_hosted())
             && !self.scoped_drive
+            && !self.background_read
             && !self.policy_image()
+            && if self.local_bar.is_some() {
+                model(&self.invocation).is_some() && (self.cloud.is_none() || self.direct_hosted())
+            } else {
+                self.handed_over()
+            }
+    }
+
+    /// An MCP client asked for this task, and a planner here runs it. The
+    /// Agent takes a change of it only from the bar.
+    fn handed_over(&self) -> bool {
+        if self.captures.is_some() {
+            return false;
+        }
+        if self.cloud.is_some() {
+            return self.hosted_worker().is_some_and(|worker| worker.origin == Origin::Handoff);
+        }
+        if self.text_handoff {
+            self.text_origin()
+        } else if self.dry_handoff {
+            self.dry_origin()
+        } else if self.background_handoff {
+            self.background_origin()
+        } else {
+            self.visual_handoff && visual_handoff_profile(&self.invocation)
+        }
     }
 
     /// Whether this task may take a change now.
@@ -86,7 +127,12 @@ impl<F: Fn(String)> Engine<F> {
             return None;
         }
         let selected = self.consume_notes(&mut msg).ok()?;
-        let text = instruction(&self.invocation, &msg)?;
+        // A request of an MCP client has no reply language of its own.
+        let tag = match &self.local_bar {
+            Some(_) => reply::language(&self.invocation)?.tag(),
+            None => None,
+        };
+        let text = instruction(tag, &msg)?;
         if self.scrubber.text(text) != text {
             return None;
         }
@@ -146,11 +192,9 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             ""
         };
-        let words = &task.changes.words;
-        let change = format!("The task now also says: “{words}”.");
         if self.direct_hosted() {
             let question = self.hosted_question(task)?;
-            return Some(format!("{change} The requests already made count. {question}"));
+            return Some(format!("The requests already made count. {question}"));
         }
         let detail = if self.background_planner() {
             "Recent actions can include typed text. The latest approved image of the background window goes along even if covered. Each image and input needs separate approval."
@@ -163,17 +207,21 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
         };
-        Some(format!("{change} Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{name} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies. {detail}"))
+        let app = match &self.one_app {
+            Some(app) => format!(" Only the selected Private app “{app}” is used, and its name goes along."),
+            None => String::new(),
+        };
+        Some(format!("Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{name} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies.{app} {detail}"))
     }
 
     pub(super) fn review_change(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {
         task.changes.consented();
-        let guide = self.local_guide(task);
+        let (guide, dry) = (self.local_guide(task), self.dry_plan());
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
         // The change replaces the notes too, also with none.
-        if !self.invocation.args.iter().any(|flag| flag == "--local-dry") {
+        if !dry {
             planner.set_notes(task.notes.take());
         } else {
             // A correction or resume gets one freshly approved text request.
@@ -205,6 +253,9 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 }
+
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod profiles;
 
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests {

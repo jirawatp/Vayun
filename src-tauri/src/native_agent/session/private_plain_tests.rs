@@ -82,11 +82,24 @@ fn a_confined_text_task_names_its_app_and_ends_on_any_change_of_scope() {
             let question = ask["question"].as_str().unwrap();
             assert!(question.contains(&format!("selected Private app “{APP}”")));
             assert!(question.contains("app name") && question.contains("No screenshots") || mode == "guide");
-            // A change of the words is not taken, and needs a decision first.
+            // Other words change no scope. They need a new yes, for the same app.
             let steer = json!({"dir":"command","type":"follow_up","task":"p","text":"Open Mail","steer":true,"ui":["confirm_picture"]});
-            let changed = send(&mut e, &events, steer);
-            assert_eq!(changed[0]["state"], "not_taken");
-            assert_eq!(changed[1]["type"], "paused");
+            let changed = send(&mut e, &events, steer.clone());
+            assert_eq!(changed[0]["state"], "taken");
+            let again = changed.last().unwrap();
+            let question = again["question"].as_str().unwrap();
+            assert!(again["id"].as_str().unwrap().starts_with("native-private-") && again["id"] != ask["id"]);
+            assert!(question.starts_with("The task now also says: “Open Mail”."));
+            assert!(question.contains(&format!("Only the selected Private app “{APP}” is used, and its name goes along.")));
+            assert!(question.contains(if mode == "act" { "No screenshots" } else { "No input" }));
+            assert!(e.within_scope(&json!({"version":1,"kind":"read","app":APP,"view":"image"})));
+            assert!(!e.within_scope(&json!({"version":1,"kind":"read","app":"Mail","view":"image"})));
+            // Notes never reach this worker, and take the change with them.
+            let mut noted = steer;
+            noted["notes"] = json!({"Mail":["a"]});
+            let refused = send(&mut e, &events, noted);
+            assert_eq!(refused[0]["state"], "not_taken");
+            assert_eq!(refused[1]["type"], "paused");
             let command = json!({"dir":"command","type":control,"on":false,"mode":mode,"pause_on_input":true});
             let ended = send(&mut e, &events, command);
             // An input switch may only take the open question back.
@@ -316,7 +329,6 @@ fn a_task_of_another_agent_keeps_to_the_picked_app_and_ends_on_any_change() {
             json!({"type":"private_mode","on":true}),
             json!({"type":"set_mode","mode":mode}),
             json!({"type":"input_settings","pause_on_input":true,"background":true}),
-            json!({"type":"follow_up","task":"p","text":"Open Mail","steer":true}),
         ] {
             let mut e = engine(&handed_over(), &events);
             let ask = asked(&mut e);
