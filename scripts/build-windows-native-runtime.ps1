@@ -19,11 +19,14 @@ $Output = Join-Path $Build $Name
 $Work = Join-Path $Build "$Name-work"
 $Stage = Join-Path $Work 'stage'
 $Receipt = Join-Path $Work 'native.sha256'
+$Notices = Join-Path $Work 'THIRD_PARTY_LICENSES.txt'
+$NoticeReceipt = Join-Path $Work 'native-notices.sha256'
 $Target = if ($UseReleaseCache) { Join-Path $Root 'src-tauri/target' } else { Join-Path $Build 'native-runtime-cargo' }
 $Release = Join-Path $Target 'release'
 $Desktop = Join-Path $Release 'vayun.exe'
 $Overlay = Join-Path $Root 'src-tauri/tauri.native-runtime.conf.json'
 . "$PSScriptRoot\windows-artifact.ps1"
+. "$PSScriptRoot\windows-native-notices.ps1"
 
 # Keep destinations and inputs literal. Never copy a release directory, a
 # wildcard or an entry from a generated driver manifest.
@@ -73,8 +76,8 @@ function Assert-VayunLibraries($Hashes) {
         $Hashes['bridge/windows-speech/lib/sherpa-onnx-c-api.dll'] -ne 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a') {
         throw 'The pinned native speech libraries changed.'
     }
-    if ($DepsName -and $Hashes['bridge/windows-driver/manifest.json'] -ne '8bbd582b1c9f7fac3af8e4daa5f7b75c3b3786060c23fa48a80d8c09a80b7211') {
-        throw 'The isolated driver manifest differs from the approved snapshot.'
+    if ($Hashes['bridge/windows-driver/manifest.json'] -ne '8bbd582b1c9f7fac3af8e4daa5f7b75c3b3786060c23fa48a80d8c09a80b7211') {
+        throw 'The driver manifest differs from the reviewed native dependency set.'
     }
     $Driver = Join-Path $Deps 'windows-driver'
     $Backend = Get-Content -LiteralPath (Join-Path $Driver 'backend.json') -Raw | ConvertFrom-Json
@@ -225,8 +228,13 @@ if ($DepsName) {
 $Sources = @{}
 $Hashes = @{}
 foreach ($Key in $Resources.Keys) {
-    # Override only these eight pinned files. The licence, launcher,
-    # first-party DLLs and other inputs must still come from this build.
+    # Preserve the shipping destination map. The compatibility notice is
+    # never an input to this build, even when reusing the release cache.
+    if ($Key -ceq 'THIRD_PARTY_LICENSES.txt') {
+        $Sources[$Key] = $Notices
+        continue
+    }
+    # The optional dependency set provides only the eight pinned files.
     $Relative = $Resources[$Key]
     $Source = if ($Relative.StartsWith('build/windows-driver/') -or $Relative.StartsWith('build/windows-speech/')) {
         Join-Path $Deps $Relative.Substring('build/'.Length)
@@ -240,6 +248,11 @@ foreach ($Key in $Resources.Keys) {
 Assert-VayunLibraries $Hashes
 if ($AuditOnly) {
     Assert-VayunPlainPath $Receipt
+    Assert-VayunPlainPath $NoticeReceipt
+    $Hashes['THIRD_PARTY_LICENSES.txt'] = Get-VayunDigest $Notices
+    if ($Hashes['THIRD_PARTY_LICENSES.txt'] -cne [IO.File]::ReadAllText($NoticeReceipt).Trim()) {
+        throw 'Changed native notices since packaging.'
+    }
     $Hashes['vayun.exe'] = (Get-Content -LiteralPath $Receipt -Raw).Trim()
     Assert-VayunInventory $Output $Hashes
 } else {
@@ -251,6 +264,9 @@ if ($AuditOnly) {
     if (Test-Path -LiteralPath $Release) { Assert-VayunPlainPath $Release -Directory }
     New-Item -ItemType Directory -Path $Work | Out-Null
     New-Item -ItemType Directory -Path $Stage | Out-Null
+    Assert-VayunPlainPath $Work -Directory
+    Write-VayunNativeNotices -Root $Root -OutFile $Notices -RuntimeAssets $Hashes
+    $Hashes['THIRD_PARTY_LICENSES.txt'] = Get-VayunDigest $Notices
     $Hashes['vayun.exe'] = New-VayunDesktop
     foreach ($Key in $Resources.Keys) {
         $File = Join-Path $Stage $Key
@@ -260,6 +276,7 @@ if ($AuditOnly) {
         [IO.File]::Copy($Sources[$Key], $File)
     }
     Assert-VayunInventory $Stage $Hashes
+    [IO.File]::WriteAllText($NoticeReceipt, $Hashes['THIRD_PARTY_LICENSES.txt'], [Text.Encoding]::ASCII)
     [IO.File]::WriteAllText($Receipt, $Hashes['vayun.exe'], [Text.Encoding]::ASCII)
     [IO.Directory]::Move($Stage, $Output)
 }

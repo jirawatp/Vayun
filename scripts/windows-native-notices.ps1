@@ -203,7 +203,7 @@ function Get-VayunNoticeIdentifiers([string]$Expression) {
     }
 }
 
-function New-VayunNativeNoticeText([string]$Root, $Crates, $Npm, $Adapted) {
+function New-VayunNativeNoticeText([string]$Root, $Crates, $Npm, $Adapted, [string]$LibraryText) {
     $Rule = '-' * 78
     $Bar = '=' * 78
     $Lines = [Collections.Generic.List[string]]::new()
@@ -300,6 +300,10 @@ function New-VayunNativeNoticeText([string]$Root, $Crates, $Npm, $Adapted) {
         }
     }
     if ($Problems.Count) { throw ("These packages need a licence decision:`n" + ($Problems -join "`n")) }
+    if ($LibraryText) {
+        $Lines.Add($LibraryText)
+        $Lines.Add('')
+    }
     if ($Standard.Count) {
         $Lines.AddRange([string[]]@($Bar, 'Standard licence texts', $Bar, ''))
         foreach ($Id in $Standard) {
@@ -314,7 +318,8 @@ function Write-VayunNativeNotices {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Root,
-        [Parameter(Mandatory)][string]$OutFile
+        [Parameter(Mandatory)][string]$OutFile,
+        [hashtable]$RuntimeAssets
     )
     $ErrorActionPreference = 'Stop'
     if (![IO.Path]::IsPathRooted($Root) -or ![IO.Path]::IsPathRooted($OutFile) -or
@@ -333,7 +338,12 @@ function Write-VayunNativeNotices {
         $Adapted -isnot [array]) { throw 'Invalid licence overrides or adapted-code manifest.' }
     $Crates = @(Get-VayunRustNoticePackages $Root $Overrides['cargo'])
     $Npm = @(Get-VayunNodeNoticePackages $Root $Overrides['npm'])
-    $Text = New-VayunNativeNoticeText $Root $Crates $Npm $Adapted
+    $LibraryText = ''
+    if ($PSBoundParameters.ContainsKey('RuntimeAssets')) {
+        . (Join-Path $PSScriptRoot 'windows-native-library-notices.ps1')
+        $LibraryText = Get-VayunNativeLibraryNotices $Root $RuntimeAssets $Crates $Adapted
+    }
+    $Text = New-VayunNativeNoticeText $Root $Crates $Npm $Adapted $LibraryText
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($OutFile))
     # Do not replace or delete a file created by another writer during validation.
     $Stream = [IO.File]::Open($OutFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)

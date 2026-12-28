@@ -232,6 +232,7 @@ pub(super) struct Engine<F> {
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
     pub(super) visual_handoff: bool,
+    pub(super) background_handoff: bool,
     pub(super) classic: bool,
     invocation: Invocation,
     cloud: Option<&'static str>,
@@ -290,6 +291,7 @@ impl<F: Fn(String)> Engine<F> {
             local_bar: None,
             dry_handoff: false,
             visual_handoff: false,
+            background_handoff: false,
             classic: false,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
@@ -424,8 +426,25 @@ impl<F: Fn(String)> Engine<F> {
         self.invocation.args.iter().any(|flag| flag == "--local-act")
     }
 
-    fn background_bar(&self) -> bool {
-        background_drive::bar(&self.invocation)
+    fn background_planner(&self) -> bool {
+        background_drive::planner(&self.invocation)
+    }
+
+    // A client flag never grants a window or editor profile. Recheck the
+    // worker binding before approval and again immediately before dispatch.
+    fn background_origin(&self) -> bool {
+        !self.private
+            && !self.classic
+            && !self.dry_handoff
+            && !self.visual_handoff
+            && self.captures.is_none()
+            && if self.background_handoff {
+                self.local_bar.is_none() && background_drive::valid_handoff(&self.invocation)
+            } else {
+                self.local_bar.is_some()
+                    && background_drive::bar(&self.invocation)
+                    && super::visual_model(&self.invocation).is_some()
+            }
     }
 
     fn private_bar(&self) -> bool {
@@ -440,6 +459,8 @@ impl<F: Fn(String)> Engine<F> {
                     | background_drive::BAR
                     | background_drive::GESTURE_BAR
                     | background_drive::EDITOR_BAR
+                    | background_drive::HANDOFF
+                    | background_drive::HANDOFF_EDITOR
                     | "--private-visual"
             )
         })
@@ -533,11 +554,22 @@ impl<F: Fn(String)> Engine<F> {
                 format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, app name, four recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
                 format!("Let {provider}/{model} on this PC plan the MCP task? Up to 16 requests can include the task, four recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
-            } else if background_drive::editor_bar(&self.invocation) {
+            } else if self.background_handoff {
+                if !self.background_origin() {
+                    self.end(task, RESTRICTED);
+                    return false;
+                }
+                let edit = if background_drive::planner_editor(&self.invocation) {
+                    " Also allow proposals for at most one edit of an already focused text box. Images may show typed text."
+                } else {
+                    " No typing or shortcuts."
+                };
+                format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to 16 requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. The MCP client receives the summary. Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
+            } else if background_drive::planner_editor(&self.invocation) {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests may share your task, recent actions and approved images even if covered. Images can show typed text. The server may retain or forward data. Ask in Vayun before each image, click, scroll, drag and at most one edit of an already focused text box. No shortcuts or focus changes.")
-            } else if background_drive::gesture_bar(&self.invocation) {
+            } else if background_drive::gestures(&self.invocation) {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include your task, recent actions and the latest approved image even if covered. The server may retain or forward data. Each image, left, right or double click, scroll and drag needs a separate approval. No typing or shortcuts.")
-            } else if self.background_bar() {
+            } else if self.background_planner() {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include the goal, recent actions and the latest approved image even if covered. The server may retain or forward data. Every image and left click needs separate approval.")
             } else {
                 format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
@@ -682,7 +714,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.policy_image()
             || self.visual_handoff
             || self.cloud_bar()
-            || self.background_bar()
+            || self.background_planner()
             || self.private_bar()
         {
             "native-private"
@@ -741,7 +773,7 @@ impl<F: Fn(String)> Engine<F> {
             && !self.dry_handoff
             && !self.scoped_drive
             && !self.background_read
-            && !self.background_bar()
+            && !self.background_planner()
             && !self.private_bar()
             && !self.classic
             && std::env::var_os("VAYUN_LOCAL_PAUSE").is_some_and(|v| v == "1");
@@ -881,7 +913,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         let keep = match kind {
             "set_mode" | "input_settings" | "private_mode"
-                if self.background_bar() || self.private_bar() || self.classic || self.visual_handoff =>
+                if self.background_planner() || self.private_bar() || self.classic || self.visual_handoff =>
             {
                 self.end(&mut task, RESTRICTED);
                 false
@@ -1054,7 +1086,7 @@ impl<F: Fn(String)> Engine<F> {
             self.begin_locator(&message, cancelled);
             return;
         }
-        if self.background_bar() {
+        if self.background_planner() {
             if let Some(desktop) = &mut self.desktop {
                 desktop.reset_background();
             }
@@ -1067,14 +1099,16 @@ impl<F: Fn(String)> Engine<F> {
             Ok(None)
         };
         let notes_ok = notes.is_ok();
-        // Core validated this exact flag against saved Background mode.
-        // Remove it only here, so missing or forged origins cannot inherit it.
-        let background_ok = !self.background_bar()
-            || (self.local_bar.is_some()
-                && self.captures.is_none()
-                && !self.dry_handoff
-                && message["type"] == "start"
-                && message.as_object_mut().and_then(|m| m.remove("background")) == Some(Value::Bool(true)));
+        // Only a local bar start carries the saved Background mode flag.
+        // Authenticated Handoff retains the original, strict Act grammar.
+        let background_ok = if self.background_handoff {
+            self.background_origin() && super::visual_start(&message)
+        } else {
+            !self.background_planner()
+                || (self.background_origin()
+                    && message["type"] == "start"
+                    && message.as_object_mut().and_then(|m| m.remove("background")) == Some(Value::Bool(true)))
+        };
         let language_ok = super::reply::consume(&self.invocation, &mut message).is_some();
         let msg = &message;
         let follow_mode = std::mem::take(&mut self.follow_mode);
@@ -1594,15 +1628,12 @@ impl<F: Fn(String)> Engine<F> {
                 && self.captures.is_none()
                 && super::private_bar::allowed(&self.invocation, action);
         }
-        if self.background_bar() {
-            return !self.private
-                && self.local_bar.is_some()
-                && self.captures.is_none()
-                && super::visual_model(&self.invocation).is_some()
+        if self.background_planner() {
+            return self.background_origin()
                 && action["app"].as_str().is_some_and(private_drive::valid_name)
                 && action.get("element").is_none()
                 && ((background_drive::allows(action) && action["view"] == "image")
-                    || background_drive::bar_input(&self.invocation, action));
+                    || background_drive::planner_input(&self.invocation, action));
         }
         if self.background_read {
             return !self.private && background_drive::permits(&self.invocation, action);
@@ -1646,7 +1677,7 @@ impl<F: Fn(String)> Engine<F> {
         {
             return self.refuse(task, id.as_deref(), EXPIRED);
         }
-        let directed = self.background_bar() || (self.background_read && background_drive::directed(&self.invocation));
+        let directed = self.background_planner() || (self.background_read && background_drive::directed(&self.invocation));
         let (location, sensitive_label) =
             if directed && !read {
                 match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| {
@@ -1683,7 +1714,7 @@ impl<F: Fn(String)> Engine<F> {
             self.preview(task, id.as_deref(), &format!("{title}{location}"));
             return true;
         }
-        let title = if self.background_read || self.background_bar() {
+        let title = if self.background_read || self.background_planner() {
             format!("Background window · {kind}")
         } else {
             format!("Foreground window · {kind}")
@@ -1734,14 +1765,14 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
             }
-        } else if directed && !read && background_drive::editor_bar(&self.invocation) && Desktop::supports_editor(&data)
+        } else if directed && !read && background_drive::planner_editor(&self.invocation) && Desktop::supports_editor(&data)
         {
             format!("{CAUTION}Let the local model make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result by image.")
         } else if directed && !read && background_drive::editor(&self.invocation) && Desktop::supports_editor(&data) {
             format!("{CAUTION}Allow this edit in the background window of {target}? {code}{location}. Selected text may change. Check the same focused text box and window locally before and after sending. Vayun will not switch focus or use the clipboard. Report dispatch status and whether the image changed to the MCP client. An interrupted edit may be partial.")
         } else if directed && !read {
             let warning = caution(step, &code, sensitive_label);
-            let recipient = if self.background_bar() {
+            let recipient = if self.background_planner() {
                 "local model"
             } else {
                 "MCP client"
@@ -1759,12 +1790,12 @@ impl<F: Fn(String)> Engine<F> {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
             };
-            let scope = if self.background_bar() {
+            let scope = if self.background_planner() {
                 "background"
             } else {
                 "foreground"
             };
-            let extra = if background_drive::editor_bar(&self.invocation) {
+            let extra = if background_drive::planner_editor(&self.invocation) {
                 " The image can show typed text. Check locally for an already focused, unmasked text box and its position. This read cannot send input."
             } else {
                 ""
@@ -1803,7 +1834,7 @@ impl<F: Fn(String)> Engine<F> {
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
         let approved = Instant::now();
-        if (self.background_bar() || self.private_bar())
+        if (self.background_planner() || self.private_bar())
             && (task.drive() || task.checking_plan() || op.stream.is_some() || !self.within_scope(&op.data))
         {
             return self.refuse(task, id, RESTRICTED);
@@ -1835,9 +1866,9 @@ impl<F: Fn(String)> Engine<F> {
         if !self.fake && !read && (self.preview_only() || task.mode != "act" || !Self::fresh(task, target)) {
             return self.refuse(task, id, EXPIRED);
         }
-        // Enforce the local bar's one-edit promise once more at the
+        // Enforce the background planner's one-edit promise again at the
         // dispatch boundary. A failed or interrupted edit may be partial.
-        if background_drive::editor_bar(&self.invocation)
+        if background_drive::planner_editor(&self.invocation)
             && matches!(op.data["kind"].as_str(), Some("type" | "key"))
             && std::mem::replace(&mut task.background_edit_used, true)
         {
@@ -1874,7 +1905,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             // Only wait out our own overlay. The desktop must still verify
             // the named foreground window and recheck all evidence for inputs.
-            if !self.background_bar() {
+            if !self.background_planner() {
                 if let Err(reason) = Desktop::wait_for_bar(cancelled) {
                     return self.refuse(task, id, reason);
                 }
@@ -1891,7 +1922,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             if read {
                 let private = self.private_bar();
-                let background = self.background_bar();
+                let background = self.background_planner();
                 let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
                 let observed = if private {
                     let Some(app) = super::private_bar::scope(&self.invocation) else {
@@ -1918,7 +1949,7 @@ impl<F: Fn(String)> Engine<F> {
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
             }
         }
-        let result = if self.background_bar() {
+        let result = if self.background_planner() {
             let Some(driver) = self.desktop.as_mut() else {
                 return self.refuse(task, id, EXPIRED);
             };

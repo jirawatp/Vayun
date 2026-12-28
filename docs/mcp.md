@@ -207,6 +207,12 @@ before you approve the input. In the isolated native build, the local
 visual Handoff always asks in Vayun. Use Drive if you want the calling
 agent to plan the task itself.
 
+For [background Handoff on Windows](rust-migration.md#background-handoff-on-windows),
+the isolated build requires a separate desktop opt-in for gestures or
+a single edit. Use the same `run_task` in Act mode. The client receives
+the summary and cannot choose the input profile. Review each request
+in Vayun. Windows behind other apps may be visible in approved images.
+
 For the Rust cloud preview, set `VAYUN_NATIVE_CLOUD_HANDOFF=1` on a desktop
 build that includes it. Launch with MCP enabled and use `run_task` in Act.
 Choose a supported text model under the main task provider. The prompt

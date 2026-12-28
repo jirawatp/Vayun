@@ -103,6 +103,13 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
             ))
     };
     let tail = match launch.args.as_slice() {
+        [base, flag]
+            if cfg!(all(windows, feature = "native-runtime"))
+                && base == "--native-agent"
+                && matches!(flag.as_str(), super::background_drive::HANDOFF | super::background_drive::HANDOFF_EDITOR) =>
+        {
+            return Some(Language::Auto);
+        }
         [base, flag, app, tail @ ..]
             if cfg!(all(windows, feature = "native-runtime"))
                 && base == "--native-agent"

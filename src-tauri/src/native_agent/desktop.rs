@@ -25,23 +25,36 @@ type Result<T> = std::result::Result<T, &'static str>;
 type StreamApproval = Option<(std::time::Instant, Arc<AtomicBool>)>;
 
 /// Chosen by the session, never by an action or a driver response.
-/// A bar observation belongs to one pinned task, MCP observations do not.
+/// Bar and Handoff each pin one window per task. Neither can use another
+/// origin's observation or pin, even for the same application and editor.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DirectedProfile {
     Mcp,
     McpEditor,
     Bar,
     BarEditor,
+    Handoff,
+    HandoffEditor,
 }
 
 #[cfg(windows)]
 impl DirectedProfile {
     fn pinned(self) -> bool {
-        matches!(self, Self::Bar | Self::BarEditor)
+        matches!(self, Self::Bar | Self::BarEditor | Self::Handoff | Self::HandoffEditor)
     }
 
     fn editor(self) -> bool {
-        matches!(self, Self::McpEditor | Self::BarEditor)
+        matches!(self, Self::McpEditor | Self::BarEditor | Self::HandoffEditor)
+    }
+
+    // Check the trusted origin before starting a driver or resolving the app.
+    // capture_exact separately matches the complete pinned window identity.
+    fn permits_read(self, app: &str, image_shared: bool, pin: Option<(Self, &str)>) -> bool {
+        if self.pinned() {
+            image_shared && pin.is_none_or(|prior| prior == (self, app))
+        } else {
+            pin.is_none()
+        }
     }
 }
 

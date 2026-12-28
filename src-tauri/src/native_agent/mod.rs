@@ -47,7 +47,7 @@ pub(crate) type NotePolicy = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
 
 pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
-    if background_drive::bar(launch) || private_bar::requested(launch) {
+    if background_drive::planner(launch) || private_bar::requested(launch) {
         return None;
     }
     planner::overlay_model(launch, launch.args.get(1)?)
@@ -191,6 +191,7 @@ enum WorkerOrigin {
     Standard,
     DryHandoff,
     VisualHandoff,
+    BackgroundHandoff,
 }
 
 pub(crate) struct Backend {
@@ -245,7 +246,12 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::VisualHandoff)
+        let origin = if background_drive::handoff(launch) {
+            WorkerOrigin::BackgroundHandoff
+        } else {
+            WorkerOrigin::VisualHandoff
+        };
+        Self::start_worker(launch, emit, on_exit, None, None, origin)
     }
 
     fn start_worker(
@@ -267,6 +273,12 @@ impl Backend {
         let launch = finder.as_ref().unwrap_or(launch);
         let dry_handoff = origin == WorkerOrigin::DryHandoff;
         let visual_handoff = origin == WorkerOrigin::VisualHandoff;
+        let background_handoff = origin == WorkerOrigin::BackgroundHandoff;
+        if background_drive::handoff(launch) != background_handoff
+            || (background_handoff && (local_bar.is_some() || captures.is_some() || !background_drive::valid_handoff(launch)))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let handoff = if visual_handoff {
             if local_bar.is_some() || captures.is_some() {
                 return Err(io::ErrorKind::PermissionDenied.into());
@@ -373,6 +385,7 @@ impl Backend {
                 engine.local_bar = local_bar;
                 engine.dry_handoff = dry_handoff;
                 engine.visual_handoff = visual_handoff;
+                engine.background_handoff = background_handoff;
                 engine.classic = is_classic;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {

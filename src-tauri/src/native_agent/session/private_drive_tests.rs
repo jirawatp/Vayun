@@ -413,11 +413,65 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
 
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
+fn handoff_requires_a_claimed_origin_and_never_consumes_bar_context_or_a_stream() {
+    use crate::native_agent::Backend;
+    let start = json!({"dir":"command","type":"start","task":"p","mode":"act","text":"Read Notes","ui":["confirm_picture"]});
+    for flag in [background_drive::HANDOFF, background_drive::HANDOFF_EDITOR] {
+        let mut config = launch();
+        config.args = vec!["--native-agent".into(), flag.into()];
+        config.env = crate::model_ref::ModelRef::parse("lmstudio/offline-check").unwrap().env().into();
+        assert!(Backend::start(&config, |_| panic!(), || {}).is_err());
+        for marker in ["--reply-language=th", "--local-visual", "--handoff-plan", "--background-read"] {
+            let mut forged = config.clone();
+            forged.args.push(marker.into());
+            assert!(!background_drive::valid_handoff(&forged));
+            assert!(Backend::start_visual_handoff(&forged, |_| panic!(), || {}).is_err());
+        }
+        let mut f = Fixture::new(config);
+        f.engine.background_handoff = true;
+        assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
+        f.engine.captures = None;
+        f.engine.local_bar = Some(Arc::new(|_| panic!("no local note reads")));
+        assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
+        f.engine.local_bar = None;
+        f.engine.background_handoff = false;
+        assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
+        f.engine.background_handoff = true;
+        for (key, value) in [
+            ("type", json!("drive")), ("type", json!("follow_up")), ("background", json!(true)),
+            ("mode", json!("dry")), ("language", json!("th")), ("notes", json!({"Notes":["private"]})),
+            ("front_app", json!("Notes")), ("previous_summary", json!("previous")),
+            ("allow", json!(true)), ("ui", json!([])),
+        ] {
+            let mut invalid = start.clone();
+            invalid[key] = value;
+            assert_eq!(f.send(invalid).last().unwrap()["type"], "failed");
+        }
+        let trace = f.send(start.clone());
+        let event = trace.last().unwrap();
+        assert_eq!(event["type"], "confirm");
+        assert!(event["id"].as_str().unwrap().starts_with("native-private-"));
+        assert!(!f.engine.bar_plans(f.engine.task.as_ref().unwrap()));
+        let read = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
+        assert!(f.engine.within_scope(&read));
+        f.engine.background_handoff = false;
+        assert!(!f.engine.within_scope(&read));
+        f.engine.background_handoff = true;
+        let revoke = json!({"dir":"command","type":"private_mode","on":true});
+        assert_eq!(f.send(revoke).last().unwrap()["type"], "failed");
+        assert!(f.send(deny(&event["id"])).is_empty());
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
 fn extended_background_planning_still_requires_one_local_approval_per_action() {
     for (flag, extended, edits) in [
         (background_drive::BAR, false, false),
         (background_drive::GESTURE_BAR, true, false),
         (background_drive::EDITOR_BAR, true, true),
+        (background_drive::HANDOFF, true, false),
+        (background_drive::HANDOFF_EDITOR, true, true),
     ] {
         let mut config = launch();
         config.args = vec!["--native-agent".into(), flag.into()];
@@ -425,11 +479,16 @@ fn extended_background_planning_still_requires_one_local_approval_per_action() {
             .unwrap()
             .env()
             .into();
+        let remote = background_drive::handoff(&config);
         let mut f = Fixture::new(config);
-        f.engine.local_bar = Some(Arc::new(|_| panic!("unexpected note read")));
+        if remote {
+            f.engine.background_handoff = true;
+        } else {
+            f.engine.local_bar = Some(Arc::new(|_| panic!("unexpected note read")));
+        }
         f.engine.captures = None;
         let trace = f.send(json!({"dir":"command","type":"start","task":"p","mode":"act",
-            "text":"inspect Notes","background":true,"ui":["confirm_picture"]}));
+            "text":"inspect Notes","background":!remote,"ui":["confirm_picture"]}));
         let event = trace.last().unwrap();
         assert_eq!(event["type"], "confirm");
         assert!(event["id"].as_str().unwrap().starts_with("native-private-"));
@@ -437,7 +496,8 @@ fn extended_background_planning_still_requires_one_local_approval_per_action() {
         assert_eq!(question.contains("scroll"), extended);
         assert_eq!(question.contains("at most one edit"), edits);
         assert_eq!(question.contains("show typed text"), edits);
-        assert!(!question.contains("MCP client"));
+        assert_eq!(question.contains("MCP client"), remote);
+        assert_eq!(question.contains("summary"), remote);
         for (action, ok) in [
             (json!({"kind":"click","x":1,"y":3}), true),
             (json!({"kind":"right_click","x":1,"y":3}), extended),

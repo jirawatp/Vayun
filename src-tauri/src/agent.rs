@@ -57,6 +57,10 @@ impl Worker {
                     && config.args == ["--native-agent", "--local-visual", crate::native_agent::HANDOFF_PLAN])
     }
 
+    fn background_handoff(&self) -> bool {
+        matches!(self, Self::Handoff(config) if crate::native_agent::background_drive::valid_handoff(config))
+    }
+
     fn dry_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if config.args.iter().any(|a| a == "--local-dry"))
     }
@@ -354,10 +358,12 @@ impl Agent {
         // The selector sees only current voice state. A deferred restart
         // can clear a pending request just before selection. Never share an
         // admitted remote request with a different backend after that race.
-        if (worker.dry_handoff() || worker.checked_handoff()) && (was_live || self.duplex.requested_or_active()) {
+        if (worker.dry_handoff() || worker.checked_handoff() || worker.background_handoff())
+            && (was_live || self.duplex.requested_or_active())
+        {
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                let reason = if worker.checked_handoff() {
+                let reason = if worker.checked_handoff() || worker.background_handoff() {
                     "Stop voice before requesting a visual handoff."
                 } else {
                     "Stop voice before requesting a dry run."
@@ -739,8 +745,10 @@ impl Agent {
                 hook();
             }
         };
-        let backend: Box<dyn AgentBackend> = if crate::native_agent::handoff_plan_requested(invocation) {
-            if !worker.checked_handoff() || self.duplex.requested_or_active() {
+        let backend: Box<dyn AgentBackend> = if crate::native_agent::handoff_plan_requested(invocation)
+            || crate::native_agent::background_drive::handoff(invocation)
+        {
+            if !(worker.checked_handoff() || worker.background_handoff()) || self.duplex.requested_or_active() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
             Box::new(crate::native_agent::Backend::start_visual_handoff(
@@ -1213,6 +1221,26 @@ mod handoff_tests {
         assert!(Worker::Handoff(launch.clone()).checked_handoff());
         assert!(!Worker::Drive(launch.clone()).checked_handoff());
         assert!(!Worker::UiLocal(launch.clone()).checked_handoff());
+        check_visual_worker(launch, false);
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn background_handoff_is_silent_and_revoked_on_either_settings_change() {
+        use crate::native_agent::background_drive::{HANDOFF, HANDOFF_EDITOR};
+        for flag in [HANDOFF, HANDOFF_EDITOR] {
+            let mut launch = handoff_visual();
+            launch.args[1] = flag.into();
+            assert!(Worker::Handoff(launch.clone()).background_handoff());
+            assert!(!Worker::Drive(launch.clone()).background_handoff());
+            assert!(!Worker::UiLocal(launch.clone()).background_handoff());
+            check_visual_worker(launch, flag == HANDOFF_EDITOR);
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn check_visual_worker(launch: Invocation, cancel_planner: bool) {
+        let background = crate::native_agent::background_drive::handoff(&launch);
         let (agent, rx) = test_agent(|| panic!("unexpected process"));
         let agent = agent
             .with_handoff(move |_| Some(launch.clone()))
@@ -1243,7 +1271,13 @@ mod handoff_tests {
         assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
         assert!(ask["question"].as_str().unwrap().contains("MCP client"));
         assert!(agent.running.lock().unwrap().as_ref().unwrap().worker.visual_handoff());
-        agent.cancel_handoff();
+        assert_eq!(ask["question"].as_str().unwrap().contains("background window"), background);
+        assert!(!ask.to_string().contains("Mail"));
+        if cancel_planner {
+            agent.cancel_planner();
+        } else {
+            agent.cancel_handoff();
+        }
         expect(&rx, "remote", "stopped");
         assert!(!agent.is_busy());
     }

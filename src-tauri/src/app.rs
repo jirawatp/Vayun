@@ -93,7 +93,12 @@ pub(crate) use handoff::{timed_handoff, ui_demo};
 // not a field that the webview or a model can supply on an agent command.
 enum Queued {
     Command(String),
-    RemoteStart { line: String, generation: u64, drive_epoch: Option<u64> },
+    RemoteStart {
+        line: String,
+        generation: u64,
+        drive_epoch: Option<u64>,
+        scope_revision: Option<u64>,
+    },
     DriveStep { line: String, epoch: u64 },
 }
 
@@ -127,6 +132,7 @@ struct Core {
     /// A settings change fences the final status update and socket delivery.
     step_delivery: std::sync::RwLock<()>,
     pending_steps: Mutex<scope_epoch::Steps<Reply>>,
+    handoff_scope: scope_epoch::HandoffScope,
     mcp_file: PathBuf,
     /// Where the bar was last put, so an unchanged size never touches the window.
     placed: Mutex<Option<Placement>>,
@@ -692,8 +698,13 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     if let Some((task, follow_up)) = remote::task_admission(&command.line) {
         let remote = core.remote.lock().unwrap();
         if let Some((_, pending)) = &command.remote {
-            if remote.is_none() || core.bar_inbox.lock().unwrap().generation() != pending.generation {
+            // Never wait on a settings writer while holding the remote lock.
+            let current = remote.is_some() && core.bar_inbox.lock().unwrap().generation() == pending.generation;
+            if !current || pending.scope_revision.is_some_and(|r| core.handoff_scope.current(r).is_none()) {
                 drop(remote);
+                if current {
+                    pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
+                }
                 let stopped = handoff::stopped(&serde_json::json!({"task": task}));
                 let _ = app.emit_to(BAR, "agent-event", stopped);
                 return;
@@ -728,7 +739,9 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         crate::language::with_language(body, language)
     };
     let queued = if let Some((_, pending)) = &command.remote {
-        Queued::RemoteStart { line, generation: pending.generation, drive_epoch }
+        Queued::RemoteStart {
+            line, generation: pending.generation, drive_epoch, scope_revision: pending.scope_revision,
+        }
     } else {
         Queued::Command(line)
     };
@@ -1330,10 +1343,17 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     let before = core.store.load();
     let settings = settings.with_voice_consent_since(&before);
     crate::brain::check(&before, &settings, cfg!(target_os = "linux"), &key_lookup(&login_env::lookup, &SystemVault))?;
-    if scope_epoch::changed(&before, &settings) {
+    let scope_changed = scope_epoch::changed(&before, &settings);
+    if scope_changed {
         revoke_drive_steps(&core);
     }
-    core.store.save(&settings).map_err(|e| e.to_string())?;
+    {
+        // Only fence the file commit. Do not hold a write lock during
+        // cancellation, socket delivery, UI updates or a task callback.
+        let _scope = (cfg!(all(windows, feature = "native-runtime")) && scope_changed)
+            .then(|| core.handoff_scope.change());
+        core.store.save(&settings).map_err(|e| e.to_string())?;
+    }
     if settings.private_mode || !settings.keep_history {
         core.history.restrict();
     }
@@ -2684,6 +2704,9 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
     let handle = app.clone();
     let hub = RemoteHub::start(token.clone(), move |mut action, reply| {
         let core = handle.state::<Core>();
+        let scope_revision = (cfg!(all(windows, feature = "native-runtime"))
+            && matches!(&action, RemoteAction::RunTask { .. }))
+            .then(|| core.handoff_scope.revision());
         if action.starts_task() {
             let settings = core.store.load();
             if let Some(reason) = remote::rejection(core.agent.is_busy(), settings.shared_app()) {
@@ -2751,7 +2774,7 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
         }
         let mut request_id = None;
         if action.starts_task() {
-            let start = handoff::Pending { reply, request: action.clone(), generation };
+            let start = handoff::Pending { reply, request: action.clone(), generation, scope_revision };
             match core.pending_remote.hold(start, Instant::now()) {
                 Ok(id) => request_id = Some(id),
                 Err(pending) => {
@@ -2942,6 +2965,7 @@ fn manage_core(
         bar_inbox: Mutex::new(BarInbox::default()),
         step_delivery: std::sync::RwLock::new(()),
         pending_steps: Mutex::default(),
+        handoff_scope: Default::default(),
         placed: Mutex::new(None),
         spot: Mutex::new(saved_spot(&spot_file)),
         drag_from: Mutex::new(None),
@@ -3084,14 +3108,20 @@ pub fn run() {
             std::thread::spawn(move || {
                 for item in queue {
                     match item {
-                        Queued::RemoteStart { line, generation, drive_epoch } => {
+                        Queued::RemoteStart { line, generation, drive_epoch, scope_revision } => {
                             let core = owner.state::<Core>();
                             let current = || drive_epoch.is_none_or(|value| {
                                 core.pending_steps.lock().unwrap().epoch() == value
                             });
-                            if handoff::current(&core, generation) && current() {
-                                worker.send_remote(&line);
-                                // A save may have raced admission. No step can follow
+                            let started = handoff::current(&core, generation) && current() && match scope_revision {
+                                Some(revision) => core.handoff_scope.admit(revision, || worker.send_remote(&line)),
+                                None => {
+                                    worker.send_remote(&line);
+                                    true
+                                }
+                            };
+                            if started {
+                                // A save may have raced Drive admission. No step can follow
                                 // on this queue until the stale owner has been stopped.
                                 if !current() {
                                     worker.cancel_drive();
@@ -3099,7 +3129,7 @@ pub fn run() {
                             } else {
                                 let cmd = serde_json::from_str(&line).unwrap_or_default();
                                 let stopped = handoff::stopped(&cmd);
-                                if drive_epoch.is_some() {
+                                if drive_epoch.is_some() || scope_revision.is_some() {
                                     let server = core.remote.lock().unwrap();
                                     if cmd["task"].as_str().is_some_and(|id| core.pending_steps.lock().unwrap().active(id)) {
                                         continue; // The id now belongs to a fresh begin.

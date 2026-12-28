@@ -14,6 +14,7 @@ use std::path::Path;
 pub(super) struct Pending<R> {
     pub reply: R,
     pub generation: u64,
+    pub scope_revision: Option<u64>,
     pub request: RemoteAction,
 }
 
@@ -388,6 +389,7 @@ fn visual_handoff(
     command: &Value,
     enabled: bool,
     live: bool,
+    background: Option<&OsStr>,
 ) -> Option<Invocation> {
     if !enabled
         || live
@@ -402,6 +404,27 @@ fn visual_handoff(
         || has_overrides(command)
     {
         return None;
+    }
+    if settings.background_input {
+        // The configured launcher, never the MCP task or the bar's editor
+        // preference, selects the permitted operations on a covered window.
+        use crate::native_agent::{self, background_drive};
+        if !cfg!(all(windows, feature = "native-runtime"))
+            || settings.private_mode
+            || !settings.pause_on_input
+            || settings.early_start
+            || settings.voice_approvals
+        {
+            return None;
+        }
+        let flag = match background?.to_str()? {
+            "gestures" => background_drive::HANDOFF,
+            "editor" => background_drive::HANDOFF_EDITOR,
+            _ => return None,
+        };
+        let mut launch = native_agent::invocation(dir, settings, false, false);
+        launch.args.push(flag.into());
+        return background_drive::valid_handoff(&launch).then_some(launch);
     }
     // The local user's reply preference never applies to another
     // agent's task, matching language::for_request.
@@ -908,7 +931,17 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             if let Some(launch) = dry_handoff(&dir, &settings, command, dry_remote, live) {
                 return Some(launch);
             }
-            if let Some(mut launch) = visual_handoff(&dir, &settings, route, command, visual_remote, live) {
+            let background = if settings.background_input && super::directed_background_enabled() {
+                std::env::var_os("VAYUN_NATIVE_HANDOFF_BACKGROUND")
+            } else {
+                None
+            };
+            if let Some(mut launch) = visual_handoff(
+                &dir, &settings, route, command, visual_remote, live, background.as_deref(),
+            ) {
+                if settings.background_input {
+                    return Some(launch);
+                }
                 // Only this claimed, opted-in local Act request can use
                 // checked plans. Keep the base visual selector unchanged.
                 if cfg!(all(windows, feature = "native-runtime")) {
@@ -1287,6 +1320,7 @@ mod tests {
                             request: action.clone(),
                             reply: (),
                             generation: 7,
+                            scope_revision: None,
                         },
                         now,
                     )
@@ -2072,6 +2106,7 @@ mod tests {
                     },
                     reply: (),
                     generation: 7,
+                    scope_revision: None,
                 },
                 now,
             )
@@ -2169,7 +2204,7 @@ mod tests {
         command["dir"] = json!("command");
         command["ui"] = json!(["confirm_picture"]);
         let choose =
-            |s: &Settings, route, request: &Value, flag, live| visual_handoff(dir, s, route, request, flag, live);
+            |s: &Settings, route, request: &Value, flag, live| visual_handoff(dir, s, route, request, flag, live, None);
         for model in ["ollama/local-test", "lmstudio/local-test"] {
             let mut settings = example(model);
             settings.language = crate::language::Language::Thai;
@@ -2252,6 +2287,60 @@ mod tests {
             "demo/scripted",
         ] {
             assert!(choose(&example(model), Routing::Local, &command, true, false).is_none());
+        }
+    }
+
+    #[test]
+    fn background_handoff_requires_an_independent_local_opt_in_and_unmodified_act() {
+        use crate::native_agent::background_drive;
+        let mut command = start("act");
+        command["dir"] = json!("command");
+        command["ui"] = json!(["confirm_picture"]);
+        let choose = |s: &Settings, cmd: &Value, profile: &str, enabled, live| {
+            visual_handoff(Path::new(""), s, Routing::Local, cmd, enabled, live, Some(OsStr::new(profile)))
+        };
+        let mut settings = example("ollama/local-test");
+        settings.language = crate::language::Language::Thai;
+        settings.background_input = true;
+        for profile in ["", "1", "true", "0", "editor ", "EDITOR"] {
+            assert!(choose(&settings, &command, profile, true, false).is_none());
+        }
+        for (name, expected) in [
+            ("gestures", background_drive::HANDOFF),
+            ("editor", background_drive::HANDOFF_EDITOR),
+        ] {
+            let launch = choose(&settings, &command, name, true, false);
+            if cfg!(all(windows, feature = "native-runtime")) {
+                let launch = launch.unwrap();
+                assert_eq!(launch.args, ["--native-agent", expected]);
+                assert!(background_drive::valid_handoff(&launch));
+                assert!(!background_drive::bar(&launch) && !background_drive::requested(&launch));
+                assert!(crate::native_agent::follow_up_model(&launch).is_none());
+            } else {
+                assert!(launch.is_none());
+            }
+            assert!(choose(&settings, &command, name, false, false).is_none());
+            assert!(choose(&settings, &command, name, true, true).is_none());
+            for (key, value) in [
+                ("type", json!("drive")), ("mode", json!("dry")), ("mode", json!("guide")),
+                ("background", json!(true)), ("early", json!(true)), ("steer", json!(true)),
+            ] {
+                let mut bad = command.clone();
+                bad[key] = value;
+                assert!(choose(&settings, &bad, name, true, false).is_none());
+            }
+            for excluded in [
+                Settings { private_mode: true, ..settings.clone() },
+                Settings { mcp_enabled: false, ..settings.clone() },
+                Settings { mic_on: true, ..settings.clone() },
+                Settings { early_start: true, ..settings.clone() },
+                Settings { voice_approvals: true, ..settings.clone() },
+                Settings { pause_on_input: false, ..settings.clone() },
+                Settings { model: example("openai/test").model, ..settings.clone() },
+                Settings { model: example("ollama/test:cloud").model, ..settings.clone() },
+            ] {
+                assert!(choose(&excluded, &command, name, true, false).is_none());
+            }
         }
     }
 

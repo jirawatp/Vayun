@@ -117,6 +117,10 @@ class NativeRuntime(unittest.TestCase):
             self.assertTrue(0 < entry.st_size <= 64 * 1024 * 1024)
             if name == "vayun.exe":
                 digest = (build / (PACKAGE + "-work/native.sha256")).read_text(encoding="ascii").strip().lower()
+            elif name == "THIRD_PARTY_LICENSES.txt":
+                work = build / (PACKAGE + "-work")
+                digest = (work / "native-notices.sha256").read_text(encoding="ascii").strip().lower()
+                self.assertEqual(hashlib.sha256((work / name).read_bytes()).hexdigest(), digest)
             else:
                 digest = hashlib.sha256((ROOT / expected[name]).read_bytes()).hexdigest()
             self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)

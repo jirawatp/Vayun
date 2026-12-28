@@ -114,7 +114,7 @@ impl<F: Fn(String)> Engine<F> {
         cfg!(windows)
             && authorized
             && self.visual()
-            && !self.background_bar()
+            && !self.background_planner()
             && !self.private_bar()
             && !self.classic
             && !self.private

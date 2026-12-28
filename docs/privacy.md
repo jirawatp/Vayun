@@ -45,6 +45,16 @@ written. The explicit CLI check `VAYUN_VERIFY_LOCATOR=metadata` inspects
 file sizes only. `sha256` also reads the contents. Neither runs inference.
 Settings and ordinary Doctor runs skip that file inspection.
 
+The isolated Windows build writes its dependency notices and a SHA-256
+receipt to the local build work folder. It uses the checked-in licence
+texts, offline dependency metadata and file hashes from the build.
+These checks need no network, credentials or personal app content.
+The separate clean-machine installer preparation writes a Tauri
+configuration and verified desktop copy to
+`build/<Name>-work/installer-target`. The optional bundle step uses
+the local CLI and its NSIS tools. It writes installer artifacts under
+that target. This build script does not run the installer.
+
 The `native-runtime` development package uses the same Windows desktop driver,
 provider catalogue, and existing local model origins. Its read-only launcher
 policy permits one approved image of the selected Private app and the request
@@ -88,6 +98,17 @@ verification images of the same window are used for the gesture. Only a status
 is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
+
+The separate [background Handoff](rust-migration.md#background-handoff-on-windows)
+experiment lets a keyless Ollama or LM Studio model plan a new MCP task.
+The local service can receive the goal, recent actions and the latest
+approved image, including text in a covered window. It may retain or
+forward them. The optional editor removes the input value, key and raw
+receipt from the recent action history. Images and the summary can still
+reveal them. The requesting MCP client receives the resulting summary.
+Model, image and input questions stay in Vayun. The client gets no image,
+local question, saved notes or form answer through this route. No new
+file or network destination is required.
 
 The optional background editor profile for silent MCP Drive checks
 whether a standard text field already has focus during an approved

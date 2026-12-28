@@ -49,3 +49,22 @@ regression. Exit 2 means the input cannot be compared. No outcome authorizes
 installation. Read the [full phase requirements](../../docs/performance.md#rust-migration-phase-comparisons)
 for the missing workloads and release checks. The original and completed
 builds for Phases 2 and 3 will be different pairs.
+
+## Offline Windows package checks
+
+The separate `runtime` integration tests audit the shipping resource maps,
+the native build configuration and the reviewed licence files. They do
+not start any packaged executable. Run this inside a limited Windows job.
+
+```powershell
+cargo test --locked --offline --manifest-path native/phase-check/Cargo.toml --target-dir build/phase-check --test runtime -- --test-threads=1
+```
+
+The finished-package test is explicitly ignored until there is a new
+package with both receipts. Set `VAYUN_TEST_NATIVE_RUNTIME` to the folder
+name under `build` such as `native-runtime-08` and include
+`--include-ignored` after the final `--` to check its complete inventory.
+The checker verifies the desktop and notice receipts, generated notices,
+driver manifest, pinned speech libraries, other staged resources and link
+counts. A package from before the native notice change has no notice
+receipt. Keep it as an archive and use its original audit procedure.

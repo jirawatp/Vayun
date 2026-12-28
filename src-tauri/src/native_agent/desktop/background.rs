@@ -153,7 +153,7 @@ fn request<'a>(
     image_shared: bool,
     data: &'a Value,
 ) -> Result<Request<'a>> {
-    // The bar receives only pixels. Never resolve a numbered MCP label
+    // Pinned planners receive only pixels. Never resolve a numbered MCP label
     // or promote a text-only observation into an image for the planner.
     if profile.pinned() && (!image_shared || text.is_some() || data.get("element").is_some()) {
         return Err(STALE);
@@ -269,6 +269,10 @@ impl Desktop {
             return Err(STALE);
         };
         let image_shared = data["view"] != "tree";
+        let prior = self.background_pin.as_deref().map(super::driver::Pin::origin);
+        if !profile.permits_read(app, image_shared, prior) {
+            return Err(STALE);
+        }
         self.open_driver(cancel, Driver::connect_directed)?;
         let result = self.driver.as_mut().ok_or(STALE)?.capture_directed(
             app,
@@ -345,18 +349,18 @@ mod pointer_tests {
 
     #[test]
     fn an_editor_profile_requires_an_app_image_and_a_permitted_edit() {
-        use DirectedProfile::{Bar, BarEditor, Mcp, McpEditor};
+        use DirectedProfile::{Bar, BarEditor, Handoff, HandoffEditor, Mcp, McpEditor};
         let edits = [
             json!({"version":1,"kind":"type","app":"Notes","text":"สวัสดี"}),
             json!({"version":1,"kind":"key","app":"Notes","text":"ArrowLeft"}),
         ];
         let enter = json!({"version":1,"kind":"key","app":"Notes","text":"Enter"});
-        for profile in [Mcp, McpEditor, Bar, BarEditor] {
+        for profile in [Mcp, McpEditor, Bar, BarEditor, Handoff, HandoffEditor] {
             for edit in &edits {
                 let approved = request(profile, "Notes", None, true, edit);
                 assert_eq!(
                     matches!(approved, Ok(Request::Editor(_))),
-                    matches!(profile, McpEditor | BarEditor)
+                    matches!(profile, McpEditor | BarEditor | HandoffEditor)
                 );
                 assert!(request(profile, "Notes", None, false, edit).is_err());
                 assert!(request(profile, "Mail", None, true, edit).is_err());
@@ -367,11 +371,11 @@ mod pointer_tests {
 
     #[test]
     fn a_bar_gesture_cannot_address_a_numbered_mcp_label() {
-        use DirectedProfile::{Bar, BarEditor, Mcp, McpEditor};
+        use DirectedProfile::{Bar, BarEditor, Handoff, HandoffEditor, Mcp, McpEditor};
         let rows = visual::Index::new(vec![("Next".into(), [30, 20, 10, 10])], SIZE).unwrap();
         let label = json!({"version":1,"kind":"click","app":"Notes","element":1});
         let pixels = json!({"version":1,"kind":"click","app":"Notes","x":20,"y":15});
-        for profile in [Mcp, McpEditor, Bar, BarEditor] {
+        for profile in [Mcp, McpEditor, Bar, BarEditor, Handoff, HandoffEditor] {
             assert!(matches!(
                 request(profile, "Notes", None, true, &pixels),
                 Ok(Request::Pointer(_))
@@ -384,6 +388,43 @@ mod pointer_tests {
                 } else {
                     assert!(action.is_err());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_read_cannot_reuse_another_planners_pin_even_for_the_same_app() {
+        use DirectedProfile::{Bar, BarEditor, Handoff, HandoffEditor, Mcp, McpEditor};
+        let profiles = [Mcp, McpEditor, Bar, BarEditor, Handoff, HandoffEditor];
+        for requested in profiles {
+            let mcp = matches!(requested, Mcp | McpEditor);
+            assert!(requested.permits_read("Notes", true, None));
+            assert_eq!(requested.permits_read("Notes", false, None), mcp);
+            for prior in profiles {
+                let pin = Some((prior, "Notes"));
+                assert_eq!(requested.permits_read("Notes", true, pin), !mcp && prior == requested);
+                assert!(!requested.permits_read("Notes", false, pin));
+                assert!(!requested.permits_read("Mail", true, pin));
+            }
+        }
+    }
+
+    #[test]
+    fn both_handoff_profiles_require_their_own_image_for_scroll_and_drag() {
+        let drag = json!({"version":1,"kind":"drag","app":"Notes","x":0,"y":1,"end_x":79,"end_y":59});
+        let scroll = json!({"version":1,"kind":"scroll","app":"Notes","x":79,"y":59,"direction":"down","pages":0.5});
+        let rows = visual::Index::new(vec![("Next".into(), [30, 20, 10, 10])], SIZE).unwrap();
+        for profile in [DirectedProfile::Handoff, DirectedProfile::HandoffEditor] {
+            for data in [&drag, &scroll] {
+                assert!(request(profile, "Notes", None, false, data).is_err());
+                assert!(request(profile, "Notes", Some(&rows), true, data).is_err());
+                assert!(request(profile, "Mail", None, true, data).is_err());
+                let Ok(Request::Pointer(pointer)) = request(profile, "Notes", None, true, data) else {
+                    panic!("Expected a pinned Handoff pointer");
+                };
+                assert!(pointer.input(SIZE).is_ok());
+                assert!(pointer.input([79, 60]).is_err());
+                assert!(pointer.input([80, 59]).is_err());
             }
         }
     }

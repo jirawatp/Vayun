@@ -44,12 +44,12 @@ fn only_the_exact_editor_profile_can_propose_a_focused_edit() {
     assert!(overlay_model(&config, background_drive::GESTURE_BAR).is_none());
     for action in edits() {
         for restricted in [spec(), extended()] {
-            assert!(!background_drive::bar_input(&restricted, &action));
+            assert!(!background_drive::planner_input(&restricted, &action));
         }
-        assert_eq!(background_drive::bar_input(&config, &action), enabled);
+        assert_eq!(background_drive::planner_input(&config, &action), enabled);
     }
     for action in extra_inputs() {
-        assert_eq!(background_drive::bar_input(&config, &action), enabled);
+        assert_eq!(background_drive::planner_input(&config, &action), enabled);
     }
     config.args.push("--reply-language=th".into());
     assert_eq!(visual_model(&config).is_some(), enabled);
@@ -223,8 +223,8 @@ fn the_extended_background_profile_is_exclusive_and_never_requests_a_foreground_
     assert!(overlay_model(&config, "--local-visual").is_none());
     assert!(follow_up_model(&config).is_none());
     for action in extra_inputs() {
-        assert!(!background_drive::bar_input(&spec(), &action));
-        assert_eq!(background_drive::bar_input(&config, &action), enabled);
+        assert!(!background_drive::planner_input(&spec(), &action));
+        assert_eq!(background_drive::planner_input(&config, &action), enabled);
     }
     config.args.push("--reply-language=th".into());
     assert_eq!(Planner::new(&config, GOAL).is_ok(), enabled);
@@ -237,7 +237,7 @@ fn the_extended_background_profile_is_exclusive_and_never_requests_a_foreground_
         let mut forged = extended();
         forged.args.push(extra.into());
         assert!(Planner::new(&forged, GOAL).is_err());
-        assert!(!background_drive::bar_input(&forged, &click()));
+        assert!(!background_drive::planner_input(&forged, &click()));
     }
     config.args[1] = "--background-visual-gestures=other".into();
     assert!(background_drive::bar(&config));
@@ -299,7 +299,7 @@ fn extended_gestures_are_bound_to_one_fresh_image_and_both_drag_points() {
         json!({"version":1,"kind":"run_plan","app":"Notes","steps":[]}),
     ] {
         assert!(!accepts(bad.clone(), &history, size));
-        assert!(!crate::native_agent::background_drive::bar_input(&extended(), &bad));
+        assert!(!crate::native_agent::background_drive::planner_input(&extended(), &bad));
     }
     assert!(!visual::background_gesture_turn(&Turn::Waiting, &history, size));
 }

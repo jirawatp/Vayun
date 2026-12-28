@@ -70,6 +70,39 @@ an allowlist under the new build directory. It refuses an existing destination.
 Neither the staging
 command nor the audit installs an application or modifies a client.
 
+For a fresh native build the [notice writer](../scripts/windows-native-library-notices.ps1)
+uses the offline Rust and npm graphs plus the reviewed native components.
+The driver notice and ONNX Runtime [licence](https://github.com/microsoft/onnxruntime/blob/v1.28.2/LICENSE)
+and [third-party notices](https://github.com/microsoft/onnxruntime/blob/v1.28.2/ThirdPartyNotices.txt)
+are pinned in the checkout. The build writes a new
+`THIRD_PARTY_LICENSES.txt` and a separate `native-notices.sha256`
+receipt inside `build/<Name>-work`. No compatibility licence list is
+needed. A fresh stage can be audited with `-AuditOnly` using the same
+name and dependency selection. The independent
+[Rust audit](../native/phase-check/README.md#offline-windows-package-checks)
+also checks the closed inventory. Archived package 07 predates the
+new receipt.
+
+For clean Windows VM qualification, the [separate installer entry point](../scripts/build-windows-native-installer.ps1)
+takes the same stage and optional dependency name. Its default is to
+prepare a configuration and desktop copy only. Pass `-Bundle` to
+request an NSIS build in a fresh work folder for that stage. Both paths
+require the native inventory audit and both receipts first. The
+packager removes inherited resource keys and maps exactly the 16 assets
+from the verified stage. It places the verified desktop executable in
+a separate Cargo target folder. It checks the generated NSIS file list,
+source paths, hook and installer identity before reporting a candidate.
+The local Tauri CLI, cached NSIS
+tools, PowerShell 7 and the system WebView runtime are prerequisites.
+
+This is a qualification path for an empty installation directory in a
+disposable VM. Do not use it to upgrade an existing installation. The
+installer product name and identifier include the stage name to keep
+the uninstall entry separate. The pre-install hook refuses a nonempty
+destination. The application itself retains the normal runtime identity,
+so this installer needs a disposable machine with no personal data. The standard installer remains unchanged. The generated NSIS
+contents and behavior still need verification on a clean Windows VM.
+
 In this package the following restrictions apply.
 
 - A rejected request stops in Rust. The application cannot spawn a Python
@@ -863,6 +896,41 @@ Windows cannot atomically bind these checks to the application's handling
 of a message. A change inside the same control can escape detection.
 An edit can be partial. Inspect the window with a new approval and never
 repeat a failed or uncertain edit. No real editor has qualified yet.
+
+### Background Handoff on Windows
+
+In the isolated `native-runtime` package, start a new authenticated MCP
+`run_task` with `mode: "act"` and a keyless visual Ollama or LM Studio
+task model. Keep voice, early start and Private mode off. Use the saved
+background input preference, pause on input and the directed background
+settings above. Enable local visual Handoff with
+`VAYUN_NATIVE_HANDOFF_VISUAL=1`. On the desktop process, also select one
+of the following values for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
+
+| Value | Proposals after a separately approved image |
+| --- | --- |
+| `gestures` | Left, right or double left click, anchored scroll or drag. |
+| `editor` | The same gestures and at most one edit of an already focused text box per task. |
+
+An absent or unrecognized value disables this path. Selecting Background
+on the bar is independent. The Drive and bar editor switches cannot grant
+editor permission to Handoff. Keep `VAYUN_NATIVE_BACKGROUND_READ` unset.
+The client cannot select a profile, pass a background flag to override
+the route or authorize an action by sending a plan.
+
+The first approval names the local model and tells the person that the
+MCP client receives the summary. Every later image and input requires a
+fresh question inside Vayun. The same local verification and one-edit
+limits described below apply. Only the approved local model receives
+the task and approved images for planning. A new task cannot reuse the
+window binding or capture from another task. There is no stream, batch,
+voice, note, prior task or steering channel on this route. Changing the
+background preference or disabling MCP cancels the active Handoff.
+Handoff also checks the original scope while the request is waiting
+for the overlay and again at worker admission. Changing scope twice
+cannot revive an earlier request.
+This opt-in has offline coverage only. Live interaction with covered
+windows still requires a separate controlled check.
 
 ### Local Background editor on Windows
 

@@ -52,6 +52,12 @@ pub(in crate::native_agent::desktop) struct Pin {
     window: BackgroundWindow,
 }
 
+impl Pin {
+    pub(in crate::native_agent::desktop) fn origin(&self) -> (DirectedProfile, &str) {
+        (self.profile, &self.app)
+    }
+}
+
 // Compare the full borrowed identity, including the driver's session and
 // surface binding. Only an unpinned MCP observation can omit this proof.
 fn same_origin<T: PartialEq>(
@@ -552,10 +558,7 @@ impl Driver {
         image_shared: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Frame, Directed)> {
-        if self.access != Access::Directed
-            || (profile.pinned() && !image_shared)
-            || pin.is_some_and(|p| !profile.pinned() || p.profile != profile || p.app != app)
-        {
+        if self.access != Access::Directed || !profile.permits_read(app, image_shared, pin.map(Pin::origin)) {
             return Err(DENIED);
         }
         let captured = Instant::now();
@@ -717,18 +720,18 @@ impl Driver {
 
 #[test]
 fn every_dispatch_requires_its_exact_read_origin_and_pin() {
-    use DirectedProfile::{Bar, BarEditor, Mcp, McpEditor};
-    let profiles = [Mcp, McpEditor, Bar, BarEditor];
+    use DirectedProfile::{Bar, BarEditor, Handoff, HandoffEditor, Mcp, McpEditor};
+    let profiles = [Mcp, McpEditor, Bar, BarEditor, Handoff, HandoffEditor];
     let identity = ("Notes", 11, 22);
     for issued in profiles {
         let proof = (issued, identity);
         for requested in profiles {
             let valid = requested == issued;
-            let bar = matches!(issued, Bar | BarEditor);
-            assert_eq!(same_origin(requested, proof, None), valid && !bar);
+            let needs_pin = matches!(issued, Bar | BarEditor | Handoff | HandoffEditor);
+            assert_eq!(same_origin(requested, proof, None), valid && !needs_pin);
             for pinned in profiles {
                 let pin = Some((pinned, identity));
-                assert_eq!(same_origin(requested, proof, pin), valid && bar && issued == pinned);
+                assert_eq!(same_origin(requested, proof, pin), valid && needs_pin && issued == pinned);
             }
             for other in [("Mail", 11, 22), ("Notes", 12, 22), ("Notes", 11, 23)] {
                 assert!(!same_origin(requested, proof, Some((issued, other))));

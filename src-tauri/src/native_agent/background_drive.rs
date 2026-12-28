@@ -1,5 +1,5 @@
 //! Explicit Windows MCP profiles. A capture on the read-only route never grants input.
-//! This profile has no global input, planner, stream or scope-changing flag.
+//! Drive, local bar and authenticated Handoff have disjoint capture and input profiles.
 use super::{private_drive, Invocation};
 use serde_json::Value;
 use std::path::Path;
@@ -103,6 +103,24 @@ pub(crate) const BAR: &str = "--background-visual";
 pub(crate) const GESTURE_BAR: &str = "--background-visual-gestures";
 pub(crate) const EDITOR_BAR: &str = "--background-visual-editor";
 
+pub(crate) const HANDOFF: &str = "--handoff-background";
+pub(crate) const HANDOFF_EDITOR: &str = "--handoff-background-editor";
+
+// Mark malformed requests for rejection before dispatch. Only an exact
+// two-argument profile is accepted by the model and worker validators.
+pub(crate) fn handoff(config: &Invocation) -> bool {
+    config.args.iter().any(|arg| arg.starts_with(HANDOFF))
+}
+
+pub(crate) fn valid_handoff(config: &Invocation) -> bool {
+    (config.args == ["--native-agent", HANDOFF] || config.args == ["--native-agent", HANDOFF_EDITOR])
+        && super::visual_model(config).is_some()
+}
+
+pub(super) fn planner(config: &Invocation) -> bool {
+    bar(config) || handoff(config)
+}
+
 pub(crate) fn bar(config: &Invocation) -> bool {
     // Malformed assignments must still reach the scoped profile checks.
     config.args.iter().any(|arg| {
@@ -113,14 +131,14 @@ pub(crate) fn bar(config: &Invocation) -> bool {
     })
 }
 
-pub(super) fn gesture_bar(config: &Invocation) -> bool {
+pub(super) fn gestures(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
-        && matches!(config.args.get(1).map(String::as_str), Some(GESTURE_BAR | EDITOR_BAR))
+        && matches!(config.args.get(1).map(String::as_str), Some(GESTURE_BAR | EDITOR_BAR | HANDOFF | HANDOFF_EDITOR))
 }
 
-pub(super) fn editor_bar(config: &Invocation) -> bool {
+pub(super) fn planner_editor(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
-        && config.args.get(1).is_some_and(|arg| arg == EDITOR_BAR)
+        && matches!(config.args.get(1).map(String::as_str), Some(EDITOR_BAR | HANDOFF_EDITOR))
         && super::visual_model(config).is_some()
 }
 
@@ -129,23 +147,26 @@ pub(super) fn profile(config: &Invocation) -> Option<super::desktop::DirectedPro
     if directed(config) {
         return Some(if editor(config) { McpEditor } else { Mcp });
     }
+    if valid_handoff(config) {
+        return Some(if planner_editor(config) { HandoffEditor } else { Handoff });
+    }
     if bar(config) && super::visual_model(config).is_some() {
-        return Some(if editor_bar(config) { BarEditor } else { Bar });
+        return Some(if planner_editor(config) { BarEditor } else { Bar });
     }
     None
 }
 
 // Independent validation at offer and dispatch. The planner checks image
 // bounds, then the driver verifies the observation and receiver again.
-pub(super) fn bar_input(config: &Invocation, action: &Value) -> bool {
-    bar(config)
+pub(super) fn planner_input(config: &Invocation, action: &Value) -> bool {
+    planner(config)
         && super::visual_model(config).is_some()
         && action["version"].as_u64() == Some(1)
         && action["app"].as_str().is_some_and(private_drive::valid_name)
         && action.get("element").is_none()
         && (action["kind"] == "click"
-            || (editor_bar(config) && super::desktop::Desktop::supports_editor(action))
-            || (gesture_bar(config)
+            || (planner_editor(config) && super::desktop::Desktop::supports_editor(action))
+            || (gestures(config)
                 && matches!(
                     action["kind"].as_str(),
                     Some("right_click" | "double_click" | "scroll" | "drag")
@@ -198,9 +219,11 @@ mod tests {
             (BAR, DirectedProfile::Bar),
             (GESTURE_BAR, DirectedProfile::Bar),
             (EDITOR_BAR, DirectedProfile::BarEditor),
+            (HANDOFF, DirectedProfile::Handoff),
+            (HANDOFF_EDITOR, DirectedProfile::HandoffEditor),
         ] {
             config.args[1] = flag.into();
-            assert_eq!(editor_bar(&config), flag == EDITOR_BAR);
+            assert_eq!(planner_editor(&config), matches!(flag, EDITOR_BAR | HANDOFF_EDITOR));
             assert!(profile(&config) == Some(expected));
             assert!(!editor(&config));
             assert!(!directed(&config));
@@ -214,7 +237,7 @@ mod tests {
                 let mut malformed = config.clone();
                 malformed.args.push(forbidden.into());
                 assert!(profile(&malformed).is_none());
-                assert!(!editor_bar(&malformed));
+                assert!(!planner_editor(&malformed));
             }
         }
     }

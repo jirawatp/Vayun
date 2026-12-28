@@ -223,9 +223,9 @@ impl Planner {
         if runtime::Handle::try_current().is_ok() {
             return Err(LOCAL);
         }
-        let background = super::background_drive::bar(invocation);
-        let background_gestures = super::background_drive::gesture_bar(invocation);
-        let background_editor = if super::background_drive::editor_bar(invocation) {
+        let background = super::background_drive::planner(invocation);
+        let background_gestures = super::background_drive::gestures(invocation);
+        let background_editor = if super::background_drive::planner_editor(invocation) {
             if !background || !background_gestures {
                 return Err(LOCAL);
             }
@@ -290,7 +290,7 @@ impl Planner {
         goal: &str,
         recap: Option<Box<Recap>>,
     ) -> Result<Self, &'static str> {
-        if recap.is_some() && (super::background_drive::bar(invocation) || super::follow_up_model(invocation).is_none())
+        if recap.is_some() && (super::background_drive::planner(invocation) || super::follow_up_model(invocation).is_none())
         {
             return Err(LOCAL);
         }

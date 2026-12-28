@@ -12,6 +12,36 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
         || (cfg!(windows) && before.background_input != after.background_input)
 }
 
+// The authenticated request may wait for both the overlay and the
+// worker queue. A request that crossed a settings change cannot switch
+// between a covered and a foreground window, even after a second toggle.
+// Only hold this gate for in-process admission or the actual settings
+// commit. Neither a model call nor a user prompt runs under the guard.
+#[derive(Default)]
+pub(super) struct HandoffScope(std::sync::RwLock<u64>);
+
+impl HandoffScope {
+    pub fn revision(&self) -> u64 {
+        *self.0.read().unwrap()
+    }
+
+    pub fn change(&self) -> std::sync::RwLockWriteGuard<'_, u64> {
+        let mut value = self.0.write().unwrap();
+        *value = value.checked_add(1).expect("handoff revision exhausted");
+        value
+    }
+
+    pub fn current(&self, revision: u64) -> Option<std::sync::RwLockReadGuard<'_, u64>> {
+        self.0.try_read().ok().filter(|value| **value == revision)
+    }
+
+    pub fn admit(&self, revision: u64, start: impl FnOnce()) -> bool {
+        let Some(_guard) = self.current(revision) else { return false };
+        start();
+        true
+    }
+}
+
 pub(super) struct Steps<T> {
     epoch: u64,
     // Until a step has actually crossed a scope boundary there is no old
@@ -140,6 +170,28 @@ mod tests {
             assert_eq!(changed(from, to), cfg!(windows));
             assert!(!changed(from, from));
         }
+    }
+
+    #[test]
+    fn a_queued_handoff_must_keep_its_scope_through_admission() {
+        let scope = HandoffScope::default();
+        let queued = scope.revision();
+        let mut starts = 0;
+        {
+            let saving = scope.change();
+            assert!(!scope.admit(queued, || starts += 1));
+            assert!(!scope.admit(*saving, || starts += 1));
+        }
+        assert!(!scope.admit(queued, || starts += 1));
+        let covered = scope.revision();
+        drop(scope.change());
+        assert!(!scope.admit(queued, || starts += 1));
+        assert!(!scope.admit(covered, || starts += 1));
+        assert!(scope.admit(scope.revision(), || {
+            assert!(scope.0.try_write().is_err());
+            starts += 1;
+        }));
+        assert_eq!(starts, 1);
     }
 
     #[test]
