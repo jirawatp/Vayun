@@ -52,17 +52,26 @@ step. Running a development checkout leaves its SDK wheel unchanged.
 ## Windows Demo preview
 
 The separate Windows x64 Demo uses the existing overlay and a Rust worker
-that only simulates an export. It needs WebView2. Python is a packaging and
-QA tool on the build machine. It is absent from the preview folder. Start
+that only simulates an export. It needs WebView2. Packaging uses PowerShell 7 and offline Cargo metadata.
+Only the separate reference QA checker needs a checkout interpreter. Start
 from an unused output directory and a reviewed checkout with the Windows
 toolchain and frontend dependencies installed.
 
 ```powershell
 scripts\build-windows-demo.ps1
+scripts\package-windows-demo.ps1 -Destination build/Vayun-Demo-Rust
+
+# Optional independent inspection, without running the application
 $python = uv python find --managed-python 3.12
-& $python -B -I scripts/build_windows_demo.py build/Vayun-Demo-Rust
 & $python -B -I qa/check_windows_demo.py build/Vayun-Demo-Rust
 ```
+
+Run each build or test in a [limited Windows job](../native/guard/README.md).
+The offline packaging checks are `scripts/tests/test_windows_artifact.ps1`,
+`scripts/tests/test_stage_windows_native_deps.ps1`,
+`scripts/tests/test_package_windows_demo.ps1` and
+`scripts/tests/test_windows_native_notices.ps1`. Run these separately from
+Python test discovery. No executable from the package is launched by them.
 
 The packager checks the executable's build marker, local source paths,
 notices and six expected files. A marker cannot authenticate a binary.

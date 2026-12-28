@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from struct import pack_into
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -12,7 +13,21 @@ import unittest
 from unittest.mock import patch
 
 from qa import check_windows_demo as demo
-from scripts.tests.test_build_windows_demo import sample_pe
+
+
+def sample_pe(marker: bytes = demo.MARKER, *, kind=0x40000040, flags=0x22, machine=0x8664) -> bytes:
+    """An inert PE32+ header with one mapped data section, shared with the offline QA tests."""
+    data = bytearray(1024)
+    data[:2] = b"MZ"
+    pe = 128
+    pack_into("<I", data, 60, pe)
+    pack_into("<4sHH12xHH", data, pe, b"PE\0\0", machine, 1, 240, flags)
+    optional = pe + 24
+    pack_into("<H", data, optional, 0x20B)
+    pack_into("<II", data, optional + 56, 8192, 512)
+    pack_into("<8sIIII12xI", data, optional + 240, b".rdata", 256, 4096, 512, 512, kind)
+    data[512:512 + len(marker)] = marker
+    return bytes(data)
 
 
 RESULT = {"demo": "VAYUN_PORTABLE_RUST_DEMO_V1", "confirmed": 4, "skipped": 2,
@@ -33,11 +48,26 @@ class PortablePayload(unittest.TestCase):
         self.folder.mkdir()
         self.exe = self.folder / "vayun.exe"
         self.exe.write_bytes(sample_pe())
-        (self.folder / "Start-Vayun-Demo.cmd").write_text(demo.builder.LAUNCHER, encoding="ascii", newline="\r\n")
-        (self.folder / "README.txt").write_text(demo.builder.INSTRUCTIONS, encoding="utf-8-sig", newline="\r\n")
+        (self.folder / "Start-Vayun-Demo.cmd").write_bytes(demo.LAUNCHER)
+        (self.folder / "README.txt").write_text(demo.INSTRUCTIONS, encoding="utf-8-sig", newline="\r\n")
         (self.folder / "THIRD_PARTY_LICENSES.txt").write_text(NOTICES, encoding="utf-8")
         for name in ("LICENSE", "NOTICE"):
             shutil.copyfile(demo.ROOT / name, self.folder / name)
+
+    def test_rejects_wrong_versions_overlays_writable_data_and_malformed_images(self):
+        bad = [
+            b"", b"MZ" + demo.MARKER, sample_pe()[:600],
+            sample_pe(marker=b"regular release") + demo.MARKER,
+            sample_pe(marker=demo.MARKER + b"0"), sample_pe(marker=demo.MARKER.lower()),
+            sample_pe(marker=b"\0" * 256 + demo.MARKER),
+            sample_pe(kind=0xC0000040), sample_pe(kind=0x60000040),
+            sample_pe(flags=0x2022), sample_pe(machine=0x14C),
+        ]
+        for index, payload in enumerate(bad):
+            with self.subTest(index=index):
+                self.exe.write_bytes(payload)
+                with self.assertRaisesRegex(ValueError, "VAYUN_PORTABLE_RUST_DEMO_V1"):
+                    demo.check_demo(self.exe)
 
     def test_no_launch_by_default_and_an_explicit_run_uses_the_checked_path(self):
         with patch.object(demo, "run") as run, patch("builtins.print"):

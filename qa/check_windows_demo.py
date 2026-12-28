@@ -4,17 +4,19 @@ import argparse
 import ctypes as ct
 from ctypes import wintypes as win
 import json
+from mmap import ACCESS_READ, mmap
 import os
 from pathlib import Path
 import re
 import stat
+from struct import unpack_from
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # Also support python -I -B qa/check_windows_demo.py.
-from scripts import build_windows_demo as builder, test_windows as limits
+from scripts import test_windows as limits
 
 REFERENCE = ROOT / "src-tauri/target/release/vayun-demo.exe"
 FILES = {"vayun.exe", "Start-Vayun-Demo.cmd", "README.txt", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"}
@@ -22,6 +24,66 @@ LAUNCHER = b'@echo off\r\nsetlocal DisableDelayedExpansion\r\nstart "" /d "%~dp0
 REPORT = {"demo": "VAYUN_PORTABLE_RUST_DEMO_V1", "confirmed": 4, "skipped": 2,
           "prompts": 4, "stopped": True, "python": False}
 REPORT_LIMIT = 1024
+
+
+# Independent verification of the PowerShell packager's output.
+MARKER = b"VAYUN_PORTABLE_RUST_DEMO_V1"
+INSTRUCTIONS = '''Vayun | วายุน
+
+แตก ZIP ทั้งโฟลเดอร์ แล้วเปิด vayun.exe หรือ Start-Vayun-Demo.cmd
+กด Ctrl+Shift+Space หรือเปิด Vayun จากไอคอนในถาดระบบ
+พิมพ์ข้อความสมมติ เช่น “ส่งออกรายงานตัวอย่าง” เพื่อเล่นตัวอย่างเดิมทุกครั้ง
+ลองอนุมัติหรือปฏิเสธการคลิกจำลองทีละขั้น กด Esc สองครั้งเพื่อหยุดงาน
+ถ้าอนุมัติทั้งสองครั้งจะเห็น 4 ขั้น ถ้าปฏิเสธทั้งสองครั้งจะเห็น 2 ขั้น
+ใช้เฉพาะข้อมูลสมมติ รุ่นนี้ไม่ต้องติดตั้ง Python หรือใส่ API key
+
+Extract the whole archive and open vayun.exe or Start-Vayun-Demo.cmd.
+Press Ctrl+Shift+Space or open Vayun from the system tray. Enter a made-up
+task to play the same simulated export. Approve both simulated clicks for
+four steps or skip both for two. Press Esc twice to stop a running demo.
+Use synthetic text only. No Python installation or API key is required.
+This Windows x64 development preview uses WebView2. It is unsigned.
+'''
+
+
+def _has_marker(data: mmap) -> bool:
+    """Accept the build tag only in mapped read-only data, never in an appended overlay."""
+    if data[:2] != b"MZ" or len(data) < 64:
+        return False
+    pe, = unpack_from("<I", data, 60)
+    if pe < 64 or pe + 24 > len(data) or data[pe:pe+4] != b"PE\0\0":
+        return False
+    machine, sections, header_size, flags = unpack_from("<HH12xHH", data, pe + 4)
+    optional = pe + 24
+    table = optional + header_size
+    if (machine != 0x8664 or flags & 0x2002 != 2 or not 1 <= sections <= 96
+            or header_size < 112 or table + 40 * sections > len(data)
+            or data[optional:optional+2] != b"\x0b\x02"):
+        return False
+    image_size, headers = unpack_from("<II", data, optional + 56)
+    if not table + sections * 40 <= headers <= len(data):
+        return False
+    for section in range(table, table + 40 * sections, 40):
+        virtual, address, size, offset, kind = unpack_from("<IIII12xI", data, section + 8)
+        # Initialized, readable data only. Exclude writable or executable sections.
+        if kind & 0xE0000040 != 0x40000040:
+            continue
+        if offset < headers or offset + size > len(data) or address < headers or address + virtual > image_size:
+            continue
+        end = offset + min(virtual, size)
+        found = data.find(MARKER, offset, end)
+        if found >= 0 and not data[found + len(MARKER):found + len(MARKER) + 1].isdigit():
+            return True
+    return False
+
+
+def check_demo(executable: Path) -> None:
+    """Detect accidental packaging of another binary. This is not signature verification."""
+    if executable.is_file() and executable.stat().st_size:
+        with executable.open("rb") as source, mmap(source.fileno(), 0, access=ACCESS_READ) as data:
+            if _has_marker(data):
+                return
+    raise ValueError("Expected a Windows x64 executable built with VAYUN_PORTABLE_RUST_DEMO_V1.")
 
 
 class InvalidDemo(ValueError):
@@ -54,11 +116,11 @@ def payload(folder):
         plain(folder / name)
     exe = folder / "vayun.exe"
     try:
-        builder.check_demo(exe)
+        check_demo(exe)
     except ValueError:
         raise InvalidDemo("Missing dedicated Windows Demo build marker") from None
     require((folder / "Start-Vayun-Demo.cmd").read_bytes() == LAUNCHER, "Unexpected Demo launcher")
-    readme = builder.INSTRUCTIONS.replace("\n", "\r\n").encode("utf-8-sig")
+    readme = INSTRUCTIONS.replace("\n", "\r\n").encode("utf-8-sig")
     require((folder / "README.txt").read_bytes() == readme, "Unexpected Demo instructions")
     for name in ("LICENSE", "NOTICE"):
         require((folder / name).read_bytes() == (ROOT / name).read_bytes(), "Project notice mismatch")
