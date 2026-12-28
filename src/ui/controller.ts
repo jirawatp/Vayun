@@ -18,6 +18,7 @@ import { OVERLAY_UI, agentMode, isVoiceEar, type AgentCommand, type AgentEvent, 
 import type { AgentTransport } from "../transport/transport";
 import type { Intent, Pane, PanelIntent } from "../core/intent";
 import { routeRemote, type RemoteRequest } from "../core/remoteRouter";
+import { tooLong } from "../core/requestLimit";
 import { routeShortcut } from "../core/shortcutRouter";
 import { aboutQuestion, answerRefusal, steerRefusal, unreadAlert } from "../core/voiceRefusal";
 import { reasonOf } from "./voiceChecklist";
@@ -380,6 +381,8 @@ export class Controller {
    * Only the person's own words change a running task's course; another agent's request never does.
    */
   private submit(text: string, driven: boolean, remote?: string, more: { early?: true } = {}, fromAgent = driven || remote !== undefined): void {
+    // The words stay in the box, which says that they are too long. Those of another agent are the core's to refuse.
+    if (!fromAgent && tooLong(this.state, text) !== "") return this.apply({ type: "ui/typed", text });
     if (!driven && remote === undefined && takesSteering(this.state)) return this.steer(text);
     const before = this.state;
     this.apply({ type: "ui/submit", task: this.deps.newTaskId(), text, at: this.deps.clock(), fromAgent });

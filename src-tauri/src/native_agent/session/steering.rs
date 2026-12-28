@@ -136,16 +136,15 @@ impl<F: Fn(String)> Engine<F> {
         if self.scrubber.text(text) != text {
             return None;
         }
-        let (goal, recap) = match &mut task.route {
-            Route::PlannerConsent(goal, recap) => (goal, recap.as_deref()),
-            Route::Model(planner) => planner.editable()?,
+        let goal = match &mut task.route {
+            Route::PlannerConsent(goal, _) => goal,
+            Route::Model(planner) => planner.editable()?.0,
             _ => return None,
         };
         // Match adoptedRequest in overlayState.ts. User text stays in the
         // JSON goal, never in a system instruction, approval or event.
         let revised = format!("{goal}\n\nChanged while it ran: {text}");
-        let previous = recap.map_or(0, |r| r.request.len() + r.summary.len());
-        if previous + revised.len() > 4096 || !preview_goal(&revised) || self.scrubber.text(&revised) != revised {
+        if !preview_goal(&revised) || self.scrubber.text(&revised) != revised {
             return None;
         }
         // Until the model is asked with them, these words are no part of the request.
@@ -472,6 +471,23 @@ mod tests {
     }
 
     #[test]
+    fn a_long_change_is_shown_whole() {
+        let events = Events::default();
+        let mut e = local(&events, "dry");
+        e.accept(start("dry"), &token());
+        prompt(&events);
+        let mut change = edit();
+        // The task, the words between and this change fill the 16 KiB.
+        let words = "x".repeat(REQUEST_BYTES - "Draft A\n\nChanged while it ran: ".len());
+        change["text"] = json!(words);
+        e.accept(change, &token());
+        let trace = events.take();
+        assert_eq!(trace[0]["state"], "taken");
+        let question = trace.last().unwrap()["question"].as_str().unwrap();
+        assert!(question.contains(&format!("“{words}”")), "{}", question.len());
+    }
+
+    #[test]
     fn only_the_current_local_bar_can_change_a_plain_goal() {
         for (key, bad) in [
             ("dir", json!("event")),
@@ -483,7 +499,8 @@ mod tests {
             ("ui", json!([])),
             ("text", json!(" ")),
             ("text", json!("data:image/not-a-picture")),
-            ("text", json!("x".repeat(4080))),
+            // With the task and the words between them it is one byte too long.
+            ("text", json!("x".repeat(REQUEST_BYTES))),
             ("app_notes", json!({})),
         ] {
             let events = Events::default();

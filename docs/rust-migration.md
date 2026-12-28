@@ -817,7 +817,8 @@ a foreground profile with the microphone
 off or [Dictation](#windows-dictation) as described above. Exclude active
 voice, realtime brain, early start, Private mode and external policy. The
 same native build and rollback switches as scripted overlay tasks apply.
-The native planner accepts up to 4,096 UTF-8 bytes of plain text.
+The native planner accepts up to 16 KiB of plain text in UTF-8. The bar says so
+before it sends a longer one, and keeps the words.
 
 The worker requests consent before the first provider call and each
 read. It can reason about short window captions. It ends at the first
@@ -988,8 +989,8 @@ any recap and the recent actions. After you allow it, a visual or text Act
 needs a separately approved fresh window read before the next step. Old
 answers cannot approve it.
 
-The original request plus up to eight corrections and any prior recap
-must fit in 4,096 UTF-8 bytes. A running planner keeps its original
+The original request plus up to eight corrections must fit in 16 KiB of
+UTF-8. A prior recap is counted apart. A running planner keeps its original
 deadline, remaining calls and action history. The bar reports the change
 as read only after a successful model reply. A late or unsupported
 change cannot start another worker. An MCP client cannot send one.
@@ -1024,10 +1025,12 @@ input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.
 
 Each turn asks again before using the previous request and summary.
-These two fields and the new goal hold up to 4,096 UTF-8 bytes in total.
+The new goal holds up to 16 KiB of UTF-8, and the request and summary before
+it up to 20 KiB together, counted apart.
 The [worker's own record](../src-tauri/src/native_agent/conversation.rs)
 adds the earlier turns of the conversation and the title and app of each
-step that ran, up to eight turns and 6 KiB. It is used only when the task
+step that ran, up to eight turns, of which those before the last hold up to
+6 KiB. It is used only when the task
 ID, request and summary in the command match its last turn, so the page
 cannot supply it. The question says when it goes along. The
 prior turns are untrusted text. There is no

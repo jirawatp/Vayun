@@ -9,6 +9,12 @@ pub(in crate::native_agent) const MAX_TURNS: usize = 40;
 /// Earlier steps that a request may repeat, and their size as JSON. The oldest are left out first.
 pub(in crate::native_agent) const HISTORY: usize = 12;
 pub(super) const HISTORY_BYTES: usize = 16 * 1024;
+/// The words of a request in UTF-8, with the changes made while it runs. The page warns before it sends more
+/// (`REQUEST_LIMIT` in requestLimit.ts).
+pub(crate) const REQUEST_BYTES: usize = 16 * 1024;
+/// What a follow-up tells of the turn before it, apart from its own words: that request had the same room, and its
+/// result needs some.
+pub(crate) const RECAP_BYTES: usize = REQUEST_BYTES + 4 * 1024;
 /// Time for the model and the driver to work. A waiting question does not use it, see `Clock`.
 pub(in crate::native_agent) const TASK_TIME: Duration = Duration::from_secs(900);
 pub(super) const TURN_TIME: Duration = Duration::from_secs(90);

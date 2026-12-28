@@ -150,7 +150,7 @@ fn hosted_recap_rejects_tampering_stale_mode_and_intervening_commands() {
         ("notes", json!({})),
         ("language", json!("th")),
         ("steer", json!(true)),
-        ("text", json!("x".repeat(4096))),
+        ("text", json!("x".repeat(16 * 1024 + 1))),
     ] {
         let mut altered = follow();
         altered[field] = value;

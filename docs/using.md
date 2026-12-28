@@ -125,6 +125,8 @@ Press **⌥Space** to open the panel and type there, and again to go back to the
 instead, choose **All steps** under "While a task runs".
 
 The box grows with your request. **Enter** runs it and **Shift+Enter** starts a new line.
+On Windows a request can hold 16 KB of text, together with what you change while it runs. A line under the box says
+how much to take out when it is longer, and nothing is sent.
 
 **History** opens your finished tasks inside the panel. Click one to see its whole request and its result. **Edit and
 run again** puts the request back in the box and turns dictation off, so that it does not replace the request. Turn it

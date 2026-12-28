@@ -72,7 +72,7 @@ texts! {
 
     // The request.
     NOTES = "Your saved notes for apps cannot go with this request. Shorten or remove them in Settings → Notes for one app, or write the request without the name of the app.";
-    REQUEST = "This request has text or options that no worker here takes. Write it again as plain text of up to 4 KB.";
+    REQUEST = "This request has text or options that no worker here takes. Write it again as plain text of up to 16 KB.";
     SCRIPT = "The Demo plays its script only in Act, Guide or Dry run mode. Choose one of them.";
     LOCATE = "/locate and /watch run only as a new Act request in the form “/locate App | target”, with a local Ollama or LM Studio model and VAYUN_NATIVE_LOCATOR set to 1. Private and Background tasks cannot use them.";
     LOCATE_REMOTE = "/locate and /watch run only from the bar on this computer.";

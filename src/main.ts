@@ -1,6 +1,8 @@
 // Starts the view this window was opened for. Wiring only: each part is tested on its own.
 import { chosenIn, initialState, preferencesIn, type OverlayState } from "./core/overlayState";
+import { isNative } from "./core/native";
 import type { RemoteRequest } from "./core/remoteRouter";
+import { REQUEST_LIMIT } from "./core/requestLimit";
 import { routeShortcut } from "./core/shortcutRouter";
 import type { OverlayMode, VoiceProvider } from "./core/protocol";
 import type { Platform } from "./core/shortcuts";
@@ -127,7 +129,7 @@ async function startBar(): Promise<void> {
     declineRemote: (request) => void tauriShell.invoke("remote_declined", { request }),
     voiceOnOpen: () => voiceOnOpen(platform),
     keepVoice: voiceKeeperOn(platform),
-    preferences: { ...preferencesIn(settings), voiceSound: loadVoiceSound(localStorage) },
+    preferences: { ...preferencesIn(settings), voiceSound: loadVoiceSound(localStorage), requestLimit: isNative(params) ? REQUEST_LIMIT : null },
     keepMode: modeKeeperOn(tauri),
     saveVoiceSound: (on) => saveVoiceSound(localStorage, on),
   };

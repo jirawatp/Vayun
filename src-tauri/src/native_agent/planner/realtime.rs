@@ -27,6 +27,8 @@ const NO_KEY: &str = "Streaming needs a Gemini API key. Add it in Settings → M
 const UNPRICED: &str = "Only gemini-4-live can be used here. Remove VAYUN_LIVE_MODEL from your shell.";
 /// One message of the socket, which carries a reply in pieces.
 const MAX_FRAME: usize = 64 * 1024;
+/// One request: every quote in the person's words or in a window's text may take four bytes on the wire.
+const MAX_SENT: usize = 512 * 1024;
 const CAPPED: &str = "The realtime task model has reached its spending limit.";
 
 // This worker has no Python bridge. Keep the cap for the whole native app,
@@ -167,7 +169,7 @@ fn exchange(
     }
     let mut options = Options::new(Cancel::default());
     // The same bound holds for what is sent. The picture has a limit of its own.
-    options.limits.max_frame = MAX_FRAME + picture.as_ref().map_or(0, String::len);
+    options.limits.max_frame = MAX_SENT + picture.as_ref().map_or(0, String::len);
     options.limits.poll = Duration::from_millis(100);
     let mut link = BrainConnection::open(
         Bound(window, socket),

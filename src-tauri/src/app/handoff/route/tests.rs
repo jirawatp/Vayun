@@ -817,7 +817,7 @@ fn notes_that_cannot_go_along_are_named_and_not_the_request() {
         }
         request["notes"].as_object_mut().unwrap().remove("Mail");
         assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::NOTES));
-        request["text"] = json!("x".repeat(5000));
+        request["text"] = json!("x".repeat(16 * 1024 + 1));
         assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::REQUEST));
     }
 }
@@ -1007,7 +1007,7 @@ fn each_model_in_the_way_is_named_without_its_name() {
         assert!(pick(steps, &settings, &Value::Null, None, &[]).is_ok());
     }
     let mut long = start("act");
-    long["text"] = json!("x".repeat(5000));
+    long["text"] = json!("x".repeat(16 * 1024 + 1));
     for model in ["ollama/llama3.2", "ollama/qwen3-vl:4b", "openai/offline-check"] {
         assert_eq!(pick(bar, &saved(model), &long, None, &[]).err(), Some(why::REQUEST));
     }

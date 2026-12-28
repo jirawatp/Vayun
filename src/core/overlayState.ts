@@ -188,6 +188,8 @@ export interface OverlayState {
   instructions: Steering[];
   /** What is in the input: typed, heard so far, or given back. */
   draft: string;
+  /** The most bytes a request may have here (`tooLong`), or `null` where the agent sets no limit. */
+  requestLimit: number | null;
   step: StepRecord | null;
   steps: StepRecord[];
   /** The pointer shown now; `guides` holds the whole sequence. */
@@ -324,7 +326,7 @@ const RUNNING: readonly Phase[] = ["thinking", "working", "guiding", "paused", "
 
 export const isRunning = (phase: Phase): boolean => RUNNING.includes(phase);
 
-export type Preferences = Partial<Pick<OverlayState, "micOn" | "mode" | "defaultView" | "sharing" | "voiceApprovals" | "voiceSound" | "voicePictures">>;
+export type Preferences = Partial<Pick<OverlayState, "micOn" | "mode" | "defaultView" | "sharing" | "voiceApprovals" | "voiceSound" | "voicePictures" | "requestLimit">>;
 
 export function initialState(preferences: Preferences = {}): OverlayState {
   const defaultView = preferences.defaultView ?? "pill";
@@ -343,6 +345,7 @@ export function initialState(preferences: Preferences = {}): OverlayState {
     steering: null,
     instructions: [],
     draft: "",
+    requestLimit: null,
     step: null,
     steps: [],
     guide: null,
@@ -387,6 +390,7 @@ const toIdle = (state: OverlayState): OverlayState => ({
     voiceApprovals: state.voiceApprovals,
     voiceSound: state.voiceSound,
     voicePictures: state.voicePictures,
+    requestLimit: state.requestLimit,
   }),
   micTaken: state.micTaken,
   liveVoice: { ...state.liveVoice, listening: false },

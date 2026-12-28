@@ -64,7 +64,7 @@ fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
     assert!(wake <= Duration::from_secs(600) && !wake.is_zero());
 }
 
-use super::planner::limits::{HISTORY, MAX_TURNS};
+use super::planner::limits::{HISTORY, MAX_TURNS, REQUEST_BYTES};
 use super::{
     background_drive,
     conversation::Earlier,
@@ -1543,7 +1543,10 @@ impl<F: Fn(String)> Engine<F> {
         } else if task.mode != "act" && !self.preview_only() && !self.local_guide(&task) {
             self.end(&mut task, RESTRICTED);
             false
-        } else if let Some(goal) = msg["text"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 8192) {
+        } else if let Some(goal) = msg["text"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= REQUEST_BYTES)
+        {
             let clean = self.scrubber.text(goal);
             if clean == goal {
                 // However the task ends from here on, the next request can go on from it.

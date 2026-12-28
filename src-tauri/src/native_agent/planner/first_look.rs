@@ -177,7 +177,9 @@ fn clear_tail(after: &str, starts_sentence: bool) -> bool {
 }
 
 pub(super) fn matches(goal: &str, selected_app: &str) -> bool {
-    if !super::preview_goal(goal)
+    // A long request says more than which window to look at.
+    if goal.len() > 4096
+        || !super::preview_goal(goal)
         || !private_drive::valid_name(selected_app)
         || !super::line(selected_app, 256)
         || !selected_app.chars().any(char::is_alphabetic)

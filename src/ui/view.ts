@@ -24,6 +24,7 @@ import {
 } from "../core/overlayState";
 import type { Intent } from "../core/intent";
 import { isPreviewDataUrl, type OverlayMode, type VoiceState } from "../core/protocol";
+import { tooLong } from "../core/requestLimit";
 import { micIntent } from "../core/shortcutRouter";
 import { NO_KEY_LABELS, type KeyLabels } from "../core/shortcuts";
 import { MODES, modeInfo } from "./modes";
@@ -897,6 +898,7 @@ class Panel {
   private readonly modeHint: HTMLElement;
   private readonly voiceNote: HTMLElement;
   private readonly steerNote: HTMLElement;
+  private readonly requestNote: HTMLElement;
   private readonly turns: HTMLOListElement;
   private readonly now: HTMLElement;
   private readonly request: HTMLElement;
@@ -985,6 +987,7 @@ class Panel {
       }
       emit({ type: "submit", text: this.input.value });
     };
+    this.requestNote = el("p", { class: "voice-note", "data-part": "request-note", role: "status" });
     this.input.addEventListener("input", () => {
       if (portable) this.input.setCustomValidity("");
       emit({ type: "typed", text: this.input.value });
@@ -1101,6 +1104,7 @@ class Panel {
       ...(this.voiceDrawer && this.historyDrawer ? [
         this.cloudStatus,
         this.cloudNext,
+        this.requestNote,
         this.voiceNote,
         this.steerNote,
         this.voiceDrawer.node,
@@ -1210,6 +1214,9 @@ class Panel {
       return;
     }
     this.updateSteering(state);
+    const long = tooLong(state, state.draft);
+    setText(this.requestNote, long);
+    setShown(this.requestNote, long !== "");
     const cloud = blocksDictation(state.liveVoice);
     const voice = this.voice.available && !cloud;
     setAttr(this.input, "placeholder", cloud ? cloudPlaceholder(state) : placeholder(state, voice, this.dictates(state)));

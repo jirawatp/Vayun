@@ -1012,8 +1012,9 @@ images, window text, notes or permission.
 
 The bar's worker keeps the last conversation in memory so that a later
 request can go on from all of it. It keeps each request, how it ended, its
-mode and the title and app of each step that ran, for up to eight requests
-and 6 KB of text. Beyond what a request or its result says, it keeps no typed
+mode and the title and app of each step that ran, for up to eight requests:
+the last one with up to 16 KB for the request and 20 KB with its result, and
+6 KB for those before it. Beyond what a request or its result says, it keeps no typed
 text and no window text, and never a picture. Nothing is written to disk. The question for the next
 request says when earlier requests or step titles go along. If you changed
 the model since, the question also names the model that had the conversation,

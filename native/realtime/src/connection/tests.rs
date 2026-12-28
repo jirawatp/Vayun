@@ -807,6 +807,15 @@ fn qwen_endpoint() -> Endpoint {
 }
 
 #[test]
+fn one_request_may_hold_more_than_a_note() {
+    let (harness, mut connection) = brain(Provider::OpenAi, Endpoint::openai());
+    connection.text(&"a".repeat(MAX_REQUEST)).unwrap();
+    let over = connection.text(&"a".repeat(MAX_REQUEST + 1)).err();
+    assert_eq!(over, Some(ConnFault::TooLarge));
+    assert_eq!(harness.kinds().len(), 2);
+}
+
+#[test]
 fn guard_setup_cannot_succeed_if_the_final_receive_crossed_its_deadline_or_stop() {
     for cancel in [false, true] {
         let (harness, mock, options) = Harness::new(Endpoint::openai());

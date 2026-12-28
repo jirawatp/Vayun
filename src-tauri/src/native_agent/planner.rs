@@ -45,7 +45,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use limits::{Clock, HISTORY, HISTORY_BYTES, MAX_BODY, MAX_REFUSAL, MAX_TURNS, REPLY_TOKENS, TURN_TIME};
+use limits::{Clock, HISTORY, HISTORY_BYTES, MAX_BODY, MAX_REFUSAL, MAX_TURNS, REPLY_TOKENS, REQUEST_BYTES, TURN_TIME};
 
 use super::session::interrupted;
 use crate::{
@@ -1300,7 +1300,7 @@ struct Conversation {
 }
 
 pub(crate) fn preview_goal(goal: &str) -> bool {
-    plain(goal, 4096)
+    plain(goal, REQUEST_BYTES)
 }
 
 impl Conversation {

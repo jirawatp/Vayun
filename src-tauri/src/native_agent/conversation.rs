@@ -11,8 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 const TURNS: usize = 8;
 const STEPS: usize = 12;
 const TITLE: usize = 160;
-const TEXT: usize = 4096;
-/// Of all turns together. The oldest go first.
+/// Of all turns before the last. The oldest go first.
 const TOTAL: usize = 6 * 1024;
 /// How the page says that a task was stopped (`STOPPED` in overlayState.ts).
 pub(super) const STOPPED: &str = "Stopped";
@@ -28,10 +27,7 @@ pub(super) struct Exchange {
 impl Exchange {
     /// Nothing is kept of a turn that could not be sent again as it is.
     pub(super) fn new(mode: &str, request: &str, summary: &str, titles: &[String]) -> Option<Self> {
-        if [request, summary]
-            .iter()
-            .any(|text| text.len() > TEXT || !preview_goal(text))
-        {
+        if [request, summary].into_iter().any(|text| !preview_goal(text)) {
             return None;
         }
         let steps: Vec<_> = titles.iter().filter(|title| preview_goal(title)).collect();
@@ -103,10 +99,10 @@ fn open(shelf: &Shelf) -> MutexGuard<'_, Place> {
 
 /// The turns with one more. The oldest go when there are too many.
 fn joined(mut turns: Vec<Exchange>, last: Exchange) -> Vec<Exchange> {
-    turns.push(last);
-    while turns.len() > TURNS || (turns.len() > 1 && turns.iter().map(Exchange::size).sum::<usize>() > TOTAL) {
+    while turns.len() >= TURNS || turns.iter().map(Exchange::size).sum::<usize>() > TOTAL {
         turns.remove(0);
     }
+    turns.push(last);
     turns
 }
 
@@ -512,17 +508,19 @@ mod tests {
             assert!(turns.len() <= TURNS && turns.iter().all(|turn| turn.steps().len() <= STEPS));
         }
         assert_eq!(turns[0].request, "Request 12");
-        let long = "x".repeat(TEXT);
+        let long = "x".repeat(4096);
         for _ in 0..4 {
             seat.keep(&launch("a").env, "t", turns, turn(&long, "Done", &[&long]));
             turns = seat.take(&launch("a"), &next("t", &long, "Done")).unwrap().turns;
-            assert!(turns.iter().map(Exchange::size).sum::<usize>() <= TOTAL);
+            let (_, before) = turns.split_last().unwrap();
+            assert!(before.iter().map(Exchange::size).sum::<usize>() <= TOTAL);
         }
+        assert_eq!(turns.len(), 2);
         // A turn that could not be sent again ends the conversation.
         for (request, summary) in [
             ("ok", "data:image/png;base64,"),
             (" ", "Done"),
-            (&format!("{long}x"), "Done"),
+            (&long.repeat(5), "Done"),
         ] {
             seat.keep(&launch("a").env, "t", turns.clone(), turn(request, summary, &[]));
             assert!(seat.take(&launch("a"), &next("t", request, summary)).is_none());
