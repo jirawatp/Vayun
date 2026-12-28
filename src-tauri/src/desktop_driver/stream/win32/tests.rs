@@ -3,8 +3,7 @@
 use super::*;
 use crate::{
     desktop_driver::{
-        capture::Surface as _, directory::system::Process, process::tests::TestWindow, screen::fake::Fake,
-        stream::options::arguments,
+        capture::Surface as _, process::tests::TestWindow, screen::fake::Fake, stream::options::arguments,
     },
     native_agent::region::{
         windows::{LocalName, Reader},
@@ -21,55 +20,25 @@ use std::{
 pub(in crate::desktop_driver) const PAINTED: &str = "--driver-test-stream";
 const LONG: Duration = Duration::from_secs(20);
 
-/// The real windows. Wine cannot say whether one is cloaked. The windows of
-/// these tests never are.
-struct Windows;
-
-macro_rules! unchanged {
-    ($($name:ident($($given:ident: $kind:ty),*) $(-> $answer:ty)?;)*) => {
-        $(fn $name(&self $(, $given: $kind)*) $(-> $answer)? {
-            directory::Live.$name($($given),*)
-        })*
-    };
-}
-
-impl System for Windows {
-    fn cloaked(&self, window: Hwnd) -> Option<bool> {
-        directory::Live.cloaked(window).or(Some(false))
-    }
-
-    unchanged! {
-        windows() -> (Vec<Hwnd>, bool);
-        foreground() -> Option<Hwnd>;
-        root(window: Hwnd) -> Option<Hwnd>;
-        exists(window: Hwnd) -> bool;
-        visible(window: Hwnd) -> bool;
-        shadow(window: Hwnd) -> bool;
-        caption(window: Hwnd) -> Option<Vec<u16>>;
-        owner(window: Hwnd) -> (u32, u32);
-        open(pid: u32, watch: bool) -> Option<Box<dyn Process>>;
-        process_name(pid: u32) -> Option<String>;
-        application_id(window: Hwnd) -> Option<String>;
-        label(application_id: &str) -> Option<String>;
-        same_text(left: &[u16], right: &[u16]) -> bool;
-    }
-}
-
 pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
     // A test display without a window in front looks locked. Tests that run at
     // the same time open and close theirs, so leave that question out.
-    start(arguments, (Arc::new(Windows), Rc::new(Fake::new())), |options, bell| {
-        let bell = bell.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(5));
-            bell.picture();
-        });
-        let [width, height] = [options.target.width, options.target.height].map(|side| side as usize);
-        Ok(Box::new(Paint {
-            row: vec![0; width * 4],
-            height,
-        }))
-    })
+    start(
+        arguments,
+        (Arc::new(directory::Live), Rc::new(Fake::new())),
+        |options, bell| {
+            let bell = bell.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(5));
+                bell.picture();
+            });
+            let [width, height] = [options.target.width, options.target.height].map(|side| side as usize);
+            Ok(Box::new(Paint {
+                row: vec![0; width * 4],
+                height,
+            }))
+        },
+    )
 }
 
 struct Paint {

@@ -152,7 +152,6 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
 /// Where on the screen the pixels of a captured window are. The compositor does
 /// not say, so one of the window's two rectangles must have exactly their
 /// size. A place that is only likely would send a click somewhere else.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
 fn place(size: [u32; 2], frame: Option<Rect>, bounds: Option<Rect>) -> Result<Rect> {
     let fits = |area: &Rect| area.size() == Some(size);
     frame.filter(fits).or(bounds.filter(fits)).ok_or(unavailable(

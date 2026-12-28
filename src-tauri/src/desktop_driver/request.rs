@@ -142,20 +142,6 @@ impl Request {
         self.until(self.now() + time)
     }
 
-    /// Time to release what this request still holds. It ignores cancel and
-    /// deadline, because a release must also run after both. Never send
-    /// anything but releases with it. The client kills the process 900 ms
-    /// after a cancel, so release first and wait afterwards.
-    #[allow(dead_code, reason = "used by the input parts")]
-    pub(crate) fn cleanup(&self, time: Duration) -> Self {
-        Self {
-            clock: self.clock.clone(),
-            cancel: Cancel::default(),
-            effect: self.effect.clone(),
-            deadline: self.now() + time,
-        }
-    }
-
     /// Call directly before each call that can reach another program. From
     /// here a failure says "possible" even if the call then sends nothing.
     /// Releases must not use it: they run after cancel and deadline too.
@@ -360,17 +346,6 @@ mod tests {
         assert_eq!(request.effect(), Effect::Partial, "a later call does not lower it");
         cancel.set();
         assert_eq!(short.check().unwrap_err().code, Code::Cancelled);
-    }
-
-    #[test]
-    fn a_release_may_wait_after_a_stop_but_not_for_ever() {
-        let clock = fake::Manual::new();
-        let (request, cancel) = clock.request(100 * MS);
-        cancel.set();
-        let release = request.cleanup(50 * MS);
-        assert!(release.wait(20 * MS).is_ok());
-        assert_eq!(release.wait(40 * MS).unwrap_err().code, Code::DeadlineExceeded);
-        assert!(request.check().is_err());
     }
 
     #[test]

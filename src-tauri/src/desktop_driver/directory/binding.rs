@@ -25,7 +25,6 @@ impl Binding {
     }
 
     /// The binding a click on this picture must name.
-    #[allow(dead_code, reason = "used by the capture part")]
     pub(crate) fn with_capture(&self, id: &str) -> Self {
         Self {
             capture: Some(id.to_owned()),

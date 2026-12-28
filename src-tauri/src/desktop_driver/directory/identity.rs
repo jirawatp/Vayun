@@ -99,11 +99,6 @@ impl Window {
         self.0.pid
     }
 
-    #[allow(dead_code, reason = "used by the directed part")]
-    pub(crate) fn thread(&self) -> u32 {
-        self.0.thread
-    }
-
     /// The executable's name without its extension.
     pub(crate) fn process_name(&self) -> &str {
         &self.0.name
@@ -354,7 +349,7 @@ mod tests {
             w.visible = false;
         });
         assert_eq!(window.validate(), Ok(()));
-        assert_eq!((window.pid(), window.thread()), (4, 5));
+        assert_eq!((window.pid(), window.0.thread), (4, 5));
         assert_eq!(window.process_name(), "notes");
         assert_eq!(fake.desk().open_handles, 0);
     }

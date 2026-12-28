@@ -410,9 +410,7 @@ impl Host for Windows {
         let shown = unsafe {
             IsWindowVisible(window.raw()) != 0 && IsIconic(window.raw()) == 0 && IsWindowEnabled(window.raw()) != 0
         };
-        // Wine, where the tests run, does not answer this. Windows does.
-        let cloaked = Directory.cloaked(window).or(cfg!(test).then_some(false));
-        shown && cloaked == Some(false)
+        shown && Directory.cloaked(window) == Some(false)
     }
 
     fn permitted(&self, pid: u32) -> Option<bool> {

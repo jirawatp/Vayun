@@ -4,7 +4,6 @@
 // os_adapter/windows/Sources/Capture/NativeCaptureGeometry.cs, Sources/Control/NativePointerCapture.cs). Licensed under the Apache License, Version 2.0. See LICENSE.
 //! What the session remembers of each picture it gave out, so that a point
 //! on it can be turned into a point on the screen. No pixels are kept.
-#![allow(dead_code, reason = "used by the capture and input parts")]
 use crate::desktop_driver::{
     directory::binding::Binding,
     screen::{Layout, Rect},
@@ -46,15 +45,6 @@ impl Geometry {
     /// Width and height of the picture.
     pub(crate) fn size(&self) -> [u32; 2] {
         self.size
-    }
-
-    /// Width and height on the screen.
-    pub(crate) fn native(&self) -> [u32; 2] {
-        self.native
-    }
-
-    pub(crate) fn origin(&self) -> [i32; 2] {
-        self.origin
     }
 
     /// The `coordinates` object of the reply.

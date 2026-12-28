@@ -208,8 +208,7 @@ impl Win32 for Live {
     }
 
     fn cloaked(&self, window: Hwnd) -> Option<bool> {
-        // Wine, where the tests run, does not answer this. Windows does.
-        Directory.cloaked(window).or(cfg!(test).then_some(false))
+        Directory.cloaked(window)
     }
 
     fn on_display(&self, window: Hwnd) -> bool {

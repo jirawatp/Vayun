@@ -169,6 +169,12 @@ impl System for Live {
                 size_of::<u32>() as u32,
             )
         };
+        // Wine, where the tests run, does not know this attribute and never
+        // cloaks a window. Windows always answers.
+        #[cfg(test)]
+        if answer == windows_sys::Win32::Foundation::E_NOTIMPL {
+            return Some(false);
+        }
         (answer == 0).then_some(cloaked != 0)
     }
 
