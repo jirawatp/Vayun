@@ -101,8 +101,8 @@ For a full setup, quit Vayun and use a fresh PowerShell window without `VAYUN_FA
 Open **Setup and keys…** from the tray if you decide to configure a [model](models.md).
 An environment variable takes precedence over a key stored in the app.
 
-You need Windows x64, [PowerShell 7](https://aka.ms/powershell), [Rust](https://rustup.rs),
-[Node.js](https://nodejs.org), Git and the Visual Studio C++ Build Tools. In PowerShell 7:
+You need Windows x64, [Rust](https://rustup.rs), [Node.js](https://nodejs.org), Git and the Visual Studio C++ Build
+Tools. In PowerShell:
 
 ```powershell
 git clone --branch vayun/preview https://github.com/jirawatp/Vayun.git

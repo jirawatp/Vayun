@@ -11,6 +11,11 @@ $VayunSpeechFiles = [ordered]@{
     'windows-speech/lib/sherpa-onnx-c-api.dll' = @('sherpa_onnx/lib/sherpa-onnx-c-api.dll', 5864960, 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a')
 }
 
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    # Windows PowerShell 5.1 does not load these parts of .NET by itself.
+    Add-Type -AssemblyName System.Net.Http, System.IO.Compression
+}
+
 function Get-VayunBytesHash([byte[]]$Bytes) {
     $Sha = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($Sha.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant() } finally { $Sha.Dispose() }
@@ -28,6 +33,10 @@ function Assert-VayunPinnedBytes([byte[]]$Bytes, [int]$Size, [string]$Sha256, [s
 function Receive-VayunPinnedFile([string]$Url, [int]$Size, [string]$Sha256) {
     if (!$Url.StartsWith('https://files.pythonhosted.org/packages/', [StringComparison]::Ordinal)) {
         throw 'Expected a pinned HTTPS download address.'
+    }
+    if ($PSVersionTable.PSVersion.Major -lt 6 -and [int][Net.ServicePointManager]::SecurityProtocol -ne 0) {
+        # 0 leaves the choice to Windows. An older explicit list can lack TLS 1.2.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
     $Handler = [Net.Http.HttpClientHandler]::new()
     $Handler.AllowAutoRedirect = $false

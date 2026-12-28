@@ -23,7 +23,6 @@ if ($PSCmdlet.ParameterSetName -eq 'Native') {
 }
 
 # Standard build.
-if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7.' }
 $Root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\windows-rustflags.ps1"
 . "$PSScriptRoot\windows-native-bundle.ps1"
@@ -43,7 +42,8 @@ if ($Package) {
 }
 Move-VayunRetiredResources $Root
 $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
-Push-Location $Root
+$EncodingBefore = Set-VayunOutputEncoding
+Push-Location -LiteralPath $Root
 try {
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
     cargo build --locked --release --manifest-path native/vision/Cargo.toml --target-dir build/vision
@@ -80,6 +80,7 @@ try {
     }
     Assert-VayunExecutable $Desktop
 } finally {
+    [void](Set-VayunOutputEncoding $EncodingBefore)
     $env:CARGO_ENCODED_RUSTFLAGS = $FlagsBefore
     Pop-Location
 }

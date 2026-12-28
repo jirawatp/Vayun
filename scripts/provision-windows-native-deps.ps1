@@ -7,7 +7,6 @@
 [CmdletBinding(PositionalBinding = $false)]
 param([string]$Name, [string]$Wheel)
 $ErrorActionPreference = 'Stop'
-if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7.' }
 if ($PSBoundParameters.ContainsKey('Name') -and $Name -cnotmatch '\Anative-deps-[0-9]{1,6}\z') {
     throw 'Expected a -Name such as native-deps-02.'
 }
@@ -18,7 +17,8 @@ $Build = Join-Path $Root 'build'
 function Assert-VayunSpeechEntry([string]$Path, [switch]$Directory) {
     # Check each part below the checkout before opening the last one.
     $At = $Root
-    foreach ($Part in [IO.Path]::GetRelativePath($Root, $Path) -split '[/\\]') {
+    if (!$Path.StartsWith($Root, [StringComparison]::Ordinal)) { throw "Speech library path outside the checkout: $Path" }
+    foreach ($Part in $Path.Substring($Root.Length).TrimStart('/', '\') -split '[/\\]') {
         $At = Join-Path $At $Part
         $Item = Get-Item -LiteralPath $At -Force
         if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Redirected speech library path: $At" }
@@ -63,7 +63,7 @@ if (Get-Item -LiteralPath $Output -Force -ErrorAction SilentlyContinue) {
     return
 }
 if ($Wheel) {
-    $Path = [IO.Path]::GetFullPath($Wheel, (Get-Location -PSProvider FileSystem).ProviderPath)
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Wheel)
     if ([IO.FileInfo]::new($Path).Length -ne $VayunSpeechWheel.Size) { throw 'The given speech library wheel differs from the pinned version.' }
     $Bytes = [IO.File]::ReadAllBytes($Path)
     Assert-VayunPinnedBytes $Bytes $VayunSpeechWheel.Size $VayunSpeechWheel.Sha256 'The given speech library wheel'
@@ -86,4 +86,4 @@ if ($Name) {
     [IO.Directory]::Move((Join-Path $Work 'windows-speech'), $Output)
     [IO.Directory]::Delete($Work, $false)
 }
-Write-Host "Provided the two pinned Windows speech libraries in $([IO.Path]::GetRelativePath($Root, $Set).Replace('\', '/'))."
+Write-Host "Provided the two pinned Windows speech libraries in $(if ($Name) { "build/$Name/windows-speech" } else { 'build/windows-speech' })."

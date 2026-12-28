@@ -38,8 +38,9 @@ scripts\build-exe.ps1
 ```
 
 This builds a setup `.exe` in `src-tauri\target\release\bundle\nsis\`. Add `-Install` to run it silently for the
-current user. It needs Windows x64, [PowerShell 7](https://aka.ms/powershell), [Rust](https://rustup.rs),
-[Node.js](https://nodejs.org) and the Visual Studio C++ Build Tools. It needs no Python, uv or .NET.
+current user. It needs Windows x64, [Rust](https://rustup.rs), [Node.js](https://nodejs.org) and the Visual Studio
+C++ Build Tools. The script is written for Windows PowerShell 5.1, which comes with Windows, and for PowerShell 7.
+It needs no Python, uv or .NET SDK.
 
 The installer holds ten files: `vayun.exe` (the app, its agent and its desktop driver, built with the Cargo feature
 `native-runtime`), `vayun-mcp.exe`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES.txt`, the provider list

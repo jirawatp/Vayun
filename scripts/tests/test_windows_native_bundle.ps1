@@ -92,6 +92,8 @@ Assert-VayunManifestRejected ($Lines + @('!define VERSION "1.2.3"'))
 Assert-VayunManifestRejected ($Lines -replace 'native-clean-machine.nsh', 'installer-hooks.nsh')
 Assert-VayunManifestRejected ($Lines -replace 'fixture([\\/])release', 'legacy$1release')
 Assert-VayunManifestRejected ($Lines -replace 'build([\\/])native-runtime-123', 'build$1legacy')
+Assert-VayunManifestRejected ($Lines -replace 'native-clean-machine', 'Native-Clean-Machine')
+Assert-VayunManifestRejected ($Lines -replace 'fixture([\\/])release', 'fixture$1Release')
 Assert-VayunManifestRejected ($Lines + @('!include "' + (Join-Path (Split-Path -Parent $Hook) 'installer-hooks.nsh') + '"'))
 
 # The standard installer keeps the shipping identity. Its sources are the
@@ -118,6 +120,9 @@ foreach ($File in $Sources.Keys) {
     $Standard += '    File /a "/oname=' + $File.Replace('/','\') + '" "' + $Sources[$File].Replace('/', $Slash) + '"'
 }
 Assert-VayunStandardManifest $Standard $Release $Hooks $Sources '1.2.3'
+# The disk can spell the checkout in other letter cases than the person typed.
+# Installed names and the product identity stay exact.
+Assert-VayunStandardManifest ($Standard -replace 'src-tauri', 'SRC-Tauri') $Release $Hooks $Sources '1.2.3'
 function Assert-VayunStandardRejected([string[]]$Invalid, $Map = $Sources, [string]$HookFile = $Hooks) {
     try { Assert-VayunStandardManifest $Invalid $Release $HookFile $Map '1.2.3' } catch { return }
     throw 'Invalid standard installer manifest was accepted.'
@@ -129,6 +134,9 @@ foreach ($Line in 'File "other.exe"', 'File /a "/oname=bridge\runtime\python.exe
 }
 Assert-VayunStandardRejected ($Standard[0..($Standard.Count - 2)])
 Assert-VayunStandardRejected ($Standard -replace '"Vayun"', "`"Vayun Native QA $Name`"")
+Assert-VayunStandardRejected ($Standard -replace '"Vayun"', '"VAYUN"')
+Assert-VayunStandardRejected ($Standard -replace 'oname=NOTICE', 'oname=Notice')
+Assert-VayunStandardRejected ($Standard -replace '"[^"]*NOTICE"$', '"..\NOTICE"')
 Assert-VayunStandardRejected ($Standard -replace 'com\.jirawatp\.vayun"', 'com.jirawatp.other"')
 Assert-VayunStandardRejected ($Standard -replace 'downloadBootstrapper', 'offlineInstaller')
 Assert-VayunStandardRejected ($Standard -notmatch 'INSTALLWEBVIEW2MODE')

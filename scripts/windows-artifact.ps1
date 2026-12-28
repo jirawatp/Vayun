@@ -43,6 +43,16 @@ function Assert-VayunExecutable([string]$Path, [switch]$AllowProfiler) {
     }
 }
 
+# Cargo writes its messages in UTF-8. PowerShell decodes the output of a program
+# with the encoding of the console, which garbles a checkout path in Thai or
+# Chinese letters. Returns the earlier encoding, to set it again afterwards.
+function Set-VayunOutputEncoding([Text.Encoding]$Encoding = [Text.UTF8Encoding]::new($false)) {
+    $Before = [Console]::OutputEncoding
+    # A host without a console can refuse. The path check then still fails closed.
+    try { [Console]::OutputEncoding = $Encoding } catch { Write-Verbose "Kept the console encoding: $($_.Exception.Message)" }
+    return $Before
+}
+
 # Tauri applies the overlay after both resource maps. Empty objects would
 # retain the desktop files, so require an empty array for each list.
 function Get-VayunIsolatedConfig([string]$Path) {

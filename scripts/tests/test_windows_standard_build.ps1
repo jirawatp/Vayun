@@ -1,6 +1,6 @@
 # Run the standard Windows build scripts in a miniature checkout. Functions
 # stand in for Cargo, Node.js and npm, so nothing is compiled, downloaded,
-# packed or installed.
+# packed or installed. Runs in Windows PowerShell 5.1 and in PowerShell 7.
 $ErrorActionPreference = 'Stop'
 $Scripts = Split-Path -Parent $PSScriptRoot
 $Root = Split-Path -Parent $Scripts
@@ -27,12 +27,16 @@ function Write-VayunTestFile([string]$Path, [string]$Text) {
 }
 
 $Temporary = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
-$Leaf = 'vayun-standard-' + [guid]::NewGuid().ToString('N')
+# A space, quoting characters and a Thai word, which the console encoding set
+# below cannot hold.
+$Thai = -join [char[]](0x0E07, 0x0E32, 0x0E19)
+$Leaf = "vayun & co's $Thai " + [guid]::NewGuid().ToString('N')
 $Fixture = [IO.Path]::Combine($Temporary, $Leaf)
 New-Item -ItemType Directory -Path $Fixture | Out-Null
 $Before = (Get-Location).Path
+$EncodingBefore = [Console]::OutputEncoding
 $State = @{ Calls = [Collections.Generic.List[string]]::new(); Features = @('native-drive', 'native-runtime'); Protocol = @('custom-protocol')
-    Skip = ''; Extra = @(); Managed = $false; Setup = $true; Exit = 0 }
+    Skip = ''; Extra = @(); Managed = $false; Setup = $true; Exit = 0; Encodings = @(); Respell = $false }
 
 # Stand-ins. Child scripts resolve these functions before a program on PATH.
 function npm { $State.Calls.Add("npm $args"); $global:LASTEXITCODE = 0 }
@@ -49,12 +53,13 @@ function node {
     $Sources = [ordered]@{ '../bridge/openskydive_bridge/providers.json' = 'bridge/openskydive_bridge/providers.json' }
     for ($At = 0; $At -lt $args.Count; $At++) {
         if ($args[$At] -ceq '--config' -and $args[$At + 1] -like '*.conf.json') {
-            $Map = ([IO.File]::ReadAllText((Join-Path $Fixture $args[$At + 1])) | ConvertFrom-Json -AsHashtable).bundle.resources
-            foreach ($Key in $Map.Keys) { $Sources[$Key] = $Map[$Key] }
+            $Map = ([IO.File]::ReadAllText((Join-Path $Fixture $args[$At + 1])) | ConvertFrom-Json).bundle.resources
+            foreach ($Entry in $Map.PSObject.Properties) { $Sources[$Entry.Name] = $Entry.Value }
         }
     }
     $Desktop = [IO.Path]::GetFullPath((Join-Path $Release 'vayun.exe'))
     if ($args[1] -ceq 'build') {
+        $State.Encodings += [Console]::OutputEncoding.WebName
         New-VayunTestImage $Desktop 1 -Managed:$State.Managed
         foreach ($Key in $Sources.Keys) {
             if ($Sources[$Key] -ceq $State.Skip) { continue }
@@ -71,6 +76,8 @@ function node {
         $Lines = @('!define PRODUCTNAME "Vayun"', '!define BUNDLEID "com.jirawatp.vayun"', '!define VERSION "0.3.0"', '!define MAINBINARYNAME "vayun"',
             "!define MAINBINARYSRCPATH `"$Desktop`"", '!define INSTALLWEBVIEW2MODE "downloadBootstrapper"',
             "!include `"$([IO.Path]::GetFullPath((Join-Path $Fixture 'src-tauri/windows/installer-hooks.nsh')))`"", 'File "${MAINBINARYSRCPATH}"')
+        # Tauri resolves the hook on the disk, so its letters can differ in case.
+        if ($State.Respell) { $Lines[-2] = $Lines[-2].ToUpperInvariant().Replace('!INCLUDE', '!include') }
         foreach ($Key in $Sources.Keys) {
             $Lines += "File /a `"/oname=$($Sources[$Key].Replace('/', '\'))`" `"$((Join-Path (Join-Path $Fixture 'src-tauri') $Key).Replace('/', $Slash))`""
         }
@@ -105,14 +112,20 @@ function Write-VayunNativeNotices([string]$Root, [string]$OutFile, [hashtable]$R
         New-VayunTestImage (Join-Path $Fixture $File) 3
     }
     # What a build with the interpreter and the C# driver left in the target.
-    $Old = Join-Path $Fixture 'src-tauri/target/release/bridge'
+    $Old = [IO.Path]::GetFullPath((Join-Path $Fixture 'src-tauri/target/release/bridge'))
     foreach ($File in 'runtime/python.exe', 'runtime/Lib/os.py', 'openskydive_bridge/session.py', 'openskydive_bridge/__pycache__/session.cpython-312.pyc',
         'windows-driver/os_adapter/windows/.build/computer-use-driver.exe', 'windows-driver/os_adapter/windows/.build/%SystemDrive%/cache.db',
         'screen-stream-win/vayun-screen-stream.exe', 'windows-speech/lib/old.dll', 'openskydive_bridge/providers.json') {
         Write-VayunTestFile (Join-Path $Old $File) "old $File"
     }
 
+    [Console]::OutputEncoding = [Text.Encoding]::ASCII
+    $State.Respell = $true
     $Output = @(& (Join-Path $Fixture 'scripts/build-exe.ps1') 6>&1) -join "`n"
+    $State.Respell = $false
+    if ("$($State.Encodings)" -cne 'utf-8' -or [Console]::OutputEncoding.WebName -cne 'us-ascii') {
+        throw 'Cargo messages were not read as UTF-8, or the console encoding was not restored.'
+    }
     $Calls = $State.Calls -join "`n"
     if ($Output -notmatch 'Installer: .*Vayun_0\.3\.0_x64-setup\.exe' -or $Output -notmatch 'Finished frontend' -or $Output -match 'compiler-artifact') {
         throw "Unexpected build output: $Output"
@@ -124,11 +137,11 @@ function Write-VayunNativeNotices([string]$Root, [string]$OutFile, [hashtable]$R
         if ($Next -lt 0) { throw "Missing or misplaced step: $Step" }
         $At = $Next
     }
-    if ($Calls -notmatch '--features native-runtime -- --config \S*native-release\.toml' -or $Calls -match '(?m)^npm|python|tauri\.(runtime|driver-win|screen-stream-win)\.conf') {
+    if ($Calls -notmatch '--features native-runtime -- --config [^\n]*native-release\.toml' -or $Calls -match '(?m)^npm|python|tauri\.(runtime|driver-win|screen-stream-win)\.conf') {
         throw "Unexpected build commands: $Calls"
     }
     if ([IO.File]::ReadAllText((Join-Path $Fixture 'build/THIRD_PARTY_LICENSES.txt')) -cne 'notices for 2') { throw 'The notices were not replaced.' }
-    $Left = @(Get-ChildItem -LiteralPath $Old -Recurse -File -Force | ForEach-Object { [IO.Path]::GetRelativePath($Old, $_.FullName).Replace('\', '/') } | Sort-Object)
+    $Left = @(Get-ChildItem -LiteralPath $Old -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($Old.Length + 1).Replace('\', '/') } | Sort-Object)
     $Shipped = @('openskydive_bridge/providers.json', 'openskydive_bridge/vayun_speech.dll', 'openskydive_bridge/vayun_vision.dll',
         'windows-speech/lib/onnxruntime.dll', 'windows-speech/lib/sherpa-onnx-c-api.dll')
     if (Compare-Object $Shipped $Left -CaseSensitive) { throw "Files of an earlier build remain: $Left" }
@@ -189,17 +202,20 @@ function Write-VayunNativeNotices([string]$Root, [string]$OutFile, [hashtable]$R
     }
     [IO.File]::WriteAllText($Overlay, '{"bundle":{"resources":{"../bridge/openskydive_bridge/*.py":null,"../bridge/openskydive_bridge/providers.json":null}}}')
     Assert-VayunRefusal { & $App } 'Incomplete Windows resource configuration.'
+    [IO.File]::WriteAllText($Overlay, '{"bundle":{"resources":["../bridge/openskydive_bridge/*.py"]}}')
+    Assert-VayunRefusal { & $App } 'Expected a resource map in tauri.windows.conf.json.'
     [IO.File]::WriteAllText($Overlay, $Good)
 
     # Links are reported, never followed or moved.
     $Outside = Join-Path $Fixture 'outside'
     Write-VayunTestFile (Join-Path $Outside 'keep.txt') 'keep'
     $Link = Join-Path $Old 'runtime'
-    New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $Link -Target $Outside | Out-Null
+    New-Item -ItemType $(if ($Slash -eq '\') { 'Junction' } else { 'SymbolicLink' }) -Path $Link -Target $Outside | Out-Null
     Assert-VayunRefusal { & $App } 'Refusing to move a redirected build resource: runtime'
     [IO.Directory]::Delete($Link, $false)
     if ([IO.File]::ReadAllText((Join-Path $Outside 'keep.txt')) -cne 'keep') { throw 'A linked file changed.' }
 } finally {
+    [Console]::OutputEncoding = $EncodingBefore
     Set-Location -LiteralPath $Before
     $Item = Get-Item -LiteralPath $Fixture -Force
     if ($Item.FullName -cne [IO.Path]::Combine($Temporary, $Leaf) -or
@@ -213,5 +229,23 @@ foreach ($File in Get-ChildItem -LiteralPath $Scripts -Filter '*.ps1') {
     $Source = [IO.File]::ReadAllText($File.FullName)
     if ($Source -match '(?i)csc\.exe|Microsoft\.NET|\bdotnet\b|(PSScriptRoot|scripts)[\\/]\w+\.py\b|bundle-runtime|setup-agent|driver-win|screen-stream-win\.conf' -or
         $Source -match '(?im)^\s*(?:&\s*)?(?:uvx?|python\d*|py|pip\d*|\$Python)\b') { throw "Retired build input in $($File.Name)" }
+}
+# People start the standard build from Windows PowerShell 5.1 as well. It reads
+# a script without a byte order mark in the code page of the system, removes
+# double quotes inside an argument and lacks the names below.
+foreach ($Name in 'build-exe.ps1', 'build-windows-app.ps1', 'build-windows-mcp.ps1', 'provision-windows-native-deps.ps1', 'windows-speech-wheel.ps1',
+    'windows-native-bundle.ps1', 'windows-artifact.ps1', 'windows-rustflags.ps1', 'windows-native-entry.ps1', 'windows-native-notices.ps1',
+    'windows-native-library-notices.ps1') {
+    $Source = [IO.File]::ReadAllText((Join-Path $Scripts $Name))
+    if ($Source -cmatch '[^\x00-\x7f]') { throw "Letters outside ASCII in $Name" }
+    # The notices have one branch for each version.
+    $Source = ($Source -replace '(?m)^\s*#.*$', '').Replace('ConvertFrom-Json -InputObject $Text -AsHashtable -NoEnumerate', '')
+    $Commands = [Management.Automation.Language.Parser]::ParseInput($Source, [ref]$null, [ref]$null).FindAll(
+        { $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -in 'cargo', 'node', 'npm' }, $true)
+    foreach ($Command in $Commands) {
+        if ("$($Command.CommandElements.Value)".Contains('"')) { throw "An argument loses its double quotes in $Name" }
+    }
+    if ($Source -match '-AsHashtable|-NoEnumerate|-AsByteStream|-Parallel|\$Is(Windows|Linux|MacOS)\b|\?\?|\?\.|&&|\|\||::(GetRelativePath|IsPathFullyQualified|HashData|ToHexString)\b' -or
+        $Source -match '\[IO\.File\]::Move\([^\n]*\$true\)|\[IO\.Path\]::GetFullPath\(\$\w+, ') { throw "Not for Windows PowerShell 5.1: $Name" }
 }
 Write-Output 'Standard Windows build checks passed.'

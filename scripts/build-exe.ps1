@@ -2,8 +2,8 @@
 # files and no interpreter, script or managed program.
 # Usage: scripts\build-exe.ps1 [-Install]
 #   -Install  also runs the installer silently for the current user
-# Needs PowerShell 7, Rust (https://rustup.rs), Node.js and the Visual Studio C++ Build Tools. The installer is
-# unsigned, so SmartScreen warns on first run: More info > Run anyway.
+# For Windows PowerShell 5.1 and PowerShell 7. Needs Rust (https://rustup.rs), Node.js and the Visual Studio
+# C++ Build Tools. The installer is unsigned, so SmartScreen warns on first run: More info > Run anyway.
 # Isolated clean-VM installer only. Run under the Windows guard with PowerShell 7.
 # -NativeRuntime -Name native-runtime-123 -DepsName native-deps-01 [-BuildInputs | -FromStage]
 # The default native route builds a fresh stage. -FromStage re-audits an existing one.
@@ -28,9 +28,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Native') {
 }
 
 # Standard build.
-if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Building Vayun needs PowerShell 7. Install it from https://aka.ms/powershell' }
 $Root = Split-Path -Parent $PSScriptRoot
-Set-Location $Root
+Set-Location -LiteralPath $Root
 
 function Need($what, $how) { throw "Building Vayun needs $what. $how" }
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Need "Rust" "Install it from https://rustup.rs" }
@@ -54,7 +53,8 @@ foreach ($File in 'bridge/windows-speech/lib/onnxruntime.dll', 'bridge/windows-s
 }
 $Fresh = Join-Path $Root "build/notices-$([guid]::NewGuid().ToString('N'))/THIRD_PARTY_LICENSES.txt"
 Write-VayunNativeNotices -Root $Root -OutFile $Fresh -RuntimeAssets $Assets
-[IO.File]::Move($Fresh, $Sources['THIRD_PARTY_LICENSES.txt'], $true)
+[IO.File]::Delete($Sources['THIRD_PARTY_LICENSES.txt'])
+[IO.File]::Move($Fresh, $Sources['THIRD_PARTY_LICENSES.txt'])
 [IO.Directory]::Delete([IO.Path]::GetDirectoryName($Fresh), $false)
 
 & "$PSScriptRoot\build-windows-mcp.ps1" -Stage
@@ -77,7 +77,7 @@ Assert-VayunExecutable $Desktop
 Assert-VayunExecutable $Sources['vayun-mcp.exe']
 Assert-VayunNativeProductVersion $Version ([Diagnostics.FileVersionInfo]::GetVersionInfo($Desktop).ProductVersion)
 
-$Exe = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+$Exe = Get-ChildItem -LiteralPath (Join-Path $Root 'src-tauri/target/release/bundle/nsis') -Filter '*-setup.exe' -File | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
 if (!$Exe -or $Exe.LastWriteTimeUtc -lt $Started) { throw 'Tauri reported success without a new installer.' }
 Write-Host ""
 Write-Host "Installer: $($Exe.FullName)"

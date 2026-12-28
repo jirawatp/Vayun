@@ -62,10 +62,20 @@ function New-VayunNativeBundlePatch([string]$Name, $Maps, [string[]]$Files) {
     }
 }
 
+# IsPathFullyQualified for Windows PowerShell 5.1 too: no path that depends on
+# the current folder or drive.
+function Test-VayunFullPath([string]$Path) {
+    if ([IO.Path]::DirectorySeparatorChar -eq '\') { return $Path -match '\A(?:[A-Za-z]:[\\/]|[\\/]{2})' }
+    return $Path.StartsWith('/', [StringComparison]::Ordinal)
+}
+
 # Validate the script Tauri actually passed to NSIS. Every definition, the one
 # hook and each file directive must match. Paths from Tauri can contain "..".
 # $Sources maps each installed name except vayun.exe to its reviewed source.
-function Assert-VayunInstallerScript([string[]]$Lines, [hashtable]$Definitions, [string]$HookPath, [Collections.IDictionary]$Sources) {
+# Tauri writes the path of the hook as the disk spells it, while PowerShell
+# keeps what the person typed. -AnyPathCase accepts that one difference.
+function Assert-VayunInstallerScript([string[]]$Lines, [hashtable]$Definitions, [string]$HookPath, [Collections.IDictionary]$Sources, [switch]$AnyPathCase) {
+    $PathCase = if ($AnyPathCase) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
     $Expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     [void]$Expected.Add('vayun.exe')
     foreach ($File in $Sources.Keys) {
@@ -79,12 +89,13 @@ function Assert-VayunInstallerScript([string[]]$Lines, [hashtable]$Definitions, 
         if ($Line -match '^!define\s+([A-Z0-9]+)\s+"([^"]+)"$' -and $Matches[1] -cin $Known) {
             $Key = $Matches[1]
             $Value = $Matches[2]
-            if ($Key -eq 'MAINBINARYSRCPATH') { $Value = [IO.Path]::GetFullPath($Value) }
-            if ($Definitions[$Key] -cne $Value) { throw "Unexpected installer definition $Key" }
+            $Same = if ($Key -eq 'MAINBINARYSRCPATH') { [string]::Equals($Definitions[$Key], [IO.Path]::GetFullPath($Value), $PathCase) }
+                else { $Definitions[$Key] -ceq $Value }
+            if (!$Same) { throw "Unexpected installer definition $Key" }
             $Definitions.Remove($Key)
         }
         if ($Line -match '^!include\s.*(native-clean-machine|installer-hooks)\.nsh') {
-            if ($Line -notmatch '^!include\s+"([^"]+)"$' -or [IO.Path]::GetFullPath($Matches[1]) -cne $HookPath) {
+            if ($Line -notmatch '^!include\s+"([^"]+)"$' -or ![string]::Equals([IO.Path]::GetFullPath($Matches[1]), $HookPath, $PathCase)) {
                 throw 'Wrong installer hook.'
             }
             $Included++
@@ -96,8 +107,8 @@ function Assert-VayunInstallerScript([string[]]$Lines, [hashtable]$Definitions, 
             $Destination = $Matches[1].Replace('\','/')
             $Source = $Matches[2]
             if ($Destination -eq 'vayun.exe' -or !$Expected.Contains($Destination) -or
-                ![IO.Path]::IsPathFullyQualified($Source) -or
-                [IO.Path]::GetFullPath($Source) -cne [IO.Path]::GetFullPath($Sources[$Destination])) {
+                !(Test-VayunFullPath $Source) -or
+                ![string]::Equals([IO.Path]::GetFullPath($Source), [IO.Path]::GetFullPath($Sources[$Destination]), $PathCase)) {
                 throw 'Unverified installer source or destination.'
             }
         } else { throw 'Unexpected NSIS file directive.' }
@@ -141,7 +152,7 @@ function Assert-VayunStandardManifest([string[]]$Lines, [string]$DesktopPath, [s
         MAINBINARYNAME = 'vayun'
         MAINBINARYSRCPATH = $DesktopPath
         INSTALLWEBVIEW2MODE = 'downloadBootstrapper'
-    } $HookPath $Sources
+    } $HookPath $Sources -AnyPathCase
 }
 
 # Resolve what Tauri will install from the configuration files it reads:
@@ -150,9 +161,10 @@ function Get-VayunWindowsSources([string]$Root) {
     $Merged = [ordered]@{}
     foreach ($Suffix in '', '.windows', '.licenses', '.mcp-win', '.speech-libs-win', '.speech-win', '.vision-win') {
         $File = Join-Path $Root "src-tauri/tauri$Suffix.conf.json"
-        $Map = ([IO.File]::ReadAllText($File) | ConvertFrom-Json -AsHashtable).bundle.resources
-        foreach ($Key in $Map.Keys) {
-            if ($null -eq $Map[$Key]) { $Merged.Remove($Key) } else { $Merged[$Key] = $Map[$Key] }
+        $Map = ([IO.File]::ReadAllText($File) | ConvertFrom-Json).bundle.resources
+        if ($Map -isnot [Management.Automation.PSCustomObject]) { throw "Expected a resource map in tauri$Suffix.conf.json." }
+        foreach ($Entry in $Map.PSObject.Properties) {
+            if ($null -eq $Entry.Value) { $Merged.Remove($Entry.Name) } else { $Merged[$Entry.Name] = $Entry.Value }
         }
     }
     $Sources = [ordered]@{}

@@ -1,5 +1,6 @@
 # Offline checks of the speech library download. A miniature checkout uses
 # synthetic pins and archives. No request is sent and no library is loaded.
+# Runs in Windows PowerShell 5.1 and in PowerShell 7.
 $ErrorActionPreference = 'Stop'
 $Scripts = Split-Path -Parent $PSScriptRoot
 . (Join-Path $Scripts 'windows-speech-wheel.ps1')
@@ -92,7 +93,7 @@ try {
 $($Table -join "`n")
 }
 "@)
-    $Build = Join-Path $Fixture 'build'
+    $Build = [IO.Path]::GetFullPath((Join-Path $Fixture 'build'))
     foreach ($Bad in 'native-deps', '../native-deps-01', 'native-deps-1/..', 'NATIVE-DEPS-01', 'other', '') {
         Assert-VayunRefusal { & $Run -Name $Bad -Wheel $Wheel } 'Expected a -Name such as native-deps-02.'
     }
@@ -104,7 +105,8 @@ $($Table -join "`n")
     Assert-VayunRefusal { & $Run -Wheel $Broken } 'The given speech library wheel differs from the pinned version.'
     if (Get-ChildItem -LiteralPath $Build -Force) { throw 'A refused wheel left files behind.' }
 
-    & $Run -Wheel $Wheel
+    Push-Location -LiteralPath $Fixture
+    try { & $Run -Wheel test.whl } finally { Pop-Location } # relative to the folder of the caller
     & $Run -Wheel $Wheel   # already complete
     & $Run                 # and needs no download then
     & $Run -Name native-deps-02 -Wheel $Wheel
@@ -113,7 +115,7 @@ $($Table -join "`n")
         'native-deps-02/windows-speech/lib/onnxruntime.dll', 'native-deps-02/windows-speech/lib/sherpa-onnx-c-api.dll',
         'windows-speech', 'windows-speech/lib', 'windows-speech/lib/onnxruntime.dll', 'windows-speech/lib/sherpa-onnx-c-api.dll'
     $Actual = Get-ChildItem -LiteralPath $Build -Force -Recurse |
-        ForEach-Object { [IO.Path]::GetRelativePath($Build, $_.FullName).Replace('\', '/') } | Sort-Object
+        ForEach-Object { $_.FullName.Substring($Build.Length + 1).Replace('\', '/') } | Sort-Object
     if (Compare-Object $Expected @($Actual) -CaseSensitive) { throw 'Unexpected files beside the two speech libraries.' }
 
     # An existing folder with anything else in it is reported and left alone.

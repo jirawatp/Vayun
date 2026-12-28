@@ -123,6 +123,7 @@ function Invoke-VayunNativeCargo {
     $ConfigText = Get-VayunIsolatedConfig $Overlay
     $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
     $ConfigBefore = $env:TAURI_CONFIG
+    $EncodingBefore = Set-VayunOutputEncoding
     Push-Location -LiteralPath $Root
     try {
         . "$PSScriptRoot\windows-rustflags.ps1"
@@ -150,6 +151,7 @@ function Invoke-VayunNativeCargo {
         }
         if ($LASTEXITCODE -or $Found -ne 1 -or !$Embedded) { throw 'No validated native runtime desktop build.' }
     } finally {
+        [void](Set-VayunOutputEncoding $EncodingBefore)
         $env:TAURI_CONFIG = $ConfigBefore
         $env:CARGO_ENCODED_RUSTFLAGS = $FlagsBefore
         Pop-Location

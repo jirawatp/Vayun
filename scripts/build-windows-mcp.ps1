@@ -22,7 +22,8 @@ try {
     $env:TAURI_CONFIG = Get-VayunIsolatedConfig (Join-Path $root 'src-tauri/tauri.native-runtime.conf.json')
     $env:CARGO_ENCODED_RUSTFLAGS = Get-VayunWindowsRustFlags
     # Optimize the standalone package together in fewer units. Do not change the desktop build.
-    cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features $Feature --bin vayun-mcp --config src-tauri/native-release.toml --config 'profile.release.package.vayun.opt-level="s"' --config 'profile.release.package.vayun.codegen-units=8' @BuildOptions
+    # Windows PowerShell 5.1 drops double quotes inside an argument, so TOML's single quotes hold the string.
+    cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features $Feature --bin vayun-mcp --config src-tauri/native-release.toml --config "profile.release.package.vayun.opt-level='s'" --config 'profile.release.package.vayun.codegen-units=8' @BuildOptions
     if ($LASTEXITCODE) { throw "Native MCP launcher build failed." }
     $Binary = Join-Path $Target 'release/vayun-mcp.exe'
     Assert-VayunExecutable $Binary -AllowProfiler:$Profiler

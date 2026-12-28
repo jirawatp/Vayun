@@ -102,7 +102,8 @@ commit, on Ubuntu (see that folder's README.md).
 `package-windows` runs the PowerShell tests of the Windows packaging scripts and the
 [package audits](native/phase-check/README.md#offline-windows-package-checks) on Windows. No app or installer is built
 there. In PowerShell 7, run one test with `pwsh -NoProfile -File scripts/tests/test_windows_artifact.ps1`. Most of them
-also run on Linux.
+also run on Linux. The job runs the tests of the standard build a second time in Windows PowerShell 5.1, because
+`build-exe.ps1` has to work there too.
 
 A pull request runs only the jobs that read a file it changes; a push to `main` runs all of them. The list is in
 `scripts/ci_jobs.py`. When a job starts to read another file or folder, add it there. A file the list does not name
