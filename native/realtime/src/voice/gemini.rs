@@ -460,12 +460,13 @@ impl Session {
 
     /// Whether this is what the server still sends for a text that the person cut before it was read out, and not the
     /// reply to their own sentence: that one has begun with the first of its words, or with a reply after the server
-    /// found speech in it, which it looks for only once the text was cut.
+    /// found speech in it, which it looks for only once the text was cut. What is spoken while another text is owed
+    /// its reading is that one: a text the server never answered would silence all those after it.
     fn is_late(&self, ends: bool, speaks: bool) -> bool {
         let next = self.pending.front();
         self.cut_read_out
             && next.is_none_or(|t| !t.started && t.words_bytes == 0)
-            && (ends || (speaks && !next.is_some_and(|t| t.voiced)))
+            && (ends || (speaks && !next.is_some_and(|t| t.voiced || t.read_out)))
     }
 
     /// Speech found in an activity: the one being said, else the oldest ended one still without it.

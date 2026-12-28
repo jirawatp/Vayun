@@ -655,6 +655,35 @@ fn a_text_read_out_too_late_is_nobodys_answer() {
     assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
 }
 
+#[test]
+fn a_text_the_server_never_answered_does_not_silence_the_next_one() {
+    let cut = json!({"serverContent": {"interrupted": true}});
+    for spoke in [false, true] {
+        for ends in [vec![], vec![done()], vec![cut.clone(), done()]] {
+            let mut session = ready();
+            let (id, _) = wait(&session.say("Read this question").unwrap());
+            if spoke {
+                session.speech_start().unwrap();
+                assert_eq!(session.speech_end(), Err(Fault::NoSpeech));
+            } else {
+                session.words_timed_out(id).unwrap();
+            }
+            // With what the server owed all here, another end would be the next one's own.
+            for _ in 0..if ends.is_empty() { 2 } else { 1 } {
+                session.say("Read this result").unwrap();
+                for late in &ends {
+                    let told = told(&session.receive(late).unwrap());
+                    assert!(!told.contains(&"done"), "that end is the first text's");
+                }
+                assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
+                let steps = session.receive(&call("c1", "answer")).unwrap();
+                assert!(told(&steps).is_empty(), "it still can call nothing");
+                assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+            }
+        }
+    }
+}
+
 fn heard(steps: &[Step]) -> Vec<&str> {
     let events = steps.iter().filter_map(|step| match step {
         Step::Emit(LiveEvent::Heard { text, .. }) => Some(text.as_str()),
