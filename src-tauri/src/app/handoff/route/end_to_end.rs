@@ -457,6 +457,114 @@ fn a_new_model_or_mode_takes_the_conversation_over_after_its_own_question() {
     }
 }
 
+/// `follow_up`, as the page asks after a stop: the task has an id of its own and names the stopped one.
+fn after_stop(task: &str, stopped: &str) -> Value {
+    let mut command = follow_up(task);
+    command["previous_task"] = json!(stopped);
+    command["previous_summary"] = json!("Stopped");
+    command
+}
+
+fn select_mode(app: &App, mode: &str, background: bool) {
+    let mut command = json!({"dir":"command","type":"set_mode","mode":mode});
+    if background {
+        command["background"] = json!(true);
+    }
+    app.agent.send(&command.to_string());
+}
+
+#[test]
+fn every_task_of_the_bar_goes_on_after_a_stop_under_a_new_id() {
+    let every = tasks()
+        .into_iter()
+        .map(|(settings, mode, background, _)| (settings, mode, background));
+    let elsewhere = hosted_tasks()
+        .into_iter()
+        .map(|(settings, mode, background, _)| (settings, mode, background))
+        .chain(["act", "guide", "dry"].map(|mode| (hosted(CHAT), mode, false)));
+    let realtime = Settings {
+        task_model: TaskModel::QwenOmni,
+        ..hosted(CHAT)
+    };
+    for (settings, mode, background) in every.chain(elsewhere).chain([(realtime, "act", false)]) {
+        let what = format!("{} {mode} {background} {}", settings.model.model, settings.private_mode);
+        // Any other test that starts a worker takes what this process keeps for the ones in front.
+        let asked = (0..50).find_map(|_| {
+            let app = app(settings.clone(), &[]);
+            app.ask(&start(mode, background)).unwrap();
+            app.agent.send(r#"{"dir":"command","type":"stop","task":"t"}"#);
+            assert_eq!(
+                app.events.recv_timeout(Duration::from_secs(20)).unwrap()["type"],
+                "stopped"
+            );
+            select_mode(&app, mode, background);
+            // The old id is gone, and another one is not the stopped task's.
+            let question = app.ask(&after_stop("u", "t")).ok()?;
+            app.decline(&question);
+            Some(question)
+        });
+        let question = asked.unwrap_or_else(|| panic!("{what}"));
+        let question = question["question"].as_str().unwrap();
+        assert!(question.contains("previous request"), "{what}: {question}");
+    }
+}
+
+#[test]
+fn a_new_id_goes_on_from_the_stopped_task_only_if_it_names_that_one() {
+    for settings in [local(READS), hosted(CHAT)] {
+        for wrong in [None, Some("other"), Some("u")] {
+            let app = app(settings.clone(), &[]);
+            app.ask(&start("act", false)).unwrap();
+            app.agent.send(r#"{"dir":"command","type":"stop","task":"t"}"#);
+            assert_eq!(
+                app.events.recv_timeout(Duration::from_secs(20)).unwrap()["type"],
+                "stopped"
+            );
+            select_mode(&app, "act", false);
+            let mut command = after_stop("u", "t");
+            match wrong {
+                Some(name) => command["previous_task"] = json!(name),
+                None => drop(command.as_object_mut().unwrap().remove("previous_task")),
+            }
+            assert!(app.ask(&command).is_err(), "{wrong:?}");
+            assert!(!app.agent.is_busy());
+        }
+    }
+}
+
+#[test]
+fn a_request_that_got_no_worker_can_be_followed_up_once_the_reason_is_settled() {
+    let go_on = || {
+        // A server of the person's own without an address.
+        let app = app(local(OWN), &[]);
+        let choose = |saved: &Settings, command: &Value, pending: Option<&str>| {
+            bar_or_refusal(&Ask {
+                dir: Path::new("absent-test-runtime"),
+                saved,
+                command,
+                pending,
+                fake: false,
+                voiced: false,
+                var: &|_| None,
+            })
+        };
+        let reason = choose(&app.saved.lock().unwrap(), &start("act", false), None).unwrap_err();
+        *app.saved.lock().unwrap() = local(READS);
+        select_mode(&app, "act", false);
+        let mut command = follow_up("t");
+        command["previous_summary"] = json!(reason);
+        let question = app.ask(&command).ok()?;
+        app.decline(&question);
+        Some(question)
+    };
+    let question = (0..50).find_map(|_| go_on()).expect("a question");
+    let question = question["question"].as_str().unwrap();
+    assert!(
+        question.contains("previous request") && !question.contains("So far"),
+        "{question}"
+    );
+}
+
 fn pick_worker(app: &App, mode: &str) -> Invocation {
     bar(&Ask {
         dir: Path::new("absent-test-runtime"),

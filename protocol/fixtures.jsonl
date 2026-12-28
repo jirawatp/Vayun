@@ -36,6 +36,7 @@
 {"dir":"command","type":"start","task":"t2","text":"Reply to Mara","mode":"act","notes":{"Mail":["Sign emails with 'Best, Sam'"]},"front_app":"Mail"}
 {"dir":"command","type":"follow_up","task":"t1","text":"Now email it","previous_request":"Export this report as a PDF","previous_summary":"Saved Q3-revenue.pdf to Desktop"}
 {"dir":"command","type":"follow_up","task":"t1","text":"now email it to","previous_request":"Export this report as a PDF","previous_summary":"Saved Q3-revenue.pdf to Desktop","early":true}
+{"dir":"command","type":"follow_up","task":"t2","text":"Try the File menu","previous_task":"t1","previous_request":"Export this report as a PDF","previous_summary":"Stopped","ui":["confirm_picture"]}
 {"dir":"command","type":"follow_up","task":"t1","text":"Not 30, make it 20","steer":true,"ui":["confirm_picture"]}
 {"dir":"command","type":"stop","task":"t1"}
 {"dir":"command","type":"pause","task":"t1"}

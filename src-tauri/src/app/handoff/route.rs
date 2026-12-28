@@ -257,6 +257,18 @@ pub(crate) fn choose(ask: &Ask<'_>, pick: impl FnOnce(&Ask<'_>) -> Route) -> Rou
     })
 }
 
+/// `bar`, for the overlay: the person can go on from a request that got no worker, once the reason is settled.
+pub(crate) fn bar_or_refusal(ask: &Ask<'_>) -> Route {
+    let picked = bar(ask);
+    if let Err(reason) = &picked {
+        let background = ask.mode().is_none_or(|(_, background)| background) || ask.saved.background_input;
+        if !ask.saved.private_mode && !background && !locator::marked(ask.command) {
+            native_agent::conversation::refused(ask.command, ask.pending, reason);
+        }
+    }
+    picked
+}
+
 /// A request from the person at this computer.
 pub(crate) fn bar(ask: &Ask<'_>) -> Route {
     if ask.command["type"] == "set_live_voice" {

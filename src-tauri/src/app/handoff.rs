@@ -820,7 +820,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 .is_some_and(|core| core.notes.load().is_ok_and(|saved| saved.permits(approved)))
         })
         .with_overlay_route(move |command, pending| {
-            let launch = choose(&bar, command, pending, route::bar)?;
+            let launch = choose(&bar, command, pending, route::bar_or_refusal)?;
             // A task policy covers one task for as long as the app runs.
             if route::single_use(&launch) && used.swap(true, std::sync::atomic::Ordering::AcqRel) {
                 return Err(refusal::POLICY_USED);

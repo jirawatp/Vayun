@@ -67,11 +67,12 @@ function withoutStaleAlert(before: OverlayState, next: OverlayState): OverlaySta
   return reduce(next, { type: "ui/voiceAlertExpired", text: next.voiceAlert });
 }
 
-/** What a follow-up tells the agent about the task before it: the last turn kept. */
-function recap(state: OverlayState): { previous_request: string; previous_summary: string } {
+/** What a follow-up tells the agent about the task before it: the last turn kept, and its id if that is another one. */
+function recap(state: OverlayState): { previous_request: string; previous_summary: string; previous_task?: string } {
   const turn = state.turns.at(-1);
   if (turn === undefined) throw new Error("A follow-up needs an earlier turn");
-  return { previous_request: turn.request, previous_summary: turn.summary };
+  const named = turn.task === state.task ? {} : { previous_task: turn.task };
+  return { previous_request: turn.request, previous_summary: turn.summary, ...named };
 }
 
 const soundField = (state: OverlayState): { voice_sound?: false } => (state.voiceSound ? {} : { voice_sound: false });

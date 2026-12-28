@@ -3,6 +3,7 @@
 
 #[cfg(all(test, windows))]
 pub(crate) mod demo_bench;
+mod go_on;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod local_pause;
 mod text_turn;
@@ -394,10 +395,16 @@ impl Agent {
         let whole = without_early(line);
         #[cfg(all(windows, feature = "native-runtime"))]
         let line = whole.as_deref().unwrap_or(line);
+        let named = go_on::named(line);
+        let line = named.as_ref().map_or(line, |(_, plain)| plain);
         let command = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
         let kind = command["type"].as_str().unwrap_or("");
         let mut admission = self.admission.lock().unwrap();
         let idle = !self.is_busy();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Some((before, _)) = named.as_ref().filter(|_| idle && !remote) {
+            go_on::rename(&mut admission, before, &command);
+        }
         let starts = matches!(kind, "start" | "drive");
         let other = command["task"]
             .as_str()
@@ -640,7 +647,7 @@ impl Agent {
         // prevents a recap from spilling into another worker. A build without
         // the bridge ends the conversation further down instead.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let carried = idle && kind == "follow_up" && !remote && other.is_none() && self.carries(&worker, line);
+        let carried = idle && kind == "follow_up" && !remote && self.carries(&worker, line, other.is_none());
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let carried = false;
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -897,12 +904,12 @@ impl Agent {
     /// Whether a new worker, for another model or mode, can take over the
     /// bar's last conversation. The app kept it, the command only names it,
     /// and that worker asks before anything of it goes to its model. The
-    /// worker that is up now has its own proof of the turn.
+    /// worker that is up now has its own proof of the turn, if it had it.
     #[cfg(all(windows, feature = "native-runtime"))]
-    fn carries(&self, worker: &Worker, line: &str) -> bool {
+    fn carries(&self, worker: &Worker, line: &str, admitted: bool) -> bool {
         let running = self.running.lock().unwrap();
         let same = running.as_ref().is_some_and(|active| active.is_up() && active.worker == *worker);
-        !same
+        !(same && admitted)
             && matches!(worker, Worker::UiLocal(config)
                 if crate::mcp_native::parse_json(line.as_bytes())
                     .is_some_and(|command| crate::native_agent::conversation::remembers(config, &command)))
@@ -1068,7 +1075,10 @@ impl Agent {
     /// What the Agent itself says of a task goes where the worker's lines go.
     fn report(&self, event: String) {
         #[cfg(all(windows, feature = "native-runtime"))]
-        self.voice.tee(true)(&event);
+        {
+            crate::native_agent::conversation::lost(&event);
+            self.voice.tee(true)(&event);
+        }
         (self.sink)(event);
     }
 
@@ -1200,7 +1210,10 @@ impl Agent {
             };
             if let Some(event) = failure {
                 #[cfg(all(windows, feature = "native-runtime"))]
-                tee(&event);
+                {
+                    crate::native_agent::conversation::lost(&event);
+                    tee(&event);
+                }
                 sink(event);
             }
             let hook = hook.lock().unwrap().clone();

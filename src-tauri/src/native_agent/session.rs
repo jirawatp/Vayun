@@ -195,6 +195,8 @@ struct Task {
     deferred: Option<Box<hold::Deferred>>,
     /// The turns before this one, for the model that the next question names.
     earlier: Option<Box<Earlier>>,
+    /// The request without a change that the model has not been asked with yet, while there is one.
+    asked: Option<String>,
     /// The steps that ran, for a later request in the same conversation.
     did: Vec<String>,
     /// The list of a guide that may follow along.
@@ -227,6 +229,7 @@ impl Task {
             epoch: 0,
             deferred: None,
             earlier: None,
+            asked: None,
             did: Vec::new(),
             walk: None,
             cut_note: None,
@@ -933,16 +936,14 @@ impl<F: Fn(String)> Engine<F> {
         self.clear(task, "stopped", reason);
         // The overlay requires both strings. A driver failure can occur
         // after input, so never infer that nothing changed.
+        let reason = self.scrubber.text(reason);
+        self.remember(task, &reason);
         self.event(task, "failed", json!({"reason":reason, "detail":""}));
     }
 
     fn done(&mut self, task: &mut Task, summary: &str) {
         self.invalidate(task);
         let clean = self.scrubber.text(summary);
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if self.cloud_bar() {
-            self.completed = self.completed_turn(task, &clean);
-        }
         self.remember(task, &clean);
         self.event(task, "done", json!({"summary":clean,"steps":task.steps}));
     }
@@ -1069,8 +1070,10 @@ impl<F: Fn(String)> Engine<F> {
         if kind == "answer" && !cancelled.load(Ordering::Acquire) {
             self.expire_approval(Instant::now());
         }
-        if (kind == "stop" && self.local_bar.is_some()) || (kind == "private_mode" && msg["on"] != false) {
+        if kind == "private_mode" && msg["on"] != false {
             self.seat.forget();
+        } else if kind == "stop" && self.local_bar.is_some() {
+            self.seat.stopped_late(&msg["task"]);
         }
         if kind != "follow_up" {
             self.follow_mode = false;
@@ -1191,7 +1194,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             "stop" => {
                 self.clear(&mut task, "stopped", "Stopped.");
-                self.simple(&task, "stopped");
+                self.stopped(&mut task);
                 false
             }
             "pause" => self.pause(&mut task, "Holding…"),
@@ -1330,7 +1333,7 @@ impl<F: Fn(String)> Engine<F> {
                     Approval::Operation(_) if self.fake => self.script(&mut task, cancelled),
                     _ => {
                         self.invalidate(&mut task);
-                        self.simple(&task, "stopped");
+                        self.stopped(&mut task);
                         false
                     }
                 }
@@ -1542,6 +1545,14 @@ impl<F: Fn(String)> Engine<F> {
             false
         } else if let Some(goal) = msg["text"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 8192) {
             let clean = self.scrubber.text(goal);
+            if clean == goal {
+                // However the task ends from here on, the next request can go on from it.
+                task.route = Route::PlannerConsent(clean.clone(), None);
+                task.earlier = earlier
+                    .filter(|earlier| continuing && earlier.clean(|text| self.scrubber.text(text) == text))
+                    .map(Box::new);
+                self.hold_place(&task);
+            }
             if clean != goal {
                 self.end(&mut task, "Remove sensitive data from the task before planning.");
                 false
@@ -1553,11 +1564,12 @@ impl<F: Fn(String)> Engine<F> {
                 // It is next in the mailbox. A request in two breaths gets here within milliseconds.
                 && (input_monitor::interrupted() || !self.controls.cut_for_change())
             {
-                self.simple(&task, "stopped");
+                self.stopped(&mut task);
                 false
             } else {
                 let recap = if continuing {
                     let Some(recap) = follow_up::parse(msg, &self.scrubber) else {
+                        task.earlier = None;
                         self.end(
                             &mut task,
                             "This follow-up cannot be shared. Start a new request without earlier context.",
@@ -1576,7 +1588,6 @@ impl<F: Fn(String)> Engine<F> {
                     let brain = self.hosted_worker().is_some_and(|worker| worker.origin.realtime());
                     self.event(&task, "task_model", json!({"model":model,"brain":brain}));
                 }
-                task.earlier = earlier.filter(|_| recap.is_some()).map(Box::new);
                 task.route = Route::PlannerConsent(clean, recap);
                 self.consent(&mut task)
             }

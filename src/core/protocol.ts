@@ -160,6 +160,8 @@ export type AgentCommand =
       /** What the task asked and how it ended, for a bridge that has no memory of it. */
       previous_request?: string;
       previous_summary?: string;
+      /** The stopped task it goes on from: after a stop the next request has an id of its own. */
+      previous_task?: string;
       /** Typed while the task ran: a new instruction for that run, which the bridge never starts a run for. */
       steer?: true;
       /** As on `start`: the first words of a sentence still being said. */

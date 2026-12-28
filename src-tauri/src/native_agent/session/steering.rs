@@ -148,7 +148,9 @@ impl<F: Fn(String)> Engine<F> {
         if previous + revised.len() > 4096 || !preview_goal(&revised) || self.scrubber.text(&revised) != revised {
             return None;
         }
-        *goal = revised;
+        // Until the model is asked with them, these words are no part of the request.
+        let before = std::mem::replace(goal, revised);
+        task.asked.get_or_insert(before);
         task.notes = selected;
         if !task.changes.words.is_empty() {
             task.changes.words.push('\n');
@@ -250,6 +252,7 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn read_changes(&self, task: &mut Task) {
         if task.changes.unread && !task.changes.consent {
             task.changes.unread = false;
+            task.asked = None;
             self.event(task, "steer", json!({"state":"read"}));
         }
     }

@@ -643,7 +643,7 @@ describe("two views: the pill and the panel", () => {
 
   it("keeps the earlier turns of the conversation", () => {
     const state = run([{ type: "ui/open" }, { type: "ui/submit", task: "t2", text: "Now email it", at: 9_000 }], done());
-    expect(state.turns).toEqual([{ request: "Export this report", summary: "Saved it" }]);
+    expect(state.turns).toEqual([{ task: "t1", request: "Export this report", summary: "Saved it" }]);
   });
 
   it("takes a follow-up after a failure too", () => {
@@ -1013,7 +1013,7 @@ describe("changing course while the task works", () => {
     );
     expect(adoptedRequest(state)).toBe("Export this report\n\nChanged while it ran: Not 30, enter 20");
     const next = reduce(state, { type: "ui/submit", task: "t2", text: "Now email it", at: 2_000 });
-    expect(next.turns).toEqual([{ request: adoptedRequest(state), summary: "Timed out" }]);
+    expect(next.turns).toEqual([{ task: "t1", request: adoptedRequest(state), summary: "Timed out" }]);
     expect(adoptedRequest(submitted())).toBe("Export this report");
   });
 });

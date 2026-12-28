@@ -1015,7 +1015,7 @@ step is dropped. Pause, Stop and Esc do not depend on the switch.
 
 After a local overlay task, the next typed request can stay in Rust.
 The bar sends `set_mode` immediately before `follow_up`. It must be
-the same task ID and the same running local worker, including response
+the same task and the same running local worker, including response
 language, model and provider. Eligible typed Act and Guide use the
 [local text worker](#local-text-on-windows) by default. Sharing
 images in Act requires the visual opt-in. The single-suggestion
@@ -1036,9 +1036,21 @@ never a successful verification. The new planner starts with empty
 action history and a fresh budget. An unsafe or malformed recap on
 this route ends the request. The program never retries it in Python.
 
-After a text-only Act, Guide or Dry run, a worker change, a new task ID
-after Stop or a different profile blocks replay of the recap. Start a fresh request.
-Other profiles retain their prior handling, which can require Python. An instruction sent
+A request that was stopped, declined or failed is a turn like any other. Its
+summary is `Stopped`, or the reason that the bar showed. After a stop the bar
+gives the next request a new task ID, so nothing the stopped task still says can
+reach it, and names the stopped one in `previous_task`. The
+[Agent](../src-tauri/src/agent/go_on.rs) gives the conversation the new ID and
+passes the name on to nobody. A change that the model had not read is no part of
+the turn. If the worker of a task is lost, or a bar request gets no worker, for
+example because no model can take it, the next request can go on from it too
+once that is settled. The record of the
+turn notes who had it: the question says nothing of a model that got no yes.
+
+Without that name, another task ID, another profile or a changed worker that has no
+such record blocks replay of the recap. Start a fresh request. Classic and an
+image search with `/locate` have no follow-ups.
+An instruction sent
 while work is in progress is distinct from a subsequent request.
 A missing or invalid mode after a local turn fails before routing.
 If a mid-task instruction arrives late, the desktop reports it as not taken

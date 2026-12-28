@@ -455,9 +455,10 @@ impl<F: Fn(String)> Engine<F> {
         self.close_policy();
         self.clear(task, "stopped", "Stopped.");
         if withdrawn {
+            self.seat.forget();
             self.event(task, "stopped", json!({"withdrawn":true}));
         } else {
-            self.simple(task, "stopped");
+            self.stopped(task);
         }
     }
 

@@ -53,6 +53,8 @@ export type View = "pill" | "panel";
 
 /** An earlier request in the same conversation, and how it ended. */
 export interface Turn {
+  /** The id it ran under. */
+  task: string;
   request: string;
   summary: string;
 }
@@ -406,7 +408,7 @@ const stopped = (state: OverlayState): OverlayState =>
   isRunning(state.phase)
     ? {
         ...toIdle(state), phase: "stopped", message: state.liveVoice.on ? STOPPED_WITH_VOICE : STOPPED, view: "pill", fresh: true,
-        turns: state.fromAgent ? [] : [...state.turns, { request: adoptedRequest(state), summary: STOPPED }],
+        turns: state.fromAgent ? [] : [...state.turns, turnOf(state, STOPPED)],
       }
     : toIdle(state);
 
@@ -452,7 +454,7 @@ function submit(state: OverlayState, action: Extract<UiAction, { type: "ui/submi
   }
   // After a stop the task is gone but its turns are kept: the follow-up runs as a new task, so nothing the stopped one
   // still says can reach it.
-  const turns = state.task === null ? state.turns : [...state.turns, { request: adoptedRequest(state), summary: state.message }];
+  const turns = state.task === null ? state.turns : [...state.turns, turnOf(state, state.message)];
   return {
     ...toIdle(state),
     // The microphone session survives a typed task and follow-ups. Its first frame is reported only once.
@@ -487,6 +489,10 @@ export function adoptedRequest(state: OverlayState): string {
   const read = state.instructions.filter((given) => given.state === "read").map((given) => given.text);
   return [state.request, ...read.map((text) => `Changed while it ran: ${text}`)].join("\n\n");
 }
+
+/** The task shown, as the next request tells of it. */
+const turnOf = (state: OverlayState, summary: string): Turn =>
+  ({ task: state.task ?? "", request: adoptedRequest(state), summary });
 
 /** A finished dry run of a request that makes sense alone; one that follows up on others would lose what it is about. */
 export const canRunForReal = (state: OverlayState): boolean =>

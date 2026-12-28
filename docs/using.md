@@ -107,8 +107,8 @@ Settings → Appearance has three choices, each independent of the others:
 - **While a task runs**: what the bar shows, from the next task you send:
   - **Current step** (default), the pill: one steady line. It never changes width or jumps.
   - **All steps**, the panel: every step with a tick, the full answer, earlier turns, and a box to follow up. When the
-    task ends, open the panel or click the mic to say the follow-up. A line under the box says whether dictation is
-    listening.
+    task ends, also after a stop or a failure, open the panel or click the mic to say the follow-up. A line under the box
+    says whether dictation is listening.
 
 <table>
   <tr>
