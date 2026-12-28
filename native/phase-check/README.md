@@ -53,8 +53,11 @@ builds for Phases 2 and 3 will be different pairs.
 ## Offline Windows package checks
 
 The separate `runtime` integration tests audit the shipping resource maps,
-the native build configuration and the reviewed licence files. They do
-not start any packaged executable. Run this inside a limited Windows job.
+the isolated routes in both Windows entry points, the native build
+configuration and the reviewed licence files. The finished inventory
+requires the Realtime notice as well as the native component notices.
+These checks never start a packaged executable. Run the following
+inside a limited Windows job.
 
 ```powershell
 cargo test --locked --offline --manifest-path native/phase-check/Cargo.toml --target-dir build/phase-check --test runtime -- --test-threads=1

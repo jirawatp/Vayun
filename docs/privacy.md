@@ -29,6 +29,14 @@ action, persistent frame or task history for this command. The result is a
 possible position relative to the approved image. Other clients can see
 the status of a local task as usual.
 
+The separate `/locate-click` opt-in enables a mouse-capable driver only
+for the named app. The first two questions cover the local model and
+a window capture. A third asks to check a fresh image. The last shows
+the point and asks for one final local capture followed by one left
+click if the window, image and target still match. No image or point
+goes to a provider. Any interruption or mismatch ends this attempt.
+The regular `/locate` command and planner searches remain read-only.
+
 An ordinary task on the local visual bar may instead offer the same
 search after its first approved text request to the local model service.
 That service may log or forward task text. The search question identifies
@@ -49,6 +57,9 @@ The isolated Windows build writes its dependency notices and a SHA-256
 receipt to the local build work folder. It uses the checked-in licence
 texts, offline dependency metadata and file hashes from the build.
 These checks need no network, credentials or personal app content.
+The optional `-BuildInputs` rebuilds generated files in `dist/` and
+`build/` (launcher, native screen stream, speech, vision and the
+native Cargo target). It uses existing local toolchains and caches.
 The separate clean-machine installer preparation writes a Tauri
 configuration and verified desktop copy to
 `build/<Name>-work/installer-target`. The optional bundle step uses
@@ -75,10 +86,25 @@ forward this data. No separate caption, saved notes, earlier request,
 window list or identifier goes to the model. The reply cannot trigger
 another capture or an input. A pause discards the selection.
 
-The experimental Rust realtime library processes caller-supplied
-events and formats messages in memory. No desktop setting starts a
-connection through it. It has no credential lookup, network client,
-audio device or file output. Its test fixtures use artificial data.
+In the native development build, selecting Qwen Omni as the task model
+permits a new typed foreground Act request to use Alibaba Cloud after
+the local approval. WinHTTP connects over TLS directly to
+`wss://<workspace>.<region>.maas.aliyuncs.com/api-ws/v1/realtime`
+for the configured Beijing or Singapore workspace. Vayun resolves
+`DASHSCOPE_API_KEY` for this destination. Up to 16 paid requests may
+include the task, chosen reply language, four recent actions with typed
+text and short window captions. Each uses a separate connection.
+Screenshots, OCR, voice, notes, previous tasks and MCP are excluded.
+Every desktop read and input still needs separate approval.
+
+A separate library entry point can connect to
+`wss://api.openai.com/v1/realtime` for OpenAI voice. It takes explicit
+cloud voice consent, a remaining budget and a caller-supplied credential
+resolver. Its caller must enforce Private mode and screen permission.
+The desktop has no native OpenAI microphone or playback loop yet.
+Neither route follows redirects or uses Windows login credentials.
+The transport writes no recordings or task files. Reported usage can
+lag a bill, especially if the connection drops during a reply.
 
 For a fresh Private visual task the local server can receive the exact
 app name from Settings, the goal, four recent actions including typed
@@ -114,6 +140,11 @@ verification images of the same window are used for the gesture. Only a status
 is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
+
+An optional multi-edit profile on the local bar or on Handoff allows
+up to three different edits, each with its own approval and new images.
+It keeps temporary fingerprints of proposed edits in task memory to
+prevent repeats. Images may reveal what was typed.
 
 The separate [background Handoff](rust-migration.md#background-handoff-on-windows)
 experiment lets a keyless Ollama or LM Studio model plan a new MCP task.

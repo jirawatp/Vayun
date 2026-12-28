@@ -1,0 +1,236 @@
+//! A locator position is never an ordinary Drive observation. Each transition
+//! consumes its predecessor. Only the final one can submit a single click.
+use super::{
+    check_cancel, protocol::Frame, verified_driver_path, Desktop, Dispatch, Driver, Foreground, Guard, Image, Input,
+    Result, WindowImage, STALE,
+};
+use crate::native_agent::input_monitor;
+use serde_json::Value;
+use std::{
+    sync::{atomic::AtomicBool, Arc},
+    time::{Duration, Instant},
+};
+
+struct Live {
+    driver: Driver,
+    window: Foreground,
+    binding: Value,
+    image: Image,
+}
+
+enum Source {
+    Live(Box<Live>),
+    #[cfg(test)]
+    Fixture,
+}
+
+pub(in crate::native_agent) struct Candidate {
+    app: String,
+    position: [i32; 2],
+    physical: [i32; 2],
+    source: Source,
+}
+
+pub(in crate::native_agent) struct Verified {
+    candidate: Candidate,
+    captured: Instant,
+    first_id: String,
+}
+
+fn active(cancel: &AtomicBool, deadline: Instant) -> Result<()> {
+    check_cancel(cancel)?;
+    if Instant::now() >= deadline || !input_monitor::armed() {
+        return Err(STALE);
+    }
+    input_monitor::before_dispatch()
+}
+
+impl Desktop {
+    pub(in crate::native_agent) fn locator_candidate(
+        self,
+        app: &str,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+        infer: impl FnOnce(WindowImage) -> Result<[i32; 2]>,
+    ) -> Result<Candidate> {
+        if !self.fresh_locator(app) {
+            return Err(STALE);
+        }
+        active(cancel, deadline)?;
+        let window = Foreground::get()?;
+        let exe = verified_driver_path(&self.bridge)?;
+        active(cancel, deadline)?;
+        window.check()?;
+        let mut driver = Driver::start_locator(&exe, cancel)?;
+        let (binding, Frame { image, png, bytes }) = driver.locator_sample(&window, app, None, cancel, deadline)?;
+        let pixels = WindowImage::checked(app, png, &bytes)?;
+        drop(bytes);
+        active(cancel, deadline)?;
+        let position = infer(pixels)?;
+        active(cancel, deadline)?;
+        window.check()?;
+        let physical = image.physical(position, true)?;
+        Ok(Candidate {
+            app: app.into(),
+            position,
+            physical,
+            source: Source::Live(Box::new(Live {
+                driver,
+                window,
+                binding,
+                image,
+            })),
+        })
+    }
+}
+
+fn unchanged(previous: &Image, next: &Image, first_id: Option<&str>) -> bool {
+    first_id != Some(next.capture_id()) && next.successor_of(previous) && next.matches(previous)
+}
+
+impl Live {
+    fn refresh(
+        &mut self,
+        app: &str,
+        first_id: Option<&str>,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<()> {
+        let (_, frame) = self
+            .driver
+            .locator_sample(&self.window, app, Some(&self.binding), cancel, deadline)?;
+        if !unchanged(&self.image, &frame.image, first_id) {
+            return Err(STALE);
+        }
+        self.image = frame.image;
+        active(cancel, deadline)
+    }
+}
+
+impl Candidate {
+    #[cfg(test)]
+    pub(in crate::native_agent) fn fixture(app: &str) -> Self {
+        Self {
+            app: app.into(),
+            position: [7, 8],
+            physical: [107, 208],
+            source: Source::Fixture,
+        }
+    }
+
+    pub(in crate::native_agent) fn label(&self) -> String {
+        let [x, y] = self.position;
+        let [dx, dy] = self.physical;
+        format!("{} at image ({x}, {y}), screen ({dx}, {dy})", self.app)
+    }
+
+    pub(in crate::native_agent) fn verify(mut self, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<Verified> {
+        active(cancel, deadline)?;
+        // The first picture may predate a slow local inference. Grant at most
+        // 15 s from the *start* of this separate, freshly approved check.
+        let captured = Instant::now();
+        let first_id = match &mut self.source {
+            Source::Live(live) => {
+                let first = live.image.capture_id().to_owned();
+                live.refresh(&self.app, None, cancel, deadline)?;
+                if live.image.physical(self.position, true)? != self.physical {
+                    return Err(STALE);
+                }
+                first
+            }
+            #[cfg(test)]
+            Source::Fixture => String::new(),
+        };
+        Image::fresh(captured)?;
+        Ok(Verified {
+            candidate: self,
+            captured,
+            first_id,
+        })
+    }
+}
+
+impl Verified {
+    pub(in crate::native_agent) fn label(&self) -> String {
+        self.candidate.label()
+    }
+
+    pub(in crate::native_agent) fn expires(&self) -> Instant {
+        self.captured + Duration::from_secs(15)
+    }
+
+    pub(in crate::native_agent) fn send(self, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
+        let deadline = deadline.min(self.expires());
+        active(cancel, deadline)?;
+        let Candidate {
+            app,
+            position: [x, y],
+            physical,
+            source,
+        } = self.candidate;
+        #[cfg(not(test))]
+        let Source::Live(mut live) = source;
+        #[cfg(test)]
+        let Source::Live(mut live) = source
+        else {
+            return Ok(());
+        };
+        // During the last capture, reject any new input, changed foreground,
+        // covered target, stale pixels or reuse of either approved capture.
+        let guard = Guard::arm(live.window.clone(), self.captured, cancel)?.with_point(Some(physical));
+        guard.check()?;
+        live.refresh(&app, Some(&self.first_id), cancel, deadline)?;
+        let click = Input::Click {
+            x,
+            y,
+            button: "left",
+            count: 1,
+        };
+        let Dispatch::Driver(intent, Some(point)) = live.image.intent(live.binding, click, true)? else {
+            return Err(STALE);
+        };
+        if point != physical {
+            return Err(STALE);
+        }
+        active(cancel, deadline)?;
+        let result = live.driver.click_once(intent, guard, cancel, deadline);
+        input_monitor::after_dispatch(result.is_ok());
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_fresh_id_cannot_hide_changed_pixels_or_screen_projection() {
+        // Same small PNG as the protocol fixture. Only its digest and geometry
+        // are inspected here, neither desktop nor inference is opened.
+        let image = |id: &str, left: i32, changed: bool| {
+            let png = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAE0lEQVR4nGPUz/7PAANMcBY6BwA66QGfSfzMgAAAAABJRU5ErkJggg==";
+            let png = if changed {
+                png.replace("GPUz", "GPUw")
+            } else {
+                png.into()
+            };
+            let target = json!({"surface":"s"});
+            let response = json!({"kind":"capture","binding":target,
+                "image":{"id":id,"kind":"window","scope":"s","width":4,"height":3,"png":png},
+                "coordinates":{"space":"window-pixels","nativeSpace":"screen-pixels",
+                    "origin":"top-left","toNative":[2,0,0,2,left,20]}});
+            Image::decode(response, &target).unwrap().0
+        };
+        let prior = image("second", -8, false);
+        assert!(unchanged(&prior, &image("third", -8, false), Some("first")));
+        for other in [
+            image("first", -8, false),
+            image("second", -8, false),
+            image("third", -7, false),
+            image("third", -8, true),
+        ] {
+            assert!(!unchanged(&prior, &other, Some("first")));
+        }
+    }
+}

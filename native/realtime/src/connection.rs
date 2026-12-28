@@ -1,0 +1,835 @@
+//! Connects the provider reducers ([`voice::Session`], [`BrainWire`]) to a caller-owned [`Transport`].
+//!
+//! The owners here only move bytes between a reducer and its connection, keep its timers and bounds, and stop on
+//! cancellation, a spent budget or any failure. Nothing here can grant a permission, open a microphone, send input or
+//! run a call: every [`LiveEvent::Call`] and every [`crate::brain::BrainCall`] is passed back for the caller's gate.
+//! Nothing is retried: a failed connection is closed and the caller decides whether to open a new one.
+//!
+//! Only two endpoints exist ([`Endpoint::openai`], [`Endpoint::qwen`]); a transport names the one it reached and an
+//! owner refuses any other. The key is a [`Credential`] the caller hands to its transport's connect, never to these
+//! owners, and never in a debug form.
+
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::brain::{self, BrainFault, BrainWire, Provider, Region, Reply};
+use crate::port::{CloseReason, LiveEvent, SetupFault, Tool};
+use crate::rules::TaskView;
+use crate::voice::{self, Consent, Session, Setup, Step, TurnId};
+use crate::wire::{Budget, Wire};
+
+/// The largest text frame either way: a voice reply's audio delta is at most 384 KiB of base64.
+pub const MAX_FRAME: usize = 512 * 1024;
+/// Words-wait timers at most; past it the connection fails closed.
+const MAX_TIMERS: usize = 16;
+/// Events before the setup ends, and in one reply of the task model, at most.
+const MAX_SETUP_EVENTS: usize = 256;
+const MAX_REPLY_EVENTS: usize = 65_536;
+/// Text a context or note may carry.
+const MAX_NOTE: usize = 64 * 1024;
+
+// --- endpoints and credentials -------------------------------------------------------------------------------------
+
+/// Which known service an endpoint is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    OpenAi,
+    Qwen(Region),
+}
+
+/// One of the known realtime addresses, split for a transport. It can be made only from [`voice::URL`] or a
+/// validated [`brain::endpoint`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    service: Service,
+    host: String,
+    path: String,
+}
+
+impl Endpoint {
+    /// The OpenAI Realtime address, for the voice and the OpenAI task model.
+    pub fn openai() -> Self {
+        Self::from_url(Service::OpenAi, voice::URL).expect("the OpenAI URL is a known constant")
+    }
+
+    /// A Model Studio workspace's address, or None for a workspace ID that is not one.
+    pub fn qwen(region: Region, workspace: &str) -> Option<Self> {
+        Self::from_url(Service::Qwen(region), &brain::endpoint(region, workspace)?)
+    }
+
+    /// The endpoint a task model's provider needs, or None if it needs a workspace and none valid is given.
+    pub fn for_provider(provider: Provider, workspace: Option<&str>) -> Option<Self> {
+        match provider {
+            Provider::OpenAi => Some(Self::openai()),
+            Provider::Qwen(region) => Self::qwen(region, workspace?),
+        }
+    }
+
+    fn from_url(service: Service, url: &str) -> Option<Self> {
+        let rest = url.strip_prefix("wss://")?;
+        let at = rest.find('/')?;
+        let (host, path) = rest.split_at(at);
+        let host_ok = !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.');
+        let path_ok = path.len() <= 512 && path.bytes().all(|b| b.is_ascii_graphic());
+        (host_ok && path_ok).then(|| Self {
+            service,
+            host: host.to_owned(),
+            path: path.to_owned(),
+        })
+    }
+
+    pub fn service(&self) -> Service {
+        self.service
+    }
+
+    /// The server name, for TLS on port 443.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The request path with its query.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+impl fmt::Debug for Endpoint {
+    // A workspace ID names an account: only the service is shown.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Endpoint({:?})", self.service)
+    }
+}
+
+/// An API key the existing app has authorized for one connect. Visible ASCII only, so it cannot break a header; it
+/// is overwritten when dropped (best effort) and never shown in a debug form.
+pub struct Credential(Vec<u8>);
+
+impl Credential {
+    pub fn new(key: String) -> Option<Self> {
+        let mut bytes = key.into_bytes();
+        if (8..=512).contains(&bytes.len()) && bytes.iter().all(u8::is_ascii_graphic) {
+            Some(Self(bytes))
+        } else {
+            bytes.fill(0);
+            None
+        }
+    }
+
+    /// The key, only for the transport's `Authorization` header.
+    pub fn secret(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl Drop for Credential {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&self.0);
+    }
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Credential(..)")
+    }
+}
+
+// --- the transport -------------------------------------------------------------------------------------------------
+
+/// How a transport failed, by kind only: no provider or system text is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportFault {
+    /// The deadline passed.
+    Timeout,
+    /// The connection is closed.
+    Closed,
+    /// A frame past the bound.
+    TooLarge,
+    /// A binary frame or text that is not strict UTF-8.
+    NotText,
+    /// The server answered the upgrade with a redirect, which is never followed.
+    Redirected,
+    /// The server refused the upgrade.
+    Refused,
+    /// Anything else.
+    Failed,
+}
+
+/// A connected, secure WebSocket to one [`Endpoint`], carrying whole text frames.
+pub trait Transport {
+    /// The endpoint this connection reached.
+    fn endpoint(&self) -> &Endpoint;
+    /// Sends one whole text frame.
+    fn send(&mut self, text: &str, deadline: Instant) -> Result<(), TransportFault>;
+    /// One whole text frame, or None if none came before the deadline.
+    fn recv(&mut self, deadline: Instant) -> Result<Option<String>, TransportFault>;
+    /// Closes the connection; later calls fail with [`TransportFault::Closed`].
+    fn close(&mut self);
+}
+
+/// A flag the caller sets to stop a connection at its next step.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Bounds and deadlines of one connection.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub max_frame: usize,
+    /// Frames one step may send at most, and their bytes.
+    pub max_batch_frames: usize,
+    pub max_batch_bytes: usize,
+    pub setup_timeout: Duration,
+    pub send_timeout: Duration,
+    /// How long one [`VoiceConnection::pump`] waits for a first frame, and the slice a blocking wait checks
+    /// cancellation in.
+    pub poll: Duration,
+    /// Frames one pump takes at most.
+    pub max_pump_frames: usize,
+    /// At most [`brain::REPLY_TIMEOUT`].
+    pub reply_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_frame: MAX_FRAME,
+            max_batch_frames: 64,
+            max_batch_bytes: 2 * 1024 * 1024,
+            setup_timeout: Duration::from_secs(15),
+            send_timeout: Duration::from_secs(10),
+            poll: Duration::from_millis(50),
+            max_pump_frames: 32,
+            reply_timeout: brain::REPLY_TIMEOUT,
+        }
+    }
+}
+
+pub type Clock = Box<dyn Fn() -> Instant + Send>;
+
+/// What an owner runs with besides its transport.
+pub struct Options {
+    pub limits: Limits,
+    pub cancel: Cancel,
+    pub clock: Clock,
+}
+
+impl Options {
+    pub fn new(cancel: Cancel) -> Self {
+        Self {
+            limits: Limits::default(),
+            cancel,
+            clock: Box::new(Instant::now),
+        }
+    }
+}
+
+/// Why an owner refused or stopped, by kind only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnFault {
+    /// The transport reached another service than this owner's.
+    WrongEndpoint,
+    Setup(SetupFault),
+    SetupTimedOut,
+    Transport(TransportFault),
+    /// The server sent what is not one strict JSON event.
+    Malformed,
+    /// A frame or text past its bound.
+    TooLarge,
+    /// Too much to send or wait on at once.
+    Backlog,
+    Cancelled,
+    /// The budget is spent: nothing more is asked.
+    Capped,
+    /// The connection is closed: open a new one.
+    Closed,
+    Voice(voice::Fault),
+    Brain(BrainFault),
+}
+
+impl ConnFault {
+    /// How the connection ended, for the caller's [`LiveEvent::Closed`].
+    pub fn reason(self) -> CloseReason {
+        match self {
+            Self::Transport(_) | Self::SetupTimedOut => CloseReason::Transport,
+            Self::Malformed | Self::TooLarge => CloseReason::Malformed,
+            Self::Setup(_) | Self::Brain(BrainFault::Refused) => CloseReason::Provider,
+            Self::Voice(fault) => fault.reason(),
+            _ => CloseReason::Ended,
+        }
+    }
+}
+
+/// One untrusted server frame as a strict JSON object with a short printable `type`.
+pub fn parse_event(text: &str, max: usize) -> Result<Value, ConnFault> {
+    if text.len() > max {
+        return Err(ConnFault::TooLarge);
+    }
+    let value = crate::parse_json(text.as_bytes()).ok_or(ConnFault::Malformed)?;
+    let typed = value
+        .as_object()
+        .and_then(|o| o.get("type"))
+        .and_then(Value::as_str)
+        .is_some_and(|t| {
+            !t.is_empty() && t.len() <= 128 && t.bytes().all(|b| b.is_ascii_graphic())
+        });
+    if typed {
+        Ok(value)
+    } else {
+        Err(ConnFault::Malformed)
+    }
+}
+
+// --- the link both owners share ------------------------------------------------------------------------------------
+
+struct Link<T: Transport> {
+    transport: T,
+    limits: Limits,
+    cancel: Cancel,
+    clock: Clock,
+    open: bool,
+}
+
+impl<T: Transport> Link<T> {
+    fn new(transport: T, options: Options) -> Self {
+        Self {
+            transport,
+            limits: options.limits,
+            cancel: options.cancel,
+            clock: options.clock,
+            open: true,
+        }
+    }
+
+    fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
+    fn shut(&mut self) {
+        if std::mem::take(&mut self.open) {
+            self.transport.close();
+        }
+    }
+
+    fn fail(&mut self, fault: ConnFault) -> ConnFault {
+        self.shut();
+        fault
+    }
+
+    fn check(&mut self) -> Result<(), ConnFault> {
+        if !self.open {
+            return Err(ConnFault::Closed);
+        }
+        if self.cancel.is_cancelled() {
+            return Err(self.fail(ConnFault::Cancelled));
+        }
+        Ok(())
+    }
+
+    /// Every frame or none: the batch is checked against its bounds before the first is sent.
+    fn send_all(&mut self, wires: &[Wire]) -> Result<(), ConnFault> {
+        self.check()?;
+        if wires.is_empty() {
+            return Ok(());
+        }
+        let bytes: usize = wires.iter().map(|w| w.as_str().len()).sum();
+        if wires.len() > self.limits.max_batch_frames || bytes > self.limits.max_batch_bytes {
+            return Err(self.fail(ConnFault::Backlog));
+        }
+        if wires
+            .iter()
+            .any(|w| w.as_str().len() > self.limits.max_frame)
+        {
+            return Err(self.fail(ConnFault::TooLarge));
+        }
+        let deadline = self.now() + self.limits.send_timeout;
+        for wire in wires {
+            self.check()?;
+            if let Err(fault) = self.transport.send(wire.as_str(), deadline) {
+                return Err(self.fail(ConnFault::Transport(fault)));
+            }
+        }
+        Ok(())
+    }
+
+    fn recv_event(&mut self, deadline: Instant) -> Result<Option<Value>, ConnFault> {
+        self.check()?;
+        match self.transport.recv(deadline) {
+            Ok(None) => Ok(None),
+            Ok(Some(text)) => match parse_event(&text, self.limits.max_frame) {
+                Ok(event) => Ok(Some(event)),
+                Err(fault) => Err(self.fail(fault)),
+            },
+            Err(fault) => Err(self.fail(ConnFault::Transport(fault))),
+        }
+    }
+
+    /// Sends the first `session.update` and feeds events to `step` until it is ready.
+    fn setup(
+        &mut self,
+        first: Wire,
+        mut step: impl FnMut(&Value) -> Result<bool, SetupFault>,
+    ) -> Result<(), ConnFault> {
+        self.send_all(&[first])?;
+        let deadline = self.now() + self.limits.setup_timeout;
+        let mut seen = 0;
+        loop {
+            let now = self.now();
+            if now >= deadline {
+                return Err(self.fail(ConnFault::SetupTimedOut));
+            }
+            let Some(event) = self.recv_event((now + self.limits.poll).min(deadline))? else {
+                continue;
+            };
+            // The final receive can finish after cancellation or the setup
+            // deadline. Do not hand the caller a live session in either case.
+            self.check()?;
+            if self.now() >= deadline {
+                return Err(self.fail(ConnFault::SetupTimedOut));
+            }
+            seen += 1;
+            if seen > MAX_SETUP_EVENTS {
+                return Err(self.fail(ConnFault::Backlog));
+            }
+            match step(&event) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(fault) => return Err(self.fail(ConnFault::Setup(fault))),
+            }
+        }
+    }
+}
+
+impl<T: Transport> Drop for Link<T> {
+    fn drop(&mut self) {
+        self.shut();
+    }
+}
+
+// --- the voice ------------------------------------------------------------------------------------------------------
+
+/// A voice session on its connection: sentences in, typed [`LiveEvent`]s out, usage charged to its budget.
+pub struct VoiceConnection<T: Transport> {
+    link: Link<T>,
+    session: Session,
+    budget: Budget,
+    timers: Vec<(TurnId, Instant)>,
+    opened: Instant,
+}
+
+impl<T: Transport> VoiceConnection<T> {
+    /// Sets up a voice session on a transport connected to [`Endpoint::openai`]. Nothing is sent without cloud voice
+    /// consent, a budget left and the right endpoint; a refusal closes the transport.
+    pub fn open(
+        transport: T,
+        consent: Consent,
+        setup: Setup,
+        budget: Budget,
+        options: Options,
+    ) -> Result<Self, ConnFault> {
+        let mut link = Link::new(transport, options);
+        link.check()?;
+        if link.transport.endpoint().service() != Service::OpenAi {
+            return Err(link.fail(ConnFault::WrongEndpoint));
+        }
+        if budget.exhausted() {
+            return Err(link.fail(ConnFault::Capped));
+        }
+        let (mut session, first) = match Session::open(consent, setup) {
+            Ok(opened) => opened,
+            Err(fault) => return Err(link.fail(ConnFault::Voice(fault))),
+        };
+        link.setup(first, |event| session.setup(event))?;
+        let opened = link.now();
+        Ok(Self {
+            link,
+            session,
+            budget,
+            timers: Vec::new(),
+            opened,
+        })
+    }
+
+    pub fn budget(&self) -> &Budget {
+        &self.budget
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.link.open
+    }
+
+    /// Whether the session should be closed between sentences and opened again ([`voice::RENEW_AFTER`]).
+    pub fn renew_due(&self) -> bool {
+        self.link.now().saturating_duration_since(self.opened) >= voice::RENEW_AFTER
+    }
+
+    /// When the next words-wait ends, for the caller's wake-up.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.timers.iter().map(|(_, at)| *at).min()
+    }
+
+    fn charge(&mut self, steps: Vec<Step>) {
+        for step in steps {
+            if let Step::Emit(LiveEvent::Usage(usage)) = step {
+                self.budget.charge(usage.usd);
+            }
+        }
+    }
+
+    fn fatal(&mut self, fault: ConnFault) -> ConnFault {
+        let billed = self.session.close();
+        self.charge(billed);
+        self.timers.clear();
+        self.link.fail(fault)
+    }
+
+    fn gate(&mut self, asks_reply: bool) -> Result<(), ConnFault> {
+        if let Err(fault) = self.link.check() {
+            if fault == ConnFault::Cancelled {
+                let billed = self.session.close();
+                self.charge(billed);
+            }
+            return Err(fault);
+        }
+        if asks_reply && self.budget.exhausted() {
+            return Err(self.fatal(ConnFault::Capped));
+        }
+        Ok(())
+    }
+
+    fn run(&mut self, steps: Result<Vec<Step>, voice::Fault>) -> Result<Vec<LiveEvent>, ConnFault> {
+        let steps = match steps {
+            Ok(steps) => steps,
+            // Nothing was sent and the session goes on.
+            Err(fault @ (voice::Fault::NoSpeech | voice::Fault::TooLarge)) => {
+                return Err(ConnFault::Voice(fault))
+            }
+            Err(fault) => return Err(self.fatal(ConnFault::Voice(fault))),
+        };
+        let now = self.link.now();
+        let mut wires = Vec::new();
+        let mut events = Vec::new();
+        for step in steps {
+            match step {
+                Step::Send(wire) => wires.push(wire),
+                Step::Emit(event) => {
+                    if let LiveEvent::Usage(usage) = &event {
+                        self.budget.charge(usage.usd);
+                    }
+                    events.push(event);
+                }
+                Step::WaitForWords { turn, after } => {
+                    if self.timers.len() >= MAX_TIMERS {
+                        return Err(self.fatal(ConnFault::Backlog));
+                    }
+                    self.timers.push((turn, now + after));
+                }
+            }
+        }
+        // Ending a turn may both report its usage and queue a spoken
+        // continuation. Apply the charge before sending any of those frames.
+        if self.budget.exhausted() {
+            return Err(self.fatal(ConnFault::Capped));
+        }
+        if let Err(fault) = self.link.send_all(&wires) {
+            return Err(self.fatal(fault));
+        }
+        Ok(events)
+    }
+
+    /// The local detector heard the person begin.
+    pub fn speech_start(&mut self) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(true)?;
+        let steps = self.session.speech_start();
+        self.run(steps)
+    }
+
+    /// 16 kHz PCM16 the caller's device gave, while a sentence is said.
+    pub fn audio(&mut self, pcm16_16k: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        let steps = self.session.audio(pcm16_16k);
+        self.run(steps)
+    }
+
+    /// One JPEG of the screen, sent only if the person shares the screen ([`Consent::screen`]).
+    pub fn frame(&mut self, jpeg: &[u8]) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        let steps = self.session.frame(jpeg);
+        self.run(steps)
+    }
+
+    /// The sentence ended: committed, and its reply asked for.
+    pub fn speech_end(&mut self) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(true)?;
+        let steps = self.session.speech_end();
+        self.run(steps)
+    }
+
+    pub fn interrupt_playback(&mut self) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        let steps = self.session.interrupt_playback();
+        self.run(steps)
+    }
+
+    pub fn context(&mut self, summary: &str) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        if summary.len() > MAX_NOTE {
+            return Err(ConnFault::TooLarge);
+        }
+        let steps = self.session.context(summary);
+        self.run(steps)
+    }
+
+    pub fn note(&mut self, text: &str) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        if text.len() > MAX_NOTE {
+            return Err(ConnFault::TooLarge);
+        }
+        let steps = self.session.note(text);
+        self.run(steps)
+    }
+
+    pub fn set_task(&mut self, task: Option<TaskView>) {
+        self.session.set_task(task);
+    }
+
+    pub fn keep_alive(&mut self) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        let steps = self.session.keep_alive();
+        self.run(steps)
+    }
+
+    /// The caller's result of a call; the model says nothing after it.
+    pub fn tool_result(
+        &mut self,
+        call_id: &str,
+        result: &str,
+    ) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        if call_id.len() > 256 || result.len() > MAX_NOTE {
+            return Err(ConnFault::TooLarge);
+        }
+        let steps = self.session.tool_result(call_id, result);
+        self.run(steps)
+    }
+
+    /// The caller's result of a call the model answers aloud, in a reply of its own.
+    pub fn respond(&mut self, call_id: &str, result: &str) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(true)?;
+        if call_id.len() > 256 || result.len() > MAX_NOTE {
+            return Err(ConnFault::TooLarge);
+        }
+        let steps = self.session.respond(call_id, result);
+        self.run(steps)
+    }
+
+    /// Ends words-waits that are due, then takes the frames that came, waiting at most [`Limits::poll`] for the first.
+    pub fn pump(&mut self) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(false)?;
+        let mut events = Vec::new();
+        let now = self.link.now();
+        let (due, waiting): (Vec<_>, Vec<_>) =
+            self.timers.drain(..).partition(|(_, at)| *at <= now);
+        self.timers = waiting;
+        for (turn, _) in due {
+            let steps = self.session.words_timed_out(turn);
+            events.extend(self.run(steps)?);
+        }
+        let mut deadline = now + self.link.limits.poll;
+        for _ in 0..self.link.limits.max_pump_frames {
+            let event = match self.link.recv_event(deadline) {
+                Ok(Some(event)) => event,
+                Ok(None) => break,
+                Err(fault) => return Err(self.fatal(fault)),
+            };
+            let steps = self.session.receive(&event);
+            events.extend(self.run(steps)?);
+            deadline = self.link.now();
+        }
+        Ok(events)
+    }
+
+    /// Ends the session: replies still owed are billed, and the connection is closed.
+    pub fn stop(&mut self) -> Vec<LiveEvent> {
+        if !self.link.open {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for step in self.session.close() {
+            if let Step::Emit(LiveEvent::Usage(usage)) = step {
+                self.budget.charge(usage.usd);
+                events.push(LiveEvent::Usage(usage));
+            }
+        }
+        self.timers.clear();
+        self.link.shut();
+        events.push(LiveEvent::Closed(CloseReason::Ended));
+        events
+    }
+}
+
+// --- the task model -------------------------------------------------------------------------------------------------
+
+/// The task model's conversation on its connection. A [`Reply`]'s calls are wishes for the caller's gate.
+pub struct BrainConnection<T: Transport> {
+    link: Link<T>,
+    wire: BrainWire,
+}
+
+impl<T: Transport> BrainConnection<T> {
+    /// Sets up the task model on a transport connected to its provider's endpoint.
+    pub fn open(
+        transport: T,
+        provider: Provider,
+        instructions: &str,
+        tools: &[Tool],
+        options: Options,
+    ) -> Result<Self, ConnFault> {
+        let mut link = Link::new(transport, options);
+        link.check()?;
+        let expected = match provider {
+            Provider::OpenAi => Service::OpenAi,
+            Provider::Qwen(region) => Service::Qwen(region),
+        };
+        if link.transport.endpoint().service() != expected {
+            return Err(link.fail(ConnFault::WrongEndpoint));
+        }
+        let (mut wire, first) = BrainWire::open(provider, instructions, tools);
+        link.setup(first, |event| wire.setup(event))?;
+        Ok(Self { link, wire })
+    }
+
+    pub fn model(&self) -> &'static str {
+        self.wire.model()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.link.open
+    }
+
+    /// Whether the next task turn should start again from a record.
+    pub fn grown(&self, context_tokens: u64) -> bool {
+        self.wire.grown(context_tokens)
+    }
+
+    fn brain(&mut self, fault: BrainFault) -> ConnFault {
+        match fault {
+            BrainFault::Capped => ConnFault::Capped,
+            BrainFault::Closed
+            | BrainFault::Refused
+            | BrainFault::InvalidUsage
+            | BrainFault::TimedOut => {
+                self.wire.close();
+                self.link.fail(ConnFault::Brain(fault))
+            }
+            _ => ConnFault::Brain(fault),
+        }
+    }
+
+    fn send(&mut self, wires: Result<Vec<Wire>, BrainFault>) -> Result<(), ConnFault> {
+        let wires = wires.map_err(|fault| self.brain(fault))?;
+        if let Err(fault) = self.link.send_all(&wires) {
+            self.wire.close();
+            return Err(fault);
+        }
+        Ok(())
+    }
+
+    /// The request, a change to it, or a note of this computer's.
+    pub fn text(&mut self, text: &str) -> Result<(), ConnFault> {
+        self.link.check()?;
+        if text.len() > MAX_NOTE {
+            return Err(ConnFault::TooLarge);
+        }
+        let wire = self.wire.text(text).map(|w| vec![w]);
+        self.send(wire)
+    }
+
+    /// The result of a call the model made, after the caller's gate decided it.
+    pub fn output(&mut self, call_id: &str, text: &str) -> Result<(), ConnFault> {
+        self.link.check()?;
+        if call_id.len() > 256 || text.len() > MAX_NOTE {
+            return Err(ConnFault::TooLarge);
+        }
+        let wire = self.wire.output(call_id, text).map(|w| vec![w]);
+        self.send(wire)
+    }
+
+    /// A picture of the window an action read, as base64 PNG or JPEG.
+    pub fn picture(&mut self, b64: &str) -> Result<(), ConnFault> {
+        self.link.check()?;
+        let wires = self.wire.picture(b64);
+        self.send(wires)
+    }
+
+    /// One task turn: asks for the next reply while the budget allows and waits for it whole, at most
+    /// [`Limits::reply_timeout`]. A timeout, refusal or cancellation closes the connection; nothing is retried.
+    pub fn ask(&mut self, budget: &mut Budget) -> Result<Reply, ConnFault> {
+        self.link.check()?;
+        let wire = self.wire.reply(budget).map(|w| vec![w]);
+        self.send(wire)?;
+        let timeout = self.link.limits.reply_timeout.min(brain::REPLY_TIMEOUT);
+        let deadline = self.link.now() + timeout;
+        for _ in 0..MAX_REPLY_EVENTS {
+            let now = self.link.now();
+            if now >= deadline {
+                let fault = self.wire.timed_out();
+                return Err(self.link.fail(ConnFault::Brain(fault)));
+            }
+            let event = match self
+                .link
+                .recv_event((now + self.link.limits.poll).min(deadline))
+            {
+                Ok(Some(event)) => event,
+                Ok(None) => continue,
+                Err(fault) => {
+                    self.wire.close();
+                    return Err(fault);
+                }
+            };
+            // Account for a matching final usage report even if the receive
+            // crossed a stop or deadline. Never release the late proposal.
+            let result = self.wire.receive(&event, budget);
+            if let Err(fault) = self.link.check() {
+                self.wire.close();
+                return Err(fault);
+            }
+            if self.link.now() >= deadline {
+                let fault = self.wire.timed_out();
+                return Err(self.link.fail(ConnFault::Brain(fault)));
+            }
+            match result {
+                Ok(Some(reply)) => return Ok(reply),
+                Ok(None) => {}
+                Err(fault) => return Err(self.brain(fault)),
+            }
+        }
+        self.wire.close();
+        Err(self.link.fail(ConnFault::Backlog))
+    }
+
+    pub fn stop(&mut self) {
+        self.wire.close();
+        self.link.shut();
+    }
+}
+
+#[cfg(test)]
+mod tests;

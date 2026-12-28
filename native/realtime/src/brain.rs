@@ -78,14 +78,21 @@ pub fn endpoint(region: Region, workspace: &str) -> Option<String> {
         && bytes.first() != Some(&b'-')
         && bytes.last() != Some(&b'-');
     let region = region.as_str();
-    valid.then(|| format!("wss://{workspace}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?model={QWEN_MODEL}"))
+    valid.then(|| {
+        format!(
+            "wss://{workspace}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?model={QWEN_MODEL}"
+        )
+    })
 }
 
 /// One Qwen reply's price (`live_qwen.price`), or None for a usage that does not add up.
 pub fn qwen_price(usage: &Value, region: Region) -> Option<f64> {
     let rates = region.rates();
     let mut total = 0.0;
-    for (side, text, audio) in [("input", rates[0], rates[1]), ("output", rates[2], rates[3])] {
+    for (side, text, audio) in [
+        ("input", rates[0], rates[1]),
+        ("output", rates[2], rates[3]),
+    ] {
         let tokens = usage[format!("{side}_tokens")].as_u64()?;
         let details = &usage[format!("{side}_tokens_details")];
         let spoken = match details.get("audio_tokens") {
@@ -117,7 +124,10 @@ impl Provider {
 
     fn says(self, kind: &str) -> bool {
         match self {
-            Self::Qwen(_) => matches!(kind, "response.text.delta" | "response.audio_transcript.delta"),
+            Self::Qwen(_) => matches!(
+                kind,
+                "response.text.delta" | "response.audio_transcript.delta"
+            ),
             Self::OpenAi => matches!(
                 kind,
                 "response.output_text.delta" | "response.output_audio_transcript.delta"
@@ -218,7 +228,8 @@ fn tools_of(provider: Provider, tools: &[Tool]) -> Vec<Value> {
     tools
         .iter()
         .map(|t| {
-            let function = json!({"name": t.name, "description": t.description, "parameters": t.parameters});
+            let function =
+                json!({"name": t.name, "description": t.description, "parameters": t.parameters});
             match provider {
                 Provider::Qwen(_) => json!({"type": "function", "function": function}),
                 Provider::OpenAi => {
@@ -262,7 +273,10 @@ impl BrainWire {
             reply: None,
             responses: HashSet::new(),
         };
-        (wire, Wire::new("session.update", json!({"session": session})))
+        (
+            wire,
+            Wire::new("session.update", json!({"session": session})),
+        )
     }
 
     pub fn model(&self) -> &'static str {
@@ -371,7 +385,11 @@ impl BrainWire {
 
     /// One server event: the reply once it is whole, billed to the budget. Unknown, stale and repeated events
     /// change nothing.
-    pub fn receive(&mut self, event: &Value, budget: &mut Budget) -> Result<Option<Reply>, BrainFault> {
+    pub fn receive(
+        &mut self,
+        event: &Value,
+        budget: &mut Budget,
+    ) -> Result<Option<Reply>, BrainFault> {
         match self.phase {
             Phase::Setup => return Err(BrainFault::NotReady),
             Phase::Closed => return Err(BrainFault::Closed),
@@ -412,10 +430,16 @@ impl BrainWire {
                 if reply.stale(event["response_id"].as_str()) || reply.calls.len() >= MAX_CALLS {
                     return Ok(None);
                 }
-                let Some(id) = event["call_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 256) else {
+                let Some(id) = event["call_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                else {
                     return Ok(None);
                 };
-                let Some(name) = event["name"].as_str().filter(|s| !s.is_empty() && s.len() <= 128) else {
+                let Some(name) = event["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 128)
+                else {
                     return Ok(None);
                 };
                 let Some(args) = event["arguments"]
@@ -440,20 +464,33 @@ impl BrainWire {
                 let usage = &response["usage"];
                 let (usd, input_tokens) = match provider {
                     Provider::Qwen(region)
-                        if usage.get("input_tokens").is_some() && usage.get("output_tokens").is_some() =>
+                        if usage.get("input_tokens").is_some()
+                            && usage.get("output_tokens").is_some() =>
                     {
                         let Some(usd) = qwen_price(usage, region) else {
                             return Err(self.fail(BrainFault::InvalidUsage));
                         };
                         (usd, count(&usage["input_tokens"]))
                     }
-                    Provider::OpenAi if usage["input_tokens"].is_u64() && usage["output_tokens"].is_u64() => {
+                    Provider::OpenAi
+                        if usage["input_tokens"].is_u64() && usage["output_tokens"].is_u64() =>
+                    {
                         (cost_usd(usage), count(&usage["input_tokens"]))
                     }
                     _ => return Err(self.fail(BrainFault::InvalidUsage)),
                 };
-                let Some(done) = self.reply.take() else { return Ok(None) };
+                let Some(done) = self.reply.take() else {
+                    return Ok(None);
+                };
                 budget.charge(usd);
+                // Some providers omit status on response.done. When present,
+                // only an explicit completion can release text or calls.
+                if response
+                    .get("status")
+                    .is_some_and(|status| status != "completed")
+                {
+                    return Err(self.fail(BrainFault::Refused));
+                }
                 let text = done.text.trim().to_owned();
                 return Ok(Some(Reply {
                     text,
@@ -500,7 +537,11 @@ mod tests {
         ready(Provider::Qwen(Region::CnBeijing))
     }
 
-    fn feed(wire: &mut BrainWire, budget: &mut Budget, events: &[Value]) -> Result<Option<Reply>, BrainFault> {
+    fn feed(
+        wire: &mut BrainWire,
+        budget: &mut Budget,
+        events: &[Value],
+    ) -> Result<Option<Reply>, BrainFault> {
         let mut last = Ok(None);
         for event in events {
             last = wire.receive(event, budget);
@@ -513,7 +554,11 @@ mod tests {
 
     #[test]
     fn the_session_is_text_only_with_no_server_turns() {
-        let (_, wire) = BrainWire::open(Provider::Qwen(Region::CnBeijing), "PROMPT", &[intent_tool()]);
+        let (_, wire) = BrainWire::open(
+            Provider::Qwen(Region::CnBeijing),
+            "PROMPT",
+            &[intent_tool()],
+        );
         let session = &parsed(&wire)["session"];
         assert_eq!(session["modalities"], json!(["text"]));
         assert!(session["turn_detection"].is_null());
@@ -549,8 +594,15 @@ mod tests {
     fn a_reply_is_its_text_and_calls_priced_once_whole() {
         let mut wire = qwen();
         let mut budget = Budget::new(3.0);
-        assert_eq!(parsed(&wire.reply(&budget).unwrap())["type"], "response.create");
-        assert_eq!(wire.text("more").err(), Some(BrainFault::Busy), "one reply at a time");
+        assert_eq!(
+            parsed(&wire.reply(&budget).unwrap())["type"],
+            "response.create"
+        );
+        assert_eq!(
+            wire.text("more").err(),
+            Some(BrainFault::Busy),
+            "one reply at a time"
+        );
         let call = |id: &str, args: &str| {
             json!({"type": "response.function_call_arguments.done", "response_id": "r1", "call_id": id,
                    "name": "click", "arguments": args})
@@ -577,7 +629,10 @@ mod tests {
         assert_eq!(ids, ["c1"], "drop malformed and unidentified calls");
         assert_eq!(
             reply.calls[0].args,
-            json!({"app": 1, "element": 4}).as_object().cloned().unwrap()
+            json!({"app": 1, "element": 4})
+                .as_object()
+                .cloned()
+                .unwrap()
         );
         let expected = (1000.0 * 0.848 + 100.0 * 1.696) / 1e6;
         assert!((reply.usd - expected).abs() < 1e-12 && (budget.spent() - expected).abs() < 1e-12);
@@ -588,14 +643,23 @@ mod tests {
     #[test]
     fn the_budget_stops_asking_and_a_bad_usage_closes() {
         let mut wire = qwen();
-        assert_eq!(wire.reply(&Budget::new(0.0)).err(), Some(BrainFault::Capped));
+        assert_eq!(
+            wire.reply(&Budget::new(0.0)).err(),
+            Some(BrainFault::Capped)
+        );
         let mut budget = Budget::new(1.0);
         wire.reply(&budget).unwrap();
         let usage = json!({"input_tokens": 10, "output_tokens": 5, "output_tokens_details": {"audio_tokens": 6}});
-        wire.receive(&json!({"type":"response.created","response":{"id":"r"}}), &mut budget)
-            .unwrap();
+        wire.receive(
+            &json!({"type":"response.created","response":{"id":"r"}}),
+            &mut budget,
+        )
+        .unwrap();
         let done = json!({"type": "response.done", "response": {"id":"r","usage": usage}});
-        assert_eq!(wire.receive(&done, &mut budget), Err(BrainFault::InvalidUsage));
+        assert_eq!(
+            wire.receive(&done, &mut budget),
+            Err(BrainFault::InvalidUsage)
+        );
         assert_eq!(budget.spent(), 0.0);
         assert_eq!(wire.reply(&budget).err(), Some(BrainFault::Closed));
     }
@@ -625,7 +689,12 @@ mod tests {
         }
         assert_eq!(spent, budget.spent());
         let end = json!({"type":"response.done","response":{"id":"new","usage":{"input_tokens":1,"output_tokens":2}}});
-        assert!(wire.receive(&end, &mut budget).unwrap().unwrap().calls.is_empty());
+        assert!(wire
+            .receive(&end, &mut budget)
+            .unwrap()
+            .unwrap()
+            .calls
+            .is_empty());
         wire.reply(&budget).unwrap();
         wire.receive(
             &json!({"type":"response.created","response":{"id":"missing"}}),
@@ -633,7 +702,10 @@ mod tests {
         )
         .unwrap();
         let no_cost = json!({"type":"response.done","response":{"id":"missing"}});
-        assert_eq!(wire.receive(&no_cost, &mut budget), Err(BrainFault::InvalidUsage));
+        assert_eq!(
+            wire.receive(&no_cost, &mut budget),
+            Err(BrainFault::InvalidUsage)
+        );
         assert_eq!(wire.reply(&budget), Err(BrainFault::Closed));
     }
 
@@ -678,7 +750,10 @@ mod tests {
             wire.picture(&"A".repeat(PICTURE_B64_MAX + 1)).err(),
             Some(BrainFault::PictureTooLarge)
         );
-        assert_eq!(wire.picture("aGVsbG8=").err(), Some(BrainFault::NotAPicture));
+        assert_eq!(
+            wire.picture("aGVsbG8=").err(),
+            Some(BrainFault::NotAPicture)
+        );
         assert_eq!(wire.picture("/9j/!!!").err(), Some(BrainFault::NotAPicture));
         assert!(!wire.grown(REOPEN_AT));
         assert!(wire.grown(REOPEN_AT + 1));
@@ -717,17 +792,25 @@ mod tests {
 
     #[test]
     fn prices_and_addresses_take_only_what_they_know() {
-        assert_eq!(Region::parse(" ap-southeast-1 "), Some(Region::ApSoutheast1));
+        assert_eq!(
+            Region::parse(" ap-southeast-1 "),
+            Some(Region::ApSoutheast1)
+        );
         assert_eq!(Region::parse("us-east-1"), None);
         let spoken = json!({"input_tokens": 100, "input_tokens_details": {"audio_tokens": 40}, "output_tokens": 0,
                             "output_tokens_details": {"audio_tokens": 0}});
         let expected = (60.0 * 0.23 + 40.0 * 0.93) / 1e6;
         assert!((qwen_price(&spoken, Region::ApSoutheast1).unwrap() - expected).abs() < 1e-12);
-        assert_eq!(qwen_price(&json!({"input_tokens": 1}), Region::CnBeijing), None);
+        assert_eq!(
+            qwen_price(&json!({"input_tokens": 1}), Region::CnBeijing),
+            None
+        );
         let url = endpoint(Region::CnBeijing, "ws-1a").unwrap();
         assert_eq!(
             url,
-            format!("wss://ws-1a.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model={QWEN_MODEL}")
+            format!(
+                "wss://ws-1a.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model={QWEN_MODEL}"
+            )
         );
         let long = "a".repeat(64);
         for bad in ["", "a", "-ab", "ab-", "Ab", "a.b", "a/b", long.as_str()] {

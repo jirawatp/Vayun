@@ -1,7 +1,25 @@
 # Build the Windows executable with anonymous Rust source locations.
 # The installer also stages its runtime. The portable Demo has a separate entry point.
-param([switch]$WithRuntime, [switch]$NativeDrive)
+# Under the Windows guard, choose a fresh native package and reviewed inputs:
+# -NativeRuntime -Name native-runtime-123 -DepsName native-deps-01 [-BuildInputs]
+[CmdletBinding(DefaultParameterSetName = 'Compatibility', PositionalBinding = $false)]
+param(
+    [Parameter(ParameterSetName = 'Compatibility')][switch]$WithRuntime,
+    [Parameter(ParameterSetName = 'Compatibility')][switch]$NativeDrive,
+    [Parameter(ParameterSetName = 'Native')][switch]$NativeRuntime,
+    [Parameter(ParameterSetName = 'Native')][string]$Name,
+    [Parameter(ParameterSetName = 'Native')][string]$DepsName,
+    [Parameter(ParameterSetName = 'Native')][switch]$BuildInputs
+)
 $ErrorActionPreference = "Stop"
+if ($PSCmdlet.ParameterSetName -eq 'Native') {
+    . "$PSScriptRoot\windows-native-entry.ps1"
+    $StageArgs = Get-VayunNativeStageArgs -NativeRuntime:$NativeRuntime -Name $Name -DepsName $DepsName
+    & "$PSScriptRoot\build-windows-native-runtime.ps1" @StageArgs -BuildInputs:$BuildInputs
+    return
+}
+
+# Compatibility build.
 $Root = Split-Path -Parent $PSScriptRoot
 . "$PSScriptRoot\windows-rustflags.ps1"
 . "$PSScriptRoot\windows-artifact.ps1"

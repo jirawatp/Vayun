@@ -339,7 +339,7 @@ impl Agent {
                         || config.args.iter().any(|a| matches!(
                             a.as_str(),
                             "--local-preview" | "--local-visual" | "--local-dry" | "--local-act"
-                                | "--policy-image" | "--cloud-bar" | "--private-visual"
+                                | "--policy-image" | "--cloud-bar" | "--realtime-bar" | "--private-visual"
                         ))
                     {
                         Worker::UiLocal(config)

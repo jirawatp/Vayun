@@ -42,8 +42,12 @@ pub(super) struct CaptureScope {
 
 impl CaptureScope {
     pub(super) fn new(approved: Instant, revoked: Arc<AtomicBool>, window: &Foreground) -> Result<Arc<Self>> {
+        Self::until(approved + super::stream::WINDOW, revoked, window)
+    }
+
+    fn until(until: Instant, revoked: Arc<AtomicBool>, window: &Foreground) -> Result<Arc<Self>> {
         let scope = Arc::new(Self {
-            until: approved + super::stream::WINDOW,
+            until,
             revoked,
             tick: super::super::input_monitor::observed_tick().ok_or(BLOCKED)?,
             window: window.clone(),
@@ -110,6 +114,9 @@ enum Access {
     Background,
     Directed,
     ForegroundRead,
+    // A separate, single-use foreground connection. All reads still need
+    // the exact-window permission and only a consuming call may dispatch.
+    LocatorClick,
     Foreground,
 }
 
@@ -120,7 +127,11 @@ impl Access {
     }
 
     fn pinned_capture(self) -> bool {
-        self.window_only() || self == Self::ForegroundRead
+        self.window_only() || matches!(self, Self::ForegroundRead | Self::LocatorClick)
+    }
+
+    fn allows_input(self) -> bool {
+        matches!(self, Self::Foreground | Self::LocatorClick)
     }
 
     fn accepts(self, hello: &Value) -> bool {
@@ -133,7 +144,7 @@ impl Access {
                 .all(|name| capabilities.iter().any(|v| v.as_str() == Some(*name)))
         };
         hello["platform"] == "windows"
-            && hello["globalInputAllowed"] == (self == Self::Foreground)
+            && hello["globalInputAllowed"] == self.allows_input()
             && supports(&["cancel", "requestDedup", "nativeOperations"])
             && (self == Self::Metadata
                 || supports(&["nativeWindowCatalogue", "nativeWindowTitleSelection", "nativeCapture"]))
@@ -141,17 +152,76 @@ impl Access {
             && (self != Self::Directed
                 || (supports(&["nativeDirectedFallbackV1", "nativeDispatchEvidenceV1"])
                     && directed::contract(hello).is_some()))
-            && (self != Self::Foreground
+            && (!self.allows_input()
                 || supports(&[
                     "nativeGlobalWindowClickV1",
                     "nativeGlobalInputIntentsV1",
                     "nativeGlobalInput:click",
+                ]))
+            && (self != Self::Foreground
+                || supports(&[
                     "nativeGlobalInput:scroll",
                     "nativeGlobalInput:drag",
                     "nativeGlobalInput:insert",
                     "nativeGlobalInput:key",
                 ]))
     }
+}
+
+// Outside an exact foreground capture scope, the connection can negotiate
+// once, then only the consuming click_once() call can issue write packets.
+fn locator_write_permits(session: &str, approved: bool, method: &str, params: &Value) -> bool {
+    if method == "hello" {
+        return !approved && session.is_empty() && params == &json!({"globalInputAllowed":true});
+    }
+    if !approved || session.is_empty() {
+        return false;
+    }
+    let global = json!({"session":session,"global":true});
+    match method {
+        "begin" => {
+            params.as_object().is_some_and(|obj| obj.len() == 3)
+                && params["mode"] == "write"
+                && params["target"] == global
+                && single_left(&params["intent"], session)
+        }
+        "execute" => {
+            params.as_object().is_some_and(|obj| obj.len() == 3)
+                && token(&params["operation"]).is_ok()
+                && params["step"] == 1
+                && params["command"]
+                    == json!({"kind":"global_input","primitiveId":"global",
+                    "target":global,"foreground":false})
+        }
+        "finish" => params.as_object().is_some_and(|obj| obj.len() == 1) && token(&params["operation"]).is_ok(),
+        _ => false,
+    }
+}
+
+fn single_left(intent: &Value, session: &str) -> bool {
+    let params = &intent["parameters"];
+    let window = &params["windowPoint"];
+    let target = &window["target"];
+    let point = &window["point"];
+    let fields = |v: &Value, n: usize| v.as_object().is_some_and(|obj| obj.len() == n);
+    !session.is_empty()
+        && fields(intent, 3)
+        && intent["globalInput"] == true
+        && intent["kind"] == "click"
+        && fields(params, 3)
+        && params["button"] == "left"
+        && params["count"].as_u64() == Some(1)
+        && fields(window, 2)
+        && fields(target, 6)
+        && target["session"] == session
+        && target.get("node").is_some_and(Value::is_null)
+        && ["instance", "rootWindow", "surface", "capture"]
+            .iter()
+            .all(|field| token(&target[*field]).is_ok())
+        && fields(point, 2)
+        && ["x", "y"]
+            .iter()
+            .all(|axis| point[*axis].as_u64().is_some_and(|n| n < u64::from(MAX_DIMENSION)))
 }
 
 // Reuse the exact-window read allowlist. Additionally require the active
@@ -369,6 +439,39 @@ impl Driver {
         Self::connect(exe, cancelled, true)
     }
 
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn start_locator(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
+        Self::connect_until(exe, cancelled, Access::LocatorClick, None)
+    }
+
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn locator_sample(
+        &mut self,
+        window: &Foreground,
+        app: &str,
+        previous: Option<&Value>,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<(Value, Frame)> {
+        if self.access != Access::LocatorClick || self.scope.is_some() || self.until.is_some() {
+            return Err(INVALID);
+        }
+        let until = deadline.min(Instant::now() + super::stream::WINDOW);
+        let scope = CaptureScope::until(until, cancel.clone(), window)?;
+        self.scoped(Some(scope.clone()), |driver| {
+            scope.verify()?;
+            let binding = driver.resolve(window, Some(app), true, cancel)?;
+            if previous.is_some_and(|prior| prior != &binding) {
+                return Err(BLOCKED);
+            }
+            scope.verify()?;
+            let frame = driver.capture_bound(&binding, cancel)?;
+            scope.verify()?;
+            window.check_geometry(&frame.image)?;
+            Ok((binding, frame))
+        })
+    }
+
     // Keep the connection local to this call. There is exactly one pull,
     // no stream or input lease, and no retry via a normal foreground driver.
     #[cfg(feature = "native-runtime")]
@@ -468,7 +571,7 @@ impl Driver {
         };
         let hello = driver.call(
             "hello",
-            json!({"globalInputAllowed":access == Access::Foreground}),
+            json!({"globalInputAllowed":access.allows_input()}),
             None,
             cancelled,
         )?;
@@ -573,7 +676,13 @@ impl Driver {
         if self.access == Access::Background && !background::permits(method, &params) {
             return Err(INVALID);
         }
-        if self.access == Access::ForegroundRead {
+        if self.access == Access::LocatorClick
+            && self.scope.is_none()
+            && !locator_write_permits(&self.session, self.until.is_some(), method, &params)
+        {
+            return Err(INVALID);
+        }
+        if self.access == Access::ForegroundRead || (self.access == Access::LocatorClick && self.scope.is_some()) {
             let pin = self
                 .scope
                 .as_ref()
@@ -590,7 +699,10 @@ impl Driver {
         if !matches!(
             (self.access, &guard),
             (_, None)
-                | (Access::Foreground, Some(WriteGuard::Foreground(_)))
+                | (
+                    Access::Foreground | Access::LocatorClick,
+                    Some(WriteGuard::Foreground(_))
+                )
                 | (Access::Directed, Some(WriteGuard::Directed(_)))
         ) {
             return Err(INVALID);
@@ -617,7 +729,7 @@ impl Driver {
         } else {
             None
         };
-        let capture = if method == "capture" || self.access == Access::ForegroundRead {
+        let capture = if method == "capture" || matches!(self.access, Access::ForegroundRead | Access::LocatorClick) {
             self.scope.clone()
         } else {
             None
@@ -774,7 +886,7 @@ impl Driver {
         {
             return Err(INVALID);
         }
-        if self.access == Access::ForegroundRead {
+        if matches!(self.access, Access::ForegroundRead | Access::LocatorClick) {
             if !private
                 || !app.is_some_and(super::super::private_drive::valid_name)
                 || self.scope.as_ref().is_none_or(|s| &s.window != window)
@@ -810,7 +922,9 @@ impl Driver {
         if private && !super::protocol::complete(&catalogue) {
             return Err(super::super::private_drive::REFUSAL);
         }
-        if self.access == Access::ForegroundRead && !native_foreground_rows(&exact, &catalogue, &window.title) {
+        if matches!(self.access, Access::ForegroundRead | Access::LocatorClick)
+            && !native_foreground_rows(&exact, &catalogue, &window.title)
+        {
             return Err(INVALID);
         }
         binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)
@@ -842,10 +956,34 @@ impl Driver {
         Image::unpack(pixels, target)
     }
 
-    pub(super) fn dispatch(&mut self, intent: Value, mut guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn click_once(
+        mut self,
+        intent: Value,
+        guard: Guard,
+        cancel: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<()> {
+        if self.access != Access::LocatorClick
+            || self.scope.is_some()
+            || self.until.is_some()
+            || Instant::now() >= deadline
+            || !single_left(&intent, &self.session)
+        {
+            return Err(INVALID);
+        }
+        self.until = Some(deadline);
+        self.dispatch_checked(intent, guard, cancel)
+    }
+
+    pub(super) fn dispatch(&mut self, intent: Value, guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
         if self.access != Access::Foreground {
             return Err(INVALID);
         }
+        self.dispatch_checked(intent, guard, cancel)
+    }
+
+    fn dispatch_checked(&mut self, intent: Value, mut guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
         guard.bind_intent(&intent)?;
         guard.check()?;
         let pointer = matches!(intent["kind"].as_str(), Some("click" | "scroll" | "drag"));
@@ -879,6 +1017,40 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn locator_click_only_allows_a_single_window_bound_left_button() {
+        let intent = json!({"globalInput":true,"kind":"click","parameters":{"button":"left","count":1,
+            "windowPoint":{"target":{"session":"s","instance":"i","rootWindow":"w","surface":"a",
+              "node":null,"capture":"c"},"point":{"x":7,"y":8}}}});
+        assert!(single_left(&intent, "s"));
+        assert!(!single_left(&intent, "other"));
+        let target = json!({"session":"s","global":true});
+        let begin = json!({"mode":"write","target":target,"intent":intent});
+        let execute = json!({"operation":"op","step":1,"command":{
+            "kind":"global_input","primitiveId":"global","target":target,"foreground":false}});
+        for (method, packet) in [("begin", &begin), ("execute", &execute)] {
+            assert!(!locator_write_permits("s", false, method, packet));
+            assert!(!locator_write_permits("other", true, method, packet));
+            assert!(locator_write_permits("s", true, method, packet));
+        }
+        let mut altered = execute;
+        altered["command"]["foreground"] = json!(true);
+        assert!(!locator_write_permits("s", true, "execute", &altered));
+        assert!(!locator_write_permits("s", true, "capture", &begin));
+        for (path, value) in [
+            ("/kind", json!("drag")),
+            ("/parameters/count", json!(2)),
+            ("/parameters/button", json!("right")),
+            ("/parameters/windowPoint/target/capture", Value::Null),
+            ("/parameters/windowPoint/target/node", json!("node")),
+            ("/parameters/windowPoint/point/y", json!(-1)),
+        ] {
+            let mut invalid = intent.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(!single_left(&invalid, "s"));
+        }
+    }
 
     #[test]
     fn foreground_read_requires_native_capabilities_and_disallows_global_input() {

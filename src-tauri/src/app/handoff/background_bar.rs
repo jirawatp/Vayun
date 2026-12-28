@@ -23,20 +23,27 @@ pub(super) fn select(
         bar_flag(
             std::env::var_os("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
             std::env::var_os("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").as_deref(),
+            std::env::var_os("VAYUN_BACKGROUND_MULTI_EDIT").as_deref(),
         ),
     )
 }
 
 // Separate local opt-in. The MCP editor flag is deliberately not read
 // here and a request cannot provide a profile or elevate its capabilities.
-fn bar_flag(gestures: Option<&std::ffi::OsStr>, editor: Option<&std::ffi::OsStr>) -> &'static str {
+fn bar_flag(
+    gestures: Option<&std::ffi::OsStr>,
+    editor: Option<&std::ffi::OsStr>,
+    multi: Option<&std::ffi::OsStr>,
+) -> &'static str {
     let on = Some(std::ffi::OsStr::new("1"));
     if gestures != on {
         background_drive::BAR
-    } else if editor == on {
-        background_drive::EDITOR_BAR
-    } else {
+    } else if editor != on {
         background_drive::GESTURE_BAR
+    } else if multi == on {
+        background_drive::MULTI_EDITOR_BAR
+    } else {
+        background_drive::EDITOR_BAR
     }
 }
 
@@ -117,7 +124,7 @@ mod tests {
             None,
             false,
             false,
-            bar_flag(None, None),
+            bar_flag(None, None, None),
         )
     }
 
@@ -131,10 +138,13 @@ mod tests {
             Some(OsStr::new("true")),
             Some(OsStr::new("1 ")),
         ] {
-            assert_eq!(bar_flag(bad, on), background_drive::BAR);
-            assert_eq!(bar_flag(on, bad), background_drive::GESTURE_BAR);
+            assert_eq!(bar_flag(bad, on, None), background_drive::BAR);
+            assert_eq!(bar_flag(on, bad, None), background_drive::GESTURE_BAR);
+            assert_eq!(bar_flag(bad, on, on), background_drive::BAR);
+            assert_eq!(bar_flag(on, bad, on), background_drive::GESTURE_BAR);
+            assert_eq!(bar_flag(on, on, bad), background_drive::EDITOR_BAR);
         }
-        let flag = bar_flag(on, on);
+        let flag = bar_flag(on, on, None);
         assert_eq!(flag, background_drive::EDITOR_BAR);
         let choose = |settings: &Settings, request: &Value| {
             select_with(Path::new(""), settings, request, None, false, false, flag)
@@ -146,7 +156,15 @@ mod tests {
         assert!(!background_drive::requested(&launch));
         assert!(native_agent::follow_up_model(&launch).is_none());
         assert!(!native_agent::supports_cloud(&launch));
-        for key in ["editor", "gestures", "args", "api_key", "local_preview", "steer"] {
+        for key in [
+            "editor",
+            "multi_edit",
+            "gestures",
+            "args",
+            "api_key",
+            "local_preview",
+            "steer",
+        ] {
             let mut forged = start();
             forged[key] = json!(true);
             assert!(choose(&settings, &forged).is_none());
@@ -178,6 +196,37 @@ mod tests {
     }
 
     #[test]
+    fn multiple_edits_still_require_the_direct_bar_profile_and_a_fresh_typed_request() {
+        let on = Some(std::ffi::OsStr::new("1"));
+        let flag = bar_flag(on, on, on);
+        assert_eq!(flag, background_drive::MULTI_EDITOR_BAR);
+        let mut settings = profile();
+        settings.language = Language::Thai;
+        let mut request = start();
+        request["language"] = json!("th");
+        let choose = |s: &Settings, msg: &Value| select_with(Path::new(""), s, msg, None, false, false, flag);
+        let launch = choose(&settings, &request).unwrap();
+        assert_eq!(
+            launch.args,
+            [
+                "--native-agent",
+                "--background-visual-multi-editor",
+                "--reply-language=th"
+            ]
+        );
+        assert!(background_drive::bar(&launch) && !background_drive::handoff(&launch));
+        assert!(native_agent::follow_up_model(&launch).is_none());
+        assert!(!native_agent::supports_cloud(&launch));
+        for key in ["multi_edit", "args", "previous_request", "steer", "api_key"] {
+            let mut forged = request.clone();
+            forged[key] = json!(true);
+            assert!(choose(&settings, &forged).is_none());
+        }
+        settings.pause_on_input = false;
+        assert!(choose(&settings, &request).is_none());
+    }
+
+    #[test]
     fn background_gestures_require_the_explicit_setting_and_valid_direct_request() {
         let select = |s: &Settings, request: &Value, flag: &str| {
             select_with(
@@ -187,7 +236,7 @@ mod tests {
                 None,
                 false,
                 false,
-                bar_flag(Some(flag.as_ref()), None),
+                bar_flag(Some(flag.as_ref()), None, None),
             )
         };
         let mut settings = profile();

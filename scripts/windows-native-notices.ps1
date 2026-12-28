@@ -39,7 +39,7 @@ function Resolve-VayunNoticeChild([string]$Folder, [string]$Relative) {
     return $Current
 }
 
-function Get-VayunCargoNoticeMetadata([string]$Root) {
+function Get-VayunCargoNoticeMetadata([string]$Root, [switch]$NativeRuntime) {
     # Read UTF-8 directly, independent of the console code page. The working
     # directory is separate from the constant command line, even with spaces.
     $Process = [Diagnostics.Process]::new()
@@ -47,6 +47,11 @@ function Get-VayunCargoNoticeMetadata([string]$Root) {
         $Process.StartInfo.FileName = (Get-Command -Name cargo.exe -CommandType Application -ErrorAction Stop).Source
         $Process.StartInfo.WorkingDirectory = $Root
         $Process.StartInfo.Arguments = 'metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml'
+        if ($NativeRuntime) {
+            # Include optional desktop dependencies and the standalone launcher
+            # in one offline graph. The portable Demo keeps its original graph.
+            $Process.StartInfo.Arguments += ' --features native-runtime,tauri/custom-protocol,mcp-launcher'
+        }
         $Process.StartInfo.UseShellExecute = $false
         $Process.StartInfo.CreateNoWindow = $true
         $Process.StartInfo.RedirectStandardOutput = $true
@@ -98,10 +103,10 @@ function New-VayunNoticePackage($Manifest, [string]$Folder, $Authors, $Overrides
     }
 }
 
-function Get-VayunRustNoticePackages([string]$Root, $Overrides) {
+function Get-VayunRustNoticePackages([string]$Root, $Overrides, [switch]$NativeRuntime) {
     $Manifest = Resolve-VayunNoticeChild $Root 'src-tauri/Cargo.toml'
     [void](Resolve-VayunNoticeChild $Root 'src-tauri/Cargo.lock')
-    $Metadata = Get-VayunCargoNoticeMetadata $Root
+    $Metadata = Get-VayunCargoNoticeMetadata $Root -NativeRuntime:$NativeRuntime
     $Packages = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     $Nodes = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($Package in $Metadata['packages']) { $Packages.Add($Package['id'], $Package) }
@@ -112,7 +117,15 @@ function Get-VayunRustNoticePackages([string]$Root, $Overrides) {
     $Pending = [Collections.Generic.Stack[string]]::new()
     $Found = $false
     foreach ($Member in $Members) {
-        if ($Packages.ContainsKey($Member) -and $Packages[$Member]['manifest_path'] -eq $Manifest) { $Found = $true }
+        if ($Packages.ContainsKey($Member) -and $Packages[$Member]['manifest_path'] -eq $Manifest) {
+            $Found = $true
+            if ($NativeRuntime) {
+                $Features = $Nodes[$Member]['features']
+                if ('native-runtime' -cnotin $Features -or 'native-drive' -cnotin $Features -or 'mcp-launcher' -cnotin $Features) {
+                    throw 'Missing native runtime features in the Cargo notice graph.'
+                }
+            }
+        }
         $Pending.Push($Member)
     }
     if (!$Found) { throw 'Cargo metadata does not describe the desktop manifest.' }
@@ -336,10 +349,11 @@ function Write-VayunNativeNotices {
     $Adapted = ConvertFrom-VayunNoticeJson (Read-VayunNoticeText (Resolve-VayunNoticeChild $Root 'scripts/adapted-code.json'))
     if ($Overrides['cargo'] -isnot [Collections.IDictionary] -or $Overrides['npm'] -isnot [Collections.IDictionary] -or
         $Adapted -isnot [array]) { throw 'Invalid licence overrides or adapted-code manifest.' }
-    $Crates = @(Get-VayunRustNoticePackages $Root $Overrides['cargo'])
+    $ForRuntime = $PSBoundParameters.ContainsKey('RuntimeAssets')
+    $Crates = @(Get-VayunRustNoticePackages $Root $Overrides['cargo'] -NativeRuntime:$ForRuntime)
     $Npm = @(Get-VayunNodeNoticePackages $Root $Overrides['npm'])
     $LibraryText = ''
-    if ($PSBoundParameters.ContainsKey('RuntimeAssets')) {
+    if ($ForRuntime) {
         . (Join-Path $PSScriptRoot 'windows-native-library-notices.ps1')
         $LibraryText = Get-VayunNativeLibraryNotices $Root $RuntimeAssets $Crates $Adapted
     }

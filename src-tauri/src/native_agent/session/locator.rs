@@ -1,11 +1,13 @@
-//! Explicit, read-only local lookup. Both approvals precede the capture, so
-//! there is no pending screenshot, reusable observation or planner history.
+//! The planner and /locate have a terminal, read-only search. A separate
+//! typed-only worker can instead request one verified foreground click.
+mod click;
 use super::*;
 use crate::native_agent::locator::{self as local, Request};
 
 pub(super) enum Stage {
     Process(Request),
     Capture(Request),
+    Single(click::Step),
 }
 
 #[cfg(test)]
@@ -13,11 +15,18 @@ pub(super) type Fixture = fn(&Request, &AtomicBool) -> Result<String, &'static s
 
 impl<F: Fn(String)> Engine<F> {
     fn locator_origin(&self) -> bool {
-        self.local_visual_bar() && (self.planner_locator || self.invocation.args.len() == 2)
+        self.local_visual_bar()
+            && if self.locator_click {
+                !self.planner_locator
+                    && self.invocation.args == ["--native-agent", "--local-visual"]
+                    && self.click_enabled()
+            } else {
+                self.planner_locator || self.invocation.args.len() == 2
+            }
     }
 
     pub(super) fn can_offer_lookup(&self, task: &Task) -> bool {
-        self.planner_locator && self.initial_visual_task(task)
+        !self.locator_click && self.planner_locator && self.initial_visual_task(task)
     }
 
     pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request) -> bool {
@@ -27,6 +36,7 @@ impl<F: Fn(String)> Engine<F> {
         };
         let deadline = planner.deadline();
         if !self.can_offer_lookup(task)
+            || query.click()
             || !input_monitor::armed()
             || Instant::now() >= deadline
             || self.scrubber.text(&query.app) != query.app
@@ -53,7 +63,7 @@ impl<F: Fn(String)> Engine<F> {
     fn locator_request(&self, goal: &str) -> Option<Request> {
         #[cfg(test)]
         if self.locator_fixture.is_some() {
-            return local::parse(goal);
+            return local::typed(goal, self.locator_click);
         }
         local::request(goal)
     }
@@ -66,7 +76,8 @@ impl<F: Fn(String)> Engine<F> {
             .as_str()
             .filter(|_| self.locator_origin() && super::super::visual_start(msg) && !interrupted(cancelled))
             .filter(|goal| self.scrubber.text(goal) == *goal)
-            .and_then(|goal| self.locator_request(goal));
+            .and_then(|goal| self.locator_request(goal))
+            .filter(|request| request.click() == self.locator_click);
         let Some(request) = request else {
             self.close_policy();
             self.end(&mut task, RESTRICTED);
@@ -75,6 +86,18 @@ impl<F: Fn(String)> Engine<F> {
         self.desktop = None;
         self.mode = "act".into();
         self.simple(&task, "thinking");
+        if request.click() {
+            let question = format!(
+                "Allow GUI-Actor on this PC to look for “{}” in {} for one possible left click? \
+                 No network. You must separately approve the image, verification and exact click.",
+                request.description, request.app
+            );
+            let stage = Stage::Single(click::Step::Process(request));
+            if self.confirmation(&mut task, Approval::Locator(stage), question) {
+                self.task = Some(task);
+            }
+            return;
+        }
         let question = format!(
             "Allow GUI-Actor on this PC to search one image of {} for the description you entered? \
              The image needs separate approval. No network, typing or clicks.",
@@ -137,6 +160,7 @@ impl<F: Fn(String)> Engine<F> {
         if msg["dir"] != "command"
             || msg["allow"] != true
             || msg.as_object().is_none_or(|obj| obj.len() != 5)
+            || matches!(stage, Stage::Single(_)) != self.locator_click
             || Instant::now() >= deadline
         {
             self.simple(&task, "stopped");
@@ -144,6 +168,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         self.simple(&task, "thinking");
         match stage {
+            Stage::Single(step) => self.click_command(task, step, issued, deadline, cancelled),
             Stage::Process(request) => {
                 let question = format!(
                     "Capture one foreground window of {} now for the approved local GUI-Actor search? \
@@ -206,6 +231,12 @@ mod tests {
     fn start() -> Value {
         json!({"dir":"command","type":"start","task":"one","mode":"act",
             "text":QUERY,"ui":["confirm_picture"]})
+    }
+
+    fn click_start() -> Value {
+        let mut command = start();
+        command["text"] = json!("/locate-click Notes | Save as");
+        command
     }
 
     struct Check {
@@ -280,12 +311,148 @@ mod tests {
             check
         }
 
+        fn click_waiting(answers: usize) -> Self {
+            let mut check = Self::new();
+            check.engine.locator_click = true;
+            check.send(click_start());
+            for _ in 0..answers {
+                check.send(check.answer());
+            }
+            check
+        }
+
         fn closed(&self) {
             assert!(self.engine.task.is_none() && self.engine.desktop.is_none());
             assert!(matches!(
                 self.events.borrow().last().unwrap()["type"].as_str(),
                 Some("failed" | "stopped")
             ));
+        }
+    }
+
+    #[test]
+    fn one_typed_click_consumes_four_distinct_private_approvals() {
+        let mut check = Check::click_waiting(0);
+        let issued = check.engine.task.as_ref().unwrap().waiting.as_ref().unwrap().issued;
+        let mut seen = Vec::new();
+        for text in ["GUI-Actor", "mouse-enabled", "verify the image", "one left click"] {
+            let answer = check.answer();
+            let prompt = check.events.borrow().last().unwrap().clone();
+            assert!(prompt["question"].as_str().unwrap().contains(text));
+            if seen.len() >= 2 {
+                assert!(prompt["question"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Notes at image (7, 8), screen (107, 208)"));
+            }
+            assert_eq!(
+                check.engine.task.as_ref().unwrap().waiting.as_ref().unwrap().issued,
+                issued
+            );
+            assert!(!seen.contains(&answer));
+            if seen.len() == 3 {
+                assert!(check.engine.approval_timeout().unwrap() <= std::time::Duration::from_secs(15));
+                for stale in &seen {
+                    check.send(stale.clone());
+                }
+                let mut foreign = answer.clone();
+                foreign["task"] = json!("unrelated");
+                check.send(foreign);
+                assert_eq!(check.answer(), answer);
+            }
+            check.send(answer.clone());
+            seen.push(answer);
+        }
+        assert!(check.engine.task.is_none());
+        let count = check.events.borrow().len();
+        for answer in seen {
+            check.send(answer);
+        }
+        let events = check.events.borrow();
+        assert_eq!(events.len(), count);
+        assert_eq!(events.last().unwrap()["type"], "done");
+        assert_eq!(events.last().unwrap()["steps"], 1);
+        assert_eq!(events.iter().filter(|e| e["type"] == "confirm").count(), 4);
+    }
+
+    #[test]
+    fn click_denial_expiry_controls_and_changed_origin_destroy_the_only_candidate() {
+        for stage in 0..4 {
+            let mut check = Check::click_waiting(stage);
+            let stale = check.answer();
+            let mut no = stale.clone();
+            no["allow"] = json!(false);
+            check.send(no);
+            check.closed();
+            check.send(stale);
+            check.closed();
+        }
+        for reason in [
+            "position", "cancel", "pause", "stop", "private", "voice", "monitor", "expiry", "origin",
+        ] {
+            let mut check = Check::click_waiting(3);
+            let last = check.answer();
+            match reason {
+                "position" => {
+                    let mut forged = last.clone();
+                    forged["x"] = json!(7);
+                    check.send(forged);
+                }
+                "cancel" => {
+                    check.token.store(true, Ordering::Release);
+                    check.send(last.clone());
+                }
+                "private" => check.send(json!({"dir":"command","type":"private_mode","on":true})),
+                "voice" => check.send(json!({"dir":"command","type":"set_live_voice","on":true})),
+                "monitor" => check.engine.accept(last.clone(), &check.token),
+                "expiry" => {
+                    let Route::Locator(Some(limit)) = check.engine.task.as_ref().unwrap().route else {
+                        panic!("missing verification deadline")
+                    };
+                    check.engine.expire_approval(limit);
+                }
+                "origin" => {
+                    check.engine.locator_click = false;
+                    check.send(last.clone());
+                }
+                kind => check.send(json!({"dir":"command","type":kind,"task":"one"})),
+            }
+            check.closed();
+            check.send(last);
+            check.closed();
+        }
+    }
+
+    #[test]
+    fn click_needs_its_own_typed_worker_without_a_planner_or_extra_fields() {
+        for profile in [
+            "plain",
+            "planner",
+            "mixed",
+            "private",
+            "remote",
+            "background",
+            "voice",
+            "read",
+            "extra",
+        ] {
+            let mut check = Check::new();
+            let mut command = click_start();
+            let engine = &mut check.engine;
+            engine.locator_click = !matches!(profile, "plain" | "planner");
+            match profile {
+                "planner" | "mixed" => engine.planner_locator = true,
+                "private" => engine.private = true,
+                "remote" => engine.local_bar = None,
+                "background" => command["background"] = json!(true),
+                "voice" => command["voice"] = json!(true),
+                "read" => command = start(),
+                "extra" => engine.invocation.args.push("--no-pause-on-input".into()),
+                _ => {}
+            }
+            check.send(command);
+            check.closed();
+            assert_eq!(check.events.borrow().len(), 1);
         }
     }
 

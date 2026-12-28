@@ -54,6 +54,19 @@ completion within the 240-second search deadline remain unverified.
   with search results and continuous `watch_and_click` still require the
   compatibility implementation.
 
+### Single verified click in the native Windows build
+
+With all the same local Act requirements, add
+`VAYUN_NATIVE_LOCATOR_CLICK=1` and type `/locate-click Notes | Save as`
+for a single left click. Approve local processing, the mouse-capable
+driver and first capture, a verification capture, then the displayed
+image and screen coordinates. The final approval includes one more
+capture immediately before the click. The point expires 15 seconds
+after verification starts. A changed image, even a blinking caret,
+can stop this attempt. There is no retry. The ordinary model, MCP,
+voice and follow-ups cannot request this click. The installed
+compatibility version does not implement this command.
+
 ## Compatibility runtime
 
 The agent (v2, the default) can find a described target ("the third star") in an

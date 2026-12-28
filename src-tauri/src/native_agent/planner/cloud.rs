@@ -139,25 +139,30 @@ impl Route {
             decode(bytes)
         }
         .ok_or(INVALID)?;
-        // Check after decoding both JSON layers, including escaped characters.
-        // The action schema allows only scalar fields.
-        let echo = match &turn {
-            #[cfg(all(windows, feature = "native-runtime"))]
-            Turn::Locate(_) => return Err(INVALID),
-            Turn::GuidePlan(_) | Turn::DryPlan(_) | Turn::Batch(_) | Turn::Waiting => return Err(INVALID),
-            Turn::Done(text) => text.contains(protected),
-            Turn::Action(data) => data
-                .as_object()
-                .ok_or(INVALID)?
-                .values()
-                .filter_map(Value::as_str)
-                .any(|text| text.contains(protected)),
-        };
-        if echo {
-            return Err(INVALID);
-        }
-        Ok(turn)
+        protected_turn(turn, protected)
     }
+}
+
+// All cloud transports must check the decoded fields, including escapes.
+pub(super) fn protected_turn(turn: Turn, protected: &str) -> Result<Turn, &'static str> {
+    // Check after decoding both JSON layers, including escaped characters.
+    // The action schema allows only scalar fields.
+    let echo = match &turn {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        Turn::Locate(_) => return Err(INVALID),
+        Turn::GuidePlan(_) | Turn::DryPlan(_) | Turn::Batch(_) | Turn::Waiting => return Err(INVALID),
+        Turn::Done(text) => text.contains(protected),
+        Turn::Action(data) => data
+            .as_object()
+            .ok_or(INVALID)?
+            .values()
+            .filter_map(Value::as_str)
+            .any(|text| text.contains(protected)),
+    };
+    if echo {
+        return Err(INVALID);
+    }
+    Ok(turn)
 }
 
 fn anthropic(bytes: &[u8]) -> Option<Turn> {

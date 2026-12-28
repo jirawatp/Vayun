@@ -39,6 +39,16 @@ cover local Agent editing, separate origins and diagnostic timings.
 Installation remains on hold. Complete the Python migration before
 tuning performance across the full application.
 
+Both Windows build entry points now accept `-NativeRuntime -Name native-runtime-12
+-DepsName native-deps-01` in PowerShell 7. Substitute an unused stage number
+and the reviewed local dependency set. The app script stages the desktop.
+The EXE script stages and bundles an isolated QA installer. Give it
+`-FromStage` to verify and use a previous stage instead. `-BuildInputs`
+refreshes frontend, MCP, screen-stream and native library outputs offline
+before staging. It cannot accompany `-FromStage`. These routes reject
+`-Install`, compatibility options, mismatched versions and invalid stage
+names. See the [offline checks](../qa/windows-runtime/migration-11.md).
+
 The development checkout now includes a [Rust Windows job runner](../native/guard/README.md).
 Each invocation limits a single process tree and checks resource headroom.
 After bootstrapping it, native checks and builds can run under the same
@@ -246,8 +256,9 @@ sequence for one window. The
 [checked subset](#checked-plans-on-the-windows-bar) of those plans.
 The isolated candidate also supports a checked `region_change` on foreground
 visual plans and the restricted background route below. Conditional local
-tools such as GUI-Actor locate and watch-and-click, other background input
-types and the full general agent loop still require other paths.
+tools now include an optional [single verified click](local-model.md#single-verified-click-in-the-native-windows-build).
+Continuous watch-and-click, other background input types and the full
+general agent loop still require other paths.
 
 Before switching that profile, check permission for every read and
 input, freshness of the target, interruption between steps, per-task
@@ -276,10 +287,26 @@ and verify Handoff separately.
 
 The isolated Windows library re-exports the independent `vayun-realtime` crate's
 [realtime state machines](../native/realtime/src/lib.rs).
-They construct request data and interpret incoming events. They do
-not open a socket, read credentials, activate a device or execute a
-tool. The feature has no new IPC entry point or setting. A library
-caller must own the transport, consent and task binding.
+The [connection owners](../native/realtime/src/connection.rs) run setup,
+check bounded text messages, process interruptions and account for reported
+usage. A [Windows transport](../src-tauri/src/native_voice/transport.rs)
+uses WinHTTP secure WebSockets with a bounded reader queue. At most three
+connecting or active sockets, including readers awaiting shutdown, can
+hold a slot. A slow synchronous Windows call may outlive cancellation.
+Each worker checks cancellation again before using a result.
+
+- A fresh typed foreground Act task can use the saved Qwen Omni task model
+  with pause on input enabled. Leave the visual override unset. No demo,
+  voice, early start, background input, Private mode, follow-up or MCP task
+  can select this worker. Only after local approval does the planner resolve
+  DashScope credentials and use the workspace in `DASHSCOPE_REGION` and
+  `DASHSCOPE_WORKSPACE_ID`. It sends text only and starts a fresh connection
+  for each proposal so the history stays within four recent steps.
+  This uses the ordinary JSON action parser, read checks, input monitor
+  and separate per-action approval. There are no provider tools.
+  The app shares one reported-usage budget across Qwen tasks until exit
+  (`VAYUN_BRAIN_CAP_USD`, default USD 3). An in-flight reply can overshoot
+  that limit, and an interrupted reply may lack a usage report.
 
 - [Voice](../native/realtime/src/voice.rs) handles
   manual speech turns, 16 to 24 kHz conversion, one optional picture
@@ -294,11 +321,12 @@ caller must own the transport, consent and task binding.
   response identifier and usable token counts. Missing or unparseable
   usage closes the conversation. Prices are snapshots from the compatibility
   worker. The caller must apply the same budget throughout the task.
-- [Offline coverage](../qa/windows-runtime/migration-10.md) does not
-  establish provider interoperability. The compatibility worker still
-  owns the connections, voice activity loop, decision and playback
-  lifecycle, action grouping, image resizing, session recovery and
-  additional providers. Do not remove it on the basis of these tests.
+- The [offline transport checks](../qa/windows-runtime/migration-11.md)
+  use synthetic frames. Live interoperability is unverified. OpenAI voice
+  has an explicit library constructor that checks consent and budget before
+  credential resolution. The compatibility worker still owns the desktop
+  cloud voice activity loop, task binding, playback, session recovery,
+  other providers and live planning profiles beyond the text route.
 
 ### Local speech on Windows
 
@@ -958,6 +986,7 @@ of the following values for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
 | --- | --- |
 | `gestures` | Left, right or double left click, anchored scroll or drag. |
 | `editor` | The same gestures and at most one edit of an already focused text box per task. |
+| `multi-editor` | The same gestures and up to three distinct edits with independent approvals and fresh images. |
 
 An absent or unrecognized value disables this path. Selecting Background
 on the bar is independent. The Drive and bar editor switches cannot grant
@@ -967,8 +996,8 @@ the route or authorize an action by sending a plan.
 
 The first approval names the local model and tells the person that the
 MCP client receives the summary. Every later image and input requires a
-fresh question inside Vayun. The same local verification and one-edit
-limits described below apply. Only the approved local model receives
+fresh question inside Vayun. The local verification and profile limits
+described below apply. Only the approved local model receives
 the task and approved images for planning. A new task cannot reuse the
 window binding or capture from another task. There is no stream, batch,
 voice, note, prior task or steering channel on this route. Changing the
@@ -987,7 +1016,14 @@ the Background bar and gesture settings above plus
 Conversely, that local setting never grants MCP access to an editor.
 The default Background bar still offers one left click at a time.
 
-The local model can propose **one edit per task** subject to the
+The local bar allows up to three edits only when the existing bar
+editor and `VAYUN_BACKGROUND_MULTI_EDIT=1` are both enabled. Handoff
+has its own `multi-editor` choice. These profiles reject repeated edits
+even after they leave the model history. Typed text must be part of the
+literal goal and key names must be canonical. A fresh approved image is
+required between edits. A revoked proposal ends further editing.
+
+The ordinary editor allows **one edit per task** subject to the
 same bounds and Windows checks as MCP. It must request an image first.
 The read prompt explains the local focus and masking checks. The
 edit gets a separate local prompt showing the proposed action and

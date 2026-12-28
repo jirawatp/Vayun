@@ -1,0 +1,240 @@
+//! One approved, text-only Qwen proposal. Open a fresh session for each
+//! turn so the server sees at most the history described on the card.
+//! It cannot acquire a microphone, image lease, tools or a desktop driver.
+use super::{
+    cloud, interrupted, proposal, Duration, Instant, Invocation, Request, Turn, INVALID, LIMIT, STOPPED, UNAVAILABLE,
+};
+use crate::realtime::{
+    brain::{Provider, Region, QWEN_MODEL},
+    connection::{BrainConnection, Cancel, Credential, Endpoint, Options, Transport, TransportFault},
+    wire::Budget,
+};
+use crate::{brain, keys, login_env, native_agent::reply, realtime_transport};
+use std::sync::{atomic::AtomicBool, Mutex};
+
+const CONFIGURE: &str = "Check the Qwen Omni key, region and workspace in the shell.";
+const CAPPED: &str = "The realtime task model has reached its spending limit.";
+
+// This worker has no Python bridge. Keep the cap for the whole native app,
+// independent of task replacement. Do not queue behind another paid request.
+static ACCOUNT: Mutex<Option<Budget>> = Mutex::new(None);
+
+pub(super) fn selected(launch: &Invocation) -> bool {
+    let [(p, provider), (m, model)] = launch.env.as_slice() else {
+        return false;
+    };
+    launch.program.as_os_str().is_empty()
+        && launch.args.get(1).is_some_and(|flag| flag == "--realtime-bar")
+        && reply::language(launch).is_some()
+        && p == "VAYUN_PROVIDER"
+        && provider == brain::Brain::QwenOmni.id()
+        && m == "VAYUN_MODEL"
+        && model == QWEN_MODEL
+}
+
+#[derive(Clone, Copy)]
+struct Window<'a> {
+    stop: &'a AtomicBool,
+    until: Instant,
+}
+
+impl Window<'_> {
+    fn check(self) -> Result<(), &'static str> {
+        if interrupted(self.stop) {
+            Err(STOPPED)
+        } else if Instant::now() >= self.until {
+            Err(LIMIT)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+// Clamp setup, polling, sending and the response to the same task deadline.
+// Poll the worker's token and the input monitor on the owning thread.
+struct Bound<'a, T>(Window<'a>, T);
+
+impl<T: Transport> Transport for Bound<'_, T> {
+    fn endpoint(&self) -> &Endpoint {
+        self.1.endpoint()
+    }
+
+    fn send(&mut self, text: &str, deadline: Instant) -> Result<(), TransportFault> {
+        self.0.check().map_err(|_| TransportFault::Closed)?;
+        self.1.send(text, deadline.min(self.0.until))
+    }
+
+    fn recv(&mut self, deadline: Instant) -> Result<Option<String>, TransportFault> {
+        self.0.check().map_err(|_| TransportFault::Closed)?;
+        self.1.recv(deadline.min(self.0.until))
+    }
+
+    fn close(&mut self) {
+        self.1.close();
+    }
+}
+
+pub(super) fn ask(body: Request, stop: &AtomicBool, timeout: Duration) -> Result<Turn, &'static str> {
+    let window = Window {
+        stop,
+        until: Instant::now() + timeout,
+    };
+    window.check()?;
+    let lookup = |name: &str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
+    let mut guard = ACCOUNT.try_lock().map_err(|_| UNAVAILABLE)?;
+    let budget = guard.get_or_insert_with(|| Budget::new(brain::cap(&lookup)));
+    if budget.exhausted() {
+        return Err(CAPPED);
+    }
+    let [key_var, region_var, workspace_var] = brain::NEEDS;
+    let region = lookup(region_var).as_deref().and_then(Region::parse).ok_or(CONFIGURE)?;
+    let endpoint = lookup(workspace_var)
+        .and_then(|name| Endpoint::qwen(region, &name))
+        .ok_or(CONFIGURE)?;
+    window.check()?;
+    let key = lookup(key_var).and_then(Credential::new).ok_or(CONFIGURE)?;
+    window.check()?;
+    let socket = realtime_transport::connect(&endpoint, &key, window.until, &|| interrupted(stop));
+    window.check()?;
+    let socket = socket.map_err(|_| UNAVAILABLE)?;
+    let result = exchange(body, window, region, socket, budget, key.secret());
+    window.check()?;
+    result
+}
+
+fn exchange(
+    body: Request,
+    window: Window<'_>,
+    region: Region,
+    socket: impl Transport,
+    budget: &mut Budget,
+    protected: &str,
+) -> Result<Turn, &'static str> {
+    if budget.exhausted() {
+        return Err(CAPPED);
+    }
+    window.check()?;
+    let Request::Json(body) = body else {
+        return Err(INVALID);
+    };
+    let messages = &body["messages"];
+    let instructions = messages[0]["content"].as_str().ok_or(INVALID)?;
+    let text = messages[1]["content"].as_str().ok_or(INVALID)?;
+    if body["model"] != QWEN_MODEL || instructions.contains(protected) || text.contains(protected) {
+        return Err(INVALID);
+    }
+    let mut options = Options::new(Cancel::default());
+    options.limits.max_frame = super::MAX_BODY;
+    options.limits.poll = Duration::from_millis(100);
+    let mut link = BrainConnection::open(
+        Bound(window, socket),
+        Provider::Qwen(region),
+        instructions,
+        &[],
+        options,
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    let result = link.text(text).and_then(|_| link.ask(budget));
+    link.stop();
+    window.check()?;
+    let reply = result.map_err(|_| UNAVAILABLE)?;
+    if !reply.calls.is_empty() {
+        return Err(INVALID);
+    }
+    // Run the exact same parser and secret checks as hosted chat. The
+    // planner still verifies read-before-input and the engine gates actions.
+    cloud::protected_turn(proposal(&reply.text).ok_or(INVALID)?, protected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_agent::planner::Conversation;
+    use std::{cell::RefCell, collections::VecDeque, sync::atomic::Ordering};
+
+    struct Fake<'a> {
+        endpoint: Endpoint,
+        received: VecDeque<String>,
+        sent: &'a RefCell<Vec<String>>,
+        revoke: Option<&'a AtomicBool>,
+    }
+
+    impl Transport for Fake<'_> {
+        fn endpoint(&self) -> &Endpoint {
+            &self.endpoint
+        }
+
+        fn send(&mut self, text: &str, _: Instant) -> Result<(), TransportFault> {
+            self.sent.borrow_mut().push(text.into());
+            Ok(())
+        }
+
+        fn recv(&mut self, _: Instant) -> Result<Option<String>, TransportFault> {
+            if let Some(stop) = self.revoke.take() {
+                stop.store(true, Ordering::Release);
+            }
+            self.received.pop_front().map(Some).ok_or(TransportFault::Closed)
+        }
+
+        fn close(&mut self) {}
+    }
+
+    fn exercise(
+        content: &str,
+        budget: &mut Budget,
+        revoke: bool,
+        sent: &RefCell<Vec<String>>,
+    ) -> Result<Turn, &'static str> {
+        let stop = AtomicBool::new(false);
+        let window = Window {
+            stop: &stop,
+            until: Instant::now() + Duration::from_secs(5),
+        };
+        let region = Region::ApSoutheast1;
+        let body = Conversation::new("inspect A")?.request(QWEN_MODEL, None)?;
+        let socket = Fake {
+            endpoint: Endpoint::qwen(region, "unit-test").unwrap(),
+            sent,
+            revoke: revoke.then_some(&stop),
+            received: [
+                r#"{"type":"session.updated"}"#.into(),
+                r#"{"type":"response.created","response":{"id":"r"}}"#.into(),
+                serde_json::json!({"type":"response.text.delta","response_id":"r","delta":content}).to_string(),
+                r#"{"type":"response.done","response":{"id":"r","usage":{"input_tokens":10,"output_tokens":4}}}"#
+                    .into(),
+            ]
+            .into(),
+        };
+        exchange(Request::Json(body), window, region, socket, budget, "protected phrase")
+    }
+
+    #[test]
+    fn approved_text_reaches_only_the_json_gate_and_the_cap_survives_another_task() {
+        let sent = RefCell::new(Vec::new());
+        let mut budget = Budget::new(0.000001);
+        let answer = r#"{"action":{"version":1,"kind":"read","app":"A"}}"#;
+        assert!(matches!(exercise(answer, &mut budget, false, &sent), Ok(Turn::Action(v)) if v["kind"]=="read"));
+        assert!(budget.exhausted());
+        assert_eq!(sent.borrow().len(), 3);
+        assert!(sent.borrow()[1].contains("inspect A"));
+        assert!(matches!(exercise(answer, &mut budget, false, &sent), Err(CAPPED)));
+        assert_eq!(sent.borrow().len(), 3);
+    }
+
+    #[test]
+    fn cancelling_during_setup_stops_before_task_disclosure_and_rejects_untrusted_replies() {
+        let sent = RefCell::new(Vec::new());
+        let mut budget = Budget::new(1.);
+        assert!(exercise("unreachable", &mut budget, true, &sent).is_err());
+        assert_eq!(sent.borrow().len(), 1);
+        assert!(!sent.borrow()[0].contains("inspect A"));
+        for bad in [
+            r#"{"done":"yes","action":{}}"#,
+            r#"{"done":"protected\u0020phrase"}"#,
+            r#"{"action":{"kind":"shell","version":1,"app":"A"}}"#,
+            r#"{"done":"one","done":"two"}"#,
+        ] {
+            assert!(matches!(exercise(bad, &mut budget, false, &sent), Err(INVALID)));
+        }
+    }
+}

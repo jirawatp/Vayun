@@ -18,6 +18,7 @@ use std::{
 /// Worker tag attached by the bar selector only. It is not an action,
 /// an environment variable or a message field.
 pub(crate) const PLANNER: &str = "--bar-locator";
+pub(crate) const CLICK: &str = "--bar-locate-click";
 
 pub(crate) fn bind(mut launch: super::Invocation, typed: bool, opt_in: bool) -> super::Invocation {
     if typed
@@ -31,6 +32,17 @@ pub(crate) fn bind(mut launch: super::Invocation, typed: bool, opt_in: bool) -> 
 }
 
 pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::Result<Option<super::Invocation>> {
+    if launch.args.iter().any(|s| s.starts_with(CLICK)) {
+        if !local_only || launch.args != ["--native-agent", "--local-visual", CLICK] || !click_enabled() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        let mut plain = launch.clone();
+        plain.args.pop();
+        if super::visual_model(&plain).is_none() {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        return Ok(Some(plain));
+    }
     if !launch.args.iter().any(|s| s.starts_with(PLANNER)) {
         return Ok(None);
     }
@@ -48,6 +60,13 @@ pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::R
 pub(super) struct Request {
     pub(super) app: String,
     pub(super) description: String,
+    click: bool,
+}
+
+impl Request {
+    pub(super) fn click(&self) -> bool {
+        self.click
+    }
 }
 
 /// Reserve malformed forms as well. A mis-typed local query cannot fall
@@ -66,19 +85,42 @@ pub(crate) fn marked(command: &serde_json::Value) -> bool {
 }
 
 pub(super) fn parse(goal: &str) -> Option<Request> {
-    let (app, description) = goal.strip_prefix("/locate ")?.split_once(" | ")?;
+    parse_fields(goal.strip_prefix("/locate ")?, false)
+}
+
+// Only the exact typed command can construct a click request. The planner
+// decoder calls parse() above, which can only construct read-only requests.
+pub(super) fn typed(goal: &str, click_enabled: bool) -> Option<Request> {
+    if click_enabled {
+        if let Some(fields) = goal.strip_prefix("/locate-click ") {
+            return parse_fields(fields, true);
+        }
+    }
+    parse(goal)
+}
+
+fn parse_fields(goal: &str, click: bool) -> Option<Request> {
+    let (app, description) = goal.split_once(" | ")?;
     if !super::preview_goal(goal)
         || !private_drive::valid_name(app)
         || app.contains(['|', '/', '\\'])
         || !private_drive::valid_name(description)
         || description.contains('|')
         || goal.contains("<|")
+        || (click
+            && (app.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("vayun"))
+                || app.starts_with("วายุน")
+                || goal.chars().any(|c| {
+                    matches!(c, '"' | '“' | '”' | '\u{061c}' | '\u{200b}'..='\u{200f}'
+                        | '\u{2060}'..='\u{206f}' | '\u{feff}')
+                })))
     {
         return None;
     }
     Some(Request {
         app: app.into(),
         description: description.into(),
+        click,
     })
 }
 
@@ -88,11 +130,19 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(super) fn request(goal: &str) -> Option<Request> {
-    enabled().then(|| parse(goal))?
+    enabled().then(|| typed(goal, click_enabled()))?
+}
+
+pub(super) fn click_enabled() -> bool {
+    enabled() && std::env::var_os("VAYUN_NATIVE_LOCATOR_CLICK").is_some_and(|v| v == "1")
 }
 
 pub(crate) fn requested(command: &serde_json::Value) -> bool {
     super::visual_start(command) && command["text"].as_str().and_then(request).is_some()
+}
+
+pub(crate) fn click_requested(command: &serde_json::Value) -> bool {
+    super::visual_start(command) && command["text"].as_str().and_then(request).is_some_and(|r| r.click)
 }
 
 pub(super) fn find(
@@ -101,6 +151,21 @@ pub(super) fn find(
     cancelled: &AtomicBool,
     valid_until: Instant,
 ) -> Result<String, &'static str> {
+    if query.click {
+        return Err("A click cannot use the read-only search.");
+    }
+    let [x, y] = position(query, image, cancelled, valid_until)?;
+    Ok(format!(
+        "Possible match in the approved image at ({x}, {y}) pixels from the top left. No input was sent."
+    ))
+}
+
+pub(super) fn position(
+    query: &Request,
+    image: super::desktop::WindowImage,
+    cancelled: &AtomicBool,
+    valid_until: Instant,
+) -> Result<[i32; 2], &'static str> {
     let start = Instant::now();
     let stop = || {
         session::interrupted(cancelled)
@@ -109,7 +174,7 @@ pub(super) fn find(
             || start.elapsed() >= Duration::from_secs(240)
     };
     let unavailable = "Local search stopped or could not verify the image, model or target. No input was sent.";
-    if !enabled() || stop() {
+    if !enabled() || (query.click && !click_enabled()) || stop() {
         return Err(unavailable);
     }
     let threshold = match std::env::var_os("VAYUN_LOCATE_MIN_SCORE") {
@@ -121,13 +186,14 @@ pub(super) fn find(
     };
     let png = image.into_png(&query.app)?;
     let candidate = inference::infer(&png, &query.description, threshold, &stop).ok_or(unavailable)?;
-    if stop() {
+    if stop()
+        || ![candidate.x, candidate.y]
+            .iter()
+            .all(|v| (0.0..=f64::from(i32::MAX)).contains(v) && v.fract() == 0.0)
+    {
         return Err(unavailable);
     }
-    Ok(format!(
-        "Possible match in the approved image at ({:.0}, {:.0}) pixels from the top left. No input was sent.",
-        candidate.x, candidate.y
-    ))
+    Ok([candidate.x as i32, candidate.y as i32])
 }
 
 /// Only the explicit CLI diagnostic can request these checks. In particular
@@ -164,6 +230,26 @@ fn report(level: &str, mode: &str, check: impl FnOnce(bool) -> Result<(), Failur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_exact_opted_in_typed_click_can_select_input() {
+        let command = "/locate-click Notes | Save as";
+        assert!(reserved(command));
+        assert!(parse(command).is_none() && typed(command, false).is_none());
+        assert!(typed(command, true).unwrap().click());
+        assert!(!typed("/locate Notes | Save as", true).unwrap().click());
+        for malformed in [
+            "/locate-click Notes | Save as | again",
+            "/LOCATE-CLICK Notes | Save",
+            "/locate-click Vayun | Allow",
+            "/locate-click Notes | “Allow”",
+            "/locate-click Notes | Save\u{200b}as",
+            " /locate-click Notes | Save",
+            "/locate-click Notes | ",
+        ] {
+            assert!(reserved(malformed) && typed(malformed, true).is_none());
+        }
+    }
 
     #[test]
     fn reserved_forms_never_silently_fall_through_to_another_provider() {

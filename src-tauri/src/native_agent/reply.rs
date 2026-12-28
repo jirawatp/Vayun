@@ -73,7 +73,11 @@ pub(crate) fn bind(mut launch: Invocation, selected: Language) -> Option<Invocat
 // A saved language can accompany either approved bar route. The cloud
 // transport gets no local follow-up privileges, even with this marker.
 pub(super) fn accepts_marker(launch: &Invocation) -> Option<()> {
-    if launch.args.get(1).is_some_and(|flag| flag == "--cloud-bar") {
+    if launch
+        .args
+        .get(1)
+        .is_some_and(|flag| matches!(flag.as_str(), "--cloud-bar" | "--realtime-bar"))
+    {
         super::supports_cloud(launch).then_some(())
     } else if super::private_bar::requested(launch) {
         super::private_bar::scope(launch).map(|_| ())
@@ -97,16 +101,23 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
             && matches!(
                 flag,
                 "--cloud-bar"
+                    | "--realtime-bar"
                     | super::background_drive::BAR
                     | super::background_drive::GESTURE_BAR
                     | super::background_drive::EDITOR_BAR
+                    | super::background_drive::MULTI_EDITOR_BAR
             ))
     };
     let tail = match launch.args.as_slice() {
         [base, flag]
             if cfg!(all(windows, feature = "native-runtime"))
                 && base == "--native-agent"
-                && matches!(flag.as_str(), super::background_drive::HANDOFF | super::background_drive::HANDOFF_EDITOR) =>
+                && matches!(
+                    flag.as_str(),
+                    super::background_drive::HANDOFF
+                        | super::background_drive::HANDOFF_EDITOR
+                        | super::background_drive::HANDOFF_MULTI_EDITOR
+                ) =>
         {
             return Some(Language::Auto);
         }

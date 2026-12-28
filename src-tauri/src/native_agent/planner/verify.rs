@@ -32,7 +32,7 @@ impl Planner {
         let supported = if local {
             pending["local_input"] == true && action.get("element").is_some()
         } else if edit {
-            self.background_editor == visual::Editor::Spent && visual::editor_input(action)
+            self.background_editor.verify(action)
         } else {
             valid_action(action) || visual::gesture(action)
         };

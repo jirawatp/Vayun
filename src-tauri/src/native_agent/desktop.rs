@@ -10,6 +10,8 @@ mod background;
 mod driver;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod first;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod locator;
 #[cfg(windows)]
 mod win32;
 
@@ -17,6 +19,8 @@ mod win32;
 use driver::Driver;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(in crate::native_agent) use first::FirstWindow;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(in crate::native_agent) use locator::{Candidate, Verified};
 #[cfg(windows)]
 use win32::{Foreground, Guard};
 

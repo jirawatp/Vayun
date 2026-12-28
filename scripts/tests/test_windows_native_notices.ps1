@@ -7,14 +7,18 @@ $MetadataCommand = (Get-Command -Name Get-VayunCargoNoticeMetadata -CommandType 
 if (!$MetadataCommand.Contains('metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml')) {
     throw 'Not the offline Windows dependency graph.'
 }
+if (!$MetadataCommand.Contains('--features native-runtime,tauri/custom-protocol,mcp-launcher')) {
+    throw 'Native runtime features are missing from the metadata request.'
+}
 
 $Temporary = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $Leaf = 'vayun-notices-' + [guid]::NewGuid().ToString('N')
 $FixtureRoot = [IO.Path]::Combine($Temporary, $Leaf)
-$Count = @{ Metadata = 0 }
-function Get-VayunCargoNoticeMetadata([string]$Root) {
+$Count = @{ Metadata = 0; Native = 0 }
+function Get-VayunCargoNoticeMetadata([string]$Root, [switch]$NativeRuntime) {
     if ($Root -cne $FixtureRoot) { throw 'Wrong fixture.' }
     $Count.Metadata++
+    if ($NativeRuntime) { $Count.Native++ }
     return $FakeGraph
 }
 
@@ -129,6 +133,19 @@ try {
     if ($Count.Metadata -ne 1 -or [IO.File]::ReadAllText($Destination).Replace("`r`n", "`n") -cne $Notice) {
         throw 'An existing notice was touched.'
     }
+
+    if ($Count.Native) { throw 'The Demo selected the runtime graph.' }
+    $RuntimeFile = Join-Path $FixtureRoot 'native/THIRD_PARTY_LICENSES.txt'
+    try {
+        Write-VayunNativeNotices -Root $FixtureRoot -OutFile $RuntimeFile -RuntimeAssets @{}
+        throw 'The default Cargo graph was used for the native runtime.'
+    } catch {
+        if ($_.Exception.Message -cne 'Missing native runtime features in the Cargo notice graph.') { throw }
+    }
+    if ($Count.Native -ne 1 -or [IO.File]::Exists($RuntimeFile)) { throw 'Incorrect native graph selection.' }
+    $FakeGraph['resolve']['nodes'][0]['features'] = @('native-runtime', 'native-drive', 'mcp-launcher')
+    $Linked = @(Get-VayunRustNoticePackages $FixtureRoot @{} -NativeRuntime)
+    if ($Count.Native -ne 2 -or $Linked.Count -ne 3) { throw 'The runtime graph was not read.' }
 
     Set-VayunNoticeFixture 'scripts/license-overrides.json' '{"cargo":{"alpha 1.3":"MIT"},"npm":{}}'
     Assert-VayunNoticeFailure @('alpha 1.2: no licence identifier', '@scope/lib 2: no licence identifier')

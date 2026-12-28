@@ -80,11 +80,13 @@ if ((Get-VayunDigest $StagedDesktop) -cne $Hashes['vayun.exe']) { throw 'Bundlin
 $ManifestPath = Join-Path $Bin 'nsis/x64/installer.nsi'
 Assert-VayunPlainPath $ManifestPath
 Assert-VayunBundleManifest -Lines ([IO.File]::ReadAllLines($ManifestPath)) -Name $Name -DesktopPath $StagedDesktop `
-    -HookPath $Hook -PackagePath $Output -Files @($Hashes.Keys)
+    -HookPath $Hook -PackagePath $Output -Files @($Hashes.Keys) -Version $AppVersion
 $Result = Join-Path $Bin 'bundle/nsis'
 Assert-VayunPlainPath $Result -Directory
 $Candidates = @(Get-ChildItem -LiteralPath $Result -Force -File -Filter '*-setup.exe')
 if ($Candidates.Count -ne 1) { throw 'Expected one fresh NSIS installer.' }
 $Installer = $Candidates[0].FullName
 $Digest = Get-VayunDigest $Installer
+$InstallerInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($Installer)
+Assert-VayunNativeProductVersion $AppVersion $InstallerInfo.ProductVersion
 Write-Output "Clean Windows VM candidate $Installer SHA256 $Digest. Installation has not been run."

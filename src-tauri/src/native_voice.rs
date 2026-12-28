@@ -4,6 +4,7 @@
 pub use vayun_realtime as realtime;
 #[cfg(test)]
 mod tests;
+pub mod transport;
 #[cfg(windows)]
 mod windows;
 

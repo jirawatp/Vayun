@@ -420,6 +420,7 @@ fn visual_handoff(
         let flag = match background?.to_str()? {
             "gestures" => background_drive::HANDOFF,
             "editor" => background_drive::HANDOFF_EDITOR,
+            "multi-editor" => background_drive::HANDOFF_MULTI_EDITOR,
             _ => return None,
         };
         let mut launch = native_agent::invocation(dir, settings, false, false);
@@ -801,7 +802,11 @@ pub(super) fn locator_launch(
     // foreground visual profile check, including input interruption.
     let mut profile = settings.clone();
     profile.language = Default::default();
-    visual_launch(dir, &profile, demo_from_env(), visual_flag().as_deref())
+    let mut launch = visual_launch(dir, &profile, demo_from_env(), visual_flag().as_deref())?;
+    if crate::native_agent::locator::click_requested(command) {
+        launch.args.push(crate::native_agent::locator::CLICK.into());
+    }
+    Some(launch)
 }
 
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
@@ -886,6 +891,12 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 let mode = requested_mode(command, pending_mode)?;
                 if native_text_mode(&mode, visual_configured) {
                     let dir = bridge_dir(overlay.path().resource_dir().ok());
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    if settings.brain().is_some() {
+                        return realtime_bar::select(
+                            &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
+                        );
+                    }
                     if let Some(launch) = cloud_bar::select(
                         &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
                     ) {
@@ -964,6 +975,8 @@ mod background_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod classic_bar;
 mod cloud_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod realtime_bar;
 mod native_bar;
 mod private_bar;
 
@@ -2308,6 +2321,7 @@ mod tests {
         for (name, expected) in [
             ("gestures", background_drive::HANDOFF),
             ("editor", background_drive::HANDOFF_EDITOR),
+            ("multi-editor", background_drive::HANDOFF_MULTI_EDITOR),
         ] {
             let launch = choose(&settings, &command, name, true, false);
             if cfg!(all(windows, feature = "native-runtime")) {

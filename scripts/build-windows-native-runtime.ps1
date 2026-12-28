@@ -1,5 +1,6 @@
 # Offline Windows development package. Run inside the Windows resource guard.
 # Use the reviewed dist, staged launcher, speech, vision and driver inputs.
+# -BuildInputs refreshes the first-party build outputs with local tools.
 # No installer. The optional release cache is exclusive for the duration.
 [CmdletBinding()]
 param(
@@ -8,10 +9,14 @@ param(
     [ValidatePattern('\Anative-deps-[0-9]{1,6}\z')]
     [string]$DepsName,
     [switch]$UseReleaseCache,
+    [switch]$BuildInputs,
     [switch]$AuditOnly
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitProcess) { throw 'Requires x64 Windows.' }
+if ($BuildInputs -and (!$DepsName -or $UseReleaseCache -or $AuditOnly)) {
+    throw 'Building inputs requires an isolated fresh stage and reviewed -DepsName.'
+}
 $Root = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $Build = Join-Path $Root 'build'
 $Deps = if ($DepsName) { Join-Path $Build $DepsName } else { $Build }
@@ -27,6 +32,7 @@ $Desktop = Join-Path $Release 'vayun.exe'
 $Overlay = Join-Path $Root 'src-tauri/tauri.native-runtime.conf.json'
 . "$PSScriptRoot\windows-artifact.ps1"
 . "$PSScriptRoot\windows-native-notices.ps1"
+. "$PSScriptRoot\windows-native-entry.ps1"
 
 # Keep destinations and inputs literal. Never copy a release directory, a
 # wildcard or an entry from a generated driver manifest.
@@ -120,6 +126,8 @@ function Assert-VayunInventory([string]$Folder, $Hashes) {
     }
     Assert-VayunExecutable (Join-Path $Folder 'vayun.exe')
     Assert-VayunExecutable (Join-Path $Folder 'vayun-mcp.exe')
+    $Info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $Folder 'vayun.exe'))
+    Assert-VayunNativeProductVersion $AppVersion $Info.ProductVersion
 }
 
 # A release cache can include a large interpreter tree. Only the bridge
@@ -225,6 +233,18 @@ if ($DepsName) {
     Assert-VayunPlainPath $Deps -Directory
     & (Join-Path $PSScriptRoot 'stage-windows-native-deps.ps1') -Name $DepsName -AuditOnly
 }
+$AppVersion = Get-VayunNativeVersion $Root
+if (!$AuditOnly) {
+    if ((Test-Path -LiteralPath $Output) -or (Test-Path -LiteralPath $Work)) {
+        throw 'Choose a fresh -Name such as native-runtime-02. Earlier packages and work files are retained.'
+    }
+    if (Test-Path -LiteralPath $Target) { Assert-VayunPlainPath $Target -Directory }
+    if (Test-Path -LiteralPath $Release) { Assert-VayunPlainPath $Release -Directory }
+    if ($BuildInputs) {
+        . "$PSScriptRoot\windows-native-inputs.ps1"
+        Invoke-VayunNativeInputs
+    }
+}
 $Sources = @{}
 $Hashes = @{}
 foreach ($Key in $Resources.Keys) {
@@ -256,12 +276,8 @@ if ($AuditOnly) {
     $Hashes['vayun.exe'] = (Get-Content -LiteralPath $Receipt -Raw).Trim()
     Assert-VayunInventory $Output $Hashes
 } else {
-    if ((Test-Path -LiteralPath $Output) -or (Test-Path -LiteralPath $Work)) {
-        throw 'Choose a fresh -Name such as native-runtime-02. Earlier packages and work files are retained.'
-    }
     Assert-VayunPlainPath (Join-Path $Root 'dist/index.html')
-    if (Test-Path -LiteralPath $Target) { Assert-VayunPlainPath $Target -Directory }
-    if (Test-Path -LiteralPath $Release) { Assert-VayunPlainPath $Release -Directory }
+    if ((Test-Path -LiteralPath $Output) -or (Test-Path -LiteralPath $Work)) { throw 'A package path is in use.' }
     New-Item -ItemType Directory -Path $Work | Out-Null
     New-Item -ItemType Directory -Path $Stage | Out-Null
     Assert-VayunPlainPath $Work -Directory

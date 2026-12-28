@@ -55,20 +55,22 @@ function New-VayunNativeBundlePatch([string]$Name, $Maps, [string[]]$Files) {
 # and the exact file directives. Paths emitted by Tauri can contain "..".
 function Assert-VayunBundleManifest(
     [string[]]$Lines, [string]$Name, [string]$DesktopPath, [string]$HookPath,
-    [string]$PackagePath, [string[]]$Files
+    [string]$PackagePath, [string[]]$Files, [string]$Version
 ) {
+    if (!$Version) { throw 'Missing application version.' }
     $Expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($File in $Files) { [void]$Expected.Add($File) }
     $Definitions = @{
         PRODUCTNAME = "Vayun Native QA $Name"
         BUNDLEID = "com.jirawatp.vayun.qa.$Name"
+        VERSION = $Version
         MAINBINARYNAME = 'vayun'
         MAINBINARYSRCPATH = $DesktopPath
     }
     $Included = 0
     foreach ($Raw in $Lines) {
         $Line = $Raw.Trim()
-        if ($Line -match '^!define\s+(PRODUCTNAME|BUNDLEID|MAINBINARYNAME|MAINBINARYSRCPATH)\s+"([^"]+)"$') {
+        if ($Line -match '^!define\s+(PRODUCTNAME|BUNDLEID|VERSION|MAINBINARYNAME|MAINBINARYSRCPATH)\s+"([^"]+)"$') {
             $Key = $Matches[1]
             $Value = $Matches[2]
             if ($Key -eq 'MAINBINARYSRCPATH') { $Value = [IO.Path]::GetFullPath($Value) }

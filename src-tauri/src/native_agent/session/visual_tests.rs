@@ -324,6 +324,8 @@ fn a_marker_alone_cannot_grant_visual_handoff_authority() {
         "--background-visual",
         "--background-visual-gestures",
         "--background-visual-editor",
+        "--background-visual-multi-editor",
+        "--handoff-background-multi-editor",
         "--private-visual",
         "--fake",
     ] {
@@ -347,6 +349,54 @@ fn a_marker_alone_cannot_grant_visual_handoff_authority() {
     config.args[2] = "--handoff-plan=1".into();
     assert!(handoff_plan_requested(&config));
     assert!(unpack_visual_handoff(&config).is_err());
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn repeated_edit_consent_is_origin_specific_and_denial_stops_before_capture() {
+    for flag in [
+        background_drive::MULTI_EDITOR_BAR,
+        background_drive::HANDOFF_MULTI_EDITOR,
+    ] {
+        let mut config = launch("ollama");
+        config.args[1] = flag.into();
+        let remote = background_drive::handoff(&config);
+        let events = Events::default();
+        let mut e = engine(config, &events);
+        e.captures = None;
+        let mut request = start();
+        request["background"] = json!(!remote);
+        assert!(!e.background_origin());
+        if remote {
+            e.background_handoff = true;
+        } else {
+            e.local_bar = Some(Arc::new(|_| panic!("unexpected note read")));
+        }
+        assert!(e.background_origin());
+        e.begin(request, &token());
+        let event = events.take().pop().unwrap();
+        assert_eq!(event["type"], "confirm");
+        assert!(event["id"].as_str().unwrap().starts_with("native-private-"));
+        let question = event["question"].as_str().unwrap();
+        for phrase in [
+            "three distinct edits",
+            "fresh images",
+            "already focused",
+            "show typed text",
+        ] {
+            assert!(question.contains(phrase));
+        }
+        assert!(!question.contains("at most one edit"));
+        assert_eq!(question.contains("MCP client"), remote);
+        assert!(!e.bar_plans(e.task.as_ref().unwrap()));
+        assert!(e.within_scope(&json!({"version":1,"app":"Notes","kind":"key","text":"Home"})));
+        for key in ["ArrowLeft", "Ctrl+V", "Enter", "Tab"] {
+            assert!(!e.within_scope(&json!({"version":1,"app":"Notes","kind":"key","text":key})));
+        }
+        e.accept(deny(&event["id"]), &token());
+        assert_eq!(events.take().last().unwrap()["type"], "stopped");
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]

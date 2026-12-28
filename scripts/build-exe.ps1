@@ -1,11 +1,33 @@
-# Builds the Vayun installer for Windows (an NSIS setup .exe). The installer includes the agent's
-# runtime (scripts\bundle-runtime.ps1), so the app runs without a checkout.
+# Builds the Vayun installer for Windows (an NSIS setup .exe). The default
+# installer includes the compatibility runtime, so it runs without a checkout.
 # Usage: scripts\build-exe.ps1 [-Install]
 #   -Install  also runs the installer silently for the current user
 # Needs Rust (https://rustup.rs), Node.js and the Visual Studio C++ Build Tools. The installer is
 # unsigned, so SmartScreen warns on first run: More info > Run anyway.
-param([switch]$Install)
+# Isolated clean-VM installer only. Run under the Windows guard with PowerShell 7.
+# -NativeRuntime -Name native-runtime-123 -DepsName native-deps-01 [-BuildInputs | -FromStage]
+# The default native route builds a fresh stage. -FromStage re-audits an existing one.
+[CmdletBinding(DefaultParameterSetName = 'Compatibility', PositionalBinding = $false)]
+param(
+    [Parameter(ParameterSetName = 'Compatibility')][switch]$Install,
+    [Parameter(ParameterSetName = 'Native')][switch]$NativeRuntime,
+    [Parameter(ParameterSetName = 'Native')][string]$Name,
+    [Parameter(ParameterSetName = 'Native')][string]$DepsName,
+    [Parameter(ParameterSetName = 'Native')][switch]$BuildInputs,
+    [Parameter(ParameterSetName = 'Native')][switch]$FromStage
+)
 $ErrorActionPreference = "Stop"
+if ($PSCmdlet.ParameterSetName -eq 'Native') {
+    . "$PSScriptRoot\windows-native-entry.ps1"
+    $StageArgs = Get-VayunNativeStageArgs -NativeRuntime:$NativeRuntime -Name $Name -DepsName $DepsName -BuildInputs:$BuildInputs -FromStage:$FromStage
+    if (!$FromStage) {
+        & "$PSScriptRoot\build-windows-app.ps1" -NativeRuntime @StageArgs -BuildInputs:$BuildInputs
+    }
+    & "$PSScriptRoot\build-windows-native-installer.ps1" @StageArgs -Bundle
+    return
+}
+
+# Compatibility build.
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 

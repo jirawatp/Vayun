@@ -9,6 +9,8 @@ pub(super) use first_look::current_window;
 mod guide;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod lookup;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod realtime;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
@@ -97,10 +99,16 @@ enum Request {
 enum Destination {
     Local(Url),
     Cloud(cloud::Route),
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Realtime,
 }
 
 /// Only a marked, in-process invocation from the Core can use a cloud credential.
 pub(super) fn cloud_provider(launch: &Invocation) -> Option<&'static str> {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if realtime::selected(launch) {
+        return Some(crate::brain::Brain::QwenOmni.id());
+    }
     cloud::route(launch).map(|(route, _)| route.provider)
 }
 
@@ -121,7 +129,7 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
     if invocation.args.iter().any(|arg| {
         matches!(
             arg.as_str(),
-            "--fake" | "--private-app" | "--cloud-handoff" | "--cloud-bar"
+            "--fake" | "--private-app" | "--cloud-handoff" | "--cloud-bar" | "--realtime-bar"
         ) || arg.starts_with("--private-app=")
     }) {
         return Err(LOCAL);
@@ -220,6 +228,8 @@ fn connection_budget(destination: &Destination) -> Duration {
         // Allow a cold DNS lookup and certificate validation inside the same
         // 45-second turn. Cancellation and the task deadline take precedence.
         Destination::Cloud(_) => Duration::from_secs(15),
+        #[cfg(all(windows, feature = "native-runtime"))]
+        Destination::Realtime => Duration::from_secs(15),
     }
 }
 
@@ -258,7 +268,7 @@ impl Planner {
             if !background || !background_gestures {
                 return Err(LOCAL);
             }
-            visual::Editor::Available
+            visual::Editor::new(invocation)
         } else {
             visual::Editor::Off
         };
@@ -271,6 +281,10 @@ impl Planner {
         }
         let (destination, model) = match cloud::route(invocation) {
             Some((route, model)) => (Destination::Cloud(route), model.to_owned()),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            None if realtime::selected(invocation) => {
+                (Destination::Realtime, crate::realtime::brain::QWEN_MODEL.into())
+            }
             None => {
                 let (url, model) = endpoint(invocation)?;
                 (Destination::Local(url), model)
@@ -448,7 +462,7 @@ impl Planner {
         }
         if (self.background
             || self.conversation.private_app.is_some()
-            || matches!(self.destination, Destination::Cloud(_)))
+            || !matches!(self.destination, Destination::Local(_)))
             && (self.conversation.notes.is_some() || self.conversation.previous.is_some())
         {
             return Err(UNSAFE_TEXT);
@@ -552,7 +566,7 @@ impl Planner {
                     image,
                     self.conversation.reply,
                     self.background_gestures,
-                    self.background_editor,
+                    &self.background_editor,
                 )?;
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
@@ -577,12 +591,16 @@ impl Planner {
         };
         #[cfg(all(windows, feature = "native-runtime"))]
         let body = if lookup { lookup::prepare(body)? } else { body };
-        let turn = self.runtime.block_on(async {
-            let request = send(&self.client, &self.destination, body, cancelled);
-            timeout(budget, interruptible(cancelled, request))
-                .await
-                .map_err(|_| LIMIT)?
-        })?;
+        let turn = match &self.destination {
+            #[cfg(all(windows, feature = "native-runtime"))]
+            Destination::Realtime => realtime::ask(body, cancelled, budget)?,
+            _ => self.runtime.block_on(async {
+                let request = send(&self.client, &self.destination, body, cancelled);
+                timeout(budget, interruptible(cancelled, request))
+                    .await
+                    .map_err(|_| LIMIT)?
+            })?,
+        };
         #[cfg(all(windows, feature = "native-runtime"))]
         if let Turn::Locate(query) = &turn {
             // No further responses, history, desktop actions or batches
@@ -601,16 +619,13 @@ impl Planner {
         }
         if self.background {
             let valid = match &turn {
-                Turn::Action(action) if visual::edit(action) => {
-                    if self.background_editor != visual::Editor::Available
-                        || !visual::eligible_edit(action, &self.conversation.history, approved_size)
-                    {
-                        return Err(INVALID);
-                    }
-                    // Reserve at proposal time. Revoking it cannot permit a replay.
-                    self.background_editor = visual::Editor::Spent;
-                    true
-                }
+                Turn::Action(action) if visual::edit(action) => self.background_editor.reserve(
+                    action,
+                    &self.conversation.history,
+                    approved_size,
+                    remaining,
+                    &self.conversation.goal,
+                ),
                 _ if self.background_gestures => {
                     visual::background_gesture_turn(&turn, &self.conversation.history, approved_size)
                 }
@@ -707,6 +722,8 @@ async fn ask(
                 decode_local(&bytes, frame).ok_or(INVALID)
             }
         }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        Destination::Realtime => Err(INVALID), // never an HTTP fallback
         Destination::Cloud(route) => match body {
             Request::Json(body) => route.ask(client, body, cancelled).await,
             #[cfg(all(windows, feature = "native-runtime"))]

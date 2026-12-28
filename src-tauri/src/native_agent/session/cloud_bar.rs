@@ -11,7 +11,10 @@ pub(in crate::native_agent) fn admitted(
     dry_handoff: bool,
     captures: bool,
 ) -> bool {
-    let bar = launch.args.iter().any(|arg| arg == "--cloud-bar");
+    let bar = launch
+        .args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--cloud-bar" | "--realtime-bar"));
     let handoff = launch.args.iter().any(|arg| arg == "--cloud-handoff");
     if !bar && !handoff {
         return true;
@@ -21,7 +24,10 @@ pub(in crate::native_agent) fn admitted(
 
 impl<F: Fn(String)> Engine<F> {
     pub(super) fn cloud_bar(&self) -> bool {
-        self.invocation.args.iter().any(|flag| flag == "--cloud-bar")
+        self.invocation
+            .args
+            .iter()
+            .any(|flag| matches!(flag.as_str(), "--cloud-bar" | "--realtime-bar"))
     }
 
     pub(super) fn valid_cloud_bar_start(&self, command: &Value) -> bool {
@@ -76,6 +82,26 @@ mod tests {
     #[cfg(all(windows, feature = "native-runtime"))]
     #[test]
     fn cloud_bar_decline_or_revocation_cannot_reuse_consent_or_read_a_key() {
+        refusal(launch(), "openai/chosen-model");
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn realtime_bar_rechecks_approval_and_rejects_every_nonlocal_origin() {
+        let mut worker = launch();
+        worker.args[1] = "--realtime-bar".into();
+        worker.env[0].1 = crate::brain::Brain::QwenOmni.id().into();
+        worker.env[1].1 = crate::realtime::brain::QWEN_MODEL.into();
+        assert!(admitted(&worker, true, false, false));
+        assert!(!admitted(&worker, false, false, false));
+        assert!(!admitted(&worker, true, true, false));
+        assert!(!admitted(&worker, true, false, true));
+        let name = format!("{}/{}", worker.env[0].1, worker.env[1].1);
+        refusal(worker, &name);
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn refusal(worker: Invocation, model_name: &str) {
         use crate::mcp_native::scrub::Scrubber;
         use serde_json::json;
         use std::cell::RefCell;
@@ -83,9 +109,7 @@ mod tests {
 
         let cancelled = Arc::new(AtomicBool::new(false));
         let events = RefCell::new(Vec::<Value>::new());
-        let mut engine = Engine::new(launch(), |s| {
-            events.borrow_mut().push(serde_json::from_str(&s).unwrap())
-        });
+        let mut engine = Engine::new(worker, |s| events.borrow_mut().push(serde_json::from_str(&s).unwrap()));
         engine.scrubber = LazyLock::new(Scrubber::fixture);
         engine.key_available = |_| panic!("approval must precede credential lookup");
         let last = || events.borrow().last().unwrap().clone();
@@ -117,12 +141,7 @@ mod tests {
         assert_eq!(prompt["type"], "confirm");
         assert!(prompt["id"].as_str().unwrap().starts_with("native-private-"));
         let question = prompt["question"].as_str().unwrap();
-        for part in [
-            "openai/chosen-model",
-            "16 paid requests",
-            "typed text",
-            "No screenshots or OCR",
-        ] {
+        for part in [model_name, "16 paid requests", "typed text", "No screenshots or OCR"] {
             assert!(question.contains(part));
         }
         let decline = json!({"dir":"command","type":"answer","task":"t","id":prompt["id"],"allow":false});

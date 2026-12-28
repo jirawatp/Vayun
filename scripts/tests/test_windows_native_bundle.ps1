@@ -62,6 +62,7 @@ $Package = Join-Path $Root "build/$Name"
 $Lines = @(
     ('!define PRODUCTNAME "Vayun Native QA ' + $Name + '"')
     ('!define BUNDLEID "com.jirawatp.vayun.qa.' + $Name + '"')
+    '!define VERSION "1.2.3"'
     '!define MAINBINARYNAME "vayun"'
     ('!define MAINBINARYSRCPATH "' + $Desktop + '"')
     ('!include "' + $Hook + '"')
@@ -72,9 +73,9 @@ foreach ($File in $Files) {
     $Relative = $File.Replace('/','\')
     $Lines += 'File /a "/oname=' + $Relative + '" "' + $Root + '\src-tauri\..\build\' + $Name + '\' + $Relative + '"'
 }
-Assert-VayunBundleManifest $Lines $Name $Desktop $Hook $Package $Files
+Assert-VayunBundleManifest $Lines $Name $Desktop $Hook $Package $Files '1.2.3'
 function Assert-VayunManifestRejected([string[]]$Invalid) {
-    try { Assert-VayunBundleManifest $Invalid $Name $Desktop $Hook $Package $Files }
+    try { Assert-VayunBundleManifest $Invalid $Name $Desktop $Hook $Package $Files '1.2.3' }
     catch { return }
     throw 'Invalid generated installer manifest was accepted.'
 }
@@ -83,6 +84,9 @@ Assert-VayunManifestRejected ($Lines + @('File /a "/oname=runtime\script.py" "C:
 Assert-VayunManifestRejected ($Lines + @($Lines[-1]))
 Assert-VayunManifestRejected ($Lines[0..($Lines.Count - 2)])
 Assert-VayunManifestRejected ($Lines -replace 'Vayun Native QA native-runtime-123', 'Vayun')
+Assert-VayunManifestRejected ($Lines -replace '!define VERSION .*', '!define VERSION "1.2.4"')
+Assert-VayunManifestRejected ($Lines -notmatch '^!define VERSION ')
+Assert-VayunManifestRejected ($Lines + @('!define VERSION "1.2.3"'))
 Assert-VayunManifestRejected ($Lines -replace 'native-clean-machine.nsh', 'installer-hooks.nsh')
 Assert-VayunManifestRejected ($Lines -replace 'fixture\\release', 'legacy\\release')
 Assert-VayunManifestRejected ($Lines -replace 'build\\native-runtime-123', 'build\legacy')
@@ -92,7 +96,8 @@ $null = [Management.Automation.Language.Parser]::ParseFile($Main, [ref]$null, [r
 if ($ParseIssues.Count) { throw $ParseIssues[0] }
 $Source = [IO.File]::ReadAllText($Main)
 foreach ($Marker in 'AuditOnly = $true', 'build-windows-native-runtime.ps1', 'if (!$Bundle)', 'node $Cli bundle --bundles nsis',
-    '$env:CARGO_TARGET_DIR = $Folder', '$env:CARGO_TARGET_DIR = $PreviousTarget', 'Assert-VayunInventory $Output $Hashes') {
+    '$env:CARGO_TARGET_DIR = $Folder', '$env:CARGO_TARGET_DIR = $PreviousTarget', 'Assert-VayunInventory $Output $Hashes',
+    '-Version $AppVersion', 'Assert-VayunNativeProductVersion $AppVersion $InstallerInfo.ProductVersion') {
     if (!$Source.Contains($Marker)) { throw "Missing qualification check $Marker" }
 }
 if ($Source -match '(?im)^\s*(Start-Process|Invoke-Expression|npm|npx|cargo|python|Remove-Item)\b') {

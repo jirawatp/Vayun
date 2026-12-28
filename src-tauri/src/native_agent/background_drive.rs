@@ -38,7 +38,6 @@ pub(super) fn editor(config: &Invocation) -> bool {
     directed(config) && config.args[1] == EDITOR
 }
 
-#[cfg(any(windows, test))]
 pub(in crate::native_agent) fn editor_input(kind: &str, text: &str) -> bool {
     match kind {
         "key" => matches!(
@@ -102,9 +101,11 @@ pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
 pub(crate) const BAR: &str = "--background-visual";
 pub(crate) const GESTURE_BAR: &str = "--background-visual-gestures";
 pub(crate) const EDITOR_BAR: &str = "--background-visual-editor";
+pub(crate) const MULTI_EDITOR_BAR: &str = "--background-visual-multi-editor";
 
 pub(crate) const HANDOFF: &str = "--handoff-background";
 pub(crate) const HANDOFF_EDITOR: &str = "--handoff-background-editor";
+pub(crate) const HANDOFF_MULTI_EDITOR: &str = "--handoff-background-multi-editor";
 
 // Mark malformed requests for rejection before dispatch. Only an exact
 // two-argument profile is accepted by the model and worker validators.
@@ -113,7 +114,8 @@ pub(crate) fn handoff(config: &Invocation) -> bool {
 }
 
 pub(crate) fn valid_handoff(config: &Invocation) -> bool {
-    (config.args == ["--native-agent", HANDOFF] || config.args == ["--native-agent", HANDOFF_EDITOR])
+    matches!(config.args.as_slice(), [base, flag] if base == "--native-agent"
+        && matches!(flag.as_str(), HANDOFF | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR))
         && super::visual_model(config).is_some()
 }
 
@@ -126,20 +128,42 @@ pub(crate) fn bar(config: &Invocation) -> bool {
     config.args.iter().any(|arg| {
         matches!(
             arg.split_once('=').map_or(arg.as_str(), |(name, _)| name),
-            BAR | GESTURE_BAR | EDITOR_BAR
+            BAR | GESTURE_BAR | EDITOR_BAR | MULTI_EDITOR_BAR
         )
     })
 }
 
 pub(super) fn gestures(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
-        && matches!(config.args.get(1).map(String::as_str), Some(GESTURE_BAR | EDITOR_BAR | HANDOFF | HANDOFF_EDITOR))
+        && matches!(
+            config.args.get(1).map(String::as_str),
+            Some(GESTURE_BAR | EDITOR_BAR | MULTI_EDITOR_BAR | HANDOFF | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR)
+        )
 }
 
 pub(super) fn planner_editor(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
-        && matches!(config.args.get(1).map(String::as_str), Some(EDITOR_BAR | HANDOFF_EDITOR))
+        && matches!(
+            config.args.get(1).map(String::as_str),
+            Some(EDITOR_BAR | MULTI_EDITOR_BAR | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR)
+        )
         && super::visual_model(config).is_some()
+}
+
+pub(super) fn multi_editor(config: &Invocation) -> bool {
+    matches!(
+        config.args.get(1).map(String::as_str),
+        Some(MULTI_EDITOR_BAR | HANDOFF_MULTI_EDITOR)
+    ) && planner_editor(config)
+}
+
+// The desktop also recognizes aliases for some keys. Keep a single
+// spelling for every repeat-protected operation, including the space key.
+pub(super) fn canonical_edit(action: &Value) -> bool {
+    match (action["kind"].as_str(), action["text"].as_str()) {
+        (Some(kind), Some(text)) => editor_input(kind, text) && !text.trim().is_empty(),
+        _ => false,
+    }
 }
 
 pub(super) fn profile(config: &Invocation) -> Option<super::desktop::DirectedProfile> {
@@ -165,7 +189,9 @@ pub(super) fn planner_input(config: &Invocation, action: &Value) -> bool {
         && action["app"].as_str().is_some_and(private_drive::valid_name)
         && action.get("element").is_none()
         && (action["kind"] == "click"
-            || (planner_editor(config) && super::desktop::Desktop::supports_editor(action))
+            || (planner_editor(config)
+                && super::desktop::Desktop::supports_editor(action)
+                && (!multi_editor(config) || canonical_edit(action)))
             || (gestures(config)
                 && matches!(
                     action["kind"].as_str(),
@@ -219,17 +245,26 @@ mod tests {
             (BAR, DirectedProfile::Bar),
             (GESTURE_BAR, DirectedProfile::Bar),
             (EDITOR_BAR, DirectedProfile::BarEditor),
+            (MULTI_EDITOR_BAR, DirectedProfile::BarEditor),
             (HANDOFF, DirectedProfile::Handoff),
             (HANDOFF_EDITOR, DirectedProfile::HandoffEditor),
+            (HANDOFF_MULTI_EDITOR, DirectedProfile::HandoffEditor),
         ] {
             config.args[1] = flag.into();
-            assert_eq!(planner_editor(&config), matches!(flag, EDITOR_BAR | HANDOFF_EDITOR));
+            let multi = matches!(flag, MULTI_EDITOR_BAR | HANDOFF_MULTI_EDITOR);
+            assert_eq!(multi_editor(&config), multi);
+            assert_eq!(
+                planner_editor(&config),
+                multi || matches!(flag, EDITOR_BAR | HANDOFF_EDITOR)
+            );
             assert!(profile(&config) == Some(expected));
             assert!(!editor(&config));
             assert!(!directed(&config));
             assert!(super::super::follow_up_model(&config).is_none());
             for forbidden in [
                 EDITOR_BAR,
+                MULTI_EDITOR_BAR,
+                HANDOFF_MULTI_EDITOR,
                 "--background-directed-editor",
                 "--no-pause-on-input",
                 "--local-visual",
@@ -238,6 +273,7 @@ mod tests {
                 malformed.args.push(forbidden.into());
                 assert!(profile(&malformed).is_none());
                 assert!(!planner_editor(&malformed));
+                assert!(!multi_editor(&malformed));
             }
         }
     }

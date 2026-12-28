@@ -29,7 +29,7 @@ mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.
 native-drive = []
 # Isolated Windows candidate. Keep the normal installer until all routes qualify.
-native-runtime = ["native-drive", "dep:vayun-realtime"]
+native-runtime = ["native-drive", "dep:vayun-realtime", "windows-sys/Win32_Networking_WinHttp"]
 # Only for the paced offline timing harness. Never enabled by the shipping build.
 mcp-profiler = ["mcp-launcher"]
 

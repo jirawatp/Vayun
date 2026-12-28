@@ -269,6 +269,41 @@ fn package_allowlist_matches_the_shipping_resource_maps() {
 }
 
 #[test]
+fn native_entry_points_stop_before_the_compatibility_build() {
+    for (path, build) in [
+        ("scripts/build-windows-app.ps1", "build-windows-native-runtime.ps1"),
+        ("scripts/build-exe.ps1", "build-windows-native-installer.ps1"),
+    ] {
+        let script = text(path, 1024 * 1024);
+        let entry = script.split_once("# Compatibility build.").unwrap().0;
+        ordered(
+            entry,
+            &[
+                "if ($PSCmdlet.ParameterSetName -eq 'Native')",
+                "windows-native-entry.ps1",
+                "Get-VayunNativeStageArgs",
+                build,
+                "return",
+                "}",
+            ],
+        );
+        assert!(!entry.contains("bundle-runtime.ps1"));
+        assert!(!entry.contains("Start-Process"));
+    }
+    let refresh = text("scripts/windows-native-inputs.ps1", 1024 * 1024);
+    ordered(
+        &refresh,
+        &[
+            "node $Checker --noEmit",
+            "node $Bundler build",
+            "build-screen-stream-win.ps1",
+            "build-windows-mcp.ps1\" -Stage -Isolated",
+            "cargo build --offline --locked --release --jobs 1",
+        ],
+    );
+}
+
+#[test]
 fn native_build_restores_the_release_and_publishes_both_receipts() {
     let script = text(PACKAGER, 1024 * 1024);
     for marker in [
@@ -317,6 +352,7 @@ fn native_build_restores_the_release_and_publishes_both_receipts() {
         &notices,
         &[
             "metadata --format-version 1 --locked --offline",
+            "--features native-runtime,tauri/custom-protocol,mcp-launcher",
             "function Write-VayunNativeNotices",
             "Get-VayunRustNoticePackages",
             "Get-VayunNodeNoticePackages",
@@ -352,6 +388,7 @@ fn verify_notices(notices: &str) {
         }));
     }
     for required in [
+        "vayun-realtime 0.1.0 (Apache-2.0)",
         "Additional native Windows components",
         "openjiuwen-computeruse 0.0.1 (Apache-2.0)",
         "OPEN_SOURCE_SOFTWARE_NOTICE.md:",

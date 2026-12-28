@@ -8,10 +8,13 @@
 mod strict;
 
 fn parse_json(bytes: &[u8]) -> Option<serde_json::Value> {
-    serde_json::from_slice::<strict::Frame>(bytes).ok().map(|frame| frame.0)
+    serde_json::from_slice::<strict::Frame>(bytes)
+        .ok()
+        .map(|frame| frame.0)
 }
 
 pub mod brain;
+pub mod connection;
 pub mod port;
 pub mod rules;
 pub mod voice;

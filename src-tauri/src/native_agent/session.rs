@@ -227,6 +227,8 @@ pub(super) struct Engine<F> {
     locator_fixture: Option<locator::Fixture>,
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) planner_locator: bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) locator_click: bool,
     #[cfg(test)]
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
     pub(super) captures: Option<super::CaptureSource>,
@@ -289,6 +291,8 @@ impl<F: Fn(String)> Engine<F> {
             locator_fixture: None,
             #[cfg(all(windows, feature = "native-runtime"))]
             planner_locator: false,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            locator_click: false,
             #[cfg(test)]
             dry_response: None,
             captures: None,
@@ -467,8 +471,10 @@ impl<F: Fn(String)> Engine<F> {
                     | background_drive::BAR
                     | background_drive::GESTURE_BAR
                     | background_drive::EDITOR_BAR
+                    | background_drive::MULTI_EDITOR_BAR
                     | background_drive::HANDOFF
                     | background_drive::HANDOFF_EDITOR
+                    | background_drive::HANDOFF_MULTI_EDITOR
                     | "--private-visual"
             )
         })
@@ -606,14 +612,21 @@ impl<F: Fn(String)> Engine<F> {
                     self.end(task, RESTRICTED);
                     return false;
                 }
-                let edit = if background_drive::planner_editor(&self.invocation) {
+                let edit = if background_drive::multi_editor(&self.invocation) {
+                    " Up to three distinct edits to an already focused text box require separate approval and fresh images. Images may show typed text."
+                } else if background_drive::planner_editor(&self.invocation) {
                     " Also allow proposals for at most one edit of an already focused text box. Images may show typed text."
                 } else {
                     " No typing or shortcuts."
                 };
                 format!("Let {provider}/{model} on this PC plan the MCP task in one background window? Up to 16 requests may include the task, recent actions and the latest approved image even if covered. The server may retain or forward data. The MCP client receives the summary. Approve each image, left, right or double click, scroll and drag separately in Vayun.{edit}")
             } else if background_drive::planner_editor(&self.invocation) {
-                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests may share your task, recent actions and approved images even if covered. Images can show typed text. The server may retain or forward data. Ask in Vayun before each image, click, scroll, drag and at most one edit of an already focused text box. No shortcuts or focus changes.")
+                let limit = if background_drive::multi_editor(&self.invocation) {
+                    "up to three distinct edits with fresh images"
+                } else {
+                    "at most one edit"
+                };
+                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests may share your task, recent actions and approved images even if covered. Images can show typed text. The server may retain or forward data. Ask in Vayun before each image, click, scroll, drag and {limit} of an already focused text box. No shortcuts or focus changes.")
             } else if background_drive::gestures(&self.invocation) {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include your task, recent actions and the latest approved image even if covered. The server may retain or forward data. Each image, left, right or double click, scroll and drag needs a separate approval. No typing or shortcuts.")
             } else if self.background_planner() {
@@ -1138,7 +1151,7 @@ impl<F: Fn(String)> Engine<F> {
     fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
         // Check the original envelope before any optional fields are removed.
         #[cfg(all(windows, feature = "native-runtime"))]
-        if super::locator::marked(&message) {
+        if self.locator_click || super::locator::marked(&message) {
             self.begin_locator(&message, cancelled);
             return;
         }
