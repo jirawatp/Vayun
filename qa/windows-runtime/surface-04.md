@@ -28,6 +28,14 @@ and the host restart. Both 03 and 04 measurements below followed that restart.
   a receipt is incomplete. This does not establish actual delivery by
   the bundled Windows driver or whether its internals use accessibility.
 
+### Passive receipt fixture
+
+The separate [covered-window witness](../foreground-target/covered.md)
+was added after the package build. Its Clippy command passed and its
+three state-machine tests passed with zero ignored. The fixture job
+had a 768 MiB aggregate limit and peaked at 319.9 MiB. No window was
+opened. This opt-in QA binary is absent from both packages.
+
 ## MCP Drive
 
 Run `qa/bench_native_runtime.py` on each package with one long-lived

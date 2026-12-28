@@ -3,11 +3,20 @@ name = "vayun-fixture"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "vayun-fixture"
 license = "Apache-2.0"
 
 [[bin]]
 name = "vayun-fixture"
 path = "main.rs"
+
+[[bin]]
+name = "vayun-covered"
+path = "covered.rs"
+required-features = ["covered"]
+
+[features]
+covered = ["windows-sys/Win32_UI_Input_KeyboardAndMouse"]
 
 [dependencies]
 serde_json = "1"
