@@ -43,7 +43,7 @@ use super::{screen, transport, windows, Frame};
 use crate::backend::AgentBackend;
 use crate::mcp_native::parse_json;
 use crate::native_agent::holds::VoiceFeed;
-use crate::{dev_home, keys, login_env, voice};
+use crate::{dev_home, keys, login_env};
 use director::{Director, Opening, Rooms};
 use hub::Hub;
 use inbox::{Control as Order, Refused};
@@ -80,6 +80,7 @@ const NOT_CONNECTED: &str = "Could not connect to the voice service. Turn voice 
 const NO_AUDIO: &str = "Voice is off: the microphone sent no sound.";
 const CUT_OFF: &str = "Voice stopped. Turn it on again.";
 const BAD_AUDIO: &str = "Voice is off: the microphone sent sound that could not be read.";
+const NO_DEVICE: &str = "Cloud voice stopped. Turn on \"Let desktop apps access your microphone\" in Settings → Privacy & security → Microphone, check audio devices, then turn Cloud voice on again.";
 const UNSUPPORTED: &str = "This voice request is not supported here.";
 const BUSY: &str = "The last voice session is still closing. Try again in a few seconds.";
 
@@ -495,6 +496,18 @@ fn refused(msg: &Value) -> Option<Refused> {
     }
 }
 
+/// What the page says when the microphone or the speaker stopped (`session.device_failure`): the switch of Windows only
+/// for a denial, or when nothing says why, and else the device's own words.
+fn device_failure(msg: &Value) -> String {
+    let told = msg["reason"].as_str().filter(|_| msg["denied"] != true).unwrap_or("");
+    let told = told.split_whitespace().collect::<Vec<_>>().join(" ");
+    let told: String = told.chars().take(240).collect();
+    match told.trim_end_matches([' ', '.']) {
+        "" => NO_DEVICE.to_owned(),
+        why => format!("Cloud voice stopped: {why}. Check audio devices, then turn Cloud voice on again."),
+    }
+}
+
 impl Backend {
     fn control(&mut self, control: Control) -> io::Result<()> {
         if self.mailbox.control(control) {
@@ -569,21 +582,6 @@ impl Backend {
         self.control(Control::Watch(id))
     }
 
-    /// In the device's own words: the task waits now, and the person has to know why.
-    fn device_failed(&mut self, msg: &Value) -> io::Result<()> {
-        let reason = if msg["denied"] == true {
-            voice::DENIED_MIC.to_owned()
-        } else {
-            let told: String = msg["reason"].as_str().unwrap_or("").chars().take(300).collect();
-            if told.trim().is_empty() {
-                strings::INPUT_STOPPED.to_owned()
-            } else {
-                told
-            }
-        };
-        self.deaf(reason)
-    }
-
     /// Nothing more is heard. The conversation holds the task and says so. One that hangs does neither, and no later
     /// sound would show that, so it is looked at now.
     fn deaf(&mut self, reason: String) -> io::Result<()> {
@@ -620,7 +618,7 @@ impl AgentBackend for Backend {
                 self.end(Order::Off("switch"));
                 told
             }
-            "voice_device_failed" => self.device_failed(msg),
+            "voice_device_failed" => self.deaf(device_failure(msg)),
             "private_mode" => {
                 self.private = msg["on"] != false;
                 self.revoke(strings::PRIVATE_REFUSAL)

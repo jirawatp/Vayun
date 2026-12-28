@@ -1036,15 +1036,18 @@ fn allowance_of(charges: &[f64]) -> Option<&'static str> {
 #[test]
 fn a_failed_device_and_private_mode_end_the_conversation_with_their_reason() {
     let long = "x".repeat(400);
+    let named =
+        |why: &str| format!("Cloud voice stopped: {why}. Check audio devices, then turn Cloud voice on again.");
     let failed = |reason: &str| json!({"dir": "command", "type": "voice_device_failed", "reason": reason});
     let mut denied = failed("The microphone stopped.");
     denied["denied"] = true.into();
     for (msg, reason) in [
-        (failed("The microphone stopped."), "The microphone stopped."),
-        (failed(&long), &long[..300]),
-        (failed(" "), strings::INPUT_STOPPED),
-        (denied, voice::DENIED_MIC),
-        (command("private_mode"), strings::PRIVATE_REFUSAL),
+        (failed("The microphone  stopped. "), named("The microphone stopped")),
+        (failed(&long), named(&long[..240])),
+        (failed(" "), NO_DEVICE.to_owned()),
+        (command("voice_device_failed"), NO_DEVICE.to_owned()),
+        (denied, NO_DEVICE.to_owned()),
+        (command("private_mode"), strings::PRIVATE_REFUSAL.to_owned()),
     ] {
         let mut rig = Rig::talking();
         rig.send(msg.clone());

@@ -224,12 +224,12 @@ fn a_device_that_fails_pauses_the_task_before_voice_goes_off() {
         msg
     };
     for (msg, reason) in [
-        (failed(json!({"denied": true, "reason": "x"})), voice::DENIED_MIC),
+        (failed(json!({"denied": true, "reason": "x"})), NO_DEVICE),
         (
             failed(json!({"reason": "The headset is gone."})),
-            "The headset is gone.",
+            "Cloud voice stopped: The headset is gone. Check audio devices, then turn Cloud voice on again.",
         ),
-        (failed(json!({"reason": " "})), strings::INPUT_STOPPED),
+        (failed(json!({"reason": " "})), NO_DEVICE),
         (json!({"dir": "command", "type": "voice_pcm", "pcm": "AA=="}), BAD_AUDIO),
         (pcm(BROKEN), strings::INPUT_STOPPED),
     ] {
