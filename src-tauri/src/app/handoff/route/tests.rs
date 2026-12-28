@@ -809,14 +809,32 @@ fn notes_that_cannot_go_along_are_named_and_not_the_request() {
         request["text"] = json!("Look at Mail");
         request["notes"] = json!({"Mail":["a"]});
         assert!(pick(bar, &settings, &request, None, &[]).is_ok());
-        // Every note is a valid one, but the request names too many apps.
+        // A request may name every app that has notes.
         let names: Vec<_> = (0..10).map(|app| format!("App{app}")).collect();
         request["text"] = json!(names.join(" "));
         for app in &names {
             request["notes"][app] = json!(vec!["ก".repeat(200); 5]);
         }
         request["notes"].as_object_mut().unwrap().remove("Mail");
-        assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::NOTES));
+        assert!(pick(bar, &settings, &request, None, &[]).is_ok());
+        request["notes"]["App1"] = json!(["two\nlines"]);
+        let private = Settings {
+            private_mode: true,
+            private_app: Some("Notes".into()),
+            ..settings.clone()
+        };
+        let seeing = saved("ollama/qwen3-vl:4b");
+        for (name, settings) in [("text", &settings), ("private", &private), ("pictures", &seeing)] {
+            let refused = pick(bar, settings, &request, None, &[]).err();
+            assert_eq!(refused, Some(why::NOTES), "{mode} {name}");
+        }
+        if mode == "act" {
+            let mut covered = request.clone();
+            covered["background"] = json!(true);
+            for settings in [&settings, &private, &seeing] {
+                assert_eq!(pick(bar, settings, &covered, None, &[]).err(), Some(why::NOTES));
+            }
+        }
         request["text"] = json!("x".repeat(16 * 1024 + 1));
         assert_eq!(pick(bar, &settings, &request, None, &[]).err(), Some(why::REQUEST));
     }

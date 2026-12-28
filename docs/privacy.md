@@ -218,9 +218,9 @@ The transport writes no recordings or task files. Reported usage can
 lag a bill, especially if the connection drops during a reply.
 
 For a fresh Private visual task the local server can receive the exact
-app name from Settings, the goal, up to 12 recent actions including typed
-text and one approved image of that foreground app per request. A
-different app, saved notes, prior tasks, streaming and batches are
+app name from Settings, the goal, your saved notes for that app, up to 12 recent
+actions including typed text and one approved image of that foreground app per
+request. A different app and its notes, prior tasks, streaming and batches are
 excluded. The task and each read or input need separate approval.
 A change to the sharing scope ends the task. The optional Classic
 bar also excludes saved notes and prior tasks. It uses the same local
@@ -370,8 +370,9 @@ permissions. MCP accepts left, right and double left clicks, anchored
 scrolls and drags within the named window. The planner accepts the
 same gestures. Both follow the saved Background input preference. Each
 gesture requires a new prompt. A follow-up from the bar can send the previous
-request and summary to the same model. Its question says so. Saved notes
-and earlier pictures stay out. The driver may
+request and summary to the same model. Its question says so. A task from the
+bar can also send the [saved notes](#windows-setup-and-local-previews) for its app, counted in the
+question. Earlier pictures stay out. The driver may
 send a local pointer position and display a temporary takeover panel
 during a drag. Rust checks the enabled client area, process, window
 class and geometry of each recipient in memory using Win32. Two local
@@ -436,7 +437,8 @@ and summary after a new question that names the app. An MCP `run_task` in Act
 or Guide sends the task, the app name, the approved text of windows of that app and, for
 Act, recent actions with typed text. It sends no picture of a window in front. Its questions appear
 only in Vayun, and the MCP client receives step titles and the answer or
-summary. Saved notes and other apps stay out. In a background window the local service gets approved
+summary. From the bar your saved notes for that app go along, counted in the first question. An MCP task gets none.
+Other apps and their notes stay out. In a background window the local service gets approved
 pictures of the picked app, also for MCP. A hosted model gets what
 [the section on hosted pictures](#window-pictures-for-hosted-models) says. Cloud voice and the realtime task
 models remain unavailable in Private mode. These routes add no destination, file or
@@ -931,7 +933,8 @@ Switching off sharing or removing a selected note drops the
 selection before the next model request. It cannot recall an earlier
 request. The provider may retain data or forward it. This uses
 the existing notes file and the endpoints of the chosen model. No new file,
-credential or permission is needed. MCP tasks, Private mode, Background tasks
+credential or permission is needed. A Background task gets notes by the same rule. In Private mode only those of the
+picked app go along, with every request, and the app in front has no say. MCP tasks
 and the Classic agent get no notes, and **Never send notes** applies to every model.
 
 Some Windows Rust input questions include a warning about a possibly

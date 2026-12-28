@@ -722,9 +722,8 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     } else {
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
-            && (admission.private_mode || std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"))
-                || handoff::background_request(&admission, &command.line));
-        // Exclude saved notes and front-window context from Classic, Private and background tasks.
+            && std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"));
+        // The worker leaves out what is not for the apps of the request or, in Private mode, for the picked app.
         let body = if skip_notes { command.line } else { with_app_notes(&core, command.line) };
         crate::language::with_language(body, language)
     };

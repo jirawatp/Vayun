@@ -300,9 +300,14 @@ fn every_task_with_a_planner_takes_a_change_and_asks_before_it_goes_anywhere() {
 #[test]
 fn a_change_with_anything_else_in_it_is_refused_and_leaves_the_task_to_the_person() {
     for profile in profiles() {
-        // Where a request may have them, and the question then says so.
-        let noted =
-            profile.from == From::Bar && !profile.args[0].contains("ground") && !profile.args[0].contains("private");
+        // Only a task of the bar has them, and the question then says so. In Private mode those of the picked app go
+        // along, not those of an app that the change names.
+        let noted = !profile.remote();
+        let private = profile.from == From::Private || profile.args[0].contains("private");
+        let count = match private {
+            true => "Include 2 saved app note(s) for the selected app “Notes”",
+            false => "Include 1 saved app note(s) for apps named in this request",
+        };
         for (key, bad) in [
             ("mode", json!("act")),
             ("background", json!(true)),
@@ -310,19 +315,21 @@ fn a_change_with_anything_else_in_it_is_refused_and_leaves_the_task_to_the_perso
             ("previous_request", json!("Earlier")),
             ("ui", json!([])),
             ("dir", json!("event")),
-            ("notes", json!({"Mail":["a"]})),
+            ("notes", json!({"Mail":["two\nlines"]})),
+            ("notes", json!({"Mail":["a"], APP:["b", "c"]})),
         ] {
             let events = Events::default();
+            let readable = bad.get(APP).is_some();
             let mut e = profile.engine(&events);
             let first = send(&mut e, &events, profile.start()).pop().unwrap();
             let mut change = change("Use B in Mail");
             change[key] = bad;
             let trace = send(&mut e, &events, change);
             let name = profile.name();
-            if key == "notes" && noted && cfg!(windows) {
+            if readable && noted && cfg!(windows) {
                 assert_eq!(trace[0]["state"], "taken", "{name}");
                 let question = trace.last().unwrap()["question"].as_str().unwrap();
-                assert!(question.contains("Include 1 saved app note(s)"), "{name}: {question}");
+                assert!(question.contains(count), "{name}: {question}");
                 continue;
             }
             // An MCP task takes nothing that is not a command at all.

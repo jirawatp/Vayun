@@ -196,10 +196,13 @@ impl Ask<'_> {
     /// Whether the text and fields of the request are ones a worker reads,
     /// in whatever mode.
     fn readable(&self) -> bool {
-        // Saved notes are no part of the request.
-        let Some(command) = native_agent::app_notes::without_notes(self.command) else {
+        // Saved notes are no part of the request, and `mode` has read the flag for Background.
+        let Some(mut command) = native_agent::app_notes::without_notes(self.command) else {
             return false;
         };
+        if let Some(fields) = command.as_object_mut() {
+            fields.remove("background");
+        }
         let Some(plain) = native_agent::reply::request(self.saved.language, &command) else {
             return false;
         };
@@ -413,7 +416,7 @@ fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
         return Err(why::PRIVATE_APP);
     }
     let launch = private_bar::select(ask.dir, &settings, ask.command, ask.pending, false, false);
-    ask.accept(launch, why::REQUEST)
+    ask.accept(launch, ask.unfit(why::REQUEST))
 }
 
 fn realtime(ask: &Ask<'_>, mode: OverlayMode) -> Route {
@@ -458,15 +461,18 @@ fn in_background(ask: &Ask<'_>) -> Route {
         background_input: true,
         ..quiet(ask.saved, OverlayMode::Background)
     };
-    // Core adds saved notes before it knows the worker. This one takes none,
-    // and Agent drops them from the line as well.
+    // The worker chooses among the notes itself. Here they only have to be ones that it can read.
     let mut command = native_agent::app_notes::without_notes(ask.command).ok_or(why::REQUEST)?;
     if !ask.follow_up() {
         command["background"] = true.into();
     }
     let flag = background_bar::profile(ask.var);
     let launch = background_bar::select_with(ask.dir, &settings, &command, ask.pending, false, false, flag);
-    ask.accept(launch.map(|launch| sight.bind(launch)), why::REQUEST)
+    let unfit = ask.unfit(why::REQUEST);
+    ask.accept(
+        launch.filter(|_| unfit != why::NOTES).map(|launch| sight.bind(launch)),
+        unfit,
+    )
 }
 
 /// A model that runs elsewhere, in one background window. It works from pictures, or from the controls if it takes

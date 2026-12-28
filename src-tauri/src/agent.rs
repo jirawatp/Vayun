@@ -133,10 +133,6 @@ impl Worker {
     fn change(&self, line: &str) -> Option<String> {
         let refused: &[&str] = match self {
             Self::Handoff(_) => &["notes", "front_app", "language"],
-            Self::UiLocal(config) if {
-                let config = profile(config);
-                crate::native_agent::follow_up_model(&config).is_none() && !crate::native_agent::supports_cloud(&config)
-            } => &["notes", "front_app"],
             _ => return None,
         };
         let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
@@ -157,7 +153,7 @@ fn without_background(line: &str) -> Option<String> {
 
 // Core can attach stored app preferences to a start before it knows
 // which worker will run it. Remote plans have no access to them, whatever
-// their model, and neither has the background worker of the bar.
+// their model.
 // Drop only these local fields. Every other field is checked by the
 // strict start parser, including the supported UI contract.
 fn without_saved_context(line: &str) -> Option<String> {
@@ -832,13 +828,12 @@ impl Agent {
         #[cfg(all(windows, feature = "native-runtime"))]
         let line = shown.as_deref().unwrap_or(line);
         let isolated;
-        let line = if (worker.background_bar()
-            || (remote
-                && starts
-                && (worker.visual_handoff()
-                    || worker.dry_handoff()
-                    || worker.text_handoff()
-                    || worker.hosted_handoff())))
+        let line = if remote
+            && starts
+            && (worker.visual_handoff()
+                || worker.dry_handoff()
+                || worker.text_handoff()
+                || worker.hosted_handoff())
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);

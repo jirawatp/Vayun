@@ -21,11 +21,11 @@ fn worker(args: &[&str], model: &str) -> Invocation {
 
 fn change() -> Value {
     json!({"dir":"command","type":"follow_up","task":"one","text":"Use Mail","steer":true,"ui":["confirm_picture"],
-        "notes":{"Mail":["Synthetic private preference"]},"front_app":"Mail"})
+        "notes":{"Mail":["Synthetic private preference"],"Notes":["one private preference","two"]},"front_app":"Mail"})
 }
 
 #[test]
-fn a_change_from_this_computer_reaches_every_planner_without_notes_it_was_refused() {
+fn a_change_from_this_computer_reaches_every_planner_and_no_mcp_task_gets_notes_with_it() {
     let local = "ollama/offline-check";
     for (remote, args, model, mode) in [
         (true, &[TEXT_HANDOFF][..], local, "act"),
@@ -80,7 +80,16 @@ fn a_change_from_this_computer_reaches_every_planner_without_notes_it_was_refuse
         assert_ne!(asked["id"], first["id"]);
         let question = asked["question"].as_str().unwrap();
         assert!(question.contains("“Use Mail”"), "{question}");
-        assert!(!question.contains("note") && !question.contains("private preference"));
+        let count = match (remote, args[0] == background_drive::BAR) {
+            (true, _) => None,
+            (_, true) => Some("Include 1 saved app note(s) for apps named in this request"),
+            _ => Some("Include 2 saved app note(s) for the selected app “Notes”"),
+        };
+        match count {
+            Some(count) => assert!(question.contains(count), "{args:?}: {question}"),
+            None => assert!(!question.contains("note"), "{args:?}: {question}"),
+        }
+        assert!(!question.contains("private preference"));
         for (question, allow) in [(&first, true), (&asked, false)] {
             let answer = json!({"dir":"command","type":"answer","task":"one","id":question["id"],"allow":allow});
             agent.send(&answer.to_string());

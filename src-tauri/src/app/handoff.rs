@@ -831,17 +831,6 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         .with_drive_route(move |call| choose(&steps, &Value::Null, None, |ask| route::drive(ask, call)))
 }
 
-/// Whether the background worker gets this bar request. It takes no saved
-/// notes, so none may be added.
-pub(super) fn background_request(saved: &Settings, line: &str) -> bool {
-    use crate::settings::OverlayMode;
-    let command = serde_json::from_str::<Value>(line).unwrap_or_default();
-    command["type"] == "start"
-        && (command["background"] == true
-            || saved.mode == OverlayMode::Background
-            || (saved.background_input && command["mode"] == "act"))
-}
-
 /// Why a picture search cannot run, before the request gets anything else.
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) fn locator_refusal(dir: &Path, saved: &Settings, command: &Value) -> Option<&'static str> {

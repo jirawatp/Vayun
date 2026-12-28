@@ -228,7 +228,8 @@ The worker takes the name out of its arguments before it reads the rest, and kee
 The [session](../src-tauri/src/native_agent/session.rs) compares that name with each proposed step before a question,
 and once more before the driver gets it. The driver compares it with the window. `private_drive::allowed`, which also
 checks Private Drive, is the one rule for all of them. The planner refuses a plan that has a step for another app.
-Such a task has no saved notes, no saved conversation, no checked plans and no list of apps. Changing the picked app
+Such a task has no saved conversation, no checked plans and no list of apps, and of the saved notes only those of the
+picked app. Changing the picked app
 or the mode ends it, as with every worker.
 
 ### Work without pictures
@@ -252,7 +253,7 @@ that Windows recognizes in the picture, and the list says so.
 | The check | Vayun proposes a new read after each input. If a background window then gives nothing, the task ends. |
 
 A list goes with one request and is not kept. The record of a step names the control and its place, not its number.
-Guide reads one list and shows up to 16 suggestions. Notes, checked plans and drags are not part of this.
+Guide reads one list and shows up to 16 suggestions. Checked plans and drags are not part of this.
 
 - `VAYUN_LOCAL_VISUAL_AGENT=0`, `VAYUN_NATIVE_HANDOFF_VISUAL=0` and `VAYUN_HOSTED_PICTURES=0` keep the model to short
   captions, as before. In the background, where a caption is not enough, such a task does not start.
@@ -953,8 +954,10 @@ The workers of the bar, with a local, hosted or custom model, use the
 [app notes selector](../src-tauri/src/native_agent/app_notes.rs).
 Core supplies the notes from local storage and the name of the app that
 was in front. The page cannot supply either. The app in front and
-apps named in the current request qualify. A prior request, summary
-or image cannot select an app. A revision replaces the old
+apps named in the current request qualify. In Private mode only the notes of
+the picked app do, whatever the request names, as in
+[`OneApp.notes_for`](../bridge/openskydive_bridge/scope.py). A Background task follows the first
+rule. A prior request, summary or image cannot select an app. A revision replaces the old
 selection even when the new set is empty.
 
 The Windows path compares names in any script without regard to case. It
@@ -962,7 +965,7 @@ checks the immediate character on each
 side of the name with Python 3.12 word boundary rules. It does not infer
 word breaks within a sentence or normalize a name. A letter that only looks
 like an ASCII one, such as a dotless i, does not match it. A damaged entry
-or more than 16 KiB of selected JSON makes the request ineligible. The app in
+makes the request ineligible. The limits of Settings bound the size. The app in
 front of a Store window has no name here, so its notes need the name in the request.
 A new ineligible task keeps its existing route.
 A live native worker cannot switch to Python to accept a revision.
@@ -1132,7 +1135,8 @@ Ollama or LM Studio task model. For a Private task a hosted model works as well.
   Dry run looks at no window. Changing the scope, the mode or an input
   setting retires the task. A change of the request in mid-task keeps the
   same app and asks again. A follow-up in the same mode asks before it shares the previous
-  request and summary. No stream, notes, batch or realtime model may enter
+  request and summary. The saved notes of the picked app go along, counted in
+  the first question. No stream, batch or realtime model may enter
   this route. An MCP `run_task` gets a worker of its own for the same app. With a local
   model it shares the controls as text. It takes no follow-up. The one-image launcher policy remains
   separate and read-only. `VAYUN_PRIVATE_VISUAL_AGENT=0` turns Private Act off,
@@ -1320,7 +1324,8 @@ a generic status in the recent step history. The input value, key and
 driver receipt are removed there. Both the task and images can contain
 sensitive text. Only the model named in the first question
 receives them. A follow-up from the bar can add the previous request and
-summary after its own question. No notes, stream,
+summary after its own question. Saved notes go along by the
+[usual rule](#app-notes-on-the-windows-bar). No stream,
 remote caller, voice or checked batch can join this
 profile. Disable the bar editor by setting its variable to `0` and
 restarting the isolated desktop.

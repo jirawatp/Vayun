@@ -325,20 +325,63 @@ fn a_background_follow_up_needs_the_same_worker_its_mode_and_no_other_context() 
         // Direct input is the same worker with the same question.
         assert_eq!(answer.is_ok(), change == "direct", "{change}");
     }
-    // Saved notes come with the line before the worker is known. They stop here.
-    let app = covered();
-    let mut noted = start("act", true);
-    noted["notes"] = json!({"Mail":["private note"]});
-    noted["text"] = json!("Look at Mail");
-    let first = app.ask(&noted).unwrap();
-    app.decline(&first);
-    app.agent.send(&background);
-    let mut next = follow_up("t");
-    next["notes"] = noted["notes"].clone();
-    next["text"] = json!("Look at Mail");
-    let again = app.ask(&next).unwrap();
-    for question in [&first["question"], &again["question"]] {
-        assert!(!question.as_str().unwrap().contains("note"));
+}
+
+/// As `OneApp.notes_for` and `app_notes.notes_for`: the picked app's notes in Private mode, whatever the request names,
+/// and elsewhere those of the apps it names. The first question counts them, and shows none.
+#[test]
+fn the_notes_of_the_apps_go_along_in_every_mode_and_are_counted_first() {
+    let notes = json!({"Mail":["private a", "private b"], "สมุดจด":["private c"], "Safari":["private d"]});
+    let hosted = hosted_tasks()
+        .into_iter()
+        .map(|(settings, mode, background, _)| (settings, mode, background));
+    let local = tasks()
+        .into_iter()
+        .map(|(settings, mode, background, _)| (settings, mode, background));
+    for (settings, mode, background) in local.chain(hosted) {
+        let private = settings.private_mode;
+        let app = app(settings, &[]);
+        for (text, front, named) in [
+            ("Compare this with mail", None, true),
+            ("What is open?", Some("Mail"), true),
+            ("What is open?", None, false),
+        ] {
+            let expected = match (private, named) {
+                (true, _) => Some("Include 1 saved app note(s) for the selected app “สมุดจด” "),
+                (false, true) => Some("Include 2 saved app note(s) for apps named in this request or in front "),
+                (false, false) => None,
+            };
+            let with_notes = |mut command: Value| {
+                command["text"] = json!(text);
+                command["notes"] = notes.clone();
+                if let Some(front) = front {
+                    command["front_app"] = json!(front);
+                }
+                command
+            };
+            let check = |asked: &Value| {
+                let question = asked["question"].as_str().unwrap();
+                match expected {
+                    Some(count) => assert!(question.contains(count), "{mode} {background}: {question}"),
+                    None => assert!(!question.contains("note(s)"), "{mode} {background}: {question}"),
+                }
+                assert!(!question.contains("private "), "{question}");
+            };
+            let first = app.ask(&with_notes(start(mode, background))).unwrap();
+            check(&first);
+            app.decline(&first);
+            let mut choose = json!({"dir":"command","type":"set_mode","mode":mode});
+            if background {
+                choose["background"] = json!(true);
+            }
+            app.agent.send(&choose.to_string());
+            let mut next = with_notes(follow_up("t"));
+            next["previous_request"] = json!(text);
+            next["previous_summary"] = json!("Stopped");
+            let next = app.ask(&next).unwrap();
+            check(&next);
+            app.decline(&next);
+        }
     }
 }
 

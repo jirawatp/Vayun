@@ -626,14 +626,12 @@ impl<F: Fn(String)> Engine<F> {
             || self.local_bar.is_none()
             || self.classic
             || self.private
-            || self.one_app.is_some()
-            || self.background_planner()
             || self.fake
-            || (super::follow_up_model(&self.invocation).is_none() && !self.cloud_bar())
+            || (steering::model(&self.invocation).is_none() && !self.cloud_bar())
         {
             return Err(RESTRICTED);
         }
-        let selected = super::app_notes::select_local(msg).map_err(|()| RESTRICTED)?;
+        let selected = super::app_notes::select(msg, self.private_scope()).map_err(|()| RESTRICTED)?;
         // The app in front only chose among the notes. It goes no further.
         let fields = msg.as_object_mut().ok_or(RESTRICTED)?;
         fields.remove("notes");
@@ -832,7 +830,7 @@ impl<F: Fn(String)> Engine<F> {
             "Send this task and short text results to the configured local model? Each desktop action will require approval.".into()
         };
         let question = if let Some(notes) = task.notes.as_ref().filter(|_| self.cloud.is_none()) {
-            let Some((provider, model)) = super::follow_up_model(&self.invocation) else {
+            let Some((provider, model)) = steering::model(&self.invocation) else {
                 self.end(task, RESTRICTED);
                 return false;
             };
@@ -840,8 +838,8 @@ impl<F: Fn(String)> Engine<F> {
                 self.end(task, RESTRICTED);
                 return false;
             }
-            let count = hosted::note_count(notes);
-            format!("Include {count} saved app note(s) for apps named in this request or in front with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
+            let (count, whose) = (hosted::note_count(notes), self.whose_notes());
+            format!("Include {count} saved app note(s) for {whose} with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
         } else {
             question
         };
@@ -1472,7 +1470,6 @@ impl<F: Fn(String)> Engine<F> {
                     || !self.confined_origin()
                     || self.captures.is_some()
                     || (self.dry_handoff && mode != "dry")
-                    || task.notes.is_some()
                     || self.private_scope().is_none_or(|app| self.scrubber.text(app) != app)))
             || (self.private_bar()
                 && (!(msg["type"] == "start" || continuing)

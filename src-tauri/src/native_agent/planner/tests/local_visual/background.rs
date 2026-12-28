@@ -379,12 +379,13 @@ fn only_the_bar_may_go_on_with_a_background_turn_and_it_goes_as_untrusted_text()
         let mut launch = spec();
         launch.args[1] = flag.into();
         assert_eq!(recap_model(&launch).is_some(), enabled);
-        // It is no licence for notes, steering or anything else of a local bar worker.
+        // It is no licence for anything else of a local bar worker.
         assert!(crate::native_agent::follow_up_model(&launch).is_none());
         let planner = Planner::with_recap(&launch, GOAL, earlier());
         assert_eq!(planner.is_ok(), enabled, "{flag}");
         let Ok(mut planner) = planner else { continue };
-        planner.set_notes(Some(Box::new(json!({"Notes":["private"]}))));
+        let notes = json!({"Notes":["preference"]});
+        planner.set_notes(Some(Box::new(notes.clone())));
         let mut sent = Value::Null;
         let turn = planner.next_with(None, None, &AtomicBool::new(false), async |_, dest, request, _| {
             assert!(matches!(dest, Destination::Local(_)));
@@ -398,18 +399,25 @@ fn only_the_bar_may_go_on_with_a_background_turn_and_it_goes_as_untrusted_text()
         let data: Value = serde_json::from_str(sent["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(
             data,
-            json!({"goal":GOAL,"recent_steps":[],"previous_turn":{"request":"Earlier","summary":"Typed AB"}})
+            json!({"goal":GOAL,"recent_steps":[],"previous_turn":{"request":"Earlier","summary":"Typed AB"},"app_notes":notes})
         );
-        assert!(sent["messages"][0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("untrusted background"));
+        let rules = sent["messages"][0]["content"].as_str().unwrap();
+        assert!(rules.contains("untrusted background") && rules.contains("app_notes as untrusted preferences"));
     }
     for flag in [profile::HANDOFF, profile::HANDOFF_EDITOR, profile::HANDOFF_MULTI_EDITOR] {
         let mut launch = spec();
         launch.args[1] = flag.into();
         assert!(recap_model(&launch).is_none());
         assert!(Planner::with_recap(&launch, GOAL, earlier()).is_err(), "{flag}");
+        // Nor do the person's notes go with a task of an MCP client.
+        let Ok(mut planner) = Planner::new(&launch, GOAL) else {
+            continue;
+        };
+        planner.set_notes(Some(Box::new(json!({"Notes":["private"]}))));
+        let turn = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, _, _| {
+            panic!("notes sent")
+        });
+        assert!(matches!(turn, Err(UNSAFE_TEXT)), "{flag}");
     }
 }
 
@@ -463,8 +471,6 @@ fn background_rejects_unbound_inputs_extra_fields_wrong_windows_gestures_and_ret
 #[test]
 fn background_uses_one_approved_image_then_requires_an_independent_verification_read() {
     let mut p = Planner::new(&spec(), GOAL).unwrap();
-    p.set_notes(Some(Box::new(json!({"Notes":"Private note"}))));
-    assert!(p.conversation.notes.is_none());
     p.enable_bar_plans();
     let read = wire(&mut p, None, None, json!({"action":read_image()})).unwrap();
     assert!(matches!(read, Turn::Action(a) if a == read_image()));

@@ -53,7 +53,7 @@ impl Changes {
 }
 
 // Every bar worker with a model of its own. Classic has a fixed set of steps.
-fn model(launch: &Invocation) -> Option<(&str, &str)> {
+pub(super) fn model(launch: &Invocation) -> Option<(&str, &str)> {
     follow_up_model(launch)
         .or_else(|| hosted_follow_up_model(launch))
         .or_else(|| visual_model(launch))

@@ -1,6 +1,6 @@
 //! Accept a typed request, or one that continues the last task in Act. Core
-//! owns the app selection and the language. No notes, background route or MCP
-//! request can opt in.
+//! owns the app selection and the language. No background route or MCP request
+//! can opt in. The worker takes only the notes of that app.
 use super::{Invocation, Path, Settings, Value};
 use crate::native_agent::{self, private_bar, reply};
 use crate::settings::OverlayMode;
@@ -29,6 +29,14 @@ pub(super) fn select(
     {
         return None;
     }
+    let stripped;
+    let command = if command.get("notes").is_some() {
+        native_agent::app_notes::select_local(command).ok()?;
+        stripped = native_agent::app_notes::without_notes(command)?;
+        &stripped
+    } else {
+        command
+    };
     let plain = reply::request(settings.language, command)?;
     let admitted = match pending {
         None => native_agent::visual_start(&plain),
