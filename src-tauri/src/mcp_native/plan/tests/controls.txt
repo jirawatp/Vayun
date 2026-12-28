@@ -1,0 +1,14 @@
+Window 3, App: "Notes"
+Source: the controls that the app reports to Windows (UI Automation). A menu or list in a window of its own is not included.
+Tree: full
+0 window Notes
+	1 button Open file
+	2 button (no name, at 135,35)
+	3 [ ] checkbox Wrap text
+	4 text field Search
+		Value: "draft \"1\""
+	5 text field PIN, Protected: true
+	6 tab (selected, disabled) Second
+	7 [x] radio button Left
+	8 [-] toggle button Bold
+	9 combo box (collapsed) Size

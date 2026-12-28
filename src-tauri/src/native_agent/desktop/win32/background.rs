@@ -100,6 +100,17 @@ impl BackgroundWindow {
         Ok(())
     }
 
+    /// A text box of this window on the desktop: left, top, width and height.
+    pub(in crate::native_agent::desktop) fn place(&self, editor: &Editor) -> Option<[i32; 4]> {
+        let [x, y, width, height] = editor.area();
+        Some([
+            self.rect[0].checked_add(x)?,
+            self.rect[1].checked_add(y)?,
+            width,
+            height,
+        ])
+    }
+
     pub(in crate::native_agent::desktop) fn check_directed(&self, image: &Image) -> Result<()> {
         self.check(image)?;
         // SAFETY: Re-query the current foreground without activating either

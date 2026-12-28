@@ -23,6 +23,16 @@ const REVIEW: &str =
 pub(crate) const DRY: &str = "Not run: this is a dry run. The step was added to the plan shown to the user.";
 pub(crate) const GUIDE: &str = "Not run: the user is being guided. The step was shown to the user to do themselves.";
 
+/// Stands in recognized text of a window that was first asked for its controls.
+pub(crate) const RECOGNIZED: &str =
+    "Source: text recognized in the window's picture (OCR). The app reports no complete list of its controls.";
+
+/// Starts the line under the header when the numbers are real controls.
+pub(crate) const CONTROLS: &str = "Source: the controls that the app reports to Windows (UI Automation).";
+
+/// Follows `CONTROLS` when other windows can lie over this one.
+pub(crate) const COVERED: &str = " This is a background window.";
+
 // OCR has no trusted control roles. Only these exact, standalone messages
 // can enter the status path. Keep this list independent of classifier training.
 pub(crate) fn visual_status(label: &str) -> bool {
@@ -374,7 +384,7 @@ impl Plan {
         let Stage::Check(deadline) = &mut self.stage else {
             return;
         };
-        if self.before.as_ref().is_some_and(|obs| obs.visual.is_some())
+        if self.before.as_ref().is_some_and(Observation::approved)
             && Instant::now().checked_sub(delay).is_some_and(|start| start < *deadline)
         {
             if let Some(extended) = deadline.checked_add(delay) {

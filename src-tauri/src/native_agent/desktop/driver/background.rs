@@ -62,6 +62,7 @@ pub(super) fn permits(method: &str, params: &Value) -> bool {
                 && params["kind"] == "window"
                 && params["maxDimension"] == MAX_DIMENSION
         }
+        "elements" => super::elements::reads(params),
         "finish" => exact(params, 1) && token(&params["operation"]).is_ok(),
         _ => false,
     }
@@ -185,12 +186,12 @@ impl Driver {
         &mut self,
         app_name: &str,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<(Frame, BackgroundWindow)> {
+    ) -> Result<(Frame, BackgroundWindow, Value)> {
         if self.access != Access::Background {
             return Err(UNVERIFIED);
         }
-        let (frame, window, _) = self.capture_exact(app_name, None, cancel)?;
-        Ok((frame, window))
+        let (frame, window, target) = self.capture_exact(app_name, None, cancel)?;
+        Ok((frame, window, target.binding))
     }
 
     pub(super) fn capture_exact(

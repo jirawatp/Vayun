@@ -50,7 +50,7 @@ The build without `native-runtime` still uses the C# driver.
 | `capture` | One window, as a PNG |
 | `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
 | `execute`, covered window | Click, double click, right click, scroll and drag, by messages to that window only |
-| `elements` | New: the controls of a window, and actions on one of them. The app does not use it yet |
+| `elements` | The controls of a window, the proof that one of them is still the same, and actions on it. The app presses, switches, selects, opens and focuses. It never sets a value or scrolls this way |
 
 The app never sent the rest, so it is not ported: starting programs,
 bringing windows to the front, menus, WPF targets, captures of the whole
@@ -189,8 +189,9 @@ with the C# driver side by side. The Phase 2 gate stays open.
 4. **Covered windows.** Chromium, Electron, Qt and WinUI programs, a person
    who types in Thai, Japanese or Chinese meanwhile, a drag into a program
    that takes files, the cover during a drag, and a driver ended in a drag.
-5. **Controls.** All of `elements`: Wine refuses UI Automation there. Above
-   all password fields in browsers and WPF.
+5. **Controls.** All of `elements`: Wine refuses UI Automation there. The tests
+   use a tree made of values instead ([`planted.rs`](../../src-tauri/src/desktop_driver/elements/planted.rs)).
+   Above all password fields in browsers and WPF, and the time a list of a large window takes.
 6. **Processes.** Only `vayun.exe` twice and WebView2 during a read and a
    click, no .NET library loaded, nothing left after the app ends. Whether
    security software objects to one unsigned program that captures and clicks.

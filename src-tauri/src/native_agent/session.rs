@@ -4,6 +4,7 @@ mod batch;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod cautions;
 pub(super) mod cloud_bar;
+mod controls;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod current;
 mod demo_drive;
@@ -2232,6 +2233,8 @@ impl<F: Fn(String)> Engine<F> {
             format!("{CAUTION}Let {who} make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result by image.")
         } else if directed && !read && background_drive::editor(&self.invocation) && Desktop::supports_editor(&data) {
             format!("{CAUTION}Allow this edit in the background window of {target}? {code}{location}. Selected text may change. Check the same focused text box and window locally before and after sending. Vayun will not switch focus or use the clipboard. Report dispatch status and whether the image changed to the MCP client. An interrupted edit may be partial.")
+        } else if let Some(prompt) = self.control_question(step, &data, [&code, &location], sensitive_label) {
+            prompt
         } else if directed && !read {
             let warning = caution(step, &code, sensitive_label);
             let recipient = if self.background_planner() {

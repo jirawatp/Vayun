@@ -2,8 +2,10 @@
 //! A separate approval and resolution are required even for an identical read.
 use super::super::{background_drive, input_monitor, ocr};
 use super::{
-    check_cancel, protocol::Frame, visual, Action, Desktop, DirectedProfile, Driver, Image, Instant, Readout, Result,
-    STALE,
+    check_cancel,
+    elements::{Act, List, Mark, Way},
+    protocol::Frame,
+    visual, Action, Desktop, DirectedProfile, Driver, Image, Instant, Readout, Result, STALE,
 };
 use serde_json::Value;
 use std::sync::{atomic::AtomicBool, Arc};
@@ -30,16 +32,15 @@ impl Desktop {
         let driver = self.open_driver(cancel, Driver::connect_background)?;
         let start = Instant::now();
         let result = driver.capture_background(app, cancel);
-        let (Frame { image, png, bytes }, window) = self.finish_request(result, cancel)?;
+        let (Frame { image, png, bytes }, window, target) = self.finish_request(result, cancel)?;
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
         let serial = self.serial.checked_add(1).ok_or(STALE)?;
         let text = if action["view"] == "image" {
             None
         } else {
-            let size = [image.width, image.height];
-            let index = visual::Index::new(ocr::lines(&bytes, size)?, size)?;
-            Some(index.render_background(app, serial, image.fingerprint()))
+            let (_, text) = self.read_text(action, app, serial, (&target, &image, &bytes), cancel)?;
+            Some(text)
         };
         let readout = Readout {
             label: caption(text, app, [image.width, image.height], action["view"] == "tree"),
@@ -55,15 +56,20 @@ impl Desktop {
     }
 }
 
+/// What a text read numbered.
+enum Numbers {
+    Lines(visual::Index),
+    Controls(List),
+}
+
 // Never hand an observation to the foreground driver. Only the pixels or
-// numbered OCR labels that were returned to the client may be addressed.
+// numbered labels that were returned to the client may be addressed.
 pub(super) struct Observed {
     app: String,
     proof: super::driver::Directed,
-    text: Option<visual::Index>,
-    size: [u32; 2],
+    text: Option<Numbers>,
+    image: Image,
     image_shared: bool,
-    hash: [u8; 32],
 }
 
 use super::protocol::Input;
@@ -74,6 +80,8 @@ use std::borrow::Cow;
 struct Pointer<'a> {
     data: Cow<'a, Value>,
     sensitive: bool,
+    /// The control it is meant for, and its words for the question.
+    control: Option<(Mark, String)>,
 }
 
 fn resolve<'a>(app: &str, text: Option<&visual::Index>, image_shared: bool, data: &'a Value) -> Result<Pointer<'a>> {
@@ -89,6 +97,7 @@ fn resolve<'a>(app: &str, text: Option<&visual::Index>, image_shared: bool, data
         return Ok(Pointer {
             data: Cow::Owned(projected),
             sensitive: text.sensitive(id)?,
+            control: None,
         });
     }
     if !image_shared {
@@ -97,6 +106,7 @@ fn resolve<'a>(app: &str, text: Option<&visual::Index>, image_shared: bool, data
     Ok(Pointer {
         data: Cow::Borrowed(data),
         sensitive: true,
+        control: None,
     })
 }
 
@@ -115,6 +125,9 @@ impl Pointer<'_> {
     }
 
     fn location(&self, size: [u32; 2]) -> Result<String> {
+        if let Some((_, words)) = &self.control {
+            return self.input(size).map(|_| words.clone());
+        }
         match self.input(size)? {
             Input::Click { x, y, .. } | Input::Scroll { at: [x, y], .. } => Ok(format!("window pixel ({x}, {y})")),
             Input::Drag {
@@ -144,6 +157,69 @@ fn editor_request<'a>(app: &str, image_shared: bool, data: &'a Value) -> Result<
 enum Request<'a> {
     Pointer(Pointer<'a>),
     Editor(Input<'a>),
+    /// Windows hands the action to the app.
+    Control {
+        mark: Mark,
+        act: Act,
+        words: String,
+        sensitive: bool,
+    },
+    /// The focused text box, named by its number.
+    Field {
+        mark: Mark,
+        input: Input<'a>,
+        words: String,
+    },
+}
+
+/// An input to one listed control of a covered window. Its focus never moves.
+fn control<'a>(
+    profile: DirectedProfile,
+    app: &str,
+    list: &List,
+    image: &Image,
+    data: &'a Value,
+) -> Result<Request<'a>> {
+    if data["app"].as_str() != Some(app) || !super::elements::shape(data) {
+        return Err(STALE);
+    }
+    let aim = list.aim(data, image)?;
+    let (words, sensitive) = (list.describe(&aim, true), list.sensitive(&aim));
+    let mark = aim.mark;
+    match aim.way {
+        Way::Act(act) => Ok(Request::Control {
+            mark,
+            act,
+            words,
+            sensitive,
+        }),
+        Way::Point(at) => {
+            let (projected, None) = visual::project(data, at)? else {
+                return Err(STALE);
+            };
+            Ok(Request::Pointer(Pointer {
+                data: Cow::Owned(projected),
+                sensitive,
+                control: Some((mark, words)),
+            }))
+        }
+        Way::Keys { .. } => {
+            if !profile.editor() {
+                return Err(STALE);
+            }
+            let kind = data["kind"].as_str().unwrap_or_default();
+            let text = data["text"].as_str().ok_or(STALE)?;
+            if !background_drive::editor_input(kind, text) {
+                return Err(super::protocol::UNSUPPORTED);
+            }
+            let input = match kind {
+                "type" => Input::Type(text),
+                "key" => Input::Key(super::keys::Chord::parse(text)?.driver()),
+                _ => return Err(STALE),
+            };
+            Ok(Request::Field { mark, input, words })
+        }
+    }
 }
 
 fn request<'a>(
@@ -178,11 +254,24 @@ impl Observed {
         data: &'a Value,
     ) -> Result<Request<'a>> {
         self.proof.check_origin(profile, pin)?;
-        let request = request(profile, &self.app, self.text.as_ref(), self.image_shared, data)?;
+        let lines = match &self.text {
+            Some(Numbers::Controls(list)) if data.get("element").is_some() => {
+                let request = control(profile, &self.app, list, &self.image, data)?;
+                self.proof.check()?;
+                return Ok(request);
+            }
+            Some(Numbers::Lines(lines)) => Some(lines),
+            _ => None,
+        };
+        let request = request(profile, &self.app, lines, self.image_shared, data)?;
         if matches!(request, Request::Pointer(_)) {
             self.proof.check()?;
         }
         Ok(request)
+    }
+
+    fn size(&self) -> [u32; 2] {
+        [self.image.width, self.image.height]
     }
 }
 
@@ -199,7 +288,26 @@ impl Desktop {
         let observed = self.directed.as_ref().ok_or(STALE)?;
         match observed.request(profile, self.background_pin.as_deref(), data)? {
             Request::Editor(_) => Ok((observed.proof.editor_location()?, true)),
-            Request::Pointer(pointer) => Ok((pointer.location(observed.size)?, pointer.sensitive)),
+            Request::Pointer(pointer) => Ok((pointer.location(observed.size())?, pointer.sensitive)),
+            Request::Control { words, sensitive, .. } => Ok((words, sensitive)),
+            Request::Field { mark, words, .. } => {
+                observed.proof.holds_editor(mark.rect)?;
+                Ok((format!("{words}. {}", observed.proof.editor_location()?), true))
+            }
+        }
+    }
+
+    /// What the app is asked for if Windows hands it this click, for the
+    /// question. `None`: it is a pointer or keyboard input.
+    pub(in crate::native_agent) fn directed_act(&self, data: &Value, profile: DirectedProfile) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            return script.control;
+        }
+        let observed = self.directed.as_ref()?;
+        match observed.request(profile, self.background_pin.as_deref(), data) {
+            Ok(Request::Control { act, .. }) => Some(act.noun()),
+            _ => None,
         }
     }
 
@@ -236,18 +344,43 @@ impl Desktop {
             let previous = previous.ok_or(STALE)?;
             let pin = self.background_pin.as_deref();
             let request = previous.request(profile, pin, data)?;
+            let size = previous.size();
+            let before = *previous.image.fingerprint();
             let driver = self.driver.as_mut().ok_or(STALE)?;
-            let input = match request {
-                Request::Pointer(ref pointer) => pointer.input(previous.size)?,
-                Request::Editor(input) => input,
+            let target = previous.proof.binding().clone();
+            let mut shown = false;
+            let prove = |driver: &mut Driver, mark: &Mark, focused| driver.prove(&target, mark, focused, cancel);
+            let result = match request {
+                Request::Control { mark, act, .. } => driver
+                    .act_directed(previous.proof, profile, pin, (&mark, act), cancel)
+                    .map(|(frame, confirmed)| {
+                        shown = confirmed;
+                        frame
+                    }),
+                Request::Pointer(ref pointer) => {
+                    let proved = pointer
+                        .control
+                        .as_ref()
+                        .map_or(Ok(()), |(mark, _)| prove(driver, mark, false));
+                    proved.and_then(|()| {
+                        driver.dispatch_directed(previous.proof, profile, pin, pointer.input(size)?, cancel)
+                    })
+                }
+                Request::Field { mark, input, .. } => previous
+                    .proof
+                    .holds_editor(mark.rect)
+                    .and_then(|()| prove(driver, &mark, false))
+                    .and_then(|()| driver.dispatch_directed(previous.proof, profile, pin, input, cancel)),
+                Request::Editor(input) => driver.dispatch_directed(previous.proof, profile, pin, input, cancel),
             };
-            let result = driver.dispatch_directed(previous.proof, profile, pin, input, cancel);
             let after = self.finish_request(result, cancel)?;
             check_cancel(cancel)?;
             input_monitor::before_dispatch()?;
             // A delivery receipt proves dispatch only. Never treat a pixel
             // difference as success of the requested task or retry it.
-            let note = if after.image.fingerprint() != &previous.hash {
+            let note = if shown {
+                "Windows reports that the control now has the requested state. Read again to verify the result."
+            } else if after.image.fingerprint() != &before {
                 "The background window changed after dispatch. Read again to verify the result."
             } else {
                 "No visible change after dispatch. Do not repeat the action. Read again to verify."
@@ -311,15 +444,12 @@ impl Desktop {
         input_monitor::before_dispatch()?;
         let serial = self.serial.checked_add(1).ok_or(STALE)?;
         let size = [image.width, image.height];
-        let text = if data["view"] == "image" {
-            None
+        let (text, mut label) = if data["view"] == "image" {
+            (None, String::new())
         } else {
-            Some(visual::Index::new(ocr::lines(&bytes, size)?, size)?)
+            let read = self.read_text(data, app, serial, (proof.binding(), &image, &bytes), cancel)?;
+            (Some(read.0), read.1)
         };
-        let mut label = text
-            .as_ref()
-            .map(|i| i.render_background(app, serial, image.fingerprint()))
-            .unwrap_or_default();
         if image_shared {
             if !label.is_empty() {
                 label.push('\n');
@@ -343,11 +473,47 @@ impl Desktop {
             app: app.to_owned(),
             proof,
             text,
-            size,
+            image,
             image_shared,
-            hash: *image.fingerprint(),
         }));
         Ok(Readout { label, png, bytes })
+    }
+}
+
+impl Desktop {
+    /// The controls of the captured window, or the text in its picture.
+    fn read_text(
+        &mut self,
+        data: &Value,
+        app: &str,
+        serial: u64,
+        (target, image, bytes): (&Value, &Image, &[u8]),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(Numbers, String)> {
+        let list = self.list(target, cancel);
+        let list = self.finish_request(list, cancel)?;
+        let half = data["view"] == "tree" && data["full"] == true && list.as_ref().is_some_and(|list| !list.complete());
+        let listed = |list: List| {
+            let text = list.render(app, serial, image, true);
+            (Numbers::Controls(list), text)
+        };
+        if !half {
+            if let Some(list) = list {
+                return Ok(listed(list));
+            }
+        }
+        let size = [image.width, image.height];
+        match ocr::lines(bytes, size).and_then(|lines| visual::Index::new(lines, size)) {
+            Ok(index) => {
+                let mut text = index.render_background(app, serial, image.fingerprint());
+                if self.driver.as_ref().is_some_and(Driver::lists) {
+                    text = visual::noted(&text);
+                }
+                Ok((Numbers::Lines(index), text))
+            }
+            // Only a list with a gap, but better than nothing.
+            Err(reason) => list.map(listed).ok_or(reason),
+        }
     }
 }
 

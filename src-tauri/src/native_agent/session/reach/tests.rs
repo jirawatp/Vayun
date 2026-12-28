@@ -51,6 +51,7 @@ impl Case {
             acts: acts.into(),
             names: vec!["Notes".into(), "Paint".into()],
             calls: Vec::new(),
+            control: None,
         });
         engine.desktop = Some(desktop);
         Self {

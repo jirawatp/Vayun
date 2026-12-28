@@ -345,7 +345,7 @@ image read. Its local checks include the focused control and parent
 windows, process and thread identifiers, the foreground focus, cursor,
 title, geometry, password masking and the clipboard sequence number.
 It does not retrieve control text or clipboard contents. Approved
-images and OCR may still reveal whatever is visible in that window.
+images, OCR and [lists of controls](#optional-rust-agent-on-windows) may still reveal whatever is in that window.
 Proposed edits are shown for local approval. Dispatch uses addressed
 Windows messages. The client receives dispatch status and whether
 the local verification image changed. It needs separate permission
@@ -433,7 +433,7 @@ Foreground MCP Drive uses Rust by default on Windows builds with the
 keep their existing routes. The Drive worker receives no model key. A separate
 [experimental option](rust-migration.md#windows-background-reads) allows
 a single window read while another app may cover it. Each prompt names
-the app and the image or locally recognized text to be shared with the MCP
+the app and the image, controls or locally recognized text to be shared with the MCP
 client. No stream or input is allowed in this worker. Turning Windows
 background input on or off ends the current Drive and revokes pending
 replies. The temporary window title stays on the machine.
@@ -470,12 +470,25 @@ says who receives what.
   the earlier content is not sent anywhere. If Vayun is ended by force during the
   paste, the earlier content is lost.
 
-A named observation may include the approved window image and numbered
-text lines from the installed Windows OCR engine. A plan's full text read
+A named observation may include the approved window image and text of the window. In the
+build without Python the text is a list of the controls that the app reports to Windows (UI Automation):
+
+- **What is in it.** For each control in view its kind, name, state, and the text in fields and lists. That can be a
+  document, a message or a file name, also where the picture cuts it off. The question names this kind of data.
+- **What is not.** The value of a password field is never read, nor its length, and nothing below such a field. If the
+  app does not say whether a field hides its text, only its name is listed. Known key formats are taken out of names
+  and values before the client gets them.
+- **Where it goes.** To the MCP client that asked, after your approval of that read. Not into a log, an event or a
+  file. It is read once for each approved read and only from that window, never from Vayun's own windows. In
+  Private mode only the picked app is read.
+- **Decision model.** From a window in front the existing rules below apply. Of a covered window it gets nothing.
+
+An app that reports no controls is read with the installed Windows OCR engine, and the answer says so. The compatibility
+build always reads this way. A plan's full text read then
 returns the lines and a digest to the requesting MCP process. An image read
-for Vision returns only the caption and PNG. OCR does not invoke an
-accessibility tree, download language packs or contact a service. The worker
-keeps only the current target metadata and recognized lines in memory for
+for Vision returns only the caption and PNG. OCR does not
+download language packs or contact a service. The worker
+keeps only the current target metadata, controls and recognized lines in memory for
 validation and same-image reuse. Ending or pausing the task discards them.
 Only exact, allowlisted status words can be considered for optional external
 status advice. A separate Vision opt-in can send the approved window image
@@ -700,7 +713,7 @@ titles or other apps' names are returned to the caller. The setting identifies a
 not a particular document, publisher or process ID.
 
 After a local approval the calling MCP client can receive the selected
-window's image, text from Windows OCR, or both. Check that the intended
+window's image, its [controls](#optional-rust-agent-on-windows) or text from Windows OCR, or image and text. Check that the intended
 document is in front. The caller can pass its result to its own model.
 Each input requires a new approval and must match the previous read.
 With **Background input** on, the build without Python reads and controls a background window of that app

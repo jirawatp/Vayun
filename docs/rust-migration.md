@@ -1020,12 +1020,18 @@ setting still applies to ordinary Drive. A negative classification or
 `risky=false` cannot suppress the question for a real native input.
 The simulated worker follows the Demo settings described below.
 
-For a numbered target, the label comes from a previously approved,
+For a numbered control, its own kind and name decide about the warning, as
+[`element_labels.py`](../bridge/openskydive_bridge/element_labels.py) does. A
+control without a name is judged by the names in it, and a text by the button it is on. A click by
+coordinates looks up the controls at that point of the last read. The original name counts, also where a
+key was taken out of the name that is shown.
+
+For a numbered line of text, the label comes from a previously approved,
 unambiguous OCR observation. A visual line has no known control role.
 The visual check also reads the raw line so a label such as
 `[Delete]` cannot disappear as presumed state metadata. Use the
 generic visual role, which can flag prices on a row that a
-more specific role would exclude. No accessibility tree is queried
+more specific role would exclude. No second read is made
 for this check. A warning can be wrong or absent. Neither a title nor
 an OCR label can authorize input. The [comparison](../qa/windows-runtime/commitment.md)
 covers synthetic text, independent of real capture and model latency.
@@ -1044,14 +1050,15 @@ foreground-only pixel capture.
 
 An approved `computer.app("Notes").read(view="image")` can capture one
 window even when another app covers it. Use its exact display name.
-Text reads use Windows OCR. The application must have a single visible,
+Text reads list [the controls of the window](mcp.md#controls-and-recognized-text-on-windows) in the
+native build and use Windows OCR otherwise. The application must have a single visible,
 non-minimized window with a unique caption, a matching process and
 verifiable geometry. The driver must agree on the binding before and
 after capture. The worker rejects desktop reads, streaming,
 input and plan window guards. It can list the names of running apps after
 a question of its own. A denial or failure does not
 switch to a foreground or Python worker mid-task. There is no image
-reuse, decision-provider evidence or permission to act on the OCR rows.
+reuse, decision-provider evidence or permission to act on the rows.
 Changing background access in either direction revokes the active Drive.
 Real window capture remains unverified. See the
 [offline refusal measurement](../qa/windows-runtime/background-read.md).
@@ -1140,7 +1147,9 @@ disabled selection takes precedence.
   scroll or drag in that window. Scroll up, down, left or right by more
   than zero and at most ten pages. For a drag, both endpoints must lie
   in the approved image and map to different pixels. Only clicks and
-  scrolls can target a numbered OCR label. A text-only read grants no
+  scrolls can target a numbered OCR label. A numbered control takes the same gestures, and a plain click on a
+  named one is [handed to the app by Windows](../src-tauri/src/native_agent/desktop/driver/directed/control.rs)
+  without any pointer message. A text-only read grants no
   raw pixel target. Double clicks and drags each use a single dispatch.
 - For a typed task from the bar, select Background mode, or Act with the
   preference on. Use a task model that accepts images: a keyless local Ollama or LM Studio one, a
@@ -1179,8 +1188,8 @@ sends nothing and keeps the Drive task. It never uses global input instead.
 
 An approved image read can identify one focused Unicode Edit, RichEdit20W
 or RichEdit50W child in the same process and thread. Some apps clear
-focus in the background, which prevents edits. A text-only observation,
-an OCR element, a disabled or masked field or an uncertain recipient
+focus in the background, which prevents edits. A text-only observation
+without the number of that very field, an OCR element, a disabled or masked field or an uncertain recipient
 cannot authorize input. The person reviews each edit inside Vayun.
 Recheck image equality before dispatch. Use only addressed Win32 messages,
 without attaching input queues, preparing focus or copying text.
@@ -1331,8 +1340,9 @@ from the app's own executable. It never runs an interpreter to find or
 start it.
 
 The [Windows worker](../src-tauri/src/native_agent/desktop.rs) connects
-directly to that driver. It uses Win32 checks and local Windows OCR
-on approved window pixels. Neither Python nor an accessibility tree is needed
+directly to that driver. It uses Win32 checks, the
+[controls](../src-tauri/src/native_agent/desktop/elements.rs) that the driver lists for the approved window, and local
+Windows OCR on its pixels where an app lists none. Python is not needed
 for the foreground task. The caller plans the steps. The existing Rust
 [plan checker](../src-tauri/src/mcp_native/plan.rs) verifies the same window
 and binds visible lines to approved actions. A visual choice is valid only
@@ -1687,7 +1697,7 @@ the switch to return to the standard backend. This is not enabled by an update.
 - For Drive, Codex or another harness plans the task. The app parses the
   existing MCP action subset as data, including literal read calls used by
   recovery. It never evaluates code. Each read and input needs approval.
-  The Windows worker handles local OCR, clicks, scroll, drag, pointer moves,
+  The Windows worker handles lists of controls, local OCR, clicks, scroll, drag, pointer moves,
   a subset of chords and single-line typing. Esc remains reserved for stopping.
   Dry and Guide preview input. Launch and app activation remain unavailable.
 - For a direct task, the [local planner](../src-tauri/src/native_agent/planner.rs)

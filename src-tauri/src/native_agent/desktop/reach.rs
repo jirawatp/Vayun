@@ -22,6 +22,8 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) steps: std::collections::VecDeque<Result<Reach>>,
     pub(in crate::native_agent) names: Vec<String>,
     pub(in crate::native_agent) calls: Vec<String>,
+    /// What Windows would hand to a control of a covered window.
+    pub(in crate::native_agent) control: Option<&'static str>,
 }
 
 #[cfg(test)]

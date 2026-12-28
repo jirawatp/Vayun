@@ -15,7 +15,11 @@ mod caution;
 #[cfg(any(windows, test))]
 mod clipboard;
 #[cfg(windows)]
+mod control;
+#[cfg(windows)]
 mod driver;
+#[cfg(any(windows, test))]
+mod elements;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod first;
 pub(super) mod keys;
@@ -207,6 +211,9 @@ pub(super) struct Desktop {
     document: Option<Foreground>,
     #[cfg(windows)]
     serial: u64,
+    /// The next read recognizes text, also in a window with a list.
+    #[cfg(windows)]
+    lines_only: bool,
     #[cfg(test)]
     pub(super) script: Option<reach::Script>,
 }
@@ -302,6 +309,8 @@ impl Desktop {
             document: None,
             #[cfg(windows)]
             serial: 0,
+            #[cfg(windows)]
+            lines_only: false,
             #[cfg(test)]
             script: None,
         }
@@ -392,6 +401,11 @@ impl Desktop {
         {
             false
         }
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn directed_act(&self, _: &Value, _: DirectedProfile) -> Option<&'static str> {
+        None
     }
 
     #[cfg(not(windows))]
@@ -631,6 +645,8 @@ mod stream;
 #[cfg(any(windows, test))]
 mod visual;
 #[cfg(windows)]
+use control::Place;
+#[cfg(windows)]
 use protocol::{Action, Dispatch, Image, Input, STALE};
 
 #[cfg(windows)]
@@ -643,6 +659,8 @@ struct Observation {
     binding: Value,
     image: Image,
     lines: Option<visual::Index>,
+    /// The window's own controls. Then there are no lines.
+    controls: Option<elements::List>,
     local_image: bool,
     captured: Instant,
 }
@@ -695,6 +713,9 @@ fn check_cancel(cancelled: &AtomicBool) -> Result<()> {
 impl Desktop {
     pub(super) fn target(&self, data: &Value) -> Result<(String, bool)> {
         let seen = self.seen.as_ref().ok_or(STALE)?;
+        if let (Some(aim), Some(list)) = (seen.aim(data)?, &seen.controls) {
+            return Ok((list.describe(&aim, false), list.sensitive(&aim)));
+        }
         let [x, y] = seen.point(data)?;
         let id = data["element"].as_u64().ok_or(STALE)?;
         let sensitive = seen.lines.as_ref().ok_or(STALE)?.sensitive(id)?;
@@ -704,7 +725,7 @@ impl Desktop {
     pub(super) fn foreground(&self, app: &str) -> Result<String> {
         let seen = self.seen.as_ref().ok_or(STALE)?;
         Image::fresh(seen.captured)?;
-        if seen.app.as_deref() != Some(app) || seen.lines.is_none() {
+        if seen.app.as_deref() != Some(app) || (seen.lines.is_none() && seen.controls.is_none()) {
             return Err(STALE);
         }
         seen.window.check()?;
@@ -750,7 +771,10 @@ impl Desktop {
         if self.shared.is_some() || data["view"] != "tree" || data["full"] != true {
             return Err(STALE);
         }
-        let result = self.read(Foreground::get()?, Some(app), data, previous, None, cancelled);
+        // The crop belongs to a recognized line, never to a control.
+        self.lines_only = true;
+        let result = Foreground::get().and_then(|w| self.read(w, Some(app), data, previous, None, cancelled));
+        self.lines_only = false;
         self.finish_request(result, cancelled).map(|out| (out.label, out.bytes))
     }
 
@@ -780,10 +804,17 @@ impl Desktop {
         let seen = self.seen.take();
         check_cancel(cancelled)?;
         let resolved;
-        let mut focus = None;
+        let mut place = Place::Free;
         let action = if action.get("element").is_some() {
-            let point = seen.as_ref().ok_or(STALE)?.point(action)?;
-            (resolved, focus) = visual::project(action, point)?;
+            let seen = seen.as_ref().ok_or(STALE)?;
+            let focus;
+            if let Some(aim) = seen.aim(action)? {
+                (resolved, _) = visual::project(action, aim.at)?;
+                place = Place::Control(aim.mark, aim.way);
+            } else {
+                (resolved, focus) = visual::project(action, seen.point(action)?)?;
+                place = focus.map_or(Place::Free, Place::Line);
+            }
             &resolved
         } else {
             action
@@ -811,7 +842,10 @@ impl Desktop {
                 if previous.app.as_deref() != app {
                     return Err("The input app differs from the last approved read.");
                 }
-                self.write(previous, app, input, focus, cancelled)
+                match place {
+                    Place::Control(mark, elements::Way::Act(act)) => self.act(previous, (&mark, act), cancelled),
+                    place => self.write(previous, app, input, &place, cancelled),
+                }
             }
         };
         self.finish_request(result, cancelled)
@@ -913,10 +947,27 @@ impl Desktop {
         let (width, height) = (image.width, image.height);
         let mut lines = None;
         let only_text = data["view"] == "tree";
+        let listed = app.is_some() && data["view"] != "image" && !self.lines_only;
+        let list = if listed { self.list(&binding, cancel)? } else { None };
+        // A plan has to see all of the window, so half a list is no answer to
+        // it as long as the text can be recognized.
+        let half = only_text && data["full"] == true && list.as_ref().is_some_and(|list| !list.complete());
+        let (mut controls, spare) = if half { (None, list) } else { (list, None) };
+        let recognized = listed && self.driver.as_ref().is_some_and(Driver::lists);
         let label = if let Some(name) = app {
             let caption = image_caption(name, self.serial, [width, height]);
             if data["view"] == "image" {
                 caption
+            } else if let Some(list) = &controls {
+                let text = list.render(name, self.serial, &image, false);
+                if only_text {
+                    text
+                } else {
+                    format!(
+                        "{text}\nFor run_plan use the number and the exact label after it. For coordinates use this \
+                         app and image pixels. Read again after input.\n{caption}"
+                    )
+                }
             } else {
                 // Reuse OCR only after a newly approved capture of identical
                 // pixels, geometry and binding. Never reuse an input permission.
@@ -938,7 +989,10 @@ impl Desktop {
                 );
                 match scan {
                     Ok(index) => {
-                        let text = index.render(name, self.serial, image.fingerprint());
+                        let mut text = index.render(name, self.serial, image.fingerprint());
+                        if recognized {
+                            text = visual::noted(&text);
+                        }
                         lines = Some(index);
                         if only_text {
                             text
@@ -950,7 +1004,12 @@ impl Desktop {
                             )
                         }
                     }
-                    Err(e) if only_text => return Err(e),
+                    Err(e) if only_text => {
+                        let list = spare.ok_or(e)?;
+                        let text = list.render(name, self.serial, &image, false);
+                        controls = Some(list);
+                        text
+                    }
                     Err(e) => format!("{caption}\n{e} Use the same app and image pixels. Read again after input."),
                 }
             }
@@ -963,6 +1022,7 @@ impl Desktop {
         Image::fresh(captured)?;
         self.seen = Some(Observation {
             lines,
+            controls,
             local_image: false,
             window,
             app: app.map(str::to_owned),
@@ -978,12 +1038,12 @@ impl Desktop {
         seen: Observation,
         app: Option<&str>,
         input: Input<'_>,
-        focus: Option<[i32; 2]>,
+        place: &Place,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
         Image::fresh(seen.captured)?;
         let driver = self.driver.as_mut().ok_or(STALE)?;
-        let guard = Guard::arm(seen.window, seen.captured, cancel)?;
+        let mut guard = Guard::arm(seen.window, seen.captured, cancel)?;
         // A consent click may have occurred after observation. Only accept
         // the same focused window and identical pixels after approval. Any
         // further input during these checks invalidates the action.
@@ -992,11 +1052,28 @@ impl Desktop {
             return Err("The window binding changed since the approved read. Read it again.");
         }
         guard.check_window()?;
-        let image = driver.capture(&target, cancel)?.image;
-        if !image.matches(&seen.image) {
-            return Err("Window pixels or geometry changed since the approved read. Read it again.");
-        }
-        let focus = focus.map(|xy| image.physical(xy, true)).transpose()?;
+        let image = if let Place::Control(mark, elements::Way::Keys { focus }) = place {
+            // A caret blinks, and a control looks different with the focus.
+            // So the driver compares the control instead of the pixels.
+            if *focus {
+                guard = control::focus(driver, &target, mark, guard, cancel)?;
+            }
+            seen.image
+        } else {
+            let image = driver.capture(&target, cancel)?.image;
+            if !image.matches(&seen.image) {
+                return Err("Window pixels or geometry changed since the approved read. Read it again.");
+            }
+            image
+        };
+        let focus = match place {
+            Place::Line(xy) => Some(image.physical(*xy, true)?),
+            Place::Control(mark, elements::Way::Point(_)) => {
+                driver.prove(&target, mark, false, cancel)?;
+                None
+            }
+            _ => None,
+        };
         if let Input::Paste(_) = input {
             reach::not_password(&guard.window, true, true)?;
         }
@@ -1013,6 +1090,7 @@ impl Desktop {
                     None => guard.clone(),
                     Some(tick) => guard.again(tick, cancel)?,
                 };
+                control::holds(driver, &target, place, cancel)?;
                 ask = reach::not_password(&guard.window, false, ask)?;
                 super::input_monitor::before_dispatch()?;
                 let result = driver.dispatch(intent, guard.with_focus_target(focus), cancel);
@@ -1027,6 +1105,7 @@ impl Desktop {
             })?),
             _ => None,
         };
+        control::holds(driver, &target, place, cancel)?;
         let window = guard.window.clone();
         let dispatch = image.intent(target, input, app.is_some())?;
         super::input_monitor::before_dispatch()?;

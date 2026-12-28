@@ -298,12 +298,17 @@ A drag uses `x`, `y`, `end_x` and `end_y` in the same window image.
 A new read is required for the next gesture. Inspect the application
 result before proceeding. Never replay an uncertain dispatch.
 
+A text read of the background window lists [its controls](#controls-and-recognized-text-on-windows) too. A click
+on a number then goes through Windows to that control, and the window stays where it is. Vayun asks with the name,
+state and place of the control. For a control without a name, or another gesture, it sends pointer messages to
+that window as above. The real mouse is never the second choice.
+
 Vayun can also ask to `type` or press a `key` in a standard text field that already holds focus.
 Many apps draw their own fields and cannot take this input. Vayun then says so and sends nothing.
 It never falls back to global input, changes the focus, opens an app or brings a window forward
 on this route. `list_apps` works here with its own question. Obtain a new approved image of the exact
 named app before each edit. Use the same app and supply `text` without
-coordinates or element IDs. For example, the action object for a test
+coordinates. An `element` number is only accepted if it is that focused text field. For example, the action object for a test
 field in Notes could be `{"version":1,"kind":"type","app":"Notes","text":"Example"}`.
 Use a single line of at most 200 BMP characters. The editing key names
 are `BackSpace`, `Delete`, `space`, `Home`, `End`, `Left`, `Right`, `Up`,
@@ -326,9 +331,44 @@ The main model defines the allowed actions, expected results and when to finish.
 Use `run_plan` for 1–12 steps in one named app when the controls are already visible.
 Use `act` for an individual action that needs a new decision, a screenshot or coordinates.
 
+### Controls and recognized text on Windows
+
+The Windows build without Python reads the controls that an app reports to Windows, its buttons, fields,
+lists and their states. `observe` with an app name shows them under a line that starts with `Source: the controls`.
+
+```text
+Window 3, App: "Notes"
+Source: the controls that the app reports to Windows (UI Automation). A menu or list in a window of its own is not included.
+Tree: full
+0 window Notes
+	1 button Open file
+	2 button (no name, at 135,35)
+	3 [ ] checkbox Wrap text
+	4 text field Search
+		Value: "draft"
+	5 text field PIN, Protected: true
+```
+
+- **Labels.** Copy everything after the number, such as `[ ] checkbox Wrap text`, or for a button or field its
+  name alone. `[x]`, `[ ]` and `[-]` mean on, off and partly on. A toggle in `run_plan` needs a `tree_text` with
+  the new state, such as `[x] checkbox Wrap text`.
+- **What a click does.** For a named button, link, menu item, checkbox, option, tab, list entry or closed list the
+  app gets the press from Windows and the mouse pointer does not move. The question says so. Everything else, a
+  control without a name, a double or right click and a scroll use the real mouse at the middle of the control.
+- **Keys and text.** `type` and `key` on a number put the keyboard focus on that control first. The question
+  names that too. A password field takes no text and its value and length are never read.
+- **One read, one input.** A number counts only for the last read. Right before the input the driver looks for
+  the control again. If its name, kind, state or place changed, or it is there twice, nothing is sent.
+- **What is missing.** Controls that are scrolled out of view are counted, not listed. A menu or list that opens as
+  a window of its own is not included. `Tree: partial` means that the app had more or did not answer in time.
+
+Some apps report nothing useful, for example games and some that draw everything themselves. Then the answer has
+recognized text under the line `Source: text recognized in the window's picture (OCR)`, as described next.
+A `run_plan` also uses recognized text when the list of controls has a gap. The compatibility build always does.
+
 ### Windows foreground targets
 
-With the default Windows worker, use `observe` with the app name. A line
+With recognized text, a line
 such as `7 visual Open` identifies locally recognized window text. Use
 `"element":7,"label":"Open"` and visible text alone in a `tree_text`
 check. Likewise, `2 status Ready` has the label `Ready`. Check that the
@@ -338,11 +378,11 @@ target. Two windows with the same title are told apart once Vayun has read each 
 title. Otherwise it asks for a different title. The bar may lie over the target. It lets the clicks
 of an approved step through and takes yours again right after it. A key or typed text aimed at an element also requires a supported
 native child control at that point to already have keyboard focus. The
-worker never clicks to acquire focus. Use a fresh approved image and
+worker never clicks on recognized text to acquire focus. Use a fresh approved image and
 `act` for a precise coordinate when a label is unavailable.
 
-A full plan read uses the installed Windows OCR language on one visible,
-unobstructed foreground window. Unavailable OCR stops the plan. Numeric
+Recognizing text for a full plan read uses the installed Windows OCR language on one visible,
+unobstructed foreground window. Without a list of controls, unavailable OCR stops the plan. Numeric
 IDs describe the current image and can change. A new label must match at
 the same ID before another step can target it. Changes to the image after
 a visual choice cause the worker to stop. Ordinary image-only reads remain

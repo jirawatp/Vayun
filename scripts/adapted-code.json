@@ -82,7 +82,8 @@
       "src-tauri/src/desktop_driver/serve.rs",
       "src-tauri/src/desktop_driver/session.rs",
       "src-tauri/src/desktop_driver/session/tests.rs",
-      "src-tauri/src/desktop_driver/wire.rs"
+      "src-tauri/src/desktop_driver/wire.rs",
+      "src-tauri/src/native_agent/desktop/elements.rs"
     ],
     "what": "window reading, capture and checked input, ported from the C# driver (os_adapter/windows) with Vayun's changes"
   }

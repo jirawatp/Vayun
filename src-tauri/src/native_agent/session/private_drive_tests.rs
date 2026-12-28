@@ -301,6 +301,68 @@ fn directed_requires_a_fresh_approved_image_and_its_driver_proof() {
     assert_eq!(f.send(step("still", click))[0]["outcome"], "not_run");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_question_for_a_covered_control_names_the_effect_and_no_pointer() {
+    use crate::native_agent::desktop::Script;
+    let code = "computer.app('Notes').element(3).click()";
+    let data = json!({"version":1,"kind":"click","app":"Notes","element":3});
+    let place = " · checkbox \"Wrap\", now off, control 3, at (10, 20)";
+    let directed = background_drive::directed_launch(std::path::Path::new("absent"));
+    for (launch, control, sensitive) in [
+        (directed.clone(), Some("one switch"), false),
+        (directed.clone(), Some("one press"), true),
+        (directed, None, false),
+        (self::launch(), Some("one press"), false),
+    ] {
+        let covered = background_drive::directed(&launch);
+        let mut f = Fixture::new(launch);
+        let mut desktop = Desktop::new(std::path::Path::new("absent"));
+        desktop.script = Some(Script {
+            control,
+            ..Script::default()
+        });
+        f.engine.desktop = Some(desktop);
+        let question = f.engine.control_question(None, &data, [code, place], sensitive);
+        let Some(effect) = control.filter(|_| covered) else {
+            assert_eq!(question, None);
+            continue;
+        };
+        let question = question.unwrap();
+        assert_eq!(question.starts_with(CAUTION), sensitive);
+        for part in [
+            effect,
+            "background window of Notes",
+            code,
+            place,
+            "still the same control",
+            "MCP client",
+        ] {
+            assert!(question.contains(part), "{part} {question}");
+        }
+        assert!(!question.contains("pointer"), "{question}");
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn a_read_of_text_names_the_controls_that_can_be_in_it() {
+    for (view, named) in [("tree", true), ("both", true), ("image", false)] {
+        let mut f = Fixture::new(launch());
+        f.send(drive("act"));
+        let full = if view == "tree" { ", full=True" } else { "" };
+        let trace = f.send(step("r", &format!("computer.app('Notes').read(view='{view}'{full})")));
+        let question = trace.last().unwrap()["question"].as_str().unwrap().to_owned();
+        assert_eq!(
+            question.contains("the names, states and text of its controls"),
+            named,
+            "{question}"
+        );
+        assert_eq!(question.contains("text recognized locally"), named, "{question}");
+        assert!(question.contains("the window image"), "{question}");
+    }
+}
+
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn classic_bar_has_no_batch_authority_and_edits_discard_the_old_prompt() {

@@ -455,6 +455,19 @@ mod tests;
 
 /// The parts of a read that a client receives.
 pub(super) fn shared(read: &Value) -> &'static str {
+    // Only the driver in this program can list the controls of a window.
+    if cfg!(all(windows, feature = "native-runtime")) && read.get("app").is_some() {
+        return match read["view"].as_str() {
+            Some("tree") => {
+                "the names, states and text of its controls, or else text recognized locally from the window image,"
+            }
+            Some("both") | None => {
+                "the window image and text recognized locally from it, or instead of that text the names, states and \
+                 text of its controls,"
+            }
+            _ => "the window image",
+        };
+    }
     match read["view"].as_str() {
         Some("tree") => "text recognized locally from the window image",
         Some("both") | None if read.get("app").is_some() => "the window image and text recognized locally from it",

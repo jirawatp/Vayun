@@ -722,6 +722,11 @@ impl Guard {
         Ok(guard)
     }
 
+    /// When the read was taken that this guard belongs to.
+    pub(super) fn captured(&self) -> Instant {
+        self.captured
+    }
+
     pub(super) fn with_point(mut self, point: Option<[i32; 2]>) -> Self {
         self.point = point;
         self

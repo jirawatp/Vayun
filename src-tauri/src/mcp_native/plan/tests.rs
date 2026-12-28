@@ -1,5 +1,7 @@
 use super::*;
 
+mod controls;
+
 const TREE: &str = "Window 0, App: \"Notes\"\nTree: full\n1 button One\n2 text Ready";
 const READ: &str = r#"computer.app("Notes").read(view="tree", full=True)"#;
 const LIST: &str = r#"print(computer.list_windows(app_name="Notes"))"#;

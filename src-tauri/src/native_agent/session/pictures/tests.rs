@@ -72,6 +72,7 @@ impl Case {
             acts: acts.into(),
             names: Vec::new(),
             calls: Vec::new(),
+            control: None,
         });
         engine.desktop = Some(desktop);
         Self {

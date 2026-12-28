@@ -133,6 +133,10 @@ pub(super) struct Observation {
     // A duplicated ID is ambiguous, even if one of its labels matches.
     labels: HashMap<u64, Option<String>>,
     toggles: HashSet<u64>,
+    /// The worker in this program listed these controls.
+    native: bool,
+    /// Nothing of a covered window goes to a decision model.
+    pub(super) covered: bool,
 }
 
 const MAX_TREE_CHARS: usize = 512_000;
@@ -239,7 +243,11 @@ impl Observation {
     // particular, a printed " | 2 button ..." cannot create another target.
     fn read_visual(raw: String, window: u64, digest: [u8; 32], keep_raw: bool) -> Option<Self> {
         let mut rows = raw.lines().skip(1);
-        if rows.next()? != "Tree: full" || raw.contains('\r') {
+        let mut mark = rows.next()?;
+        if mark == super::RECOGNIZED {
+            mark = rows.next()?;
+        }
+        if mark != "Tree: full" || raw.contains('\r') {
             return None;
         }
         let mut labels = HashMap::new();
@@ -288,6 +296,8 @@ impl Observation {
             body,
             labels,
             toggles,
+            native: false,
+            covered: false,
         })
     }
 
@@ -321,6 +331,7 @@ impl Observation {
             return Self::read_visual(raw, window, digest, keep_raw);
         }
         let mut full = false;
+        let (mut native, mut covered) = (false, false);
         let mut body = String::new();
         let mut labels = HashMap::new();
         let mut toggles = HashSet::new();
@@ -346,6 +357,10 @@ impl Observation {
                 return None;
             }
             if !full || line.starts_with("AX:") {
+                if let Some(rest) = row.strip_prefix(super::CONTROLS).filter(|_| !full) {
+                    native = true;
+                    covered = rest.starts_with(super::COVERED);
+                }
                 continue;
             }
             let depth = row.len() - line.len();
@@ -404,6 +419,8 @@ impl Observation {
             body,
             labels,
             toggles,
+            native,
+            covered,
         })
     }
 
@@ -434,6 +451,11 @@ impl Observation {
             (None, None) => SECRET.is_match(&self.body),
             (_, Some(_)) => self.body.lines().any(super::risk::names_a_secret),
         }
+    }
+
+    /// Every read like this one waits for its own answer from the person.
+    pub(super) fn approved(&self) -> bool {
+        self.visual.is_some() || self.native
     }
 
     fn label(&self, id: u64) -> Option<&str> {

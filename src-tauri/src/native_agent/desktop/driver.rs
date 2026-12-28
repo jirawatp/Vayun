@@ -23,6 +23,7 @@ use std::{
 
 mod background;
 mod directed;
+mod elements;
 #[cfg(all(test, feature = "native-runtime"))]
 mod joined;
 pub(super) use directed::{Directed, Pin};
@@ -102,6 +103,7 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
 enum WriteGuard {
     Foreground(Guard),
     Directed(directed::Submission),
+    Control(directed::control::Submission),
 }
 
 struct Packet {
@@ -325,6 +327,10 @@ impl ReadName {
 pub(super) struct Driver {
     access: Access,
     click_contract: Option<&'static str>,
+    /// It can list the controls of a window.
+    elements: bool,
+    /// Why it refused a request about a control. It goes on after that.
+    declined: Option<&'static str>,
     until: Option<Instant>,
     scope: Option<Arc<CaptureScope>>,
     // Closing this job kills our driver and its private helpers, including on
@@ -356,6 +362,7 @@ fn write_loop(
                 match guard {
                     WriteGuard::Foreground(g) => g.check(),
                     WriteGuard::Directed(g) => g.check(),
+                    WriteGuard::Control(g) => g.check(),
                 }
                 .map_err(|_| BLOCKED)?;
             }
@@ -605,6 +612,8 @@ impl Driver {
         let mut driver = Self {
             access,
             click_contract: None,
+            elements: false,
+            declined: None,
             until,
             scope: None,
             // The job, not the handle in Child, now owns driver lifetime.
@@ -628,6 +637,7 @@ impl Driver {
         if !access.accepts(&hello) {
             return Err("The Windows driver did not negotiate the required protocol 6 capabilities.");
         }
+        driver.elements = elements::offered(&hello);
         if access == Access::Directed {
             driver.click_contract = directed::contract(&hello);
         }
@@ -731,6 +741,9 @@ impl Driver {
                     }
                 },
             );
+        if let Some(reason) = self.declined.take() {
+            return Err(reason);
+        }
         if reply.is_err() {
             self.retired = true;
         }
@@ -777,7 +790,7 @@ impl Driver {
                     Access::Foreground | Access::LocatorClick | Access::Watch,
                     Some(WriteGuard::Foreground(_))
                 )
-                | (Access::Directed, Some(WriteGuard::Directed(_)))
+                | (Access::Directed, Some(WriteGuard::Directed(_) | WriteGuard::Control(_)))
         ) {
             return Err(INVALID);
         }
@@ -788,6 +801,7 @@ impl Driver {
             self.id = self.id.checked_add(1).ok_or(INVALID)?;
         }
         let id = self.id;
+        let controls = elements::watched(method, &params);
         let timeout = match method {
             "hello" => 10_000,
             "finish" => 1_000,
@@ -819,7 +833,12 @@ impl Driver {
         let mut request = json!({"version":6, "id":id, "method":method, "params":params});
         if !hello {
             request["session"] = json!(self.session);
-            request["timeoutMs"] = json!(timeout);
+            let patience = if method == "elements" {
+                elements::PATIENCE
+            } else {
+                timeout
+            };
+            request["timeoutMs"] = json!(timeout.min(patience));
         }
         let mut line = serde_json::to_vec(&request).map_err(|_| INVALID)?;
         if line.len() > 32 * 1024 {
@@ -902,6 +921,9 @@ impl Driver {
             || response.get("error").is_some()
             || !response["result"].is_object()
         {
+            if response["version"] == 6 && response["id"].as_u64() == Some(id) && response["session"] == self.session {
+                self.declined = elements::declined(method, controls, &response["error"]);
+            }
             return Err(INVALID);
         }
         let session = token(&response["session"])?;
@@ -1531,6 +1553,8 @@ mod tests {
         let driver = Driver {
             access,
             click_contract: None,
+            elements: true,
+            declined: None,
             until: None,
             scope: None,
             job: Some(crate::bridge_job::attach_or_stop(&mut process).unwrap()),

@@ -29,6 +29,8 @@ use windows_sys::Win32::{
     },
 };
 
+mod controls;
+
 const LONG: Duration = Duration::from_secs(30);
 const PROFILE: DirectedProfile = DirectedProfile::Mcp;
 const DOWN: &str = "0x201 ";

@@ -11,6 +11,7 @@ use super::{
     MAX_DIMENSION, UNKNOWN,
 };
 
+pub(super) mod control;
 mod gesture;
 mod typing;
 use crate::native_agent::input_monitor;
@@ -104,6 +105,15 @@ impl Directed {
 
     pub(in crate::native_agent::desktop) fn editor_location(&self) -> Result<String> {
         self.approved_editor().map(|editor| editor.location())
+    }
+
+    /// Whether the text box that keeps the focus in this window is the one
+    /// at this place on the desktop.
+    pub(in crate::native_agent::desktop) fn holds_editor(&self, place: [i32; 4]) -> Result<()> {
+        let editor = self.approved_editor()?;
+        (self.window.place(&editor) == Some(place))
+            .then_some(())
+            .ok_or(NO_EDITOR)
     }
 
     pub(in crate::native_agent::desktop) fn pin(&self) -> Result<Pin> {
@@ -247,6 +257,9 @@ pub(super) fn permits(
 ) -> bool {
     if background::permits(method, params) {
         return guard.is_none() && params.get("target").is_none_or(|t| t["session"] == session);
+    }
+    if control::permits(session, method, params, guard) {
+        return true;
     }
     let Some(version) = version else { return false };
     let target = if method == "execute" {
