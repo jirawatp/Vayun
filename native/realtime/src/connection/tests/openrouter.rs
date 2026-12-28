@@ -618,24 +618,18 @@ fn a_scribe_that_writes_elsewhere_is_refused() {
 }
 
 #[test]
-fn no_consent_a_shared_screen_a_task_or_no_budget_sends_nothing() {
-    let shared = Consent {
-        cloud_voice: true,
+fn no_consent_or_no_budget_sends_nothing() {
+    let screen_alone = Consent {
+        cloud_voice: false,
         screen: true,
     };
-    let task = || Setup {
-        task: Some(TaskView::default()),
-        ..setup()
-    };
     let no_consent = ConnFault::Voice(voice::Fault::NoConsent);
-    let audio_only = ConnFault::Voice(voice::Fault::AudioOnly);
-    for (consent, setup, budget, expected) in [
-        (Consent::default(), setup(), 1.0, no_consent),
-        (shared, setup(), 1.0, audio_only),
-        (VOICE_ON, task(), 1.0, audio_only),
-        (VOICE_ON, setup(), 0.0, ConnFault::Capped),
+    for (consent, budget, expected) in [
+        (Consent::default(), 1.0, no_consent),
+        (screen_alone, 1.0, no_consent),
+        (VOICE_ON, 0.0, ConnFault::Capped),
     ] {
-        let opened = open_with(Endpoint::openrouter(), words::URL, consent, setup, budget);
+        let opened = open_with(Endpoint::openrouter(), words::URL, consent, setup(), budget);
         assert_eq!(opened.result.err(), Some(expected));
         assert!(opened.harness.kinds().is_empty() && opened.harness.closed());
         assert_eq!(opened.script.started(), 0);
@@ -643,15 +637,15 @@ fn no_consent_a_shared_screen_a_task_or_no_budget_sends_nothing() {
 }
 
 #[test]
-fn openrouter_is_told_nothing_but_speech() {
+fn openrouter_is_told_the_task_but_shown_no_screen_that_is_not_shared() {
     let (harness, _, mut connection) = router(1.0);
     connection.set_task(Some(TaskView {
         running: true,
         question: Some("allow?".into()),
         ..TaskView::default()
     }));
-    assert!(connection.context("saved text").unwrap().is_empty());
-    assert!(connection.note("status").unwrap().is_empty());
+    connection.context("saved text").unwrap();
+    connection.note("status").unwrap();
     connection.speech_start().unwrap();
     connection.audio(&[1u8; 640]).unwrap();
     assert!(connection.frame(&[0xFF, 0xD8, 0xFF]).unwrap().is_empty());
@@ -660,6 +654,10 @@ fn openrouter_is_told_nothing_but_speech() {
         harness.kinds(),
         [
             "session.update",
+            "conversation.item.create", // what came before
+            "conversation.item.create", // the note
+            "session.update",           // the task's state
+            "conversation.item.create", // the question
             "input_audio_buffer.append",
             "input_audio_buffer.commit",
             "response.create"

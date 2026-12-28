@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::port::intent_tool;
 use crate::rules::TaskView;
+use crate::voice::{PROGRESS_NOTE, QUESTION_NOTE};
 
 const ON: Consent = Consent {
     cloud_voice: true,
@@ -21,7 +22,11 @@ fn settings() -> Setup {
 }
 
 fn ready() -> Session {
-    let (mut session, _) = Session::open(ON, settings()).unwrap();
+    ready_with(ON, None)
+}
+
+fn ready_with(consent: Consent, task: Option<TaskView>) -> Session {
+    let (mut session, _) = Session::open(consent, Setup { task, ..settings() }).unwrap();
     assert_eq!(session.speech_start(), Err(Fault::NotReady));
     assert_eq!(session.setup(&json!({"other": {}})), Ok(false));
     assert_eq!(session.setup(&json!({"setupComplete": {}})), Ok(true));
@@ -147,19 +152,16 @@ fn the_setup_is_the_measured_one_with_manual_activity_and_audio_only() {
 }
 
 #[test]
-fn no_consent_a_shared_screen_or_a_task_opens_nothing() {
+fn no_consent_or_a_refused_setup_opens_nothing() {
     let off = Consent::default();
-    let shares = Consent { screen: true, ..ON };
-    assert_eq!(Session::open(off, settings()).err(), Some(Fault::NoConsent));
-    assert_eq!(
-        Session::open(shares, settings()).err(),
-        Some(Fault::AudioOnly)
-    );
-    let task = Setup {
-        task: Some(TaskView::default()),
-        ..settings()
+    let screen_alone = Consent {
+        screen: true,
+        ..off
     };
-    assert_eq!(Session::open(ON, task).err(), Some(Fault::AudioOnly));
+    for consent in [off, screen_alone] {
+        let opened = Session::open(consent, settings());
+        assert_eq!(opened.err(), Some(Fault::NoConsent));
+    }
     let (mut session, _) = Session::open(ON, settings()).unwrap();
     let refused = session.setup(&json!({"error": {"message": "private detail"}}));
     assert_eq!(refused, Err(SetupFault::Failed));
@@ -457,6 +459,114 @@ fn too_many_sentences_without_a_reply_close_the_session() {
     session.audio(&[1; 4]).unwrap();
     assert_eq!(session.speech_end(), Err(Fault::Backlog));
     assert!(session.close().is_empty());
+}
+
+/// The text of a turn that asks for no reply.
+fn note(message: &Value) -> &str {
+    let content = &message["clientContent"];
+    assert_eq!(content["turnComplete"], false, "{message}");
+    assert_eq!(content["turns"][0]["role"], "user");
+    content["turns"][0]["parts"][0]["text"].as_str().unwrap()
+}
+
+fn instructions(message: &Value) -> &str {
+    let update = &message["contextUpdate"];
+    assert!(update["tools"]["tools"][0]["functionDeclarations"].is_array());
+    update["systemInstruction"]["parts"][0]["text"]
+        .as_str()
+        .unwrap()
+}
+
+#[test]
+fn the_task_state_and_status_are_told_before_a_sentence_once() {
+    let running = TaskView {
+        running: true,
+        ..TaskView::default()
+    };
+    let setup = Setup {
+        task: Some(running.clone()),
+        ..settings()
+    };
+    let (_, first) = Session::open(ON, setup).unwrap();
+    assert!(first.as_str().contains("Current task state: running"));
+
+    let mut session = ready_with(ON, Some(running.clone()));
+    let begins = sent(&session.speech_start().unwrap());
+    assert_eq!(begins.len(), 1, "configured for this state already");
+    session.audio(&[1; 4]).unwrap();
+    session.speech_end().unwrap();
+
+    let paused = TaskView {
+        paused: true,
+        progress: Some("Step 2 of 3".into()),
+        ..running
+    };
+    session.set_task(Some(paused.clone()));
+    let steps = sent(&session.speech_start().unwrap());
+    let told = instructions(&steps[0]);
+    assert!(told.starts_with("PROMPT") && told.contains("Current task state: paused"));
+    assert_eq!(note(&steps[1]), format!("{PROGRESS_NOTE}Step 2 of 3"));
+    assert_eq!(steps[2], json!({"realtimeInput": {"activityStart": {}}}));
+    assert_eq!(steps.len(), 3, "all of it before the sentence");
+    assert!(session.speech_start().unwrap().is_empty(), "told once");
+
+    session.set_task(Some(TaskView {
+        question: Some("Allow paste?".into()),
+        ..paused
+    }));
+    let steps = sent(&session.speech_start().unwrap());
+    assert!(instructions(&steps[0]).contains("kind answer with answer allow"));
+    assert_eq!(note(&steps[1]), format!("{QUESTION_NOTE}Allow paste?"));
+    assert_eq!(steps.len(), 2, "no progress line while a question is asked");
+    let alive = sent(&session.keep_alive().unwrap());
+    assert_eq!(alive, steps[..1], "an idle one is told the same again");
+}
+
+#[test]
+fn what_came_before_is_marked_as_no_instruction_and_asks_for_no_reply() {
+    let mut session = ready();
+    assert!(session.context("").unwrap().is_empty());
+    let steps = sent(&session.context("Earlier: opened Notes").unwrap());
+    assert_eq!(
+        note(&steps[0]),
+        format!("{CONTEXT_HEAD}\nEarlier: opened Notes")
+    );
+    let steps = sent(&session.note("Task started").unwrap());
+    assert_eq!(note(&steps[0]), "Task started");
+    session.close();
+    assert_eq!(session.context("late"), Err(Fault::Closed));
+}
+
+#[test]
+fn one_picture_a_sentence_and_only_with_screen_consent() {
+    let jpeg: [u8; 6] = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
+    let mut session = ready();
+    session.speech_start().unwrap();
+    session.audio(&[1; 4]).unwrap();
+    assert!(!session.accepts_frame(), "the screen was not shared");
+    assert!(session.frame(&jpeg).unwrap().is_empty());
+
+    let mut session = ready_with(Consent { screen: true, ..ON }, None);
+    assert!(session.frame(&jpeg).unwrap().is_empty(), "outside one");
+    session.speech_start().unwrap();
+    let early = session.frame(&jpeg).unwrap();
+    assert!(early.is_empty(), "only alongside speech");
+    session.audio(&[1; 4]).unwrap();
+    assert!(session.frame(b"not a jpeg").unwrap().is_empty());
+    let mut big = vec![0; MAX_FRAME_BYTES + 1];
+    big[..3].copy_from_slice(&jpeg[..3]);
+    assert!(session.frame(&big).unwrap().is_empty());
+    let picture = json!({"data": STANDARD.encode(jpeg), "mimeType": "image/jpeg"});
+    assert_eq!(
+        inputs(&session.frame(&jpeg).unwrap()),
+        [json!({"video": picture})]
+    );
+    assert!(session.frame(&jpeg).unwrap().is_empty(), "one a sentence");
+    session.speech_end().unwrap();
+    assert!(session.frame(&jpeg).unwrap().is_empty(), "never after it");
+    session.speech_start().unwrap();
+    session.audio(&[1; 4]).unwrap();
+    assert_eq!(session.frame(&jpeg).unwrap().len(), 1);
 }
 
 fn inputs(steps: &[Step]) -> Vec<Value> {

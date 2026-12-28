@@ -1,5 +1,5 @@
-//! The voice on the Gemini Live API (`live_gemini.GeminiLive`, `BidiGenerateContent`), audio only: a reducer with the
-//! same inputs, [`Step`]s and [`Fault`]s as [`super::Session`].
+//! The voice on the Gemini Live API (`live_gemini.GeminiLive`, `BidiGenerateContent`): a reducer with the same inputs,
+//! [`Step`]s and [`Fault`]s as [`super::Session`].
 //!
 //! * Manual activity only: `automaticActivityDetection` is off. Audio (16 kHz PCM16, as the device gives it) goes only
 //!   between `activityStart` and `activityEnd`; silence is never sent, so never billed. The reply is 24 kHz PCM16.
@@ -9,8 +9,8 @@
 //!   the reply ended and no more of them came for [`WORDS_SETTLE`], as nothing marks a transcript's last piece.
 //! * A sentence the server found no speech in gets nothing back at all: it ends here after [`UNHEARD_WAIT`].
 //! * Tool results are `SILENT`; [`Session::respond`] lets the model speak once more, the only speech that is played.
-//! * It only talks: no picture, saved text, note or task state is ever sent, so no answer to a question on screen is
-//!   offered either.
+//! * The task state picks the rules (`contextUpdate` before a sentence when it changed). What came before and status go
+//!   in turns that ask for no reply, and one picture a sentence on the video channel, only with [`Consent::screen`].
 //!
 //! Only [`MODEL`] is used, because only its prices are known ([`cost_usd`]): see [`model`].
 
@@ -21,14 +21,15 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 
 use super::{
-    emit, remember, uncounted, Consent, Fault, IdKind, Phase, Setup, Step, Steps, TurnId,
-    MAX_ARGUMENTS, MAX_AUDIO_BYTES, MAX_FRAME_BYTES, MAX_PENDING, ONE_CALL, UNREADABLE,
-    UNREPORTED_REPLY_USD, WORDS_WAIT,
+    emit, is_picture, remember, uncounted, Consent, Fault, IdKind, Phase, Setup, Step, Steps, Told,
+    TurnId, CONTEXT_HEAD, MAX_ARGUMENTS, MAX_AUDIO_BYTES, MAX_FRAME_BYTES, MAX_PENDING, ONE_CALL,
+    UNREADABLE, UNREPORTED_REPLY_USD, WORDS_WAIT,
 };
 use crate::port::{
     Call, LiveEvent, Progress, SetupFault, Tool, Usage, ANSWER, INTENT, RESUME, STOP,
     WAITS_FOR_WORDS,
 };
+use crate::rules::{rules, TaskState, TaskView};
 use crate::wire::{count, Wire};
 
 pub const MODEL: &str = "gemini-4-live";
@@ -179,6 +180,13 @@ fn realtime(out: &mut Vec<Step>, kind: &'static str, input: Value) {
     )));
 }
 
+/// Something the model is told and does not answer.
+fn told(out: &mut Vec<Step>, text: &str) {
+    let turn = json!({"role": "user", "parts": [{"text": text}]});
+    let content = json!({"clientContent": {"turns": [turn], "turnComplete": false}});
+    out.push(Step::Send(Wire::untyped("clientContent", content)));
+}
+
 /// `audio/pcm` at 24 kHz. Anything else would be played as noise.
 fn is_reply_audio(kind: &str) -> bool {
     let mut parts = kind.split(';').map(str::trim);
@@ -213,9 +221,13 @@ fn speech(part: &Value) -> Result<Option<Vec<u8>>, Fault> {
 }
 
 pub struct Session {
+    consent: Consent,
     phase: Phase,
     instructions: String,
     tools: Vec<Tool>,
+    task: Option<TaskView>,
+    configured: Option<TaskState>,
+    told: Told,
     pending: VecDeque<Turn>,
     // Retained for the whole connection: a call sent twice gets one result.
     ids: HashSet<(IdKind, String)>,
@@ -224,6 +236,7 @@ pub struct Session {
     waits: u64,
     speaking: bool,
     has_audio: bool,
+    sent_frame: bool,
     /// The server was told that an activity began, and not yet that it ended.
     activity: bool,
     /// The server found speech in the sentence being said.
@@ -236,25 +249,26 @@ pub struct Session {
 
 impl Session {
     /// A session and its `setup`, to send once the connection is open. Then feed every message to [`Self::setup`]
-    /// until it is ready. It only talks: consent that shares the screen, or a task, is refused.
-    /// [`Setup::language_prompt`] is not sent: the service takes language codes only, and finds the language itself.
+    /// until it is ready. [`Setup::language_prompt`] is not sent: the service takes language codes only, and finds the language itself.
     pub fn open(consent: Consent, setup: Setup) -> Result<(Self, Wire), Fault> {
         if !consent.cloud_voice {
             return Err(Fault::NoConsent);
         }
-        if consent.screen || setup.task.is_some() {
-            return Err(Fault::AudioOnly);
-        }
         let session = Self {
+            consent,
             phase: Phase::Setup,
             instructions: setup.instructions,
             tools: setup.tools,
+            configured: setup.task.as_ref().map(TaskState::of),
+            task: setup.task,
+            told: Told::default(),
             pending: VecDeque::new(),
             ids: HashSet::new(),
             calls: HashMap::new(),
             waits: 0,
             speaking: false,
             has_audio: false,
+            sent_frame: false,
             activity: false,
             voiced: false,
             leaving: false,
@@ -269,11 +283,12 @@ impl Session {
             "triggerTokens": COMPRESS_AT,
             "slidingWindow": {"targetTokens": COMPRESS_TO},
         });
+        let (instruction, tools) = session.told_rules(session.configured);
         let first = json!({"setup": {
             "model": format!("models/{MODEL}"),
             "generationConfig": generation,
-            "systemInstruction": session.instruction(),
-            "tools": session.declarations(),
+            "systemInstruction": instruction,
+            "tools": tools,
             "realtimeInputConfig": {"automaticActivityDetection": {"disabled": true}},
             "contextWindowCompression": compression,
             "inputAudioTranscription": {},
@@ -282,19 +297,22 @@ impl Session {
         Ok((session, Wire::untyped("setup", first)))
     }
 
-    fn instruction(&self) -> Value {
-        json!({"parts": [{"text": self.instructions}]})
+    /// The task as the caller sees it now; told to the model before the next sentence.
+    pub fn set_task(&mut self, task: Option<TaskView>) {
+        self.task = task;
     }
 
-    fn declarations(&self) -> Value {
-        let functions: Vec<Value> = self
-            .tools
+    /// The instructions and the tools for this task state.
+    fn told_rules(&self, state: Option<TaskState>) -> (Value, Value) {
+        let (instructions, tools) = rules(&self.instructions, &self.tools, state);
+        let functions: Vec<Value> = tools
             .iter()
             .map(|t| {
                 json!({"name": t.name, "description": t.description, "parametersJsonSchema": t.parameters})
             })
             .collect();
-        json!([{"functionDeclarations": functions}])
+        let instruction = json!({"parts": [{"text": instructions}]});
+        (instruction, json!([{"functionDeclarations": functions}]))
     }
 
     /// How long a connection stays open before it is renewed between sentences: no longer once the server said it will
@@ -724,6 +742,14 @@ impl Session {
         if let Some(last) = self.pending.back_mut() {
             last.interrupted = true;
         }
+        let state = self.task.as_ref().map(TaskState::of);
+        if state.is_some() && state != self.configured {
+            self.configure(state, &mut out);
+        }
+        for note in self.told.news(self.task.as_ref()) {
+            told(&mut out, &note);
+        }
+        self.sent_frame = false;
         // One that had no speech in it was never ended: this sentence goes on in it.
         if !std::mem::replace(&mut self.activity, true) {
             realtime(&mut out, "activityStart", json!({}));
@@ -745,6 +771,45 @@ impl Session {
             realtime(&mut out, "audio", audio);
             self.has_audio = true;
         }
+        Ok(out)
+    }
+
+    /// Whether a picture may go with the sentence now.
+    pub fn accepts_frame(&self) -> bool {
+        self.consent.screen
+            && self.phase == Phase::Ready
+            && self.speaking
+            && self.has_audio
+            && !self.sent_frame
+    }
+
+    /// One JPEG of the screen a sentence, while it is said, with the person's permission to share the screen.
+    pub fn frame(&mut self, jpeg: &[u8]) -> Steps {
+        self.ready()?;
+        let mut out = Vec::new();
+        if self.accepts_frame() && is_picture(jpeg) {
+            self.sent_frame = true;
+            let picture = json!({"data": STANDARD.encode(jpeg), "mimeType": "image/jpeg"});
+            realtime(&mut out, "video", picture);
+        }
+        Ok(out)
+    }
+
+    /// What came before, said by this machine, as untrusted context.
+    pub fn context(&mut self, summary: &str) -> Steps {
+        self.ready()?;
+        let mut out = Vec::new();
+        if !summary.is_empty() {
+            told(&mut out, &format!("{CONTEXT_HEAD}\n{summary}"));
+        }
+        Ok(out)
+    }
+
+    /// A line of status that asks for no reply.
+    pub fn note(&mut self, text: &str) -> Steps {
+        self.ready()?;
+        let mut out = Vec::new();
+        told(&mut out, text);
         Ok(out)
     }
 
@@ -776,11 +841,19 @@ impl Session {
     /// Tells an idle connection it is still wanted: the current rules again, nothing the model answers.
     pub fn keep_alive(&mut self) -> Steps {
         self.ready()?;
+        let mut out = Vec::new();
+        self.configure(self.task.as_ref().map(TaskState::of), &mut out);
+        Ok(out)
+    }
+
+    fn configure(&mut self, state: Option<TaskState>, out: &mut Vec<Step>) {
+        let (instruction, tools) = self.told_rules(state);
         let update = json!({"contextUpdate": {
-            "systemInstruction": self.instruction(),
-            "tools": {"tools": self.declarations()},
+            "systemInstruction": instruction,
+            "tools": {"tools": tools},
         }});
-        Ok(vec![Step::Send(Wire::untyped("contextUpdate", update))])
+        out.push(Step::Send(Wire::untyped("contextUpdate", update)));
+        self.configured = state;
     }
 
     /// A result goes once, and only to a call the model made: it is sent back under the call's own name.

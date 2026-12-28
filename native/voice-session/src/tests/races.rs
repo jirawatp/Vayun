@@ -337,8 +337,16 @@ fn a_transcript_without_end_is_cut_and_runs_nothing_it_does_not_hold() {
 
 #[test]
 fn each_provider_is_asked_only_for_what_it_can_do() {
-    for provider in [Provider::Gemini, Provider::OpenAi, Provider::OpenRouter, Provider::Qwen] {
-        let profile = Profile::of(provider);
+    let all = [Provider::Gemini, Provider::OpenAi, Provider::OpenRouter, Provider::Qwen];
+    let talk_only = all.map(|provider| Profile {
+        pictures: false,
+        task: false,
+        ..Profile::of(provider)
+    });
+    for profile in all.map(Profile::of).into_iter().chain(talk_only) {
+        let provider = profile.provider;
+        assert_eq!(profile.context, provider != Provider::Qwen, "it is told no history");
+        assert_eq!(profile.say, provider == Provider::Gemini);
         let mut v = Voice::off(Limits::default(), profile);
         v.turn_on_with(Start {
             ear: EarState::Ready,

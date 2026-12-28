@@ -112,7 +112,8 @@ fn a_yes_spoken_over_starts_its_request_only_after_the_newer_sentence() {
 fn a_yes_that_the_app_said_itself_confirms_no_number() {
     let mut v = asked();
     v.says([]);
-    v.s.app_said.push((None, "I heard 1500. Say yes if that is right.".into()));
+    v.s.app_said
+        .push((None, "I heard 1500. Say yes if that is right.".into()));
     v.s.overlap.until = v.now + 5.0;
     v.speak("yes");
     v.says([ear("ack", "yes"), done()]);
@@ -156,7 +157,11 @@ fn a_command_kept_here_does_not_end_the_wait_for_the_request_before_it() {
     v.wait(10.0);
     assert_eq!(v.closed, [first], "the reply that never came is given up");
     assert!(v.s.pending.is_empty());
-    assert_eq!(v.alerts(), [strings::SAY_AGAIN], "never silence for words the person said");
+    assert_eq!(
+        v.alerts(),
+        [strings::SAY_AGAIN],
+        "never silence for words the person said"
+    );
 }
 
 // --- voice goes off --------------------------------------------------------------------------------------------------
@@ -179,7 +184,11 @@ fn voice_off_ends_a_task_begun_on_a_sentence_that_waited_for_its_connection() {
     v.start(&words);
     v.begin(); // another sentence is the open one now
     v.with(|s, w, _| s.turn_off(w, "", "overlay"));
-    assert_eq!(v.app.ended, [End::Withdraw], "nobody would tell it that the sentence is over");
+    assert_eq!(
+        v.app.ended,
+        [End::Withdraw],
+        "nobody would tell it that the sentence is over"
+    );
 }
 
 #[test]
@@ -193,7 +202,11 @@ fn nothing_said_before_voice_went_off_is_answered_after_it_is_on_again() {
 
     let mut v = Voice::on();
     v.speak("press that button");
-    v.says([ear_with("request", "press that button", json!({"needs_which": true})), done(), done()]);
+    v.says([
+        ear_with("request", "press that button", json!({"needs_which": true})),
+        done(),
+        done(),
+    ]);
     v.with(|s, w, _| s.turn_off(w, "", "overlay"));
     v.turn_on(false);
     v.speak("the red one");

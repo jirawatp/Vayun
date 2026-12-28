@@ -535,7 +535,7 @@ fn gemini_and_the_other_services_never_share_a_connection() {
 }
 
 #[test]
-fn gemini_is_told_nothing_but_speech() {
+fn gemini_is_told_the_task_but_shown_no_screen_that_is_not_shared() {
     let (harness, mut connection) = gemini_voice(1.0);
     connection.set_task(Some(TaskView {
         running: true,
@@ -544,16 +544,27 @@ fn gemini_is_told_nothing_but_speech() {
     }));
     connection.speech_start().unwrap();
     connection.audio(&[1; 640]).unwrap();
-    assert!(connection.context("saved text").unwrap().is_empty());
-    assert!(connection.note("status").unwrap().is_empty());
     let picture = connection.frame(&[0xFF, 0xD8, 0xFF]).unwrap();
     assert!(picture.is_empty());
-    let sent = gemini_sent(&harness);
-    assert_eq!(sent, ["setup", "activityStart", "audio"]);
+    let mut expected = vec![
+        "setup",
+        "contextUpdate",
+        "clientContent",
+        "activityStart",
+        "audio",
+    ];
+    assert_eq!(gemini_sent(&harness), expected);
+    connection.speech_end().unwrap();
+    connection.context("saved text").unwrap();
+    connection.note("status").unwrap();
+    expected.extend(["activityEnd", "clientContent", "clientContent"]);
+    assert_eq!(gemini_sent(&harness), expected);
+    let too_long = "x".repeat(MAX_NOTE + 1);
+    assert_eq!(connection.context(&too_long), Err(ConnFault::TooLarge));
     for consent in [
         Consent::default(),
         Consent {
-            cloud_voice: true,
+            cloud_voice: false,
             screen: true,
         },
     ] {
@@ -678,9 +689,9 @@ fn qwen_voice_opens_only_on_exactly_the_workspace_expected() {
 }
 
 #[test]
-fn qwen_voice_sends_nothing_without_consent_a_budget_or_with_the_screen_shared() {
-    let shared = Consent {
-        cloud_voice: true,
+fn qwen_voice_sends_nothing_without_consent_or_a_budget_and_no_picture_of_a_screen_not_shared() {
+    let screen_alone = Consent {
+        cloud_voice: false,
         screen: true,
     };
     for (consent, budget, fault) in [
@@ -689,7 +700,7 @@ fn qwen_voice_sends_nothing_without_consent_a_budget_or_with_the_screen_shared()
             1.0,
             ConnFault::Voice(voice::Fault::NoConsent),
         ),
-        (shared, 1.0, ConnFault::Voice(voice::Fault::AudioOnly)),
+        (screen_alone, 1.0, ConnFault::Voice(voice::Fault::NoConsent)),
         (VOICE_ON, 0.0, ConnFault::Capped),
     ] {
         let (harness, opened) = open_qwen(qwen_endpoint(), &qwen_endpoint(), consent, budget);

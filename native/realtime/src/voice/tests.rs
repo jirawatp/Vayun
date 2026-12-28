@@ -753,13 +753,12 @@ fn qwen_is_set_up_for_manual_turns_of_16_khz_speech_with_no_language_hint() {
 }
 
 #[test]
-fn qwen_refuses_a_shared_screen_and_never_sends_a_picture() {
+fn qwen_gets_one_picture_a_sentence_and_only_with_screen_consent() {
     let consent = |cloud_voice, screen| Consent {
         cloud_voice,
         screen,
     };
     let open = |consent| Session::open_qwen(Region::CnBeijing, consent, setup(None)).err();
-    assert_eq!(open(consent(true, true)), Some(Fault::AudioOnly));
     assert_eq!(open(consent(false, true)), Some(Fault::NoConsent));
     assert_eq!(open(consent(false, false)), Some(Fault::NoConsent));
 
@@ -767,7 +766,21 @@ fn qwen_refuses_a_shared_screen_and_never_sends_a_picture() {
     session.speech_start().unwrap();
     session.audio(&pcm(&[1, 2])).unwrap();
     assert!(!session.accepts_frame());
-    assert!(session.frame(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap().is_empty());
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    assert!(session.frame(&jpeg).unwrap().is_empty());
+
+    let opened = Session::open_qwen(Region::CnBeijing, consent(true, true), setup(None));
+    let (mut session, _) = opened.unwrap();
+    session.setup(&json!({"type": "session.updated"})).unwrap();
+    session.speech_start().unwrap();
+    let early = session.frame(&jpeg).unwrap();
+    assert!(early.is_empty(), "only alongside speech");
+    session.audio(&pcm(&[1, 2])).unwrap();
+    assert!(session.frame(b"not a jpeg").unwrap().is_empty());
+    let picture = sent(&session.frame(&jpeg).unwrap());
+    let append = json!({"type": "input_image_buffer.append", "image": STANDARD.encode(jpeg)});
+    assert_eq!(picture, [append]);
+    assert!(session.frame(&jpeg).unwrap().is_empty(), "one a sentence");
 }
 
 #[test]

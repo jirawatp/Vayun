@@ -165,7 +165,11 @@ fn a_command_a_path_or_a_task_since_the_first_word_offers_nothing() {
     for words in ["/handoff", "open http://example"] {
         let mut l = Local::on(false);
         l.utter(words);
-        assert_eq!(l.events(), [&Event::Alert(NOT_OFFERED.into())], "{words}: said, never offered");
+        assert_eq!(
+            l.events(),
+            [&Event::Alert(NOT_OFFERED.into())],
+            "{words}: said, never offered"
+        );
     }
     let mut l = Local::on(false);
     l.begin("Open Calculator");

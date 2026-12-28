@@ -52,7 +52,7 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// As `native/realtime` connects each provider today.
+    /// What `native/realtime` can do with each provider.
     pub fn of(provider: Provider) -> Self {
         let (keep_alive_s, renew_after_s) = match provider {
             Provider::Gemini => (60.0, 50.0 * 60.0),
@@ -63,9 +63,9 @@ impl Profile {
         Self {
             provider,
             language_at_setup: provider == Provider::OpenAi,
-            pictures: provider == Provider::OpenAi,
-            task: matches!(provider, Provider::OpenAi | Provider::Qwen),
-            context: provider == Provider::OpenAi,
+            pictures: true,
+            task: true,
+            context: provider != Provider::Qwen,
             respond: true,
             say: provider == Provider::Gemini,
             plays_direct_replies: false,
