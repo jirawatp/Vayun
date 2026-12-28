@@ -50,8 +50,9 @@ pub(crate) const DRIVER: &str = "--desktop-driver";
 
 const REFUSED: i32 = 2;
 const FAILED: i32 = 1;
-/// Longer than any input still needs to release, shorter than a person waits.
-const LAST_MOMENT: Duration = Duration::from_secs(3);
+/// Longer than the clean-up of any input needs. In a covered window that hangs
+/// this can take 4.5 seconds, all its limits added up.
+const LAST_MOMENT: Duration = Duration::from_secs(5);
 
 /// The exit code if this start was for the driver, else `None`. A wrong
 /// start never falls through to the app.
