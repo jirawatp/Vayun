@@ -64,7 +64,8 @@ fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
 impl<F: Fn(String)> Engine<F> {
     fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
         if self.local_bar.is_none()
-            || self.one_app.is_some()
+            // Its question about a change would not name the picked app.
+            || (self.one_app.is_some() && !self.direct_hosted() && !self.background_planner())
             || self.fake
             || self.private
             || (self.cloud.is_some() && !self.direct_hosted())
@@ -139,6 +140,7 @@ impl<F: Fn(String)> Engine<F> {
             ""
         };
         let words = &task.changes.words;
+        let app = self.only_app();
         let change = format!("The task now also says: “{words}”.");
         if self.direct_hosted() {
             let question = self.hosted_question(task)?;
@@ -155,7 +157,7 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             "Only short app captions may accompany recent actions. Each read needs approval. No input will be sent."
         };
-        Some(format!("{change} Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{name} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies. {detail}"))
+        Some(format!("{change} Share the updated task{prior} and up to {HISTORY} recent actions with {provider}/{name} on this PC? The local service may retain or forward data. The original limit of {MAX_TURNS} requests still applies.{app} {detail}"))
     }
 
     pub(super) fn review_change(&mut self, task: &mut Task, cancelled: &Arc<AtomicBool>) -> bool {

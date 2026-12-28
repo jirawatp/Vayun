@@ -63,13 +63,13 @@ fn listed(names: impl Iterator<Item = String>) -> String {
 }
 
 impl<F: Fn(String)> Engine<F> {
-    fn one_app(&self) -> bool {
-        self.scoped_drive || self.private_bar()
+    fn keeps_to_one_app(&self) -> bool {
+        self.scoped_drive || self.private_scope().is_some()
     }
 
     // In Private mode no name of another app leaves this process.
     fn names_go(&self, what: &str, reader: &str) -> String {
-        if self.one_app() {
+        if self.keeps_to_one_app() {
             String::new()
         } else {
             format!(" {what} go to {reader}.")
@@ -79,7 +79,7 @@ impl<F: Fn(String)> Engine<F> {
     /// A task that an MCP client handed over gets its result back there.
     fn for_client(&self) -> bool {
         let hosted = self.hosted_worker();
-        self.text_handoff || self.visual_handoff || hosted.is_some_and(|w| w.origin == super::super::hosted::Origin::Handoff)
+        self.text_handoff || self.visual_handoff || hosted.is_some_and(|w| w.origin.remote())
     }
 
     /// Who receives names that the step finds.
@@ -187,6 +187,13 @@ impl<F: Fn(String)> Engine<F> {
     fn sharing(&self, task: &Task, read: &Value) -> Option<String> {
         Some(if task.drive() {
             format!("share {} with {CLIENT}", shared(read))
+        } else if self.hosted_pictures(task) {
+            let to = self.recipient()?;
+            format!(
+                "send this one picture and its title to {}{}, which may keep it",
+                to.name,
+                to.link()
+            )
         } else if self.visual() {
             let (provider, model) = super::super::visual_model(&self.invocation)?;
             format!("send this one image to {provider}/{model} on this PC, which may retain or forward it")
@@ -231,10 +238,8 @@ impl<F: Fn(String)> Engine<F> {
         }
         let scope = if self.scoped_drive {
             private_drive::scope(&self.invocation)
-        } else if self.private_bar() {
-            super::super::private_bar::scope(&self.invocation)
         } else {
-            None
+            self.private_scope()
         }
         .map(str::to_owned);
         let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
@@ -266,7 +271,7 @@ impl<F: Fn(String)> Engine<F> {
                 let read = op.data["then"].clone();
                 return Some(self.ask_then(task, op.id.clone(), &read, OPEN, cancelled));
             }
-            Ok(Reach::Missing(names)) if names.is_empty() || self.one_app() => {
+            Ok(Reach::Missing(names)) if names.is_empty() || self.keeps_to_one_app() => {
                 let why = if kind == OPEN {
                     "No installed app has this name"
                 } else {
@@ -283,7 +288,7 @@ impl<F: Fn(String)> Engine<F> {
                     cancelled,
                 )
             }
-            Ok(Reach::Several(_)) if self.one_app() => self.not_reached(
+            Ok(Reach::Several(_)) if self.keeps_to_one_app() => self.not_reached(
                 task,
                 op,
                 "More than one window matches, so none was chosen. Click the right one, then read again.",
@@ -329,7 +334,7 @@ impl<F: Fn(String)> Engine<F> {
     // image, and any other planner chooses its next read.
     fn reached(&mut self, task: &mut Task, app: &str, text: &str, cancelled: &Arc<AtomicBool>) -> bool {
         let text = self.scrubber.text(text);
-        if self.visual() {
+        if self.shows(task) {
             self.simple(task, "thinking");
             return self.verify_input(task, &text, app, cancelled);
         }
@@ -361,7 +366,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn list_running(&mut self, task: &mut Task, id: Option<&str>, cancelled: &Arc<AtomicBool>) -> bool {
-        if self.private || self.one_app() {
+        if self.private || self.keeps_to_one_app() {
             return self.refuse(task, id, PRIVATE_LIST);
         }
         let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
@@ -430,9 +435,9 @@ impl<F: Fn(String)> Engine<F> {
         Some(self.not_sent(task, op.id.as_deref(), reason, cancelled))
     }
 
-    /// An input that can leave its window has no fixed next read.
+    /// An input that can leave its window has no fixed next read. In Private mode it still has: the one app.
     pub(super) fn left_window(&self, data: &Value) -> bool {
-        !self.private_bar() && keys::leaves(data)
+        !self.keeps_to_one_app() && !self.private_bar() && keys::leaves(data)
     }
 
     pub(super) fn unsupported(data: &Value) -> &'static str {

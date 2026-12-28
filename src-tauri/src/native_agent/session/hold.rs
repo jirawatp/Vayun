@@ -111,7 +111,7 @@ impl<F: Fn(String)> Engine<F> {
     /// The words of a question name what is on screen. In Private mode and for
     /// a task bound to one app they stay out of the shared record.
     pub(super) fn words_may_leave(&self) -> bool {
-        !self.private && !self.scoped_drive && !self.private_bar() && !self.policy_image()
+        !self.private && !self.scoped_drive && self.one_app.is_none() && !self.private_bar() && !self.policy_image()
     }
 
     pub(in crate::native_agent) fn pause_for_input(&mut self) {

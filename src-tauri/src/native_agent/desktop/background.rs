@@ -192,6 +192,10 @@ impl Desktop {
         data: &Value,
         profile: DirectedProfile,
     ) -> Result<(String, bool)> {
+        #[cfg(test)]
+        if self.script.is_some() {
+            return Ok(("window pixel (0, 0)".into(), false));
+        }
         let observed = self.directed.as_ref().ok_or(STALE)?;
         match observed.request(profile, self.background_pin.as_deref(), data)? {
             Request::Editor(_) => Ok((observed.proof.editor_location()?, true)),
@@ -217,6 +221,10 @@ impl Desktop {
         profile: DirectedProfile,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            return script.background().act(data);
+        }
         let previous = self.directed.take();
         self.invalidate();
         if self.shared.is_some() || !input_monitor::armed() {
@@ -259,6 +267,11 @@ impl Desktop {
         profile: DirectedProfile,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(String, super::WindowImage)> {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            assert!(profile.pinned());
+            return script.background().image(data);
+        }
         self.invalidate();
         if !profile.pinned()
             || self.shared.is_some()

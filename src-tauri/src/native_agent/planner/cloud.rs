@@ -1,12 +1,18 @@
-//! The bar and the MCP Handoff share a text-only transport. Each origin is
+//! The bar and the MCP Handoff share this transport. It carries text, and
+//! shown.rs adds the picture of one approved window. Each origin is
 //! admitted separately. A task, command or model answer can neither pick the
 //! address nor supply a key: both come from the Core's own settings.
-use super::{failure, interrupted, parse_json, receive, refused, Expect, Turn, INVALID, STOPPED, UNAVAILABLE};
-use crate::native_agent::hosted::{self, Origin};
+use super::{failure, interrupted, parse_json, receive, said, Expect, Turn, INVALID, STOPPED, UNAVAILABLE};
+#[cfg(all(windows, feature = "native-runtime"))]
+use crate::brain::Brain;
+use crate::native_agent::hosted;
 use crate::{backend::Invocation, keys, login_env, providers};
 use reqwest::{header::HeaderValue, Client, Url};
 use serde_json::{json, Value};
 use std::sync::atomic::AtomicBool;
+
+#[cfg(all(windows, feature = "native-runtime"))]
+mod shown;
 
 const NO_KEY: &str = "The selected cloud model needs an API key.";
 const BAD_KEY: &str = "The model key has a character that a key cannot have. Paste it again.";
@@ -36,7 +42,7 @@ pub(super) struct Route {
 /// Require exactly the fields supplied by ModelRef and the Core. In particular
 /// a restricted, scripted, local, or address-overridden invocation cannot opt in.
 pub(super) fn route(launch: &Invocation) -> Option<(Route, &str)> {
-    if hosted::worker(launch)?.origin == Origin::Realtime {
+    if hosted::worker(launch)?.origin.realtime() {
         return None;
     }
     let (id, model, address) = match launch.env.as_slice() {
@@ -99,12 +105,33 @@ fn usable(key: &str) -> bool {
     (1..=1280).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// The part of a key that must stay out of every request and answer.
+fn protected(key: Option<&str>) -> Option<&str> {
+    key.filter(|key| key.len() >= SECRET_LENGTH)
+}
+
+/// What came back from a server that was reached.
+enum Reply {
+    Whole(Vec<u8>),
+    /// The status, and the first part of what the server said. It is only matched, never shown.
+    Refused(u16, Vec<u8>),
+}
+
 fn find(provider: &str) -> Option<String> {
     keys::find_key(keys::key_variable(provider)?, &login_env::lookup, &keys::SystemVault)
 }
 
-/// Whether a task can start. The person's own server may need no key.
+/// Whether a task can start. The person's own server may need no key. What else a realtime model needs is checked as
+/// it connects.
 pub(super) fn ready(provider: &str) -> bool {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if let Some(brain) = [Brain::QwenOmni, Brain::GeminiLive]
+        .into_iter()
+        .find(|brain| brain.id() == provider)
+    {
+        let find = |name: &&str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
+        return brain.needs().first().and_then(find).is_some_and(|key| usable(&key));
+    }
     provider == "custom" || find(provider).is_some_and(|key| usable(&key))
 }
 
@@ -172,12 +199,24 @@ impl Route {
         cancelled: &AtomicBool,
         key: Option<String>,
     ) -> Result<Turn, &'static str> {
+        let json = serde_json::to_string(&body).map_err(|_| INVALID)?;
+        match self.post(client, json, cancelled, key.as_deref()).await? {
+            Reply::Whole(bytes) => self.answer(&bytes, protected(key.as_deref()), expect),
+            Reply::Refused(status, said) => Err(failure::sentence(status, &said)),
+        }
+    }
+
+    async fn post(
+        &self,
+        client: &Client,
+        json: String,
+        cancelled: &AtomicBool,
+        key: Option<&str>,
+    ) -> Result<Reply, &'static str> {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        let json = serde_json::to_string(&body).map_err(|_| INVALID)?;
-        let protected = key.as_deref().filter(|key| key.len() >= SECRET_LENGTH);
-        if protected.is_some_and(|key| json.contains(key)) {
+        if protected(key).is_some_and(|key| json.contains(key)) {
             return Err(KEY_IN_TASK);
         }
         let mut request = client
@@ -187,7 +226,7 @@ impl Route {
         if self.provider == "anthropic" {
             request = request.header("anthropic-version", "2023-06-01");
         }
-        if let Some(key) = &key {
+        if let Some(key) = key {
             let (header, value) = if self.provider == "anthropic" {
                 ("x-api-key", HeaderValue::from_str(key))
             } else {
@@ -205,10 +244,10 @@ impl Route {
         };
         let response = request.send().await.map_err(|error| failure::of(&error, unreachable))?;
         if !response.status().is_success() {
-            return Err(refused(response).await);
+            let (status, said) = said(response).await;
+            return Ok(Reply::Refused(status, said));
         }
-        let bytes = receive(response).await?;
-        self.answer(&bytes, protected, expect)
+        receive(response).await.map(Reply::Whole)
     }
 
     fn answer(&self, bytes: &[u8], protected: Option<&str>, expect: &Expect) -> Result<Turn, &'static str> {
@@ -244,6 +283,8 @@ pub(super) fn protected_turn(content: &str, protected: Option<&str>, expect: &Ex
     }
     match expect.read(content).ok_or(INVALID)? {
         turn @ (Turn::Done(_) | Turn::Action(_) | Turn::DryPlan(_) | Turn::GuidePlan(_)) => Ok(turn),
+        #[cfg(all(windows, feature = "native-runtime"))]
+        turn @ Turn::Batch(_) if matches!(expect, Expect::Picture(seen) if seen.plans()) => Ok(turn),
         // A local search, a queue of inputs and a wait belong to the local planner.
         _ => Err(INVALID),
     }

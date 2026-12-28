@@ -48,7 +48,10 @@ pub(in crate::native_agent) fn admitted(
         .args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--cloud-bar" | "--realtime-bar"));
-    let handoff = launch.args.iter().any(|arg| arg == "--cloud-handoff");
+    let handoff = launch
+        .args
+        .iter()
+        .any(|arg| arg == "--cloud-handoff" || arg == hosted::REALTIME_HANDOFF);
     if !bar && !handoff {
         return true;
     }
@@ -83,14 +86,20 @@ impl<F: Fn(String)> Engine<F> {
             return !self.invocation.args.iter().any(|flag| {
                 matches!(
                     flag.as_str(),
-                    "--cloud-bar" | "--realtime-bar" | "--cloud-handoff" | hosted::GUIDE | hosted::DRY
+                    "--cloud-bar"
+                        | "--realtime-bar"
+                        | "--cloud-handoff"
+                        | hosted::REALTIME_HANDOFF
+                        | hosted::GUIDE
+                        | hosted::DRY
+                        | hosted::PICTURES
                 )
             });
         };
         if worker.mode.name() != mode {
             return false;
         }
-        if worker.origin == hosted::Origin::Handoff {
+        if worker.origin.remote() {
             // Agent removed the person's notes and the app in front. None of them may arrive another way.
             return self.cloud.is_some()
                 && self.local_bar.is_none()
@@ -134,7 +143,9 @@ impl<F: Fn(String)> Engine<F> {
         }
         msg["type"] == "set_mode"
             && msg["mode"] == worker.mode.name()
-            && msg.get("background").is_none_or(|v| v == false)
+            && msg
+                .get("background")
+                .is_none_or(|v| v == false || (v == true && worker.background.is_some()))
             && msg.as_object().is_some_and(|fields| {
                 fields
                     .keys()

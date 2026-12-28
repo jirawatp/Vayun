@@ -27,6 +27,27 @@ Windows on top of the shared app stay out of its screenshots. openJiuwen capture
 ScreenCaptureKit on macOS, Windows.Graphics.Capture or PrintWindow on Windows, XComposite on X11. This is from
 reading openJiuwen's source. It was not tested on each system.
 
+## In the Windows build without Python
+
+The Windows app that has no Python runs no code of a model. The model can only name one of a few actions, and
+Vayun checks the app in each of them against your pick, letter for letter. This holds for every task model you
+can save, on this PC or elsewhere, for tasks from the bar and from another agent through MCP:
+
+- **The first question names the app** and says that its name goes to the model. For a hosted model it also names
+  the provider and the model. No list of apps and no saved notes go along. A task from the bar that goes on from
+  the one just finished sends the previous request and its summary, and the question says so.
+- **Each look asks again.** It takes the picked app only. If another app is in front, the look fails. A hosted
+  model that accepts images gets that window as a picture, and so does a local one in Act from the bar or in
+  a background window. Any other model gets a short caption, which has the window's title. A Dry run looks at nothing.
+- **A step for another app is refused**, and it is not shown. A plan with one such step is refused whole.
+- **Background input and Background mode work here too.** They use only a window of the picked app.
+- **No realtime task model runs.** Qwen Omni and Streaming are set aside, and the chat model saved in
+  Settings → Models takes the task. The first question names it.
+- **Turning Private mode on, or picking another app, ends the running task.**
+
+A hosted model means that the pictures of the picked app leave this PC. To keep them here, pick an Ollama or
+LM Studio model. See [what goes where](privacy.md#window-pictures-for-hosted-models).
+
 ## What Private mode does not guarantee
 
 - **Code written to get past the check could still reach another app.** The check reads the code text before

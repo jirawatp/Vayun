@@ -398,7 +398,7 @@ fn a_hosted_dry_run_is_one_request_reduced_to_fixed_titles() {
                     panic!("expected cloud")
                 };
                 let (body, expect) = request.text()?;
-                assert!(matches!(expect, Expect::Dry));
+                assert!(matches!(expect, Expect::Dry(None)));
                 assert_eq!(
                     body["messages"].as_array().unwrap().len(),
                     2 - usize::from(provider == "anthropic")
@@ -430,7 +430,7 @@ fn a_key_in_any_string_of_a_plan_rejects_the_whole_answer() {
     let guide = Expect::Guide(Some("Notes".into()));
     for (expect, clean, bad) in [
         (
-            &Expect::Dry,
+            &Expect::Dry(None),
             json!({"plan":[step("Notes", "a"), step("Notes", "b")]}),
             vec![
                 json!({"plan":[step("Notes", "a"), step("Notes", key)]}),

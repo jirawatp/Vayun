@@ -3,7 +3,8 @@
 //! The numbers come from planner/limits.rs.
 use super::*;
 use crate::native_agent::{
-    hosted::{self, Mode, Origin, Worker},
+    background_drive,
+    hosted::{self, Mode, Worker},
     planner,
 };
 
@@ -23,9 +24,9 @@ impl<F: Fn(String)> Engine<F> {
             && !self.fake
             && !self.private
             && self.captures.is_none()
-            && self.hosted_worker().is_some_and(|worker| {
-                worker.mode == Mode::Guide && (worker.origin == Origin::Handoff) == self.local_bar.is_none()
-            })
+            && self
+                .hosted_worker()
+                .is_some_and(|worker| worker.mode == Mode::Guide && worker.origin.remote() == self.local_bar.is_none())
     }
 
     /// Who gets the requests, or none if the name itself holds something that must stay here.
@@ -33,10 +34,20 @@ impl<F: Fn(String)> Engine<F> {
         planner::recipient(&self.invocation).filter(|to| self.scrubber.text(&to.name) == to.name)
     }
 
+    /// For the question about the model of a worker that holds one picked app.
+    pub(super) fn only_app(&self) -> String {
+        match &self.one_app {
+            Some(app) => {
+                format!(" Private mode: only the selected app “{app}” is used, and its name goes along.")
+            }
+            None => String::new(),
+        }
+    }
+
     pub(super) fn hosted_question(&self, task: &Task) -> Option<String> {
         let worker = self.hosted_worker()?;
         let to = self.recipient()?;
-        let remote = worker.origin == Origin::Handoff;
+        let remote = worker.origin.remote();
         let recap = match &task.route {
             Route::PlannerConsent(_, recap) => recap.is_some(),
             Route::Model(planner) => planner.has_recap(),
@@ -52,7 +63,40 @@ impl<F: Fn(String)> Engine<F> {
             ""
         };
         let (name, link, paid) = (&to.name, to.link(), if to.metered { "paid " } else { "" });
+        let shows = self.hosted_pictures(task);
+        if worker.background.is_some() && !(shows && self.background_origin()) {
+            return None;
+        }
+        let edits = if background_drive::multi_editor(&self.invocation) {
+            "Up to three distinct edits of an already focused text box, each after a fresh picture. Pictures can show typed text. No shortcuts or focus changes."
+        } else if background_drive::planner_editor(&self.invocation) {
+            "At most one edit of an already focused text box. Pictures can show typed text. No shortcuts or focus changes."
+        } else {
+            "No typing or shortcuts."
+        };
+        let none = if self.refused_pictures(task) {
+            format!("{} ", pictures::NONE_TAKEN)
+        } else {
+            String::new()
+        };
         let ask = match worker.mode {
+            Mode::Act if worker.background.is_some() => format!(
+                "Allow {name} to plan this {what}{link} in one background window? Up to {MAX_TURNS} {paid}requests may \
+                 send the task{before}, the last {HISTORY} actions and a picture of each window you approve, even if \
+                 it is covered, the latest one only. {edits} Vayun sends input to the window itself. Each picture and \
+                 each input needs separate approval."
+            ),
+            Mode::Act if shows => format!(
+                "Allow {name} to plan this {what}{link}? Up to {MAX_TURNS} {paid}requests may send the task{before}, \
+                 the last {HISTORY} actions (including typed text), short app captions and a picture of each window \
+                 you approve, the latest one only. Text that Vayun reads in a window to check a plan stays on this PC. \
+                 Each read and each input needs separate approval."
+            ),
+            Mode::Guide if shows => format!(
+                "Let {name} suggest up to {SHOWN} steps for this {what}{link}? Up to three {paid}requests may send the \
+                 task{before}, one short app caption and a picture of the window you approve. Reading the window needs \
+                 separate approval. No input."
+            ),
             Mode::Act => format!(
                 "Allow {name} to plan this {what}{link}? Up to {MAX_TURNS} {paid}requests may send the task{before}, \
                  the last {HISTORY} actions (including typed text) and short app captions. No screenshots or OCR. \
@@ -83,7 +127,8 @@ impl<F: Fn(String)> Engine<F> {
             ""
         };
         Some(format!(
-            "{notes}{ask} The provider may keep what it gets.{}{client}",
+            "{none}{notes}{ask}{} The provider may keep what it gets.{}{client}",
+            self.only_app(),
             to.key_note()
         ))
     }

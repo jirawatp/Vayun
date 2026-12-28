@@ -34,6 +34,8 @@ pub(super) fn bar_mode(settings: &Settings, command: &Value, pending: Option<&st
         Some(line) => native_agent::bar_follow_up(&plain)
             .then(|| crate::agent::cloud_mode(line))
             .flatten()
+            .filter(|(_, background)| !background)
+            .map(|(mode, _)| mode)
             .and_then(Mode::parse)?,
     };
     matches!(
