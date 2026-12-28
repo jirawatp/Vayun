@@ -11,6 +11,8 @@ impl Task {
         let until = issued.checked_add(LIFETIME).unwrap_or(issued);
         Some(match &self.route {
             Route::Model(planner) => until.min(planner.deadline()),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            Route::Locator(Some(limit)) => until.min(*limit),
             _ => until,
         })
     }

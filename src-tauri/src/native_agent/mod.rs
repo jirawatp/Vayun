@@ -18,6 +18,8 @@ pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
 mod input_monitor;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) mod locator;
 #[cfg(windows)]
 mod ocr;
 mod planner;
@@ -196,6 +198,10 @@ pub(crate) struct Backend {
     voice: Option<crate::native_voice::Ingress>,
     tx: Option<mpsc::SyncSender<Message>>,
     planning_task: Option<String>,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    locating: bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    planner_locator: bool,
     token: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
 }
@@ -250,6 +256,15 @@ impl Backend {
         local_bar: Option<NotePolicy>,
         origin: WorkerOrigin,
     ) -> io::Result<Self> {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let finder = locator::unpack(
+            launch,
+            origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none(),
+        )?;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let planner_locator = finder.is_some();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let launch = finder.as_ref().unwrap_or(launch);
         let dry_handoff = origin == WorkerOrigin::DryHandoff;
         let visual_handoff = origin == WorkerOrigin::VisualHandoff;
         let handoff = if visual_handoff {
@@ -351,6 +366,7 @@ impl Backend {
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
                     engine.voice = session;
+                    engine.planner_locator = planner_locator;
                 }
                 engine.captures = captures;
                 // This comes from the admitted worker, never a field on the wire.
@@ -391,6 +407,10 @@ impl Backend {
             voice,
             tx: Some(tx),
             planning_task: None,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            locating: false,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            planner_locator,
             token: Arc::new(AtomicBool::new(false)),
             closed,
         })
@@ -434,6 +454,18 @@ impl AgentBackend for Backend {
         let kind = command["type"].as_str();
         let task = command["task"].as_str();
         let steering = kind == Some("follow_up") && command["steer"] == true;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if matches!(kind, Some("start" | "drive")) || (kind == Some("follow_up") && !steering) {
+            // A new admission must revoke a previously approved one-shot
+            // lookup even if this worker is still hashing or computing.
+            if self.locating {
+                self.token.store(true, Ordering::Release);
+                self.token = Arc::new(AtomicBool::new(false));
+            }
+            // Also revoke the first approved local-model answer if a
+            // search is proposed during a normal opt-in bar request.
+            self.locating = locator::marked(&command) || (self.planner_locator && kind == Some("start"));
+        }
         if kind == Some("drive") {
             self.planning_task = None;
         } else if kind == Some("start") || (kind == Some("follow_up") && !steering) {
@@ -509,6 +541,10 @@ fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
         voice: Default::default(),
         tx: Some(tx),
         planning_task: None,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        locating: false,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
     };
@@ -539,6 +575,10 @@ fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
         voice: Default::default(),
         tx: Some(tx),
         planning_task: None,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        locating: false,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
     };
@@ -555,6 +595,37 @@ fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
             assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
         }
     }
+}
+
+#[cfg(all(windows, test, feature = "native-runtime"))]
+#[test]
+fn replacing_an_inflight_locator_revokes_only_its_original_token() {
+    let (tx, rx) = mpsc::sync_channel(3);
+    let mut backend = Backend {
+        voice: None,
+        tx: Some(tx),
+        planning_task: None,
+        locating: false,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        planner_locator: false,
+        token: Arc::default(),
+        closed: Arc::default(),
+    };
+    backend
+        .send(r#"{"dir":"command","type":"start","task":"a","text":"/locate Notes | Save"}"#)
+        .unwrap();
+    let first = rx.recv().unwrap();
+    backend
+        .send(r#"{"dir":"command","type":"answer","task":"a","id":"prompt","allow":true}"#)
+        .unwrap();
+    let accepted = rx.recv().unwrap();
+    assert!(Arc::ptr_eq(&first.cancelled, &accepted.cancelled));
+    assert!(!first.cancelled.load(Ordering::Acquire));
+    backend
+        .send(r#"{"dir":"command","type":"start","task":"b","text":"unrelated"}"#)
+        .unwrap();
+    assert!(accepted.cancelled.load(Ordering::Acquire));
+    assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
 }
 
 /// Only synthetic tasks and an input-disabled, empty driver transaction.

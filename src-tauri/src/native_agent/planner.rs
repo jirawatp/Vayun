@@ -5,6 +5,8 @@ mod cloud;
 mod dry;
 mod first_look;
 mod guide;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod lookup;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
@@ -50,6 +52,8 @@ When finished or blocked, return {"done":"brief, accurate outcome in the user's 
 Do not claim success without confirming evidence."#;
 
 pub(super) enum Turn {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Locate(super::locator::Request),
     Action(Value),
     DryPlan(Vec<String>),
     GuidePlan(Vec<String>),
@@ -68,6 +72,8 @@ pub(super) struct Planner {
     background_gestures: bool,
     background_editor: visual::Editor,
     local_guide: bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    lookup: bool,
     allow_batch: bool,
     batch: Option<batch::Active>,
     dry: bool,
@@ -78,6 +84,8 @@ pub(super) struct Planner {
 }
 
 enum Request {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Lookup(Value),
     Json(Value),
     LocalDry(Value),
     LocalGuide(Value, Option<String>),
@@ -265,6 +273,8 @@ impl Planner {
             background_gestures,
             background_editor,
             local_guide: false,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            lookup: false,
             allow_batch: false,
             batch: None,
             dry,
@@ -462,6 +472,11 @@ impl Planner {
             feedback
         };
         let body = self.conversation.request(&self.model, feedback)?;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let lookup = std::mem::take(&mut self.lookup)
+            && self.lookup_eligible(remaining)
+            && feedback.is_none()
+            && image.is_none();
         let mut approved_size = None;
         let body = if self.local_guide {
             if image.is_some() || self.visual || self.dry || !matches!(self.destination, Destination::Local(_)) {
@@ -530,12 +545,23 @@ impl Planner {
         } else {
             Request::Json(body)
         };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let body = if lookup { lookup::prepare(body)? } else { body };
         let turn = self.runtime.block_on(async {
             let request = send(&self.client, &self.destination, body, cancelled);
             timeout(budget, interruptible(cancelled, request))
                 .await
                 .map_err(|_| LIMIT)?
         })?;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Turn::Locate(query) = &turn {
+            // No further responses, history, desktop actions or batches
+            // from this planner. Only the session can request consent.
+            if !lookup || !lookup::bound(&self.conversation.goal, query) || interrupted(cancelled) {
+                return Err(INVALID);
+            }
+            return Ok(turn);
+        }
         if let Some(app) = self.conversation.private_app.as_deref() {
             match &turn {
                 Turn::Done(_) => {}
@@ -619,8 +645,12 @@ async fn ask(
         Destination::Local(url) => {
             let request = client.post(url.clone());
             let dry = matches!(body, Request::LocalDry(_));
+            #[cfg(all(windows, feature = "native-runtime"))]
+            let lookup = matches!(body, Request::Lookup(_));
             let mut guide = None;
             let (request, frame) = match body {
+                #[cfg(all(windows, feature = "native-runtime"))]
+                Request::Lookup(body) => (request.json(&body), None),
                 Request::LocalGuide(body, app) => {
                     guide = Some(app);
                     (request.json(&body), None)
@@ -635,6 +665,10 @@ async fn ask(
             }
             let response = request.send().await.map_err(|_| UNAVAILABLE)?;
             let bytes = receive(response).await?;
+            #[cfg(all(windows, feature = "native-runtime"))]
+            if lookup {
+                return lookup::decode(&bytes).ok_or(INVALID);
+            }
             if let Some(app) = guide {
                 decode_guide(&bytes, app.as_deref()).ok_or(INVALID)
             } else if dry {
@@ -645,6 +679,8 @@ async fn ask(
         }
         Destination::Cloud(route) => match body {
             Request::Json(body) => route.ask(client, body, cancelled).await,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            Request::Lookup(_) => Err(LOCAL),
             Request::LocalVisual(..) | Request::LocalDry(_) | Request::LocalGuide(..) => Err(LOCAL),
         },
     }

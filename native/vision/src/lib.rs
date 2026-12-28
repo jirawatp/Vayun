@@ -8,6 +8,8 @@ pub mod block;
 pub mod control;
 pub mod grid;
 pub mod labels;
+pub mod locator;
+pub mod pointer;
 
 pub type Rect = [i32; 4];
 

@@ -377,6 +377,10 @@ impl Agent {
         let silent_bar = matches!(&worker, Worker::UiLocal(config)
             if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config)
                 || crate::native_agent::private_bar::requested(config) || crate::native_agent::classic::requested(config));
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let silent_bar = silent_bar || matches!(&worker, Worker::UiLocal(config)
+            if crate::native_agent::locator::marked(&command)
+                || config.args.last().is_some_and(|a| a == crate::native_agent::locator::PLANNER));
         if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
             worker = Worker::Process;
         }

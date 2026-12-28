@@ -64,7 +64,14 @@ pub(super) fn verify_driver(dir: &Path) -> bool {
 pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let problem = profile_problem(&input, |key| std::env::var_os(key));
     let evidence = Evidence::Native(package::native_files(dir), problem);
-    evaluate(input, evidence, ping::send)
+    let mut rows = evaluate(input, evidence, ping::send);
+    if let Some(detail) = crate::native_agent::locator::diagnostic() {
+        if let Some(local) = rows.iter_mut().find(|row| row.name == "local_model") {
+            local.text.push(' ');
+            local.text.push_str(detail);
+        }
+    }
+    rows
 }
 
 // Check static prerequisites only. Matching a Private window and approving
@@ -132,7 +139,7 @@ pub(super) fn local_capability() -> Line {
     line(
         "local_model",
         Status::Warn,
-        "Fast local model: this build does not offer locate or watch_and_click.".into(),
+        "Fast local model: experimental read-only /locate requires local setup. Automatic locate and watch_and_click are unavailable.".into(),
         None,
     )
 }

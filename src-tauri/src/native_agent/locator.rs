@@ -1,0 +1,214 @@
+//! Optional Windows GUI-Actor. Never search other profiles or download a model.
+mod checkpoint;
+mod inference;
+mod language;
+mod math;
+mod preprocess;
+mod tokenizer;
+mod visual;
+mod weights;
+use weights::Failure;
+
+use super::{input_monitor, private_drive, session};
+use std::{
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+
+/// Worker tag attached by the bar selector only. It is not an action,
+/// an environment variable or a message field.
+pub(crate) const PLANNER: &str = "--bar-locator";
+
+pub(crate) fn bind(mut launch: super::Invocation, typed: bool, opt_in: bool) -> super::Invocation {
+    if typed
+        && opt_in
+        && launch.args.get(1).is_some_and(|s| s == "--local-visual")
+        && super::visual_model(&launch).is_some()
+    {
+        launch.args.push(PLANNER.into());
+    }
+    launch
+}
+
+pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::Result<Option<super::Invocation>> {
+    if !launch.args.iter().any(|s| s.starts_with(PLANNER)) {
+        return Ok(None);
+    }
+    let mut plain = launch.clone();
+    if !local_only
+        || plain.args.pop().as_deref() != Some(PLANNER)
+        || plain.args.get(1).is_none_or(|s| s != "--local-visual")
+        || super::visual_model(&plain).is_none()
+    {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(Some(plain))
+}
+
+pub(super) struct Request {
+    pub(super) app: String,
+    pub(super) description: String,
+}
+
+/// Reserve malformed forms as well. A mis-typed local query cannot fall
+/// through to the main planner, a remote provider or an input proposal.
+pub(crate) fn reserved(goal: &str) -> bool {
+    goal.trim_start()
+        .get(..7)
+        .is_some_and(|v| v.eq_ignore_ascii_case("/locate"))
+}
+
+pub(crate) fn marked(command: &serde_json::Value) -> bool {
+    matches!(command["type"].as_str(), Some("start" | "follow_up" | "drive"))
+        && ["text", "previous_request"]
+            .iter()
+            .any(|k| command[*k].as_str().is_some_and(reserved))
+}
+
+pub(super) fn parse(goal: &str) -> Option<Request> {
+    let (app, description) = goal.strip_prefix("/locate ")?.split_once(" | ")?;
+    if !super::preview_goal(goal)
+        || !private_drive::valid_name(app)
+        || app.contains(['|', '/', '\\'])
+        || !private_drive::valid_name(description)
+        || description.contains('|')
+        || goal.contains("<|")
+    {
+        return None;
+    }
+    Some(Request {
+        app: app.into(),
+        description: description.into(),
+    })
+}
+
+pub(crate) fn enabled() -> bool {
+    std::env::var_os("VAYUN_NATIVE_LOCATOR").is_some_and(|x| x == "1")
+        && std::env::var_os("VAYUN_LOCATE").is_none_or(|s| s.to_str().is_some_and(|s| !disabled(s)))
+}
+
+pub(super) fn request(goal: &str) -> Option<Request> {
+    enabled().then(|| parse(goal))?
+}
+
+pub(crate) fn requested(command: &serde_json::Value) -> bool {
+    super::visual_start(command) && command["text"].as_str().and_then(request).is_some()
+}
+
+pub(super) fn find(
+    query: &Request,
+    image: super::desktop::WindowImage,
+    cancelled: &AtomicBool,
+    valid_until: Instant,
+) -> Result<String, &'static str> {
+    let start = Instant::now();
+    let stop = || {
+        session::interrupted(cancelled)
+            || !input_monitor::armed()
+            || Instant::now() >= valid_until
+            || start.elapsed() >= Duration::from_secs(240)
+    };
+    let unavailable = "Local search stopped or could not verify the image, model or target. No input was sent.";
+    if !enabled() || stop() {
+        return Err(unavailable);
+    }
+    let threshold = match std::env::var_os("VAYUN_LOCATE_MIN_SCORE") {
+        None => vayun_vision::locator::MIN_SCORE,
+        Some(value) => value
+            .to_str()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .ok_or(unavailable)?,
+    };
+    let png = image.into_png(&query.app)?;
+    let candidate = inference::infer(&png, &query.description, threshold, &stop).ok_or(unavailable)?;
+    if stop() {
+        return Err(unavailable);
+    }
+    Ok(format!(
+        "Possible match in the approved image at ({:.0}, {:.0}) pixels from the top left. No input was sent.",
+        candidate.x, candidate.y
+    ))
+}
+
+/// Only the explicit CLI diagnostic can request these checks. In particular
+/// opening Settings, starting a task and displaying the bar do not scan files.
+pub(crate) fn diagnostic() -> Option<&'static str> {
+    let level = std::env::var("VAYUN_VERIFY_LOCATOR").ok()?;
+    let mode = std::env::var_os("VAYUN_LOCATE").unwrap_or_default();
+    report(&level, mode.to_str()?, weights::check)
+}
+
+fn disabled(mode: &str) -> bool {
+    matches!(mode.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no")
+}
+
+fn report(level: &str, mode: &str, check: impl FnOnce(bool) -> Result<(), Failure>) -> Option<&'static str> {
+    let full = match level {
+        "metadata" => false,
+        "sha256" => true,
+        _ => return None,
+    };
+    if disabled(mode) {
+        return Some("GUI-Actor is disabled. No files checked.");
+    }
+    Some(match check(full) {
+        Ok(()) if full => "GUI-Actor file sizes and SHA-256 verified. Inference was not tested.",
+        Ok(()) => "GUI-Actor file sizes match. Contents and inference were not tested.",
+        Err(Failure::Missing) => "The pinned GUI-Actor files are incomplete or missing.",
+        Err(Failure::UnsafePath) => "Use a local GUI-Actor folder on a fixed disk without links or placeholders.",
+        Err(Failure::Mismatch) => "The GUI-Actor files do not match the pinned revision.",
+        Err(Failure::Unreadable) => "The GUI-Actor files could not be read.",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_forms_never_silently_fall_through_to_another_provider() {
+        let good = "/locate Notes | บันทึกไฟล์";
+        let req = parse(good).unwrap();
+        assert_eq!((&*req.app, &*req.description), ("Notes", "บันทึกไฟล์"));
+        for goal in [
+            "/locate",
+            " /locate X | Y",
+            "/LOCATE X | Y",
+            "/locate A | ",
+            "/locate A | x|y",
+            "/locate A | <|image_pad|>",
+            "/locate Path\\A | open",
+            "/locate A | a\nb",
+        ] {
+            assert!(reserved(goal));
+            assert!(parse(goal).is_none());
+        }
+        assert!(marked(
+            &serde_json::json!({"type":"follow_up","text":"again","previous_request":good})
+        ));
+        let drive = serde_json::json!({"dir":"command","type":"drive","mode":"act",
+            "text":good,"task":"test","ui":["confirm_picture"]});
+        assert!(marked(&drive));
+        assert!(!requested(&drive));
+        assert!(!reserved("Please locate File"));
+    }
+
+    #[test]
+    fn file_evidence_is_explicit_and_never_claims_inference() {
+        for level in ["", "yes", "1", "SHA256", " metadata"] {
+            assert_eq!(report(level, "", |_| panic!()), None);
+        }
+        for mode in ["0", " OFF ", "False", "no"] {
+            assert!(report("sha256", mode, |_| panic!()).unwrap().contains("disabled"));
+        }
+        for (level, expected) in [("metadata", false), ("sha256", true)] {
+            let message = report(level, "", |full| {
+                assert_eq!(full, expected);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(message.contains("SHA-256 verified"), expected);
+            assert!(message.contains("not tested"));
+        }
+    }
+}

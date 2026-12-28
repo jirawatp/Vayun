@@ -354,6 +354,39 @@ impl Desktop {
         desktop.private_image(app, data, cancelled).map(|(_, image)| image)
     }
 
+    // One fresh Desktop per approved lookup. Never borrow a worker with
+    // input privileges, or leave an observation that could authorize input.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn fresh_locator(&self, app: &str) -> bool {
+        super::private_drive::valid_name(app)
+            && self.driver.is_none()
+            && self.last_start.is_none()
+            && self.shared.is_none()
+            && self.directed.is_none()
+            && self.background_pin.is_none()
+            && self.seen.is_none()
+            && self.document.is_none()
+            && self.serial == 0
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn locator_image(&mut self, app: &str, cancelled: &Arc<AtomicBool>) -> Result<WindowImage> {
+        check_cancel(cancelled)?;
+        if !self.fresh_locator(app) || !super::input_monitor::armed() {
+            return Err(STALE);
+        }
+        super::input_monitor::before_dispatch()?;
+        let window = Foreground::get()?;
+        let exe = verified_driver_path(&self.bridge)?;
+        self.last_start = Some(Instant::now());
+        let frame = Driver::locator_frame(&exe, &window, app, cancelled)?;
+        let image = WindowImage::checked(app, frame.png, &frame.bytes)?;
+        window.check()?;
+        super::input_monitor::before_dispatch()?;
+        check_cancel(cancelled)?;
+        Ok(image)
+    }
+
     fn bind_private(&mut self, shared: &str, action: &Value) -> Result<()> {
         if !super::private_drive::allowed(shared, action) || !super::input_monitor::armed() {
             return Err(super::private_drive::REFUSAL);
@@ -856,6 +889,32 @@ fn idle_retirement_preserves_window_numbers_and_launch_cooldown() {
 mod driver_paths {
     use super::*;
     use std::fs;
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn a_locator_never_borrows_a_previous_session_or_opens_after_cancellation() {
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let mut fresh = Desktop::new(Path::new(""));
+        assert!(fresh.fresh_locator("Notes"));
+        assert!(matches!(
+            fresh.locator_image("Notes", &cancelled),
+            Err("Desktop operation cancelled.")
+        ));
+        assert!(fresh.last_start.is_none());
+        for app in ["", "-app", "Notes\nMail", " Notes", "Notes\u{202e}"] {
+            assert!(!fresh.fresh_locator(app));
+        }
+        for prior in 0..3 {
+            let mut desktop = Desktop::new(Path::new(""));
+            match prior {
+                0 => desktop.last_start = Some(Instant::now()),
+                1 => desktop.shared = Some("Notes".to_owned()),
+                _ => desktop.serial = 1,
+            }
+            assert!(!desktop.fresh_locator("Notes"));
+            assert!(desktop.seen.is_none() && !desktop.connected());
+        }
+    }
 
     const PACKAGE: &str = "windows-driver/os_adapter/windows/.build/computer-use-driver.exe";
     const SDK: &str = "Lib/site-packages/computer_use/_resources/os_adapter/windows/.build/computer-use-driver.exe";

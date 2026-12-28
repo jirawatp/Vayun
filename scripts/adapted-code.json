@@ -7,7 +7,10 @@
     "files": [
       "bridge/openskydive_bridge/gui_actor.py",
       "bridge/openskydive_bridge/gui_actor_mlx.py",
-      "bridge/openskydive_bridge/gui_actor_torch.py"
+      "bridge/openskydive_bridge/gui_actor_torch.py",
+      "native/vision/src/locator.rs",
+      "native/vision/src/pointer.rs",
+      "src-tauri/src/native_agent/locator/tokenizer.rs"
     ],
     "what": "the pointer head and its scoring, ported from GUI-Actor's PyTorch code (src/gui_actor/modeling.py, inference.py)"
   },

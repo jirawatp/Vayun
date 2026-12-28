@@ -1,0 +1,553 @@
+//! Explicit, read-only local lookup. Both approvals precede the capture, so
+//! there is no pending screenshot, reusable observation or planner history.
+use super::*;
+use crate::native_agent::locator::{self as local, Request};
+
+pub(super) enum Stage {
+    Process(Request),
+    Capture(Request),
+}
+
+#[cfg(test)]
+pub(super) type Fixture = fn(&Request, &AtomicBool) -> Result<String, &'static str>;
+
+impl<F: Fn(String)> Engine<F> {
+    fn locator_origin(&self) -> bool {
+        self.local_bar.is_some()
+            && self.invocation.args.get(1).is_some_and(|s| s == "--local-visual")
+            && (self.planner_locator || self.invocation.args.len() == 2)
+            && super::super::visual_model(&self.invocation).is_some()
+            && !self.fake
+            && !self.private
+            && !self.scoped_drive
+            && !self.background_read
+            && !self.classic
+            && !self.dry_handoff
+            && !self.visual_handoff
+            && self.captures.is_none()
+            && self.cloud.is_none()
+            && self.policy.is_none()
+            && !self.voice.active()
+    }
+
+    pub(super) fn can_offer_lookup(&self, task: &Task) -> bool {
+        self.planner_locator
+            && self.locator_origin()
+            && task.mode == "act"
+            && task.steps == 0
+            && task.notes.is_none()
+            && !task.paused
+            && task.observation.is_none()
+            && task.changes.original()
+            && task.waiting.is_none()
+    }
+
+    pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request) -> bool {
+        let Route::Model(planner) = &task.route else {
+            self.end(task, RESTRICTED);
+            return false;
+        };
+        let deadline = planner.deadline();
+        if !self.can_offer_lookup(task)
+            || !input_monitor::armed()
+            || Instant::now() >= deadline
+            || self.scrubber.text(&query.app) != query.app
+            || self.scrubber.text(&query.description) != query.description
+            || self
+                .locator_request(&format!("/locate {} | {}", query.app, query.description))
+                .is_none()
+        {
+            self.end(task, RESTRICTED);
+            return false;
+        }
+        // The planner is dropped before either approval. No output or
+        // declined decision can then restart it or request an action.
+        self.desktop = None;
+        task.route = Route::Locator(Some(deadline));
+        let question = format!(
+            "The local planner proposes finding “{}” in “{}”. Allow GUI-Actor on this PC to search for it? \
+             A separate question will ask for the image. No image goes to the planner. No input will be sent.",
+            query.description, query.app
+        );
+        self.confirmation(task, Approval::Locator(Stage::Process(query)), question)
+    }
+
+    fn locator_request(&self, goal: &str) -> Option<Request> {
+        #[cfg(test)]
+        if self.locator_fixture.is_some() {
+            return local::parse(goal);
+        }
+        local::request(goal)
+    }
+
+    pub(super) fn begin_locator(&mut self, msg: &Value, cancelled: &AtomicBool) {
+        self.follow_mode = false;
+        let Some(id) = field(msg, "task", 256) else { return };
+        let mut task = Task::new(id, "act", Route::Locator(None), None);
+        let request = msg["text"]
+            .as_str()
+            .filter(|_| self.locator_origin() && super::super::visual_start(msg) && !interrupted(cancelled))
+            .filter(|goal| self.scrubber.text(goal) == *goal)
+            .and_then(|goal| self.locator_request(goal));
+        let Some(request) = request else {
+            self.close_policy();
+            self.end(&mut task, RESTRICTED);
+            return;
+        };
+        self.desktop = None;
+        self.mode = "act".into();
+        self.simple(&task, "thinking");
+        let question = format!(
+            "Allow GUI-Actor on this PC to search one image of {} for the description you entered? \
+             The image needs separate approval. No network, typing or clicks.",
+            request.app
+        );
+        if self.confirmation(&mut task, Approval::Locator(Stage::Process(request)), question) {
+            self.task = Some(task);
+        }
+    }
+
+    // Only an exact response to the current prompt can advance this route.
+    // No pause/resume, task replacement, steering, device or settings changes.
+    pub(super) fn locator_command(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) {
+        let kind = msg["type"].as_str().unwrap_or_default();
+        if kind == "answer" {
+            self.expire_approval(Instant::now());
+        }
+        let Some(mut task) = self.task.take() else { return };
+        if kind != "answer" {
+            match kind {
+                "private_mode" => self.private = msg["on"] != false,
+                "set_mode" => self.mode = msg["mode"].as_str().unwrap_or_default().into(),
+                "set_live_voice" => (self.emit)(
+                    json!({"dir":"event","type":"live_voice","on":false,"connected":false,
+                        "spent_usd":0.0,"reason":RESTRICTED})
+                    .to_string(),
+                ),
+                "step" => self.reply(field(msg, "id", 256), "no_task", "No active Drive task.", vec![]),
+                "follow_up" if msg["steer"] == true => {
+                    self.event(&task, "steer", json!({"state":"not_taken"}));
+                }
+                _ => {}
+            }
+            self.clear(&mut task, "stopped", INTERRUPTED);
+            self.simple(&task, "stopped");
+            return;
+        }
+        if !self.locator_origin() || task.paused || !input_monitor::armed() || interrupted(cancelled) {
+            self.end(&mut task, INTERRUPTED);
+            return;
+        }
+        if msg["task"] != task.id || task.waiting.as_ref().is_some_and(|p| msg["id"] != p.id) {
+            self.task = Some(task);
+            return;
+        }
+        let Some(Prompt {
+            kind: Approval::Locator(stage),
+            issued,
+            ..
+        }) = task.waiting.take()
+        else {
+            self.end(&mut task, INTERRUPTED);
+            return;
+        };
+        let deadline = issued.checked_add(expiry::LIFETIME).unwrap_or(issued);
+        let deadline = match task.route {
+            Route::Locator(Some(cap)) => deadline.min(cap),
+            _ => deadline,
+        };
+        if msg["dir"] != "command"
+            || msg["allow"] != true
+            || msg.as_object().is_none_or(|obj| obj.len() != 5)
+            || Instant::now() >= deadline
+        {
+            self.simple(&task, "stopped");
+            return;
+        }
+        self.simple(&task, "thinking");
+        match stage {
+            Stage::Process(request) => {
+                let question = format!(
+                    "Capture one foreground window of {} now for the approved local GUI-Actor search? \
+                     The result is a possible position in this image only. No input will be sent.",
+                    request.app
+                );
+                if self.confirmation(&mut task, Approval::Locator(Stage::Capture(request)), question) {
+                    // Asking for the image must not renew the processing consent.
+                    if let Some(prompt) = &mut task.waiting {
+                        prompt.issued = issued;
+                    }
+                    self.task = Some(task);
+                }
+            }
+            Stage::Capture(request) => match self.locator_result(&request, cancelled, deadline) {
+                Ok(summary) if input_monitor::armed() && !interrupted(cancelled) && Instant::now() < deadline => {
+                    task.steps = 1;
+                    self.done(&mut task, &summary);
+                }
+                Ok(_) => self.end(&mut task, INTERRUPTED),
+                Err(reason) => self.end(&mut task, reason),
+            },
+        }
+    }
+
+    fn locator_result(
+        &self,
+        request: &Request,
+        cancelled: &Arc<AtomicBool>,
+        deadline: Instant,
+    ) -> Result<String, &'static str> {
+        let current = || input_monitor::armed() && !interrupted(cancelled) && Instant::now() < deadline;
+        if !current() {
+            return Err(INTERRUPTED);
+        }
+        #[cfg(test)]
+        if let Some(fixture) = self.locator_fixture {
+            return fixture(request, cancelled);
+        }
+        Desktop::wait_for_bar(cancelled)?;
+        if !current() || !local::enabled() {
+            return Err(INTERRUPTED);
+        }
+        let image = Desktop::new(&self.invocation.cwd).locator_image(&request.app, cancelled)?;
+        if !current() {
+            return Err(INTERRUPTED);
+        }
+        local::find(request, image, cancelled, deadline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_agent::Message;
+    use std::{cell::RefCell, rc::Rc};
+
+    const QUERY: &str = "/locate Notes | draft indicator";
+
+    fn start() -> Value {
+        json!({"dir":"command","type":"start","task":"one","mode":"act",
+            "text":QUERY,"ui":["confirm_picture"]})
+    }
+
+    struct Check {
+        engine: Engine<Box<dyn Fn(String)>>,
+        monitor: input_monitor::Monitor,
+        token: Arc<AtomicBool>,
+        events: Rc<RefCell<Vec<Value>>>,
+    }
+
+    impl Check {
+        fn new() -> Self {
+            let launch = Invocation {
+                program: Default::default(),
+                cwd: Default::default(),
+                args: vec!["--native-agent".into(), "--local-visual".into()],
+                env: vec![
+                    ("VAYUN_PROVIDER".into(), "ollama".into()),
+                    ("VAYUN_MODEL".into(), "offline-check".into()),
+                ],
+            };
+            let monitor = input_monitor::Monitor::new(&launch);
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let log = events.clone();
+            let mut engine = Engine::new(launch, move |line| {
+                assert!(!line.contains("draft indicator") && !line.contains("offline-check"));
+                log.borrow_mut().push(serde_json::from_str(&line).unwrap());
+            });
+            engine.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
+            engine.key_available = |_| panic!("unexpected provider lookup");
+            engine.dry_response = Some(|_| panic!("unexpected planner request"));
+            engine.local_bar = Some(Arc::new(|_| panic!("unexpected note lookup")));
+            engine.locator_fixture = Some(|_, _| panic!("unexpected capture"));
+            Self {
+                engine,
+                monitor,
+                token: Arc::new(AtomicBool::new(false)),
+                events,
+            }
+        }
+
+        fn send(&mut self, command: Value) {
+            self.monitor.accept(
+                &mut self.engine,
+                Message {
+                    command,
+                    cancelled: self.token.clone(),
+                },
+            );
+            let _ = self.monitor.timeout(&self.engine);
+            assert!(self.engine.desktop.is_none());
+            if let Some(task) = &self.engine.task {
+                assert!(task.locating() && !task.planning() && task.observation.is_none());
+                assert!(matches!(task.waiting.as_ref().unwrap().kind, Approval::Locator(_)));
+            }
+        }
+
+        fn answer(&self) -> Value {
+            let events = self.events.borrow();
+            let prompt = events.last().unwrap();
+            assert_eq!(prompt["type"], "confirm");
+            assert!(prompt["id"].as_str().unwrap().starts_with("native-private-"));
+            assert!(prompt["question"].as_str().unwrap().contains("Notes"));
+            json!({"dir":"command","type":"answer","id":prompt["id"],"task":"one","allow":true})
+        }
+
+        fn waiting(second: bool) -> Self {
+            let mut check = Self::new();
+            check.send(start());
+            if second {
+                check.send(check.answer());
+            }
+            check
+        }
+
+        fn closed(&self) {
+            assert!(self.engine.task.is_none() && self.engine.desktop.is_none());
+            assert!(matches!(
+                self.events.borrow().last().unwrap()["type"].as_str(),
+                Some("failed" | "stopped")
+            ));
+        }
+    }
+
+    #[test]
+    fn two_private_prompts_are_bound_to_one_task_and_consumed_once() {
+        let mut check = Check::waiting(false);
+        let first = check.answer();
+        let issued = check.engine.task.as_ref().unwrap().waiting.as_ref().unwrap().issued;
+        check.send(first.clone());
+        let second = check.answer();
+        assert_ne!(first["id"], second["id"]);
+        assert_eq!(
+            issued,
+            check.engine.task.as_ref().unwrap().waiting.as_ref().unwrap().issued
+        );
+        let before = check.events.borrow().len();
+        let mut foreign = second.clone();
+        foreign["task"] = json!("other");
+        check.send(foreign);
+        check.send(first.clone());
+        assert_eq!(before, check.events.borrow().len());
+        assert_eq!(check.answer(), second);
+        check.engine.locator_fixture = Some(|request, token| {
+            assert_eq!(request.app, "Notes");
+            assert_eq!(request.description, "draft indicator");
+            assert!(input_monitor::armed() && !interrupted(token));
+            Ok("Local match in this image.".into())
+        });
+        check.send(second.clone());
+        assert!(check.engine.task.is_none());
+        check.send(first);
+        check.send(second);
+        let events = check.events.borrow();
+        let kinds: Vec<_> = events.iter().map(|event| event["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            ["thinking", "confirm", "thinking", "confirm", "thinking", "done"]
+        );
+        assert_eq!(events.last().unwrap()["summary"], "Local match in this image.");
+    }
+
+    #[test]
+    fn a_local_first_turn_can_only_offer_a_terminal_search_after_model_consent() {
+        fn first_turn() -> Check {
+            let mut check = Check::new();
+            // A normal local Act task must disclose its selected planner.
+            // The direct /locate fixture still forbids its model name.
+            check.engine.invocation.env[1].1 = "planner-fixture".into();
+            check.engine.planner_locator = true;
+            check.engine.dry_response = Some(|body| {
+                assert!(body["messages"][0]["content"].as_str().unwrap().contains("locate"));
+                assert!(body["messages"][1]["content"].is_string());
+                let content = json!({"locate":{"app":"Notes","description":"Save as"}});
+                serde_json::to_vec(&json!({"choices":[{"finish_reason":"stop",
+                    "message":{"role":"assistant","content":content.to_string()}}]}))
+                .unwrap()
+            });
+            let mut command = start();
+            command["text"] = json!("Where is Save as in Notes?");
+            check.monitor.accept(
+                &mut check.engine,
+                Message {
+                    command,
+                    cancelled: check.token.clone(),
+                },
+            );
+            let _ = check.monitor.timeout(&check.engine);
+            let id = check.events.borrow().last().unwrap()["id"].clone();
+            assert!(id.as_str().unwrap().starts_with("native-visual-"));
+            assert!(check.events.borrow().last().unwrap()["question"].as_str().unwrap().contains("ollama/planner-fixture"));
+            check.send(json!({"dir":"command","type":"answer","task":"one","id":id,"allow":true}));
+            assert!(check.events.borrow().last().unwrap()["question"]
+                .as_str()
+                .unwrap()
+                .contains("Save as"));
+            check
+        }
+
+        let mut check = first_turn();
+        let deadline = match check.engine.task.as_ref().unwrap().route {
+            Route::Locator(Some(limit)) => limit,
+            _ => panic!("lost original planner limit"),
+        };
+        check.send(check.answer());
+        check.engine.expire_approval(deadline);
+        check.closed();
+
+        let mut check = first_turn();
+        check.send(check.answer());
+        check.engine.locator_fixture = Some(|query, _| {
+            assert_eq!((query.app.as_str(), query.description.as_str()), ("Notes", "Save as"));
+            Ok("Local result.".into())
+        });
+        check.send(check.answer());
+        assert!(check.engine.task.is_none() && check.engine.desktop.is_none());
+        let events = check.events.borrow();
+        assert_eq!(events.iter().filter(|e| e["type"] == "confirm").count(), 3);
+        assert_eq!(events.last().unwrap()["summary"], "Local result.");
+    }
+
+    #[test]
+    fn planner_marker_is_bound_only_to_the_typed_local_worker() {
+        let check = Check::new();
+        let raw = check.engine.invocation.clone();
+        for (typed, enabled) in [(false, true), (true, false)] {
+            assert!(local::unpack(&local::bind(raw.clone(), typed, enabled), true)
+                .unwrap()
+                .is_none());
+        }
+        let mut tagged = local::bind(raw.clone(), true, true);
+        assert!(local::unpack(&tagged, false).is_err());
+        assert_eq!(local::unpack(&tagged, true).unwrap().unwrap().args, raw.args);
+        tagged.args.push(local::PLANNER.into());
+        assert!(local::unpack(&tagged, true).is_err());
+    }
+
+    #[test]
+    fn expired_declined_or_malformed_approval_cannot_be_replayed_at_either_stage() {
+        for second in [false, true] {
+            let mut check = Check::waiting(second);
+            let answer = check.answer();
+            let issued = check.engine.task.as_ref().unwrap().waiting.as_ref().unwrap().issued;
+            check.engine.expire_approval(issued + expiry::LIFETIME);
+            check.closed();
+            let count = check.events.borrow().len();
+            check.send(answer);
+            assert_eq!(count, check.events.borrow().len());
+            for (key, value) in [("allow", json!(false)), ("dir", json!("event")), ("extra", json!(true))] {
+                let mut check = Check::waiting(second);
+                let answer = check.answer();
+                let mut denied = answer.clone();
+                denied[key] = value;
+                check.send(denied);
+                check.closed();
+                check.send(answer);
+                check.closed();
+            }
+        }
+    }
+
+    #[test]
+    fn no_control_can_resume_redirect_or_inherit_a_lookup() {
+        for kind in [
+            "pause",
+            "resume",
+            "stop",
+            "follow_up",
+            "start",
+            "drive",
+            "steal",
+            "input_settings",
+            "private_mode",
+            "set_mode",
+            "set_live_voice",
+            "voice_pcm",
+            "step",
+        ] {
+            let mut check = Check::waiting(true);
+            let stale = check.answer();
+            check.send(json!({"dir":"command","type":kind,"task":"one","steer":true,"on":true}));
+            check.closed();
+            check.send(stale);
+            check.closed();
+        }
+        let mut check = Check::waiting(true);
+        check.engine.pause_for_input();
+        check.closed();
+        let mut check = Check::waiting(true);
+        check.token.store(true, Ordering::Release);
+        check.send(check.answer());
+        check.closed();
+        let mut check = Check::waiting(true);
+        let answer = check.answer();
+        check.engine.accept(answer, &check.token);
+        check.closed(); // No armed input monitor.
+        let mut check = Check::waiting(true);
+        check.engine.locator_fixture = Some(|_, token| {
+            token.store(true, Ordering::Release);
+            Ok("Discard interrupted result".into())
+        });
+        check.send(check.answer());
+        check.closed();
+    }
+
+    #[test]
+    fn unsupported_origins_and_malformed_commands_never_reach_a_planner() {
+        for profile in [
+            "remote",
+            "captures",
+            "private",
+            "classic",
+            "handoff",
+            "dry",
+            "fake",
+            "cloud",
+            "--background-visual",
+            "--private-visual",
+            "--policy-image",
+            "--no-pause-on-input",
+        ] {
+            let mut check = Check::new();
+            let engine = &mut check.engine;
+            match profile {
+                "remote" => engine.local_bar = None,
+                "captures" => engine.captures = Some(Arc::new(|_, _| panic!("unexpected capture"))),
+                "private" => engine.private = true,
+                "classic" => engine.classic = true,
+                "handoff" => engine.visual_handoff = true,
+                "dry" => engine.dry_handoff = true,
+                "fake" => engine.fake = true,
+                "cloud" => engine.cloud = Some("openai"),
+                flag => engine.invocation.args[1] = flag.into(),
+            }
+            check.send(start());
+            check.closed();
+            assert_eq!(check.events.borrow().len(), 1);
+        }
+        for (field, value) in [
+            ("text", json!("/locate")),
+            ("text", json!("/LOCATE Notes | button")),
+            ("notes", json!({"Notes":["text"]})),
+            ("language", json!("en")),
+            ("mode", json!("guide")),
+            ("background", json!(true)),
+            ("steer", json!(true)),
+            ("type", json!("follow_up")),
+            ("ui", json!([])),
+        ] {
+            let mut check = Check::new();
+            let mut msg = start();
+            msg[field] = value;
+            check.send(msg);
+            check.closed();
+            assert_eq!(check.events.borrow().len(), 1);
+        }
+        let mut check = Check::new();
+        check.send(
+            json!({"dir":"command","type":"follow_up","task":"one","text":"continue",
+            "previous_request":QUERY,"previous_summary":"somewhere","ui":["confirm_picture"]}),
+        );
+        check.closed();
+    }
+}

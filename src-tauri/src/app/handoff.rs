@@ -642,6 +642,8 @@ fn bar_worker(
     directory: impl FnOnce() -> Option<std::path::PathBuf>,
 ) -> Option<Invocation> {
     use crate::native_agent::reply;
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let typed = !settings.mic_on && settings.mode == crate::settings::OverlayMode::Act;
     let dry = flags.dry
         && flags.preview.is_none()
         && (command["mode"] == "dry" || pending.is_some())
@@ -705,7 +707,10 @@ fn bar_worker(
         }
         overlay_preview(&directory()?, &settings, flags.fake, Some(flag), command, flags.live)?
     };
-    reply::bind(launch, selected)
+    let launch = reply::bind(launch, selected)?;
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let launch = crate::native_agent::locator::bind(launch, typed, crate::native_agent::locator::enabled());
+    Some(launch)
 }
 
 // Only Demo shares microphone normalization with authenticated Handoff.
@@ -751,6 +756,29 @@ fn an_unrecognized_agent_cannot_claim_default_or_classic_tasks() {
         assert!(!standard_agent(Some(&name)));
     }
     assert!(!standard_agent(Some(OsStr::new(" classic "))));
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn locator_launch(
+    dir: &Path,
+    settings: &Settings,
+    command: &Value,
+    pending: Option<&str>,
+    live: bool,
+) -> Option<Invocation> {
+    if configured() == Routing::Legacy
+        || !standard_agent(std::env::var_os("VAYUN_AGENT").as_deref())
+        || settings.mode != crate::settings::OverlayMode::Act
+        || !visual_request(command, pending, live)
+        || !crate::native_agent::locator::requested(command)
+    {
+        return None;
+    }
+    // No model server or saved language is used. Keep every other
+    // foreground visual profile check, including input interruption.
+    let mut profile = settings.clone();
+    profile.language = Default::default();
+    visual_launch(dir, &profile, demo_from_env(), visual_flag().as_deref())
 }
 
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
@@ -804,6 +832,11 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         let fake = demo_from_env();
         let core = overlay.state::<Core>();
         let settings = overlay_settings(&core, fake);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if crate::native_agent::locator::marked(command) {
+            let dir = bridge_dir(overlay.path().resource_dir().ok());
+            return locator_launch(&dir, &settings, command, pending_mode, core.agent.duplex.requested_or_active());
+        }
         if let Some(profile) = saved_demo(&settings, fake, &core) {
             return ui_demo(&profile, fake, command, pending_mode);
         }
@@ -859,6 +892,10 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let visual_remote = std::env::var_os("VAYUN_NATIVE_HANDOFF_VISUAL").is_some_and(|v| v == "1")
         && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref());
     agent.with_handoff(move |command| {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if crate::native_agent::locator::marked(command) {
+            return None;
+        }
         let fake = demo_from_env();
         let core = handle.state::<Core>();
         let settings = overlay_settings(&core, fake);

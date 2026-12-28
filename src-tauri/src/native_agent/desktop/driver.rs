@@ -109,12 +109,18 @@ enum Access {
     Metadata,
     Background,
     Directed,
+    ForegroundRead,
     Foreground,
 }
 
 impl Access {
+    // Only these two can resolve a covered window.
     fn window_only(self) -> bool {
         matches!(self, Self::Background | Self::Directed)
+    }
+
+    fn pinned_capture(self) -> bool {
+        self.window_only() || self == Self::ForegroundRead
     }
 
     fn accepts(self, hello: &Value) -> bool {
@@ -131,7 +137,7 @@ impl Access {
             && supports(&["cancel", "requestDedup", "nativeOperations"])
             && (self == Self::Metadata
                 || supports(&["nativeWindowCatalogue", "nativeWindowTitleSelection", "nativeCapture"]))
-            && (!self.window_only() || supports(&["nativeDirectory", "nativeCaptureKinds"]))
+            && (!self.pinned_capture() || supports(&["nativeDirectory", "nativeCaptureKinds"]))
             && (self != Self::Directed
                 || (supports(&["nativeDirectedFallbackV1", "nativeDispatchEvidenceV1"])
                     && directed::contract(hello).is_some()))
@@ -146,6 +152,54 @@ impl Access {
                     "nativeGlobalInput:key",
                 ]))
     }
+}
+
+// Reuse the exact-window read allowlist. Additionally require the active
+// foreground pin on every operation and the current session on every target.
+fn foreground_read_permits(session: &str, pin: Option<(&str, &str)>, method: &str, params: &Value) -> bool {
+    if !background::permits(method, params) {
+        return false;
+    }
+    if method == "hello" {
+        return session.is_empty() && pin.is_none();
+    }
+    let Some((app, title)) = pin else {
+        return false;
+    };
+    if session.is_empty() || (method != "finish" && params["target"]["session"] != session) {
+        return false;
+    }
+    match method {
+        "inspect" => match params["query"]["kind"].as_str() {
+            Some("applications") => params["query"]["windowTitle"] == title,
+            Some("windowCatalogue") => params["query"]["appName"] == app,
+            _ => false,
+        },
+        "begin" | "capture" | "finish" => true,
+        _ => false,
+    }
+}
+
+// The shared binding check below establishes uniqueness and the session,
+// native surface and foreground identity. Also reject partial or supplemented
+// directory entries for this one-shot capture.
+fn native_foreground_rows(directory: &Value, catalogue: &Value, title: &str) -> bool {
+    use super::protocol::complete;
+    directory["scope"] == "runningWindows"
+        && [directory, catalogue]
+            .iter()
+            .all(|reply| reply["stopReasons"].as_array().is_some_and(Vec::is_empty) && complete(reply))
+        && complete(&directory["applications"][0]["windows"][0])
+        && catalogue["windows"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                let window = &row["window"];
+                window["title"] == title
+                    && complete(row)
+                    && complete(window)
+                    && window.get("node").is_some_and(Value::is_null)
+                    && window.get("parent").is_some_and(Value::is_null)
+            })
+        })
 }
 
 pub(super) struct Driver {
@@ -291,6 +345,31 @@ impl Driver {
 
     pub(super) fn start(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
         Self::connect(exe, cancelled, true)
+    }
+
+    // Keep the connection local to this call. There is exactly one pull,
+    // no stream or input lease, and no retry via a normal foreground driver.
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn locator_frame(
+        exe: &Path,
+        window: &Foreground,
+        app: &str,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Frame> {
+        check_cancel(cancelled)?;
+        super::super::input_monitor::before_dispatch()?;
+        window.check()?;
+        let mut driver = Self::connect_until(exe, cancelled, Access::ForegroundRead, None)?;
+        let scope = CaptureScope::new(Instant::now(), cancelled.clone(), window)?;
+        driver.scoped(Some(scope.clone()), |driver| {
+            scope.verify()?;
+            let target = driver.resolve(window, Some(app), true, cancelled)?;
+            scope.verify()?;
+            let frame = driver.capture_bound(&target, cancelled)?;
+            scope.verify()?;
+            window.check_geometry(&frame.image)?;
+            Ok(frame)
+        })
     }
 
     pub(super) fn connect(exe: &Path, cancelled: &Arc<AtomicBool>, allow_input: bool) -> Result<Self> {
@@ -448,6 +527,15 @@ impl Driver {
         if self.access == Access::Background && !background::permits(method, &params) {
             return Err(INVALID);
         }
+        if self.access == Access::ForegroundRead {
+            let pin = self
+                .scope
+                .as_ref()
+                .map(|s| (s.window.app.as_str(), s.window.title.as_str()));
+            if !foreground_read_permits(&self.session, pin, method, &params) {
+                return Err(INVALID);
+            }
+        }
         if self.access == Access::Directed
             && !directed::permits(&self.session, self.click_contract, method, &params, guard.as_ref())
         {
@@ -483,7 +571,11 @@ impl Driver {
         } else {
             None
         };
-        let capture = if method == "capture" { self.scope.clone() } else { None };
+        let capture = if method == "capture" || self.access == Access::ForegroundRead {
+            self.scope.clone()
+        } else {
+            None
+        };
         if let Some(scope) = &self.scope {
             scope.active()?;
             super::super::input_monitor::before_dispatch()?;
@@ -619,7 +711,14 @@ impl Driver {
         private: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Value> {
-        if self.access != Access::Foreground {
+        if self.access == Access::ForegroundRead {
+            if !private
+                || !app.is_some_and(super::super::private_drive::valid_name)
+                || self.scope.as_ref().is_none_or(|s| &s.window != window)
+            {
+                return Err(INVALID);
+            }
+        } else if self.access != Access::Foreground {
             return Err(INVALID);
         }
         let target = json!({"session": self.session, "instance":null, "rootWindow":null,
@@ -648,6 +747,9 @@ impl Driver {
         if private && !super::protocol::complete(&catalogue) {
             return Err(super::super::private_drive::REFUSAL);
         }
+        if self.access == Access::ForegroundRead && !native_foreground_rows(&exact, &catalogue, &window.title) {
+            return Err(INVALID);
+        }
         binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)
     }
 
@@ -668,7 +770,7 @@ impl Driver {
             cancel,
         )?;
         self.finish(&operation, cancel)?;
-        if self.access.window_only()
+        if self.access.pinned_capture()
             && (!super::protocol::complete(&pixels)
                 || pixels.get("windowScopeChanged").is_some_and(|value| value != false))
         {
@@ -714,6 +816,114 @@ impl Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_read_requires_native_capabilities_and_disallows_global_input() {
+        let hello = json!({"platform":"windows","globalInputAllowed":false,"capabilities":[
+            "cancel","requestDedup","nativeOperations","nativeDirectory","nativeWindowTitleSelection",
+            "nativeWindowCatalogue","nativeCapture","nativeCaptureKinds"]});
+        let access = Access::ForegroundRead;
+        assert!(access.accepts(&hello));
+        assert!(!access.window_only());
+        for i in 0..hello["capabilities"].as_array().unwrap().len() {
+            let mut partial = hello.clone();
+            partial["capabilities"].as_array_mut().unwrap().remove(i);
+            assert!(!access.accepts(&partial));
+        }
+        for bad in [json!(true), json!(null), json!(0)] {
+            let mut other = hello.clone();
+            other["globalInputAllowed"] = bad;
+            assert!(!access.accepts(&other));
+        }
+        assert!(foreground_read_permits(
+            "",
+            None,
+            "hello",
+            &json!({"globalInputAllowed":false})
+        ));
+        assert!(!foreground_read_permits(
+            "",
+            None,
+            "hello",
+            &json!({"globalInputAllowed":true})
+        ));
+    }
+
+    #[test]
+    fn foreground_read_pins_title_and_process_and_never_accepts_an_input_packet() {
+        let pin = Some(("editor", "Note 📖"));
+        let allow = |method, value: &Value| foreground_read_permits("s", pin, method, value);
+        let root = json!({"session":"s","instance":null,"rootWindow":null,"surface":null,"node":null,"capture":null});
+        let query = |kind| json!({"operation":"r","target":root,"query":kind});
+        let lookup = query(json!({"kind":"applications","windowTitle":"Note 📖"}));
+        assert!(allow("inspect", &lookup));
+        assert!(!foreground_read_permits("s", None, "inspect", &lookup));
+        assert!(!foreground_read_permits("other", pin, "inspect", &lookup));
+        assert!(allow(
+            "inspect",
+            &query(json!({"kind":"windowCatalogue","appName":"editor"}))
+        ));
+        for other in [
+            json!({"kind":"applications","windowTitle":"Other"}),
+            json!({"kind":"windowCatalogue","appName":"Editor"}),
+            json!({"kind":"applications"}),
+            json!({"kind":"inputContext"}),
+            json!({"kind":"tree"}),
+        ] {
+            assert!(!allow("inspect", &query(other)));
+        }
+        let begin = json!({"target":root,"mode":"read","intent":{"kind":"read","parameters":{}}});
+        assert!(allow("begin", &begin));
+        let mut write = begin;
+        write["mode"] = json!("write");
+        assert!(!allow("begin", &write));
+        write["mode"] = json!("read");
+        write["intent"]["kind"] = json!("click");
+        assert!(!allow("begin", &write));
+        assert!(!allow(
+            "execute",
+            &json!({"operation":"r","command":{"kind":"global_input"}})
+        ));
+        assert!(!allow(
+            "execute",
+            &json!({"operation":"r","command":{"kind":"pointer_sequence"}})
+        ));
+        let target = json!({"session":"s","instance":"i","rootWindow":"w","surface":"p","node":null,"capture":null});
+        let capture = json!({"operation":"r","target":target,"kind":"window","maxDimension":MAX_DIMENSION});
+        assert!(allow("capture", &capture));
+        assert!(allow("finish", &json!({"operation":"r"})));
+        for (path, value) in [
+            ("/kind", json!("screen")),
+            ("/target/session", json!("old")),
+            ("/target/node", json!("button")),
+            ("/target/rootWindow", json!(null)),
+        ] {
+            let mut wrong = capture.clone();
+            *wrong.pointer_mut(path).unwrap() = value;
+            assert!(!allow("capture", &wrong));
+        }
+    }
+
+    #[test]
+    fn locator_rejects_partial_and_supplemented_foreground_rows() {
+        let directory = json!({"scope":"runningWindows","stopReasons":[],
+            "applications":[{"windows":[{"selector":"i","window":"w"}]}]});
+        let catalogue = json!({"stopReasons":[],"windows":[{"window":{"title":"Note","node":null,"parent":null}}]});
+        assert!(native_foreground_rows(&directory, &catalogue, "Note"));
+        assert!(!native_foreground_rows(&directory, &catalogue, "other"));
+        let mut partial = directory.clone();
+        partial["applications"][0]["windows"][0]["complete"] = json!(false);
+        assert!(!native_foreground_rows(&partial, &catalogue, "Note"));
+        for (path, value) in [
+            ("/stopReasons", json!(["partial"])),
+            ("/windows/0/window/node", json!("node")),
+            ("/windows/0/window/parent", json!("parent")),
+        ] {
+            let mut wrong = catalogue.clone();
+            *wrong.pointer_mut(path).unwrap() = value;
+            assert!(!native_foreground_rows(&directory, &wrong, "Note"));
+        }
+    }
 
     #[test]
     fn the_drivers_extra_cursor_cannot_cover_the_observed_window() {

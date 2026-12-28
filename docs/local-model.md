@@ -2,6 +2,60 @@
 
 # The local model (`locate`, `watch_and_click`)
 
+## Read-only search in the native Windows build
+
+In the isolated `native-runtime` development build, a typed request such as
+`/locate Notes | Save as` asks for a **possible position only** in one
+foreground window. Use the exact application display name, a single
+separator with spaces and one short description. The user approves
+processing and then capture. A pause, changed settings or an interrupted
+lookup discards the request. No click follows. Start a new task to repeat
+the search. The command is reserved even when the feature is disabled.
+
+This experimental CPU implementation uses Rust for the [pinned
+GUI-Actor configuration](https://huggingface.co/microsoft/GUI-Actor-2B-Qwen2-VL/blob/8f87b366d004425a9823502553e2097c71116ece/config.json),
+including [Qwen2-VL](https://huggingface.co/docs/transformers/en/model_doc/qwen2_vl)
+image and language layers, the attention pointer and a second crop of the
+same approved frame when needed. No provider or interpreter runs the search.
+Synthetic offline tests cover the search stages and approval flow. Real model agreement and
+completion within the 240-second search deadline remain unverified.
+
+- Use the standard local foreground Act profile with Ollama or LM Studio
+  selected, pause on input enabled, and no live voice, voice approvals,
+  dictation, early start, background input, task policy or Private mode.
+  Use a new typed task with no follow-up context. Keep the existing
+  `VAYUN_LOCAL_VISUAL_AGENT=1` opt-in and add `VAYUN_NATIVE_LOCATOR=1`.
+  Use only in the development build. The installed compatibility version
+  does not reserve this command.
+- Point `VAYUN_LOCATE_WEIGHTS` at an existing folder of the 11 pinned files
+  on a fixed disk. Without it the search checks the pinned snapshot path
+  under `HF_HUB_CACHE`, `HF_HOME/hub` or the default user cache. Symlinks,
+  other reparse points, placeholders, network paths and device aliases
+  are rejected. A cache using file links needs a folder of regular files.
+  There is no automatic download. `VAYUN_LOCATE=off` disables the search.
+- The same opt-in allows a fresh, typed local visual Act task to ask for a
+  position in ordinary language, for example “Where is Save as in Notes?”.
+  This path starts with the usual approval to send the task text to the
+  selected local service. Its first answer may propose one search. Both
+  the application and the description must be separate literal parts of
+  the goal. Check them in the next prompt. Approving that prompt and the
+  image prompt permits one local search, subject to the original planner
+  deadline. The planner cannot see this image or resume after the search.
+  This option is unavailable with saved notes in the request, a recap or
+  steering. Unlike the explicit command, an ordinary task keeps its normal
+  history setting.
+- With `--doctor`, opt into `VAYUN_VERIFY_LOCATOR=metadata` or
+  `VAYUN_VERIFY_LOCATOR=sha256` for offline diagnostics. Never interpret
+  file verification as a successful model run.
+- This route supports one opaque RGB window image and at least four merged
+  image tokens. The default minimum score is 0.1. The threshold may be
+  raised to 1 using `VAYUN_LOCATE_MIN_SCORE`. Ambiguous or low-score results,
+  invalid grids and failed refinements yield no point. Multi-step planning
+  with search results and continuous `watch_and_click` still require the
+  compatibility implementation.
+
+## Compatibility runtime
+
 The agent (v2, the default) can find a described target ("the third star") in an
 app's window with a vision model that runs on this machine: GUI-Actor-2B
 (`microsoft/GUI-Actor-2B-Qwen2-VL`). The bridge offers the `locate` tool only when a backend for

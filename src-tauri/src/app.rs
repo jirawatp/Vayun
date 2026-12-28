@@ -661,6 +661,31 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         diagnostic!("Vayun: dropped a hands_ready from the overlay's page");
         return;
     };
+    // A local image query is a separate read-only request. Never enrich a
+    // rejected query with notes, previous window metadata or a provider.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let locator_query = if let Some(value) = serde_json::from_str::<serde_json::Value>(&command.line)
+        .ok().filter(crate::native_agent::locator::marked)
+    {
+        let dir = bridge_dir(app.path().resource_dir().ok());
+        if command.remote.is_some()
+            || handoff::locator_launch(&dir, &admission, &value, None, core.agent.duplex.requested_or_active()).is_none()
+        {
+            if let Some((_, pending)) = command.remote {
+                pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
+            }
+            let stopped = if value["steer"] == true {
+                serde_json::json!({"dir":"event","type":"steer","state":"not_taken","task":value["task"]}).to_string()
+            } else {
+                handoff::stopped(&value)
+            };
+            let _ = app.emit_to(BAR, "agent-event", stopped);
+            return;
+        }
+        true
+    } else { false };
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let locator_query = false;
     // A task another agent started is followed in full by remote clients; one the person started or continued
     // here is theirs, and remote clients learn only where it stands.
     let mut drive_epoch = None;
@@ -680,7 +705,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
             drive_epoch = core.pending_steps.lock().unwrap().begin(drive.then_some(task.as_str()));
         }
         drop(remote);
-        core.history.begin(task, admission.private_mode || !admission.keep_history, follow_up);
+        core.history.begin(task, locator_query || admission.private_mode || !admission.keep_history, follow_up);
     } else if let Some(hub) = core.remote.lock().unwrap().as_ref() {
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&command.line) {
             if matches!(value["type"].as_str(), Some("stop" | "pause" | "follow_up" | "answer")) {
@@ -689,8 +714,8 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
-    let line = if cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some() {
-        // One-shot policy requests cannot acquire saved app or front-window context.
+    let line = if locator_query || (cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some()) {
+        // One-shot policy and locator requests cannot acquire saved window context.
         command.line
     } else {
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))

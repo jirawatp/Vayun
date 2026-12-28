@@ -2,6 +2,8 @@
 name = "vayun-vision"
 version = "0.1.0"
 edition = "2021"
+# GUI-Actor adaptations in locator.rs and pointer.rs retain their MIT notices.
+license = "Apache-2.0 AND MIT"
 publish = false
 
 [lib]

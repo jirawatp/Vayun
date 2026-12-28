@@ -20,6 +20,31 @@ This page describes what Vayun sends, to whom, and what it keeps on your compute
 
 ## Native Windows development package
 
+The [experimental local search](local-model.md#read-only-search-in-the-native-windows-build)
+uses two local confirmations for one explicit `/locate` query. They cover processing and
+capture of the named foreground window. The driver is opened with global
+input disabled. Only the verified local GUI-Actor model receives pixels
+and the description. There is no model server, API key, saved note, input
+action, persistent frame or task history for this command. The result is a
+possible position relative to the approved image. Other clients can see
+the status of a local task as usual.
+
+An ordinary task on the local visual bar may instead offer the same
+search after its first approved text request to the local model service.
+That service may log or forward task text. The search question identifies
+the proposed app and description from the user's request. The planner is
+discarded before asking for local processing and image capture. The task
+and result follow the user's normal history preference. No screenshot
+or coordinates are sent back to the planner by this search. A later
+follow-up can share a previous summary under a new approval.
+
+This path opens the 11 pinned model files from an existing local folder,
+checks sizes and SHA-256 on the handles it will use and reads tensors from
+the checkpoint. No model files, verification cache or screenshots are
+written. The explicit CLI check `VAYUN_VERIFY_LOCATOR=metadata` inspects
+file sizes only. `sha256` also reads the contents. Neither runs inference.
+Settings and ordinary Doctor runs skip that file inspection.
+
 The `native-runtime` development package uses the same Windows desktop driver,
 provider catalogue, and existing local model origins. Its read-only launcher
 policy permits one approved image of the selected Private app and the request
@@ -653,6 +678,13 @@ and timing data go to `build/background`. No installed files, user
 databases or saved tasks are moved.
 
 ## Windows test runner
+
+The [native dependency stager](../scripts/stage-windows-native-deps.ps1)
+can read an earlier local development package and write a separate
+`build/native-deps-N` folder containing the six verified Windows driver
+files and two speech DLLs. It uses a fresh work directory alongside that
+folder. A failed staging pass can leave that directory for inspection.
+No helper is launched and no network request is made.
 
 During development, the [Rust job runner](../native/guard/README.md) and
 `scripts/test_windows.py` write aggregate resource counters to

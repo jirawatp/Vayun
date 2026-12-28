@@ -21,6 +21,10 @@ pub(super) fn parse(command: &Value, scrubber: &Scrubber) -> Option<Box<Recap>> 
         return None;
     }
     // Short strings only. Fail before copying them into model history.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if crate::native_agent::locator::marked(command) {
+        return None;
+    }
     let goal = command["text"].as_str()?;
     let request = command["previous_request"].as_str()?;
     let summary = command["previous_summary"].as_str()?;

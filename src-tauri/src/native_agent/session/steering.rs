@@ -11,6 +11,11 @@ pub(super) struct Changes {
 }
 
 impl Changes {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn original(&self) -> bool {
+        self.count == 0
+    }
+
     pub(super) fn needs_consent(&self) -> bool {
         self.consent
     }

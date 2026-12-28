@@ -307,7 +307,14 @@ fn filled(value: &Value, key: &str) -> Option<String> {
 
 /// The text and mode of a task to start; the mode is act unless named.
 fn task_request(value: &Value) -> Option<(String, String)> {
-    Some((filled(value, "text")?, mode_of(value, Some("act"))?))
+    let text = filled(value, "text")?;
+    // Reject local-only searches before a remote task can reach the bar,
+    // appear in the retry UI or be retained in a task history.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if crate::native_agent::locator::reserved(&text) {
+        return None;
+    }
+    Some((text, mode_of(value, Some("act"))?))
 }
 
 fn step(value: &Value, risky: Option<bool>) -> Option<RemoteAction> {
@@ -1273,6 +1280,19 @@ mod tests {
                 mode: "act".into()
             })
         );
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn local_image_queries_never_reach_the_remote_retry_ui() {
+        for kind in ["run_task", "begin"] {
+            for text in ["/locate Notes | Save", "  /Locate", "/LOCATE-broken"] {
+                let request = serde_json::json!({"type":kind,"text":text});
+                assert_eq!(parse_action(&request.to_string()), None);
+            }
+            let request = serde_json::json!({"type":kind,"text":"Please locate Save in Notes."});
+            assert!(parse_action(&request.to_string()).is_some());
+        }
     }
 
     #[test]

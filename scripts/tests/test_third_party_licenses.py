@@ -462,9 +462,10 @@ class AdaptedTest(unittest.TestCase):
                 continue
             for name in entry["files"]:
                 head = (root / name).read_text(encoding="utf-8")[:3000]
-                self.assertIn(f"# {entry['copyright']}", head, name)
-                self.assertIn("# Permission is hereby granted, free of charge", head, name)
-                self.assertIn("# THE SOFTWARE IS PROVIDED \"AS IS\"", head, name)
+                prefix = "//" if name.endswith(".rs") else "#"
+                self.assertIn(f"{prefix} {entry['copyright']}", head, name)
+                self.assertIn(f"{prefix} Permission is hereby granted, free of charge", head, name)
+                self.assertIn(f'{prefix} THE SOFTWARE IS PROVIDED "AS IS"', head, name)
 
 
 if __name__ == "__main__":
