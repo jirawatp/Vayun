@@ -13,6 +13,9 @@ each after its own question:
   on this PC if your server runs here. `VAYUN_HOSTED_PICTURES=0` keeps it to short captions.
   See [what goes there](privacy.md#window-pictures-for-hosted-models).
 
+Both work in one background window and with the one app of [Private mode](private-mode.md) as well. Background
+work needs a model that accepts images: without them it does not start.
+
 The search below is another thing. Its model runs inside Vayun and sends no picture anywhere.
 
 ## Read-only search in the native Windows build
