@@ -22,6 +22,12 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
+    /// Whether a person can pause and stop a running task by talking to it.
+    /// None can yet, so the Agent ends a conversation before each task.
+    pub(crate) fn controls_tasks(self) -> bool {
+        false
+    }
+
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::OpenAi => "openai",

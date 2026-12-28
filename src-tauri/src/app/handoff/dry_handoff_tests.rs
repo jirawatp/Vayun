@@ -211,8 +211,12 @@ fn stale_voice_and_forged_context_never_call_the_model_or_a_different_worker() {
     next(&rx, "prior", "stopped");
     agent.duplex.request();
     agent.send_remote(&start("race").to_string());
-    assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap()["type"], "live_voice");
+    if cfg!(not(feature = "native-runtime")) {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap()["type"], "live_voice");
+    }
     next(&rx, "race", "failed");
+    // Voice has its own worker there: the refused request leaves it alone.
+    assert_eq!(agent.duplex.requested_or_active(), cfg!(feature = "native-runtime"));
     assert!(!agent.is_busy());
 }
 

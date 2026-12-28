@@ -182,6 +182,20 @@ fn voice_changes_are_rechecked_between_tasks_without_a_settings_restart() {
     for (task, mic, expected) in [("one", false, 0), ("two", true, 1), ("three", false, 1)] {
         settings.lock().unwrap().mic_on = mic;
         agent.send_remote(&start(task));
+        // A build without the bridge has no other worker for the second one.
+        if cfg!(feature = "native-runtime") {
+            if mic {
+                let refused = next();
+                assert_eq!((&refused["type"], &refused["task"]), (&json!("failed"), &json!(task)));
+                assert_eq!(refused["detail"], "nothing changed");
+                assert!(!agent.is_busy());
+                continue;
+            }
+            assert_eq!(next()["type"], "thinking");
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            stop(&agent, task, &next);
+            continue;
+        }
         assert_eq!(next()["type"], "thinking");
         assert_eq!(calls.load(Ordering::SeqCst), expected);
         stop(&agent, task, &next);

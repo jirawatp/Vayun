@@ -285,6 +285,16 @@ fn a_voice_bridge_never_recalls_a_text_turn_but_keeps_its_own() {
     let mut spoken = request("spoken", "act");
     spoken["text"] = json!("unsupported");
     agent.send(&spoken.to_string());
+    if cfg!(feature = "native-runtime") {
+        // Voice has its own worker there and no task goes to another one.
+        refused(&agent, &events, "spoken");
+        agent.send(&set_mode("act").to_string());
+        agent.send(&recap("current").to_string());
+        refused(&agent, &events, "current");
+        assert!(voice.try_recv().is_err() && commands.try_recv().is_err());
+        agent.duplex.stop();
+        return;
+    }
     assert_eq!(voice.try_recv().unwrap(), spoken);
     end(&agent, "spoken");
     // The earlier text stays private after another worker took a task.
@@ -312,6 +322,18 @@ fn a_pending_voice_request_refuses_a_follow_up_on_the_same_text_worker() {
     agent.duplex.request();
     agent.send(&set_mode("guide").to_string());
     agent.send(&recap("current").to_string());
+    if cfg!(feature = "native-runtime") {
+        // Voice is a worker of its own there. It ends before the text goes on.
+        let ended = events.try_recv().unwrap();
+        assert_eq!((&ended["type"], &ended["on"]), (&json!("live_voice"), &json!(false)));
+        assert!(!agent.duplex.requested_or_active());
+        assert_eq!(commands.try_recv().unwrap(), set_mode("guide"));
+        assert_eq!(commands.try_recv().unwrap(), recap("current"));
+        end(&agent, "current");
+        agent.duplex.request();
+        agent.send(&recap("current").to_string());
+        assert!(agent.duplex.requested_or_active(), "a refused request leaves voice alone");
+    }
     refused(&agent, &events, "current");
     agent.duplex.stop();
     agent.send(&recap("current").to_string());
@@ -423,8 +445,11 @@ fn a_text_handoff_waits_for_silence_and_its_refusal_is_not_recalled() {
         agent.stale.store(stale, Ordering::SeqCst);
         agent.duplex.request();
         agent.send_remote(&remote("current", "act"));
-        if stale {
+        // With a worker of its own, voice does not end with a deferred restart.
+        if stale && cfg!(not(feature = "native-runtime")) {
             assert_eq!(events.try_recv().unwrap()["type"], "live_voice");
+        } else {
+            assert!(agent.duplex.requested_or_active());
         }
         let denied = events.try_recv().unwrap();
         assert_eq!(denied["type"], "failed");

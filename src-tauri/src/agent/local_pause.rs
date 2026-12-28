@@ -24,7 +24,7 @@ fn local(running: &Running) -> bool {
     running.is_up()
         && !running.listens
         && !running.worker.local_dry()
-        && crate::native_agent::follow_up_model(config).is_some()
+        && crate::native_agent::follow_up_model(&super::profile(config)).is_some()
 }
 
 impl Agent {
@@ -38,6 +38,7 @@ impl Agent {
             || admission.drive
             || admission.stop_sent
             || self.stale.load(Ordering::SeqCst)
+            || (self.duplex.requested_or_active() && !self.pause_words.load(Ordering::SeqCst))
             || !self.tracker.try_lock().ok()?.is_busy()
         {
             return None;
@@ -54,6 +55,7 @@ impl Agent {
         let owner = self
             .with_local(|owner, active| -> Result<Option<Owner>, &'static str> {
                 if self.duplex.stop() {
+                    self.pause_words.store(false, Ordering::SeqCst);
                     // Device off is immediate and never asks for a second confirmation.
                     active.backend.send(OFF).map_err(|_| FAILED)?;
                     Ok(None)
@@ -73,9 +75,11 @@ impl Agent {
             }
             // No worker discovery or restart. Send the fixed command to this
             // exact native owner only. Never mark it as a cloud voice worker.
+            self.pause_words.store(true, Ordering::SeqCst);
             self.duplex.request();
             active.backend.send(ON).map_err(|_| {
                 self.duplex.stop();
+                self.pause_words.store(false, Ordering::SeqCst);
                 FAILED
             })
         })
@@ -84,12 +88,14 @@ impl Agent {
 
     /// send_command may have set Duplex's pending flag before admission.
     /// A page request is never the native tray's proof of physical input.
-    pub(super) fn reject_page_voice(&self) {
+    pub(super) fn reject_page_voice(&self) -> bool {
         let mut running = self.running.lock().unwrap();
-        if let Some(active) = running.as_mut().filter(|r| matches!(r.worker, Worker::UiLocal(_))) {
-            self.duplex.stop();
-            let _ = active.backend.send(OFF);
-        }
+        let Some(active) = running.as_mut().filter(|r| matches!(r.worker, Worker::UiLocal(_))) else {
+            return false;
+        };
+        self.duplex.stop();
+        self.pause_words.store(false, Ordering::SeqCst);
+        active.backend.send(OFF).is_ok()
     }
 }
 
