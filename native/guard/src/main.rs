@@ -1,5 +1,5 @@
 //! Run one offline check or build inside a Windows job, without enrolling the shell.
-//! At the checkout root: vayun-guard [--idle] [--suite NAME] [--timeout SECONDS] -- ABSOLUTE.exe [ARGS...]
+//! At the checkout root: vayun-guard [--idle] [--compile] [--suite NAME] [--timeout SECONDS] -- ABSOLUTE.exe [ARGS...]
 //! The guard never evaluates command strings. Do not use this for tasks that open the user's apps.
 
 #[cfg(windows)]
@@ -34,7 +34,16 @@ mod guard {
     use windows_sys::Win32::System::Threading::*;
 
     const MIB: usize = 1 << 20;
-    const MEMORY: usize = 1920 * MIB;
+    /// Tests, measurements and everything else.
+    const CHECK: Limits = Limits {
+        memory: 1920 * MIB,
+        seconds: 900,
+    };
+    /// Only for `--compile`: rustc alone needs about 3 GiB for this app.
+    const COMPILE: Limits = Limits {
+        memory: 6144 * MIB,
+        seconds: 3600,
+    };
     const PROCESSES: u32 = 32;
     const CPU_RATE: u32 = 1000; // Hundredths of one percent.
     const CPU_FLAGS: u32 =
@@ -43,13 +52,20 @@ mod guard {
         | JOB_OBJECT_LIMIT_JOB_MEMORY
         | JOB_OBJECT_LIMIT_PRIORITY_CLASS
         | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    const MAX_SECONDS: u64 = 900;
     const SAMPLE: Duration = Duration::from_secs(5);
     const STOPPED: i32 = 124;
     const FAILED: i32 = 125;
 
+    /// The CPU, process and priority limits are the same for every job.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Limits {
+        memory: usize,
+        seconds: u64,
+    }
+
     struct Options {
         idle: bool,
+        limits: Limits,
         suite: String,
         timeout: Duration,
         program: PathBuf,
@@ -59,12 +75,14 @@ mod guard {
     impl Options {
         fn parse(mut items: impl Iterator<Item = OsString>) -> Option<Self> {
             let mut idle = false;
+            let mut compile = false;
             let mut suite = None;
             let mut seconds = None;
             loop {
                 match items.next()?.to_str()? {
                     "--" => break,
                     "--idle" if !idle => idle = true,
+                    "--compile" if !compile => compile = true,
                     "--suite" if suite.is_none() => {
                         let name = items.next()?.into_string().ok()?;
                         if !(1..=32).contains(&name.len())
@@ -78,14 +96,15 @@ mod guard {
                         suite = Some(name);
                     }
                     "--timeout" if seconds.is_none() => {
-                        let value = items.next()?.to_str()?.parse::<u64>().ok()?;
-                        if !(1..=MAX_SECONDS).contains(&value) {
-                            return None;
-                        }
-                        seconds = Some(value);
+                        seconds = Some(items.next()?.to_str()?.parse::<u64>().ok()?);
                     }
                     _ => return None,
                 }
+            }
+            let limits = if compile { COMPILE } else { CHECK };
+            let seconds = seconds.unwrap_or(limits.seconds);
+            if !(1..=limits.seconds).contains(&seconds) {
+                return None;
             }
             let program = PathBuf::from(items.next()?);
             if !program.is_absolute() || !program.extension()?.eq_ignore_ascii_case("exe") {
@@ -108,15 +127,29 @@ mod guard {
                 {
                     return None;
                 }
+                if compile && !builds(Path::new(script)) {
+                    return None;
+                }
+            } else if compile && !name.eq_ignore_ascii_case("cargo.exe") {
+                return None;
             }
             Some(Self {
                 idle,
+                limits,
                 suite: suite.unwrap_or_else(|| "check".into()),
-                timeout: Duration::from_secs(seconds.unwrap_or(MAX_SECONDS)),
+                timeout: Duration::from_secs(seconds),
                 program,
                 args,
             })
         }
+    }
+
+    /// The larger limits are for Cargo and the build scripts, never for a test or a measurement.
+    fn builds(script: &Path) -> bool {
+        script
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.to_ascii_lowercase().starts_with("build-"))
     }
 
     fn checked(value: i32) -> io::Result<()> {
@@ -127,21 +160,27 @@ mod guard {
         }
     }
 
-    struct Job(OwnedHandle);
+    struct Job {
+        handle: OwnedHandle,
+        memory: usize,
+    }
 
     impl Job {
         fn handle(&self) -> HANDLE {
-            self.0.as_raw_handle()
+            self.handle.as_raw_handle()
         }
 
-        fn new() -> io::Result<Self> {
+        fn new(memory: usize) -> io::Result<Self> {
             // SAFETY: unnamed job with default security and no inheritable handle.
             let handle = unsafe { CreateJobObjectW(null(), null()) };
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
             // SAFETY: the successful API call transferred ownership of this handle.
-            let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
+            let job = Self {
+                handle: unsafe { OwnedHandle::from_raw_handle(handle) },
+                memory,
+            };
             let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
                 BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
                     LimitFlags: JOB_FLAGS,
@@ -149,7 +188,7 @@ mod guard {
                     PriorityClass: BELOW_NORMAL_PRIORITY_CLASS,
                     ..Default::default()
                 },
-                JobMemoryLimit: MEMORY,
+                JobMemoryLimit: memory,
                 ..Default::default()
             };
             let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
@@ -213,7 +252,7 @@ mod guard {
                     != 0
                 || basic.PriorityClass != BELOW_NORMAL_PRIORITY_CLASS
                 || basic.ActiveProcessLimit != PROCESSES
-                || limits.JobMemoryLimit != MEMORY
+                || limits.JobMemoryLimit != self.memory
                 || cpu.ControlFlags != CPU_FLAGS
                 || unsafe { cpu.Anonymous.CpuRate } != CPU_RATE
             {
@@ -452,7 +491,7 @@ mod guard {
 
     impl Monitor {
         fn new(options: Options) -> io::Result<Self> {
-            let job = Arc::new(Job::new()?);
+            let job = Arc::new(Job::new(options.limits.memory)?);
             if !Path::new("src-tauri/Cargo.toml").is_file()
                 || !Path::new("native/guard/Cargo.toml").is_file()
             {
@@ -588,7 +627,8 @@ mod guard {
 
     pub fn run() -> i32 {
         let Some(options) = Options::parse(std::env::args_os().skip(1)) else {
-            eprintln!("Usage: vayun-guard [--idle] [--suite NAME] [--timeout 1..900] -- ABSOLUTE.exe [ARGS...]");
+            eprintln!("Usage: vayun-guard [--idle] [--compile] [--suite NAME] [--timeout SECONDS] -- ABSOLUTE.exe [ARGS...]");
+            eprintln!("At most 900 seconds, or 3600 with --compile, which takes cargo.exe or a build-*.ps1 script.");
             return 2;
         };
         // Only this process and its child inherit the serial offline settings.
@@ -596,6 +636,7 @@ mod guard {
         std::env::set_var("RUST_TEST_THREADS", "1");
         std::env::set_var("VAYUN_LIVE", "0");
         std::env::set_var("OPENSKYDIVE_LIVE", "0");
+        let memory = options.limits.memory / MIB;
         let mut monitor = match Monitor::new(options) {
             Ok(monitor) => monitor,
             Err(error) => {
@@ -603,7 +644,7 @@ mod guard {
                 return FAILED;
             }
         };
-        eprintln!("Windows job: CPU <= 10%, committed memory <= 1920 MiB, processes <= 32.");
+        eprintln!("Windows job: CPU <= 10%, committed memory <= {memory} MiB, processes <= 32.");
         match monitor.supervise() {
             Ok(status) => status,
             Err(error) => {
@@ -628,6 +669,7 @@ mod guard {
             let tool = r"C:\Program Files\tool.exe";
             let standard = options(&["--", tool, "--", "one arg"]).unwrap();
             assert_eq!(standard.timeout, Duration::from_secs(900));
+            assert_eq!(standard.limits, CHECK);
             assert_eq!(standard.suite, "check");
             assert!(!standard.idle);
             assert_eq!(standard.args, ["--", "one arg"]);
@@ -655,6 +697,39 @@ mod guard {
             }
             assert!(options(&["--idle", "--idle", "--", tool]).is_none());
             assert!(options(&["--timeout", "5", "--timeout", "5", "--", tool]).is_none());
+        }
+
+        #[test]
+        fn only_a_compiler_run_gets_the_larger_limits() {
+            let cargo = r"C:\Users\me\.cargo\bin\cargo.exe";
+            let build = options(&["--compile", "--", cargo, "test", "--no-run"]).unwrap();
+            assert_eq!(build.limits, COMPILE);
+            assert_eq!(build.timeout, Duration::from_secs(3600));
+            assert!(options(&["--compile", "--timeout", "3600", "--", cargo]).is_some());
+            assert!(options(&["--compile", "--timeout", "3601", "--", cargo]).is_none());
+            assert!(options(&["--compile", "--compile", "--", cargo]).is_none());
+            // Cargo without the switch keeps the ordinary limits.
+            assert_eq!(options(&["--", cargo, "test"]).unwrap().limits, CHECK);
+            for program in [
+                r"C:\python.exe",
+                r"C:\node.exe",
+                r"C:\vayun.exe",
+                r"C:\not-cargo.exe",
+            ] {
+                assert!(options(&["--compile", "--", program]).is_none());
+            }
+            let script = |file: &str| {
+                let shell = [r"C:\pwsh.exe", "-NoProfile", "-NonInteractive", "-File"];
+                options(&[&["--compile", "--"][..], &shell[..], &[file][..]].concat())
+            };
+            assert_eq!(script(r"scripts\build-exe.ps1").unwrap().limits, COMPILE);
+            for file in [
+                r"scripts\tests\test_windows_artifact.ps1",
+                r"build-old\measure.ps1",
+                r"scripts\rebuild-exe.ps1",
+            ] {
+                assert!(script(file).is_none());
+            }
         }
 
         #[test]
@@ -724,7 +799,12 @@ mod guard {
 
         #[test]
         fn windows_limits_apply_to_an_empty_job_without_enrolling_the_test_process() {
-            let job = Job::new().unwrap();
+            assert_eq!(CHECK.memory, 1920 * MIB);
+            assert_eq!(COMPILE.memory, 6144 * MIB);
+            let compiler = Job::new(COMPILE.memory).unwrap();
+            assert_eq!(compiler.limits().unwrap().JobMemoryLimit, 6144 * MIB);
+            compiler.verify().unwrap();
+            let job = Job::new(CHECK.memory).unwrap();
             // SAFETY: pseudo-handle is valid in this process.
             assert!(!job.contains(unsafe { GetCurrentProcess() }).unwrap());
             assert_eq!(job.accounting().unwrap().TotalProcesses, 0);

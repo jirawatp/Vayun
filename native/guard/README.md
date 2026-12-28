@@ -22,10 +22,19 @@ $PowerShellPath = (Get-Command pwsh.exe).Source
   containing only letters, digits, dashes or underscores, starting with a
   letter. It appears in the [local CSV](../../docs/privacy.md#windows-test-runner).
 * The job has a 10% CPU cap, 1,920 MiB aggregate commit, below-normal
-  priority, at most 32 processes and a maximum 900 second deadline. The
+  priority, at most 32 processes and a maximum 900 second deadline.
+  `--compile` raises only the memory to 6 GiB and the deadline to 3,600
+  seconds, because one `rustc` needs about 3 GiB for the app. It takes
+  `cargo.exe` or a script named `build-*.ps1` and refuses any other program.
+  Use it to compile. Run tests and measurements without it. The
   supervisor and parent shell stay outside the child job. The child starts
   suspended inside the job. The supervisor verifies membership, limits
   and headroom before resuming the primary thread.
+* PowerShell 7 from the Microsoft Store does not work here. Its path under
+  `WindowsApps` is refused with "Access is denied", and when another program
+  starts it, it leaves the job, so no limit applies to it. `Get-Command
+  pwsh.exe` returns that path on such a PC. Use an installation from the MSI or
+  the ZIP, or a copy of the Store version's folder outside `WindowsApps`.
 * All runs check memory pressure before startup and at intervals of at most
   five seconds. `--idle` additionally requires 12 GiB of physical and commit
   headroom and physical memory usage below 70% at startup. Windows closes
