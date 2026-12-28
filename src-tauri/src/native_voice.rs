@@ -5,6 +5,8 @@ pub use vayun_realtime as realtime;
 pub(crate) mod bar;
 #[cfg(windows)]
 pub(crate) mod cloud;
+#[cfg(windows)]
+mod desk;
 #[cfg(test)]
 mod tests;
 pub mod transport;
