@@ -33,6 +33,8 @@ const BUTTON: Duration = ms(500);
 const MOVE: Duration = ms(100);
 /// What is left for the queue of the target to take a posted button.
 const QUEUE: Duration = ms(240);
+/// How long to look for the capture of a posted button.
+const LOOK: Duration = ms(40);
 const ESCAPE: usize = 0x1b;
 
 /// Everything one gesture works with.
@@ -115,6 +117,12 @@ pub(super) struct Pair<'a> {
     moved: bool,
     /// A DOWN or MOVE that nobody answered.
     unanswered: bool,
+    /// A posted DOWN whose capture nobody saw. It may still wait in the queue,
+    /// and what we send, also the request to drop it, can be handled before.
+    unseen: bool,
+    /// Still waits for the capture of such a DOWN. No step may use it, only
+    /// the cleaning up: a capture that comes that late ends the gesture.
+    late: Option<Arc<Token>>,
     /// An UP that nobody answered.
     releasing: bool,
     /// The target came to the front while it held our capture.
@@ -159,6 +167,8 @@ impl<'a> Pair<'a> {
             closed: false,
             moved: false,
             unanswered: false,
+            unseen: false,
+            late: None,
             releasing: false,
             exposed: false,
             unknown: false,
@@ -314,10 +324,11 @@ impl<'a> Pair<'a> {
         let Some(gui) = self.gui() else { return Ok(()) };
         self.sampled = true;
         let Some(window) = gui.capture else {
-            self.token = None;
+            self.late = self.token.take().filter(|_| self.unseen);
             self.captured(None)?;
             return Ok(());
         };
+        self.unseen = false;
         let win = self.win();
         win.drain(ms(20).min(request.remaining()));
         if self.token.is_some() && self.taken_over() {
@@ -553,8 +564,15 @@ impl<'a> Pair<'a> {
             return Err(if notified { NOT_ANSWERED } else { REFUSED });
         }
         self.world.last_input.note(request);
+        self.unseen = !release;
         let ending = release && self.capture.is_some();
-        let look = if ending { time.clone() } else { time.within(ms(40)) };
+        // A stop does not take a posted DOWN back. The whole look is needed to
+        // know what there is to cancel. The next step sees the stop.
+        let look = match release {
+            true if ending => time.deadline(),
+            true => time.within(LOOK).deadline(),
+            false => request.now() + LOOK,
+        };
         let mut known = false;
         loop {
             if self.taken_over() {
@@ -565,21 +583,29 @@ impl<'a> Pair<'a> {
                 match gui.capture {
                     None if ending => return Ok(()),
                     Some(window) if window != to.hwnd => return Err(REPLACED_AFTER),
-                    Some(_) if !release => break,
+                    Some(_) if !release => {
+                        self.unseen = false;
+                        break;
+                    }
                     _ => {}
                 }
             }
-            if look.remaining().is_zero() {
+            if request.now() >= look {
                 break;
             }
-            request.wait(ms(1))?;
+            match release {
+                true => request.wait(ms(1))?,
+                false => win.pause(ms(1)),
+            }
         }
         if ending || !known {
             return Err(NOT_ANSWERED);
         }
         // Let the window take the button before the next one follows. An
         // answer here does not prove that it did.
-        turn(win, to.hwnd, time.remaining());
+        if request.check().is_ok() {
+            turn(win, to.hwnd, time.remaining());
+        }
         Ok(())
     }
 
@@ -609,7 +635,8 @@ impl<'a> Pair<'a> {
             clean &= loan.release(self.token.clone().filter(|_| exposed)).is_ok();
         }
         clean &= match self.abort() {
-            Ok(()) => true,
+            // A DOWN that nobody saw arrive can still do so.
+            Ok(()) => !self.unseen,
             // The window is gone, and everything it held with it.
             Err(failure) => failure.code == Code::StaleTarget,
         };
@@ -638,10 +665,13 @@ impl<'a> Pair<'a> {
         let win = self.win();
         let alive = |pair: &Self| pair.root.validate().and_then(|()| pair.source.check(pair.win()));
         alive(self)?;
-        if self.unanswered || releasing {
+        if self.unanswered || releasing || self.unseen {
             // The window may still be working on our message. Give it time.
             win.send(self.source.hwnd, message(WM_NULL, 0, 0), ms(1500));
             alive(self)?;
+        }
+        if self.unseen {
+            self.look_again();
         }
         // It never took the mouse and is now being used by the person. It may
         // still be on its way to the front, so an empty queue proves nothing.
@@ -703,7 +733,23 @@ impl<'a> Pair<'a> {
             return Ok(());
         }
         self.cancel_mode(receiver.as_ref().unwrap_or(&self.source).clone())?;
-        self.check_cancelled(receiver.as_ref())
+        // A DOWN that comes only now takes the mouse after the cancel.
+        let late = self.unseen.then(|| self.source.clone());
+        self.check_cancelled(receiver.or(late).as_ref())
+    }
+
+    /// Waits a little longer for a posted DOWN, so that it can be cancelled.
+    fn look_again(&mut self) {
+        let win = self.win();
+        self.token = self.token.take().or(self.late.take());
+        for _ in 0..LOOK.as_millis() {
+            if self.gui().is_some_and(|gui| gui.capture.is_some()) {
+                win.drain(ms(20));
+                self.unseen = false;
+                return;
+            }
+            win.pause(ms(1));
+        }
     }
 
     /// `DefWindowProc` lets go of the mouse without clicking anything.
@@ -789,6 +835,9 @@ impl<'a> Pair<'a> {
             self.unknown |= self.press.dragging;
             return Ok(());
         };
+        if std::mem::take(&mut self.unseen) {
+            self.win().drain(ms(20));
+        }
         if self.taken_over() || self.replaced(Some(left)) {
             self.unknown = true;
             return Ok(());

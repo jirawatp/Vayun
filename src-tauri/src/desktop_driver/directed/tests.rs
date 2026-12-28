@@ -751,6 +751,94 @@ fn a_cancel_during_a_drag_lets_the_window_drop_it() {
     assert!(!bench.retired());
 }
 
+/// A posted DOWN waits in the window's queue. What we send afterwards, also
+/// the request to drop the press, can be handled before it.
+#[test]
+fn a_cancel_does_not_overtake_a_posted_press() {
+    // When the window gets to it, and what the reply can say then.
+    let cases = [(8, "complete"), (25, "complete"), (60, "complete"), (400, "failed")];
+    for (after, cleanup) in cases {
+        for (kind, parameters) in [
+            ("click", json!({"button": "left", "count": 1, "x": 20, "y": 30})),
+            ("drag", json!({"fromX": 20, "fromY": 30, "toX": 200, "toY": 30})),
+        ] {
+            let mut bench = Bench::new();
+            let operation = bench.begin(kind, parameters).unwrap();
+            let primitive = bench.inspect(&operation).unwrap();
+            let (request, cancel) = bench.clock.request(ms(2500));
+            bench.fake.app(move |fake, call| {
+                match call.message.id {
+                    0x201 => {
+                        fake.later(ms(after), |fake| fake.capture(THREAD, Some(APP)));
+                        fake.clock.cancel_after(ms(5), &cancel);
+                    }
+                    0x1f => fake.capture(THREAD, None),
+                    _ => {}
+                }
+                Some(0)
+            });
+            let params = json!({"operation": operation, "step": 1, "command": {"kind": "pointer_sequence",
+                "primitiveId": primitive, "target": bench.target, "foreground": false}});
+            let reply = bench.session.perform(Method::Execute, &params, &request).unwrap();
+            bench.fake.pass(ms(1000));
+            let name = format!("{kind} after {after} ms: {:?}", bench.fake.log());
+            assert_eq!(
+                messages(&bench),
+                ["post left 40 1 20,30", "send cancel 40 0 0,0"],
+                "{name}"
+            );
+            let held = bench.fake.gui(THREAD, |gui| gui.capture).is_some();
+            assert_eq!(
+                (&reply["cleanup"], held),
+                (&json!(cleanup), cleanup == "failed"),
+                "{name}"
+            );
+            assert_eq!(reply["errorCode"], "cancelled", "{name}");
+            assert_eq!(reply["dispatch"], "partial", "{name}");
+            assert_eq!(bench.retired(), cleanup == "failed", "{name}");
+        }
+    }
+}
+
+/// The window gets to the press between two of our later events. The gesture
+/// ends there, and the press is known as ours and taken back.
+#[test]
+fn a_press_that_is_handled_very_late_is_dropped() {
+    let mut bench = Bench::new();
+    bench.fake.app(|fake, call| {
+        match call.message.id {
+            0x201 => fake.later(ms(75), |fake| fake.capture(THREAD, Some(APP))),
+            0x1f => fake.capture(THREAD, None),
+            0 => fake.pass(ms(10)),
+            _ => {}
+        }
+        Some(0)
+    });
+    let reply = bench.drag().unwrap();
+    assert_eq!(messages(&bench), ["post left 40 1 20,30", "send cancel 40 0 0,0"]);
+    assert_eq!(bench.fake.gui(THREAD, |gui| gui.capture), None);
+    assert_eq!(
+        (&reply["dispatch"], &reply["cleanup"], &reply["errorCode"]),
+        (&json!("partial"), &json!("complete"), &json!("input_unavailable"))
+    );
+}
+
+/// The person touches the window before it took the press. It is theirs then,
+/// but nobody knows whether the press is still to come.
+#[test]
+fn a_press_nobody_saw_arrive_is_never_called_complete() {
+    let mut bench = Bench::new();
+    bench.fake.app(|fake, call| {
+        fake.state().touched |= call.message.id == 0x201;
+        Some(0)
+    });
+    let reply = bench.drag().unwrap();
+    assert_eq!(messages(&bench), ["post left 40 1 20,30"]);
+    assert_eq!(reply["dispatch"], "unknown");
+    assert_eq!(reply["cleanup"], "failed");
+    assert!(bench.retired());
+}
+
 /// Takeover: the shield takes the person's first touch.
 #[test]
 fn a_touch_on_the_shield_ends_the_drag_at_once() {
