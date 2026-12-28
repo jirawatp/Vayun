@@ -3,7 +3,7 @@
 //! thing was said. Here it chooses between a fixed set of spoken answers and runs, changes or approves nothing.
 use super::mailbox::{Mailbox, Out};
 use super::playback::{Playback, PACKET};
-use super::{event, Activity, Detector, CAPPED, CUT_OFF, LOST, NO_AUDIO, NO_DETECTOR, UNUSABLE};
+use super::{event, Activity, Detector, Provider, CAPPED, CUT_OFF, LOST, NO_AUDIO, NO_DETECTOR, UNUSABLE};
 use crate::native_voice::realtime::{
     connection::{Cancel, ConnFault, Transport, VoiceConnection},
     port::{Call, LiveEvent, Progress, INTENT},
@@ -524,10 +524,12 @@ impl<S: Studio> Talk<'_, S> {
     fn answer<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, call: &Call) -> Result<(), End> {
         let speaking = self.sentence.is_some();
         let sound = self.line.sound.load(Ordering::Acquire);
+        // The connection already holds an OpenRouter call back until its sentence has words of its own.
+        let wordless = self.studio.provider() != Provider::OpenRouter;
         let turn = self
             .turns
             .front_mut()
-            .filter(|turn| turn.person && !turn.called && !turn.interrupted && !speaking);
+            .filter(|turn| turn.person && !turn.called && !turn.interrupted && !speaking && (turn.heard || wordless));
         let Some(turn) = turn else {
             return self.act(connection, |c| c.tool_result(&call.call_id, IGNORED));
         };
@@ -563,7 +565,9 @@ impl<S: Studio> Talk<'_, S> {
         } else if let Some(next) = self.turns.front_mut() {
             (next.asked, next.since) = (now, now);
         }
-        if turn.person && !turn.called && turn.heard && current {
+        // On OpenRouter a sentence with neither words nor silence is one whose transcription failed.
+        let failed = self.studio.provider() == Provider::OpenRouter && !turn.no_speech;
+        if turn.person && !turn.called && (turn.heard || failed) && current {
             // What the model says without its call is not played: the person would only hear silence.
             self.line.say("voice_alert", json!({"text": SAY_AGAIN}))?;
         }

@@ -135,7 +135,18 @@ and replies from the conversation tools. The service can return
 transcriptions of both speakers. These are processed in memory and
 excluded from the app's events and logs.
 
-Choosing Gemini, GPT Realtime or Qwen and turning on the bar's voice switch authorizes
+OpenRouter voice sends each committed sentence twice. It streams to
+`wss://openrouter.ai/api/alpha/realtime` and posts the sentence as
+16 kHz mono WAV in JSON to `https://openrouter.ai/api/v1/audio/transcriptions`.
+Both requests specify OpenAI as the only provider. Both use the same
+`OPENROUTER_API_KEY` in their authorization headers and can incur
+charges. A language hint goes only with the transcription request.
+The worker sends one transcription request at a time, ignores late
+replies and counts an estimate when it cannot confirm the cost of an
+in-flight request. It does not write audio files or retain a transcript
+in the activity log.
+
+Choosing Gemini, GPT Realtime, OpenRouter or Qwen and turning on the bar's voice switch authorizes
 paid audio. A saved on switch can reopen the session when you open the
 bar. Turn it off to stop. Private mode, Demo, remote tasks, screen
 sharing and spoken approvals are excluded. Starting a task ends this
@@ -143,8 +154,7 @@ conversation. A voice reply cannot press a button or approve a request.
 
 The device starts after the local speech detector and the service are
 ready. The selected provider receives conversation instructions, speech
-including a short audio lead-in and voice tool replies. Only OpenAI
-receives a separate language hint. Background voices can trigger the detector. Playback goes
+including a short audio lead-in and voice tool replies. GPT Realtime receives a language hint at setup. OpenRouter can receive it with the transcription. Background voices can trigger the detector. Playback goes
 to the local speaker unless muted. Muting playback leaves the microphone
 on. Windows can download the pinned Silero detector from the existing
 speech model source on request. This conversation needs no local
@@ -155,7 +165,7 @@ beside the app's MCP file. It contains times and amounts. Turning voice
 off and on does not reset that estimate. The app stops at an estimated
 US$5 per hour, with a conservative allowance for missing reports.
 Actual billed charges may exceed that estimate.
-All three connections reject redirects and disable automatic Windows authentication.
+The transports reject redirects and do not use Windows login credentials.
 The transport writes no recordings or task files. Reported usage can
 lag a bill, especially if the connection drops during a reply.
 

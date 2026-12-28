@@ -8,6 +8,8 @@ use serde_json::json;
 use super::*;
 use crate::port::{intent_tool, Progress};
 
+mod openrouter;
+
 #[derive(Default)]
 struct State {
     incoming: VecDeque<Result<Option<String>, TransportFault>>,

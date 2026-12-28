@@ -24,7 +24,7 @@ use super::realtime::{
     brain::Region,
     connection::{Cancel, ConnFault, Credential, Endpoint, Options, TransportFault, VoiceConnection},
     port::{self, SetupFault},
-    voice::{gemini, Consent, Fault, Setup, KEY_VARIABLE},
+    voice::{gemini, Consent, Fault, Setup, KEY_VARIABLE, OPENROUTER_KEY_VARIABLE},
     wire::Budget,
 };
 use super::{transport, windows, Frame, FRAME};
@@ -56,6 +56,8 @@ const CONNECTING: &str = "Connecting to the voice service…";
 const CAPPED: &str = "Cloud voice turned off: it reached $5.00 in the last hour";
 const NO_KEY: &str = "GPT Realtime needs an OpenAI API key. Add one in Settings, then turn voice on again.";
 const GEMINI_NO_KEY: &str = "Gemini Live needs a Gemini API key. Add one in Settings, then turn voice on again.";
+const OPENROUTER_NO_KEY: &str =
+    "GPT Realtime through OpenRouter needs an OpenRouter API key. Add one in Settings, then turn voice on again.";
 const UNPRICED: &str = "Voice here uses gemini-4-live only. Remove VAYUN_LIVE_MODEL, then turn voice on again.";
 const REFUSED: &str =
     "The voice service refused the session. Check the selected provider key and its access, then try again.";
@@ -279,11 +281,18 @@ impl Studio for Local {
                     key
                 })
             }
+            // Its own key only: the OpenAI one is never sent to OpenRouter.
+            Provider::OpenRouter => transport::open_openrouter_voice(consent, setup(prompt), budget, options, || {
+                let key = lookup(OPENROUTER_KEY_VARIABLE).and_then(credential);
+                missing.set(key.is_none());
+                key
+            }),
         };
         result.map_err(|fault| match (missing.get(), self.provider) {
             (true, Provider::OpenAi) => NO_KEY,
             (true, Provider::Qwen) => QWEN_MISSING,
             (true, Provider::Gemini) => GEMINI_NO_KEY,
+            (true, Provider::OpenRouter) => OPENROUTER_NO_KEY,
             _ => refusal(fault),
         })
     }

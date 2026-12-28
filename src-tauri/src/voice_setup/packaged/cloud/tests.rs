@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod gemini;
 #[cfg(target_arch = "x86_64")]
 mod qwen;
+#[cfg(target_arch = "x86_64")]
+mod router;
 
 #[derive(Default)]
 struct Lookup {
@@ -55,14 +57,15 @@ fn other_sources_cannot_advertise_realtime_or_consult_credentials() {
     let vault = Lookup::default();
     for source in [
         VoiceSource::Dictation,
-        #[cfg(not(target_arch = "x86_64"))]
         VoiceSource::Gemini,
         VoiceSource::OpenRouter,
-        #[cfg(not(target_arch = "x86_64"))]
         VoiceSource::Qwen,
-        #[cfg(not(target_arch = "x86_64"))]
         VoiceSource::OpenAi,
     ] {
+        if cfg!(target_arch = "x86_64") && source != VoiceSource::Dictation {
+            assert!(available(source));
+            continue;
+        }
         assert!(!available(source));
         assert!(key(source, &selected(source), &|_| panic!(), &vault).is_err());
         assert_eq!(

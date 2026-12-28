@@ -1,4 +1,4 @@
-//! The native Windows bar supports Gemini Live, OpenAI Realtime and Qwen audio.
+//! The native Windows bar supports Gemini Live, OpenAI Realtime, OpenRouter and Qwen audio.
 //! Checking readiness never opens Duplex or contacts a provider.
 use crate::keys::{self, KeyVault};
 use crate::settings::{Settings, VoiceSource};
@@ -6,7 +6,7 @@ use crate::voice_setup::{self as setup, cloud_available as available, KeyState, 
 use vayun_realtime::{
     brain::Region,
     connection::{Credential, Endpoint},
-    voice::{gemini, KEY_VARIABLE},
+    voice::{gemini, KEY_VARIABLE, OPENROUTER_KEY_VARIABLE},
 };
 
 // The shared spending limit needs known rates. Only check the voice
@@ -24,6 +24,7 @@ fn missing(source: VoiceSource, shell: &dyn Fn(&str) -> Option<String>, vault: &
     let variable = match source {
         VoiceSource::Gemini => gemini::KEY_VARIABLE,
         VoiceSource::OpenAi => KEY_VARIABLE,
+        VoiceSource::OpenRouter => OPENROUTER_KEY_VARIABLE,
         VoiceSource::Qwen => qwen_key,
         _ => return setup::needs(source).to_vec(),
     };

@@ -242,7 +242,7 @@ and CPU measurements regressed, so this payload remains unqualified.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry, Act and Guide tasks. Visual and background planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Typed Act and Guide](#local-text-on-windows) use captions by default. [Visual Act](#local-visual-act-on-windows) has a separate opt-in. Other general agent sessions still use Python. |
-| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only Gemini, OpenAI and Qwen conversations. The compatibility session still connects the other voice providers and handles spoken desktop requests. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only Gemini, OpenAI, OpenRouter and Qwen conversations. The compatibility session still handles spoken desktop requests. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
 ### What still requires Python on Windows
@@ -352,13 +352,15 @@ Each worker checks cancellation again before using a result.
   has an explicit library constructor that checks consent and budget before
   credential resolution.
 - The [native Windows voice worker](../src-tauri/src/native_voice/cloud.rs)
-  links Gemini Live, OpenAI Realtime and Qwen to the existing Duplex microphone and
+  links Gemini Live, OpenAI Realtime, OpenRouter and Qwen to the existing Duplex microphone and
   speaker. DashScope receives 16 kHz input and returns 24 kHz audio.
   Its workspace is pinned across reconnects.
   It uses Silero for speech boundaries and the shared hourly spending
   ledger. An idle personal bar can request audio after the user selects
-  Gemini, OpenAI or Qwen. The task planner, screen sharing, spoken approvals and other
-  voice providers remain outside this worker. See [privacy](privacy.md#native-windows-development-package)
+  Gemini, OpenAI, OpenRouter or Qwen. For OpenRouter, the same committed
+  sentence goes to a second fixed endpoint for transcription. The
+  relay and transcription both select only OpenAI. The task planner,
+  screen sharing and spoken approvals remain outside this worker. See [privacy](privacy.md#native-windows-development-package)
   for consent, data transmission and costs.
 
 ### Local speech on Windows
@@ -518,7 +520,7 @@ A Windows checkout with a `.venv` now checks the interpreter path and
 standard package directories there. Even a broken virtual environment
 takes precedence over the bundle. This is a metadata check, not an
 import test. Other platforms retain the original setup. The Windows native build
-checks the Silero model separately for Gemini, OpenAI and Qwen audio. Local dictation
+checks the Silero model separately for Gemini, OpenAI, OpenRouter and Qwen audio. Local dictation
 and pause words still require the full local model set.
 
 In the Windows package, Rust checks the task provider and model, compares

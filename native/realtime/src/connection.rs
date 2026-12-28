@@ -5,10 +5,14 @@
 //! run a call: every [`LiveEvent::Call`] and every [`crate::brain::BrainCall`] is passed back for the caller's gate.
 //! Nothing is retried: a failed connection is closed and the caller decides whether to open a new one.
 //!
-//! Only three services exist ([`Endpoint::openai`], [`Endpoint::qwen`], [`Endpoint::gemini`]); a transport names the
-//! one it reached and an owner refuses any other. The key is a [`Credential`] the caller hands to its transport's
-//! connect, never to these owners, and never in a debug form.
+//! Only four services exist ([`Endpoint::openai`], [`Endpoint::qwen`], [`Endpoint::gemini`],
+//! [`Endpoint::openrouter`]); a transport names the one it reached and an owner refuses any other. The key is a
+//! [`Credential`] the caller hands to its transport's connect, never to these owners, and never in a debug form.
+//!
+//! On OpenRouter a sentence's words come from a request of their own, which a caller-owned [`Scribe`] carries to one
+//! fixed address: one at a time, by a deadline, and charged once however it ends.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,7 +23,7 @@ use serde_json::Value;
 use crate::brain::{self, BrainFault, BrainWire, Provider, Region, Reply};
 use crate::port::{CloseReason, LiveEvent, SetupFault, Tool};
 use crate::rules::TaskView;
-use crate::voice::{self, gemini, Consent, Session, Setup, Step, TurnId};
+use crate::voice::{self, gemini, words, Consent, Session, Setup, Step, TurnId};
 use crate::wire::{Budget, Wire};
 
 /// The largest text frame either way: a voice reply's audio delta is at most 384 KiB of base64.
@@ -41,10 +45,12 @@ pub enum Service {
     Qwen(Region),
     /// Gemini Live, for the voice only.
     Gemini,
+    /// GPT Realtime relayed by OpenRouter, for the voice only.
+    OpenRouter,
 }
 
 /// One of the known realtime addresses, split for a transport. It can be made only from [`voice::URL`],
-/// [`gemini::URL`] or a validated [`brain::endpoint`].
+/// [`gemini::URL`], [`voice::OPENROUTER_URL`] or a validated [`brain::endpoint`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct Endpoint {
     service: Service,
@@ -66,6 +72,12 @@ impl Endpoint {
     /// The Gemini Live address, for the voice. It never carries the key.
     pub fn gemini() -> Self {
         Self::from_url(Service::Gemini, gemini::URL).expect("the Gemini URL is a known constant")
+    }
+
+    /// OpenRouter's relay of the OpenAI address, for the voice. OpenAI is the only provider it may use.
+    pub fn openrouter() -> Self {
+        Self::from_url(Service::OpenRouter, voice::OPENROUTER_URL)
+            .expect("the OpenRouter URL is a known constant")
     }
 
     /// The endpoint a task model's provider needs, or None if it needs a workspace and none valid is given.
@@ -180,6 +192,24 @@ pub trait Transport {
     fn recv(&mut self, deadline: Instant) -> Result<Option<String>, TransportFault>;
     /// Closes the connection; later calls fail with [`TransportFault::Closed`].
     fn close(&mut self);
+}
+
+/// Has one sentence at a time written down at [`words::URL`], with the key of the session it belongs to. It never waits:
+/// the request runs beside the caller's thread, and ends when this is dropped.
+pub trait Scribe: Send {
+    /// The address it posts to. An owner refuses any but [`words::URL`].
+    fn url(&self) -> &str;
+    /// Posts one JSON body. An error says that nothing was sent, so nothing is billed for it.
+    fn start(
+        &mut self,
+        turn: TurnId,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<(), TransportFault>;
+    /// The answer's bytes, or how the request failed: once, with the turn it was started for.
+    fn poll(&mut self) -> Option<(TurnId, Result<Vec<u8>, TransportFault>)>;
+    /// Stops the request. Nothing of it comes later.
+    fn cancel(&mut self);
 }
 
 /// A flag the caller sets to stop a connection at its next step.
@@ -543,6 +573,99 @@ impl Voice {
             Self::Gemini(_) => {}
         }
     }
+
+    // Gemini writes down its own sentences.
+    fn written_down(&mut self, turn: TurnId, text: Option<String>, usd: f64) -> Steps {
+        match self {
+            Self::Realtime(s) => s.written_down(turn, text, usd),
+            Self::Gemini(_) => Ok(Vec::new()),
+        }
+    }
+}
+
+/// The request whose answer is waited for.
+struct Asked {
+    turn: TurnId,
+    /// What it counts as unless its answer says otherwise.
+    usd: f64,
+    until: Instant,
+}
+
+/// What came of one sentence: its words, or None without, and the cost.
+type Settled = (TurnId, Option<String>, f64);
+
+/// The sentences being written down for one connection: one asked for, and those behind it in the order they were said.
+/// Each belongs to a sentence whose reply is pending, so there are never more than the session keeps.
+struct Desk {
+    scribe: Box<dyn Scribe>,
+    asked: Option<Asked>,
+    waiting: VecDeque<(TurnId, words::Sentence)>,
+}
+
+impl Desk {
+    fn new(scribe: Box<dyn Scribe>) -> Self {
+        Self {
+            scribe,
+            asked: None,
+            waiting: VecDeque::new(),
+        }
+    }
+
+    /// Asks for the next sentence once nothing is asked for. One that could not be sent is settled at once, for nothing.
+    fn ask(&mut self, now: Instant) -> Option<Settled> {
+        if self.asked.is_some() {
+            return None;
+        }
+        let (turn, sentence) = self.waiting.pop_front()?;
+        match self.scribe.start(turn, sentence.body(), words::TIMEOUT) {
+            Ok(()) => {
+                self.asked = Some(Asked {
+                    turn,
+                    usd: sentence.estimate(),
+                    until: now + words::TIMEOUT,
+                });
+                None
+            }
+            Err(_) => Some((turn, None, 0.0)),
+        }
+    }
+
+    /// The sentence asked for, once it was answered or its time is over. An answer for any other changes nothing.
+    fn settle(&mut self, now: Instant) -> Option<Settled> {
+        let asked = self.asked.as_ref()?;
+        let answer = if now >= asked.until {
+            self.scribe.cancel();
+            None
+        } else {
+            let (turn, answer) = self.scribe.poll()?;
+            if turn != asked.turn {
+                return None;
+            }
+            answer.ok().and_then(|bytes| words::read(&bytes))
+        };
+        let Asked { turn, usd, .. } = self.asked.take()?;
+        Some(match answer {
+            Some(words) => (turn, Some(words.text), words.usd.unwrap_or(usd)),
+            None => (turn, None, usd), // it may be billed all the same
+        })
+    }
+
+    /// The sentence is waited for no longer. What it cost, or None if it is not here.
+    fn give_up(&mut self, turn: TurnId) -> Option<f64> {
+        if self.asked.as_ref().is_some_and(|asked| asked.turn == turn) {
+            self.scribe.cancel();
+            return self.asked.take().map(|asked| asked.usd);
+        }
+        let at = self.waiting.iter().position(|(id, _)| *id == turn)?;
+        self.waiting.remove(at).map(|_| 0.0)
+    }
+
+    /// The connection ends: everything here is dropped. What the request that was running counts as.
+    fn clear(&mut self) -> Option<f64> {
+        self.waiting.clear();
+        self.scribe.cancel();
+        self.asked.take().map(|asked| asked.usd)
+    }
 }
 
 /// A voice session on its connection: sentences in, typed [`LiveEvent`]s out, usage charged to its budget.
@@ -552,6 +675,8 @@ pub struct VoiceConnection<T: Transport> {
     budget: Budget,
     timers: Vec<(TurnId, Instant)>,
     opened: Instant,
+    /// Only on OpenRouter.
+    desk: Option<Desk>,
 }
 
 impl<T: Transport> VoiceConnection<T> {
@@ -619,6 +744,30 @@ impl<T: Transport> VoiceConnection<T> {
         })
     }
 
+    /// The OpenAI voice relayed by OpenRouter, on a transport connected to [`Endpoint::openrouter`]: audio only, at
+    /// OpenAI's prices. `scribe` posts each sentence to [`words::URL`] for its words, which a call needs to be passed on.
+    /// Consent that shares the screen, or a task, is refused ([`voice::Fault::AudioOnly`]).
+    pub fn open_openrouter(
+        transport: T,
+        scribe: Box<dyn Scribe>,
+        consent: Consent,
+        setup: Setup,
+        budget: Budget,
+        options: Options,
+    ) -> Result<Self, ConnFault> {
+        let mut link = Link::new(transport, options);
+        link.check()?;
+        if link.transport.endpoint() != &Endpoint::openrouter() || scribe.url() != words::URL {
+            return Err(link.fail(ConnFault::WrongEndpoint));
+        }
+        let mut connection = Self::begin(link, budget, || {
+            let (session, first) = Session::open_openrouter(consent, setup)?;
+            Ok((Voice::Realtime(Box::new(session)), first))
+        })?;
+        connection.desk = Some(Desk::new(scribe));
+        Ok(connection)
+    }
+
     fn begin(
         mut link: Link<T>,
         budget: Budget,
@@ -639,6 +788,7 @@ impl<T: Transport> VoiceConnection<T> {
             budget,
             timers: Vec::new(),
             opened,
+            desk: None,
         })
     }
 
@@ -661,31 +811,40 @@ impl<T: Transport> VoiceConnection<T> {
         self.session.keep_alive_after()
     }
 
-    /// When the next words-wait ends, for the caller's wake-up.
+    /// When the next words-wait or transcription ends, for the caller's wake-up.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.timers.iter().map(|(_, at)| *at).min()
+        let asked = self.desk.as_ref().and_then(|desk| desk.asked.as_ref());
+        let timers = self.timers.iter().map(|(_, at)| *at);
+        timers.chain(asked.map(|asked| asked.until)).min()
     }
 
-    fn charge(&mut self, steps: Vec<Step>) {
-        for step in steps {
+    /// Ends the session and stops what is still being written down. What either still owes is charged, here alone, and
+    /// returned.
+    fn settle(&mut self) -> Vec<LiveEvent> {
+        let mut owed = Vec::new();
+        for step in self.session.close() {
             if let Step::Emit(LiveEvent::Usage(usage)) = step {
-                self.budget.charge(usage.usd);
+                owed.push(usage);
             }
         }
+        let asked = self.desk.as_mut().and_then(Desk::clear);
+        owed.extend(asked.map(voice::transcription));
+        self.timers.clear();
+        for usage in &owed {
+            self.budget.charge(usage.usd);
+        }
+        owed.into_iter().map(LiveEvent::Usage).collect()
     }
 
     fn fatal(&mut self, fault: ConnFault) -> ConnFault {
-        let billed = self.session.close();
-        self.charge(billed);
-        self.timers.clear();
+        self.settle();
         self.link.fail(fault)
     }
 
     fn gate(&mut self, asks_reply: bool) -> Result<(), ConnFault> {
         if let Err(fault) = self.link.check() {
             if fault == ConnFault::Cancelled {
-                let billed = self.session.close();
-                self.charge(billed);
+                self.settle();
             }
             return Err(fault);
         }
@@ -707,8 +866,10 @@ impl<T: Transport> VoiceConnection<T> {
         let now = self.link.now();
         let mut wires = Vec::new();
         let mut events = Vec::new();
+        let mut said = None;
         for step in steps {
             match step {
+                Step::WriteDown { turn, sentence } => said = Some((turn, sentence)),
                 Step::Send(wire) => wires.push(wire),
                 Step::Emit(event) => {
                     if let LiveEvent::Usage(usage) = &event {
@@ -732,7 +893,34 @@ impl<T: Transport> VoiceConnection<T> {
         if let Err(fault) = self.link.send_all(&wires) {
             return Err(self.fatal(fault));
         }
+        // Only a sentence that went whole. The next pump asks for it, so that this never holds up the microphone.
+        if let Some(desk) = &mut self.desk {
+            desk.waiting.extend(said);
+        }
         Ok(events)
+    }
+
+    /// Takes the words that came and asks for the next sentence's.
+    fn write_down(&mut self, now: Instant) -> Result<Vec<LiveEvent>, ConnFault> {
+        let mut events = Vec::new();
+        for next in [Desk::settle, Desk::ask] {
+            let settled = self.desk.as_mut().and_then(|desk| next(desk, now));
+            if let Some((turn, text, usd)) = settled {
+                let steps = self.session.written_down(turn, text, usd);
+                events.extend(self.run(steps)?);
+            }
+        }
+        Ok(events)
+    }
+
+    /// A words-wait is over. A request still running for that sentence is stopped, and counts as one that failed.
+    fn words_over(&mut self, turn: TurnId) -> Result<Vec<LiveEvent>, ConnFault> {
+        let owed = self.desk.as_mut().and_then(|desk| desk.give_up(turn));
+        let steps = match owed {
+            Some(usd) => self.session.written_down(turn, None, usd),
+            None => self.session.words_timed_out(turn),
+        };
+        self.run(steps)
     }
 
     /// The local detector heard the person begin.
@@ -830,9 +1018,9 @@ impl<T: Transport> VoiceConnection<T> {
             self.timers.drain(..).partition(|(_, at)| *at <= now);
         self.timers = waiting;
         for (turn, _) in due {
-            let steps = self.session.words_timed_out(turn);
-            events.extend(self.run(steps)?);
+            events.extend(self.words_over(turn)?);
         }
+        events.extend(self.write_down(now)?);
         let mut deadline = now + self.link.limits.poll;
         for _ in 0..self.link.limits.max_pump_frames {
             let event = match self.link.recv_event(deadline) {
@@ -852,14 +1040,7 @@ impl<T: Transport> VoiceConnection<T> {
         if !self.link.open {
             return Vec::new();
         }
-        let mut events = Vec::new();
-        for step in self.session.close() {
-            if let Step::Emit(LiveEvent::Usage(usage)) = step {
-                self.budget.charge(usage.usd);
-                events.push(LiveEvent::Usage(usage));
-            }
-        }
-        self.timers.clear();
+        let mut events = self.settle();
         self.link.shut();
         events.push(LiveEvent::Closed(CloseReason::Ended));
         events

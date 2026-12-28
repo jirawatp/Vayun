@@ -11,12 +11,14 @@ use std::path::Path;
 const OPENAI: &str = "--realtime-voice";
 const QWEN: &str = "--realtime-voice-qwen";
 const GEMINI: &str = "--realtime-voice-gemini";
+const OPENROUTER: &str = "--realtime-voice-openrouter";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Provider {
     OpenAi,
     Qwen,
     Gemini,
+    OpenRouter,
 }
 
 impl Provider {
@@ -25,6 +27,7 @@ impl Provider {
             Self::OpenAi => "openai",
             Self::Qwen => "qwen",
             Self::Gemini => "gemini",
+            Self::OpenRouter => "openrouter",
         }
     }
 
@@ -43,6 +46,12 @@ impl Provider {
             (Self::Gemini, false) => {
                 r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"gemini","voice_sound":false}"#
             }
+            (Self::OpenRouter, true) => {
+                r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openrouter"}"#
+            }
+            (Self::OpenRouter, false) => {
+                r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openrouter","voice_sound":false}"#
+            }
         }
     }
 }
@@ -53,6 +62,7 @@ pub(crate) fn select(dir: &Path, settings: &Settings, command: &Value, demo: boo
         VoiceSource::OpenAi => (Provider::OpenAi, OPENAI),
         VoiceSource::Qwen => (Provider::Qwen, QWEN),
         VoiceSource::Gemini => (Provider::Gemini, GEMINI),
+        VoiceSource::OpenRouter => (Provider::OpenRouter, OPENROUTER),
         _ => return None,
     };
     if demo
@@ -114,6 +124,7 @@ pub(crate) fn provider(config: &Invocation) -> Option<Provider> {
         OPENAI if valid => Some(Provider::OpenAi),
         QWEN if valid => Some(Provider::Qwen),
         GEMINI if valid => Some(Provider::Gemini),
+        OPENROUTER if valid => Some(Provider::OpenRouter),
         _ => None,
     }
 }
@@ -155,6 +166,42 @@ mod tests {
             env: vec![],
         };
         assert_eq!(provider(&config), Some(Provider::Gemini));
+        config.env.push(("VAYUN_LIVE_MODEL".into(), "another-model".into()));
+        assert_eq!(provider(&config), None);
+    }
+
+    // Holds before and after `voice_setup::cloud_available` offers OpenRouter here.
+    #[test]
+    fn openrouter_is_a_worker_of_its_own_that_only_talks() {
+        let dir = Path::new("fixture");
+        let mut settings = Settings::default();
+        settings.model.provider = "ollama".into();
+        settings.voice_source = Some(VoiceSource::OpenRouter);
+        let offered = voice_setup::cloud_available(VoiceSource::OpenRouter).then_some(Provider::OpenRouter);
+        let picked =
+            |settings: &Settings, packet: &Value| select(dir, settings, packet, false).as_ref().and_then(provider);
+        for sound in [true, false] {
+            let mut packet: Value = serde_json::from_str(Provider::OpenRouter.opening(sound)).unwrap();
+            assert_eq!(packet["voice_sound"] != false, sound);
+            assert_eq!(picked(&settings, &packet), offered);
+            for field in ["voice_screen", "voice_answers", "model", "address"] {
+                let mut bad = packet.clone();
+                bad[field] = json!(true);
+                assert_eq!(picked(&settings, &bad), None, "{field}");
+            }
+            settings.private_mode = true;
+            assert_eq!(picked(&settings, &packet), None);
+            settings.private_mode = false;
+            packet["voice_provider"] = json!("openai");
+            assert_eq!(picked(&settings, &packet), None, "another provider's switch");
+        }
+        let mut config = Invocation {
+            program: Default::default(),
+            cwd: dir.to_owned(),
+            args: vec!["--native-agent".into(), OPENROUTER.into()],
+            env: vec![],
+        };
+        assert_eq!(provider(&config), Some(Provider::OpenRouter));
         config.env.push(("VAYUN_LIVE_MODEL".into(), "another-model".into()));
         assert_eq!(provider(&config), None);
     }

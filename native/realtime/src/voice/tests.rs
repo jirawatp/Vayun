@@ -2,6 +2,8 @@ use super::*;
 use crate::port::intent_tool;
 use crate::rules::TaskView;
 
+mod openrouter;
+
 fn on() -> Consent {
     Consent {
         cloud_voice: true,
@@ -152,7 +154,10 @@ fn consent_is_needed_and_setup_turns_off_server_turns() {
     assert_eq!(session.speech_start().err(), Some(Fault::NotReady));
     let harmless = json!({"type": "error", "error": {"code": "response_cancel_not_active"}});
     assert_eq!(session.setup(&harmless), Ok(false));
-    assert_eq!(session.setup(&json!({"type": "session.created"})), Ok(false));
+    assert_eq!(
+        session.setup(&json!({"type": "session.created"})),
+        Ok(false)
+    );
     assert_eq!(session.setup(&json!({"type": "session.updated"})), Ok(true));
     assert_eq!(
         session.setup(&json!({"type": "session.updated"})),
@@ -198,13 +203,18 @@ fn audio_goes_up_only_inside_a_sentence_at_24_khz() {
     assert_eq!(session.speech_end().err(), Some(Fault::NoSpeech));
     session.speech_start().unwrap();
     assert!(session.audio(&[]).unwrap().is_empty());
-    assert!(session.audio(&[9]).unwrap().is_empty(), "a lone byte is no speech");
+    assert!(
+        session.audio(&[9]).unwrap().is_empty(),
+        "a lone byte is no speech"
+    );
     assert_eq!(
         session.audio(&vec![0; MAX_AUDIO_BYTES + 1]).err(),
         Some(Fault::TooLarge)
     );
     let appended = sent(&session.audio(&pcm(&[0, 300, 600, 900])).unwrap());
-    let audio = STANDARD.decode(appended[0]["audio"].as_str().unwrap()).unwrap();
+    let audio = STANDARD
+        .decode(appended[0]["audio"].as_str().unwrap())
+        .unwrap();
     assert_eq!(audio.len(), 12, "four 16 kHz samples are six at 24 kHz");
     assert_eq!(
         types(&session.speech_end().unwrap()),
@@ -230,7 +240,11 @@ fn a_call_waits_for_the_transcript_that_decides_it() {
         receive(&mut session, intent("r1", "c1")).is_empty(),
         "held until the words come"
     );
-    let steps = done(&mut session, "r1", json!({"input_tokens": 1000, "output_tokens": 0}));
+    let steps = done(
+        &mut session,
+        "r1",
+        json!({"input_tokens": 1000, "output_tokens": 0}),
+    );
     assert_eq!(
         steps,
         [Step::WaitForWords {
@@ -249,7 +263,11 @@ fn a_call_waits_for_the_transcript_that_decides_it() {
             text: "open notes".into(),
             one_hearing: false,
         },
-        the_call("c1", "intent", json!({"kind": "request", "evidence": "open notes"})),
+        the_call(
+            "c1",
+            "intent",
+            json!({"kind": "request", "evidence": "open notes"}),
+        ),
         usage(0.004 + 0.003, Some(1000), Some(0), false),
         LiveEvent::TurnDone,
     ];
@@ -258,7 +276,11 @@ fn a_call_waits_for_the_transcript_that_decides_it() {
     let LiveEvent::Usage(billed) = &got[2] else {
         panic!("{got:?}")
     };
-    assert!((billed.usd - 0.007).abs() < 1e-12 && billed.input_tokens == Some(1000) && !billed.transcription);
+    assert!(
+        (billed.usd - 0.007).abs() < 1e-12
+            && billed.input_tokens == Some(1000)
+            && !billed.transcription
+    );
     assert_eq!(got[3..], expected[3..]);
     assert!(
         session.words_timed_out(TurnId(1)).unwrap().is_empty(),
@@ -275,7 +297,11 @@ fn without_words_in_time_the_call_goes_on_unheard_and_late_words_only_bill() {
     receive(&mut session, intent("r1", "c1"));
     done(&mut session, "r1", json!({}));
     let steps = session.words_timed_out(TurnId(1)).unwrap();
-    let call = the_call("c1", "intent", json!({"kind": "request", "evidence": "open notes"}));
+    let call = the_call(
+        "c1",
+        "intent",
+        json!({"kind": "request", "evidence": "open notes"}),
+    );
     assert_eq!(
         events(&steps),
         [call, LiveEvent::TurnDone],
@@ -305,7 +331,10 @@ fn one_call_a_sentence_and_no_second_result_for_a_repeated_call() {
     committed(&mut session, "item1");
     created(&mut session, "r1");
     assert!(receive(&mut session, intent("r1", "c1")).is_empty());
-    assert!(receive(&mut session, intent("r1", "c1")).is_empty(), "a retransmission");
+    assert!(
+        receive(&mut session, intent("r1", "c1")).is_empty(),
+        "a retransmission"
+    );
     let second = sent(&receive(&mut session, intent("r1", "c2")));
     assert_eq!(
         second,
@@ -319,7 +348,10 @@ fn one_call_a_sentence_and_no_second_result_for_a_repeated_call() {
         "ignored: unreadable arguments"
     );
     let mut huge = intent("r1", "c4");
-    huge["arguments"] = json!(format!("{{\"evidence\": \"{}\"}}", "a".repeat(MAX_ARGUMENTS)));
+    huge["arguments"] = json!(format!(
+        "{{\"evidence\": \"{}\"}}",
+        "a".repeat(MAX_ARGUMENTS)
+    ));
     assert_eq!(
         sent(&receive(&mut session, huge))[0]["item"]["output"],
         "ignored: unreadable arguments"
@@ -342,15 +374,25 @@ fn unknown_and_stale_events_change_nothing() {
     let mut session = ready();
     assert!(receive(&mut session, json!({"type": "rate_limits.updated"})).is_empty());
     assert!(receive(&mut session, json!({"no": "type"})).is_empty());
-    assert!(created(&mut session, "r0").is_empty(), "no sentence is waiting");
+    assert!(
+        created(&mut session, "r0").is_empty(),
+        "no sentence is waiting"
+    );
     say(&mut session);
     created(&mut session, "r1");
     let old = json!({"type": "response.output_text.delta", "response_id": "r0", "delta": "old"});
     assert!(receive(&mut session, old).is_empty());
     assert!(done(&mut session, "r0", json!({"input_tokens": 9})).is_empty());
-    assert!(receive(&mut session, json!({"type": "response.done", "response": {}})).is_empty());
+    assert!(receive(
+        &mut session,
+        json!({"type": "response.done", "response": {}})
+    )
+    .is_empty());
     let said = json!({"type": "response.output_text.delta", "response_id": "r1", "delta": "ok"});
-    assert_eq!(events(&receive(&mut session, said)), [LiveEvent::Said("ok".into())]);
+    assert_eq!(
+        events(&receive(&mut session, said)),
+        [LiveEvent::Said("ok".into())]
+    );
     let unknown = words(&mut session, "nobody", "hello", json!({}));
     assert!(unknown.is_empty(), "words of no sentence decide nothing");
 }
@@ -359,11 +401,15 @@ fn unknown_and_stale_events_change_nothing() {
 fn provider_errors_close_the_session_without_their_text() {
     let mut session = ready();
     say(&mut session);
-    let harmless = json!({"type": "error", "error": {"code": "response_cancel_not_active", "message": "x"}});
+    let harmless =
+        json!({"type": "error", "error": {"code": "response_cancel_not_active", "message": "x"}});
     assert!(receive(&mut session, harmless).is_empty());
     let error = json!({"type": "error", "error": {"code": "server_error", "message": "secret provider message"}});
     let fault = session.receive(&error).unwrap_err();
-    assert_eq!((fault, fault.reason()), (Fault::Provider, CloseReason::Provider));
+    assert_eq!(
+        (fault, fault.reason()),
+        (Fault::Provider, CloseReason::Provider)
+    );
     assert!(!format!("{fault:?}").contains("secret"));
     assert_eq!(session.speech_start().err(), Some(Fault::Closed));
     assert_eq!(
@@ -378,27 +424,47 @@ fn only_an_owed_reply_is_played_and_speech_onset_stops_it() {
     say(&mut session);
     committed(&mut session, "item1");
     created(&mut session, "r1");
-    let beside_a_call = json!({"type": "response.output_audio.delta", "response_id": "r1", "delta": "AQI="});
+    let beside_a_call =
+        json!({"type": "response.output_audio.delta", "response_id": "r1", "delta": "AQI="});
     assert!(
         receive(&mut session, beside_a_call).is_empty(),
         "speech next to calls is never played"
     );
-    assert_eq!(events(&done(&mut session, "r1", json!({}))), [LiveEvent::TurnDone]);
+    assert_eq!(
+        events(&done(&mut session, "r1", json!({}))),
+        [LiveEvent::TurnDone]
+    );
 
     let steps = session.respond("c1", "Which one?").unwrap();
-    assert_eq!(types(&steps), ["conversation.item.create", "response.create"]);
+    assert_eq!(
+        types(&steps),
+        ["conversation.item.create", "response.create"]
+    );
     created(&mut session, "r2");
-    let audio = json!({"type": "response.output_audio.delta", "response_id": "r2", "delta": "AQI="});
+    let audio =
+        json!({"type": "response.output_audio.delta", "response_id": "r2", "delta": "AQI="});
     assert_eq!(
         events(&receive(&mut session, audio.clone())),
         [LiveEvent::Audio(vec![1, 2])]
     );
-    assert_eq!(types(&session.interrupt_playback().unwrap()), ["response.cancel"]);
-    assert!(session.interrupt_playback().unwrap().is_empty(), "cancelled once");
-    assert!(receive(&mut session, audio).is_empty(), "late audio is dropped at once");
+    assert_eq!(
+        types(&session.interrupt_playback().unwrap()),
+        ["response.cancel"]
+    );
+    assert!(
+        session.interrupt_playback().unwrap().is_empty(),
+        "cancelled once"
+    );
+    assert!(
+        receive(&mut session, audio).is_empty(),
+        "late audio is dropped at once"
+    );
     let restart = session.speech_start().unwrap();
     assert!(!types(&restart).contains(&"response.cancel".to_owned()));
-    assert_eq!(events(&done(&mut session, "r2", json!({}))), [LiveEvent::TurnDone]);
+    assert_eq!(
+        events(&done(&mut session, "r2", json!({}))),
+        [LiveEvent::TurnDone]
+    );
 }
 
 #[test]
@@ -412,7 +478,8 @@ fn speech_over_a_running_reply_cancels_it_and_unreadable_audio_closes() {
     let mut session = ready();
     session.respond("c1", "Which one?").unwrap();
     created(&mut session, "r1");
-    let bad = json!({"type": "response.output_audio.delta", "response_id": "r1", "delta": "not base64!"});
+    let bad =
+        json!({"type": "response.output_audio.delta", "response_id": "r1", "delta": "not base64!"});
     assert_eq!(session.receive(&bad).err(), Some(Fault::Malformed));
     assert_eq!(Fault::Malformed.reason(), CloseReason::Malformed);
 }
@@ -443,8 +510,12 @@ fn no_speech_is_said_before_the_turn_ends() {
         events(&words(&mut session, "item1", "  ", json!({}))),
         [LiveEvent::Progress(Progress::NoSpeech)]
     );
-    assert_eq!(events(&done(&mut session, "r1", json!({}))), [LiveEvent::TurnDone]);
-    let failed = json!({"type": "conversation.item.input_audio_transcription.failed", "item_id": "x"});
+    assert_eq!(
+        events(&done(&mut session, "r1", json!({}))),
+        [LiveEvent::TurnDone]
+    );
+    let failed =
+        json!({"type": "conversation.item.input_audio_transcription.failed", "item_id": "x"});
     assert!(receive(&mut session, failed).is_empty());
 }
 
@@ -526,7 +597,10 @@ fn one_picture_a_sentence_and_only_with_screen_consent() {
     let mut session = ready();
     session.speech_start().unwrap();
     session.audio(&pcm(&[1, 2])).unwrap();
-    assert!(session.frame(&jpeg).unwrap().is_empty(), "the screen was not shared");
+    assert!(
+        session.frame(&jpeg).unwrap().is_empty(),
+        "the screen was not shared"
+    );
 
     let mut session = ready_with(
         Consent {
@@ -536,16 +610,27 @@ fn one_picture_a_sentence_and_only_with_screen_consent() {
         None,
     );
     session.speech_start().unwrap();
-    assert!(session.frame(&jpeg).unwrap().is_empty(), "only alongside speech");
+    assert!(
+        session.frame(&jpeg).unwrap().is_empty(),
+        "only alongside speech"
+    );
     session.audio(&pcm(&[1, 2])).unwrap();
     assert!(session.frame(b"not a jpeg").unwrap().is_empty());
     let mut big = vec![0; MAX_FRAME_BYTES + 1];
     big[..3].copy_from_slice(&[0xFF, 0xD8, 0xFF]);
     assert!(session.frame(&big).unwrap().is_empty());
     let picture = sent(&session.frame(&jpeg).unwrap());
-    let url = picture[0]["item"]["content"][0]["image_url"].as_str().unwrap();
-    assert_eq!(url, format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)));
-    assert!(session.frame(&jpeg).unwrap().is_empty(), "one picture a sentence");
+    let url = picture[0]["item"]["content"][0]["image_url"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        url,
+        format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg))
+    );
+    assert!(
+        session.frame(&jpeg).unwrap().is_empty(),
+        "one picture a sentence"
+    );
 }
 
 #[test]
@@ -588,7 +673,12 @@ fn transcription_alone_is_billed_as_an_unreported_reply() {
     say(&mut session);
     committed(&mut session, "item1");
     created(&mut session, "r1");
-    words(&mut session, "item1", "hi", json!({"type": "duration", "seconds": 60}));
+    words(
+        &mut session,
+        "item1",
+        "hi",
+        json!({"type": "duration", "seconds": 60}),
+    );
     let got = events(&done(&mut session, "r1", json!({})));
     let LiveEvent::Usage(billed) = &got[0] else {
         panic!("{got:?}")

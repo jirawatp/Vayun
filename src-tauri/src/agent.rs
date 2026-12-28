@@ -457,7 +457,7 @@ impl Agent {
             let Some(provider) = provider else {
                 drop(admission);
                 self.duplex.stop();
-                (self.sink)(r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Choose Gemini, OpenAI or Qwen audio only outside Private mode and finish the current task before using voice."}"#.to_owned());
+                (self.sink)(r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Choose Gemini, OpenAI, OpenRouter or Qwen audio only outside Private mode and finish the current task before using voice."}"#.to_owned());
                 return;
             };
             provider.opening(command["voice_sound"] != false)

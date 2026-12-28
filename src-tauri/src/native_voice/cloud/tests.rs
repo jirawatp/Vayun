@@ -1,6 +1,7 @@
 //! The whole worker against an in-memory service and synthetic PCM: no network, device, model, key or real ledger.
 use super::*;
-use crate::native_voice::realtime::connection::{Endpoint, Limits, Transport};
+use crate::native_voice::realtime::connection::{Endpoint, Limits, Scribe, Transport};
+use crate::native_voice::realtime::voice::{words, TurnId};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicU64;
@@ -63,6 +64,54 @@ impl Transport for Socket {
     fn close(&mut self) {}
 }
 
+/// What the transcription was asked, and the answers it still gives.
+#[derive(Default)]
+struct Script {
+    bodies: Vec<Vec<u8>>,
+    answers: VecDeque<Result<Vec<u8>, TransportFault>>,
+    running: Option<TurnId>,
+    cancelled: usize,
+}
+
+struct Scripted(Arc<Mutex<Script>>);
+
+impl Scribe for Scripted {
+    fn url(&self) -> &str {
+        words::URL
+    }
+
+    fn start(&mut self, turn: TurnId, body: Vec<u8>, _: Duration) -> Result<(), TransportFault> {
+        let mut script = self.0.lock().unwrap();
+        if script.running.is_some() {
+            return Err(TransportFault::Failed);
+        }
+        script.running = Some(turn);
+        script.bodies.push(body);
+        Ok(())
+    }
+
+    fn poll(&mut self) -> Option<(TurnId, Result<Vec<u8>, TransportFault>)> {
+        let mut script = self.0.lock().unwrap();
+        let turn = script.running?;
+        let answer = script.answers.pop_front()?;
+        script.running = None;
+        Some((turn, answer))
+    }
+
+    fn cancel(&mut self) {
+        let mut script = self.0.lock().unwrap();
+        if script.running.take().is_some() {
+            script.cancelled += 1;
+        }
+    }
+}
+
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
 /// The detector's answer is the first byte of the frame.
 struct Marked;
 
@@ -89,6 +138,8 @@ struct Stage {
     no_detector: bool,
     qwen: bool,
     gemini: bool,
+    openrouter: bool,
+    script: Arc<Mutex<Script>>,
 }
 
 impl Studio for Stage {
@@ -99,6 +150,8 @@ impl Studio for Stage {
             Provider::Qwen
         } else if self.gemini {
             Provider::Gemini
+        } else if self.openrouter {
+            Provider::OpenRouter
         } else {
             Provider::OpenAi
         }
@@ -158,6 +211,15 @@ impl Studio for Stage {
                 server: self.server.clone(),
             };
             return VoiceConnection::open_gemini(socket, consent, setup(prompt), budget, options).map_err(refusal);
+        }
+        if self.openrouter {
+            let socket = Socket {
+                endpoint: Endpoint::openrouter(),
+                server: self.server.clone(),
+            };
+            let scribe = Box::new(Scripted(self.script.clone()));
+            return VoiceConnection::open_openrouter(socket, scribe, consent, setup(prompt), budget, options)
+                .map_err(refusal);
         }
         let socket = Socket {
             endpoint: Endpoint::openai(),
@@ -589,6 +651,141 @@ fn gemini_going_away_is_renewed_between_sentences_on_the_same_provider() {
         .filter(|e| e["type"] == "live_voice")
         .all(|e| e["voice_provider"] == "gemini" && e["on"] == true));
     assert_eq!(rig.seen.iter().filter(|e| e["type"] == "voice_ready").count(), 1);
+}
+
+fn openrouter_talking() -> Rig {
+    let mut rig = Rig::new(Stage {
+        openrouter: true,
+        ..Default::default()
+    });
+    rig.send(serde_json::from_str(Provider::OpenRouter.opening(true)).unwrap());
+    rig.until(|e| e["type"] == "voice_ready");
+    rig
+}
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Says one sentence, and waits until its transcription runs and the service's whole reply was read.
+fn asked_openrouter(rig: &mut Rig, kind: &str) {
+    rig.say();
+    rig.sent("response.create", 1);
+    rig.serve(sentence(1, kind, small_cost()));
+    let stage = rig.stage.clone();
+    eventually("the transcription did not start", || {
+        stage.script.lock().unwrap().running.is_some()
+    });
+    eventually("the reply was not read", || {
+        stage.server.lock().unwrap().incoming.is_empty()
+    });
+    thread::sleep(Duration::from_millis(50));
+}
+
+fn replies_asked(rig: &Rig) -> usize {
+    let server = rig.stage.server.lock().unwrap();
+    server.sent.iter().filter(|e| e["type"] == "response.create").count()
+}
+
+#[test]
+fn openrouter_answers_a_question_only_after_the_words_of_its_own_sentence() {
+    let mut rig = openrouter_talking();
+    asked_openrouter(&mut rig, "question");
+    assert_eq!(replies_asked(&rig), 1, "the in-band transcript releases nothing");
+    {
+        let mut script = rig.stage.script.lock().unwrap();
+        assert_eq!(script.bodies.len(), 1);
+        let body: Value = serde_json::from_slice(&script.bodies[0]).unwrap();
+        assert_eq!(body["model"], words::MODEL);
+        assert_eq!(body["input_audio"]["format"], "wav");
+        let answer = json!({"text": "private words", "usage": {"cost": 0.000_002}});
+        script.answers.push_back(Ok(answer.to_string().into_bytes()));
+    }
+    rig.sent("response.create", 2);
+    rig.serve(spoken("a1", 9_600));
+    rig.until(|e| e["type"] == "voice_audio");
+    rig.send(json!({"dir": "command", "type": "set_live_voice", "on": false}));
+    rig.off();
+    assert!(rig
+        .seen
+        .iter()
+        .filter(|e| e["type"] == "live_voice")
+        .all(|e| e["voice_provider"] == "openrouter"));
+    let seen = format!("{:?}", rig.seen);
+    for text in ["private", "openrouter.ai", "openai", "Bearer"] {
+        assert!(!seen.contains(text), "{text}");
+    }
+    assert_eq!(rig.connects(), 1);
+    assert_eq!(rig.stage.script.lock().unwrap().bodies.len(), 1);
+}
+
+#[test]
+fn openrouter_asks_to_say_it_again_when_the_transcription_failed() {
+    let mut rig = openrouter_talking();
+    asked_openrouter(&mut rig, "request");
+    let failed = Err(TransportFault::Failed);
+    rig.stage.script.lock().unwrap().answers.push_back(failed);
+    let alert = rig.until(|e| e["type"] == "voice_alert");
+    assert_eq!(alert["text"], talk::SAY_AGAIN);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!(replies_asked(&rig), 1, "the held call was not acted on");
+    assert!(!rig.seen.iter().any(|e| e["type"] == "voice_intent"));
+}
+
+#[test]
+fn openrouter_off_is_answered_while_a_transcription_runs_and_it_is_charged_once() {
+    let mut rig = openrouter_talking();
+    rig.say();
+    let stage = rig.stage.clone();
+    eventually("the transcription did not start", || {
+        stage.script.lock().unwrap().running.is_some()
+    });
+    rig.send(json!({"dir": "command", "type": "set_live_voice", "on": false}));
+    assert_eq!(rig.off()["reason"], "");
+    eventually("the transcription was not cancelled", || {
+        stage.script.lock().unwrap().cancelled == 1
+    });
+    // 40 ms of sound at $0.003 a minute. A reply whose cost never came counts in whole steps of $0.05 next to it.
+    let estimate = 0.04 * 0.003 / 60.0;
+    let charged_once = || {
+        let total: f64 = stage.charges.lock().unwrap().iter().sum();
+        (total % 0.05 - estimate).abs() < 1e-9
+    };
+    eventually("the started request was not charged once", charged_once);
+    thread::sleep(Duration::from_millis(50));
+    assert!(charged_once(), "nothing is charged for it later");
+    assert_eq!(stage.script.lock().unwrap().bodies.len(), 1);
+    assert!(rig.events.try_recv().is_err(), "nothing follows a revoked conversation");
+}
+
+#[test]
+fn openrouter_takes_no_other_providers_switch_and_no_extra_field() {
+    let mut rig = Rig::new(Stage {
+        openrouter: true,
+        ..Default::default()
+    });
+    rig.send(on());
+    let refused = rig.off();
+    assert_eq!(
+        (&refused["reason"], &refused["voice_provider"]),
+        (&json!(UNSUPPORTED), &json!("openrouter"))
+    );
+    for (field, value, reason) in [
+        ("voice_screen", json!(true), TALK_ONLY),
+        ("voice_answers", json!(true), TALK_ONLY),
+        ("model", json!("another-model"), UNSUPPORTED),
+        ("address", json!("https://example.invalid"), UNSUPPORTED),
+    ] {
+        let mut msg: Value = serde_json::from_str(Provider::OpenRouter.opening(true)).unwrap();
+        msg[field] = value;
+        rig.send(msg);
+        assert_eq!(rig.off()["reason"], reason, "{field}");
+    }
+    assert_eq!(rig.connects(), 0);
 }
 
 #[test]

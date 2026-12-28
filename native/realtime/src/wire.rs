@@ -78,7 +78,7 @@ const TRANSCRIBE_AUDIO: f64 = 3.00;
 const TRANSCRIBE_TEXT: f64 = 1.25;
 const TRANSCRIBE_OUT: f64 = 5.00;
 /// The price list's estimate, for a transcription usage reported as seconds.
-const TRANSCRIBE_USD_PER_S: f64 = 0.003 / 60.0;
+pub(crate) const TRANSCRIBE_USD_PER_S: f64 = 0.003 / 60.0;
 
 /// One reply's cost from `response.done`'s usage. Tokens with no detail are priced as text.
 pub fn cost_usd(usage: &Value) -> f64 {

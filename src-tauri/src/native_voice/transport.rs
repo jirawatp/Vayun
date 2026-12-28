@@ -1,5 +1,6 @@
-//! A blocking secure WebSocket over WinHTTP for the three known realtime services
-//! ([`Endpoint::openai`], [`Endpoint::qwen`], [`Endpoint::gemini`]); nothing else can be reached through it.
+//! A blocking secure WebSocket over WinHTTP for the four known realtime services ([`Endpoint::openai`],
+//! [`Endpoint::qwen`], [`Endpoint::gemini`], [`Endpoint::openrouter`]); nothing else can be reached through it.
+//! OpenRouter's sentences are written down by a second, fixed HTTPS address of the same host, in `words`.
 //!
 //! * TLS on port 443 with the system's defaults: certificate checks and protocol versions are not touched.
 //! * Redirects are never followed (policy and feature both off), so the key goes only to the known host; a redirect
@@ -13,6 +14,8 @@
 //! One reader thread owns the receives so [`Transport::recv`] can honour its deadline; WinHTTP allows one send and
 //! one receive outstanding at once on a WebSocket handle.
 #![cfg(windows)]
+
+mod words;
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -233,12 +236,33 @@ pub(super) fn open_gemini_voice(
     VoiceConnection::open_gemini(socket, consent, setup, budget, options)
 }
 
+/// GPT Realtime through OpenRouter, audio only. The same key then has each sentence written down, by [`words`].
+pub(super) fn open_openrouter_voice(
+    consent: Consent,
+    setup: Setup,
+    budget: Budget,
+    options: Options,
+    resolve: impl FnOnce() -> Option<Credential>,
+) -> Result<VoiceConnection<WinHttpSocket>, ConnFault> {
+    if consent.screen {
+        return Err(ConnFault::Voice(Fault::AudioOnly));
+    }
+    let deadline = voice_deadline(consent, &budget, &options)?;
+    let key = Arc::new(resolve().ok_or(ConnFault::Transport(TransportFault::Refused))?);
+    let socket = connect(&Endpoint::openrouter(), &key, deadline, &|| {
+        options.cancel.is_cancelled()
+    })
+    .map_err(ConnFault::Transport)?;
+    let scribe = Box::new(words::Writer::new(key, options.cancel.clone()));
+    VoiceConnection::open_openrouter(socket, scribe, consent, setup, budget, options)
+}
+
 /// The one header that carries the key. It is written into a buffer of its final size, so that overwriting it after the
 /// send leaves no earlier copy behind.
 fn key_header(service: Service, credential: &Credential) -> Vec<u16> {
     let name = match service {
         Service::Gemini => "x-goog-api-key: ",
-        Service::OpenAi | Service::Qwen(_) => "Authorization: Bearer ",
+        Service::OpenAi | Service::Qwen(_) | Service::OpenRouter => "Authorization: Bearer ",
     };
     let parts = [name, credential.secret(), "\r\n"];
     let mut header = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
@@ -682,12 +706,45 @@ mod tests {
     }
 
     #[test]
+    fn openrouter_never_looks_up_a_key_for_a_shared_screen_or_a_closed_gate() {
+        use super::super::realtime::connection::Cancel;
+        for (cloud_voice, screen, cap, stopped) in [
+            (false, false, 1.0, false),
+            (true, true, 1.0, false),
+            (true, false, 0.0, false),
+            (true, false, 1.0, true),
+        ] {
+            let cancel = Cancel::default();
+            if stopped {
+                cancel.cancel();
+            }
+            let setup = Setup {
+                instructions: String::new(),
+                tools: vec![],
+                language_prompt: None,
+                task: None,
+            };
+            let consent = Consent { cloud_voice, screen };
+            let options = Options::new(cancel);
+            let opened = open_openrouter_voice(consent, setup, Budget::new(cap), options, || panic!("no key lookup"));
+            assert!(opened.is_err());
+            assert_eq!(
+                matches!(opened, Err(ConnFault::Voice(Fault::AudioOnly))),
+                screen,
+                "a shared screen is refused as such"
+            );
+        }
+    }
+
+    #[test]
     fn the_key_goes_only_into_the_header_of_its_own_service() {
         let secret = "x".repeat(16);
         let key = Credential::new(secret.clone()).unwrap();
         let sent = |service| String::from_utf16(&key_header(service, &key)).unwrap();
         assert_eq!(sent(Service::Gemini), format!("x-goog-api-key: {secret}\r\n"));
         assert_eq!(sent(Service::OpenAi), format!("Authorization: Bearer {secret}\r\n"));
+        assert_eq!(sent(Service::OpenRouter), format!("Authorization: Bearer {secret}\r\n"));
+        assert_eq!(Endpoint::openrouter().host(), "openrouter.ai");
         let header = key_header(Service::Gemini, &key);
         assert_eq!(header.capacity(), header.len(), "no copy was left behind as it grew");
         assert!(!Endpoint::gemini().path().contains(['?', '=']));

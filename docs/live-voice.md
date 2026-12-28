@@ -5,7 +5,8 @@
 ## Try full-duplex voice (experimental)
 
 > In the isolated Windows x64 `native-runtime` development build, Gemini
-> Live, GPT Realtime and Qwen support conversation only. Select a voice,
+> Live, GPT Realtime, OpenRouter and Qwen support conversation only. OpenRouter
+> sends each sentence separately for transcription. Select a voice,
 > disable picture sharing and spoken approvals, then turn on Cloud voice
 > on the idle bar. Starting a desktop task ends the conversation. The
 > [native package](privacy.md#native-windows-development-package) uses a

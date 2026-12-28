@@ -53,7 +53,7 @@ export interface CloudSource {
 export const CLOUD_SOURCES: Record<VoiceProvider, CloudSource> = {
   gemini: { id: "gemini", label: "Gemini", note: "", maker: "Gemini", keyName: "Gemini", billing: "Left on, it listens whenever you open the bar. Billed to your Gemini key. Speak over a reply to interrupt." },
   openai: { id: "openai", label: "GPT Realtime", note: "", maker: "OpenAI", keyName: "OpenAI", billing: "Left on, it listens whenever you open the bar. Billed to your OpenAI key. Speak over a reply to interrupt." },
-  openrouter: { id: "openrouter", label: "OpenRouter", note: "GPT Realtime", maker: "OpenRouter and OpenAI", keyName: "OpenRouter", billing: "Left on, it listens whenever you open the bar. Billed to your OpenRouter key. Speak over a reply to interrupt." },
+  openrouter: { id: "openrouter", label: "OpenRouter", note: "GPT Realtime", maker: "OpenRouter and OpenAI", keyName: "OpenRouter", billing: "Left on, it listens whenever you open the bar. Each sentence goes to OpenRouter and OpenAI for conversation and again for transcription. Both are billed to your OpenRouter key." },
   qwen: { id: "qwen", label: "Qwen", note: "Voice only", maker: "Qwen", keyName: "DashScope", billing: "Left on, it listens whenever you open the bar. Billed to your DashScope key. Speak over a reply to interrupt. Silent screen tasks are unavailable." },
   "gpt-live": { id: "gpt-live", label: "GPT-Live-1.2", note: "Preview", maker: "OpenAI", keyName: "OpenAI", billing: "Billed by time, up to 60 seconds per session. $0.05/min for audio or $0.07/min with video." },
 };
@@ -248,7 +248,7 @@ export class VoiceChecklist {
     if (missingBytes === 0) return ["Speech models are on this computer"];
     const source = this.source && keptSource(this.source);
     if (source === null) return [];
-    const detail = (source === "gemini" || source === "openai" || source === "qwen") && missingBytes < 1e6
+    const detail = source !== "dictation" && missingBytes < 1e6
       ? `Needs a local speech detector, ${Math.ceil(missingBytes / 1000)} KB from GitHub. It detects when you speak.`
       : `Needs local speech models, ${Math.round(missingBytes / 1e6)} MB from GitHub. They hear “stop” without the cloud.`;
     return [detail, action("Download", () => void this.download(source))];
