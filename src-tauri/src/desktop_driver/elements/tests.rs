@@ -489,7 +489,11 @@ fn an_element_that_is_not_the_approved_one_any_more_is_left_alone() {
             |fake| fake.hook(|_, name, _| (name == "refresh").then_some(Fault::Slow)),
             Code::ObservationUnavailable,
         ),
-        ("protected", |fake| fake.pane().protected = None, Code::InputUnavailable),
+        (
+            "protected",
+            |fake| fake.pane().protected = Some(true),
+            Code::InputUnavailable,
+        ),
         ("blocked", |fake| fake.pane().usable = false, Code::InputUnavailable),
         (
             "rights",
@@ -536,6 +540,15 @@ fn a_control_of_another_program_in_the_window_needs_its_rights_too() {
     bench.fake.pane().higher = vec![(9, Some(false))];
     assert_eq!(bench.act(button, "invoke").unwrap_err().code, Code::InputUnavailable);
     bench.fake.pane().higher.clear();
+    assert!(bench.act(button, "invoke").is_ok());
+}
+
+#[test]
+fn a_window_that_windows_says_nothing_about_is_not_called_protected() {
+    let mut bench = Bench::new();
+    let button = bench.fake.button("Send");
+    bench.fake.pane().protected = None;
+    assert!(bench.list(all()).is_ok());
     assert!(bench.act(button, "invoke").is_ok());
 }
 

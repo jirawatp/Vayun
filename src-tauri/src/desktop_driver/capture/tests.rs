@@ -251,22 +251,23 @@ fn a_window_that_cannot_be_pictured_gives_a_reply_and_no_pixels() {
         reasons.insert(scene.miss());
     }
     scene.fake.change(WINDOW, |window| window.cloaked = Some(false));
-    for unclear in [Some(true), None] {
-        scene.glass.facts().protected = unclear;
-        reasons.insert(scene.miss());
-    }
+    scene.glass.facts().protected = Some(true);
+    reasons.insert(scene.miss());
     scene.glass.facts().protected = Some(false);
     assert_eq!(reasons.len(), 3, "hidden, elsewhere and protected: {reasons:?}");
     assert!(scene.log().is_empty(), "the graphics driver was never asked");
+    assert!(scene.take(1280).is_ok_and(|reply| reply["image"]["png"].is_string()));
+    // Windows says nothing about it. What a program protects is not in the
+    // pixels, so this is no reason to refuse.
+    scene.glass.facts().protected = None;
     assert!(scene.take(1280).is_ok_and(|reply| reply["image"]["png"].is_string()));
 }
 
 #[test]
 fn a_window_that_closes_itself_off_during_the_capture_gives_no_pixels() {
     type Change = fn(&Glass, &Fake);
-    let changes: [Change; 5] = [
+    let changes: [Change; 4] = [
         |glass, _| glass.facts().protected = Some(true),
-        |glass, _| glass.facts().protected = None,
         |_, fake| fake.change(WINDOW, |window| window.cloaked = Some(true)),
         |_, fake| fake.change(WINDOW, |window| window.cloaked = None),
         |_, fake| fake.change(WINDOW, |window| window.visible = false),

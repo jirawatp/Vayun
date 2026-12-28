@@ -445,7 +445,7 @@ fn a_gesture_follows_a_moved_window_and_not_a_resized_one() {
 #[test]
 fn an_unfit_window_gets_nothing() {
     type Change = fn(&mut Bench);
-    let cases: [(&str, Code, Change); 17] = [
+    let cases: [(&str, Code, Change); 16] = [
         ("in front", Code::InputUnavailable, |b| b.fake.state().front = Some(APP)),
         ("nothing in front", Code::InputUnavailable, |b| {
             b.fake.state().front = None
@@ -471,9 +471,6 @@ fn an_unfit_window_gets_nothing() {
         }),
         ("protected", Code::InputUnavailable, |b| {
             b.fake.change(APP, |w| w.protected = Some(true))
-        }),
-        ("protection unknown", Code::InputUnavailable, |b| {
-            b.fake.change(APP, |w| w.protected = None)
         }),
         ("more rights", Code::InputUnavailable, |b| {
             b.fake.change(APP, |w| w.permitted = Some(false))
@@ -508,6 +505,14 @@ fn an_unfit_window_gets_nothing() {
             assert!(bench.fake.log().is_empty(), "{name}: {kind}: {:?}", bench.fake.log());
         }
     }
+}
+
+#[test]
+fn a_window_that_windows_says_nothing_about_is_not_called_protected() {
+    let mut bench = Bench::new().capturing();
+    bench.fake.change(APP, |window| window.protected = None);
+    assert!(bench.click("left", 1).is_ok());
+    assert!(!messages(&bench).is_empty());
 }
 
 #[test]

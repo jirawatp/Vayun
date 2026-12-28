@@ -46,7 +46,9 @@ pub(crate) trait Surface: Send + Sync {
     fn frame(&self, window: Hwnd) -> Option<Rect>;
     /// Zero when unknown.
     fn dpi(&self, window: Hwnd) -> u32;
-    /// The program asked Windows to keep this window out of pictures.
+    /// The program asked Windows to keep this window out of pictures. `None`:
+    /// Windows did not say. That is no reason to refuse: Windows itself leaves
+    /// such content out of every picture.
     fn protected(&self, window: Hwnd) -> Option<bool>;
     /// Returns once everything drawn so far is on the screen.
     fn composed(&self);
@@ -57,7 +59,7 @@ const fn unavailable(reason: &'static str) -> Failure {
 }
 
 /// Whether a picture of this window may be taken and can show it. Unknown is
-/// no. Asked again after the pixels, because a program can change both.
+/// no, except for `Surface::protected`. Asked again after the pixels, because a program can change both.
 pub(crate) fn readable(system: &dyn System, surface: &dyn Surface, window: Hwnd) -> Result<()> {
     if !system.visible(window) || surface.minimized(window) {
         return Err(unavailable("The window is hidden or minimized."));
@@ -65,7 +67,7 @@ pub(crate) fn readable(system: &dyn System, surface: &dyn Surface, window: Hwnd)
     if system.cloaked(window) != Some(false) {
         return Err(unavailable("The window is not shown on this desktop."));
     }
-    if surface.protected(window) != Some(false) {
+    if surface.protected(window) == Some(true) {
         return Err(unavailable("The window does not allow pictures of itself."));
     }
     Ok(())

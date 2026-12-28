@@ -59,12 +59,16 @@ restart each other.
 
 ## Differences from the C# driver
 
-**It refuses more.** Unknown always means refuse.
+**It refuses more.** Unknown means refuse, with one exception that is named below.
 
 - A held Ctrl, Alt, Shift or Windows key stops input. C# borrowed the key.
   The driver never releases a key or button it did not press.
-- A window that hides itself from captures gets no picture and no pointer
-  input. A cloaked window gives no picture.
+- A window that is known to hide itself from captures (display affinity) gets
+  no picture, no list of controls and no pointer input. This is the exception:
+  if Windows does not answer that question, nothing is refused. It may not
+  answer for ordinary windows, and it leaves protected content out of every
+  picture itself. A list of controls has no such protection, and C# never
+  asked. A cloaked window gives no picture.
 - A window that moved or changed its size during a gesture stops it. C#
   followed the window.
 - Every point of a drag must be on a display, and the pointer must not be
@@ -209,8 +213,8 @@ No speed, memory or size was measured on Windows, and nothing was compared
 with the C# driver side by side. The Phase 2 gate stays open.
 
 1. **Pictures.** First the [hosted check](#the-hosted-check). It covers one
-   plain window at 100%, and whether Windows says of an ordinary window that it
-   [allows pictures](driver-cases.md#what-real-windows-can-do-differently-from-wine).
+   plain window at 100%, and whether Windows says anything about an ordinary
+   window that [allows pictures](driver-cases.md#what-real-windows-can-do-differently-from-wine).
    Then: maximized, snapped, borderless and store apps, mixed scaling,
    Windows 10 and 11, no graphics card, remote desktop, HDR.
 2. **Time.** Read, picture and click must fit in the one second a watched

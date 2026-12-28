@@ -214,7 +214,7 @@ impl Gesture {
         if !win.visible(window) || win.minimised(window) || !win.enabled(window) || win.cloaked(window) != Some(false) {
             return Err(unavailable("the window is hidden, minimised or disabled"));
         }
-        if win.protected(window) != Some(false) {
+        if win.protected(window) == Some(true) {
             return Err(unavailable(
                 "the window does not allow pictures, so its points are not used",
             ));

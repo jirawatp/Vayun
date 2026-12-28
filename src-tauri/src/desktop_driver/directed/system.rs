@@ -93,7 +93,8 @@ pub(super) trait Win32: Send + Sync {
     fn cloaked(&self, window: Hwnd) -> Option<bool>;
     /// Any part of it is on a display.
     fn on_display(&self, window: Hwnd) -> bool;
-    /// The app keeps this window out of pictures.
+    /// The app keeps this window out of pictures. Only a yes refuses, see
+    /// `capture::Surface`.
     fn protected(&self, window: Hwnd) -> Option<bool>;
     /// Its process does not run with more rights than ours.
     fn permitted(&self, window: Hwnd) -> Option<bool>;

@@ -375,10 +375,12 @@ fn only_the_same_window_in_plain_sight_counts() {
     glass.facts().minimized = true;
     hidden("minimised");
     glass.facts().minimized = false;
+    glass.facts().protected = Some(true);
+    hidden("closed to pictures");
+    glass.facts().protected = None;
+    assert_eq!(watched.look(), THERE, "Windows did not say");
+    glass.facts().protected = Some(false);
     for unclear in [Some(true), None] {
-        glass.facts().protected = unclear;
-        hidden("closed to pictures");
-        glass.facts().protected = Some(false);
         fake.change(hwnd, |window| window.cloaked = unclear);
         hidden("on another desktop");
         fake.change(hwnd, |window| window.cloaked = Some(false));

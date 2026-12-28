@@ -429,7 +429,7 @@ impl<T: Tree> Reader<T> {
     /// Asked last, directly before the action.
     fn allowed(&self, window: &Window, wanted: &Wanted, facts: &Facts) -> Result<()> {
         let hwnd = window.hwnd();
-        if self.host.protected(hwnd) != Some(false) {
+        if self.host.protected(hwnd) == Some(true) {
             return Err(unavailable("the window does not allow its content to be read"));
         }
         for pid in [window.pid(), facts.pid] {
@@ -525,7 +525,7 @@ fn row(facts: &Facts, text: Option<&Text>) -> Value {
 impl<T: Tree> Inside for Reader<T> {
     fn read(&mut self, window: &Window, limits: &Limits, request: &Request) -> Result<Value> {
         // Its text is as private as its picture.
-        if self.host.protected(window.hwnd()) != Some(false) {
+        if self.host.protected(window.hwnd()) == Some(true) {
             return Err(Failure::new(
                 Code::ObservationUnavailable,
                 "the window does not allow its content to be read",
