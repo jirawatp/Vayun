@@ -307,16 +307,10 @@ impl Desktop {
             return Err(super::private_drive::REFUSAL);
         }
         let mut desktop = Desktop::new(bridge);
-        desktop.shared = Some(app.to_owned());
-        desktop.local_image(data, cancelled).map(|(_, image)| image)
+        desktop.private_image(app, data, cancelled).map(|(_, image)| image)
     }
 
-    pub(super) fn perform_private(
-        &mut self,
-        shared: &str,
-        action: &Value,
-        cancelled: &Arc<AtomicBool>,
-    ) -> Result<Vec<Value>> {
+    fn bind_private(&mut self, shared: &str, action: &Value) -> Result<()> {
         if !super::private_drive::allowed(shared, action) || !super::input_monitor::armed() {
             return Err(super::private_drive::REFUSAL);
         }
@@ -326,6 +320,29 @@ impl Desktop {
             Some(bound) if bound == shared => {}
             _ => return Err(super::private_drive::REFUSAL),
         }
+        Ok(())
+    }
+
+    pub(super) fn private_image(
+        &mut self,
+        shared: &str,
+        action: &Value,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<(String, WindowImage)> {
+        if action["kind"] != "read" || action["view"] != "image" {
+            return Err(super::private_drive::REFUSAL);
+        }
+        self.bind_private(shared, action)?;
+        self.local_image(action, cancelled)
+    }
+
+    pub(super) fn perform_private(
+        &mut self,
+        shared: &str,
+        action: &Value,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<Value>> {
+        self.bind_private(shared, action)?;
         self.perform(action, None, cancelled)
     }
 

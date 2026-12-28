@@ -133,7 +133,8 @@ impl Access {
                 || supports(&["nativeWindowCatalogue", "nativeWindowTitleSelection", "nativeCapture"]))
             && (!self.window_only() || supports(&["nativeDirectory", "nativeCaptureKinds"]))
             && (self != Self::Directed
-                || (supports(&["nativeDirectedFallbackV1"]) && directed::contract(hello).is_some()))
+                || (supports(&["nativeDirectedFallbackV1", "nativeDispatchEvidenceV1"])
+                    && directed::contract(hello).is_some()))
             && (self != Self::Foreground
                 || supports(&[
                     "nativeGlobalWindowClickV1",

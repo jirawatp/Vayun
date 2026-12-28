@@ -740,6 +740,12 @@ pub(crate) fn timed_handoff(profile: &Settings, fake: bool, command: &Value) -> 
 
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     #[cfg(all(windows, feature = "native-runtime"))]
+    if classic_bar::requested(std::env::var_os("VAYUN_AGENT").as_deref()) {
+        // An explicit choice owns the bar even when its profile is unsupported.
+        // No policy, cloud, notes, preview or remote Handoff fallback.
+        return classic_bar::attach(agent, app);
+    }
+    #[cfg(all(windows, feature = "native-runtime"))]
     if let Some(raw) = std::env::var_os("VAYUN_TASK_POLICY") {
         let overlay = app.clone();
         let claimed = std::sync::atomic::AtomicBool::new(false);
@@ -785,6 +791,15 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         ui_demo(&settings, fake, command, pending_mode).or_else(|| {
             if !dry && preview.is_none() && visual.is_none() {
                 return None;
+            }
+            if dry && visual.is_some() && settings.private_mode
+                && cfg!(all(windows, feature = "native-runtime"))
+                && std::env::var_os("VAYUN_PRIVATE_VISUAL_AGENT").is_some_and(|v| v == "1")
+            {
+                let dir = bridge_dir(overlay.path().resource_dir().ok());
+                return private_bar::select(
+                    &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
+                );
             }
             if dry && visual.is_some() && settings.background_input && super::directed_background_enabled() {
                 let dir = bridge_dir(overlay.path().resource_dir().ok());
@@ -851,8 +866,11 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
 }
 
 mod background_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) mod classic_bar;
 mod cloud_bar;
 mod native_bar;
+mod private_bar;
 
 fn requested_mode(command: &Value, pending: Option<&str>) -> Option<String> {
     match command["type"].as_str()? {

@@ -3,6 +3,7 @@ pub(crate) mod app_notes;
 #[cfg(all(windows, test))]
 mod background_bench;
 pub(crate) mod background_drive;
+pub(crate) mod classic;
 mod commitment;
 mod desktop;
 mod drive_notice;
@@ -24,6 +25,7 @@ mod planner;
 mod policy;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod policy_image;
+pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
 pub(crate) use planner::{preview_goal, visual_model};
@@ -43,7 +45,7 @@ pub(crate) type NotePolicy = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 pub(crate) type CaptureSource = Arc<dyn Fn(&str, &str) -> Option<Arc<AtomicBool>> + Send + Sync>;
 
 pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
-    if background_drive::bar(launch) {
+    if background_drive::bar(launch) || private_bar::requested(launch) {
         return None;
     }
     planner::overlay_model(launch, launch.args.get(1)?)
@@ -204,8 +206,14 @@ impl Backend {
         let (tx, rx) = mpsc::sync_channel::<Message>(16);
         let closed = Arc::new(AtomicBool::new(false));
         let done = closed.clone();
+        let classic = classic::unpack(launch, local_bar.is_some(), dry_handoff, captures.is_some())?;
+        let original = launch;
+        let launch = classic.as_ref().unwrap_or(original);
         // Check the original invocation before stripping unused variables.
         // No matching credential or capture lease is permitted in Private mode.
+        if !private_bar::admitted(launch, local_bar.is_some(), dry_handoff, captures.is_some()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if background_drive::bar(launch)
             && (local_bar.is_none() || dry_handoff || captures.is_some() || visual_model(launch).is_none())
         {
@@ -242,7 +250,8 @@ impl Backend {
         #[cfg(all(windows, feature = "native-runtime"))]
         // MCP and silent workers never need a second sender, an audio
         // mutex or a callback allocation. No model or device is opened here.
-        let (voice, session) = if local_bar.is_some()
+        let (voice, session) = if classic.is_none()
+            && local_bar.is_some()
             && launch
                 .args
                 .get(1)
@@ -270,7 +279,8 @@ impl Backend {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let mut config = launch.clone();
+        let is_classic = classic.is_some();
+        let mut config = classic.unwrap_or_else(|| original.clone());
         config
             .env
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
@@ -286,6 +296,7 @@ impl Backend {
                 // This comes from the admitted worker, never a field on the wire.
                 engine.local_bar = local_bar;
                 engine.dry_handoff = dry_handoff;
+                engine.classic = is_classic;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {

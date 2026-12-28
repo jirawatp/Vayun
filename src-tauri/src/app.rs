@@ -56,6 +56,8 @@ mod drive_bench;
 mod quiet_drive_tests;
 mod handoff;
 #[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use handoff::classic_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
 mod local_pause;
 mod scope_epoch;
 #[cfg(all(windows, feature = "portable-demo"))]
@@ -691,9 +693,10 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     } else {
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
-            && (key_variable(&admission.model.provider).is_some()
+            && (admission.private_mode || std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"))
+                || key_variable(&admission.model.provider).is_some()
                 || admission.mode == crate::settings::OverlayMode::Background);
-        // Cloud and background requests cannot inherit a window title or saved notes.
+        // Exclude saved notes and front-window context from Classic, Private, cloud and background tasks.
         let body = if skip_notes { command.line } else { with_app_notes(&core, command.line) };
         crate::language::with_language(body, language)
     };

@@ -3,6 +3,8 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 mod background;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod private;
 
 const SAMPLE: &[u8] = include_bytes!("../../../../../assets/appearance/setup-custom.png");
 const GOAL: &str = "Read the active window.";

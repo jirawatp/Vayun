@@ -59,10 +59,17 @@ pub(super) struct Observed {
     hash: [u8; 32],
 }
 
+struct Click {
+    point: [i32; 2],
+    button: &'static str,
+    count: u8,
+    sensitive: bool,
+}
+
 impl Observed {
-    fn point(&self, data: &Value) -> Result<([i32; 2], bool)> {
+    fn click(&self, data: &Value) -> Result<Click> {
         use super::protocol::Input;
-        if data["app"].as_str() != Some(self.app.as_str()) || data["kind"] != "click" {
+        if data["app"].as_str() != Some(self.app.as_str()) {
             return Err(STALE);
         }
         let resolved;
@@ -79,29 +86,29 @@ impl Observed {
         } else {
             return Err(STALE);
         };
-        let Action::Write(
-            Some(_),
-            Input::Click {
-                x,
-                y,
-                count: 1,
-                button: "left",
-            },
-        ) = Action::parse(action)?
-        else {
+        let Action::Write(Some(_), Input::Click { x, y, count, button }) = Action::parse(action)? else {
             return Err(STALE);
         };
         if x < 0 || y < 0 || x as u32 >= self.size[0] || y as u32 >= self.size[1] {
             return Err(STALE);
         }
         self.proof.check()?;
-        Ok(([x, y], sensitive))
+        Ok(Click {
+            point: [x, y],
+            button,
+            count,
+            sensitive,
+        })
     }
 }
 
 impl Desktop {
     pub(in crate::native_agent) fn directed_target(&self, data: &Value) -> Result<(String, bool)> {
-        let ([x, y], sensitive) = self.directed.as_ref().ok_or(STALE)?.point(data)?;
+        let Click {
+            point: [x, y],
+            sensitive,
+            ..
+        } = self.directed.as_ref().ok_or(STALE)?.click(data)?;
         Ok((format!("window pixel ({x}, {y})"), sensitive))
     }
 
@@ -119,9 +126,11 @@ impl Desktop {
         input_monitor::before_dispatch()?;
         if !background_drive::allows(data) {
             let previous = previous.ok_or(STALE)?;
-            let (point, _) = previous.point(data)?;
+            let Click {
+                point, button, count, ..
+            } = previous.click(data)?;
             let driver = self.driver.as_mut().ok_or(STALE)?;
-            let result = driver.click_directed(previous.proof, point, cancel);
+            let result = driver.click_directed(previous.proof, point, button, count, cancel);
             let after = self.finish_request(result, cancel)?;
             check_cancel(cancel)?;
             input_monitor::before_dispatch()?;

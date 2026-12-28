@@ -56,6 +56,11 @@ exceed the endpoint's limit. If the error persists, start a new task or check th
 
 ## The classic agent (v1)
 
+The following describes the compatibility release. In the isolated
+Windows Rust development package, [Classic on the bar](rust-migration.md#private-visual-tasks-and-classic-on-windows)
+supports a smaller local profile. It asks for a fresh task after a change
+and does not run Python.
+
 v1 is the agent computer-use ships, `ComputerUseAgent`, which Vayun ran until v2 replaced it. It has
 `computer_use` alone (no `run_plan`, `locate` or `watch_and_click`), the same model settings, keys, modes, Private
 mode and checks, and no run log. A new instruction stops the task and starts it again with that instruction. It

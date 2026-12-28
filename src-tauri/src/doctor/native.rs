@@ -3,12 +3,12 @@
 mod package;
 mod ping;
 
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use package::speech_installed;
 #[cfg(test)]
 pub(super) use package::tests::put_driver;
 #[cfg(any(test, not(feature = "native-runtime")))]
 pub(super) use package::{driver, DriverCheck};
-#[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use package::speech_installed;
 
 use super::{
     key_line, line, local_model_line, model_line, ping_line, runtime_line, KeySource, Line, ModelRef, Ping, Probe,
@@ -62,7 +62,69 @@ pub(super) fn verify_driver(dir: &Path) -> bool {
 
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
-    evaluate(input, Evidence::Native(package::native_files(dir)), ping::send)
+    let problem = profile_problem(&input, |key| std::env::var_os(key));
+    let evidence = Evidence::Native(package::native_files(dir), problem);
+    evaluate(input, evidence, ping::send)
+}
+
+// Check static prerequisites only. Matching a Private window and approving
+// each read remain the worker's job. Never print a launcher-supplied value.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<Line> {
+    if input.model.is_demo() {
+        return None;
+    }
+    if var("VAYUN_NATIVE_AGENT").is_some() {
+        return Some(line(
+            "agent_choice",
+            Status::Missing,
+            "VAYUN_NATIVE_AGENT disables normal task routing in this build.".into(),
+            Some("Leave VAYUN_NATIVE_AGENT unset when launching this build.".into()),
+        ));
+    }
+    if let Some(agent) = var("VAYUN_AGENT") {
+        let choice = agent.to_str().map(|value| value.trim().to_ascii_lowercase());
+        if !matches!(choice.as_deref(), Some("" | "default" | "jiuwen")) {
+            let why = if choice.as_deref() == Some("classic") {
+                #[cfg(all(windows, feature = "native-runtime"))]
+                if input.policy.is_none() && crate::app::classic_bar::available(input.model, &var) {
+                    return Some(line(
+                        "agent_choice",
+                        Status::Warn,
+                        "Classic accepts fresh typed bar tasks only, without voice, Private or background mode.".into(),
+                        None,
+                    ));
+                }
+                "Classic requires a supported local model and compatible launcher settings."
+            } else {
+                "This build does not recognize the VAYUN_AGENT setting."
+            };
+            return Some(line(
+                "agent_choice",
+                Status::Missing,
+                why.into(),
+                Some("Check VAYUN_AGENT before starting a task. The native agent uses the default setting.".into()),
+            ));
+        }
+    }
+    let raw = input.policy?;
+    let model = &input.model;
+    let local = matches!(model.provider.as_str(), "ollama" | "lmstudio")
+        && crate::decision::valid_model(&model.model)
+        && !model.model.to_ascii_lowercase().contains("cloud");
+    let why = match crate::task_policy::TaskPolicy::parse(raw) {
+        Err(_) => "The launcher supplied an invalid VAYUN_TASK_POLICY.",
+        Ok(policy) if !policy.image_only() => "This build cannot run tree or mixed reads under VAYUN_TASK_POLICY.",
+        Ok(_) if !local => "VAYUN_TASK_POLICY requires a local Ollama or LM Studio model in this build.",
+        // ping::target also checks the selected origin and key, even without --ping.
+        Ok(_) => return None,
+    };
+    Some(line(
+        "task_policy",
+        Status::Missing,
+        why.into(),
+        Some("Check the launcher's read scope and model. Use a build that supports the requested policy.".into()),
+    ))
 }
 
 pub(super) fn local_capability() -> Line {
@@ -79,8 +141,8 @@ enum Evidence {
     Files(Result<Option<super::LocalModel>, &'static str>),
     #[cfg(any(test, not(feature = "native-runtime")))]
     Imports(Result<Option<super::LocalModel>, &'static str>),
-    #[cfg(all(windows, feature = "native-runtime"))]
-    Native(Result<(), &'static str>),
+    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    Native(Result<(), &'static str>, Option<Line>),
 }
 
 // A misplaced credential can pass model syntax even with no configured
@@ -114,17 +176,13 @@ fn task_model_id(model: &str) -> Option<&str> {
 }
 
 fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Target<'_>) -> Ping) -> Vec<Line> {
-    #[cfg(all(windows, feature = "native-runtime"))]
-    let native = matches!(evidence, Evidence::Native(_));
-    #[cfg(not(all(windows, feature = "native-runtime")))]
-    let native = false;
-    let (imports, files) = match evidence {
+    let (native, imports, files, problem): (_, _, _, Option<Line>) = match evidence {
         #[cfg(any(test, not(feature = "native-runtime")))]
-        Evidence::Files(result) => (false, result),
+        Evidence::Files(result) => (false, false, result, None),
         #[cfg(any(test, not(feature = "native-runtime")))]
-        Evidence::Imports(result) => (true, result),
-        #[cfg(all(windows, feature = "native-runtime"))]
-        Evidence::Native(result) => (false, result.map(|()| None)),
+        Evidence::Imports(result) => (false, true, result, None),
+        #[cfg(any(test, all(windows, feature = "native-runtime")))]
+        Evidence::Native(result, problem) => (true, false, result.map(|()| None), problem),
     };
     let key = input.key.and_then(|(secret, source)| {
         let trimmed = secret.trim();
@@ -150,9 +208,10 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         model: None,
         ping: None,
     };
+    let blocked = problem.as_ref().is_some_and(|row| row.status == Status::Missing);
     if !valid {
         probe.model = Some(INVALID_MODEL.into());
-    } else if !model.is_demo() {
+    } else if !model.is_demo() && !blocked {
         match ping::target(&model, input.address, secret, input.policy) {
             Ok(Some(target)) if input.ping && probe.runtime.is_none() => probe.ping = Some(send(&target)),
             Err(why) => probe.model = Some(why.into()),
@@ -201,7 +260,6 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         runtime,
         local,
     ];
-    #[cfg(all(windows, feature = "native-runtime"))]
     if native {
         checks.push(line(
             "cloud_voice",
@@ -210,8 +268,18 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
             None,
         ));
     }
+    if let Some(problem) = problem {
+        checks.push(problem);
+    }
     if input.ping {
-        checks.push(if missing && !model.is_demo() {
+        checks.push(if blocked {
+            line(
+                "model_reply",
+                Status::Warn,
+                "Model check skipped because the requested task configuration is unavailable.".into(),
+                None,
+            )
+        } else if missing && !model.is_demo() {
             line(
                 "model_reply",
                 Status::Warn,
@@ -331,6 +399,118 @@ mod tests {
             }
         });
         (lines, calls)
+    }
+
+    fn standalone(model: &str, agent: Option<&str>, legacy: bool, policy: Option<&str>) -> (Vec<Line>, usize) {
+        let model = ModelRef::parse(model).unwrap();
+        let input = Inputs {
+            model: &model,
+            address: Some("http://localhost:11434/v1"),
+            key: None,
+            policy,
+            ping: true,
+        };
+        let problem = profile_problem(&input, |key| match key {
+            "VAYUN_AGENT" => agent.map(Into::into),
+            "VAYUN_NATIVE_AGENT" if legacy => Some("1".into()),
+            "VAYUN_TASK_POLICY" => policy.map(Into::into),
+            _ => None,
+        });
+        let mut calls = 0;
+        let lines = evaluate(input, Evidence::Native(Ok(()), problem), |_| {
+            calls += 1;
+            Ping {
+                ok: true,
+                reason: String::new(),
+            }
+        });
+        (lines, calls)
+    }
+
+    #[test]
+    fn native_agent_overrides_report_missing_without_echoing_values_or_sending_pings() {
+        for (model, agent, legacy) in [
+            ("custom/local", Some(" CLASSIC "), false),
+            ("ollama/local", Some("unknown-label"), false),
+            ("ollama/local", None, true),
+        ] {
+            let (rows, calls) = standalone(model, agent, legacy, None);
+            assert_eq!(calls, 0);
+            assert!(rows
+                .iter()
+                .any(|row| row.name == "agent_choice" && row.status == Status::Missing));
+            assert_eq!(rows.last().unwrap().status, Status::Warn);
+            for (text, healthy) in [super::super::report(&rows, true), super::super::json_report(&rows)] {
+                assert!(!healthy);
+                assert!(!text.contains("unknown-label"));
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn classic_warns_only_for_a_local_model_without_policy_or_conflicting_flags() {
+        for model in ["ollama/local", "lmstudio/local"] {
+            let (rows, calls) = standalone(model, Some(" CLASSIC "), false, None);
+            assert_eq!(calls, 1);
+            assert!(super::super::json_report(&rows).1);
+            assert!(rows
+                .iter()
+                .any(|row| row.name == "agent_choice" && row.status == Status::Warn));
+        }
+        let raw = r#"{"app":"Test","actions":["image"],"model_origin":"http://localhost:11434"}"#;
+        for (model, legacy, policy) in [
+            ("ollama/local", false, Some(raw)),
+            ("ollama/local", true, None),
+            ("ollama/remote-cloud", false, None),
+        ] {
+            let (rows, calls) = standalone(model, Some("classic"), legacy, policy);
+            assert_eq!(calls, 0);
+            assert!(!super::super::json_report(&rows).1);
+        }
+    }
+
+    #[test]
+    fn native_task_policy_requires_a_supported_image_only_profile_before_ping() {
+        let policy = |actions: &str| {
+            format!(r#"{{"app":"OfflineWindow","actions":[{actions}],"model_origin":"http://localhost:11434"}}"#)
+        };
+        let image = policy(r#""image""#);
+        for (model, raw) in [
+            ("ollama/local", policy(r#""tree""#)),
+            ("ollama/local", policy(r#""image","tree""#)),
+            ("ollama/local", String::new()),
+            ("custom/local", image.clone()),
+            ("ollama/local-Cloud", image.clone()),
+        ] {
+            let (rows, calls) = standalone(model, None, false, Some(&raw));
+            assert_eq!(calls, 0);
+            assert!(rows
+                .iter()
+                .any(|row| row.name == "task_policy" && row.status == Status::Missing));
+            let (json, healthy) = super::super::json_report(&rows);
+            assert!(!healthy);
+            assert!(!json.contains("OfflineWindow"));
+        }
+        let (rows, calls) = standalone("ollama/local", None, false, Some(&image));
+        assert_eq!(calls, 1);
+        assert!(super::super::json_report(&rows).1);
+        let (rows, calls) = standalone("lmstudio/local", None, false, Some(&image));
+        assert_eq!(calls, 0, "the launcher chose a different origin");
+        assert!(!super::super::json_report(&rows).1);
+    }
+
+    #[test]
+    fn native_defaults_and_demo_keep_the_same_checks() {
+        for name in [None, Some(""), Some(" Default "), Some("JIUWEN")] {
+            let (rows, calls) = standalone("ollama/local", name, false, None);
+            assert_eq!(calls, 1);
+            assert_eq!(rows.len(), 6);
+            assert!(super::super::json_report(&rows).1);
+        }
+        let (demo, calls) = standalone("demo/scripted", Some("classic"), true, None);
+        assert_eq!(calls, 0);
+        assert_eq!(demo, standalone("demo/scripted", None, false, None).0);
     }
 
     #[test]

@@ -46,9 +46,30 @@ impl Directed {
     }
 }
 
-fn begin(target: &Value, version: &str, [x, y]: [i32; 2]) -> Value {
-    json!({"mode":"write","target":target,"clickContract":version,
-        "intent":{"kind":"click","parameters":{"button":"left","count":1,"x":x,"y":y}}})
+// The full gesture is frozen at begin. A double click must never become
+// two commands, or a right click become a semantic open-menu operation.
+fn supported(button: &str, count: u8) -> bool {
+    matches!((button, count), ("left", 1 | 2) | ("right", 1))
+}
+
+fn begin(target: &Value, version: &str, [x, y]: [i32; 2], button: &str, count: u8) -> Value {
+    json!({"mode":"write","target":target,"clickContract":version,"dispatchEvidence":"v1",
+        "intent":{"kind":"click","parameters":{"button":button,"count":count,"x":x,"y":y}}})
+}
+
+fn acknowledged<'a>(opened: &'a Value, target: &Value, version: &str) -> Result<&'a str> {
+    if opened["target"] != *target
+        || !complete(opened)
+        || opened["clickContract"] != version
+        || opened["dispatchEvidence"] != "v1"
+        || !matches!(opened["remainingMs"].as_u64(), Some(1..=120_000))
+        || ["intentEvidence", "actionIntentOffers", "windowVisibilityPrepared"]
+            .iter()
+            .any(|key| opened.get(*key).is_some())
+    {
+        return Err(DENIED);
+    }
+    token(&opened["operation"]).map_err(|_| DENIED)
 }
 
 fn inspect(target: &Value, operation: &str) -> Value {
@@ -112,7 +133,15 @@ pub(super) fn permits(
         ("begin", None) => {
             let p = &params["intent"]["parameters"];
             let pixel = |v: &Value| v.as_u64().filter(|n| *n < u64::from(MAX_DIMENSION)).map(|n| n as i32);
-            matches!((pixel(&p["x"]),pixel(&p["y"])), (Some(x), Some(y)) if *params == begin(target, version, [x,y]))
+            let Some(button) = p["button"].as_str() else {
+                return false;
+            };
+            let Some(count) = p["count"].as_u64().and_then(|n| u8::try_from(n).ok()) else {
+                return false;
+            };
+            supported(button, count)
+                && matches!((pixel(&p["x"]), pixel(&p["y"])),
+                    (Some(x), Some(y)) if *params == begin(target, version, [x, y], button, count))
         }
         ("inspect", None) => token(&params["operation"]).is_ok_and(|op| *params == inspect(target, op)),
         ("execute", Some(WriteGuard::Directed(submission))) => *params == submission.params(),
@@ -124,12 +153,40 @@ fn empty(v: &Value) -> bool {
     v.as_array().is_some_and(Vec::is_empty)
 }
 
+fn identity(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn background_context(input: &Value, target: &Value) -> bool {
+    // Minimum context may redact an identity as null, but never omit a
+    // required field or identify the approved surface as the active one.
+    [
+        "foregroundSurface",
+        "keyboardSurface",
+        "focusedNode",
+        "editor",
+        "editorOwner",
+    ]
+    .iter()
+    .all(|key| input.get(*key).is_some_and(|v| v.is_null() || identity(v)))
+        && input["foregroundSurface"] != target["surface"]
+        && input["keyboardSurface"] != target["surface"]
+        && input["focusAncestors"]
+            .as_array()
+            .is_some_and(|ids| ids.len() <= 128 && ids.iter().all(identity))
+        && matches!(input["selectionKnown"].as_str(), Some("yes" | "no" | "unknown"))
+        && input["geometryCurrent"] == "yes"
+        && input["windowRoute"] == "yes"
+        && input.get("currentReceiver").is_none()
+        && input.get("pointerRoute").is_none_or(|v| v == "yes")
+}
+
 fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a str)> {
-    let input = &facts["input"];
     if facts["kind"] != "inputContext"
         || facts["binding"] != *target
         || !complete(facts)
         || token(&facts["observed"]).is_err()
+        || !identity(&facts["targetLabel"])
         || ["identity", "withinScope", "enabled"]
             .iter()
             .any(|k| facts[*k] != "yes")
@@ -145,14 +202,7 @@ fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a s
         ]
         .iter()
         .any(|k| facts.get(*k).is_some_and(|v| !v.is_null()))
-        || input["geometryCurrent"] != "yes"
-        || input["windowRoute"] != "yes"
-        || input.get("currentReceiver").is_some()
-        || input
-            .get("foregroundSurface")
-            .is_none_or(|v| !v.is_null() && token(v).is_err())
-        || input["foregroundSurface"] == target["surface"]
-        || input.get("pointerRoute").is_some_and(|v| v != "yes")
+        || !background_context(&facts["input"], target)
     {
         return Err(DENIED);
     }
@@ -179,8 +229,16 @@ fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a s
             || p["globalInput"] != "no"
             || !matches!(p["backgroundPreparation"].as_str(), Some("yes" | "no"))
             || !empty(&p["pending"])
-            || p.get("action").is_some()
-            || p.get("preparationOptions").is_some()
+            || [
+                "action",
+                "preparationOptions",
+                "textRoute",
+                "mechanismFamily",
+                "keyboardEditing",
+                "satisfiesIntent",
+            ]
+            .iter()
+            .any(|key| p.get(*key).is_some())
             || p.get("preparationImpact").is_some_and(|v| {
                 ["activation", "mouse", "keyboard", "clipboard"]
                     .iter()
@@ -203,10 +261,24 @@ fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a s
     selected.ok_or(DENIED)
 }
 
+fn action_context(context: &Value) -> bool {
+    context.is_null()
+        || (identity(&context["after"])
+            && identity(&context["scope"])
+            && context.get("window").is_some_and(|v| {
+                v.is_null()
+                    || v.as_str().is_some_and(|id| {
+                        !id.is_empty() && (id == "0" || !id.starts_with('0')) && id.bytes().all(|b| b.is_ascii_digit())
+                    })
+            }))
+}
+
 fn confirmed(reply: &Value, target: &Value, family: &str) -> bool {
     let click = &reply["click"];
     let transport = &click["transportEvidence"];
     let next = &click["continuation"];
+    // Posted messages may report no event counts. A partial count or a
+    // mismatch contradicts a complete gesture, even on RPC success.
     let count = match (transport.get("submitted"), transport.get("expected")) {
         (Some(Value::Null), Some(Value::Null)) => true,
         (Some(n), Some(m)) if n == m => n.as_u64().is_some_and(|n| n > 0),
@@ -216,10 +288,15 @@ fn confirmed(reply: &Value, target: &Value, family: &str) -> bool {
         && reply["dispatch"] == "dispatched"
         && reply["cleanup"] == "complete"
         && complete(reply)
+        && identity(&reply["detail"])
+        && reply.get("context").is_some_and(action_context)
         && reply.get("errorCode").is_some_and(Value::is_null)
         && reply.get("retryReason").is_some_and(Value::is_null)
         && reply.get("inputProgress").is_none()
         && reply.get("satisfiedIntent").is_none()
+        && reply.get("observationIntent").is_none()
+        && reply.get("observeWindowLayout").is_none()
+        && reply.get("application").is_none()
         && matches!(reply["confirmation"].as_str(), Some("confirmed" | "notRequested"))
         && empty(&reply["preparation"])
         && empty(&click["preparationEvidence"])
@@ -230,7 +307,61 @@ fn confirmed(reply: &Value, target: &Value, family: &str) -> bool {
         && next["target"] == *target
         && next["routeFamily"] == family
         && matches!(next["kind"].as_str(), Some("observe" | "stop"))
-        && reply.get("impact").is_none_or(undisturbed)
+        && undisturbed(&reply["impact"])
+}
+
+fn desktop_unchanged(changes: &Value) -> bool {
+    // The six mandatory desktop fields are positive evidence. Protocol 6
+    // also allows capture and cursor confinement evidence under v1.
+    [
+        "keyboardFocus",
+        "cursor",
+        "targetOrder",
+        "clipboard",
+        "inputActivity",
+        "globalInput",
+    ]
+    .iter()
+    .all(|k| changes[*k] == "no")
+        && changes.as_object().is_some_and(|o| o.values().all(|v| v == "no"))
+}
+
+fn local_pointer_effects(value: &Value) -> bool {
+    let Some(effects) = value.as_array().filter(|effects| effects.len() <= 128) else {
+        return false;
+    };
+    let mut invoked = false;
+    for e in effects {
+        if !e["mechanism"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 512)
+        {
+            return false;
+        }
+        if e["state"] == "notInvoked" {
+            continue;
+        }
+        if e["stage"] != "input" || e["device"] != "mouse" || e["transport"] != "process" || e["state"] != "invoked" {
+            return false;
+        }
+        invoked = true;
+    }
+    invoked
+}
+
+fn consistent_observations(value: &Value) -> bool {
+    value.as_array().is_some_and(|items| {
+        items.len() <= 4
+            && items.iter().all(|item| {
+                matches!(item["stage"].as_str(), Some("start" | "before" | "after" | "finish"))
+                    && item["timeMs"].as_f64().is_some_and(|ms| ms >= 0.0)
+                    && item["source"] == "desktop"
+                    && item["foreground"] == "other"
+                    && item["activations"] == 0
+                    && item["focusKnown"] == true
+                    && item["activityKnown"] == true
+            })
+    })
 }
 
 fn undisturbed(impact: &Value) -> bool {
@@ -244,18 +375,9 @@ fn undisturbed(impact: &Value) -> bool {
         && impact
             .get("foregroundRestoration")
             .is_none_or(|v| v == "notUsed" || v == "notNeeded")
-        && impact
-            .get("desktopChanges")
-            .is_none_or(|changes| changes.as_object().is_some_and(|o| o.values().all(|v| v == "no")))
-        && impact["effects"].as_array().is_some_and(|effects| {
-            effects.iter().all(|e| {
-                e["state"] == "notInvoked"
-                    || (e["stage"] == "input"
-                        && e["device"] == "mouse"
-                        && e["transport"] == "process"
-                        && e["state"] == "invoked")
-            })
-        })
+        && desktop_unchanged(&impact["desktopChanges"])
+        && local_pointer_effects(&impact["effects"])
+        && impact.get("observations").is_none_or(consistent_observations)
 }
 
 impl Driver {
@@ -289,9 +411,14 @@ impl Driver {
         &mut self,
         approved: Directed,
         point: [i32; 2],
+        button: &str,
+        count: u8,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Frame> {
-        if self.access != Access::Directed || approved.target.binding["session"] != self.session {
+        if self.access != Access::Directed
+            || approved.target.binding["session"] != self.session
+            || !supported(button, count)
+        {
             return Err(DENIED);
         }
         check_cancel(cancel)?;
@@ -304,16 +431,11 @@ impl Driver {
         let mut target = approved.target.binding.clone();
         target["capture"] = json!(image.capture_id());
         let version = self.click_contract.ok_or(DENIED)?;
-        let opened = self.call("begin", begin(&target, version, point), None, cancel)?;
-        if opened["target"] != target
-            || opened["clickContract"] != version
-            || token(&opened["operation"]).is_err()
-            || opened.get("windowVisibilityPrepared").is_some()
-        {
+        let opened = self.call("begin", begin(&target, version, point, button, count), None, cancel)?;
+        let Ok(operation) = acknowledged(&opened, &target, version) else {
             self.retired = true;
             return Err(DENIED);
-        }
-        let operation = token(&opened["operation"])?;
+        };
         let facts = self.call("inspect", inspect(&target, operation), None, cancel)?;
         let Ok((primitive, family)) = surface_offer(&facts, &target) else {
             self.finish(operation, cancel)?;

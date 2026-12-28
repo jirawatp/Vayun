@@ -97,6 +97,8 @@ impl<F: Fn(String)> Engine<F> {
             && self.local_bar.is_some()
             && self.visual()
             && !self.background_bar()
+            && !self.private_bar()
+            && !self.classic
             && !self.private
             && !self.fake
             && !self.scoped_drive

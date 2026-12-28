@@ -166,7 +166,13 @@ fn directed_profile_keeps_read_only_and_other_workers_separate() {
         ("computer.click(at=(10,20))", false),
         ("computer.app('Notes').type_text('hello')", false),
         ("computer.app('Notes').press_key('a')", false),
-        ("computer.app('Notes').click(ClickOption(count=2), at=(10,20))", false),
+        ("computer.app('Notes').click(ClickOption(count=2), at=(10,20))", true),
+        (
+            "computer.app('Notes').click(ClickOption(button='right'), at=(10,20))",
+            true,
+        ),
+        ("computer.click(ClickOption(count=2), at=(10,20))", false),
+        ("computer.click(ClickOption(button='right'), at=(10,20))", false),
     ] {
         let data = action::decode(code).unwrap_or_else(|| panic!("invalid fixture {code}"));
         assert!(!background_drive::permits(&background_drive::launch(dir), &data));
@@ -192,6 +198,94 @@ fn directed_requires_a_fresh_approved_image_and_its_driver_proof() {
     let trace = f.send(json!({"type":"input_settings","pause_on_input":false}));
     assert_eq!(trace.last().unwrap()["type"], "failed");
     assert!(f.send(deny(&id)).is_empty());
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn classic_bar_has_no_batch_authority_and_edits_discard_the_old_prompt() {
+    for (flag, mode) in [
+        ("--local-visual", "act"),
+        ("--local-act", "act"),
+        ("--local-preview", "guide"),
+        ("--local-dry", "dry"),
+    ] {
+        let mut config = launch();
+        config.args = vec!["--native-agent".into(), flag.into(), "--classic-bar".into()];
+        config.env = crate::model_ref::ModelRef::parse("ollama/offline-check")
+            .unwrap()
+            .env()
+            .into();
+        let unpacked = crate::native_agent::classic::unpack(&config, true, false, false)
+            .unwrap()
+            .unwrap();
+        let mut f = Fixture::new(unpacked);
+        f.engine.classic = true;
+        f.engine.local_bar = Some(Arc::new(|_| panic!("notes read")));
+        f.engine.captures = None;
+        let start = json!({"dir":"command","type":"start","task":"p","mode":mode,"text":"inspect Notes","ui":["confirm_picture"]});
+        let mut other = start.clone();
+        other["notes"] = json!({"Notes":["private"]});
+        assert_eq!(f.send(other).last().unwrap()["type"], "failed");
+        let trace = f.send(start);
+        let ask = trace.last().unwrap();
+        assert_eq!(ask["type"], "confirm", "{flag}");
+        assert!(ask["question"].as_str().unwrap().starts_with("Classic mode."));
+        assert!(!f.engine.bar_plans(f.engine.task.as_ref().unwrap()));
+        let changed = f.send(json!({"dir":"command","type":"follow_up","task":"p","text":"another task","steer":true,"ui":["confirm_picture"]}));
+        assert!(changed
+            .iter()
+            .any(|e| e["type"] == "steer" && e["state"] == "not_taken"));
+        assert_eq!(changed.last().unwrap()["type"], "failed");
+        assert!(f.send(deny(&ask["id"])).is_empty());
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
+    let mut config = launch();
+    config.args[1] = "--private-visual".into();
+    config.env = crate::model_ref::ModelRef::parse("ollama/offline-check")
+        .unwrap()
+        .env()
+        .into();
+    let start =
+        json!({"dir":"command","type":"start","task":"p","mode":"act","text":"inspect Notes","ui":["confirm_picture"]});
+    for revoke in [
+        json!({"type":"set_mode","dir":"command","mode":"guide"}),
+        json!({"type":"private_mode","dir":"command","on":false}),
+        json!({"type":"input_settings","dir":"command","pause_on_input":true}),
+    ] {
+        let mut f = Fixture::new(config.clone());
+        assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
+        f.engine.local_bar = Some(Arc::new(|_| panic!("notes read")));
+        assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
+        f.engine.captures = None;
+        for (key, bad) in [
+            ("type", json!("drive")),
+            ("type", json!("follow_up")),
+            ("background", json!(true)),
+            ("notes", json!({"Notes":["a"]})),
+        ] {
+            let mut wrong = start.clone();
+            wrong[key] = bad;
+            assert_eq!(f.send(wrong).last().unwrap()["type"], "failed");
+        }
+        let trace = f.send(start.clone());
+        let ask = trace.last().unwrap();
+        assert_eq!(ask["type"], "confirm");
+        assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
+        assert!(ask["question"].as_str().unwrap().contains("Private app “Notes”"));
+        assert!(!f.engine.bar_plans(f.engine.task.as_ref().unwrap()));
+        assert!(!f
+            .engine
+            .within_scope(&json!({"version":1,"kind":"read","app":"Mail","view":"image"})));
+        assert!(f
+            .engine
+            .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"image"})));
+        assert_eq!(f.send(revoke).last().unwrap()["type"], "failed");
+        assert!(f.send(deny(&ask["id"])).is_empty());
+    }
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]

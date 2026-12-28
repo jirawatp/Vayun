@@ -1,0 +1,108 @@
+//! The Classic bar has one proposal per model turn. Its marker is internal,
+//! consumed before building a planner and never interpreted as user input.
+use super::{follow_up_model, Invocation};
+use serde_json::Value;
+use std::io;
+
+const FLAG: &str = "--classic-bar";
+
+pub(crate) fn requested(launch: &Invocation) -> bool {
+    launch.args.iter().any(|s| s == FLAG || s.starts_with("--classic-bar="))
+}
+
+// Preserve the separate profiles for typed visual Act, caption-only Act,
+// Guide and Dry. Extra flags, remote senders and model overrides fail here.
+pub(super) fn unpack(
+    launch: &Invocation,
+    bar: bool,
+    remote_dry: bool,
+    captures: bool,
+) -> io::Result<Option<Invocation>> {
+    if !requested(launch) {
+        return Ok(None);
+    }
+    if cfg!(all(windows, feature = "native-runtime"))
+        && bar
+        && !remote_dry
+        && !captures
+        && launch.args.last().is_some_and(|v| v == FLAG)
+    {
+        let mut local = launch.clone();
+        local.args.pop();
+        if follow_up_model(&local).is_some() {
+            return Ok(Some(local));
+        }
+    }
+    Err(io::ErrorKind::PermissionDenied.into())
+}
+
+pub(super) fn start(launch: &Invocation, msg: &Value) -> bool {
+    let mode = match launch.args.get(1).map(String::as_str) {
+        Some("--local-visual" | "--local-act") => "act",
+        Some("--local-preview") => "guide",
+        Some("--local-dry") => "dry",
+        _ => return false,
+    };
+    follow_up_model(launch).is_some() && super::overlay_start(msg, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn classic_rejects_other_owners_and_extra_launch_options() {
+        let mut launch = Invocation {
+            program: Default::default(),
+            cwd: Default::default(),
+            args: vec![
+                "--native-agent".into(),
+                "--local-visual".into(),
+                "--reply-language=th".into(),
+                FLAG.into(),
+            ],
+            env: crate::model_ref::ModelRef::parse("ollama/offline-check")
+                .unwrap()
+                .env()
+                .into(),
+        };
+        assert_eq!(
+            unpack(&launch, true, false, false).is_ok(),
+            cfg!(all(windows, feature = "native-runtime"))
+        );
+        assert!(unpack(&launch, false, false, false).is_err());
+        assert!(unpack(&launch, true, true, false).is_err());
+        assert!(unpack(&launch, true, false, true).is_err());
+        let mut bad = launch.clone();
+        bad.env.push(("UNRELATED".into(), "value".into()));
+        assert!(unpack(&bad, true, false, false).is_err());
+        for extra in [
+            FLAG,
+            "--fake",
+            "--private-drive",
+            "--no-pause-on-input",
+            "--cloud-handoff",
+            "--background-visual",
+        ] {
+            let mut bad = launch.clone();
+            bad.args.insert(2, extra.into());
+            assert!(unpack(&bad, true, false, false).is_err());
+        }
+        launch.args.pop();
+        assert!(unpack(&launch, true, false, false).unwrap().is_none());
+        let cmd = json!({"dir":"command","type":"start","task":"t","mode":"act","text":"inspect Notes","ui":["confirm_picture"]});
+        assert!(start(&launch, &cmd));
+        for (key, value) in [
+            ("type", json!("drive")),
+            ("mode", json!("dry")),
+            ("notes", json!({})),
+            ("steer", json!(true)),
+            ("previous_request", json!("hidden")),
+        ] {
+            let mut invalid = cmd.clone();
+            invalid[key] = value;
+            assert!(!start(&launch, &invalid));
+        }
+    }
+}

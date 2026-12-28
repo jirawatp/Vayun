@@ -42,6 +42,8 @@ In this package the following restrictions apply.
   Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
   input has a separate confirmation. Guide stops at a proposed input.
   The experimental cloud Handoff flag remains off by default.
+  The [Private visual and Classic options](#private-visual-tasks-and-classic-on-windows)
+  also require a fresh local request. Their restrictions are independent.
 - Fresh typed foreground Act requests can use the selected built-in cloud
   task provider with separate local consent. The Decision Model key is
   independent. Cloud Handoff remains experimental.
@@ -57,7 +59,8 @@ In this package the following restrictions apply.
   have a separate tray gesture and physical consent prompt. The runtime checks
   its own speech models and driver files. Doctor reports unavailable features.
 
-The image-only policy and local pause path cover specific uses. General agent
+The image-only policy, local pause, Private visual Act and Classic bar cover
+specific uses. General agent
 tools, alternate provider combinations, realtime voice and live planning,
 optional GUI-Actor inference, installed-client compatibility and clean-VM
 qualification remain part of the Phase 1 exit gate.
@@ -675,6 +678,32 @@ Changing background access in either direction revokes the active Drive.
 Real window capture remains unverified. See the
 [offline refusal measurement](../qa/windows-runtime/background-read.md).
 
+### Private visual tasks and Classic on Windows
+
+In the isolated Windows build, use a fresh typed request with a saved
+Ollama or LM Studio task model, pause on input enabled, and voice,
+early start and background input off. Leave launcher policies and
+preview overrides unset.
+
+- For Private visual Act select one Private app in Settings and enable
+  both `VAYUN_LOCAL_VISUAL_AGENT=1` and `VAYUN_PRIVATE_VISUAL_AGENT=1`.
+  The local planner gets the saved name as data. Every read must match
+  that exact foreground app. The driver binds the first image to the
+  Private selection before returning it. Each gesture needs a fresh
+  observation, its own approval and a separately approved verification.
+  Changing the scope retires the pending request. No stream, notes,
+  earlier task, batch, cloud provider or MCP caller may enter this route.
+  The one-image launcher policy remains separate and read-only.
+- With Private mode off, `VAYUN_AGENT=classic` selects a single-step
+  foreground bar for fresh local Act, Guide and Dry requests. Act shares
+  captions unless `VAYUN_LOCAL_VISUAL_AGENT=1` explicitly enables images.
+  Guide stops at a proposed input. Dry proposes text only. Each model
+  turn has at most one desktop proposal. A correction ends the current
+  task and needs a fresh request. This subset does not support automatic
+  restart, recap, saved notes, Handoff, private selection or cloud models.
+  Doctor checks model and launcher compatibility. It cannot establish
+  which window is active or whether the user will approve an action.
+
 ### Directed background input on Windows
 
 Only the isolated `native-runtime` build has this experimental path.
@@ -684,7 +713,8 @@ on and set `VAYUN_NATIVE_BACKGROUND_INPUT=1`. Leave
 selection takes precedence. The installer defaults have not changed.
 
 - MCP requires a fresh silent Drive. Request an image of one named window,
-  then a single left click in that window's image coordinates. An OCR
+  then a left click, right click or double left click at an approved
+  point. A double click uses a single driver command. An OCR
   element can only refer to a numbered label from the approved read.
   A text-only read grants no raw pixel target.
 - For a typed task from the bar, also select Background mode and set
@@ -697,7 +727,11 @@ selection takes precedence. The installer defaults have not changed.
 Every read and click asks separately. Before a click, the driver client
 checks the same window, geometry, image digest, human input and fresh
 capture ID. It requires a ready surface pointer on a no-global-input
-connection. It never requests activation, a preparatory action or a global
+connection. The driver must acknowledge version 1 dispatch evidence
+and report a completed local pointer operation with no change to focus,
+cursor, window order, clipboard, input activity or global input. This
+path does not admit scroll, typing, shortcuts or drag. It never requests
+activation, a preparatory action or a global
 fallback. Missing evidence ends the attempt. A second local capture
 checks for a visible change after dispatch. A difference does not establish
 task success. Do not replay uncertain input.

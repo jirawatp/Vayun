@@ -7,7 +7,7 @@ use std::path::Path;
 const FLAG: &str = "--background-read";
 const DIRECTED: &str = "--background-directed";
 pub(super) const DIRECTED_REFUSAL: &str =
-    "Read one named background window first. Only a separately approved left click in that image is supported.";
+    "Read one named background window first. Approve each left, right or double click in that image separately.";
 pub(super) const REFUSAL: &str = "Windows background reads require one named app. This route cannot send input.";
 
 pub(crate) fn launch(dir: &Path) -> Invocation {
@@ -38,7 +38,7 @@ pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
     }
     allows(action)
         || (directed(config)
-            && action["kind"] == "click"
+            && matches!(action["kind"].as_str(), Some("click" | "right_click" | "double_click"))
             && action["app"].as_str().is_some_and(private_drive::valid_name)
             && super::desktop::Desktop::supports(action))
 }

@@ -75,6 +75,8 @@ pub(crate) fn bind(mut launch: Invocation, selected: Language) -> Option<Invocat
 pub(super) fn accepts_marker(launch: &Invocation) -> Option<()> {
     if launch.args.get(1).is_some_and(|flag| flag == "--cloud-bar") {
         super::supports_cloud(launch).then_some(())
+    } else if super::private_bar::requested(launch) {
+        super::private_bar::scope(launch).map(|_| ())
     } else if super::background_drive::bar(launch) {
         super::visual_model(launch).map(|_| ())
     } else {
@@ -93,9 +95,21 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
             "--local-visual" | "--local-preview" | "--local-dry" | "--local-act"
         ) || (cfg!(all(windows, feature = "native-runtime")) && matches!(flag, "--cloud-bar" | "--background-visual"))
     };
-    match launch.args.as_slice() {
-        [base, flag] if base == "--native-agent" && supported(flag) => Some(Language::Auto),
-        [base, flag, marker] if base == "--native-agent" && supported(flag) => {
+    let tail = match launch.args.as_slice() {
+        [base, flag, app, tail @ ..]
+            if cfg!(all(windows, feature = "native-runtime"))
+                && base == "--native-agent"
+                && flag == "--private-visual"
+                && super::private_drive::valid_name(app) =>
+        {
+            tail
+        }
+        [base, flag, tail @ ..] if base == "--native-agent" && supported(flag) => tail,
+        _ => return None,
+    };
+    match tail {
+        [] => Some(Language::Auto),
+        [marker] => {
             let tag = marker.strip_prefix(PREFIX)?;
             LANGUAGES
                 .iter()

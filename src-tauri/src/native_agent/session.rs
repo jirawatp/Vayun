@@ -165,6 +165,7 @@ pub(super) struct Engine<F> {
     policy: Option<super::policy::Session>,
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
+    pub(super) classic: bool,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -217,6 +218,7 @@ impl<F: Fn(String)> Engine<F> {
             policy: super::policy_image::from_environment(&invocation).ok(),
             local_bar: None,
             dry_handoff: false,
+            classic: false,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             demo_policy: demo_drive::Policy::new(&invocation),
@@ -335,11 +337,17 @@ impl<F: Fn(String)> Engine<F> {
         background_drive::bar(&self.invocation)
     }
 
+    fn private_bar(&self) -> bool {
+        super::private_bar::requested(&self.invocation)
+    }
+
     fn visual(&self) -> bool {
-        self.invocation
-            .args
-            .iter()
-            .any(|flag| matches!(flag.as_str(), "--local-visual" | "--background-visual"))
+        self.invocation.args.iter().any(|flag| {
+            matches!(
+                flag.as_str(),
+                "--local-visual" | "--background-visual" | "--private-visual"
+            )
+        })
     }
 
     fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, ()> {
@@ -348,6 +356,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         if !cfg!(windows)
             || self.local_bar.is_none()
+            || self.classic
             || self.private
             || self.fake
             || self.cloud.is_some()
@@ -419,7 +428,13 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 ""
             };
-            if self.background_bar() {
+            if self.private_bar() {
+                let Some(app) = super::private_bar::scope(&self.invocation) else {
+                    self.end(task, RESTRICTED);
+                    return false;
+                };
+                format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, app name, four recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. Each read and input needs separate approval.")
+            } else if self.background_bar() {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include the goal, recent actions and the latest approved image even if covered. The server may retain or forward data. Every image and left click needs separate approval.")
             } else {
                 format!("Let {provider}/{model} on this PC plan this task? Up to 16 requests can include the goal, four recent actions with typed text, and the latest approved window image. The local server may retain or forward data. Each read and input needs separate approval.{sharing}")
@@ -465,6 +480,11 @@ impl<F: Fn(String)> Engine<F> {
                 .map(|v| v.as_array().unwrap().len())
                 .sum::<usize>();
             format!("Include {count} saved app note(s) for apps named in this request with each call to {provider}/{model} on this PC? The service may retain or forward them. {question}")
+        } else {
+            question
+        };
+        let question = if self.classic {
+            format!("Classic mode. {question}")
         } else {
             question
         };
@@ -551,7 +571,12 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         // A presentation hint for the bar. The random id is still single-use.
-        let prefix = if self.scoped_drive || self.policy_image() || self.cloud_bar() || self.background_bar() {
+        let prefix = if self.scoped_drive
+            || self.policy_image()
+            || self.cloud_bar()
+            || self.background_bar()
+            || self.private_bar()
+        {
             "native-private"
         } else if self.dry_plan()
             || task.notes.is_some()
@@ -609,6 +634,8 @@ impl<F: Fn(String)> Engine<F> {
             && !self.scoped_drive
             && !self.background_read
             && !self.background_bar()
+            && !self.private_bar()
+            && !self.classic
             && std::env::var_os("VAYUN_LOCAL_PAUSE").is_some_and(|v| v == "1");
         let context = Context {
             consent,
@@ -668,7 +695,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == "private_mode" {
             // Only a fresh invocation may change or release the one-app scope.
-            self.private = self.scoped_drive || self.background_read || msg["on"] != false;
+            self.private = self.scoped_drive || self.background_read || self.private_bar() || msg["on"] != false;
         }
         if kind == "set_mode" {
             self.mode = msg["mode"].as_str().unwrap_or("").into();
@@ -727,7 +754,9 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let keep = match kind {
-            "set_mode" | "input_settings" | "private_mode" if self.background_bar() => {
+            "set_mode" | "input_settings" | "private_mode"
+                if self.background_bar() || self.private_bar() || self.classic =>
+            {
                 self.end(&mut task, RESTRICTED);
                 false
             }
@@ -749,6 +778,14 @@ impl<F: Fn(String)> Engine<F> {
                 false
             }
             "pause" => self.pause(&mut task, "Holding…"),
+            "follow_up" if self.classic && msg["steer"] == true => {
+                self.event(&task, "steer", json!({"state":"not_taken"}));
+                self.end(
+                    &mut task,
+                    "Classic stopped. Start a fresh task for the new instruction.",
+                );
+                false
+            }
             "follow_up" if !task.drive() && msg["steer"] == true => self.change(&mut task, msg, cancelled),
             "resume" if task.paused && (task.changes.needs_consent() || self.dry_plan()) => {
                 task.paused = false;
@@ -947,6 +984,20 @@ impl<F: Fn(String)> Engine<F> {
         let continuing = msg["type"] == "follow_up" && (self.visual() || self.text_act() || self.preview_only());
         if !language_ok
             || !background_ok
+            || (self.classic
+                && (self.local_bar.is_none()
+                    || self.dry_handoff
+                    || self.captures.is_some()
+                    || !super::classic::start(&self.invocation, msg)))
+            || (self.private_bar()
+                && (msg["type"] != "start"
+                    || !super::private_bar::admitted(
+                        &self.invocation,
+                        self.local_bar.is_some(),
+                        self.dry_handoff,
+                        self.captures.is_some(),
+                    )
+                    || !super::private_bar::scope(&self.invocation).is_some_and(|app| self.scrubber.text(app) == app)))
             || !notes_ok
             || !self.valid_cloud_bar_start(msg)
             || self.private
@@ -1363,6 +1414,12 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn within_scope(&self, action: &Value) -> bool {
+        if self.private_bar() {
+            return !self.private
+                && self.local_bar.is_some()
+                && self.captures.is_none()
+                && super::private_bar::allowed(&self.invocation, action);
+        }
         if self.background_bar() {
             return !self.private
                 && self.local_bar.is_some()
@@ -1510,7 +1567,13 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 "MCP client"
             };
-            format!("{warning}Allow one left click in the background window of {target}? {code}{location}. Check this window locally before and after the click. Share the result status with the {recipient}.")
+            let gesture = match kind {
+                "click" => "one left click",
+                "double_click" => "one double click",
+                "right_click" => "one right click",
+                _ => return self.refuse(task, id.as_deref(), INVALID),
+            };
+            format!("{warning}Allow {gesture} in the background window of {target}? {code}{location}. Check this window locally before and after the click. Share the result status with the {recipient}.")
         } else if read && self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -1554,7 +1617,7 @@ impl<F: Fn(String)> Engine<F> {
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
         let approved = Instant::now();
-        if self.background_bar()
+        if (self.background_bar() || self.private_bar())
             && (task.drive() || task.checking_plan() || op.stream.is_some() || !self.within_scope(&op.data))
         {
             return self.refuse(task, id, RESTRICTED);
@@ -1628,9 +1691,15 @@ impl<F: Fn(String)> Engine<F> {
                 }
             }
             if read {
+                let private = self.private_bar();
                 let background = self.background_bar();
                 let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
-                let observed = if background {
+                let observed = if private {
+                    let Some(app) = super::private_bar::scope(&self.invocation) else {
+                        return self.refuse(task, id, private_drive::REFUSAL);
+                    };
+                    desktop.private_image(app, &op.data, cancelled)
+                } else if background {
                     desktop.background_image(&op.data, cancelled)
                 } else {
                     desktop.local_image(&op.data, cancelled)
@@ -1659,11 +1728,16 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 driver.read_background(&op.data, cancelled)
             }
-        } else if self.scoped_drive {
-            let Some(shared) = private_drive::scope(&self.invocation) else {
+        } else if self.scoped_drive || self.private_bar() {
+            let scope = if self.scoped_drive {
+                private_drive::scope(&self.invocation)
+            } else {
+                super::private_bar::scope(&self.invocation)
+            };
+            let Some(shared) = scope else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
-            if Desktop::wait_for_bar(cancelled).is_err() {
+            if self.scoped_drive && Desktop::wait_for_bar(cancelled).is_err() {
                 return self.refuse(task, id, INTERRUPTED);
             }
             let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));

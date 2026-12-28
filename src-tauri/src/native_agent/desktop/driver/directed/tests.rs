@@ -16,6 +16,11 @@ fn never_upgrade_an_ordinary_read_connection() {
         .as_array_mut()
         .unwrap()
         .push(json!("nativeDirectedFallbackV1"));
+    assert!(!Access::Directed.accepts(&hello));
+    hello["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("nativeDispatchEvidenceV1"));
     assert!(Access::Directed.accepts(&hello));
     assert_eq!(contract(&hello), Some("v1"));
     hello["capabilities"]
@@ -28,13 +33,25 @@ fn never_upgrade_an_ordinary_read_connection() {
 }
 
 #[test]
-fn only_minimum_inspection_and_one_bound_left_click() {
+fn only_minimum_inspection_and_one_bound_click_gesture() {
     let target = target();
-    let start = begin(&target, "v3", [2, 1]);
+    let start = begin(&target, "v3", [2, 1], "left", 1);
     let survey = inspect(&target, "op");
     let command = execute(&target, "op", "primitive");
     let allow = |method, body: &Value| permits("s", Some("v3"), method, body, None);
-    assert!(allow("begin", &start));
+    for (button, count) in [("left", 1), ("right", 1), ("left", 2)] {
+        let gesture = begin(&target, "v3", [2, 1], button, count);
+        assert_eq!(gesture["dispatchEvidence"], "v1");
+        assert_eq!(
+            gesture["intent"]["parameters"],
+            json!({"x":2,"y":1,"button":button,"count":count})
+        );
+        assert!(allow("begin", &gesture));
+        assert!(!background::permits("begin", &gesture));
+    }
+    for (button, count) in [("left", 0), ("left", 3), ("right", 2), ("middle", 1)] {
+        assert!(!allow("begin", &begin(&target, "v3", [2, 1], button, count)));
+    }
     assert!(allow("inspect", &survey));
     assert!(!allow("execute", &command)); // a command alone has no writer guard
     assert!(!background::permits("begin", &start));
@@ -51,16 +68,20 @@ fn only_minimum_inspection_and_one_bound_left_click() {
         ("/target/rootWindow", json!("")),
         ("/target/surface", Value::Null),
         ("/intent/kind", json!("key")),
-        ("/intent/parameters/count", json!(2)),
-        ("/intent/parameters/button", json!("right")),
+        ("/intent/parameters/count", json!(257)),
+        ("/intent/parameters/button", json!("secondary")),
         ("/intent/parameters/x", json!(-1)),
         ("/intent/parameters/y", json!(MAX_DIMENSION)),
         ("/clickContract", json!("v2")),
+        ("/dispatchEvidence", Value::Null),
     ] {
         let mut bad = start.clone();
         *bad.pointer_mut(path).unwrap() = value;
         assert!(!allow("begin", &bad), "{path}");
     }
+    let mut downgrade = start.clone();
+    downgrade.as_object_mut().unwrap().remove("dispatchEvidence");
+    assert!(!allow("begin", &downgrade));
     let mut global = start;
     global["intent"]["globalInput"] = json!(true);
     assert!(!allow("begin", &global));
@@ -72,6 +93,39 @@ fn only_minimum_inspection_and_one_bound_left_click() {
         let mut bad = survey.clone();
         bad["query"] = query;
         assert!(!allow("inspect", &bad));
+    }
+}
+
+#[test]
+fn require_evidence_acknowledgement_before_inspecting_a_route() {
+    let target = target();
+    let opened =
+        json!({"target":target,"operation":"op","clickContract":"v3","dispatchEvidence":"v1","remainingMs":500});
+    let check = |reply: &Value| acknowledged(reply, &target, "v3").is_ok();
+    assert!(check(&opened));
+    for key in [
+        "operation",
+        "remainingMs",
+        "target",
+        "clickContract",
+        "dispatchEvidence",
+    ] {
+        let mut bad = opened.clone();
+        bad.as_object_mut().unwrap().remove(key);
+        assert!(!check(&bad), "{key}");
+    }
+    for (key, value) in [
+        ("dispatchEvidence", json!("v2")),
+        ("clickContract", json!("v1")),
+        ("remainingMs", json!(0)),
+        ("target", json!({"global":true})),
+        ("actionIntentOffers", json!("v1")),
+        ("intentEvidence", json!("v1")),
+        ("windowVisibilityPrepared", json!(true)),
+    ] {
+        let mut bad = opened.clone();
+        bad[key] = value;
+        assert!(!check(&bad), "{key}");
     }
 }
 
@@ -98,10 +152,28 @@ fn no_inference_from_generic_or_ambiguous_pointer_offers() {
         "readiness":"yes","pending":[],"backgroundPreparation":"no","globalInput":"no",
         "click":{"interaction":"pointer","delivery":"surface_pointer","admission":"ready","reason":null,
             "preparationOptions":[],"preferenceProfile":"windowDirectedPreferred","routeFamily":"posted"}});
-    let facts = json!({"kind":"inputContext","binding":target,"observed":"now","blockedBy":[],"enabled":"yes",
+    let facts = json!({"kind":"inputContext","binding":target,"observed":"now","targetLabel":"pane",
+        "blockedBy":[],"enabled":"yes",
         "identity":"yes","withinScope":"yes","primitives":[offer],
-        "input":{"foregroundSurface":"other","geometryCurrent":"yes","windowRoute":"yes"}});
+        "input":{"foregroundSurface":"other","keyboardSurface":"other","focusedNode":null,"focusAncestors":[],
+            "editor":null,"editorOwner":null,"selectionKnown":"unknown","geometryCurrent":"yes","windowRoute":"yes"}});
     assert_eq!(surface_offer(&facts, &target), Ok(("p", "posted")));
+    for key in facts["input"].as_object().unwrap().keys() {
+        let mut bad = facts.clone();
+        bad["input"].as_object_mut().unwrap().remove(key);
+        assert!(surface_offer(&bad, &target).is_err(), "{key}");
+    }
+    for key in [
+        "action",
+        "satisfiesIntent",
+        "mechanismFamily",
+        "textRoute",
+        "keyboardEditing",
+    ] {
+        let mut bad = facts.clone();
+        bad["primitives"][0][key] = json!("insert");
+        assert!(surface_offer(&bad, &target).is_err(), "{key}");
+    }
     for (path, value) in [
         ("/binding/session", json!("other")),
         ("/binding/instance", json!("other")),
@@ -111,6 +183,8 @@ fn no_inference_from_generic_or_ambiguous_pointer_offers() {
         ("/blockedBy", json!(["modal"])),
         ("/input/foregroundSurface", json!("pane")),
         ("/input/foregroundSurface", json!(false)),
+        ("/input/keyboardSurface", json!("pane")),
+        ("/targetLabel", json!("")),
         ("/input/geometryCurrent", json!("unknown")),
         ("/input/windowRoute", json!("no")),
         ("/identity", json!("unknown")),
@@ -133,16 +207,80 @@ fn no_inference_from_generic_or_ambiguous_pointer_offers() {
     }
 }
 
-#[test]
-fn an_rpc_success_cannot_confirm_partial_or_global_delivery() {
-    let target = target();
-    let reply = json!({"target":target,"dispatch":"dispatched","cleanup":"complete","confirmation":"notRequested",
+fn receipt(target: &Value) -> Value {
+    json!({"target":target,"dispatch":"dispatched","cleanup":"complete","confirmation":"notRequested",
+        "detail":"posted","context":null,
         "preparation":[],"retryReason":null,"errorCode":null,
         "click":{"preparationEvidence":[],"continuation":{"target":target,"kind":"observe","routeFamily":"posted"},
             "transportEvidence":{"kind":"posted","callEntered":true,"callReturned":true,"submitted":2,"expected":2}},
-        "impact":{"coverage":"complete","foregroundChanged":"no","effects":[],"clipboardRestoration":"notUsed",
-            "desktopChanges":{"globalInput":"no","cursor":"no","keyboardFocus":"no","inputActivity":"no","targetOrder":"no","clipboard":"no"}}});
+        "impact":{"coverage":"complete","foregroundChanged":"no","clipboardRestoration":"notUsed",
+            "effects":[{"stage":"input","device":"mouse","transport":"process","mechanism":"posted","state":"invoked"}],
+            "desktopChanges":{"globalInput":"no","cursor":"no","keyboardFocus":"no",
+                "inputActivity":"no","targetOrder":"no","clipboard":"no"}}})
+}
+
+#[test]
+fn a_click_needs_explicit_desktop_and_delivery_evidence() {
+    let target = target();
+    let reply = receipt(&target);
+    let check = |v: &Value| confirmed(v, &target, "posted");
+    assert!(check(&reply));
+    for (path, key) in [
+        ("", "detail"),
+        ("", "context"),
+        ("", "impact"),
+        ("/impact", "desktopChanges"),
+        ("/impact", "effects"),
+        ("/impact", "coverage"),
+        ("/impact", "foregroundChanged"),
+        ("/impact/effects/0", "mechanism"),
+        ("/click/transportEvidence", "expected"),
+    ] {
+        let mut bad = reply.clone();
+        bad.pointer_mut(path).unwrap().as_object_mut().unwrap().remove(key);
+        assert!(!check(&bad), "{path}/{key}");
+    }
+    for key in reply["impact"]["desktopChanges"].as_object().unwrap().keys() {
+        let mut bad = reply.clone();
+        bad["impact"]["desktopChanges"].as_object_mut().unwrap().remove(key);
+        assert!(!check(&bad), "{key}");
+        bad["impact"]["desktopChanges"][key.as_str()] = json!("unknown");
+        assert!(!check(&bad), "{key}");
+    }
+    let mut full = reply;
+    full["impact"]["desktopChanges"]["capture"] = json!("no");
+    full["impact"]["desktopChanges"]["cursorClip"] = json!("no");
+    full["impact"]["observations"] = json!([{"stage":"after","timeMs":1.0,"source":"desktop",
+        "foreground":"other","activations":0,"focusKnown":true,"activityKnown":true}]);
+    assert!(check(&full));
+    for (path, value) in [
+        ("/impact/desktopChanges/capture", json!("yes")),
+        ("/impact/desktopChanges/cursorClip", json!("unknown")),
+        ("/impact/observations/0/activations", json!(1)),
+        ("/impact/observations/0/focusKnown", json!(false)),
+        ("/impact/observations/0/foreground", json!("target")),
+    ] {
+        let mut bad = full.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(!check(&bad), "{path}");
+    }
+}
+
+#[test]
+fn an_rpc_success_cannot_confirm_partial_or_global_delivery() {
+    let target = target();
+    let reply = receipt(&target);
     assert!(confirmed(&reply, &target, "posted"));
+    for key in ["systemInput", "clipboardProgress", "revocationReason", "omittedEffects"] {
+        let mut bad = reply.clone();
+        bad["impact"][key] = json!(1);
+        assert!(!confirmed(&bad, &target, "posted"), "{key}");
+    }
+    let mut conflicting = reply.clone();
+    conflicting["impact"]["effects"].as_array_mut().unwrap().push(
+        json!({"stage":"cleanup","device":"focus","transport":"activation","mechanism":"focus","state":"possible"}),
+    );
+    assert!(!confirmed(&conflicting, &target, "posted"));
     for (path, value) in [
         ("/target/capture", json!("old")),
         ("/dispatch", json!("partial")),
@@ -154,10 +292,19 @@ fn an_rpc_success_cannot_confirm_partial_or_global_delivery() {
         ("/click/continuation/kind", json!("sameCandidateRefresh")),
         ("/click/transportEvidence/kind", json!("inserted")),
         ("/click/transportEvidence/submitted", json!(1)),
+        ("/click/transportEvidence/submitted", Value::Null),
         ("/click/transportEvidence/callReturned", json!(false)),
+        ("/impact/coverage", json!("partial")),
+        ("/impact/desktopChanges", json!({})),
         ("/impact/foregroundChanged", json!("yes")),
         ("/impact/clipboardRestoration", json!("restored")),
         ("/impact/desktopChanges/globalInput", json!("yes")),
+        ("/impact/effects", json!([])),
+        ("/impact/effects/0/state", json!("notInvoked")),
+        ("/impact/effects/0/state", json!("possible")),
+        ("/impact/effects/0/transport", json!("globalHID")),
+        ("/impact/effects/0/transport", json!("accessibility")),
+        ("/impact/effects/0/device", json!("keyboard")),
     ] {
         let mut bad = reply.clone();
         *bad.pointer_mut(path).unwrap() = value;

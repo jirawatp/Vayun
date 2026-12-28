@@ -212,7 +212,8 @@ impl Planner {
             .args
             .iter()
             .any(|arg| arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag) == visual::BACKGROUND);
-        let visual = background || invocation.args.iter().any(|flag| flag == "--local-visual");
+        let private = super::private_bar::requested(invocation);
+        let visual = background || private || invocation.args.iter().any(|flag| flag == "--local-visual");
         let dry = invocation.args.iter().any(|flag| flag == "--local-dry");
         if (visual && visual_model(invocation).is_none()) || (dry && overlay_model(invocation, "--local-dry").is_none())
         {
@@ -226,6 +227,9 @@ impl Planner {
             }
         };
         let mut conversation = Conversation::new(goal)?;
+        if private {
+            conversation.private_app = Some(super::private_bar::scope(invocation).ok_or(LOCAL)?.into());
+        }
         if super::reply::marked(invocation) {
             // Only the selected bar worker may attach its saved language.
             super::reply::accepts_marker(invocation).ok_or(LOCAL)?;
@@ -282,7 +286,10 @@ impl Planner {
     // request has no actions or desktop history and needs fresh consent.
     pub(super) fn editable(&mut self) -> Option<(&mut String, Option<&Recap>)> {
         self.check_budget().ok()?;
-        if self.background || !matches!(self.destination, Destination::Local(_)) {
+        if self.background
+            || self.conversation.private_app.is_some()
+            || !matches!(self.destination, Destination::Local(_))
+        {
             return None;
         }
         if !self.dry && !self.conversation.history.back().is_some_and(unexecuted) {
@@ -294,7 +301,11 @@ impl Planner {
     // Called only after the full-panel sharing question has been approved.
     // A later revision replaces this selection, including an empty one.
     pub(super) fn set_notes(&mut self, notes: Option<Box<Value>>) {
-        self.conversation.notes = if self.background { None } else { notes };
+        self.conversation.notes = if self.background || self.conversation.private_app.is_some() {
+            None
+        } else {
+            notes
+        };
     }
 
     /// A queued approval cannot freeze an earlier sharing policy.
@@ -368,7 +379,9 @@ impl Planner {
             }
             return Err(STOPPED);
         }
-        if (self.background || matches!(self.destination, Destination::Cloud(_)))
+        if (self.background
+            || self.conversation.private_app.is_some()
+            || matches!(self.destination, Destination::Cloud(_)))
             && (self.conversation.notes.is_some() || self.conversation.previous.is_some())
         {
             return Err(UNSAFE_TEXT);
@@ -393,7 +406,9 @@ impl Planner {
                 return Err(LOCAL);
             }
             let previous = self.conversation.history.back().map(|h| &h["action"]);
-            let (wire, frame) = if self.background {
+            let (wire, frame) = if let Some(app) = self.conversation.private_app.as_deref() {
+                visual::prepare_private(body, app, previous, image, self.conversation.reply)?
+            } else if self.background {
                 let (wire, frame) = visual::prepare_background(body, previous, image, self.conversation.reply)?;
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
@@ -422,6 +437,13 @@ impl Planner {
                 .await
                 .map_err(|_| LIMIT)?
         })?;
+        if let Some(app) = self.conversation.private_app.as_deref() {
+            match &turn {
+                Turn::Done(_) => {}
+                Turn::Action(action) if super::private_drive::allowed(app, action) => {}
+                _ => return Err(INVALID),
+            }
+        }
         if self.background && !visual::background_turn(&turn, &self.conversation.history, approved_size) {
             return Err(INVALID);
         }
@@ -648,6 +670,7 @@ pub(super) struct Recap {
 }
 
 struct Conversation {
+    private_app: Option<Box<str>>,
     notes: Option<Box<Value>>,
     reply: Option<&'static str>,
     previous: Option<Box<Recap>>,
@@ -665,6 +688,7 @@ impl Conversation {
             return Err(UNSAFE_TEXT);
         }
         Ok(Self {
+            private_app: None,
             reply: None,
             previous: None,
             notes: None,
@@ -696,6 +720,9 @@ impl Conversation {
         }
         // Image data never enters the history. A visual turn attaches it only to the outgoing request.
         let mut input = json!({"goal":self.goal, "recent_steps":self.history});
+        if let Some(app) = &self.private_app {
+            input["private_app"] = json!(app);
+        }
         if let Some(notes) = &self.notes {
             input["app_notes"] = notes.as_ref().clone();
         }

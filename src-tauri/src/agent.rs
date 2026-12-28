@@ -326,7 +326,7 @@ impl Agent {
                     if config
                         .args
                         .iter()
-                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual" | "--local-dry" | "--local-act" | "--policy-image" | "--cloud-bar" | "--background-visual"))
+                        .any(|a| matches!(a.as_str(), "--local-preview" | "--local-visual" | "--local-dry" | "--local-act" | "--policy-image" | "--cloud-bar" | "--background-visual" | "--private-visual"))
                     {
                         Worker::UiLocal(config)
                     } else {
@@ -360,7 +360,8 @@ impl Agent {
         // to a deferred restart. The prior dry task guard below still
         // prevents a recap from spilling into another worker.
         let silent_bar = matches!(&worker, Worker::UiLocal(config)
-            if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config));
+            if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config)
+                || crate::native_agent::private_bar::requested(config) || crate::native_agent::classic::requested(config));
         if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
             worker = Worker::Process;
         }

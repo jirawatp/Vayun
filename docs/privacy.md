@@ -29,6 +29,15 @@ or follow-up. A text-only local Act request can share recent actions, including
 typed text, and short window captions with the selected local server. Visual
 Act requires a separate opt-in and approval for each image.
 
+For a fresh Private visual task the local server can receive the exact
+app name from Settings, the goal, four recent actions including typed
+text and one approved image of that foreground app per request. A
+different app, saved notes, prior tasks, streaming and batches are
+excluded. The task and each read or input need separate approval.
+A change to the sharing scope ends the task. The optional Classic
+bar also excludes saved notes and prior tasks. It uses the same local
+model endpoints and approval requirements as the ordinary bar.
+
 The isolated Windows package also supports fresh, typed foreground Act
 requests using the selected built-in OpenAI, OpenRouter, DeepSeek, Google or
 Anthropic task provider. A local approval names the model before its key is
@@ -43,7 +52,8 @@ The [directed background option](rust-migration.md#directed-background-input-on-
 can capture a covered window. A silent MCP client can receive approved images
 or OCR. A local Background task can send an approved image to Ollama or LM
 Studio, whose server may retain or forward it. The two routes have distinct
-permissions. Each supported left click requires a new prompt. Two local
+permissions. MCP accepts left, right and double left clicks. The local
+planner accepts single left clicks. Each gesture requires a new prompt. Two local
 verification images of the same window are used for that click. Only a status
 is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never

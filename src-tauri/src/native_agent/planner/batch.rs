@@ -31,7 +31,11 @@ enum Stage {
 
 impl Planner {
     pub(in crate::native_agent) fn enable_bar_plans(&mut self) {
-        self.allow_batch = self.visual && !self.dry && matches!(self.destination, Destination::Local(_));
+        self.allow_batch = self.visual
+            && !self.dry
+            && !self.background
+            && self.conversation.private_app.is_none()
+            && matches!(self.destination, Destination::Local(_));
     }
 
     pub(super) fn batch_capacity(&self, remaining: usize) -> usize {
