@@ -580,8 +580,8 @@ pub struct RemoteHub {
     /// The latest tasks a remote client started, which their events are followed for in full.
     own: Mutex<VecDeque<String>>,
     /// Only this socket may return a form for the current task. `own` is for status, never for consent.
-    owner: Mutex<Option<(String, Reply)>>,
-    pub(crate) checks: Mutex<StatusChecks>,
+    owner: Arc<Mutex<Option<(String, Reply)>>>,
+    pub(crate) checks: Arc<Mutex<StatusChecks>>,
 }
 
 /// How many tasks a remote client started are remembered.
@@ -605,7 +605,10 @@ impl RemoteHub {
         let port = listener.local_addr()?.port();
         let clients: Clients = Arc::default();
         let closed = Arc::new(AtomicBool::new(false));
+        let (owner, checks) = (Arc::default(), Arc::default());
         let hub = Hub {
+            owner: Arc::downgrade(&owner),
+            checks: Arc::downgrade(&checks),
             token,
             captures,
             clients: clients.clone(),
@@ -621,7 +624,7 @@ impl RemoteHub {
                 thread::spawn(move || hub.serve(stream));
             }
         });
-        Ok(Self { port, clients, closed, own: Mutex::default(), owner: Mutex::default(), checks: Mutex::default() })
+        Ok(Self { port, clients, closed, own: Mutex::default(), owner, checks })
     }
 
     pub fn port(&self) -> u16 {
@@ -696,6 +699,8 @@ impl Drop for RemoteHub {
 
 #[derive(Clone)]
 struct Hub {
+    owner: Weak<Mutex<Option<(String, Reply)>>>,
+    checks: Weak<Mutex<StatusChecks>>,
     token: String,
     captures: bool,
     clients: Clients,
@@ -704,6 +709,15 @@ struct Hub {
 }
 
 impl Hub {
+    /// Nobody else can ask about the window that this client has read, so its picture goes with it.
+    fn forget_screen(&self, client: &Arc<Client>) {
+        let (Some(owner), Some(checks)) = (self.owner.upgrade(), self.checks.upgrade()) else { return };
+        let owned = owner.lock().unwrap().as_ref().is_some_and(|(_, reply)| reply.0.as_ptr() == Arc::as_ptr(client));
+        if owned {
+            checks.lock().unwrap().clear();
+        }
+    }
+
     fn serve(&self, stream: TcpStream) {
         let client = Arc::new(Client {
             stream,
@@ -755,6 +769,7 @@ impl Hub {
         }
         client.revoke_captures();
         client.form.lock().unwrap().take();
+        self.forget_screen(&client);
         // Idle hubs may never broadcast again. Reclaim the exact connection at EOF.
         self.clients.lock().unwrap().retain(|other| !Arc::ptr_eq(other, &client));
     }

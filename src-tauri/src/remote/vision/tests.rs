@@ -248,6 +248,37 @@ fn the_same_socket_may_claim_a_fresh_frame_once_and_settings_cancel_the_ticket()
 }
 
 #[test]
+fn a_frame_goes_with_the_connection_that_read_the_window() {
+    let (tx, rx) = mpsc::channel();
+    let hub = RemoteHub::start("test".into(), move |_, reply| drop(tx.send(reply))).unwrap();
+    let connect = || {
+        let mut stream = TcpStream::connect(("127.0.0.1", hub.port())).unwrap();
+        writeln!(stream, "{}", json!({"token":"test"})).unwrap();
+        writeln!(stream, "{}", FIXTURE.lines().next().unwrap()).unwrap();
+        (stream, rx.recv_timeout(Duration::from_secs(4)).unwrap())
+    };
+    let gone = |reply: &Reply| {
+        let end = Instant::now() + Duration::from_secs(4);
+        while reply.0.upgrade().is_some() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let ((first, owner), (second, other)) = (connect(), connect());
+    hub.started_by("t6", Some(&owner));
+    deliver(&mut hub.checks.lock().unwrap(), &settings(), code(CODE));
+    drop(second);
+    gone(&other);
+    assert!(hub.checks.lock().unwrap().vision.read.is_some());
+    let ticket = hub.checks.lock().unwrap().generation;
+    drop(first);
+    gone(&owner);
+    let checks = hub.checks.lock().unwrap();
+    // A request that is on its way has no ticket any more either.
+    assert!(checks.vision.read.is_none() && checks.generation != ticket);
+}
+
+#[test]
 fn a_frame_is_released_even_when_the_client_never_requests_a_choice() {
     let mut checks = StatusChecks::default();
     deliver(&mut checks, &settings(), code(CODE));

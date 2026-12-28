@@ -470,7 +470,8 @@ fn a_plan_and_a_visual_choice_of_that_agent_make_no_accessibility_call() {
         let client = &mut client;
         world.call(client, "observe", &json!({"app":app}), &[("text", FORM)])?;
         let plan = json!({"app":app,"request_id":"one","steps":[open]});
-        let questions = [("text", FORM), ("click", FORM), ("text", OPENED)];
+        // First only the picture changes, as with a spinner, and the text comes later. That is no proof yet.
+        let questions = [("text", FORM), ("click", FORM), ("text", SPINS), ("text", OPENED)];
         let (done, _) = world.call(client, "run_plan", &plan, &questions)?;
         assert_eq!(done["result"]["structuredContent"]["complete"], true, "{done}");
         assert!(world.clicked(OPEN));
@@ -490,6 +491,55 @@ fn a_plan_and_a_visual_choice_of_that_agent_make_no_accessibility_call() {
         assert!(world.clicked(SEND));
         Ok(())
     });
+    world.nobody_asked();
+}
+
+/// The person needs a moment to say yes. What they said yes to is the window as it was.
+#[test]
+fn a_window_that_changes_while_the_question_is_open_gets_no_input() {
+    let Some(mut world) = World::open(SEES, true) else {
+        return;
+    };
+    let app = world.app.app.clone();
+    let title = world.app.title.clone();
+    let click = json!({"title":"Go on","code":format!("computer.app({}).click(at=(50, 70))", json!(app))});
+    let spins = format!("picture {SPINS}");
+    let changes = [
+        (spins.as_str(), "picture 101".to_owned()),
+        ("title Another", format!("title {title}")),
+        ("move 210,160", "move 200,160".into()),
+        ("cover", String::new()),
+    ];
+    for (change, back) in changes {
+        world.again(|world| {
+            let mut client = world.drives()?;
+            let client = &mut client;
+            world.call(client, "observe", &json!({"app":app}), &[("text", FORM)])?;
+            client.as_mut().unwrap().call("act", &click);
+            let Some(question) = world.event(client)? else {
+                return Err(format!("no question: {:?}", world.heard));
+            };
+            let over = (change == "cover").then(|| Program::named("cover"));
+            if over.is_none() {
+                world.app.ask(change);
+            }
+            let yes = json!({"dir":"command","type":"answer","task":"t","id":question["id"],"allow":true});
+            world.agent.send(&yes.to_string());
+            let end = world.event(client);
+            drop(over);
+            world.app.ask(&back);
+            assert!(!world.clicked(OPEN), "{change}");
+            match end? {
+                None => assert!(
+                    !world.heard.remove(0).to_string().contains("\\\"outcome\\\":\\\"ran"),
+                    "{change}"
+                ),
+                // It may ask to bring the window forward. That is no click.
+                Some(event) => assert!(!event["question"].to_string().contains("click("), "{change}: {event}"),
+            }
+            Ok(())
+        });
+    }
     world.nobody_asked();
 }
 
