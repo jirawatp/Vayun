@@ -382,12 +382,13 @@ mod tests {
 
     const LONG: Duration = Duration::from_secs(20);
 
-    /// A pipe end that blocks like the real one.
-    struct Input(Receiver<Vec<u8>>, Vec<u8>);
+    /// A pipe end that blocks like the real one, and says so before it does.
+    struct Input(Receiver<Vec<u8>>, Vec<u8>, Sender<()>);
 
     impl Read for Input {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
             if self.1.is_empty() {
+                let _ = self.2.send(());
                 self.1 = self.0.recv().unwrap_or_default();
             }
             let count = self.1.len().min(buffer.len());
@@ -468,6 +469,8 @@ mod tests {
         input: Option<Sender<Vec<u8>>>,
         output: Receiver<Vec<u8>>,
         seen: Receiver<Seen>,
+        /// Once for every time the reader starts to wait for a line.
+        waits: Receiver<()>,
         closed: Receiver<()>,
         ended: Receiver<Result<()>>,
         stop: Receiver<Stop>,
@@ -483,12 +486,13 @@ mod tests {
             let (input, lines) = mpsc::channel();
             let (tx, output) = mpsc::channel();
             let (events, seen) = mpsc::channel();
+            let (wait, waits) = mpsc::channel();
             let (close, closed) = mpsc::channel();
             let (end, ended) = mpsc::channel();
             let (handle, stop) = mpsc::channel();
             std::thread::spawn(move || {
                 let result = run(
-                    Input(lines, Vec::new()),
+                    Input(lines, Vec::new(), wait),
                     Output(tx, Vec::new()),
                     Arc::new(System),
                     &["cancel"],
@@ -513,6 +517,7 @@ mod tests {
                 input: Some(input),
                 output,
                 seen,
+                waits,
                 closed,
                 ended,
                 stop,
@@ -770,7 +775,7 @@ mod tests {
         let (input, lines) = mpsc::channel();
         std::thread::spawn(move || {
             run::<Fake>(
-                Input(lines, Vec::new()),
+                Input(lines, Vec::new(), mpsc::channel().0),
                 Stuck(tx, blocked),
                 Arc::new(System),
                 &[],
@@ -797,6 +802,11 @@ mod tests {
         let client = Client::ready();
         client.send(1, json!({"do":"wait"}));
         assert!(matches!(client.seen(), Seen::Performed(..)));
+        // The hello, the call, and now nothing more. A reader that was not
+        // back at the pipe yet would see the stop and end by itself.
+        for _ in 0..3 {
+            client.waits.recv_timeout(LONG).unwrap();
+        }
         client.stop.recv_timeout(LONG).unwrap()();
         assert_eq!(client.seen(), Seen::Abandoned);
         assert_eq!(client.ended.recv_timeout(LONG), Ok(Ok(())));
