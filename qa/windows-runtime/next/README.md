@@ -1,0 +1,10 @@
+# Plans for the rest of the migration
+
+Working notes, not a description of the app. Each file says what is decided. Check it against the code first.
+
+1. [round-21.md](round-21.md): the behaviour that Python had and the native build lacks, by stream, with the decisions.
+   [parity.md](parity.md) is the audit behind it.
+2. [one-build.md](one-build.md): remove the code that can still start Python or C# on Windows.
+3. [optimize.md](optimize.md): make every metric better than in the original build of its phase. After the migration.
+
+[driver-decisions.md](driver-decisions.md) has the decisions P1 to P20 that the comments and reports about the Rust driver name.

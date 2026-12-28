@@ -1,11 +1,12 @@
 # Vayun (วายุน) · บันทึกส่งต่องาน 28 ธันวาคม 2026
 
-**สำหรับ Claude Cloud Agent** อ่าน [คู่มือทำต่อ](HANDOFF-NEXT.md) ก่อน
-มีลำดับงานที่เหลือของ Phase 1 และ Phase 2 กับวิธีส่งกลับมาตรวจบน Windows
-ขั้นตอน Claude Code CLI และ worktree ด้านล่างใช้เฉพาะตอนทำงานบนเครื่องเดิม
+**ทำต่อบน Windows** อ่าน [คู่มือทำต่อ](HANDOFF-NEXT.md) ก่อน มีคำสั่งเริ่มต้น ลำดับงาน
+การแบ่งงานกับคลาวด์ และเรื่องที่รอผู้ใช้ตัดสิน แผนของงานที่เหลืออยู่ใน
+[qa/windows-runtime/next](qa/windows-runtime/next/README.md)
 
-ทำงานบน [vayun/preview](https://github.com/jirawatp/Vayun/tree/vayun/preview) เท่านั้น
-เริ่มต่อจาก `627c3997` บนฐาน [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0)
+โค้ดล่าสุดอยู่ที่ [claude/awesome-albattani-1np5rz](https://github.com/jirawatp/Vayun/tree/claude/awesome-albattani-1np5rz)
+ซึ่งต่อจาก [vayun/preview](https://github.com/jirawatp/Vayun/tree/vayun/preview)
+งาน Vayun เริ่มจาก `627c3997` บนฐาน [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0)
 (`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
 ติดตั้งแอปเพื่อทดลองในเครื่องแล้ว ยังไม่มีการ merge เข้า main, เปิด PR หรือเผยแพร่ไฟล์ติดตั้ง
 
@@ -58,7 +59,9 @@
 ผู้ใช้กำหนดว่าหลังย้ายเสร็จในแต่ละเฟสต้องปรับประสิทธิภาพ และ **ทุกค่าต้องดีกว่าต้นเฟส** ไม่ใช่แค่ไม่แย่ลง
 กฎอยู่ใน [docs/performance.md](docs/performance.md#rust-migration-phase-comparisons) และชุดวัดบังคับใช้แล้ว
 
-สาขา `wave3/*` และ `wave4/*` อยู่ในคอนเทนเนอร์เท่านั้นจนกว่าจะรวมเข้าสาขาหลักของงาน
+รอบ 21 (ข้อ 1) และรีวิวของโหมดเห็นเฉพาะพิกเซล (ข้อ 2) กำลังทำบนคลาวด์ในสาขา `wave5/*` และ `wave3/elements`
+สาขาเหล่านี้อยู่ในคอนเทนเนอร์เท่านั้นจนกว่าจะรวมเข้าสาขาหลักของงาน แผนอยู่ใน
+[round-21.md](qa/windows-runtime/next/round-21.md)
 
 ## 28 ธันวาคม 2026 · รอบ 17 ร่างคำสั่งจากเสียงให้คนตรวจ
 
