@@ -415,14 +415,16 @@ fn driver_command(exe: &Path, dir: &Path) -> Command {
     command
         .current_dir(dir)
         .env_clear()
-        // The driver draws an extra topmost cursor over the observed window.
-        // Keep the real pointer and Vayun task UI visible. Never exempt any
-        // overlay from the foreground validator, including our own driver.
-        .env("COMPUTER_USE_POINTER", "0")
         .creation_flags(0x0800_0000)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    // The driver in C# draws an extra topmost cursor over the observed window.
+    // Keep the real pointer and Vayun task UI visible. Never exempt any
+    // overlay from the foreground validator, including our own driver. The
+    // Rust driver draws none and reads no setting.
+    #[cfg(not(feature = "native-runtime"))]
+    command.env("COMPUTER_USE_POINTER", "0");
     for key in [
         "SystemRoot",
         "SystemDrive",
@@ -1308,7 +1310,8 @@ mod tests {
     fn the_drivers_extra_cursor_cannot_cover_the_observed_window() {
         let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
         let setting = cmd.get_envs().find(|(key, _)| *key == "COMPUTER_USE_POINTER");
-        assert_eq!(setting.and_then(|(_, v)| v), Some(std::ffi::OsStr::new("0")));
+        let wanted = (!cfg!(feature = "native-runtime")).then_some(std::ffi::OsStr::new("0"));
+        assert_eq!(setting.and_then(|(_, v)| v), wanted);
     }
 
     #[test]

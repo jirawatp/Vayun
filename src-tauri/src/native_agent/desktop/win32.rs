@@ -44,8 +44,8 @@ use windows_sys::Win32::{
             GetAncestor, GetClassNameW, GetClipCursor, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos,
             GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
             IsIconic, IsWindowVisible, WindowFromPhysicalPoint, ES_PASSWORD, ES_READONLY, GA_ROOT, GUITHREADINFO,
-            GWL_STYLE, GW_HWNDPREV, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-            SM_YVIRTUALSCREEN,
+            GWL_STYLE, GW_HWNDPREV, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
+            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
         },
     },
 };
@@ -470,9 +470,19 @@ impl Motion {
         Ok(())
     }
 
+    /// The mouse button the driver may hold. A scroll holds none. Key states
+    /// name the physical button, and the Rust driver presses the one that
+    /// reaches the app as the main one.
+    fn held(&self, swapped: bool) -> Option<i32> {
+        (self.start != self.end).then_some(if swapped { 2 } else { 1 })
+    }
+
     pub(super) fn check_progress(&mut self, done: bool) -> Result<()> {
         let hwnd = self.hwnd as HWND;
         let mut pid = 0;
+        // SAFETY: a plain number. The driver in C# always presses the left one.
+        let swapped = cfg!(feature = "native-runtime") && unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
+        let ours = self.held(swapped);
         // SAFETY: the original HWND may cease to exist. Fail closed on
         // identity, geometry or focus loss, even if the pointer stayed put.
         unsafe {
@@ -481,10 +491,9 @@ impl Motion {
                 || pid != self.pid
                 || bounds(hwnd)? != self.rect
                 || desktop_bounds()? != self.screen
-                || [2, 4, 5, 6, 16, 17, 18, 91, 92]
+                || [1, 2, 4, 5, 6, 16, 17, 18, 91, 92]
                     .iter()
-                    .any(|k| GetAsyncKeyState(*k) < 0)
-                || (self.start == self.end && GetAsyncKeyState(1) < 0)
+                    .any(|k| Some(*k) != ours && GetAsyncKeyState(*k) < 0)
             {
                 return Err(BUSY);
             }
@@ -721,10 +730,13 @@ mod tests {
         assert!(path.observe(samples[2]).is_err());
         assert!(path.observe(path.initial).is_err());
         path.observe(path.end).unwrap();
+        // The person's own mouse button stays foreign, whichever it is.
+        assert_eq!([path.held(false), path.held(true)], [Some(1), Some(2)]);
         path.progress = None;
         path.end = path.start;
         assert_eq!(path.samples().count(), 1);
         path.observe(path.start).unwrap();
         assert!(path.observe([1, 0]).is_err());
+        assert_eq!([path.held(false), path.held(true)], [None; 2]);
     }
 }
