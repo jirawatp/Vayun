@@ -291,6 +291,14 @@ same time and turn limits. Only a final answer or a read proposal for
 that same application can follow it. Any later input needs a new approved
 read and the normal action review. No watch or click uses this path.
 
+The same opt-ins offer `locate` and `watch_and_click` as
+[tools in the middle of a task](local-model.md#the-tools-in-the-middle-of-a-task-in-the-native-windows-build),
+to the local visual bar and to a hosted model of the bar. The
+[session](../src-tauri/src/native_agent/session/locator/tool.rs) asks the same questions as for the command,
+keeps the planner and its clock waiting, and gives it the answer. A new
+approved read follows. The [loop](../src-tauri/src/native_agent/area.rs) of the area mode holds no window code,
+so each reason to end has a test with a scripted desktop.
+
 The separate [watch option](local-model.md#repeated-clicks-in-the-native-windows-build)
 binds a typed request or first-turn local proposal to one terminal task.
 Three confirmations cover local processing, capture and bounded input.
@@ -298,7 +306,7 @@ The [worker](../src-tauri/src/native_agent/session/locator/watch.rs) reuses
 one mouse-capable driver and one verified checkpoint for that task.
 An [image reference](../native/vision/src/watch.rs) keeps the approved
 control or region fixed. Each fresh proposal requires another unchanged
-capture before a click. This route is off by default. A model has no
+capture before a click. This route is off by default. In it a model has no
 authority to increase limits, supply a region or continue after approval.
 
 The native [implementation](../src-tauri/src/native_agent/locator.rs)
@@ -1372,8 +1380,7 @@ reads the shared memory of the region stream, with a 32 MiB limit per frame
 and a 128 MiB mapping limit. It can recycle one owned buffer between pulls in
 the same approved read. The [Rust writer](../src-tauri/src/desktop_driver/stream/)
 of the same layout is another mode of the app's own program,
-`--desktop-stream`. Nothing starts it yet: the area mode of `watch_and_click`
-will. While the window is moved, hidden or closed to captures, it publishes
+`--desktop-stream`. The area mode of `watch_and_click` starts it in the driver's job. While the window is moved, hidden or closed to captures, it publishes
 black pixels and says that the window left. The reader refuses those.
 The [64-bit Windows adapter](../src-tauri/src/native_agent/desktop/region/windows.rs)
 checks the helper handshake and reads a pinned read-only mapping.

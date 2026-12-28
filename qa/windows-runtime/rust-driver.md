@@ -14,7 +14,7 @@ MSVC, and Wine replaces every system service.
 | `computer-use-driver.exe` and its worker processes | `vayun.exe --desktop-driver` |
 | `computer-use-capture.exe` | A thread of the same process |
 | `computer-use-child-session.exe`, `Interop.NativeUIA.dll` | Nothing. The app never asked for them |
-| `vayun-screen-stream.exe` (region capture) | `vayun.exe --desktop-stream`. Nothing starts it yet |
+| `vayun-screen-stream.exe` (region capture) | `vayun.exe --desktop-stream`. The area mode of repeated clicks starts it after the person's yes |
 
 The reference is openJiuwen computer-use at
 `a42ba925ad758566959737faf4af3d5f4f3e957c`, folder `os_adapter/windows`,
@@ -129,6 +129,7 @@ because they move the real pointer.
 | Stop in a drag, in front | One press and one release, not at the end point, and no button left down |
 | Stop in a drag, covered | One press, no release, one request to drop it, and the window no longer holds the mouse |
 | Driver ended in a drag | The same, from the app |
+| Area mode | Four clicks on a block that jumps after each press, for one agreement: with pictures of the driver only, with the stream, and with a stream that cannot capture. The window got exactly these presses. Another title, place, app in front, pointer position, a stop and a missing block each end the run with their own reason. The stream ends with its owner and with the driver ([tests](../../src-tauri/src/native_agent/desktop/locator/area/tests.rs)) |
 | App ended | The driver ended too |
 
 After each stop the driver process was gone. The driver started no other
@@ -196,3 +197,7 @@ with the C# driver side by side. The Phase 2 gate stays open.
    security software objects to one unsigned program that captures and clicks.
 7. **The capture border.** Shown for a moment, never in the picture, gone
    after a stop.
+8. **The area mode.** The [click benchmark](../live/click_bench/README.md#in-the-windows-app)
+   from the bar: clicks a minute, the age of the pictures, the border of the
+   stream around the display, and one end each by mouse, key, Esc and another
+   app in front.

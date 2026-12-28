@@ -43,6 +43,10 @@ from a single foreground window. Vayun holds the reference appearance
 and text in memory to check each match. The final approval covers repeated
 reads and pointer input for the displayed scope, time and click limits.
 The optional region restricts the target. Matching still reads the window.
+With a region, the last question shows a picture of that area with the words read in it. The picture stays in memory
+and in that question. After your yes a second process of `vayun.exe` keeps the newest picture of the window's place on
+the screen in memory, for this run only. Vayun does not click while another window is over the area. That process writes
+no file, has no network and gets no key or setting. It ends with the run.
 The direct command runs locally. For a planner proposal the first text
 request goes to the selected local model server, including the user's app,
 target and limits. The planner receives no pixels or OCR from this run.
@@ -272,6 +276,12 @@ of the app and of the provider. Nothing is captured before that second yes.
   There is one such repeat for a request at most, and it counts toward the 40.
 - **Checked plans.** The model can propose a [checked plan](rust-migration.md#checked-plans-on-the-windows-bar)
   for the window it saw. The text and pixels that Vayun reads to check it stay on this PC.
+- **Answers of the local tools.** With the [opt-in](local-model.md#the-tools-in-the-middle-of-a-task-in-the-native-windows-build)
+  a model of the bar can propose the local search and repeated clicks. The search and its picture stay on this PC. What
+  the search found goes to the provider only after a question that shows the exact text: a point in the window,
+  a score and the words at that point. That nothing was found, how many clicks a run sent, how long
+  it took and why it ended go there without another question. They hold no words from the window, and the questions before
+  say so. The provider's own words for the target are repeated in the answer.
 - **When none goes.** Dry run, task policies and MCP Drive never use
   this. Pause, Stop, your own input, and a changed model, key or Private setting drop a picture
   that was not sent yet, and stop one that is on its way.
