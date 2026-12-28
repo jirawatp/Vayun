@@ -1,10 +1,14 @@
 // A desktop launcher may close its end of stderr while the overlay is still
 // running. std::eprintln! panics on a failed write, including in GUI callbacks.
 // Diagnostics are best effort and must never go to MCP's stdout.
+// Many carry an error, a path or an answer from outside, so each is scrubbed
+// here, as redact.py's scrub_stderr does for the bridge.
 macro_rules! diagnostic {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+        let text = format_args!($($arg)*).to_string();
+        let text = crate::mcp_native::scrub::credentials(&text);
+        let _ = writeln!(std::io::stderr().lock(), "{text}");
     }};
 }
 
@@ -52,6 +56,10 @@ mod native_voice;
 pub use native_voice::{realtime, transport as realtime_transport};
 pub mod notes;
 pub mod permissions;
+// Hosted task models use it. The recipes for cloud voice have no route yet.
+#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod picture;
 pub mod providers;
 pub mod remote;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]

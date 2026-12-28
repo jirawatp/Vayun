@@ -44,10 +44,21 @@ impl<F: Fn(String)> Engine<F> {
         if self.scrubber.text(model) != model {
             return None;
         }
+        if let Some(app) = &self.one_app {
+            // Such a question stays on this PC. No client form shows it.
+            let scope: String = if task.mode == "guide" {
+                "Up to two requests may include the goal, the app name and one short caption of its window. Ask before reading. Show up to 16 suggestions without sending input.".into()
+            } else {
+                format!("Up to {MAX_TURNS} requests may include the goal, the app name, {HISTORY} recent actions with typed text and short captions of its window. Each read and input needs separate approval.")
+            };
+            return Some(format!(
+                "Send this MCP task to {provider}/{model} on this PC and keep it to the selected Private app “{app}”? {scope} No images or OCR go to the model. The server may retain or forward data. The requesting MCP client receives step titles and the answer or summary."
+            ));
+        }
         let scope = if task.mode == "guide" {
-            "Up to two requests may include the goal and one short foreground window caption. Ask before reading. Show up to 16 suggestions without sending input."
+            "Up to two requests may include the goal and one short foreground window caption. Ask before reading. Show up to 16 suggestions without sending input.".into()
         } else {
-            "Up to 16 requests may include the goal, four recent actions with typed text and short foreground window captions. Each read and input needs separate approval."
+            format!("Up to {MAX_TURNS} requests may include the goal, {HISTORY} recent actions with typed text and short foreground window captions. Each read and input needs separate approval.")
         };
         Some(format!(
             "Send this MCP task to {provider}/{model} on this PC? {scope} No images or OCR go to the model. The server may retain or forward data. The requesting MCP client receives step titles and the answer or summary. Client forms can show proposed text before approval."
@@ -62,6 +73,7 @@ impl<F: Fn(String)> Engine<F> {
         let kind = msg["type"].as_str().unwrap_or_default();
         let allowed = match kind {
             "stop" | "pause" | "resume" => true,
+            "input_settings" => msg["background"] != true,
             "answer" => {
                 msg["dir"] == "command"
                     && msg["allow"].is_boolean()
@@ -89,6 +101,13 @@ impl<F: Fn(String)> Engine<F> {
     // image-only capture locally to establish a target, with no OCR. Only
     // its short scrubbed caption enters the conversation.
     pub(super) fn text_operation(&self, task: &Task, data: &Value) -> bool {
+        // Only the session can put a read behind a step that gets to its app.
+        if let Some(read) = data.get("then") {
+            return data["kind"].as_str().is_some_and(reach::free)
+                && data["app"] == read["app"]
+                && read["kind"] == READ
+                && self.text_operation(task, read);
+        }
         self.text_task(task)
             && matches!(task.route, Route::Model(_))
             && !task.paused

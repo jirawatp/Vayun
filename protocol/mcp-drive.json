@@ -32,7 +32,7 @@
     },
     {
       "name": "observe",
-      "description": "Read the outcome before using screen or app observations. Verify scope, focus and target.",
+      "description": "Read the outcome before using screen or app observations. Verify scope, focus and target. On Windows name the app. If it is behind other windows or not open, Vayun asks the user to bring it forward or open it by that name in Act mode. A note with several names means that none was chosen.",
       "inputSchema": {
         "properties": {
           "app": {

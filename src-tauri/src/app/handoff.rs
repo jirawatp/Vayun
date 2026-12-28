@@ -126,6 +126,13 @@ fn configured() -> Routing {
     )
 }
 
+fn with_hosted(route: Routing) -> bool {
+    matches!(
+        route,
+        Routing::Cloud | Routing::LocalAndCloud | Routing::LocalPreviewAndCloud
+    )
+}
+
 fn supported_profile(settings: &Settings) -> bool {
     !settings.private_mode
         && !settings.background_input
@@ -349,6 +356,7 @@ fn visual_launch(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsSt
 
 // The local bar has its own preview switch. An explicit Handoff preview
 // setting (including an opt-out) keeps the existing route for this mode.
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 fn handoff_dry_enabled(route: Routing, var: impl Fn(&str) -> Option<OsString>) -> bool {
     !matches!(route, Routing::LocalPreview | Routing::LocalPreviewAndCloud)
         && default_dry(route, var("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(), var)
@@ -439,22 +447,6 @@ fn visual_handoff(
 // context, including app notes, a previous turn or a second task identity.
 fn visual_request(command: &Value, pending_mode: Option<&str>, live_voice: bool) -> bool {
     pending_mode.is_none() && !live_voice && crate::native_agent::visual_start(command)
-}
-
-// Validate Core's language marker before checking either grammar. A recap
-// requires a fresh foreground Act selection. Agent and the worker still hold
-// the identity and completion evidence, never the page or its settings.
-fn cloud_bar_request(settings: &Settings, command: &Value, pending: Option<&str>) -> bool {
-    let Some(plain) = crate::native_agent::reply::request(settings.language, command) else {
-        return false;
-    };
-    match pending {
-        None => crate::native_agent::visual_start(&plain),
-        #[cfg(all(windows, feature = "native-runtime"))]
-        Some(line) => crate::native_agent::bar_follow_up(&plain, crate::agent::cloud_act_mode(line)),
-        #[cfg(not(all(windows, feature = "native-runtime")))]
-        Some(_) => false,
-    }
 }
 
 // A follow-up has no mode field. Only the immediately preceding set_mode
@@ -574,6 +566,9 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
     }
     let demo = fake || settings.model.is_demo();
     let preview = matches!(route, Routing::LocalPreview | Routing::LocalPreviewAndCloud);
+    if !demo && with_hosted(route) && hosted::chosen(settings) {
+        return hosted::handoff(dir, settings, command);
+    }
     if !demo && (route == Routing::Demo || (command["mode"] != "act" && !preview)) {
         return None;
     }
@@ -594,13 +589,6 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
         && crate::native_agent::supports_local(&launch)
     {
         return Some(launch);
-    }
-    if matches!(
-        route,
-        Routing::Cloud | Routing::LocalAndCloud | Routing::LocalPreviewAndCloud
-    ) {
-        launch.args.push("--cloud-handoff".into());
-        return crate::native_agent::supports_cloud(&launch).then_some(launch);
     }
     None
 }
@@ -755,6 +743,7 @@ fn bar_worker(
 }
 
 // Only Demo shares microphone normalization with authenticated Handoff.
+#[cfg(not(all(windows, feature = "native-runtime")))]
 fn overlay_settings(core: &Core, fake: bool) -> Settings {
     let settings = core.store.load();
     if fake || settings.model.is_demo() {
@@ -767,6 +756,7 @@ fn overlay_settings(core: &Core, fake: bool) -> Settings {
 // The previously deferred profiles ran the same timed Python script on
 // either side of the bar. Keep its prompts and hold times for both routes.
 // The ordinary native Handoff still uses its own immediate script.
+#[cfg(not(all(windows, feature = "native-runtime")))]
 fn saved_demo(settings: &Settings, fake: bool, core: &Core) -> Option<Settings> {
     super::inactive_demo_profile(settings, fake, std::env::var_os("VAYUN_TASK_POLICY").is_some(), || {
         core.agent.duplex.requested_or_active()
@@ -799,66 +789,72 @@ fn an_unrecognized_agent_cannot_claim_default_or_classic_tasks() {
     assert!(!standard_agent(Some(OsStr::new(" classic "))));
 }
 
+/// Without the bridge nothing takes over a request that a selector turns down,
+/// so each one gets a worker of this process or the reason why there is none.
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(super) fn locator_launch(
-    dir: &Path,
-    settings: &Settings,
-    command: &Value,
-    pending: Option<&str>,
-    live: bool,
-) -> Option<Invocation> {
-    if configured() == Routing::Legacy
-        || !standard_agent(std::env::var_os("VAYUN_AGENT").as_deref())
-        || settings.mode != crate::settings::OverlayMode::Act
-        || !visual_request(command, pending, live)
-        || !crate::native_agent::locator::requested(command)
-    {
-        return None;
+pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
+    fn choose(
+        app: &AppHandle,
+        command: &Value,
+        pending: Option<&str>,
+        pick: impl FnOnce(&route::Ask<'_>) -> crate::agent::Route,
+    ) -> crate::agent::Route {
+        pick(&route::Ask {
+            dir: &bridge_dir(app.path().resource_dir().ok()),
+            saved: &app.state::<Core>().store.load(),
+            command,
+            pending,
+            fake: demo_from_env(),
+            var: &|name| std::env::var_os(name),
+        })
     }
-    // No model server or saved language is used. Keep every other
-    // foreground visual profile check, including input interruption.
-    let mut profile = settings.clone();
-    profile.language = Default::default();
-    let mut launch = visual_launch(dir, &profile, demo_from_env(), visual_flag().as_deref())?;
-    if crate::native_agent::locator::click_requested(command) {
-        launch.args.push(crate::native_agent::locator::CLICK.into());
-    } else if crate::native_agent::locator::watch_requested(command) {
-        launch.args.push(crate::native_agent::locator::WATCH.into());
-    }
-    Some(launch)
+    let (notes, bar, remote, steps) = (app.clone(), app.clone(), app.clone(), app.clone());
+    let used = std::sync::atomic::AtomicBool::new(false);
+    agent
+        .with_note_policy(move |approved| {
+            notes
+                .try_state::<Core>()
+                .is_some_and(|core| core.notes.load().is_ok_and(|saved| saved.permits(approved)))
+        })
+        .with_overlay_route(move |command, pending| {
+            let launch = choose(&bar, command, pending, route::bar)?;
+            // A task policy covers one task for as long as the app runs.
+            if route::single_use(&launch) && used.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                return Err(refusal::POLICY_USED);
+            }
+            Ok(launch)
+        })
+        .with_handoff_route(move |command| choose(&remote, command, None, route::handoff))
+        .with_drive_route(move |call| choose(&steps, &Value::Null, None, |ask| route::drive(ask, call)))
 }
 
+/// Whether the background worker gets this bar request. It takes no saved
+/// notes, so none may be added.
+pub(super) fn background_request(saved: &Settings, line: &str) -> bool {
+    use crate::settings::OverlayMode;
+    let command = serde_json::from_str::<Value>(line).unwrap_or_default();
+    command["type"] == "start"
+        && (command["background"] == true
+            || saved.mode == OverlayMode::Background
+            || (saved.background_input && command["mode"] == "act"))
+}
+
+/// Why a picture search cannot run, before the request gets anything else.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn locator_refusal(dir: &Path, saved: &Settings, command: &Value) -> Option<&'static str> {
+    route::locate(&route::Ask {
+        dir,
+        saved,
+        command,
+        pending: None,
+        fake: demo_from_env(),
+        var: &|name| std::env::var_os(name),
+    })
+    .err()
+}
+
+#[cfg(not(all(windows, feature = "native-runtime")))]
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
-    #[cfg(all(windows, feature = "native-runtime"))]
-    {
-        use crate::native_agent::classic::{choice, Choice};
-        // Select before policy, preview and remote planner admission. The
-        // isolated build cannot spawn a generic worker on a refusal.
-        match choice(std::env::var_os("VAYUN_AGENT").as_deref()) {
-            Choice::Classic => return classic_bar::attach(agent, app),
-            Choice::Invalid => return agent.with_handoff(|_| None).with_overlay(|_, _| None),
-            Choice::Standard => {}
-        }
-    }
-    #[cfg(all(windows, feature = "native-runtime"))]
-    if let Some(raw) = std::env::var_os("VAYUN_TASK_POLICY") {
-        let overlay = app.clone();
-        let claimed = std::sync::atomic::AtomicBool::new(false);
-        return agent.with_overlay(move |request, pending| {
-            if pending.is_some() || demo_from_env() || std::env::var_os("VAYUN_NATIVE_AGENT").is_some()
-                || !super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
-            {
-                return None;
-            }
-            let core = overlay.state::<Core>();
-            if core.agent.duplex.requested_or_active() {
-                return None;
-            }
-            let dir = bridge_dir(overlay.path().resource_dir().ok());
-            let launch = crate::native_agent::policy_image::launch(&dir, &raw, &core.store.load(), request)?;
-            (!claimed.swap(true, std::sync::atomic::Ordering::AcqRel)).then_some(launch)
-        });
-    }
     let route = configured();
     if route == Routing::Legacy {
         return agent;
@@ -873,25 +869,11 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     let dry = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
     let visual = visual_flag();
-    let native_default = cfg!(all(windows, feature = "native-runtime")) && dry;
     let visual_configured = std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_some();
     let agent = agent.with_overlay(move |command, pending_mode| {
         let fake = demo_from_env();
         let core = overlay.state::<Core>();
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if command["type"] == "set_live_voice" {
-            if !standard_agent(std::env::var_os("VAYUN_AGENT").as_deref()) || pending_mode.is_some() {
-                return None;
-            }
-            let dir = bridge_dir(overlay.path().resource_dir().ok());
-            return crate::native_voice::bar::select(&dir, &core.store.load(), command, fake);
-        }
         let settings = overlay_settings(&core, fake);
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if crate::native_agent::locator::marked(command) {
-            let dir = bridge_dir(overlay.path().resource_dir().ok());
-            return locator_launch(&dir, &settings, command, pending_mode, core.agent.duplex.requested_or_active());
-        }
         if let Some(profile) = saved_demo(&settings, fake, &core) {
             return ui_demo(&profile, fake, command, pending_mode);
         }
@@ -899,47 +881,13 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             if !dry && preview.is_none() && visual.is_none() {
                 return None;
             }
-            if dry && visual.is_some() && settings.private_mode
-                && cfg!(all(windows, feature = "native-runtime"))
-                && std::env::var_os("VAYUN_PRIVATE_VISUAL_AGENT").is_some_and(|v| v == "1")
-            {
-                let dir = bridge_dir(overlay.path().resource_dir().ok());
-                return private_bar::select(
-                    &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
-                );
-            }
-            if dry && visual.is_some() && settings.background_input && super::directed_background_enabled() {
-                let dir = bridge_dir(overlay.path().resource_dir().ok());
-                return background_bar::select(
-                    &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
-                );
-            }
-            if dry && !native_default {
+            if dry {
                 if let Some(mode) = requested_mode(command, pending_mode) {
                     let live = core.agent.duplex.requested_or_active();
                     if native_bar::default_mode(&settings, &mode, fake, live, visual_configured) {
                         let dir = bridge_dir(overlay.path().resource_dir().ok());
                         return native_bar::select(&dir, settings, command, pending_mode, &mode, fake, live);
                     }
-                }
-            }
-            if native_default {
-                let mode = requested_mode(command, pending_mode)?;
-                if native_text_mode(&mode, visual_configured) {
-                    let dir = bridge_dir(overlay.path().resource_dir().ok());
-                    #[cfg(all(windows, feature = "native-runtime"))]
-                    if settings.brain().is_some() {
-                        return realtime_bar::select(
-                            &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
-                        );
-                    }
-                    if let Some(launch) = cloud_bar::select(
-                        &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
-                    ) {
-                        return Some(launch);
-                    }
-                    return native_bar::select(&dir, settings, command, pending_mode, &mode,
-                        fake, core.agent.duplex.requested_or_active());
                 }
             }
             bar_selection(
@@ -963,10 +911,6 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let visual_remote = std::env::var_os("VAYUN_NATIVE_HANDOFF_VISUAL").is_some_and(|v| v == "1")
         && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref());
     agent.with_handoff(move |command| {
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if crate::native_agent::locator::marked(command) {
-            return None;
-        }
         let fake = demo_from_env();
         let core = handle.state::<Core>();
         let settings = overlay_settings(&core, fake);
@@ -982,48 +926,38 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             if let Some(launch) = text::handoff(&dir, &settings, command, text_remote, live) {
                 return Some(launch);
             }
-            let background = if settings.background_input && super::directed_background_enabled() {
-                std::env::var_os("VAYUN_NATIVE_HANDOFF_BACKGROUND")
-            } else {
-                None
-            };
-            if let Some(mut launch) = visual_handoff(
-                &dir, &settings, route, command, visual_remote, live, background.as_deref(),
-            ) {
-                if settings.background_input {
-                    return Some(launch);
-                }
-                // Only this claimed, opted-in local Act request can use
-                // checked plans. Keep the base visual selector unchanged.
-                if cfg!(all(windows, feature = "native-runtime")) {
-                    launch.args.push(crate::native_agent::HANDOFF_PLAN.into());
-                }
+            if let Some(launch) = visual_handoff(&dir, &settings, route, command, visual_remote, live, None) {
                 return Some(launch);
             }
         }
-        let route = if cfg!(all(windows, feature = "native-runtime"))
-            && dry_remote && command["mode"] == "guide" && route == Routing::Local {
-            Routing::LocalPreview
-        } else {
-            route
-        };
         select(&dir, &settings, fake, route, command)
     })
 }
 
+#[cfg(all(windows, feature = "native-runtime"))]
 mod background_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod classic_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
 mod cloud_bar;
+mod hosted;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod realtime_bar;
 mod native_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) mod refusal;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod route;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod sight;
 mod text;
+#[cfg(all(windows, feature = "native-runtime"))]
 mod private_bar;
 
-// An explicit visual Act setting must never disable caption-only Guide.
-fn native_text_mode(mode: &str, visual_configured: bool) -> bool {
-    mode == "guide" || (mode == "act" && !visual_configured)
+// A model that gets pictures for Act must never lose caption-only Guide.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+fn native_text_mode(mode: &str, pictures: bool) -> bool {
+    mode == "guide" || (mode == "act" && !pictures)
 }
 
 fn requested_mode(command: &Value, pending: Option<&str>) -> Option<String> {
@@ -1289,8 +1223,11 @@ mod tests {
             "text":"Check Mail","ui":["confirm_picture"]});
         let worker = dry_bar(&settings, &request, None, None, false).unwrap();
         request["notes"] = json!({"Mail":["Use short titles"]});
-        assert_eq!(dry_bar(&settings, &request, None, None, false), Some(worker));
+        assert_eq!(dry_bar(&settings, &request, None, None, false).as_ref(), Some(&worker));
+        // The app in front may only come with the notes. Neither reaches the worker's arguments.
         request["front_app"] = json!("Mail");
+        assert_eq!(dry_bar(&settings, &request, None, None, false), Some(worker));
+        request.as_object_mut().unwrap().remove("notes");
         assert!(dry_bar(&settings, &request, None, None, false).is_none());
     }
 
@@ -1779,9 +1716,12 @@ mod tests {
                 "text":"Read Mail","ui":["confirm_picture"],"notes":{"Mail":["Use short titles"]}});
             let launch = choose(settings.clone(), &msg).unwrap();
             msg["text"] = json!("Read Calendar");
-            assert_eq!(choose(settings.clone(), &msg), Some(launch));
+            assert_eq!(choose(settings.clone(), &msg).as_ref(), Some(&launch));
             msg["front_app"] = json!("Mail");
-            assert!(choose(settings.clone(), &msg).is_none());
+            assert_eq!(choose(settings.clone(), &msg), Some(launch));
+            let mut alone = msg.clone();
+            alone.as_object_mut().unwrap().remove("notes");
+            assert!(choose(settings.clone(), &alone).is_none());
             msg.as_object_mut().unwrap().remove("front_app");
             settings.private_mode = true;
             assert!(choose(settings, &msg).is_none());
@@ -2424,14 +2364,17 @@ mod tests {
         assert!(matches!(with_preview(routing(None), on), Routing::Demo));
         assert!(matches!(with_preview(routing(on), None), Routing::Local));
         let route = with_preview(routing(on), on);
-        for on in [route, with_cloud(route, Some("1".as_ref()))] {
+        for (on, cloud) in [(route, false), (with_cloud(route, Some("1".as_ref())), true)] {
             for mode in ["dry", "guide"] {
                 let mut local = example("ollama/example");
                 let cmd = start(mode);
                 let launch = select(dir, &local, false, on, &cmd).unwrap();
                 assert!(launch.args.iter().any(|s| s == "--local-preview"));
                 assert!(!launch.args.iter().any(|s| s == "--cloud-handoff"));
-                assert!(select(dir, &example("openai/example"), false, on, &cmd).is_none());
+                // A hosted model never gets the local preview worker. Its own needs its own consent.
+                let hosted = select(dir, &example("openai/example"), false, on, &cmd);
+                assert_eq!(hosted.is_some(), cloud);
+                assert!(hosted.is_none_or(|it| it.args[1] == "--cloud-handoff"));
                 local.private_mode = true;
                 assert!(select(dir, &local, false, on, &cmd).is_none());
             }
@@ -2492,7 +2435,14 @@ mod tests {
                 assert!(crate::native_agent::supports_cloud(&launch));
                 assert!(!crate::native_agent::supports_local(&launch));
                 for mode in ["guide", "dry"] {
-                    assert!(select(dir, &s, false, route, &start(mode)).is_none());
+                    let shown = select(dir, &s, false, route, &start(mode)).unwrap();
+                    assert_eq!(shown.args, ["--native-agent", "--cloud-handoff", &format!("--hosted-{mode}")]);
+                    assert_eq!(shown.env, s.model.env());
+                    let unguarded = Settings {
+                        pause_on_input: false,
+                        ..s.clone()
+                    };
+                    assert!(select(dir, &unguarded, false, route, &start(mode)).is_none());
                 }
                 let mut private = s.clone();
                 private.private_mode = true;
@@ -2502,8 +2452,13 @@ mod tests {
             }
         }
         let mut custom = example("custom/offline-check");
+        // A server of the person's own is asked about by its host. It never gets a provider's key.
         custom.custom_address = Some("https://api.openai.com/v1".into());
-        assert!(select(dir, &custom, false, both, &start("act")).is_none());
+        let own = select(dir, &custom, false, both, &start("act")).unwrap();
+        assert_eq!(own.args, ["--native-agent", "--cloud-handoff"]);
+        assert_eq!(own.env[0].1, "custom");
+        assert_eq!(own.env[2], ("VAYUN_API_BASE".into(), "https://api.openai.com/v1".into()));
+        assert!(select(dir, &custom, false, Routing::Local, &start("act")).is_none());
     }
 
     #[test]

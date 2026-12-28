@@ -33,7 +33,7 @@ impl TextTurn {
         if !cfg!(all(windows, feature = "native-drive")) || !matches!(worker, Worker::UiLocal(_)) {
             return Self::Other;
         }
-        match config.args.get(1).map(String::as_str) {
+        match super::profile(config).args.get(1).map(String::as_str) {
             Some("--local-act") => Self::Bar("act"),
             // An explicit Dry preview shares this worker and keeps its rules.
             Some("--local-preview") if mode != "dry" => Self::Bar("guide"),

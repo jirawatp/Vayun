@@ -148,6 +148,15 @@ mod tests {
     }
 
     #[test]
+    fn a_covered_window_is_never_a_picture_for_the_decision_model() {
+        let tree = format!("Window 0, App: \"Notes\"; Visual: {}", "0".repeat(64));
+        let note = "Background window of \"Notes\", 1x1 px. Use window pixels.";
+        for header in [note.to_owned(), format!("{tree}\n{note}")] {
+            assert!(fingerprint(&reply(&header, ""), "Notes", 0).is_none());
+        }
+    }
+
+    #[test]
     fn rejects_ambiguous_or_unusable_windows() {
         for (key, value) in [
             ("is_error", json!(true)),

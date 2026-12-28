@@ -2,7 +2,7 @@
 //! from a field on a command. A follow-up must match this worker's last
 //! completed turn. The proof carries no prior permission or observation.
 use super::{Engine, Invocation, Value};
-use crate::native_agent;
+use crate::native_agent::{self, hosted};
 
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) struct Completion([u8; 32]);
@@ -12,12 +12,16 @@ impl Completion {
     // Retain a single digest rather than a second copy of the conversation.
     // Lengths make boundaries unambiguous, even for multiline summaries.
     fn new(launch: &Invocation, task: &str, request: &str, summary: &str) -> Option<Self> {
-        let (provider, model) = native_agent::hosted_follow_up_model(launch)?;
+        native_agent::hosted_follow_up_model(launch)?;
         let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-        for part in [provider, model, task, request, summary] {
+        let mut add = |part: &str| {
             hash.update(&(part.len() as u64).to_be_bytes());
             hash.update(part.as_bytes());
-        }
+        };
+        // The mode is among the arguments. The address of a custom server is among the values.
+        launch.args.iter().for_each(|part| add(part));
+        launch.env.iter().for_each(|(_, part)| add(part));
+        [task, request, summary].into_iter().for_each(add);
         Some(Self(hash.finish().as_ref().try_into().ok()?))
     }
 
@@ -44,7 +48,10 @@ pub(in crate::native_agent) fn admitted(
         .args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--cloud-bar" | "--realtime-bar"));
-    let handoff = launch.args.iter().any(|arg| arg == "--cloud-handoff");
+    let handoff = launch
+        .args
+        .iter()
+        .any(|arg| arg == "--cloud-handoff" || arg == hosted::REALTIME_HANDOFF);
     if !bar && !handoff {
         return true;
     }
@@ -59,7 +66,7 @@ impl<F: Fn(String)> Engine<F> {
             .any(|flag| matches!(flag.as_str(), "--cloud-bar" | "--realtime-bar"))
     }
 
-    fn direct_hosted(&self) -> bool {
+    pub(super) fn direct_hosted(&self) -> bool {
         self.cloud.is_some()
             && self.local_bar.is_some()
             && !self.dry_handoff
@@ -69,18 +76,42 @@ impl<F: Fn(String)> Engine<F> {
             && !self.fake
             && !self.private
             && self.captures.is_none()
-            && native_agent::hosted_follow_up_model(&self.invocation)
-                .is_some_and(|(provider, model)| self.cloud == Some(provider) && self.scrubber.text(model) == model)
+            && native_agent::hosted_follow_up_model(&self.invocation).is_some_and(|(id, _)| self.cloud == Some(id))
+            && self.recipient().is_some()
     }
 
-    pub(super) fn valid_cloud_bar_start(&self, command: &Value, hosted: bool) -> bool {
-        if !self.cloud_bar() {
-            return self.local_bar.is_none() || !self.invocation.args.iter().any(|flag| flag == "--cloud-handoff");
+    pub(super) fn valid_cloud_bar_start(&self, command: &Value, mode: &str, hosted: bool) -> bool {
+        let Some(worker) = self.hosted_worker() else {
+            // A misplaced marker is refused, never ignored.
+            return !self.invocation.args.iter().any(|flag| {
+                matches!(
+                    flag.as_str(),
+                    "--cloud-bar"
+                        | "--realtime-bar"
+                        | "--cloud-handoff"
+                        | hosted::REALTIME_HANDOFF
+                        | hosted::GUIDE
+                        | hosted::DRY
+                        | hosted::PICTURES
+                )
+            });
+        };
+        if worker.mode.name() != mode {
+            return false;
+        }
+        if worker.origin.remote() {
+            // Agent removed the person's notes and the app in front. None of them may arrive another way.
+            return self.cloud.is_some()
+                && self.local_bar.is_none()
+                && command["type"] == "start"
+                && ["notes", "front_app", "language", "previous_request", "previous_summary"]
+                    .iter()
+                    .all(|key| command.get(key).is_none());
         }
         // Neither path resolves a credential. Check the entire command
         // after consuming the bar's verified language marker.
         self.direct_hosted()
-            && (native_agent::visual_start(command) || (hosted && super::follow_up::fields(command).is_some()))
+            && (native_agent::overlay_start(command, mode) || (hosted && super::follow_up::fields(command).is_some()))
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -88,7 +119,10 @@ impl<F: Fn(String)> Engine<F> {
         let super::Route::Model(planner) = &task.route else {
             return None;
         };
-        if task.mode != "act" || task.paused || task.waiting.is_some() || !self.direct_hosted() {
+        let same = self
+            .hosted_worker()
+            .is_some_and(|worker| worker.mode.name() == task.mode);
+        if !same || task.paused || task.waiting.is_some() || !self.direct_hosted() {
             return None;
         }
         Completion::new(&self.invocation, &task.id, planner.completed_request(), summary)
@@ -96,17 +130,22 @@ impl<F: Fn(String)> Engine<F> {
 
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) fn awaiting_hosted_follow_up(&self, msg: &Value) -> bool {
-        // The only allowed sequence is done -> set_mode(act) -> follow_up.
+        // The only allowed sequence is done -> set_mode(this worker's) -> follow_up.
         // Settings, a stop, another mode or an intervening command revoke it.
+        let Some(worker) = self.hosted_worker() else {
+            return false;
+        };
         if self.task.is_some() || msg["dir"] != "command" {
             return false;
         }
         if self.follow_mode {
-            return msg["type"] == "follow_up" && self.mode == "act";
+            return msg["type"] == "follow_up" && self.mode == worker.mode.name();
         }
         msg["type"] == "set_mode"
-            && msg["mode"] == "act"
-            && msg.get("background").is_none_or(|v| v == false)
+            && msg["mode"] == worker.mode.name()
+            && msg
+                .get("background")
+                .is_none_or(|v| v == false || (v == true && worker.background.is_some()))
             && msg.as_object().is_some_and(|fields| {
                 fields
                     .keys()
@@ -128,18 +167,6 @@ impl<F: Fn(String)> Engine<F> {
             let _ = command;
             false
         }
-    }
-
-    pub(super) fn hosted_recap_question(&self) -> Option<String> {
-        if !self.direct_hosted() {
-            return None;
-        }
-        let (provider, model) = native_agent::hosted_follow_up_model(&self.invocation)?;
-        Some(format!(
-            "Send this follow-up, the previous request and summary over the network to {provider}/{model}? \
-             Up to 16 paid requests may also share the last four actions (including typed text) and short app captions. \
-             No screenshots or OCR. Each desktop action needs separate approval."
-        ))
     }
 }
 
@@ -185,16 +212,29 @@ mod tests {
     #[cfg(all(windows, feature = "native-runtime"))]
     #[test]
     fn realtime_bar_rechecks_approval_and_rejects_every_nonlocal_origin() {
-        let mut worker = launch();
-        worker.args[1] = "--realtime-bar".into();
-        worker.env[0].1 = crate::brain::Brain::QwenOmni.id().into();
-        worker.env[1].1 = crate::realtime::brain::QWEN_MODEL.into();
-        assert!(admitted(&worker, true, false, false));
-        assert!(!admitted(&worker, false, false, false));
-        assert!(!admitted(&worker, true, true, false));
-        assert!(!admitted(&worker, true, false, true));
-        let name = format!("{}/{}", worker.env[0].1, worker.env[1].1);
-        refusal(worker, &name);
+        use crate::brain::Brain;
+        for (brain, name) in [
+            (Brain::QwenOmni, "qwen-omni/qwen3.8-omni-flash-realtime"),
+            (Brain::GeminiLive, "gemini-live/gemini-4-live at Google"),
+        ] {
+            let mut worker = launch();
+            worker.args[1] = "--realtime-bar".into();
+            worker.env[0].1 = brain.id().into();
+            worker.env[1].1 = native_agent::hosted::brain_model(brain).into();
+            assert!(admitted(&worker, true, false, false));
+            assert!(!admitted(&worker, false, false, false));
+            assert!(!admitted(&worker, true, true, false));
+            assert!(!admitted(&worker, true, false, true));
+            // A brain never runs under the name of the other one's model.
+            let mut swapped = worker.clone();
+            swapped.env[1].1 = native_agent::hosted::brain_model(match brain {
+                Brain::QwenOmni => Brain::GeminiLive,
+                Brain::GeminiLive => Brain::QwenOmni,
+            })
+            .into();
+            assert!(!admitted(&swapped, true, false, false));
+            refusal(worker, name);
+        }
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -214,9 +254,10 @@ mod tests {
             json!({"dir":"command","type":"start","task":"t","mode":"act","text":"inspect A","ui":["confirm_picture"]});
         engine.accept(request.clone(), &cancelled);
         assert_eq!(last()["type"], "failed");
-        engine.local_bar = Some(Arc::new(|_| panic!("no cloud notes")));
+        engine.local_bar = Some(Arc::new(|_| panic!("no notes before approval")));
         for (field, value) in [
-            ("notes", json!({"A":["private note"]})),
+            ("notes", json!({"A":["private\nnote"]})),
+            ("front_app", json!("A")),
             ("language", json!("th")),
             ("type", json!("drive")),
             ("type", json!("follow_up")),
@@ -238,7 +279,8 @@ mod tests {
         assert_eq!(prompt["type"], "confirm");
         assert!(prompt["id"].as_str().unwrap().starts_with("native-private-"));
         let question = prompt["question"].as_str().unwrap();
-        for part in [model_name, "16 paid requests", "typed text", "No screenshots or OCR"] {
+        let requests = format!("{} paid requests", super::super::MAX_TURNS);
+        for part in [model_name, &requests, "typed text", "No screenshots or OCR"] {
             assert!(question.contains(part));
         }
         let decline = json!({"dir":"command","type":"answer","task":"t","id":prompt["id"],"allow":false});
@@ -247,7 +289,20 @@ mod tests {
         engine.accept(request, &cancelled);
         assert_eq!(last()["type"], "confirm");
         assert_ne!(last()["id"], prompt["id"]);
+        // The switches change no destination. The question goes, and the task
+        // waits for Resume, which asks again.
+        let open = last();
         engine.accept(json!({"type":"input_settings","pause_on_input":false}), &cancelled);
+        let stale = json!({"dir":"command","type":"answer","task":"t","id":open["id"],"allow":true});
+        engine.accept(stale.clone(), &cancelled);
+        assert!(events.borrow().iter().any(|event| event["type"] == "paused"));
+        assert!(engine.task.as_ref().unwrap().paused);
+        engine.accept(json!({"type":"resume","task":"t"}), &cancelled);
+        assert_eq!(last()["type"], "confirm");
+        assert!(last()["id"] != open["id"] && last()["question"].as_str().unwrap().contains(model_name));
+        engine.accept(stale, &cancelled);
+        assert_eq!(last()["type"], "confirm");
+        engine.accept(json!({"type":"private_mode","on":true}), &cancelled);
         assert_eq!(last()["type"], "failed");
         assert!(engine.task.is_none() && engine.desktop.is_none());
     }

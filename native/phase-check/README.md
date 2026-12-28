@@ -43,9 +43,11 @@ unexpected process tree or leftover process invalidates the comparison.
 Times use milliseconds, median and nearest-rank p95. Process-tree counters
 use the median and maximum across rounds. The report includes all differences
 with no allowance to offset a regression in one operation by a gain in another.
+A value has to be better than before. `no gain` marks one that stayed the same,
+unless it is a counter at zero.
 
 Exit 0 means the requested check succeeded. Exit 1 indicates at least one
-regression. Exit 2 means the input cannot be compared. No outcome authorizes
+regression or value without a gain. Exit 2 means the input cannot be compared. No outcome authorizes
 installation. Read the [full phase requirements](../../docs/performance.md#rust-migration-phase-comparisons)
 for the missing workloads and release checks. The original and completed
 builds for Phases 2 and 3 will be different pairs.

@@ -120,20 +120,22 @@ In this package the following restrictions apply.
 - A rejected request stops in Rust. The application cannot spawn a Python
   task worker, follow `VAYUN_BRIDGE_DIR` or select the checkout driver.
   Missing or modified Windows driver files fail verification.
-- The local bar can offer text-only foreground Act, Guide preview and Dry.
-  Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
+- The local bar offers foreground Act, Guide preview and Dry. [Selection](#choosing-a-worker-in-the-isolated-build)
+  reads the saved settings and says why a task has no worker. Act gets
+  pictures when the local model is known to accept images. Each read and
   input has a separate confirmation. Local Guide can display up to 16
-  suggestions after one approved caption. It cannot send input.
+  suggestions after one approved caption, and circle the next control after
+  a separate question. It cannot send input.
   The experimental cloud Handoff flag remains off by default.
-  The [Private visual and Classic options](#private-visual-tasks-and-classic-on-windows)
-  also require a fresh local request. Their restrictions are independent.
+  [Private tasks](#private-visual-tasks-and-classic-on-windows) follow the
+  saved Private mode. Classic still needs its own variable and a fresh request.
 - Fresh typed foreground Act requests can use the selected built-in cloud
   task provider with separate local consent. The Decision Model key is
   independent. Cloud Handoff remains experimental.
 - A saved background preference permits reads over an otherwise eligible
   silent MCP connection. `VAYUN_NATIVE_BACKGROUND_READ=0` disables that
-  route. [Directed input](#directed-background-input-on-windows) requires
-  an independent opt-in.
+  route. [Directed input](#directed-background-input-on-windows) follows
+  the same preference and can be taken out part by part.
 - A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to one approved
   foreground image and one text reply. It must match the selected Private app
   and the selected keyless local server. A tree, additional action, unrelated
@@ -159,6 +161,92 @@ specific uses. General agent
 tools, alternate provider combinations, realtime voice and live planning,
 multi-step GUI-Actor tools, installed-client compatibility and clean-VM
 qualification remain part of the Phase 1 exit gate.
+
+### Choosing a worker in the isolated build
+
+[One module](../src-tauri/src/app/handoff/route.rs) picks the worker for each
+bar task, MCP Drive and MCP Handoff from the saved settings and the request.
+It never replaces the requested mode. A task without a worker ends as failed
+with one of [these reasons](../src-tauri/src/app/handoff/refusal.rs) and the
+note "nothing changed". The reason names the setting, model or variable in the
+way. Nothing is sent, no worker is stopped and Cloud voice stays on.
+
+- **Provider first.** The saved task model decides between a local server, a
+  hosted service, a Custom server, Qwen Omni and Streaming. A picture setting
+  cannot change that.
+- **Pictures.** A local model gets pictures for Act when its name is on a
+  [short list](../src-tauri/src/app/handoff/sight.rs) of models that accept images. For other
+  names set `VAYUN_LOCAL_VISUAL_AGENT=1`, or `0` for captions only.
+  `VAYUN_NATIVE_HANDOFF_VISUAL` does the same for MCP Handoff. A hosted or Custom model, Qwen Omni
+  and Streaming get pictures for Act and Guide, as in Python, unless `VAYUN_HOSTED_PICTURES` is
+  set to something else than `1`. See
+  [pictures for hosted models](#pictures-for-hosted-models-on-windows).
+- **Voice settings.** A saved voice, microphone, spoken approval or early start
+  has no say while no conversation is on. If one is on, a bar task or MCP Drive
+  that has a worker ends it first and then runs. An MCP Handoff to a local
+  model is refused until you turn voice off. A new key for the voice in use,
+  another voice source, another reply language and a change to Demo also end it.
+- **Saved mode.** The mode of the request counts, not the saved one.
+- **Private mode.** Act, Guide and Dry run keep to the picked app, with a local or a hosted
+  model. Without pictures Act and Guide share captions of that app only. The next request can
+  continue the last one after a new question. MCP Drive and MCP Handoff keep to
+  the same app. A Handoff to a local model in Act or Guide uses captions, except in a
+  background window, and its questions appear only on this computer. No realtime task model
+  runs here: the saved chat model does. See
+  [one app for every worker](#one-picked-app-for-every-worker).
+- **Send input directly to controls.** With this setting an Act task always uses
+  the [background worker](#directed-background-input-on-windows), so it never
+  takes the real mouse or keyboard. Local, hosted and realtime task models can plan it. A model
+  [without pictures](#background-work-without-pictures) gets a refusal.
+  Background mode uses this worker with or without the setting.
+- **Pause on input.** Switched off, the worker gets `--no-pause-on-input` and
+  is otherwise the same. A task policy keeps the pause on.
+- **Demo.** It plays with any other settings, and still sends nothing.
+
+These variables of the desktop process turn a route off with `0` or any other
+value than `1`: `VAYUN_PRIVATE_VISUAL_AGENT`, `VAYUN_NATIVE_BACKGROUND_INPUT`,
+`VAYUN_NATIVE_HANDOFF`, `VAYUN_NATIVE_CLOUD_HANDOFF`, `VAYUN_NATIVE_DEMO_DRIVE`
+and `VAYUN_NATIVE_DRIVE`. `VAYUN_LOCAL_PREVIEW` and
+`VAYUN_NATIVE_HANDOFF_PREVIEW` also select the single suggestion preview of a
+local model with `1`.
+The default Windows build keeps its opt-ins and the compatibility worker.
+
+### One picked app for every worker
+
+In Private mode Core puts `--private-app` and the exact name right after the kind of worker. That covers the
+hosted workers, the planners in a background window and the Dry runs. The older local workers keep a flag of their own. Core is the
+only one that can add it: a second name, a name in another place or behind another kind of worker stops the start.
+The worker takes the name out of its arguments before it reads the rest, and keeps it until it ends.
+
+The [session](../src-tauri/src/native_agent/session.rs) compares that name with each proposed step before a question,
+and once more before the driver gets it. The driver compares it with the window. `private_drive::allowed`, which also
+checks Private Drive, is the one rule for all of them. The planner refuses a plan that has a step for another app.
+Such a task has no saved notes, no saved conversation, no checked plans and no list of apps. Changing the picked app
+or the mode ends it, as with every worker.
+
+### Background work without pictures
+
+A background task still needs a model that accepts images. Python also runs it with a text model: the model gets the
+[accessibility tree](../bridge/openskydive_bridge/preamble.py) of the window and names an element by its number. The
+driver that comes with this build has no such read, and the caption alone says nothing about where a control is. So
+the task is refused before any question. It needs this first:
+
+1. **A read of elements** (`elements`) in the driver for the one approved background window, tied to the same proof as
+   its picture: driver session, process, window, title, size and Private app. No other window, no focus change.
+2. **A bounded answer.** For each element a number, role, name, rectangle in the window, and whether it is enabled,
+   focused, checked or a password field. A limit on elements, on characters per name and in total, on depth and on time,
+   and a mark when something was left out. Never the value of a password field, and not its length.
+3. **Numbers that cannot go stale.** A number counts only for the read that gave it, in that driver session, as in
+   [`id_ledger.py`](../bridge/openskydive_bridge/id_ledger.py). Just before the input the driver finds the element
+   again and compares role, name and rectangle. If it moved, changed or is there twice, no input goes out.
+4. **Input to that element** through the routes that exist: a click at its center after the usual check of the point,
+   and typing only into a text box that already has the focus.
+5. **What the element says decides about the warning.** [`element_labels.py`](../bridge/openskydive_bridge/element_labels.py)
+   gives the gate the label besides the title of the step. The question must show that label and the place.
+6. **Its own words in the questions.** The text of a window is another kind of data than a picture or a caption. The
+   first question and each read must name it, keys must be taken out before it leaves, and
+   [privacy.md](privacy.md) must list it.
+7. **A check afterwards** from a new read, and an end if that read fails. Nothing falls back to the real mouse.
 
 ### Reading the current window
 
@@ -240,7 +328,7 @@ and CPU measurements regressed, so this payload remains unqualified.
 |---|---|
 | [MCP discovery](#native-mcp-is-the-default) | Rust by default. No Python worker needed to list tools. |
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
-| [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry, Act and Guide tasks. Visual and background planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
+| [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry, Act and Guide tasks. Visual and background planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. The `native-runtime` build runs all of them in Rust, also in Private mode, with realtime task models and in a background window. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Typed Act and Guide](#local-text-on-windows) use captions by default. [Visual Act](#local-visual-act-on-windows) has a separate opt-in. Other general agent sessions still use Python. |
 | [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only Gemini, OpenAI, OpenRouter and Qwen conversations. The compatibility session still handles spoken desktop requests. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
@@ -316,18 +404,28 @@ connecting or active sockets, including readers awaiting shutdown, can
 hold a slot. A slow synchronous Windows call may outlive cancellation.
 Each worker checks cancellation again before using a result.
 
-- A fresh typed foreground Act task can use the saved Qwen Omni task model
-  with pause on input enabled. Leave the visual override unset. No demo,
-  voice, early start, background input, Private mode or MCP task
+- A typed foreground Act, Guide or Dry run task can use the saved Qwen Omni task model
+  with pause on input enabled. Leave the visual override unset. An MCP task in any of these modes and an Act task
+  in a background window can use it too. No demo, voice, early start or Private mode
   can select this worker. Only after local approval does the planner resolve
   DashScope credentials and use the workspace in `DASHSCOPE_REGION` and
-  `DASHSCOPE_WORKSPACE_ID`. It sends text only and starts a fresh connection
-  for each proposal so the history stays within four recent steps.
+  `DASHSCOPE_WORKSPACE_ID`. It sends text and the pictures you approve, and starts a fresh connection
+  for each proposal so the history stays within the shared
+  [planner limits](../src-tauri/src/native_agent/planner/limits.rs).
   This uses the ordinary JSON action parser, read checks, input monitor
   and separate per-action approval. There are no provider tools.
-  The app shares one reported-usage budget across Qwen tasks until exit
+  The app shares one reported-usage budget across Qwen and Gemini Live tasks until exit
   (`VAYUN_BRAIN_CAP_USD`, default USD 3). An in-flight reply can overshoot
-  that limit, and an interrupted reply may lack a usage report.
+  that limit, and an interrupted reply may lack a usage report. A Gemini Live reply
+  without a report counts as USD 0.05.
+- **Streaming** takes the same typed requests through [Gemini Live](../src-tauri/src/native_agent/planner/realtime/gemini.rs)
+  when no voice is on. That model replies with speech only. So it returns its JSON as the argument of one declared
+  function, which runs nothing, and speech without that call is refused. This wire has run against prepared
+  messages only, never against Google.
+- `VAYUN_BRAIN=qwen4-local` (`chat_wire.py`) has no Rust route of its own. The app sets that variable itself, from
+  Settings, and never to this value, so only a bridge started by hand can use it. Its job, a model on this PC that sees
+  the window, is that of the [local visual planner](#local-visual-act-on-windows), with Ollama or
+  LM Studio. A custom server on this PC gets the text planner until custom servers can take pictures.
 
 - [Voice](../native/realtime/src/voice.rs) handles
   manual speech turns, 16 to 24 kHz conversion, one optional picture
@@ -346,7 +444,10 @@ Each worker checks cancellation again before using a result.
   follow-up in foreground Act. It verifies a digest of its last completed
   request, summary, task ID, provider and model. Context transfer needs
   fresh approval. This applies to the native hosted text bar and Qwen
-  Omni. It never admits MCP origin, interrupted tasks or a different worker.
+  Omni. It never admits MCP origin or interrupted tasks. Another worker can
+  only take over what the last bar worker recorded, for example after a change
+  of model. It asks first and names the model that had the conversation.
+  Core still refuses such a change until it asks `conversation::remembers`.
 - The [offline transport checks](../qa/windows-runtime/migration-11.md)
   use synthetic frames. Live interoperability is unverified. OpenAI voice
   has an explicit library constructor that checks consent and budget before
@@ -595,12 +696,16 @@ no provider settings or child interpreter. Handoff and the overlay have
 separate routing. The global `VAYUN_NATIVE_DRIVE=0` rollback still applies.
 
 Only a named, parsed operation on the exact selected app can reach a
-local approval. A read must pass a unique, complete title query and
+local approval. If the app is behind other windows or closed, further
+questions can bring it forward or open it. No other app is named. A read must pass a unique, complete title query and
 exact running display-name check in addition to the normal foreground
 and surface checks. A write must match the previous read and pass the
 existing focus, geometry and pixel checks. Unscoped operations and the
 `list_windows` probe are refused. A plan requiring that probe cannot
 complete under this policy. There is no retry in a different backend.
+
+The isolated build also takes this task with **Background input** on. It then starts the
+[background Drive worker](#directed-background-input-on-windows) with [the one picked app](#one-picked-app-for-every-worker).
 
 See [privacy and revocation](privacy.md#private-drive-on-windows) and
 the [offline denial benchmark](../qa/windows-runtime/private-drive.md).
@@ -623,7 +728,9 @@ active. The caption-only path is limited to Dry run or Guide. The
 opt-in. To submit a completed transcript there, both the selected and
 requested modes must be Act. Each route can handle a follow-up on the
 same task and worker after explicit mode selection. The saved microphone
-setting never changes. With MCP off, an eligible profile can skip the
+setting never changes. The bar's workers for a hosted or custom model take such a
+transcript in Act, Guide and Dry run under the same rules. MCP tasks still need the
+microphone off. With MCP off, an eligible profile can skip the
 Python preload for its own mode.
 
 ### Local Dry run on Windows
@@ -648,7 +755,7 @@ does not establish that the task succeeded.
 
 A correction can interrupt the request before the first step is shown.
 Resuming or revising it requires fresh consent. Only requests issued count
-toward the original limit of 16 calls. See the
+toward the original limit of 40 calls. See the
 [offline comparison](../qa/windows-runtime/dry-plan.md) for the
 isolated session and the checks still needed before installation.
 
@@ -698,7 +805,9 @@ an active task between engines. Unset the variable to restore normal routing.
 
 ### Local visual Act on Windows
 
-Set `VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
+In the isolated build this path is the [normal one](#choosing-a-worker-in-the-isolated-build)
+for a local model that accepts images. In the default build set
+`VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
 into an experimental in-process Rust path. Use a vision-capable model
 from the built-in Ollama or LM Studio profile. Start a fresh **Act**
 task from the bar with pause on input enabled and voice approvals off. Leave the microphone off or
@@ -711,10 +820,10 @@ start, Private mode or background input. Leave the Handoff rollback
 switch unset. The option does not require MCP.
 
 Read the [privacy notes](privacy.md#windows-setup-and-local-previews)
-before enabling it. Check for the named local model and the 16-request
+before enabling it. Check for the named local model and the 40-request
 limit in the first prompt. Each approved image request adds one PNG to
 one local request, up to 1,280 pixels per side and 6 MiB encoded.
-The four recent steps keep captions and action data. Immediately after
+The 12 recent steps keep captions and action data. Immediately after
 each successful input Rust proposes another read of the same app.
 The user still decides whether to share a new image. The proposal uses
 one turn of the existing budget but needs no model round trip. A refused,
@@ -730,7 +839,8 @@ direction and page count or both drag endpoints. It presents the exact
 action before dispatch. Text-only and cloud planners reject these gestures.
 The existing driver checks foreground identity, pixels and focus again
 before dispatch. An interruption revokes pending work. The planner
-allows 45 seconds per call within a four-minute budget.
+allows 90 seconds per call within 15 minutes of work. A question that waits
+for you does not use that time.
 
 For a subsequent turn see [local follow-ups](#local-overlay-follow-ups).
 Ineligible profiles and starts with extra context keep their normal
@@ -778,6 +888,21 @@ and loses its timer on interruption. The
 [synthetic comparison](../qa/windows-runtime/bar-plan.md) describes
 the additional prompts and the limits of these measurements.
 
+### First look and a restarted app
+
+The native task planners of the Windows build port `first_look.py` and part of `restart.py`.
+A [matcher](../src-tauri/src/native_agent/planner/first_look.rs) compares the request with the display
+names of running apps, from a short-lived driver session without input that has 5 seconds.
+One named app gives a proposed read before the first model request, through the ordinary approval. It counts
+as one of the task's 40 turns, and as the one read of a Guide. The driver reports other names of an app and its number
+of windows too, but this list has display names only. So a second name of an app is not matched, and an app
+without a window can be proposed. The read then fails as a model's own would. When the local
+[search of a window](#local-visual-act-on-windows) is offered, that comes first and there is no first look.
+
+A native read looks the app up again each time, so a restarted app needs no refresh. A read that finds
+its window gone, after an earlier read worked, tells the model so and lets it ask again.
+Private, Background and Guide tasks end there, as they did.
+
 ### Response language on the Windows bar
 
 Both local experiments accept Automatic or a language selected in Settings.
@@ -785,6 +910,8 @@ The [Core](../src-tauri/src/language.rs) owns the language. A matching
 local request uses a [worker bound to that choice](../src-tauri/src/native_agent/reply.rs).
 The worker checks the tag again before asking to use the model.
 It uses a fixed instruction naming the language for the final answer.
+On Automatic, and for MCP tasks, every planner reads the [script of the request](../src-tauri/src/native_agent/planner/language.rs)
+by the rules of `request_language.py` and picks from the same fixed list.
 Model identifiers, JSON keys, app names, quoted input and recap data remain
 unchanged. The model can still answer incorrectly.
 
@@ -797,21 +924,22 @@ for the isolated session comparison and limitations.
 
 ### App notes on the Windows bar
 
-The local preview and visual Act workers can now use the
+The workers of the bar, with a local, hosted or custom model, use the
 [app notes selector](../src-tauri/src/native_agent/app_notes.rs).
-Core supplies the notes from local storage. The bar cannot supply
-saved preferences or name a foreground app for this purpose. Only
-apps explicitly named in the current request qualify. A prior request,
-summary or image cannot select an app. A revision replaces the old
+Core supplies the notes from local storage and the name of the app that
+was in front. The page cannot supply either. The app in front and
+apps named in the current request qualify. A prior request, summary
+or image cannot select an app. A revision replaces the old
 selection even when the new set is empty.
 
-The Windows path accepts bounded ASCII names with punctuation and spaces,
-and names with supported uncased Unicode letters, marks and numbers
-including Thai and Chinese. It checks the immediate character on each
+The Windows path compares names in any script without regard to case. It
+checks the immediate character on each
 side of the name with Python 3.12 word boundary rules. It does not infer
-word breaks within a sentence or normalize a name. An unsupported case fold,
-foreground override or more than 4,096 bytes of selected JSON makes
-the request ineligible. A new ineligible task keeps its existing route.
+word breaks within a sentence or normalize a name. A letter that only looks
+like an ASCII one, such as a dotless i, does not match it. A damaged entry
+or more than 16 KiB of selected JSON makes the request ineligible. The app in
+front of a Store window has no name here, so its notes need the name in the request.
+A new ineligible task keeps its existing route.
 A live native worker cannot switch to Python to accept a revision.
 
 A nonempty selection requires full-panel review. Rust names the local
@@ -823,23 +951,35 @@ checks still apply. [Offline comparison](../qa/windows-runtime/notes.md).
 
 ### Changing a local instruction
 
-The Windows bar can now revise an active Dry run, Guide or Act task
-on the corresponding local worker. Send a typed change while paused
-or waiting for a decision. An accepted correction replaces the pending
-prompt and clears the last observation. If paused, it stays paused.
-Review the new disclosure in the panel before allowing the local model
-to use the change. It names the destination and identifies any recap
-and recent actions. For visual Act or the single suggestion
-preview, replacing a discarded proposal needs a separately approved
-fresh window read. A text-only Dry run asks to send the revised text. Old answers cannot approve it.
+The Windows bar can revise an active Dry run, Guide or Act task on its own
+worker at any moment, also with a cloud model, in one background window
+or in the selected Private app. A change that comes while the model works
+cuts that request. The request still counts, and its answer is dropped. An
+accepted correction replaces the pending prompt and clears the last
+observation. If paused, the task stays paused. Review the new question in
+the panel: it shows the change in full and names the model, the destination,
+any recap and the recent actions. After you allow it, a visual or text Act
+needs a separately approved fresh window read before the next step. Old
+answers cannot approve it.
 
 The original request plus up to eight corrections and any prior recap
 must fit in 4,096 UTF-8 bytes. A running planner keeps its original
 deadline, remaining calls and action history. The bar reports the change
 as read only after a successful model reply. A late or unsupported
-change cannot start another worker. An interruption with uncertain
-input stops or pauses the original work for review. This feature is
-limited to local overlay tasks. It does not change Drive or Handoff.
+change cannot start another worker. It does not change Drive or Handoff,
+and an MCP client cannot send one.
+
+### Pause on input switched off
+
+A native worker takes `--no-pause-on-input` right after `--native-agent`.
+Anywhere else, or twice, it is an unknown argument. The marker changes no
+other permission of a worker. With it, using the mouse or keyboard does not
+pause a task. Every step still compares the desktop's input counter just
+before its input is sent, and an input at that moment holds the step back.
+Live frames of a window are only offered while a touch can stop them.
+Changing the switch, or another approval switch, during a bar or Handoff
+task drops its open question and waits for Resume. In Drive only the open
+step is dropped. Pause, Stop and Esc do not depend on the switch.
 
 ### Local overlay follow-ups
 
@@ -854,8 +994,13 @@ input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.
 
 Each turn asks again before using the previous request and summary.
-Only these two fields accompany the new goal, up to 4,096 UTF-8 bytes
-in total across all three. The prior turn is untrusted text. There is no
+These two fields and the new goal hold up to 4,096 UTF-8 bytes in total.
+The [worker's own record](../src-tauri/src/native_agent/conversation.rs)
+adds the earlier turns of the conversation and the title and app of each
+step that ran, up to eight turns and 6 KiB. It is used only when the task
+ID, request and summary in the command match its last turn, so the page
+cannot supply it. The question says when it goes along. The
+prior turns are untrusted text. There is no
 reused action, input permission, frame or target. A previous summary is
 never a successful verification. The new planner starts with empty
 action history and a fresh budget. An unsafe or malformed recap on
@@ -910,8 +1055,9 @@ window even when another app covers it. Use its exact display name.
 Text reads use Windows OCR. The application must have a single visible,
 non-minimized window with a unique caption, a matching process and
 verifiable geometry. The driver must agree on the binding before and
-after capture. The worker rejects desktop reads, app enumeration,
-streaming, input and plan window guards. A denial or failure does not
+after capture. The worker rejects desktop reads, streaming,
+input and plan window guards. It can list the names of running apps after
+a question of its own. A denial or failure does not
 switch to a foreground or Python worker mid-task. There is no image
 reuse, decision-provider evidence or permission to act on the OCR rows.
 Changing background access in either direction revokes the active Drive.
@@ -920,23 +1066,29 @@ Real window capture remains unverified. See the
 
 ### Private visual tasks and Classic on Windows
 
-In the isolated Windows build, use a fresh typed request with a saved
-Ollama or LM Studio task model, pause on input enabled, and voice,
-early start and background input off. Leave launcher policies and
-preview overrides unset.
+In the isolated Windows build, use a typed request with a saved
+Ollama or LM Studio task model. For a Private task a hosted model works as well.
 
-- For Private visual Act select one Private app in Settings and enable
-  both `VAYUN_LOCAL_VISUAL_AGENT=1` and `VAYUN_PRIVATE_VISUAL_AGENT=1`.
-  The local planner gets the saved name as data. Every read must match
-  that exact foreground app. The driver binds the first image to the
-  Private selection before returning it. Each gesture needs a fresh
+- For a Private task turn Private mode on and pick one app in Settings.
+  The planner gets the saved name as data. Every read must match
+  that exact foreground app. The driver binds the first observation to the
+  Private selection before returning it. Each input needs a fresh
   observation, its own approval and a separately approved verification.
-  Changing the scope retires the pending request. No stream, notes,
-  earlier task, batch, cloud provider or MCP caller may enter this route.
-  The one-image launcher policy remains separate and read-only.
+  Act shares approved pictures with a model that accepts images and
+  short captions with any other. Guide shares one caption and sends no input. A hosted
+  model that accepts images gets a picture in Guide too.
+  Dry run looks at no window. Changing the scope, the mode or an input
+  setting retires the task. A change of the request in mid-task is not
+  taken. A follow-up in the same mode asks before it shares the previous
+  request and summary. No stream, notes, batch or realtime model may enter
+  this route. An MCP `run_task` gets a worker of its own for the same app. With a local
+  model it shares captions. It takes no follow-up. The one-image launcher policy remains
+  separate and read-only. `VAYUN_PRIVATE_VISUAL_AGENT=0` turns Private Act off,
+  also for MCP.
 - With Private mode off, `VAYUN_AGENT=classic` selects a single-step
   foreground bar for fresh local Act, Guide and Dry requests. Act shares
   captions unless `VAYUN_LOCAL_VISUAL_AGENT=1` explicitly enables images.
+  Background input and the other launcher variables must be off.
   Guide stops at a proposed input. Dry proposes text only. Each model
   turn has at most one desktop proposal. A correction ends the current
   task and needs a fresh request. This subset does not support automatic
@@ -960,17 +1112,36 @@ list of 1 to 16 suggestions. Only the same app can receive suggestions.
 The validator checks the entire list before displaying it. Click targets
 use a fixed vocabulary of common English and Thai control names. Other
 suggestions use generic labels. Captions cannot establish a control's
-position. The bar draws no marks and the user performs all the steps.
+position, so the list itself has no marks. If it names a control, the
+bar asks once more whether Vayun may follow along in that app for up to
+five minutes. It then looks at the window on this PC, circles the next
+control and goes to the next step when the user clicks in the circle.
+The circle needs the exact name as one label of its own, once in the
+window, on the main screen. A window that another one covers is not
+read, so an entry of an open classic menu gets no circle. **Next** in the
+bar is there for every step, and is the only way past one without a named
+control. The user still performs all the steps.
 A new task or follow-up needs fresh consent. Classic, MCP Guide, Dry
 and Act keep their own policies.
 
 ### Directed background input on Windows
 
-Only the isolated `native-runtime` build has this experimental path.
-Enable the saved Windows background input preference, keep pause on input
-on and set `VAYUN_NATIVE_BACKGROUND_INPUT=1`. Leave
-`VAYUN_NATIVE_BACKGROUND_READ` unset. Its explicit read-only or disabled
-selection takes precedence. The installer defaults have not changed.
+Only the isolated `native-runtime` build has this path. Turn on the saved
+Windows background input preference and keep pause on input on. Gestures
+and edits then belong to the normal background profile. Every one still
+has its own question. Set one of these on the desktop process to `0` to
+take that part out.
+
+| Variable | What `0` removes |
+| --- | --- |
+| `VAYUN_NATIVE_BACKGROUND_INPUT` | All background input. MCP Drive keeps its reads. |
+| `VAYUN_NATIVE_BACKGROUND_EDITOR` | Typing and editing keys for MCP Drive. |
+| `VAYUN_NATIVE_BACKGROUND_GESTURES` | For the bar, everything but one left click. |
+| `VAYUN_NATIVE_BACKGROUND_BAR_EDITOR` | Typing and editing keys for the bar. |
+| `VAYUN_BACKGROUND_MULTI_EDIT` | The second and third edit in one bar task. |
+
+Leave `VAYUN_NATIVE_BACKGROUND_READ` unset. Its explicit read-only or
+disabled selection takes precedence.
 
 - MCP requires a fresh silent Drive. Request an image of one named window,
   then request one left click, right click, double left click, anchored
@@ -979,16 +1150,16 @@ selection takes precedence. The installer defaults have not changed.
   in the approved image and map to different pixels. Only clicks and
   scrolls can target a numbered OCR label. A text-only read grants no
   raw pixel target. Double clicks and drags each use a single dispatch.
-- For a typed task from the bar, also select Background mode and set
-  `VAYUN_LOCAL_VISUAL_AGENT=1`. Use a keyless local Ollama or LM Studio
-  task model. The model can propose an image read and a left click using
-  that image. The worker pins window identity across the task. There is
-  no batch, recap, note sharing, voice, steering or remote start. The
+- For a typed task from the bar, select Background mode, or Act with the
+  preference on. Use a task model that accepts images: a keyless local Ollama or LM Studio one, a
+  hosted or custom one, Qwen Omni or Streaming. The model can propose an image read and a left click using
+  that image. The worker pins window identity across the task. In Private mode it takes only a window of the
+  picked app. There is no batch, note sharing, voice, steering or remote start. The next request
+  can continue the last one. It asks again, naming the previous request and
+  summary, and starts with no picture, pinned window or used edit. The
   next step after input is a separate approval to verify by image.
-  Set `VAYUN_NATIVE_BACKGROUND_GESTURES=1` to also allow the local
-  planner to propose a right or double click, scroll or drag within
-  that image. These settings alone cannot enable background keyboard
-  messages. The local editor requires a separate explicit selection.
+  The planner can also propose a right or double click, scroll or
+  drag within that image and the edits described below.
 
 Each read and gesture needs separate approval. The client checks the
 window, geometry, image digest, human input and fresh capture ID. It uses
@@ -1011,7 +1182,9 @@ ends the attempt. The pointer route has no keyboard input, activation,
 held-drag session or global fallback. Protocol 6 keyboard requests can
 prepare a different editor before sending input.
 
-For a separate MCP experiment, also set `VAYUN_NATIVE_BACKGROUND_EDITOR=1`.
+A window without a verified route takes no background input. Vayun says so,
+sends nothing and keeps the Drive task. It never uses global input instead.
+
 An approved image read can identify one focused Unicode Edit, RichEdit20W
 or RichEdit50W child in the same process and thread. Some apps clear
 focus in the background, which prevents edits. A text-only observation,
@@ -1033,12 +1206,12 @@ repeat a failed or uncertain edit. No real editor has qualified yet.
 ### Background Handoff on Windows
 
 In the isolated `native-runtime` package, start a new authenticated MCP
-`run_task` with `mode: "act"` and a keyless visual Ollama or LM Studio
-task model. Keep voice, early start and Private mode off. Use the saved
+`run_task` with `mode: "act"` and a task model that accepts images: a keyless Ollama or LM Studio one, a
+hosted or custom one, Qwen Omni or Streaming. Keep voice and early start off. In Private mode only a window of the
+picked app is used, and no realtime model runs. Use the saved
 background input preference, pause on input and the directed background
-settings above. Enable local visual Handoff with
-`VAYUN_NATIVE_HANDOFF_VISUAL=1`. On the desktop process, also select one
-of the following values for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
+settings above. The profile is `multi-editor` unless the
+desktop process selects another value for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
 
 | Value | Proposals after a separately approved image |
 | --- | --- |
@@ -1046,16 +1219,16 @@ of the following values for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
 | `editor` | The same gestures and at most one edit of an already focused text box per task. |
 | `multi-editor` | The same gestures and up to three distinct edits with independent approvals and fresh images. |
 
-An absent or unrecognized value disables this path. Selecting Background
+An unrecognized value disables this path. Selecting Background
 on the bar is independent. The Drive and bar editor switches cannot grant
 editor permission to Handoff. Keep `VAYUN_NATIVE_BACKGROUND_READ` unset.
 The client cannot select a profile, pass a background flag to override
 the route or authorize an action by sending a plan.
 
-The first approval names the local model and tells the person that the
+The first approval names the model and tells the person that the
 MCP client receives the summary. Every later image and input requires a
 fresh question inside Vayun. The local verification and profile limits
-described below apply. Only the approved local model receives
+described below apply. Only the approved model receives
 the task and approved images for planning. A new task cannot reuse the
 window binding or capture from another task. There is no stream, batch,
 voice, note, prior task or steering channel on this route. Changing the
@@ -1068,20 +1241,18 @@ windows still requires a separate controlled check.
 
 ### Local Background editor on Windows
 
-The local Agent has its own opt-in. Start the isolated desktop with
-the Background bar and gesture settings above plus
-`VAYUN_NATIVE_BACKGROUND_BAR_EDITOR=1`. No MCP editor option is needed.
-Conversely, that local setting never grants MCP access to an editor.
-The default Background bar still offers one left click at a time.
+The Background bar can propose edits with the settings above. The bar
+and MCP Drive have separate variables, so taking edits out of one keeps
+them in the other.
 
-The local bar allows up to three edits only when the existing bar
-editor and `VAYUN_BACKGROUND_MULTI_EDIT=1` are both enabled. Handoff
-has its own `multi-editor` choice. These profiles reject repeated edits
-even after they leave the model history. Typed text must be part of the
+The bar and Handoff allow up to three edits per task, with a local or a hosted model. These
+profiles reject repeated edits
+even after they leave the model history. The session counts the edits as well, and refuses one more than the
+question named. Typed text must be part of the
 literal goal and key names must be canonical. A fresh approved image is
 required between edits. A revoked proposal ends further editing.
 
-The ordinary editor allows **one edit per task** subject to the
+With `VAYUN_BACKGROUND_MULTI_EDIT=0` the bar allows **one edit per task** subject to the
 same bounds and Windows checks as MCP. It must request an image first.
 The read prompt explains the local focus and masking checks. The
 edit gets a separate local prompt showing the proposed action and
@@ -1092,11 +1263,12 @@ does not replenish this allowance.
 After dispatch the planner must obtain a new approved image. It gets
 a generic status in the recent step history. The input value, key and
 driver receipt are removed there. Both the task and images can contain
-sensitive text. Only the selected local Ollama or LM Studio endpoint
-receives them. No previous task, notes, stream, custom endpoint,
-remote caller, voice, Private mode or checked batch can join this
-profile. Disable the bar editor by removing its flag and restarting
-the isolated desktop.
+sensitive text. Only the model named in the first question
+receives them. A follow-up from the bar can add the previous request and
+summary after its own question. No notes, stream,
+remote caller, voice or checked batch can join this
+profile. Disable the bar editor by setting its variable to `0` and
+restarting the isolated desktop.
 
 A separate local capture checks for a visible change after dispatch.
 The driver can acknowledge dispatch without confirming the effect of
@@ -1356,7 +1528,9 @@ On Windows builds with `native-drive`, leave `VAYUN_NATIVE_AGENT` and
 input, the microphone, cloud voice, early start and a realtime brain must
 be off for a real planner. A silent timed Demo can keep the two inactive
 preferences [described above](#windows-setup-and-scripted-tasks). Set
-`VAYUN_NATIVE_HANDOFF` on the desktop process as follows.
+`VAYUN_NATIVE_HANDOFF` on the desktop process as follows. The isolated build
+has [its own rules](#choosing-a-worker-in-the-isolated-build). There only `0` or
+an unknown value turns this off, and nothing takes the task over.
 
 | Value | Worker selected for a new eligible task |
 | --- | --- |
@@ -1393,7 +1567,8 @@ be admitted separately for that mode.
 
 #### Local visual Handoff on Windows
 
-For an experimental visual `run_task`, set both
+In the isolated build a local model that accepts images gets this route
+without a variable. In the default build, for an experimental visual `run_task`, set both
 `VAYUN_NATIVE_HANDOFF=1` and `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the
 desktop process. Use an image-capable built-in Ollama or LM Studio
 profile with native Drive enabled. Choose a foreground **Act** task,
@@ -1412,9 +1587,9 @@ also use the [checked plan subset](#checked-plans-on-the-windows-bar).
 The local model can propose a plan after an approved foreground image.
 Vayun asks locally for each check and input, including when the client
 supports forms. The client receives task status and the summary. The
-approval text, OCR rows and comparison pixels stay local. Changing mode,
-changing input settings or entering Private mode ends the task. A pause
-discards the pending plan. Neither an MCP field nor a planner reply
+approval text, OCR rows and comparison pixels stay local. Changing mode or
+entering Private mode ends the task. A pause or a changed input setting
+discards the pending plan and waits for Resume. Neither an MCP field nor a planner reply
 can enable this worker or supply an existing approval.
 
 The separate bar flag `VAYUN_LOCAL_VISUAL_AGENT` cannot enable this
@@ -1426,17 +1601,22 @@ No local server or real desktop was exercised in this comparison.
 
 #### Experimental cloud Handoff
 
-An independent `VAYUN_NATIVE_CLOUD_HANDOFF=1` selects the Rust
-[cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) for
-eligible Act tasks with OpenAI, Anthropic, Google, DeepSeek or OpenRouter.
-It works with the main switch unset or set to `1`. The main rollback
+In a `native-runtime` build the Rust
+[cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) serves
+eligible Act, Guide and Dry run tasks with OpenAI, Anthropic, Google, DeepSeek,
+OpenRouter or a custom server, and with Qwen Omni and Streaming through their own connections. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns it off for
+MCP, and the refusal names that switch. The compatibility build still needs
+the value `1`. It works with the main switch unset or set to `1`. The main rollback
 value `0` disables both previews. The desktop alone can select a hosted
-route. No custom address or API key can enter the invocation. The main
+route. Its address comes from the built-in list or, for a custom server, from
+Settings or `VAYUN_API_BASE`. No API key can enter the invocation. The main
 model name remains configurable and must support the provider's text
 interface and JSON output. See [destinations and data](privacy.md#optional-rust-agent-on-windows).
 
 One worker owns the request, deadline and action history. The budget is
-16 turns, 45 seconds per turn, 240 seconds per plan and 16 KiB per reply.
+40 turns, 90 seconds per turn, 15 minutes of model and driver time per plan and
+4 KiB per answer. A reply with its thinking can have 256 KiB. The numbers in the
+questions come from [one file](../src-tauri/src/native_agent/planner/limits.rs).
 The connection timeout is 3 seconds for loopback and 15 seconds for
 hosted HTTPS, within the same turn. A denial (403) and missing resource
 (404) produce separate fixed messages. Provider error bodies stay out
@@ -1451,13 +1631,54 @@ Cloud Handoff without the preview flag and unsupported Handoff modes
 still use the previous backend. The local and cloud text planners
 ask for model consent and separate desktop approvals. Pausing revokes
 a pending proposal. Resume asks for consent again or a fresh read of
-the same app. An interruption with no safe checkpoint ends the task.
-An attempted change of goal during a task is declined. The user can
-review the existing task before resuming or stop and submit a new one.
-These two text planners see captions, so they cannot assess visual completion.
+the same app. A pause while the model works drops that request, which
+still counts, and Resume asks before another one. A single look, a search
+with captured pixels and an edit of a background text box that were under
+way end the task, because their one permission is used up.
+A changed goal needs its own approval, as described above.
+The local text planner sees captions, so it cannot assess visual completion. The hosted one sees
+the approved window, as described next.
 See [the local checks](../qa/status-handoff/README.md),
 [cloud preflight and startup measurements](../qa/cold-cloud/README.md)
 and [the follow-up Windows and OpenAI checks](../qa/cloud-default/README.md).
+
+#### Pictures for hosted models on Windows
+
+In a `native-runtime` build the
+[picture route](../src-tauri/src/native_agent/planner/pictures.rs) gives a hosted planner what the
+[local visual planner](#local-visual-act-on-windows) has: the picture of the window that was just
+approved, click, scroll and drag at points of it, [checked plans](#checked-plans-on-the-windows-bar), and a
+new read after each input. The desktop still checks each point against the same window.
+
+| Task model | Form of the picture | Points in the answer |
+| --- | --- | --- |
+| OpenAI, OpenRouter, Google, DeepSeek, Custom | `image_url` part with a data URL | pixels of the picture |
+| Anthropic | `image` block with base64 | pixels of the picture |
+| Qwen Omni | `input_image_buffer.append` on 0.2 s of silence, after the text | 0 to 1000 in each direction |
+| Streaming (Gemini Live) | `realtimeInput.video`, after the text of the same turn | 0 to 1000 in each direction |
+
+The sizes follow `screenshot_budget.py` and `live_brain.py`. A chat model gets as many pixels as the
+driver took, so its points need no conversion, and the rules of the request name that size. Points on the grid
+become pixels with the rounding of Python, and one outside of the grid ends the task.
+
+Anthropic is the exception. As its guide to coordinates says, its server scales a picture of more than 1568 patches
+of 28x28 pixels, and the model then points at pixels of the scaled one. That is the case for a window of 1280 pixels
+in width and more than 952 in height. Vayun scales such a picture before it is sent, names the new size and moves
+each point back to the window. It does so for the provider Anthropic and for a model with `anthropic` in its name,
+as at OpenRouter. A server of your own that passes such a model on under another name is not recognized. Python does
+none of this, so its points can miss there.
+
+Python has no list of models that accept images. It sends the picture to all of them, and a refusal ends
+the task. Vayun does the same here, with one difference: when a server says that the model takes no
+pictures, the same turn goes on once with captions, and Vayun remembers that model until it
+restarts. A refusal in other words ends the task with a fixed reason and is not repeated.
+
+A [background task](#directed-background-input-on-windows) gets the picture of its one window in the same form,
+with the rules and limits of the local background planner. It has no captions to go on with, so it ends when the
+model takes no pictures, and `VAYUN_HOSTED_PICTURES=0` keeps it from starting.
+
+The tests use a server on the same PC and prepared answers. No hosted provider, real window or
+input was used. See [what is sent](privacy.md#window-pictures-for-hosted-models).
 
 ### Windows foreground Agent preview
 
@@ -1483,8 +1704,8 @@ the switch to return to the standard backend. This is not enabled by an update.
   [local visual Handoff](#local-visual-handoff-on-windows), feedback
   includes only a short caption. The planner cannot infer
   visual targets from that caption alone. It requires an app read before and
-  after input and limits each task to 16 calls, 45 seconds per call and a
-  four-minute planning deadline. Private mode, task policies and voice require
+  after input and limits each task to 40 calls, 90 seconds per call and
+  15 minutes of model and driver time. Private mode, task policies and voice require
   the standard backend. See [privacy](privacy.md#optional-rust-agent-on-windows).
 - The [driver adapter](../src-tauri/src/native_agent/desktop.rs) communicates
   directly with the packaged C# driver over protocol 6. One observation can
@@ -1638,9 +1859,13 @@ removal. Each phase keeps one fixed reference through all its fixes.
   original release. Use the same machine, workloads, settings, pacing and test limits.
   Repeat cold, warm, idle, active, cancel, stop and reconnect runs. Publish [measurements](performance.md),
   variability, failed runs, package size and the protocol used to collect each metric.
-- Performance must never worsen. Check median and tail latency separately for startup, observation,
+- After the migration of a phase, optimize speed and resource use. The end build must be better than the
+  original in every metric below, not only as good. The one exception is a value that cannot get better,
+  such as zero external requests, and it must then be equal. Name each such value in the report.
+  The [comparison kit](../qa/windows-runtime/phase-bench.md) applies this rule on a Windows PC.
+- Performance: check median and tail latency separately for startup, observation,
   frame age, input, approval display and stop. Compare throughput on identical completed work.
-- Resource use must never increase. Check CPU time and utilization, RAM (steady, peak and after stop,
+- Resource use: check CPU time and utilization, RAM (steady, peak and after stop,
   including committed memory and working set), GPU utilization and memory, handles, threads, disk space,
   disk I/O and network requests and bytes across the entire process tree. Check for growth over cycles.
 - Each metric must pass independently for every workload against the original build of that phase.

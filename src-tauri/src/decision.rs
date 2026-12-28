@@ -137,12 +137,20 @@ fn usable(key: &str) -> bool {
     (1..=1280).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// The saved key of a decision server, hidden in all text from the moment it is read.
+fn stored(vault: &dyn KeyVault, account: &str) -> Option<String> {
+    vault
+        .get(account)
+        .filter(|key| usable(key))
+        .inspect(|key| crate::mcp_native::scrub::remember(key))
+}
+
 pub fn key_status(provider: &str, address: &str, vault: &dyn KeyVault) -> Result<bool, String> {
     if provider == "builtin" && address.is_empty() {
         return Ok(true);
     }
     let account = endpoint(provider, address)?.account;
-    Ok(account.is_none_or(|name| vault.get(&name).is_some_and(|key| usable(&key))))
+    Ok(account.is_none_or(|name| stored(vault, &name).is_some()))
 }
 
 pub fn store_key(provider: &str, address: &str, key: &str, vault: &dyn KeyVault) -> Result<(), String> {
@@ -153,6 +161,7 @@ pub fn store_key(provider: &str, address: &str, key: &str, vault: &dyn KeyVault)
     if !usable(key) {
         return Err("Enter a decision API key without spaces or line breaks.".into());
     }
+    crate::mcp_native::scrub::remember(key);
     vault
         .set(&name, key)
         .map_err(|_| "Could not save the decision key in the system keychain.".into())
@@ -280,7 +289,7 @@ fn prepare_request(
     let endpoint = endpoint(provider, address).ok()?;
     let mut request = client()?.post(endpoint.url).json(&body()?);
     if let Some(account) = endpoint.account {
-        let key = vault.get(&account).filter(|key| usable(key))?;
+        let key = stored(vault, &account)?;
         request = request.bearer_auth(key);
     }
     if !current() {

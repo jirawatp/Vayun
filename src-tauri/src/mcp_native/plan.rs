@@ -4,6 +4,7 @@ mod advice;
 mod choice;
 mod local;
 mod picture;
+mod risk;
 mod status;
 #[cfg(test)]
 mod tests;
@@ -109,6 +110,7 @@ pub(super) struct Plan {
     typed: Vec<String>,
     hints: advice::Hints,
     records: Vec<Value>,
+    past: risk::Past,
     before: Option<Observation>,
     stage: Stage,
 }
@@ -119,6 +121,7 @@ struct Step {
     target: Option<(u64, String)>,
     code: String,
     risky: bool,
+    key: risk::Key,
     delay: Option<Duration>,
     // None means screen_change. An unchecked step is never allowed.
     expected: Option<String>,
@@ -183,6 +186,9 @@ impl Step {
                 "click" | "double_click" => {}
                 "key" | "type" => {
                     fields.push("text");
+                    if !action::one_line(&item["text"]) {
+                        return None;
+                    }
                     // Ask on every accepted shortcut, even when a caller omits risky.
                     risky |= kind == "key" && item["text"].as_str()?.contains('+');
                     action["text"] = item["text"].clone();
@@ -207,6 +213,7 @@ impl Step {
             target,
             code,
             risky,
+            key: risk::Key::of(kind, item["text"].as_str().unwrap_or_default()),
             delay,
             expected,
         })
@@ -264,6 +271,7 @@ impl Plan {
             selection,
             hints: advice::Hints::default(),
             records: Vec::new(),
+            past: risk::Past::default(),
             before: None,
             stage: Stage::Start,
         })
@@ -337,10 +345,11 @@ impl Plan {
                 self.stage = Stage::Delay;
                 return Next::Wait(delay);
             }
-            if !self.before.as_ref().is_some_and(|obs| obs.current(step)) {
+            let Some(seen) = self.before.as_ref().filter(|obs| obs.current(step)) else {
                 self.record("target changed");
                 return Next::Done(self.report(Some("check_not_met")));
-            }
+            };
+            step.risky |= risk::of(step, &self.past, seen).is_some();
             self.stage = Stage::Input;
             return Next::Step {
                 title: step.title.clone(),
@@ -474,6 +483,9 @@ impl Plan {
                         return next;
                     }
                     if changed {
+                        if let Item::Action(step) = &self.steps[self.records.len()] {
+                            self.past.passed(step, &after);
+                        }
                         self.before = Some(after);
                         self.record("ok");
                         return self.send();

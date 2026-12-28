@@ -8,6 +8,13 @@ use std::sync::{LazyLock, OnceLock};
 use icu_normalizer::ComposingNormalizerBorrowed as Normalizer;
 use regex::{Captures, Regex};
 
+#[cfg(test)]
+mod cases;
+mod known;
+mod wire;
+pub(crate) use known::remember;
+pub(crate) use wire::{credentials, line};
+
 const PROVIDER_VARIABLES: &[&str] = include!(concat!(env!("OUT_DIR"), "/mcp-variables.rs"));
 
 // Query the process identity directly on Windows. USERPROFILE and HOME may
@@ -60,7 +67,9 @@ const HIDDEN: &str = "[redacted]";
 
 // The first group is the sensitive portion. A long shortcut or a setting name
 // without digits isn't a credential. A proxy password may be any length.
-static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{16,})").unwrap());
+// No \b here: it takes a mark for part of a word, so a Thai tone mark before the label hid it.
+static BEARER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^\p{L}\p{N}_])bearer[ \t]+([a-z0-9._~+/=-]{16,})").unwrap());
 static PREFIXED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^\p{L}\p{N}_-])(sk-[A-Za-z0-9_-]{16,})").unwrap());
 static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
@@ -88,14 +97,28 @@ pub(crate) struct Scrubber {
 }
 
 fn redact_matches(clean: &mut Cow<'_, str>, shape: &Regex) {
-    if let Cow::Owned(replaced) = shape.replace_all(clean, |m: &Captures<'_>| {
-        if m[1].bytes().any(|b| b.is_ascii_digit()) {
-            format!("{}{HIDDEN}", &m[0][..m[0].len() - m[1].len()])
+    // Longer than any label with the character before it.
+    const LABEL: usize = 32;
+    let mut out = String::new();
+    let (mut kept, mut from) = (0, 0);
+    while let Some(value) = shape.captures_at(clean, from).and_then(|m| m.get(1)) {
+        if value.as_str().bytes().any(|b| b.is_ascii_digit()) {
+            out.push_str(&clean[kept..value.start()]);
+            out.push_str(HIDDEN);
+            (kept, from) = (value.end(), value.end());
         } else {
-            m[0].to_owned()
+            // Not a key, but its last word can be the label of one: "key=the-user-token: ...".
+            // Only the end is read again, so a long text still takes time in proportion, and
+            // never the first character, so that the same words cannot match again.
+            from = value.end().saturating_sub(LABEL).max(value.start() + 1);
+            while !clean.is_char_boundary(from) {
+                from += 1;
+            }
         }
-    }) {
-        *clean = Cow::Owned(replaced);
+    }
+    if kept > 0 {
+        out.push_str(&clean[kept..]);
+        *clean = Cow::Owned(out);
     }
 }
 
@@ -124,6 +147,17 @@ fn redact_credentials(clean: &mut Cow<'_, str>) {
     }
 }
 
+// `Redactor.from_env`. The keychain is not read for this: a key joins `known` when it is used.
+fn configured() -> Vec<String> {
+    PROVIDER_VARIABLES
+        .iter()
+        .copied()
+        .chain(["DASHSCOPE_API_KEY"])
+        .filter_map(|var| std::env::var(var).ok())
+        .flat_map(|value| known::spellings(&value))
+        .collect()
+}
+
 impl Scrubber {
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
@@ -131,15 +165,7 @@ impl Scrubber {
     }
 
     pub(crate) fn new() -> Self {
-        let secrets = PROVIDER_VARIABLES
-            .iter()
-            .copied()
-            .chain(["DASHSCOPE_API_KEY"])
-            .filter_map(|var| std::env::var(var).ok())
-            .map(|value| value.trim().to_owned())
-            .filter(|value| value.chars().count() >= 8)
-            .collect();
-        Self::from_parts(&home_directory().unwrap_or_default().to_string_lossy(), secrets)
+        Self::from_parts(&home_directory().unwrap_or_default().to_string_lossy(), configured())
     }
 
     fn from_parts(home: &str, mut secrets: Vec<String>) -> Self {
@@ -184,11 +210,7 @@ impl Scrubber {
     }
 
     fn sensitive(&self, clean: &mut Cow<'_, str>) {
-        for secret in &self.secrets {
-            if clean.contains(secret) {
-                *clean = Cow::Owned(clean.replace(secret, HIDDEN));
-            }
-        }
+        known::hide(&self.secrets, clean);
         redact_credentials(clean);
         if clean.contains("://") {
             *clean = Cow::Owned(PROXY.replace_all(clean, "$1[redacted]@").into_owned());
@@ -433,6 +455,27 @@ mod tests {
         }
         check(&format!("Bearer sk-{count}, sk-{count}, key={count}, token={count}"));
         check(&format!("{}secret={count}", "ordinary text 7 ".repeat(1024)));
+    }
+
+    #[test]
+    fn a_long_text_with_labels_and_no_key_ends_and_stays() {
+        for unit in [
+            "a-",
+            "key=",
+            "Bearer ",
+            "bearer-",
+            "sk-",
+            "sk-long-word-",
+            "://u:",
+            "to\u{212a}en=",
+        ] {
+            let text = unit.repeat(200_000 / unit.len());
+            let mut clean = Cow::Borrowed(text.as_str());
+            for pattern in [&*BEARER, &*PREFIXED, &*ASSIGNED] {
+                redact_matches(&mut clean, pattern);
+            }
+            assert!(clean == text, "{unit}");
+        }
     }
 
     #[test]

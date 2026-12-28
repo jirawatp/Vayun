@@ -131,12 +131,46 @@ The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_c
 or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without
 `app`, they are desktop coordinates.
 
+On Windows `type` accepts up to 2000 UTF-16 units and `\n` for a line break. Vayun types longer
+text in parts of up to 200 units. A part also ends after each of the first 20 line breaks, because
+Return can move on to another field. Before each part Vayun checks the window, the field and that you
+did not touch the mouse or keyboard since the part before, also with pause on input off. It stops at
+the first doubt, for example when the app shows a list of suggestions over its window.
+The question says that a line break can act like Return. It must show the whole text, so text that
+needs more than 4096 bytes there has to be split into several actions. macOS and Linux
+keep one line of up to 200 units. `key` takes one key or one chord with `ctrl`, `alt`, `shift` or `win`,
+including `Escape` and `F1` to `F24`. The question names a shortcut that closes, sends, deletes or leaves
+the window, and any other shortcut that is not known to be harmless. Ctrl+Alt+Delete is always refused.
+Escape goes to the app for that one approved step, and your Esc Esc stop works again right after it.
+No text goes into a field that Windows reports as a password field at that moment. An app that hides
+this from Windows, or changes the field while text arrives, can still get it. So never send a password
+as `type` text.
+
 Existing clients can still send a single supported SDK call with literal arguments in `code`,
 such as `computer.app("Notes").element(7).click()`. Rust validates both formats before
 passing an operation to the desktop app. Aliases, computed arguments, imports, loops and
 multiple statements are rejected. For several steps, use `run_plan` or call `act` separately
 and check each result. The usual permissions and [retry rules](#moving-clicking-and-typing-with-drive)
 apply to both formats.
+
+### Getting to an app on Windows
+
+A named `observe` reads the window in front. If the app is behind other windows, Vayun asks a
+second question in Act mode. After you agree it brings that app's window forward and then takes
+the one read you approved. If the app has no window, a third question offers to open it from the
+Start menu. There is no separate tool or action for this, so the client sends the same `observe`.
+
+- The name has to match exactly, apart from capital letters. It can be the app's display name or
+  its program file name. A path, address, command or argument is refused.
+- If several apps match, or an installed app only has a similar name, nothing opens or moves. The
+  result lists those names and the client can ask again with one of them.
+- With several windows of one app, the one you used last comes forward.
+- Each question names everything it covers. A stop, a pause or your own mouse and keyboard cancels it.
+- Dry, Guide and Background input never bring a window forward or open an app. In Private mode
+  only the selected app can be reached, capital letters count and no other name is returned.
+
+`{"version":1,"kind":"list_apps"}` returns the names of all running apps after its own question.
+It returns no window titles. Private mode refuses it.
 
 ## Starting with MCP enabled
 
@@ -151,7 +185,8 @@ Drive steps. Begin a new task after changing scope.
 
 Select an app in Settings and pass its exact display name on each
 `observe` and `act`. The [native one-app worker](rust-migration.md#private-drive-on-windows)
-asks locally before each read and input. It rejects unnamed reads,
+asks locally before each read and input. If the app is not in front it asks
+before it [brings it forward or opens it](#getting-to-an-app-on-windows). It rejects unnamed reads,
 app listings, global pointer commands and actions on other apps.
 A plan that needs to list windows is refused, even for the selected
 app. The local frame stream and Decision Model are unavailable here.
@@ -195,6 +230,9 @@ foreground window captions after approval. No image or OCR goes to the
 model. Guide shows suggestions without sending input. Act asks before
 each input. Start a new request for another task. Saved bar notes and
 previous turns stay out of this worker. Cloud Handoff remains experimental.
+In the isolated native build Private mode does not turn this off. With a local model Guide and Act
+then use only captions of the picked app. With a hosted model they use pictures of that app. The first
+question names the provider, the model and the app, and every question appears in Vayun.
 
 For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
 process before launch. In Act mode the app can ask Ollama, LM Studio or an
@@ -205,7 +243,8 @@ After a pause you must review the new question. Set `VAYUN_NATIVE_HANDOFF=0`
 and relaunch to use the previous Handoff worker. Neither switch changes Drive.
 
 For the experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows),
-also set `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the desktop process. Choose
+also set `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the desktop process. The isolated
+native build needs no variable for a model that is known to accept images. Choose
 an image-capable Ollama or LM Studio model. Keep pause on input enabled,
 voice off and the intended app in front. Review the first question for
 the **model name and window images** before accepting. Every image needs
@@ -218,21 +257,25 @@ visual Handoff always asks in Vayun. Use Drive if you want the calling
 agent to plan the task itself.
 
 For [background Handoff on Windows](rust-migration.md#background-handoff-on-windows),
-the isolated build requires a separate desktop opt-in for gestures or
-a single edit. Use the same `run_task` in Act mode. The client receives
+the isolated build follows the saved Background input preference. It allows
+gestures and up to three edits per task. Use the same `run_task` in Act mode. The client receives
 the summary and cannot choose the input profile. Review each request
-in Vayun. Windows behind other apps may be visible in approved images.
+in Vayun. Windows behind other apps may be visible in approved images. The task model can be a local
+one that accepts images or a hosted one. In Private mode only a window of the picked app is used.
 
-For the Rust cloud preview, set `VAYUN_NATIVE_CLOUD_HANDOFF=1` on a desktop
-build that includes it. Launch with MCP enabled and use `run_task` in Act.
-Choose a supported text model under the main task provider. The prompt
+The native Windows build uses a hosted or custom task model, Qwen Omni or Streaming for `run_task` in Act,
+Guide and Dry run. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns that off. In the
+compatibility build set the flag to `1` first. Launch with MCP enabled.
+Choose a supported model under the main task provider. The prompt
 names the provider and model before the first paid request. Inspect the
-proposed window and action in each follow-up question. Captions identify
-the app and size, so a planner cannot verify what the pixels say.
+proposed window and action in each follow-up question. In the native build, Act and
+Guide send that model
+[a picture of each window you approve](privacy.md#window-pictures-for-hosted-models),
+unless the desktop process has `VAYUN_HOSTED_PICTURES=0`. The client never gets the picture. In the
+compatibility build captions identify the app and size, so a planner cannot verify what the pixels say.
 Use Drive when the caller needs to see the screen and plan directly.
 
-The local preview alone never opts into the cloud preview. Remove the cloud
-flag and relaunch to restore the standard cloud worker. Voice, Private
+The local preview alone never opts into the cloud preview. In the compatibility build voice, Private
 mode, background input and task policies keep their existing workers.
 See the [routing rules](rust-migration.md#windows-mcp-handoff)
 and [privacy details](privacy.md#optional-rust-agent-on-windows).
@@ -240,8 +283,9 @@ and [privacy details](privacy.md#optional-rust-agent-on-windows).
 ## Testing background pointer input on Windows
 
 The [isolated native package](rust-migration.md#directed-background-input-on-windows)
-can address an approved background window. A new Drive must start
-with the desktop opt-in set. Use `observe` on the one named app, select
+can address an approved background window. Turn on **Background input** in Settings and
+start a new Drive. Clicks, scrolls, drags and edits then come together, each with its own
+question. Use `observe` on the one named app, select
 an image and give `act` a new request ID. For example, a scroll in Notes
 could use this action if the indicated point is in that image.
 
@@ -250,16 +294,13 @@ could use this action if the indicated point is in that image.
 ```
 
 A drag uses `x`, `y`, `end_x` and `end_y` in the same window image.
-The separate Background bar editor option cannot grant MCP permission.
 A new read is required for the next gesture. Inspect the application
-result before proceeding. Never replay an uncertain dispatch. The
-read-only option, the foreground driver and the installed application
-keep their previous behavior.
+result before proceeding. Never replay an uncertain dispatch.
 
-With the additional `VAYUN_NATIVE_BACKGROUND_EDITOR=1` opt-in,
-the isolated Windows desktop may offer a separate local confirmation
-for `type` or `key` in a standard text field that already holds focus.
-Start a fresh silent Drive and obtain a new approved image of the exact
+Vayun can also ask to `type` or press a `key` in a standard text field that already holds focus.
+Many apps draw their own fields and cannot take this input. Vayun then says so and sends nothing.
+It never falls back to global input, changes the focus, opens an app or brings a window forward
+on this route. `list_apps` works here with its own question. Obtain a new approved image of the exact
 named app before each edit. Use the same app and supply `text` without
 coordinates or element IDs. For example, the action object for a test
 field in Notes could be `{"version":1,"kind":"type","app":"Notes","text":"Example"}`.
@@ -267,6 +308,8 @@ Use a single line of at most 200 BMP characters. The editing key names
 are `BackSpace`, `Delete`, `space`, `Home`, `End`, `Left`, `Right`, `Up`,
 `Down`, `Page_Up` and `Page_Down`. The recipient may refuse an edit or
 accept only a prefix. Always check the result with a new approved read.
+To take edits out, start the desktop with `VAYUN_NATIVE_BACKGROUND_EDITOR=0`. Use
+`VAYUN_NATIVE_BACKGROUND_INPUT=0` for reads only, or `VAYUN_NATIVE_BACKGROUND_READ=0` to turn the route off.
 
 The experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
 can also propose a checked foreground plan inside `run_task`. The local
@@ -290,7 +333,9 @@ such as `7 visual Open` identifies locally recognized window text. Use
 check. Likewise, `2 status Ready` has the label `Ready`. Check that the
 center of the text is an appropriate target in the image. Each read and
 input has its own approval. Overlapping or repeated labels can block a
-target. A key or typed text aimed at an element also requires a supported
+target. Two windows with the same title are told apart once Vayun has read each of them under its own
+title. Otherwise it asks for a different title. The bar may lie over the target. It lets the clicks
+of an approved step through and takes yours again right after it. A key or typed text aimed at an element also requires a supported
 native child control at that point to already have keyboard focus. The
 worker never clicks to acquire focus. Use a fresh approved image and
 `act` for a precise coordinate when a label is unavailable.
@@ -302,6 +347,12 @@ the same ID before another step can target it. Changes to the image after
 a visual choice cause the worker to stop. Ordinary image-only reads remain
 available without OCR. For the previous backend, launch the desktop app
 with `VAYUN_NATIVE_DRIVE=0`. See [which sessions qualify](rust-migration.md#windows-foreground-drive).
+
+In Private mode a plan runs in the selected app only. With directed background
+input it runs in the named background window. The worker checks the one window
+of the approved text read and lists no other. Each read and input still asks.
+A `choose` step stops there, since Private mode and a covered window share no
+image with a decision model.
 
 ### Example with a legacy observation
 

@@ -1,11 +1,12 @@
-//! Only an explicit Qwen task-model selection can start this worker.
+//! Only an explicit choice of Qwen Omni or Streaming as the task model can start these workers: one for the bar, and
+//! one for a task that another agent hands over.
 //! Never borrow a saved chat, voice or decision-model credential.
 use super::{Invocation, Path, Settings, Value};
-use crate::{
-    brain::Brain,
-    native_agent::{self, reply},
-    realtime::brain::QWEN_MODEL,
-    settings::OverlayMode,
+use crate::brain::Brain;
+use crate::native_agent::{
+    self,
+    hosted::{brain_model, Mode, REALTIME_HANDOFF},
+    reply,
 };
 
 pub(super) fn select(
@@ -16,11 +17,11 @@ pub(super) fn select(
     fake: bool,
     live: bool,
 ) -> Option<Invocation> {
+    // None in Private mode.
+    let brain = settings.brain()?;
     if fake
         || live
         || settings.model.is_demo()
-        || settings.brain() != Some(Brain::QwenOmni)
-        || settings.mode != OverlayMode::Act
         || !settings.pause_on_input
         || settings.private_mode
         || settings.background_input
@@ -28,27 +29,53 @@ pub(super) fn select(
         || settings.mic_on
         || settings.voice_on == Some(true)
         || settings.voice_approvals
-        || !super::cloud_bar_request(settings, command, pending)
     {
         return None;
     }
-    let launch = Invocation {
+    let mode = super::hosted::bar_mode(settings, command, pending)?;
+    let launch = reply::bind(worker(dir, brain, "--realtime-bar", mode), settings.language)?;
+    native_agent::supports_cloud(&launch).then_some(launch)
+}
+
+/// The worker finds the key itself. No other setting goes along.
+fn worker(dir: &Path, brain: Brain, marker: &str, mode: Mode) -> Invocation {
+    let mut launch = Invocation {
         program: Default::default(),
         cwd: dir.to_owned(),
-        args: vec!["--native-agent".into(), "--realtime-bar".into()],
+        args: vec!["--native-agent".into(), marker.into()],
         env: vec![
-            ("VAYUN_PROVIDER".into(), Brain::QwenOmni.id().into()),
-            ("VAYUN_MODEL".into(), QWEN_MODEL.into()),
+            ("VAYUN_PROVIDER".into(), brain.id().into()),
+            ("VAYUN_MODEL".into(), brain_model(brain).into()),
         ],
     };
-    let launch = reply::bind(launch, settings.language)?;
+    launch.args.extend(mode.flag().map(str::to_owned));
+    launch
+}
+
+/// An approved MCP request, in its own mode. As for a chat model it names no model and no key, and the bar's language
+/// is not its own.
+pub(super) fn handoff(dir: &Path, settings: &Settings, command: &Value) -> Option<Invocation> {
+    let brain = settings.brain()?;
+    if settings.model.is_demo()
+        || !settings.mcp_enabled
+        || command["dir"] != "command"
+        || command["type"] != "start"
+        || super::has_overrides(command)
+    {
+        return None;
+    }
+    let launch = worker(dir, brain, REALTIME_HANDOFF, Mode::parse(command["mode"].as_str()?)?);
     native_agent::supports_cloud(&launch).then_some(launch)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{language::Language, model_ref::ModelRef, settings::TaskModel};
+    use crate::{
+        language::Language,
+        model_ref::ModelRef,
+        settings::{OverlayMode, TaskModel},
+    };
     use serde_json::json;
 
     #[test]
@@ -105,7 +132,6 @@ mod tests {
             "interrupt",
             "approval",
             "early",
-            "gemini",
             "chat",
             "demo",
         ] {
@@ -118,13 +144,78 @@ mod tests {
                 "interrupt" => s.pause_on_input = false,
                 "approval" => s.voice_approvals = true,
                 "early" => s.early_start = true,
-                "gemini" => s.task_model = TaskModel::GeminiLive,
                 "chat" => s.task_model = TaskModel::Configured,
                 _ => s.model = ModelRef::parse("demo/scripted").unwrap(),
             }
             assert!(choose(&s, &command).is_none(), "{flag}");
         }
+        for (mode, name) in [(OverlayMode::Guide, "guide"), (OverlayMode::Dry, "dry")] {
+            settings.mode = mode;
+            assert!(choose(&settings, &command).is_none());
+            let mut request = command.clone();
+            request["mode"] = json!(name);
+            let worker = choose(&settings, &request).unwrap();
+            assert_eq!(
+                worker.args,
+                [
+                    "--native-agent",
+                    "--realtime-bar",
+                    &format!("--hosted-{name}"),
+                    "--reply-language=th"
+                ]
+            );
+            assert!(native_agent::supports_cloud(&worker));
+        }
+        settings.mode = OverlayMode::Act;
         settings.language = Language::Auto;
         assert!(choose(&settings, &command).is_none());
+    }
+
+    #[test]
+    fn streaming_runs_a_typed_request_and_no_mcp_task_or_private_one() {
+        let mut settings = Settings {
+            task_model: TaskModel::GeminiLive,
+            model: ModelRef::parse("openai/chosen").unwrap(),
+            ..Settings::default()
+        };
+        let choose = |s: &Settings, msg: &Value| select(Path::new(""), s, msg, None, false, false);
+        for (mode, name, flags) in [
+            (OverlayMode::Act, "act", &["--native-agent", "--realtime-bar"][..]),
+            (
+                OverlayMode::Guide,
+                "guide",
+                &["--native-agent", "--realtime-bar", "--hosted-guide"],
+            ),
+            (
+                OverlayMode::Dry,
+                "dry",
+                &["--native-agent", "--realtime-bar", "--hosted-dry"],
+            ),
+        ] {
+            settings.mode = mode;
+            let command = json!({"dir":"command","type":"start","mode":name,"task":"t","text":"Check A",
+                "ui":["confirm_picture"]});
+            let worker = choose(&settings, &command).unwrap();
+            assert_eq!(worker.args, flags);
+            // The configured chat model and its key have no part in it.
+            assert_eq!(
+                worker.env,
+                [
+                    ("VAYUN_PROVIDER".to_owned(), "gemini-live".to_owned()),
+                    ("VAYUN_MODEL".to_owned(), "gemini-4-live".to_owned())
+                ]
+            );
+            assert!(native_agent::supports_cloud(&worker));
+            for change in [
+                (|s| s.private_mode = true) as fn(&mut Settings),
+                |s| s.voice_on = Some(true),
+                |s| s.early_start = true,
+                |s| s.background_input = true,
+            ] {
+                let mut other = settings.clone();
+                change(&mut other);
+                assert!(choose(&other, &command).is_none());
+            }
+        }
     }
 }

@@ -88,6 +88,8 @@ impl SettingsStore for AppSettings {
 
 #[cfg(all(test, windows))]
 pub(crate) use handoff::{timed_handoff, ui_demo};
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use handoff::refusal;
 
 // The remote marker comes from a pending request claimed by the core. It is
 // not a field that the webview or a model can supply on an agent command.
@@ -318,7 +320,7 @@ fn demo_drive_base(
 }
 
 /// WebView dictation supplies text to the bar. Only the control routes below
-/// may use this profile. It is never saved, used for cloud planning, or passed
+/// and the bar's own planners may use this profile. It is never saved or passed
 /// to an interpreter. Preserve the existing route for a live voice session.
 fn local_dictation(settings: &Settings) -> bool {
     cfg!(all(windows, feature = "native-drive"))
@@ -358,6 +360,7 @@ fn defer_dictation(agent: &Agent, settings: &Settings, fake: bool) -> bool {
     }
 }
 
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 fn private_drive_app(settings: &Settings, demo: bool, policy: bool) -> Option<&str> {
     if !defer_bridge(settings, demo) || settings.background_input || policy
         || !settings.pause_on_input || settings.voice_approvals
@@ -417,6 +420,7 @@ fn defer_dormant_drive(agent: &Agent, settings: &Settings, fake: bool) -> bool {
 
 // Background input is a saved Windows preference. A background task
 // command is separate and never opts into these MCP workers.
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 fn background_reads(
     settings: &Settings,
     demo: bool,
@@ -435,12 +439,7 @@ fn background_reads(
         && !settings.voice_approvals
 }
 
-fn directed_background_enabled() -> bool {
-    cfg!(all(windows, feature = "native-runtime"))
-        && std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ").is_none()
-        && std::env::var_os("VAYUN_NATIVE_BACKGROUND_INPUT").is_some_and(|v| v == "1")
-}
-
+#[cfg(not(all(windows, feature = "native-runtime")))]
 fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
     let core = app.state::<Core>();
     let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
@@ -459,27 +458,16 @@ fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
         let dir = bridge_dir(app.path().resource_dir().ok());
         return Some(crate::native_agent::private_drive::launch(&dir, name));
     }
-    let read_override = std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ");
-    let directed = read_override.is_none() && directed_background_enabled();
-    let background = read_override.or_else(|| {
-        cfg!(all(windows, feature = "native-runtime")).then(|| std::ffi::OsString::from("1"))
-    });
-    if settings.background_input && background_reads(
-        &settings, demo, policy, silent_mcp, background.as_deref(),
-    ) {
+    let background = std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ");
+    if background_reads(&settings, demo, policy, silent_mcp, background.as_deref()) {
         let dir = bridge_dir(app.path().resource_dir().ok());
-        return Some(if directed && std::env::var_os("VAYUN_NATIVE_BACKGROUND_EDITOR").is_some_and(|v| v == "1") {
-            crate::native_agent::background_drive::editor_launch(&dir)
-        } else if directed {
-            crate::native_agent::background_drive::directed_launch(&dir)
-        } else {
-            crate::native_agent::background_drive::launch(&dir)
-        });
+        return Some(crate::native_agent::background_drive::launch(&dir));
     }
     let silent = silent_mcp && (!settings.early_start || !core.agent.duplex.requested_or_active());
     foreground_launch(&settings, demo, policy, silent, || bridge_dir(app.path().resource_dir().ok()))
 }
 
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 fn foreground_launch(
     settings: &Settings,
     demo: bool,
@@ -674,18 +662,21 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         .ok().filter(crate::native_agent::locator::marked)
     {
         let dir = bridge_dir(app.path().resource_dir().ok());
-        if command.remote.is_some()
-            || handoff::locator_launch(&dir, &admission, &value, None, core.agent.duplex.requested_or_active()).is_none()
-        {
+        let person = command.remote.is_none();
+        let refused = if person { handoff::locator_refusal(&dir, &admission, &value) } else { Some(refusal::LOCATE_REMOTE) };
+        if let Some(reason) = refused {
             if let Some((_, pending)) = command.remote {
                 pending.reply.send(&remote::rejected(remote::NOT_TAKEN));
             }
-            let stopped = if value["steer"] == true {
+            let ended = if value["steer"] == true {
                 serde_json::json!({"dir":"event","type":"steer","state":"not_taken","task":value["task"]}).to_string()
+            } else if person {
+                serde_json::json!({"dir":"event","type":"failed","task":value["task"],
+                    "reason":reason,"detail":"nothing changed"}).to_string()
             } else {
                 handoff::stopped(&value)
             };
-            let _ = app.emit_to(BAR, "agent-event", stopped);
+            let _ = app.emit_to(BAR, "agent-event", ended);
             return;
         }
         true
@@ -732,10 +723,8 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
             && (admission.private_mode || std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"))
-                || admission.brain().is_some()
-                || key_variable(&admission.model.provider).is_some()
-                || admission.mode == crate::settings::OverlayMode::Background);
-        // Exclude saved notes and front-window context from Classic, Private, cloud and background tasks.
+                || handoff::background_request(&admission, &command.line));
+        // Exclude saved notes and front-window context from Classic, Private and background tasks.
         let body = if skip_notes { command.line } else { with_app_notes(&core, command.line) };
         crate::language::with_language(body, language)
     };
@@ -1358,14 +1347,12 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     if settings.private_mode || !settings.keep_history {
         core.history.restrict();
     }
+    if settings.private_mode {
+        // A running worker is told below. This also holds without one.
+        crate::native_agent::conversation::forget();
+    }
     #[cfg(all(windows, feature = "native-runtime"))]
-    if before.voice_source != settings.voice_source
-        || before.language != settings.language
-        || before.private_mode != settings.private_mode
-        || before.voice_approvals != settings.voice_approvals
-        || before.voice_pictures != settings.voice_pictures
-        || (before.voice_on != settings.voice_on && settings.voice_on != Some(true))
-    {
+    if scope_epoch::voice_changed(&before, &settings) {
         core.agent.cancel_realtime_voice();
     }
     // Revoke a local plan before a changed provider or scope can use
@@ -1558,10 +1545,17 @@ async fn brain_status() -> BTreeMap<&'static str, crate::brain::Status> {
 #[tauri::command]
 fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key: String) -> Result<(), String> {
     // A new credential must never carry over a previous plan's consent.
-    if key_variable(&core.store.load().model.provider) == Some(variable.as_str()) && !key.trim().is_empty() {
+    let settings = core.store.load();
+    let used = key_variable(&settings.model.provider) == Some(variable.as_str())
+        || settings.brain().is_some_and(|brain| brain.needs().contains(&variable.as_str()));
+    if used && !key.trim().is_empty() {
         core.agent.cancel_cloud();
     }
     keys::store_key(&SystemVault, &variable, &key)?;
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if scope_epoch::voice_reads(&core.store.load(), &variable) {
+        core.agent.cancel_realtime_voice();
+    }
     core.agent.restart();
     start_bridge(&app);
     Ok(())
@@ -3092,7 +3086,10 @@ pub fn run() {
                 && std::env::var_os("VAYUN_NATIVE_AGENT").is_none()
                 && native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
             {
+                // The build without the bridge gets its selectors from attach.
+                #[cfg(not(all(windows, feature = "native-runtime")))]
                 let drive_handle = handle.clone();
+                #[cfg(not(all(windows, feature = "native-runtime")))]
                 let agent = agent.with_drive(move |silent_mcp| drive_invocation(&drive_handle, silent_mcp));
                 if std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1") {
                     let owner = handle.clone();

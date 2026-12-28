@@ -1,8 +1,7 @@
-//! Foreground Act from the person's bar can use their saved task model.
-//! This selector is never called by the MCP Handoff route.
-use super::{supported_profile, Invocation, Path, Settings, Value};
-use crate::native_agent::{self, reply};
-use crate::settings::OverlayMode;
+//! A request typed in the person's bar can use their saved hosted model, in
+//! Act, Guide and Dry. The MCP Handoff route never calls this selector.
+use super::{hosted, supported_profile, Invocation, Path, Settings, Value};
+use crate::native_agent::reply;
 
 pub(super) fn select(
     dir: &Path,
@@ -12,31 +11,35 @@ pub(super) fn select(
     fake: bool,
     live: bool,
 ) -> Option<Invocation> {
-    if !cfg!(all(windows, feature = "native-runtime"))
-        || fake
+    // Words dictated in the WebView are in the bar as text, and the person submits them there. The worker gets no
+    // microphone, and its own question comes before they go anywhere.
+    let settings = &super::super::foreground_profile(settings.clone(), || live);
+    if fake
         || live
-        || settings.mode != OverlayMode::Act
         || !settings.pause_on_input
         || settings.voice_approvals
         || !supported_profile(settings)
-        || !super::cloud_bar_request(settings, command, pending)
+        || !hosted::chosen(settings)
     {
         return None;
     }
-    // Build only from the saved provider/model. The transport rejects all
-    // other fields and addresses and never falls back to a different key.
-    let mut launch = native_agent::invocation(dir, settings, false, false);
-    launch.args.push("--cloud-bar".into());
-    if !native_agent::supports_cloud(&launch) {
-        return None;
+    let mode = hosted::bar_mode(settings, command, pending)?;
+    let launch = hosted::worker(dir, settings, "--cloud-bar", mode)?;
+    if crate::native_agent::hosted::refused(&launch).is_some() {
+        return Some(launch);
     }
     reply::bind(launch, settings.language)
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{language::Language, model_ref::ModelRef};
+    use crate::{
+        language::Language,
+        model_ref::ModelRef,
+        native_agent::{self, hosted::Mode},
+        settings::OverlayMode,
+    };
     use serde_json::json;
 
     fn settings(name: &str) -> Settings {
@@ -77,6 +80,125 @@ mod tests {
         }
     }
 
+    const MODES: [(OverlayMode, Mode); 3] = [
+        (OverlayMode::Act, Mode::Act),
+        (OverlayMode::Guide, Mode::Guide),
+        (OverlayMode::Dry, Mode::Dry),
+    ];
+
+    #[test]
+    fn each_mode_gets_a_worker_that_is_fixed_to_it_and_must_match_the_saved_mode() {
+        for (saved, mode) in MODES {
+            let mut profile = settings("anthropic/chosen-model");
+            profile.mode = saved;
+            for (_, asked) in MODES {
+                let mut request = start();
+                request["mode"] = json!(asked.name());
+                let worker = choose(&profile, &request);
+                assert_eq!(worker.is_some(), asked == mode);
+                if let Some(worker) = worker {
+                    assert_eq!(native_agent::hosted::worker(&worker).unwrap().mode, mode);
+                    assert_eq!(worker.args.len(), 2 + usize::from(mode != Mode::Act));
+                }
+            }
+            profile.mode = OverlayMode::Background;
+            let mut request = start();
+            request["mode"] = json!(mode.name());
+            assert!(choose(&profile, &request).is_none());
+        }
+    }
+
+    #[test]
+    fn dictated_text_is_a_typed_request_but_no_other_microphone_setting_is() {
+        use crate::settings::VoiceSource;
+        for (saved, mode) in MODES {
+            let typed = Settings {
+                mode: saved,
+                ..settings("openai/chosen-model")
+            };
+            let dictated = Settings {
+                mic_on: true,
+                voice_source: Some(VoiceSource::Dictation),
+                ..typed.clone()
+            };
+            let mut request = start();
+            request["mode"] = json!(mode.name());
+            let worker = choose(&dictated, &request).unwrap();
+            assert_eq!(Some(&worker), choose(&typed, &request).as_ref());
+            assert!(!worker.args.iter().any(|arg| arg == "--restricted"));
+            // A live voice session has its own route to a task.
+            assert!(select(Path::new(""), &dictated, &request, None, false, true).is_none());
+            for altered in [
+                Settings {
+                    voice_source: None,
+                    ..dictated.clone()
+                },
+                Settings {
+                    voice_source: Some(VoiceSource::OpenAi),
+                    ..dictated.clone()
+                },
+                Settings {
+                    voice_on: Some(true),
+                    ..dictated.clone()
+                },
+                Settings {
+                    voice_approvals: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    early_start: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    private_mode: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    background_input: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    pause_on_input: false,
+                    ..dictated.clone()
+                },
+            ] {
+                assert!(choose(&altered, &request).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_of_the_persons_own_is_bound_to_its_saved_address_and_a_bad_one_is_named() {
+        let mut profile = settings("custom/test-model");
+        for address in [
+            "http://127.0.0.1:8123/v1",
+            "https://models.example.test/v1",
+            "http://models.example.test:8000/v1",
+        ] {
+            profile.custom_address = Some(address.into());
+            let worker = choose(&profile, &start()).unwrap();
+            assert_eq!(worker.args, ["--native-agent", "--cloud-bar"]);
+            assert_eq!(worker.env.len(), 3);
+            assert_eq!(worker.env[2], ("VAYUN_API_BASE".into(), address.into()));
+            assert!(native_agent::supports_cloud(&worker) && !native_agent::supports_local(&worker));
+            // A page or a client cannot name another address.
+            let mut request = start();
+            request["VAYUN_API_BASE"] = json!("https://other.example.test/v1");
+            assert!(choose(&profile, &request).is_none());
+        }
+        for address in [
+            "http://user@localhost/v1",
+            "https://models.example.test/v1?key=a",
+            "ftp://models.example.test",
+            "http://127.1/v1",
+        ] {
+            profile.custom_address = Some(address.into());
+            let worker = choose(&profile, &start()).unwrap();
+            assert!(!native_agent::supports_cloud(&worker) && worker.env.is_empty());
+            assert!(native_agent::hosted::refused(&worker).unwrap().contains("address"));
+        }
+    }
+
     #[test]
     fn cloud_and_realtime_recap_reselect_only_the_saved_typed_foreground_profile() {
         use crate::settings::TaskModel;
@@ -114,6 +236,7 @@ mod tests {
                 r#"{"dir":"command","type":"set_mode","mode":"guide"}"#,
                 r#"{"dir":"command","type":"set_mode","mode":"act","background":true}"#,
                 r#"{"dir":"command","type":"set_mode","mode":"act","steer":false}"#,
+                r#"{"dir":"command","type":"set_mode","mode":"background"}"#,
             ] {
                 assert!(choose(&profile, &recap, Some(pending), false).is_none());
             }
@@ -158,7 +281,7 @@ mod tests {
         let mut profile = settings("openai/chosen-model");
         let request = start();
         let dir = Path::new("");
-        for excluded in ["demo/scripted", "ollama/local", "lmstudio/local", "custom/test"] {
+        for excluded in ["demo/scripted", "ollama/local", "lmstudio/local"] {
             assert!(choose(&settings(excluded), &request).is_none());
         }
         for altered in [
@@ -212,6 +335,13 @@ mod tests {
             altered[field] = json!(true);
             assert!(choose(&profile, &altered).is_none());
         }
+        // Notes from Core are checked and stay out of the arguments. A front app without them is unknown.
+        let mut noted = request.clone();
+        noted["notes"] = json!({"Notes":["private"]});
+        noted["front_app"] = json!("Notes");
+        assert_eq!(choose(&profile, &noted), choose(&profile, &request));
+        noted["notes"] = json!({"Notes":["two\nlines"]});
+        assert!(choose(&profile, &noted).is_none());
         let mut tagged = request.clone();
         tagged["language"] = json!("th");
         assert!(choose(&profile, &tagged).is_none());

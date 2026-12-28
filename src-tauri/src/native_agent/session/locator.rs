@@ -4,7 +4,10 @@ mod click;
 mod continuation;
 mod watch;
 use super::*;
-use crate::native_agent::locator::{self as local, Request};
+use crate::native_agent::{
+    holds::QuestionKind,
+    locator::{self as local, Request},
+};
 
 pub(super) enum Stage {
     Continue(Box<continuation::Step>),
@@ -12,6 +15,26 @@ pub(super) enum Stage {
     Capture(Request),
     Single(click::Step),
     Watch(Box<watch::Step>),
+}
+
+impl Stage {
+    /// Nothing was captured, matched or clicked for this question yet.
+    pub(super) fn untouched(&self) -> bool {
+        match self {
+            Self::Process(_) | Self::Capture(_) => true,
+            Self::Single(step) => matches!(step, click::Step::Process(_) | click::Step::Capture(_)),
+            Self::Watch(step) => matches!(**step, watch::Step::Process(_) | watch::Step::Capture(_)),
+            Self::Continue(step) => step.untouched(),
+        }
+    }
+
+    pub(super) fn about(&self) -> QuestionKind {
+        match self {
+            Self::Process(_) => QuestionKind::Share,
+            Self::Capture(_) => QuestionKind::Read,
+            _ => QuestionKind::Input,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +167,10 @@ impl<F: Fn(String)> Engine<F> {
             self.expire_approval(Instant::now());
         }
         let Some(mut task) = self.task.take() else { return };
+        if let Some(keep) = self.once_waits(&mut task, msg, cancelled) {
+            self.task = keep.then_some(task);
+            return;
+        }
         if kind != "answer" {
             match kind {
                 "private_mode" => self.private = msg["on"] != false,
@@ -170,6 +197,13 @@ impl<F: Fn(String)> Engine<F> {
         if msg["task"] != task.id || task.waiting.as_ref().is_some_and(|p| msg["id"] != p.id) {
             self.task = Some(task);
             return;
+        }
+        if self.yes_is_void(msg["allow"] == true) {
+            if let Some(prompt) = task.waiting.take() {
+                self.held_back(&mut task, hold::Deferred::Ask(prompt));
+                self.task = Some(task);
+                return;
+            }
         }
         let Some(Prompt {
             kind: Approval::Locator(stage),
@@ -208,9 +242,7 @@ impl<F: Fn(String)> Engine<F> {
                 );
                 if self.confirmation(&mut task, Approval::Locator(Stage::Capture(request)), question) {
                     // Asking for the image must not renew the processing consent.
-                    if let Some(prompt) = &mut task.waiting {
-                        prompt.issued = issued;
-                    }
+                    task.keep_deadline(issued);
                     self.task = Some(task);
                 }
             }
@@ -323,6 +355,23 @@ mod tests {
                 assert!(task.locating() && !task.planning() && task.observation.is_none());
                 assert!(matches!(task.waiting.as_ref().unwrap().kind, Approval::Locator(_)));
             }
+        }
+
+        fn pause(&mut self, kind: &str) {
+            let command = json!({"dir":"command","type":kind,"task":"one"});
+            self.engine.accept(command, &self.token);
+            assert!(self
+                .engine
+                .task
+                .as_ref()
+                .is_some_and(|t| t.paused && t.waiting.is_none()));
+            assert!(self.engine.desktop.is_none());
+        }
+
+        fn voice(&self) -> crate::native_agent::holds::TaskControl {
+            let (tx, _) = mpsc::sync_channel(1);
+            self.engine.controls.connect(tx);
+            crate::native_agent::holds::TaskControl::new(self.engine.controls.clone())
         }
 
         fn answer(&self) -> Value {
@@ -691,14 +740,12 @@ mod tests {
     #[test]
     fn no_control_can_resume_redirect_or_inherit_a_lookup() {
         for kind in [
-            "pause",
             "resume",
             "stop",
             "follow_up",
             "start",
             "drive",
             "steal",
-            "input_settings",
             "private_mode",
             "set_mode",
             "set_live_voice",
@@ -712,8 +759,55 @@ mod tests {
             check.send(stale);
             check.closed();
         }
+        // Nothing was captured before these questions. The question is taken
+        // back, and only Resume asks again, with a new id.
+        for second in [true, false] {
+            for control in ["pause", "input_settings", "touch"] {
+                let mut check = Check::waiting(second);
+                let stale = check.answer();
+                if control == "touch" {
+                    check.engine.pause_for_input();
+                } else {
+                    check.pause(control);
+                }
+                assert_eq!(
+                    check
+                        .events
+                        .borrow()
+                        .iter()
+                        .rev()
+                        .find(|e| e["type"] == "paused")
+                        .unwrap()["resumable"],
+                    true
+                );
+                check.pause("answer");
+                check.engine.accept(stale.clone(), &check.token);
+                assert!(check.engine.task.as_ref().unwrap().paused, "an old yes opens nothing");
+                check.send(json!({"dir":"command","type":"resume","task":"one"}));
+                assert_ne!(check.answer()["id"], stale["id"]);
+                check.send(json!({"dir":"command","type":"stop","task":"one"}));
+                check.closed();
+            }
+        }
+        // The hands take over a spoken pause. The question still comes back.
+        for second in [true, false] {
+            let mut check = Check::waiting(second);
+            let (stale, voice) = (check.answer(), check.voice());
+            assert!(voice.pause(Holder::Voice));
+            check.engine.settle_after_poll(false);
+            check.engine.pause_for_input();
+            assert_eq!(voice.holder(), Some(Holder::Hands));
+            check.pause("pause");
+            check.send(json!({"dir":"command","type":"resume","task":"one"}));
+            assert_ne!(check.answer()["id"], stale["id"]);
+        }
+        // Another kind of input is no small change of a setting.
         let mut check = Check::waiting(true);
-        check.engine.pause_for_input();
+        check.send(json!({"dir":"command","type":"input_settings","background":true}));
+        check.closed();
+        // What a look showed is old after a pause, so the search ends.
+        let mut check = Check::click_waiting(2);
+        check.send(json!({"dir":"command","type":"pause","task":"one"}));
         check.closed();
         let mut check = Check::waiting(true);
         check.token.store(true, Ordering::Release);

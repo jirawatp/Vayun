@@ -1,27 +1,50 @@
 //! Pure validation for the MCP subset and Windows driver protocol 6.
 //! Captions, driver error strings and image data never enter error messages.
 use super::Result;
+use crate::mcp_native::action::{seconds, typed};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::digest::{digest, SHA256};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub(super) const STALE: &str = "The observed foreground window is no longer valid. Read it again.";
-const TITLE: &str = "Window title lookup did not identify one unique, visible native window.";
-const CATALOGUE: &str = "The window catalogue could not confirm the same foreground window.";
+pub(super) const TITLE: &str = "Window title lookup did not identify one unique, visible native window.";
+pub(super) const NO_CAPTION: &str = "The app catalogue contained no matching window caption.";
+pub(super) const CATALOGUE: &str = "The window catalogue could not confirm the same foreground window.";
+pub(super) use super::NOT_FRONT;
+const TWINS: &str = "Two windows share this title and cannot be told apart. Give one a different title or close it, then read again. No input was sent.";
 const COORDINATES: &str = "The window image has an invalid physical coordinate mapping.";
 const PNG: &str = "The window capture did not return a valid, bounded PNG.";
 pub(super) const UNSUPPORTED: &str =
-    "Unsupported native action. Use a window image, a pointer move, a click, scroll, drag, a key or one line of text.";
+    "Unsupported native action. Use a window image, a pointer move, a click, scroll, drag, a key or text.";
+const WHOLE_DESKTOP: &str =
+    "Name an app to read its text. A read without an app returns only the image of the window in front.";
+const NO_CONTROLS: &str = "Read the whole app window. One control cannot be read alone.";
 pub(super) const INVALID: &str = "Invalid desktop driver response. Read again before continuing.";
 pub(super) const MAX_DIMENSION: u32 = 1280;
 
+#[derive(Debug)]
 pub(super) enum Action<'a> {
     List,
     Read(Option<&'a str>),
     Write(Option<&'a str>, Input<'a>),
+    // Open an app, bring it forward or wait. The session runs these.
+    Reach,
 }
 
+/// Why a request that the client grammar takes cannot run here. The reason
+/// says what to send instead.
+pub(super) fn refusal(v: &Value) -> Option<&'static str> {
+    if v["kind"] == "read" && v.get("element").is_some() {
+        return Some(NO_CONTROLS);
+    }
+    match Action::parse(v) {
+        Err(reason) if reason != UNSUPPORTED => Some(reason),
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
 pub(super) enum Input<'a> {
     Point([i32; 2]),
     Click {
@@ -40,6 +63,7 @@ pub(super) enum Input<'a> {
         to: [i32; 2],
     },
     Type(&'a str),
+    Paste(&'a str),
     Key(String),
 }
 
@@ -106,15 +130,25 @@ impl<'a> Action<'a> {
             "point" if fields(&["x", "y"]) && app.is_none() => {
                 Ok(Self::Write(None, Input::Point([coordinate("x")?, coordinate("y")?])))
             }
+            // A text read has no smaller form here. Without full it returns
+            // the same full text, never a difference the client cannot see.
             "read"
                 if fields(&["view", "full"])
                     && v.get("full").is_none_or(Value::is_boolean)
-                    && v.get("view").is_none_or(|view| {
-                        view == "image" || (app.is_some() && (view == "both" || (view == "tree" && v["full"] == true)))
-                    }) =>
+                    && v.get("view")
+                        .is_none_or(|view| view == "image" || view == "both" || view == "tree") =>
             {
+                if app.is_none() && v.get("view").is_some_and(|view| view != "image") {
+                    return Err(WHOLE_DESKTOP);
+                }
                 Ok(Self::Read(app))
             }
+            "open" | "activate" if fields(&[]) => {
+                app.filter(|name| super::activate::app_name(name))
+                    .ok_or(super::activate::NAME)?;
+                Ok(Self::Reach)
+            }
+            "wait" if fields(&["seconds"]) && app.is_some() && seconds(v).is_some() => Ok(Self::Reach),
             "click" | "double_click" | "right_click" if fields(&["x", "y"]) => Ok(Self::Write(
                 app,
                 Input::Click {
@@ -151,12 +185,13 @@ impl<'a> Action<'a> {
                 }
                 Ok(Self::Write(app, Input::Drag { from, to }))
             }
-            "type" | "key" if fields(&["text"]) => {
-                let text = v["text"].as_str().filter(|s| line(s, 200)).ok_or(UNSUPPORTED)?;
-                let input = if kind == "type" {
-                    Input::Type(text)
-                } else {
-                    Input::Key(chord(text)?)
+            "type" | "key" | "paste" if fields(&["text"]) => {
+                let text = v["text"].as_str().ok_or(UNSUPPORTED)?;
+                let input = match kind {
+                    "key" if line(text, 200) => Input::Key(chord(text)?),
+                    "type" if typed(text) => Input::Type(text),
+                    "paste" if typed(text) && app.is_some() => Input::Paste(text),
+                    _ => return Err(UNSUPPORTED),
                 };
                 Ok(Self::Write(app, input))
             }
@@ -168,43 +203,7 @@ impl<'a> Action<'a> {
 // Driver NativeKeys.Chord accepts case-sensitive names. Never type an
 // unrecognized chord as text or expand it into multiple commands.
 fn chord(text: &str) -> Result<String> {
-    let mut terms = text.split('+').collect::<Vec<_>>();
-    let key = terms.pop().ok_or(UNSUPPORTED)?.to_ascii_lowercase();
-    if terms.len() > 2 {
-        return Err(UNSUPPORTED);
-    }
-    let mut result = String::new();
-    for modifier in terms {
-        let tag = match modifier.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => "ctrl+",
-            "shift" => "shift+",
-            _ => return Err(UNSUPPORTED),
-        };
-        if result.contains(tag) {
-            return Err(UNSUPPORTED);
-        }
-        result.push_str(tag);
-    }
-    let primary = match key.as_str() {
-        "enter" | "return" => "Return",
-        "backspace" => "BackSpace",
-        // Esc remains reserved for the person to stop Vayun.
-        "delete" | "del" => "Delete",
-        "tab" => "Tab",
-        "space" | "spacebar" => "space",
-        "left" | "arrowleft" => "Left",
-        "right" | "arrowright" => "Right",
-        "up" | "arrowup" => "Up",
-        "down" | "arrowdown" => "Down",
-        "home" => "Home",
-        "end" => "End",
-        "pageup" | "page_up" | "page up" | "pgup" => "Page_Up",
-        "pagedown" | "page_down" | "page down" | "pgdown" | "pgdn" => "Page_Down",
-        x if x.len() == 1 && x.as_bytes()[0].is_ascii_alphanumeric() => x,
-        _ => return Err(UNSUPPORTED),
-    };
-    result.push_str(primary);
-    Ok(result)
+    Ok(super::keys::Chord::parse(text)?.driver())
 }
 
 pub(super) fn token(value: &Value) -> Result<&str> {
@@ -306,16 +305,14 @@ pub(super) fn binding(
         s.eq_ignore_ascii_case(process) || app["displayName"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(s))
     };
     if requested.is_some_and(|s| !name(s)) {
-        return Err("The requested app name did not match the foreground process or its display name.");
+        return Err(NOT_FRONT);
     }
     let mut matching = catalogue["windows"]
         .as_array()
         .ok_or(INVALID)?
         .iter()
         .filter(|row| row["window"]["title"] == title);
-    let row = matching
-        .next()
-        .ok_or("The app catalogue contained no matching window caption.")?;
+    let row = matching.next().ok_or(NO_CAPTION)?;
     let w = &row["window"];
     if matching.next().is_some()
         || row["appIsForeground"] != true
@@ -330,6 +327,121 @@ pub(super) fn binding(
     }
     Ok(
         json!({"session": session, "instance": w["instance"], "rootWindow": w["window"],
+        "surface": token(&w["surface"])?, "node": null, "capture": null}),
+    )
+}
+
+/// The foreground belongs to one other app that the driver could name fully.
+pub(super) fn other_app(directory: &Value, requested: Option<&str>) -> bool {
+    let name = directory["applications"][0]["displayName"].as_str();
+    name.is_some() && name != requested && private_directory(directory, name)
+}
+
+/// Window titles from a catalogue for `app`. Anything unexpected gives none.
+pub(super) fn captions(session: &str, app: &str, catalogue: &Value) -> Result<Vec<String>> {
+    if catalogue["session"] != session
+        || catalogue["platform"] != "windows"
+        || catalogue["kind"] != "windowCatalogue"
+        || catalogue["appName"] != app
+    {
+        return Err(INVALID);
+    }
+    let rows = catalogue["windows"]
+        .as_array()
+        .filter(|rows| rows.len() <= 256)
+        .ok_or(INVALID)?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| row["window"]["title"].as_str())
+        .filter(|title| !title.is_empty() && title.len() < 16 * 1024)
+        .map(str::to_owned)
+        .collect())
+}
+
+fn ambiguous(directory: &Value) -> bool {
+    directory["windowTitle"]["complete"] == false
+        && directory["applications"].as_array().is_some_and(|apps| {
+            let windows: usize = apps
+                .iter()
+                .map(|app| app["windows"].as_array().map_or(0, Vec::len))
+                .sum();
+            // The driver stops at the second exact caption.
+            windows == 2
+        })
+}
+
+/// Bind a window whose caption another window also has. The protocol has no
+/// window handle, so accept only what identifies this one handle:
+/// - its process has one visible window with this caption, or
+/// - `known` names the tokens the same handle had in this driver session
+///   when its caption was unique. The driver retires them with the window.
+///
+/// Anything else is refused. Never choose between two windows.
+pub(super) fn twin_binding(
+    session: &str,
+    title: &str,
+    process: &str,
+    requested: Option<&str>,
+    directory: &Value,
+    catalogue: &Value,
+    known: Option<&Value>,
+) -> Result<Value> {
+    for reply in [directory, catalogue] {
+        if reply["session"] != session || reply["platform"] != "windows" {
+            return Err(INVALID);
+        }
+    }
+    if directory["windowTitle"]["title"] != title
+        || !ambiguous(directory)
+        || catalogue["kind"] != "windowCatalogue"
+        || catalogue["appName"] != process
+        || !complete(catalogue)
+    {
+        return Err(TWINS);
+    }
+    let same = |row: &&Value| row["window"]["title"] == title;
+    let rows: Vec<&Value> = catalogue["windows"]
+        .as_array()
+        .ok_or(INVALID)?
+        .iter()
+        .filter(same)
+        .collect();
+    let row = match (rows.as_slice(), known) {
+        ([row], _) => *row,
+        (rows, Some(known)) => rows
+            .iter()
+            .copied()
+            .find(|row| {
+                row["window"]["instance"] == known["instance"] && row["window"]["window"] == known["rootWindow"]
+            })
+            .ok_or(TWINS)?,
+        _ => return Err(TWINS),
+    };
+    let w = &row["window"];
+    if row["appIsForeground"] != true
+        || w["nativeWindow"] != true
+        || w["accessibility"] != false
+        || w["kind"] != "window"
+    {
+        return Err(CATALOGUE);
+    }
+    let selector = token(&row["selector"])?;
+    let named = |name: &str| {
+        name.eq_ignore_ascii_case(process)
+            || directory["applications"].as_array().is_some_and(|apps| {
+                apps.iter().any(|app| {
+                    app["id"] == selector
+                        && app["displayName"]
+                            .as_str()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+            })
+    };
+    if requested.is_some_and(|name| !named(name)) {
+        return Err(NOT_FRONT);
+    }
+    Ok(
+        json!({"session": session, "instance": token(&w["instance"])?, "rootWindow": token(&w["window"])?,
         "surface": token(&w["surface"])?, "node": null, "capture": null}),
     )
 }
@@ -519,7 +631,10 @@ impl Image {
                 }
                 return Ok(Dispatch::Move([x, y]));
             }
-            Input::Type(text) => ("insert", json!({"text": text})),
+            // One line break is one Return key, as the SDK sends it.
+            Input::Type(text) => ("insert", json!({"text": text.replace('\n', "\r")})),
+            // The caller has put the approved text on the clipboard.
+            Input::Paste(_) => ("key", json!({"key": "ctrl+v"})),
             Input::Key(key) => ("key", json!({"key": key})),
             Input::Scroll { at, direction, pages } => {
                 let [x, y] = self.physical(at, app_pixels)?;
@@ -560,15 +675,23 @@ mod tests {
         assert!(matches!(Action::parse(&visual), Ok(Action::Read(Some("Editor")))));
         let both = json!({"version":1,"kind":"read","app":"Editor","view":"both"});
         assert!(matches!(Action::parse(&both), Ok(Action::Read(Some("Editor")))));
+        // A text read is always the full text, whatever the client asks for.
+        for request in [
+            json!({"version":1,"kind":"read","view":"tree","app":"Editor"}),
+            json!({"version":1,"kind":"read","view":"tree","app":"Editor","full":false}),
+        ] {
+            assert!(matches!(Action::parse(&request), Ok(Action::Read(Some("Editor")))));
+        }
         for request in [
             json!({"version":1,"kind":"read","view":"both"}),
             json!({"version":1,"kind":"read","view":"tree","full":true}),
-            json!({"version":1,"kind":"read","view":"tree","app":"Editor"}),
-            json!({"version":1,"kind":"read","view":"tree","app":"Editor","full":false}),
-            json!({"version":1,"kind":"read","view":"tree","app":"Editor","full":true,"element":1}),
         ] {
-            assert!(Action::parse(&request).is_err());
+            assert_eq!(Action::parse(&request).unwrap_err(), WHOLE_DESKTOP);
+            assert_eq!(refusal(&request), Some(WHOLE_DESKTOP));
         }
+        let control = json!({"version":1,"kind":"read","view":"tree","app":"Editor","full":true,"element":1});
+        assert!(Action::parse(&control).is_err());
+        assert_eq!(refusal(&control), Some(NO_CONTROLS));
     }
 
     #[test]
@@ -684,6 +807,136 @@ mod tests {
         catalogue["windows"][0]["appIsForeground"] = json!(true);
         catalogue["windows"][0]["window"]["instance"] = json!("changed");
         assert!(bind("edit", &directory, &catalogue).is_err());
+    }
+
+    fn twins(rows: &[(&str, &str)], apps: Value) -> (Value, Value) {
+        let directory = json!({"session":"test","platform":"windows","kind":"applications",
+            "windowTitle":{"title":"A","complete":false},"applications":apps});
+        let windows: Vec<_> = rows
+            .iter()
+            .map(|(title, id)| {
+                json!({"selector":"app","appIsForeground":true,"window":{
+                "kind":"window","window":format!("w{id}"),"instance":format!("i{id}"),"surface":format!("s{id}"),
+                "title":title,"nativeWindow":true,"accessibility":false}})
+            })
+            .collect();
+        let catalogue = json!({"session":"test","platform":"windows","kind":"windowCatalogue","stopReasons":[],
+            "appName":"edit","windows":windows});
+        (directory, catalogue)
+    }
+
+    #[test]
+    fn an_equal_title_in_another_app_still_leaves_one_window_of_this_process() {
+        let apps = json!([
+            {"id":"app","displayName":"Editor","windows":[{"selector":"i1","window":"w1"}]},
+            {"id":"other","displayName":"Viewer","windows":[{"selector":"x","window":"y"}]}]);
+        let (directory, catalogue) = twins(&[("A", "1"), ("B", "2")], apps);
+        let bind = |name, directory: &Value, catalogue: &Value| {
+            twin_binding("test", "A", "edit", name, directory, catalogue, None)
+        };
+        for name in [None, Some("Editor"), Some("EDIT")] {
+            let bound = bind(name, &directory, &catalogue).unwrap();
+            assert_eq!((&bound["rootWindow"], &bound["surface"]), (&json!("w1"), &json!("s1")));
+        }
+        // The other app's name never selects this window.
+        assert_eq!(bind(Some("Viewer"), &directory, &catalogue), Err(NOT_FRONT));
+        for (path, value) in [
+            ("/stopReasons", json!(["partial"])),
+            ("/appName", json!("viewer")),
+            ("/session", json!("old")),
+            ("/windows/0/appIsForeground", json!(false)),
+            ("/windows/0/window/nativeWindow", json!(false)),
+        ] {
+            let mut bad = catalogue.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            assert!(bind(None, &directory, &bad).is_err(), "{path}");
+        }
+        // One match with an unfinished search proves nothing about others.
+        let mut one = directory.clone();
+        one["applications"].as_array_mut().unwrap().pop();
+        assert_eq!(bind(None, &one, &catalogue), Err(TWINS));
+    }
+
+    #[test]
+    fn two_windows_of_one_app_with_one_title_are_never_guessed() {
+        let apps = json!([{"id":"app","displayName":"Editor",
+            "windows":[{"selector":"i1","window":"w1"},{"selector":"i2","window":"w2"}]}]);
+        let (directory, catalogue) = twins(&[("A", "1"), ("A", "2")], apps);
+        let bind =
+            |known: Option<&Value>| twin_binding("test", "A", "edit", Some("Editor"), &directory, &catalogue, known);
+        assert_eq!(bind(None), Err(TWINS));
+        // The same handle was bound before, when its title was its own.
+        let known = json!({"instance":"i2","rootWindow":"w2"});
+        assert_eq!(bind(Some(&known)).unwrap()["surface"], "s2");
+        for stale in [
+            json!({"instance":"i2","rootWindow":"w1"}),
+            json!({"instance":"i3","rootWindow":"w3"}),
+        ] {
+            assert_eq!(bind(Some(&stale)), Err(TWINS));
+        }
+    }
+
+    #[test]
+    fn a_private_read_can_say_that_its_app_is_not_in_front_and_nothing_more() {
+        let directory = json!({"kind":"applications","windowTitle":{"complete":true},
+            "applications":[{"displayName":"Mail","isRunning":true}]});
+        assert!(other_app(&directory, Some("Notes")));
+        assert!(!other_app(&directory, Some("Mail")));
+        let mut partial = directory.clone();
+        partial["windowTitle"]["complete"] = json!(false);
+        let mut unnamed = directory.clone();
+        unnamed["applications"][0]["displayName"] = json!(null);
+        for bad in [partial, unnamed, json!({})] {
+            assert!(!other_app(&bad, Some("Notes")));
+        }
+    }
+
+    #[test]
+    fn captions_come_only_from_the_requested_catalogue() {
+        let reply = json!({"session":"s","platform":"windows","kind":"windowCatalogue","appName":"Notes",
+            "windows":[{"window":{"title":"a"}},{"window":{"title":""}},{"window":{}}]});
+        assert_eq!(captions("s", "Notes", &reply).unwrap(), ["a"]);
+        assert!(captions("old", "Notes", &reply).is_err());
+        assert!(captions("s", "Mail", &reply).is_err());
+        assert!(captions("s", "Notes", &json!({"session":"s"})).is_err());
+    }
+
+    #[test]
+    fn app_actions_carry_only_a_name() {
+        for (kind, app) in [("open", "Paint"), ("activate", "สมุดจด")] {
+            let action = json!({"version":1,"kind":kind,"app":app});
+            assert!(matches!(Action::parse(&action), Ok(Action::Reach)));
+        }
+        for app in [
+            "C:\\Windows\\notepad.exe",
+            "https://example.test",
+            "a/b",
+            "shell:AppsFolder",
+            "-app",
+            "..\\x",
+            " Paint",
+            "Paint \u{202e}",
+        ] {
+            for kind in ["open", "activate"] {
+                assert!(
+                    Action::parse(&json!({"version":1,"kind":kind,"app":app})).is_err(),
+                    "{app}"
+                );
+            }
+        }
+        for bad in [
+            json!({"version":1,"kind":"open"}),
+            json!({"version":1,"kind":"open","app":"Paint","arguments":"/x"}),
+            json!({"version":1,"kind":"open","app":"Paint","text":"x"}),
+            json!({"version":1,"kind":"wait","app":"Paint"}),
+            json!({"version":1,"kind":"wait","app":"Paint","seconds":0}),
+            json!({"version":1,"kind":"wait","app":"Paint","seconds":10.5}),
+            json!({"version":1,"kind":"wait","seconds":1}),
+        ] {
+            assert!(Action::parse(&bad).is_err());
+        }
+        let wait = json!({"version":1,"kind":"wait","app":"Paint","seconds":0.5});
+        assert!(matches!(Action::parse(&wait), Ok(Action::Reach)));
     }
 
     #[test]
@@ -810,26 +1063,34 @@ mod tests {
 
     #[test]
     fn allow_navigation_aliases_but_reserve_system_shortcuts() {
+        use super::super::keys::Chord;
         assert_eq!(chord("Ctrl+ArrowLeft"), Ok("ctrl+Left".into()));
         assert_eq!(chord("Page Down"), Ok("Page_Down".into()));
         assert_eq!(chord("spacebar"), Ok("space".into()));
-        for reserved in [
-            "Esc",
-            "Escape",
-            "Alt+Tab",
-            "win+r",
-            "ctrl+shift+Esc",
-            "Cmd+K",
-            "ctrl+alt+Delete",
+        // A system shortcut is sent only behind a question that names it.
+        for (reserved, sent) in [
+            ("Alt+Tab", "alt+Tab"),
+            ("win+r", "super+r"),
+            ("ctrl+shift+Esc", "ctrl+shift+Escape"),
+            ("Cmd+K", "super+k"),
         ] {
-            assert!(chord(reserved).is_err());
+            assert_eq!(chord(reserved), Ok(sent.into()));
+            let chord = Chord::parse(reserved).unwrap();
+            assert!(chord.risk().is_some() && chord.leaves() && chord.warning().is_some());
+        }
+        // Esc stays the person's stop key. Every form of it needs the handshake.
+        for reserved in ["Esc", "Escape", "ctrl+shift+Esc"] {
+            assert!(Chord::parse(reserved).unwrap().escape());
+        }
+        for refused in ["ctrl+alt+Delete", "ctrl+hyper+a", "ctrl+", "Escape now"] {
+            assert!(chord(refused).is_err());
         }
     }
 
     #[test]
     fn typed_actions_are_explicit_and_never_fall_back_to_code_or_elements() {
         assert!(Action::parse(&json!({"kind":"read","app":"Edit","full":true})).is_ok());
-        assert!(Action::parse(&json!({"version":1,"kind":"key","text":"Escape"})).is_err());
+        assert!(Action::parse(&json!({"version":1,"kind":"key","text":"Escape now"})).is_err());
         assert!(matches!(
             Action::parse(&json!({"kind":"read","app":"Edit"})),
             Ok(Action::Read(Some("Edit")))
@@ -840,6 +1101,11 @@ mod tests {
                 "key",
                 "Ctrl+A",
                 json!({"kind":"key","globalInput":true,"parameters":{"key":"ctrl+a"}}),
+            ),
+            (
+                "type",
+                "one\ntwo",
+                json!({"kind":"insert","globalInput":true,"parameters":{"text":"one\rtwo"}}),
             ),
             (
                 "type",
@@ -860,7 +1126,8 @@ mod tests {
             json!({"kind":"read","view":"tree"}),
             json!({"version":1,"kind":"launch","app":"edit"}),
             json!({"version":1,"kind":"click","element":1,"app":"edit"}),
-            json!({"version":1,"kind":"type","text":"one\ntwo"}),
+            json!({"version":1,"kind":"type","text":"one\ttwo"}),
+            json!({"version":1,"kind":"paste","text":"no app"}),
             json!({"version":1,"kind":"key","text":"ctrl+ctrl+a"}),
             json!({"version":1,"kind":"type","text":"x","code":"x"}),
         ] {

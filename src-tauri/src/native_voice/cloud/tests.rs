@@ -1486,3 +1486,14 @@ fn a_sentence_cut_off_at_its_longest_is_not_drafted() {
     assert_eq!(results(&rig), [talk::NOT_DONE]);
     only_drafts(&switched_off(rig), &[], "cut off");
 }
+
+#[test]
+fn an_event_hides_a_key_and_keeps_the_words_the_person_said() {
+    crate::mcp_native::scrub::remember("made up phrase");
+    let said = r"open C:\Users\ExampleName\notes.txt with made up phrase";
+    let sent: Value = serde_json::from_str(&event("voice_alert", json!({"text": said}))).unwrap();
+    assert_eq!(
+        sent,
+        json!({"dir": "event", "type": "voice_alert", "text": r"open C:\Users\ExampleName\notes.txt with [redacted]"})
+    );
+}

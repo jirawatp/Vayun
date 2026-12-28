@@ -64,7 +64,10 @@ fn only_a_hosted_bar_turn_can_send_a_recap_and_it_never_inherits_input_or_notes(
         ))
     });
     assert!(matches!(result, Err(READ_FIRST)));
-    let mut plan = Planner::with_recap(&launch, "Continue", recap()).unwrap();
+    // Notes are for the bar's own request, approved again. A remote task has none to send.
+    let mut remote = launch.clone();
+    remote.args[1] = "--cloud-handoff".into();
+    let mut plan = Planner::new(&remote, "Continue").unwrap();
     plan.set_notes(Some(Box::new(json!({"Notes":["private"]}))));
     assert!(matches!(
         plan.next_with(None, None, &stop, async |_, _, _, _| panic!(
@@ -167,12 +170,17 @@ fn turn(value: &Value) -> Option<Turn> {
     decode(&serde_json::to_vec(value).unwrap())
 }
 
+fn decode_guide(bytes: &[u8], app: Option<&str>) -> Option<Turn> {
+    let expect = Expect::Guide(app.map(str::to_owned));
+    decode_with(bytes, |content| expect.read(content))
+}
+
 #[test]
 fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
     let mut spec = configured("ollama", None);
     spec.args = vec!["--native-agent".into(), "--local-preview".into()];
     let mut planner = Planner::new(&spec, "Export from Notes").unwrap();
-    planner.enable_local_guide();
+    planner.enable_guide();
     let reply = |content: Value| serde_json::to_vec(&answer(&content.to_string())).unwrap();
     let ask = reply(json!({"action":{"version":1,"kind":"read","app":"Notes"}}));
     let plan = reply(json!({"app":"Notes","guide":[{"kind":"click","target":"File"},{"kind":"review"}]}));
@@ -189,7 +197,7 @@ fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
     }
     let token = AtomicBool::new(false);
     let first = planner.next_with(None, None, &token, async |_, _, request, _| {
-        let Request::LocalGuide(body, None) = request else {
+        let Request::Guide(body, None) = request else {
             panic!("unexpected guide transport")
         };
         assert!(body["messages"][0]["content"].as_str().unwrap().contains(guide::START));
@@ -197,7 +205,7 @@ fn local_guide_needs_one_read_and_never_accepts_an_input_or_a_different_app() {
     });
     assert!(matches!(first, Ok(Turn::Action(_))));
     let second = planner.next_with(Some("Notes, 120 x 80"), None, &token, async |_, _, request, _| {
-        let Request::LocalGuide(body, Some(app)) = request else {
+        let Request::Guide(body, Some(app)) = request else {
             panic!("missing approved caption")
         };
         assert_eq!(app, "Notes");
@@ -268,6 +276,106 @@ fn read(app: &str) -> Turn {
     Turn::Action(json!({"version":1,"kind":"read","app":app}))
 }
 
+fn step(kind: &str, app: &str) -> Turn {
+    Turn::Action(match kind {
+        "list_apps" => json!({"version":1,"kind":kind}),
+        "wait" => json!({"version":1,"kind":kind,"app":app,"seconds":1.5}),
+        "type" | "paste" => json!({"version":1,"kind":kind,"app":app,"text":"x"}),
+        "alt+Tab" | "Return" => json!({"version":1,"kind":"key","app":app,"text":kind}),
+        _ => json!({"version":1,"kind":kind,"app":app}),
+    })
+}
+
+#[test]
+fn steps_that_reach_an_app_have_one_exact_form() {
+    for action in [
+        json!({"version":1,"kind":"list_apps"}),
+        json!({"version":1,"kind":"open","app":"Paint"}),
+        json!({"version":1,"kind":"activate","app":"Paint"}),
+        json!({"version":1,"kind":"wait","app":"Paint","seconds":10}),
+        json!({"version":1,"kind":"paste","app":"Paint","text":"one\ntwo"}),
+        json!({"version":1,"kind":"type","app":"Paint","text":"ก".repeat(1000)}),
+    ] {
+        assert!(valid_action(&action), "{action}");
+        for extra in ["args", "path", "then", "x"] {
+            let mut more = action.clone();
+            more[extra] = json!("C:\\a.exe");
+            assert!(!valid_action(&more), "{more}");
+        }
+    }
+    for action in [
+        json!({"version":2,"kind":"list_apps"}),
+        json!({"version":1,"kind":"list_apps","app":"Paint"}),
+        json!({"version":1,"kind":"open"}),
+        json!({"version":1,"kind":"open","app":"a\nb"}),
+        json!({"version":1,"kind":"wait","app":"Paint"}),
+        json!({"version":1,"kind":"wait","app":"Paint","seconds":0}),
+        json!({"version":1,"kind":"wait","app":"Paint","seconds":11}),
+        json!({"version":1,"kind":"paste","app":"Paint","text":""}),
+        json!({"version":1,"kind":"paste","app":"Paint","text":"a\tb"}),
+        json!({"version":1,"kind":"key","app":"Paint","text":"a\nb"}),
+    ] {
+        assert!(!valid_action(&action), "{action}");
+    }
+}
+
+#[test]
+fn an_input_still_needs_a_read_of_its_app_just_before_it() {
+    // Each row is a sequence. Only its last step is refused, or none is.
+    for (steps, allowed) in [
+        (
+            &[("list_apps", ""), ("open", "A"), ("read", "A"), ("type", "A")][..],
+            true,
+        ),
+        (&[("activate", "A"), ("activate", "B"), ("read", "B")], true),
+        (&[("open", "A"), ("wait", "A"), ("read", "A")], true),
+        (&[("read", "A"), ("type", "A"), ("wait", "A"), ("read", "A")], true),
+        (&[("read", "A"), ("open", "B"), ("read", "B")], true),
+        (&[("read", "A"), ("alt+Tab", "A"), ("read", "B")], true),
+        (&[("read", "A"), ("Return", "A"), ("read", "B")], false),
+        (&[("open", "A"), ("type", "A")], false),
+        (&[("activate", "A"), ("paste", "A")], false),
+        (&[("read", "A"), ("list_apps", ""), ("type", "A")], false),
+        (&[("read", "A"), ("activate", "A"), ("type", "A")], false),
+        (&[("read", "A"), ("wait", "A"), ("type", "A")], false),
+        (&[("read", "A"), ("paste", "B")], false),
+        (&[("read", "A"), ("type", "A"), ("open", "B")], false),
+        (&[("read", "A"), ("type", "A"), ("list_apps", "")], false),
+        (&[("read", "A"), ("alt+Tab", "A"), ("type", "A")], false),
+        (&[("wait", "A")], false),
+        (&[("read", "A"), ("wait", "B")], false),
+        (&[("read", "A"), ("wait", "A"), ("wait", "A")], false),
+    ] {
+        let mut chat = Conversation::new("inspect").unwrap();
+        let last = steps.len() - 1;
+        for (at, (kind, app)) in steps.iter().enumerate() {
+            let result = chat.check(&step(kind, app), 10);
+            assert_eq!(result.is_ok(), allowed || at < last, "{steps:?}");
+        }
+    }
+    let mut chat = Conversation::new("inspect").unwrap();
+    chat.check(&step("read", "A"), 10).unwrap();
+    chat.check(&step("wait", "A"), 10).unwrap();
+    assert_eq!(chat.check(&Turn::Done("ok".into()), 10), Err(READ_FIRST));
+    // No step may use the last turn that a summary needs.
+    let mut chat = Conversation::new("inspect").unwrap();
+    assert_eq!(chat.check(&step("open", "A"), 2), Err(LIMIT));
+}
+
+#[test]
+fn a_pause_during_a_list_goes_back_to_the_last_app_or_ends() {
+    let mut chat = Conversation::new("inspect").unwrap();
+    chat.check(&step("list_apps", ""), 10).unwrap();
+    assert_eq!(chat.reobserve(), Err(READ_FIRST));
+    let mut chat = Conversation::new("inspect").unwrap();
+    chat.check(&read("A"), 10).unwrap();
+    chat.request("local", Some("caption")).unwrap();
+    chat.check(&step("list_apps", ""), 9).unwrap();
+    let expected = json!({"version":1,"kind":"read","app":"A","view":"image"});
+    assert_eq!(chat.reobserve().unwrap(), expected);
+    assert_eq!(chat.history.back().unwrap()["action"], expected);
+}
+
 #[test]
 fn resume_replaces_the_unexecuted_input_with_a_fresh_named_read() {
     let mut chat = Conversation::new("inspect A").unwrap();
@@ -296,13 +404,13 @@ fn paused_planner_cannot_extend_its_budget_or_restart_a_cancelled_request() {
     let mut planner = Planner::new(&configured("ollama", None), "inspect A").unwrap();
     planner.conversation.check(&read("A"), 8).unwrap();
     let budget = planner.remaining;
-    let deadline = planner.deadline;
+    let deadline = planner.clock.deadline;
     planner.reobserve().unwrap();
     assert_eq!(planner.remaining, budget);
-    assert_eq!(planner.deadline, deadline);
-    planner.deadline = Instant::now();
+    assert_eq!(planner.clock.deadline, deadline);
+    planner.clock.deadline = Instant::now();
     assert_eq!(planner.reobserve(), Err(LIMIT));
-    planner.deadline = deadline;
+    planner.clock.deadline = deadline;
     planner.remaining = 0;
     assert_eq!(planner.reobserve(), Err(LIMIT));
 }

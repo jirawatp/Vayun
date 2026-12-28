@@ -14,6 +14,12 @@ enum Consent {
     Share([i32; 2]),
 }
 
+impl Step {
+    pub(in crate::native_agent::session) fn untouched(&self) -> bool {
+        !matches!(self.stage, Consent::Share(_))
+    }
+}
+
 impl<F: Fn(String)> Engine<F> {
     pub(super) fn begin_continuation(&mut self, task: &mut Task, planner: Box<Planner>, request: Request) -> bool {
         let question = format!(
@@ -114,9 +120,7 @@ impl<F: Fn(String)> Engine<F> {
             }
         };
         if self.confirmation(&mut task, Approval::Locator(Stage::Continue(Box::new(step))), question) {
-            if let Some(prompt) = &mut task.waiting {
-                prompt.issued = issued;
-            }
+            task.keep_deadline(issued);
             self.task = Some(task);
         }
     }

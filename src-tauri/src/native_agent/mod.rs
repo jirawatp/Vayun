@@ -1,10 +1,12 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
 pub(crate) mod app_notes;
+mod aside;
 #[cfg(all(windows, test))]
 mod background_bench;
 pub(crate) mod background_drive;
 pub(crate) mod classic;
 mod commitment;
+pub(crate) mod conversation;
 mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
@@ -15,6 +17,9 @@ pub(crate) use desktop::{check_integrity, process_name};
 pub(crate) use desktop::read_capture;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) use desktop::region;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod fake_model;
+pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
@@ -23,6 +28,11 @@ pub(crate) use desktop::synthetic_observation;
 pub(crate) use desktop::WINDOWS_DRIVER_BUILD;
 #[cfg(all(windows, test))]
 pub(crate) use ocr::tests::SAMPLE as OCR_SAMPLE;
+// A reference table. The engine asks for every read and input instead.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(test), allow(dead_code))]
+mod gate;
+mod holds;
 mod input_monitor;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod locator;
@@ -59,21 +69,29 @@ pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
     planner::overlay_model(launch, launch.args.get(1)?)
 }
 
+/// The local model that may get a previous turn again.
+pub(crate) fn recap_model(launch: &Invocation) -> Option<(&str, &str)> {
+    follow_up_model(launch)
+        .or_else(|| private_bar::recap_model(launch))
+        .or_else(|| background_drive::recap_model(launch))
+}
+
 // Keep hosted recap selection separate from local model privileges (steering,
 // notes, visual previews and retries). The worker verifies the prior turn.
 pub(super) fn hosted_follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
-    if !matches!(launch.args.get(1)?.as_str(), "--cloud-bar" | "--realtime-bar") || !supports_cloud(launch) {
+    if hosted::worker(launch)?.origin.remote() || !supports_cloud(launch) {
         return None;
     }
-    let [(_, provider), (_, model)] = launch.env.as_slice() else {
+    // Checked just now: a provider, a model and, for the person's own server, its address.
+    let [(_, provider), (_, model), ..] = launch.env.as_slice() else {
         return None;
     };
     Some((provider, model))
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) fn bar_follow_up(command: &Value, pending_mode: Option<&str>) -> bool {
-    pending_mode == Some("act") && session::valid_recap(command)
+pub(crate) fn bar_follow_up(command: &Value) -> bool {
+    session::valid_recap(command)
 }
 
 pub(crate) fn visual_start(command: &Value) -> bool {
@@ -92,8 +110,19 @@ pub(crate) fn text_handoff_requested(launch: &Invocation) -> bool {
 }
 
 pub(crate) fn text_handoff_profile(launch: &Invocation) -> bool {
+    // In Private mode the picked app follows the marker. It is data, and only
+    // the worker that starts with it can use it.
+    let scope = match launch.args.as_slice() {
+        [native, flag, scope @ ..] if native == "--native-agent" && flag == TEXT_HANDOFF => scope,
+        _ => return false,
+    };
+    let confined = match scope {
+        [] => true,
+        [app] => cfg!(feature = "native-runtime") && private_bar::usable(app),
+        _ => false,
+    };
     cfg!(all(windows, feature = "native-drive"))
-        && launch.args == ["--native-agent", TEXT_HANDOFF]
+        && confined
         && planner::keyless_model(launch)
             .is_some_and(|(id, _)| crate::providers::find(id).is_some_and(|p| p.key_variable.is_none()))
 }
@@ -132,7 +161,7 @@ pub(crate) fn dry_start(command: &Value) -> bool {
     overlay_start(command, "dry")
 }
 
-fn overlay_start(command: &Value, mode: &str) -> bool {
+pub(crate) fn overlay_start(command: &Value, mode: &str) -> bool {
     command["dir"] == "command"
         && command["type"] == "start"
         && command["mode"] == mode
@@ -172,7 +201,7 @@ pub(crate) fn invocation(
         invocation.args.push("--fake".into());
     }
     if !settings.pause_on_input {
-        invocation.args.push("--no-pause-on-input".into());
+        invocation.args.push(KEEP_ON.into());
     }
     if settings.private_mode
         || settings.brain().is_some()
@@ -206,12 +235,34 @@ pub(crate) fn selected(launch: &Invocation) -> bool {
     launch.program.as_os_str().is_empty() && launch.args.first().is_some_and(|arg| arg == "--native-agent")
 }
 
+/// The person's switch for pausing on their own input. It is a setting, not
+/// a kind of worker, so a profile is checked without it. Core puts it right
+/// after the first argument. Anywhere else, or twice, it is an unknown flag.
+pub(crate) const KEEP_ON: &str = "--no-pause-on-input";
+
+pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
+    if launch.args.get(1).is_none_or(|arg| arg != KEEP_ON) || launch.args[2..].iter().any(|arg| arg == KEEP_ON) {
+        return std::borrow::Cow::Borrowed(launch);
+    }
+    let mut plain = launch.clone();
+    plain.args.remove(1);
+    std::borrow::Cow::Owned(plain)
+}
+
+/// What kind of worker this is, without the person's switch and the app picked in Private mode. To look at only: a
+/// worker that started from it could use every app.
+pub(crate) fn kind_of(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
+    let plain = profile(launch);
+    match private_bar::picked(&plain) {
+        Some((kind, _)) => std::borrow::Cow::Owned(kind),
+        None => plain,
+    }
+}
+
 /// Only select an in-process local task if the planner would accept this
 /// exact destination. No client, credential lookup or network probe here.
 pub(crate) fn supports_local(launch: &Invocation) -> bool {
-    selected(launch)
-        && launch.args.iter().skip(1).all(|arg| arg == "--no-pause-on-input")
-        && planner::endpoint(launch).is_ok()
+    selected(launch) && launch.args.iter().skip(1).all(|arg| arg == KEEP_ON) && planner::endpoint(launch).is_ok()
 }
 
 pub(crate) fn supports_cloud(launch: &Invocation) -> bool {
@@ -241,8 +292,10 @@ pub(crate) struct Backend {
     locating: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     planner_locator: bool,
-    token: Arc<AtomicBool>,
+    // Holds the flag of the work under way, and who holds the task.
+    token: Arc<holds::Controls>,
     closed: Arc<AtomicBool>,
+    aside: aside::Signal,
 }
 
 impl Backend {
@@ -271,7 +324,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        if !dry_handoff_config(launch) {
+        if !dry_handoff_config(&kind_of(launch)) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::DryHandoff)
@@ -292,7 +345,7 @@ impl Backend {
         emit: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let origin = if background_drive::handoff(launch) {
+        let origin = if background_drive::handoff(&kind_of(launch)) {
             WorkerOrigin::BackgroundHandoff
         } else {
             WorkerOrigin::VisualHandoff
@@ -308,6 +361,18 @@ impl Backend {
         local_bar: Option<NotePolicy>,
         origin: WorkerOrigin,
     ) -> io::Result<Self> {
+        let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
+        let plain = profile(launch);
+        // From here on the picked app is no argument. The session holds it, and only a new worker changes it.
+        let picked = private_bar::picked(&plain);
+        if picked.is_none() && private_bar::app_requested(&plain) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let (launch, picked) = match picked {
+            Some((kind, app)) => (std::borrow::Cow::Owned(kind), Some(app)),
+            None => (plain, None),
+        };
+        let launch = launch.as_ref();
         let text_handoff = origin == WorkerOrigin::TextHandoff;
         if text_handoff_requested(launch) != text_handoff
             || (text_handoff && (local_bar.is_some() || captures.is_some() || !text_handoff_profile(launch)))
@@ -359,7 +424,7 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         if background_drive::bar(launch)
-            && (local_bar.is_none() || dry_handoff || captures.is_some() || visual_model(launch).is_none())
+            && (local_bar.is_none() || dry_handoff || captures.is_some() || !background_drive::valid_bar(launch))
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -426,14 +491,32 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let is_classic = classic.is_some();
+        let controls = Arc::new(holds::Controls::default());
+        controls.connect(tx.clone());
+        let shared = controls.clone();
         let mut config = classic.or(handoff).unwrap_or_else(|| original.clone());
+        let mut one_app = picked;
+        if let Some((local, app)) = private_bar::plain(&config) {
+            (config, one_app) = (local, Some(app));
+        } else if text_handoff {
+            // Checked above: the marker, and at most one usable app behind it.
+            one_app = config.args.drain(2..).next();
+        }
         config
             .env
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
+        let aside = aside::Signal::default();
+        let signal = aside.clone();
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
-                let mut engine = session::Engine::with_sink(config, emit);
+                monitor.pause_on_input(pausing);
+                let emit: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(emit);
+                let lines = emit.clone();
+                let mut engine = session::Engine::with_sink(config, move |line| lines(line));
+                engine.aside = Some(aside::Aside::new(signal, emit));
+                engine.controls = shared;
+                engine.seat = conversation::Seat::shared();
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
                     engine.voice = session;
@@ -449,6 +532,7 @@ impl Backend {
                 engine.visual_handoff = visual_handoff;
                 engine.background_handoff = background_handoff;
                 engine.classic = is_classic;
+                engine.one_app = one_app;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {
@@ -486,14 +570,21 @@ impl Backend {
             locating: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             planner_locator,
-            token: Arc::new(AtomicBool::new(false)),
+            token: controls,
             closed,
+            aside,
         })
+    }
+
+    /// For a voice worker of this task worker, never for a remote client.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn control(&self) -> holds::TaskControl {
+        holds::TaskControl::new(self.token.clone())
     }
 
     fn shutdown(&mut self) {
         self.closed.store(true, Ordering::Release);
-        self.token.store(true, Ordering::Release);
+        self.token.close();
         #[cfg(all(windows, feature = "native-runtime"))]
         if let Some(voice) = self.voice.take() {
             voice.shutdown();
@@ -518,11 +609,15 @@ impl AgentBackend for Backend {
                 "Invalid native task command",
             ));
         };
+        // The worker waits for this answer inside a step, not at its mailbox.
+        if self.aside.take(&command) {
+            return Ok(());
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         if self
             .voice
             .as_ref()
-            .is_some_and(|voice| voice.intercept(&command, &mut self.token))
+            .is_some_and(|voice| voice.intercept(&command, &mut self.token.token()))
         {
             return Ok(());
         }
@@ -534,8 +629,7 @@ impl AgentBackend for Backend {
             // A new admission must revoke a previously approved one-shot
             // lookup even if this worker is still hashing or computing.
             if self.locating {
-                self.token.store(true, Ordering::Release);
-                self.token = Arc::new(AtomicBool::new(false));
+                self.token.revoke();
             }
             // Also revoke the first approved local-model answer if a
             // search is proposed during a normal opt-in bar request.
@@ -557,8 +651,7 @@ impl AgentBackend for Backend {
             || (matches!(kind, Some("stop" | "pause")) && !stale)
             || matches!(kind, Some("private_mode" | "set_mode" | "input_settings"))
         {
-            self.token.store(true, Ordering::Release);
-            self.token = Arc::new(AtomicBool::new(false));
+            self.token.revoke();
         }
         if self
             .tx
@@ -566,7 +659,7 @@ impl AgentBackend for Backend {
             .ok_or(io::ErrorKind::BrokenPipe)?
             .try_send(Message {
                 command,
-                cancelled: self.token.clone(),
+                cancelled: self.token.token().clone(),
             })
             .is_err()
         {
@@ -622,6 +715,7 @@ fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
+        aside: Default::default(),
     };
     for kind in ["start", "drive"] {
         backend
@@ -656,6 +750,7 @@ fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
+        aside: Default::default(),
     };
     for kind in ["pause", "stop"] {
         backend
@@ -685,6 +780,7 @@ fn replacing_an_inflight_locator_revokes_only_its_original_token() {
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
+        aside: Default::default(),
     };
     backend
         .send(r#"{"dir":"command","type":"start","task":"a","text":"/locate Notes | Save"}"#)
@@ -701,6 +797,36 @@ fn replacing_an_inflight_locator_revokes_only_its_original_token() {
         .unwrap();
     assert!(accepted.cancelled.load(Ordering::Acquire));
     assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
+}
+
+#[cfg(test)]
+#[test]
+fn an_answer_about_esc_or_the_bar_reaches_a_waiting_step_and_not_its_mailbox() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut backend = Backend {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        voice: Default::default(),
+        tx: Some(tx),
+        planning_task: None,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        locating: false,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        planner_locator: false,
+        token: Arc::default(),
+        closed: Arc::default(),
+        aside: Default::default(),
+    };
+    // More answers than the mailbox can hold, and none cancels the step.
+    for _ in 0..4 {
+        for kind in ["keys_ready", "pointer_ready"] {
+            backend
+                .send(&serde_json::json!({"dir":"command","type":kind,"task":"t"}).to_string())
+                .unwrap();
+        }
+    }
+    assert!(rx.try_recv().is_err() && !backend.token.token().load(Ordering::Acquire));
+    backend.send(r#"{"dir":"command","type":"stop","task":"t"}"#).unwrap();
+    assert_eq!(rx.recv().unwrap().command["type"], "stop");
 }
 
 /// Only synthetic tasks and an input-disabled, empty driver transaction.

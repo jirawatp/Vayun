@@ -2,6 +2,8 @@
 {"dir":"event","type":"thinking","task":"t1"}
 {"dir":"event","type":"step","task":"t1","n":1,"title":"Clicking Export","dry":false}
 {"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export, top right","shape":"circle","x":1088,"y":295,"w":116,"h":56,"label":"1 · Click here"}
+{"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export","shape":"box","x":1632,"y":442,"w":174,"h":84,"label":"Click Export","next":"guide-1"}
+{"dir":"event","type":"guide","task":"t1","n":1,"total":2,"title":"Click Export","shape":"none","x":0,"y":0,"w":0,"h":0,"label":"Click Export","next":"guide-1","acted":true}
 {"dir":"event","type":"confirm","task":"t1","id":"c1","question":"Send this reply to Mara?","allow":"Send"}
 {"dir":"event","type":"confirm","task":"t6","id":"c3","question":"Click Save?","allow":"Click","step_id":"s1"}
 {"dir":"command","type":"step","task":"t6","id":"s2","title":"Confirm export","code":"computer.app('Display').element(2).click()","risky":true}
@@ -39,6 +41,7 @@
 {"dir":"command","type":"pause","task":"t1"}
 {"dir":"command","type":"resume","task":"t1"}
 {"dir":"command","type":"answer","task":"t1","id":"c1","allow":true}
+{"dir":"command","type":"answer","task":"t1","id":"guide-1","allow":true}
 {"dir":"command","type":"set_mode","mode":"guide"}
 {"dir":"command","type":"set_mode","mode":"act","background":true}
 {"dir":"command","type":"keys_ready","task":"t1"}

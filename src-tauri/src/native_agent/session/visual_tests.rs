@@ -71,7 +71,7 @@ fn visual_planning_names_the_destination_and_limit_before_any_request() {
         let events = Events::default();
         let mut e = engine(launch(provider), &events);
         e.begin(start(), &token());
-        let id = prompt(&events, &[provider, MODEL, "image", "16"]);
+        let id = prompt(&events, &[provider, MODEL, "image", "40"]);
         assert!(e.watching_input(true));
         e.accept(deny(&id), &token());
         assert_eq!(
@@ -88,7 +88,7 @@ fn pause_and_manual_input_invalidate_the_original_visual_question() {
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
         e.begin(start(), &token());
-        let old = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        let old = prompt(&events, &["ollama", MODEL, "image", "40"]);
         if control == "hands_off" {
             e.pause_for_input();
         } else {
@@ -97,7 +97,7 @@ fn pause_and_manual_input_invalidate_the_original_visual_question() {
         assert_eq!(events.take()[0]["type"], "paused");
         assert!(e.task.as_ref().unwrap().waiting.is_none());
         e.accept(json!({"type":"resume","task":"v"}), &token());
-        let fresh = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        let fresh = prompt(&events, &["ollama", MODEL, "image", "40"]);
         assert_ne!(fresh, old);
         // A stale refusal must not settle the new prompt either.
         e.accept(deny(&old), &token());
@@ -114,13 +114,17 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
         (None, "stopped"),
         (Some(json!({"type":"stop","task":"v"})), "stopped"),
         (Some(json!({"type":"private_mode","on":true})), "failed"),
-        (Some(json!({"type":"input_settings","pause_on_input":false})), "failed"),
+        // The task stays paused. Only its question goes.
+        (
+            Some(json!({"type":"input_settings","pause_on_input":false})),
+            "thinking",
+        ),
         (Some(json!({"type":"set_mode","mode":"dry"})), "failed"),
     ] {
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
         e.begin(start(), &token());
-        let initial = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        let initial = prompt(&events, &["ollama", MODEL, "image", "40"]);
 
         // Inject a proposed read without approving the model or running Planner::next.
         let mut task = e.task.take().unwrap();
@@ -143,6 +147,11 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
         assert_eq!(events.take().last().unwrap()["type"], terminal);
         e.accept(deny(&id), &token());
         assert!(events.take().is_empty());
+        if terminal == "thinking" {
+            let task = e.task.as_ref().unwrap();
+            assert!(task.paused && task.waiting.is_none());
+            e.accept(json!({"type":"stop","task":"v"}), &token());
+        }
         assert!(e.task.is_none() && e.desktop.is_none());
     }
 }
@@ -269,7 +278,7 @@ fn completed_visual_input_requests_a_new_image_without_dispatch_or_a_model_turn(
         let mut e = engine(launch("ollama"), &events);
         let monitor = input_monitor::Monitor::new(&e.invocation);
         e.begin(start(), &token());
-        let original = prompt(&events, &[MODEL, "16"]);
+        let original = prompt(&events, &[MODEL, "40"]);
         let task = e.task.as_mut().unwrap();
         assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
         task.route = Route::Model(Box::new(Planner::fixture_pending_input(&e.invocation)));
@@ -443,8 +452,8 @@ fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
         e.accept(deny(&initial["id"]), &token());
         assert!(events.take().is_empty());
         e.accept(json!({"type":change,"task":"v"}), &token());
-        if change == "pause" {
-            assert_eq!(events.take().last().unwrap()["type"], "paused");
+        if matches!(change, "pause" | "input_settings") {
+            assert!(events.take().iter().any(|event| event["type"] == "paused"));
             assert!(!e.task.as_ref().unwrap().checking_plan());
             e.accept(json!({"type":"resume","task":"v"}), &token());
             let fresh = events.take().pop().unwrap();
@@ -500,8 +509,8 @@ fn bar_plan_checks_use_individual_approvals_and_no_drive_or_provider_authority()
             "settings" => e.accept(json!({"type":"input_settings","pause_on_input":false}), &token()),
             other => e.accept(json!({"type":other,"task":"v"}), &token()),
         }
-        if matches!(control, "pause" | "manual") {
-            assert_eq!(events.take().last().unwrap()["type"], "paused");
+        if matches!(control, "pause" | "manual" | "settings") {
+            assert!(events.take().iter().any(|event| event["type"] == "paused"));
             assert!(!e.task.as_ref().unwrap().checking_plan());
             e.accept(json!({"type":"resume","task":"v"}), &token());
             let fresh = prompt(&events, &[APP, MODEL, "image"]);
@@ -706,7 +715,7 @@ mod waits {
             e.accept(json!({"type":"stop"}), &new);
             assert!(e.plan_timeout().is_some());
             e.advance_plan(if expired {
-                until + Duration::from_secs(241)
+                until + super::super::super::planner::limits::TASK_TIME
             } else {
                 until
             });

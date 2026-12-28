@@ -9,7 +9,7 @@ const BAD: &str = "Unverified visual target. Read the named window again.";
 const AMBIGUOUS: &str = "This visual target is ambiguous. Observe again and use exact image coordinates.";
 
 type Line = (String, [u32; 4]);
-pub(super) struct Index(Vec<Line>);
+pub(super) struct Index(pub(super) Vec<Line>);
 
 fn contains([x, y, w, h]: [u32; 4], [px, py]: [u32; 2]) -> bool {
     (x..x + w).contains(&px) && (y..y + h).contains(&py)

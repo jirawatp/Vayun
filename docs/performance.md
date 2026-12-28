@@ -25,6 +25,11 @@ apply to the complete process tree. When the test harness changes, repeat
 the same workload for both versions with the same pacing. Use the original
 phase source for the repeat. Preserve the existing data separately.
 
+Every value of the end version must be better than the same value of the
+original version, for every workload on its own. As good as before is not
+enough. The one exception is a value that cannot get better, such as zero
+external requests. It must then be equal, and the report names it.
+
 The [Rust checker](../native/phase-check/README.md) pins the Phase 1
 [Drive](../qa/drive/70aabdfa.json), [Handoff](../qa/handoff/70aabdfa.json)
 and [Decision](../qa/decision/70aabdfa.json) reports. Each covers five
@@ -38,6 +43,78 @@ equivalent measurements are missing, run the original and completed builds
 under the same controlled conditions after the migration. Track features
 without an original equivalent separately. Keep installation on hold until
 the phase checks pass.
+
+### Compare two builds on a PC
+
+`qa/phase_bench.py` runs the same synthetic work on the original build and the end build of a phase, on one Windows 11 PC,
+and gives every metric of every workload its own verdict. The [steps with their commands](../qa/windows-runtime/phase-bench.md)
+include how to get both builds without installing them. `scripts/tests` covers the rule, the bookkeeping and the work
+itself, with invented counters. No measurement of a real pair exists yet.
+
+**What it runs.** A block is four runs: original, end, end, original. A PC that slowly gets warmer or busier then hits
+both builds alike. The default is five blocks per workload. Each run starts in a new settings folder and goes through a
+cold start, 10 idle seconds, the same work at a fixed pace, the same work back to back, cancel, stop, a lost connection, a
+close and a warm start. "Cold" means a new process and a new profile. The file cache of Windows is not emptied. Program
+starts are at least 31 seconds apart.
+
+| Workload | What runs | At `70aabdfa` |
+|---|---|---|
+| `mcp-handoff`, `mcp-drive` | `vayun.exe --mcp` against a scripted app | the same command line |
+| `mcp-decision` | checked plans with mock choices, and pictures whose age is known | the same command line |
+| `desktop-demo` | the desktop app in Demo with one MCP client that shows forms | the same, with `VAYUN_FAKE=1` |
+| `worker` | the scripted Agent and Drive on the worker's own pipe | the packaged `python.exe -m openskydive_bridge`, which became `vayun.exe --native-bridge` |
+| `driver-pipe` | empty transactions with the packaged driver | no counterpart, so for Phase 2 only |
+
+The end build's other test commands (`qa/bench_ui_demo.py`, `bench_local_visual.py`, `bench_region_reader.py` and
+`bench_windows_vision.py`) need a test binary that no installation of `70aabdfa` has. They stay diagnostics.
+
+**The verdicts.** Every end run is paired with every original run of the same workload, and the kit looks at all those
+differences. It takes the range that holds the real difference with at least 95% confidence. The range comes from
+counting orders and assumes no bell curve. From seven runs per build on, a single odd run cannot move it far. With fewer,
+one is enough to turn a `pass` into `inconclusive`.
+
+| Verdict | In plain words |
+|---|---|
+| `pass` | The whole range says "better". A value that cannot get better also passes, when every run of the end build is there: one process, or no GPU use and no growth. |
+| `no gain` | The range says "not worse" but reaches "the same". |
+| `fail` | The whole range says "worse", by however little. There is no tolerance. A failed run, a process left behind or a connection past this computer in the end build fails too. A failed run counts even when the kit was stopped after it and started again. |
+| `inconclusive` | The range includes both "better" and "worse". More blocks make it narrower. |
+| `noisy` | The same, and one build disagrees with itself: the middle half of its runs is spread over more than a quarter of the median. Quiet the PC first. |
+| `missing` | A counter was unavailable in a run, or read zero for a running program. Or there were too few runs, or the original build had a failed run. |
+
+Only `pass` counts. Everything else blocks. Two builds that are equally fast but vary from run to run usually end as
+`inconclusive`, and two that give the same count as `no gain`. The phase requirement asks for a better value, and neither
+shows one. Such a row needs an improvement, or a decision by a person that this value cannot get better. The kit does
+not make it.
+
+Latencies have two rows, `median` and `p95`. With up to 20 samples in a run, `p95` is its slowest one. A start, a close, a
+peak and the growth over the cycles exist only once per run. They have `value` and `worst`, the worse of the two runs of
+each block, so that a leak in a few runs is not lost behind the others. A `worst` row has only five values per build by
+default, and four are the least for a verdict. With 52 to 72 rows per workload a chance `fail` can happen: each has up to a
+2.5% chance when nothing changed. Measure again into a new folder and keep both reports.
+
+**Limits of the numbers.**
+
+- Everything shares the 10% CPU cap of the [Windows test limits](../native/guard/README.md), so times are longer than
+  in daily use. They compare two builds and say little about either alone.
+- `cpu_active_percent` and `gpu_active_percent` are taken at a fixed pace. Back to back, a faster build would look busier
+  because it finishes more. When a build cannot keep the pace, both are `missing`.
+- Windows adds up CPU time in steps of about 16 ms. A small program can show 0 for its start or its idle window. Only a
+  `cpu_total_ms` of zero counts as a broken counter.
+- `io_read` and `io_write` are what Windows counts per process: files, pipes and devices together. `net_bytes` is counted
+  by the kit at its end of the loopback connection. `net_remote` is looked up at each reading, so it can miss a
+  connection that lives for less than that. It covers TCP only.
+- `private_peak` is the peak commit of the whole process tree. `ws_peak` is the sum of each process's own peak.
+- In Demo, both builds hold an observation for one second. `observe_ms` of `desktop-demo` includes it. The scripted
+  Agent steps have slightly different pauses in the two builds, so the kit does not time them there.
+- `start_cold_ms` and `start_warm_ms` end at the first answer to a client. In `desktop-demo` they end when the app has
+  published its connection for MCP clients. That says nothing about what is on the screen by then.
+- `approval_ms` ends when the question reaches the MCP client. When it is visible on the bar is not measured. In `worker`
+  it runs from the start of a task to its first question.
+
+**What it cannot show.** Reading, capturing and streaming a real window, real input, voice, live models and the installer
+need a prepared PC and a person. The kit prints that list with every result. Until those have evidence of their own, a
+phase is not accepted, even when the kit reports only `pass`.
 
 ## Native Agent and background input
 

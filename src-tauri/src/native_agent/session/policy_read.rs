@@ -61,6 +61,14 @@ impl<F: Fn(String)> Engine<F> {
         if msg["type"] == "answer" && task.waiting.as_ref().is_some_and(|p| msg["id"] != p.id) {
             return true;
         }
+        if let Some(keep) = self.once_waits(task, msg, cancelled) {
+            return keep;
+        }
+        if msg["type"] == "answer" && self.yes_is_void(msg["allow"] == true) {
+            if let Some(prompt) = task.waiting.take() {
+                return self.held_back(task, hold::Deferred::Ask(prompt));
+            }
+        }
         let Some(Prompt {
             kind: Approval::Policy(goal),
             issued,

@@ -1,5 +1,8 @@
 //! Gives the keyboard back to the app a person was in, so the agent acts there and not in the bar.
 
+#[cfg(windows)]
+mod app_name;
+
 /// Which app is in front, and how to bring one back. Each platform has one.
 pub trait FrontApp {
     type Handle: Copy;
@@ -110,10 +113,8 @@ mod platform {
             }
         }
 
-        // ponytail: no name on Windows, so only apps named in a request get their notes; the window's process
-        // image name (QueryFullProcessImageNameW) would add the app in front.
-        fn name(&self, _: isize) -> Option<String> {
-            None
+        fn name(&self, window: isize) -> Option<String> {
+            super::app_name::of_window(window)
         }
     }
 }

@@ -133,6 +133,11 @@ fn no_partial_tree_other_app_blocker_or_window_change_can_prove_a_result() {
         step(plan.advance(Some(&reply(""))), READ, false);
         assert_eq!(done(plan.advance(Some(&reply(&tree))))["verified"], 0);
     }
+    // The native workers confirm the one approved window in either form.
+    for windows in ["app=0 window=0 foreground", "app=0 window=0 background"] {
+        let mut plan = initial(vec![click()], TREE, "act");
+        step(plan.advance(Some(&reply(windows))), CLICK, false);
+    }
     for windows in ["No visible windows observed for Notes", "app=0 window=2 'Other'", ""] {
         let mut plan = initial(vec![click()], TREE, "act");
         assert_eq!(done(plan.advance(Some(&reply(windows))))["outcome"], "not_run");
@@ -345,6 +350,23 @@ fn native_rows_bind_only_their_visible_text_without_parsing_control_syntax() {
     item["label"] = "Buy".into();
     let mut risky = initial(vec![item], &tree.replace("One", "Buy"), "act");
     step(risky.advance(Some(&reply(WINDOWS))), CLICK, true);
+}
+
+#[test]
+fn a_key_after_tab_is_marked_where_nothing_reports_the_focus() {
+    let keys = ["tab", "return"].map(|text| {
+        json!({"kind":"key","text":text,"title":"Press it","element":1,"label":"One",
+            "expect":{"kind":"screen_change"}})
+    });
+    let code = |text: &str| format!(r#"computer.app("Notes").element(1).press_key("{text}")"#);
+    let other = TREE.replace("Ready", "Changed");
+    // A control in a tree takes its own keys. A line in a picture may stand beside any field.
+    for (before, after, risky) in [(visual(DIGEST), visual(OTHER), true), (TREE.to_owned(), other, false)] {
+        let mut plan = initial(keys.to_vec(), &before, "act");
+        step(plan.advance(Some(&reply(WINDOWS))), &code("tab"), false);
+        step(plan.advance(Some(&reply(""))), READ, false);
+        step(plan.advance(Some(&reply(&after))), &code("return"), risky);
+    }
 }
 
 #[test]

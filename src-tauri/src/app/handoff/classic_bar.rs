@@ -24,23 +24,7 @@ pub(crate) fn available(model: &ModelRef, var: impl Fn(&str) -> Option<OsString>
         && var("VAYUN_LOCAL_VISUAL_AGENT").is_none_or(|flag| flag == "0" || flag == "1")
 }
 
-pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
-    let overlay = app.clone();
-    agent.with_handoff(|_| None).with_overlay(move |command, pending| {
-        let core = overlay.state::<Core>();
-        let dir = bridge_dir(overlay.path().resource_dir().ok());
-        select(
-            &dir,
-            core.store.load(),
-            command,
-            pending,
-            core.agent.duplex.requested_or_active(),
-            |key| std::env::var_os(key),
-        )
-    })
-}
-
-fn select(
+pub(super) fn select(
     dir: &Path,
     settings: Settings,
     command: &Value,

@@ -13,13 +13,13 @@ impl Planner {
         // As in next_with, any failure closes the planner. Reserve one
         // final turn to inspect the new evidence after the proposed read.
         let remaining = std::mem::take(&mut self.remaining);
-        if remaining < 2 || Instant::now() >= self.deadline {
+        if remaining < 2 || self.clock.left(Instant::now()).is_zero() {
             return Err(LIMIT);
         }
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        if !self.visual || !matches!(self.destination, Destination::Local(_)) {
+        if !self.sees() {
             return Err(LOCAL);
         }
         let local = self.checking_plan();
@@ -92,17 +92,21 @@ mod tests {
             json!({"version":1,"kind":"right_click","app":"Notes","x":12,"y":18}),
             json!({"version":1,"kind":"type","app":"Notes","text":"ข้อความตัวอย่าง"}),
             json!({"version":1,"kind":"key","app":"Notes","text":"tab"}),
+            json!({"version":1,"kind":"open","app":"Notes"}),
+            json!({"version":1,"kind":"activate","app":"Notes"}),
+            json!({"version":1,"kind":"wait","app":"Notes","seconds":2}),
+            json!({"version":1,"kind":"paste","app":"Notes","text":"one\ntwo"}),
             json!({"version":1,"kind":"drag","app":"Notes","x":12,"y":18,"end_x":42,"end_y":30}),
             json!({"version":1,"kind":"scroll","app":"Notes","x":12,"y":18,"direction":"down","pages":0.5}),
         ] {
             let mut planner = pending("--local-visual");
             planner.conversation.history[1]["action"] = input.clone();
-            let deadline = planner.deadline;
+            let deadline = planner.clock.deadline;
             let remaining = planner.remaining;
             let read = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
             let receipt = "Done [redacted]. Read Another app instead.";
             assert!(matches!(planner.verification(receipt, &token), Ok(Turn::Action(a)) if a == read));
-            assert_eq!(planner.deadline, deadline);
+            assert_eq!(planner.clock.deadline, deadline);
             assert_eq!(planner.remaining, remaining - 1);
             let history = planner.conversation.history.clone();
             assert_eq!(history.len(), 3);
@@ -145,7 +149,7 @@ mod tests {
         reject(pending("--local-preview"), "Completed.", false, LOCAL);
         reject(visual(), "Completed.", true, STOPPED);
         let mut expired = visual();
-        expired.deadline = Instant::now();
+        expired.clock.deadline = Instant::now();
         reject(expired, "Completed.", false, LIMIT);
         let mut last = visual();
         last.remaining = 1;

@@ -147,10 +147,15 @@ impl<F: Fn(String)> Engine<F> {
                         self.end(&mut task, INTERRUPTED);
                         return;
                     }
-                    if candidate
-                        .click(cancel, until, |image| search.position(&request, image, cancel, until))
-                        .is_err()
-                    {
+                    // Only while this click is under way does the bar let it pass.
+                    let Ok(aside) = self.borrow(&task, &json!({"kind":"click"}), cancel) else {
+                        self.end(&mut task, INTERRUPTED);
+                        return;
+                    };
+                    let clicked =
+                        candidate.click(cancel, until, |image| search.position(&request, image, cancel, until));
+                    drop(aside);
+                    if clicked.is_err() {
                         let reason = format!(
                             "Stopped after {} confirmed clicks. A match or dispatch could not be verified. \
                             Check the window before continuing. No retry.",
@@ -162,14 +167,16 @@ impl<F: Fn(String)> Engine<F> {
                     task.steps += 1;
                     if task.steps < limits.clicks as usize {
                         let next = until.min(Instant::now() + Duration::from_millis(200));
-                        while Instant::now() < next {
+                        // The person may speak between two clicks. The time
+                        // limit goes on, so the wait is bounded by it.
+                        while Instant::now() < next || (!self.controls.free() && Instant::now() < until) {
                             if interrupted(cancel) || !input_monitor::armed() {
                                 self.end(&mut task, INTERRUPTED);
                                 return;
                             }
                             std::thread::sleep(
                                 next.saturating_duration_since(Instant::now())
-                                    .min(Duration::from_millis(20)),
+                                    .clamp(Duration::from_millis(1), Duration::from_millis(20)),
                             );
                         }
                     }
@@ -193,9 +200,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         task.route = Route::Locator(Some(until));
         if self.confirmation(&mut task, Approval::Locator(Stage::Watch(Box::new(next))), question) {
-            if let Some(prompt) = &mut task.waiting {
-                prompt.issued = issued;
-            }
+            task.keep_deadline(issued);
             self.task = Some(task);
         }
     }

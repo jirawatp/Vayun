@@ -41,8 +41,13 @@ impl Fixture {
             assert!(event.get("form_call").is_none() && event.get("challenge").is_none());
             if event["dir"] == "reply" {
                 assert_eq!(event["type"], "step_result");
-                assert_ne!(event["outcome"], "ran");
-                assert_eq!(event["content"], json!([]));
+                // Only the window that run_plan confirms has an answer here.
+                if event["outcome"] == "ran" {
+                    let text = event["content"][0]["text"].as_str().unwrap();
+                    assert!(event["content"].as_array().unwrap().len() == 1 && text.starts_with("app=0 window=7 "));
+                } else {
+                    assert_eq!(event["content"], json!([]));
+                }
             }
             out.borrow_mut().push(event);
         });
@@ -109,7 +114,6 @@ fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_
         for (i, code) in [
             "computer.click(at=(10,20))",
             "computer.read()",
-            "computer.list_apps()",
             "computer.app('Notes').click(at=(10,20))",
             "computer.app('Notes').element(1).click()",
             "computer.app('Notes').read(full=False)",
@@ -136,9 +140,20 @@ fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_
         stale["allow"] = json!(true);
         assert!(f.send(stale).is_empty());
         let trace = f.send(json!({"type":"input_settings","pause_on_input":false}));
+        assert_eq!(trace[0]["outcome"], "not_run");
+        assert_eq!(trace.last().unwrap()["type"], "thinking");
+        assert!(f.send(deny(&next)).is_empty());
+        // Without the pause the scope and the question of each read stay.
+        assert_eq!(
+            f.send(step("other", "computer.read()"))[0]["note"],
+            background_drive::REFUSAL
+        );
+        let later = f.question("later", code);
+        assert_ne!(later, next);
+        let trace = f.send(json!({"type":"private_mode","on":true}));
         assert_eq!(trace.last().unwrap()["type"], "failed");
         assert!(f.engine.task.is_none());
-        assert!(f.send(deny(&next)).is_empty());
+        assert!(f.send(deny(&later)).is_empty());
     }
 }
 
@@ -215,8 +230,10 @@ fn editor_settings_are_local_and_missing_evidence_cannot_authorize_typing() {
     );
     let next = f.question("next", "computer.app('Notes').read(view='image')");
     let revoked = f.send(json!({"type":"input_settings","pause_on_input":false}));
-    assert_eq!(revoked.last().unwrap()["type"], "failed");
+    assert_eq!(revoked[0]["outcome"], "not_run");
+    assert_eq!(revoked.last().unwrap()["type"], "thinking");
     assert!(f.send(deny(&next)).is_empty());
+    assert_eq!(f.send(step("still", edit))[0]["outcome"], "not_run");
 }
 
 #[test]
@@ -278,8 +295,10 @@ fn directed_requires_a_fresh_approved_image_and_its_driver_proof() {
     assert!(f.engine.task.as_ref().unwrap().observation.is_none());
     let id = f.question("next", "computer.app('Notes').read(view='image')");
     let trace = f.send(json!({"type":"input_settings","pause_on_input":false}));
-    assert_eq!(trace.last().unwrap()["type"], "failed");
+    assert_eq!(trace[0]["outcome"], "not_run");
+    assert_eq!(trace.last().unwrap()["type"], "thinking");
     assert!(f.send(deny(&id)).is_empty());
+    assert_eq!(f.send(step("still", click))[0]["outcome"], "not_run");
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -365,8 +384,11 @@ fn private_bar_needs_fresh_consent_and_revokes_before_any_desktop_work() {
         assert!(f
             .engine
             .within_scope(&json!({"version":1,"kind":"read","app":"Notes","view":"image"})));
-        assert_eq!(f.send(revoke).last().unwrap()["type"], "failed");
+        let kept = revoke["type"] == "input_settings";
+        let trace = f.send(revoke);
+        assert_eq!(trace.last().unwrap()["type"], if kept { "thinking" } else { "failed" });
         assert!(f.send(deny(&ask["id"])).is_empty());
+        assert_eq!(f.engine.task.as_ref().is_some_and(|task| task.paused), kept);
     }
 }
 
@@ -415,13 +437,22 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
 #[test]
 fn handoff_requires_a_claimed_origin_and_never_consumes_bar_context_or_a_stream() {
     use crate::native_agent::Backend;
-    let start = json!({"dir":"command","type":"start","task":"p","mode":"act","text":"Read Notes","ui":["confirm_picture"]});
+    let start =
+        json!({"dir":"command","type":"start","task":"p","mode":"act","text":"Read Notes","ui":["confirm_picture"]});
     for flag in [background_drive::HANDOFF, background_drive::HANDOFF_EDITOR] {
         let mut config = launch();
         config.args = vec!["--native-agent".into(), flag.into()];
-        config.env = crate::model_ref::ModelRef::parse("lmstudio/offline-check").unwrap().env().into();
+        config.env = crate::model_ref::ModelRef::parse("lmstudio/offline-check")
+            .unwrap()
+            .env()
+            .into();
         assert!(Backend::start(&config, |_| panic!(), || {}).is_err());
-        for marker in ["--reply-language=th", "--local-visual", "--handoff-plan", "--background-read"] {
+        for marker in [
+            "--reply-language=th",
+            "--local-visual",
+            "--handoff-plan",
+            "--background-read",
+        ] {
             let mut forged = config.clone();
             forged.args.push(marker.into());
             assert!(!background_drive::valid_handoff(&forged));
@@ -438,10 +469,16 @@ fn handoff_requires_a_claimed_origin_and_never_consumes_bar_context_or_a_stream(
         assert_eq!(f.send(start.clone()).last().unwrap()["type"], "failed");
         f.engine.background_handoff = true;
         for (key, value) in [
-            ("type", json!("drive")), ("type", json!("follow_up")), ("background", json!(true)),
-            ("mode", json!("dry")), ("language", json!("th")), ("notes", json!({"Notes":["private"]})),
-            ("front_app", json!("Notes")), ("previous_summary", json!("previous")),
-            ("allow", json!(true)), ("ui", json!([])),
+            ("type", json!("drive")),
+            ("type", json!("follow_up")),
+            ("background", json!(true)),
+            ("mode", json!("dry")),
+            ("language", json!("th")),
+            ("notes", json!({"Notes":["private"]})),
+            ("front_app", json!("Notes")),
+            ("previous_summary", json!("previous")),
+            ("allow", json!(true)),
+            ("ui", json!([])),
         ] {
             let mut invalid = start.clone();
             invalid[key] = value;
@@ -695,8 +732,11 @@ fn private_steps_cannot_enumerate_escape_or_use_an_alias_even_in_preview() {
 }
 
 #[test]
-fn a_plan_cannot_even_list_the_scoped_window_after_a_fresh_read() {
-    for app in ["Notes", "Other"] {
+fn a_plan_cannot_confirm_the_scoped_window_without_the_proof_of_the_desktop() {
+    for (app, note) in [
+        ("Notes", EXPIRED),
+        ("Other", crate::native_agent::private_drive::REFUSAL),
+    ] {
         let mut f = Fixture::active("act");
         // A synthetic freshness marker isolates the scope check. The desktop
         // stays absent, so a fall-through to the foreground probe yields EXPIRED.
@@ -705,7 +745,7 @@ fn a_plan_cannot_even_list_the_scoped_window_after_a_fresh_read() {
         let trace = f.send(step("guard", &source));
         assert_eq!(trace.len(), 1);
         assert_eq!(trace[0]["outcome"], "not_run");
-        assert_eq!(trace[0]["note"], crate::native_agent::private_drive::REFUSAL);
+        assert_eq!(trace[0]["note"], note);
         assert!(f.engine.task.as_ref().unwrap().observation.is_none());
     }
 }
@@ -817,4 +857,88 @@ fn scoped_worker_rejects_planning_and_unsupported_drive_modes() {
         request[key] = value;
         rejected(launch(), request);
     }
+}
+
+fn probe(id: &str, app: &str) -> Value {
+    let mut msg = step(id, &format!("print(computer.list_windows(app_name={}))", json!(app)));
+    msg["risky"] = json!(false);
+    msg
+}
+
+#[test]
+fn run_plan_confirms_only_the_approved_window_of_the_worker_and_asks_for_the_rest() {
+    let dir = std::path::Path::new("absent");
+    let directed = cfg!(all(windows, feature = "native-runtime"));
+    for (config, label) in [
+        (private_drive::launch(dir, "Notes"), "app=0 window=7 foreground"),
+        (background_drive::directed_launch(dir), "app=0 window=7 background"),
+    ] {
+        let background = label.ends_with("background");
+        if background && !directed {
+            continue;
+        }
+        let mut f = Fixture::new(config);
+        f.send(drive("act"));
+        // Before an approved read there is no window to confirm.
+        let trace = f.send(probe("early", "Notes"));
+        assert_eq!((trace.len(), &trace[0]["outcome"]), (1, &json!("not_run")));
+        assert_eq!(trace[0]["note"], EXPIRED);
+        let read = |f: &mut Fixture, age: Duration| {
+            let at = Instant::now().checked_sub(age).unwrap();
+            f.engine.task.as_mut().unwrap().observation = Some(("Notes".into(), at));
+        };
+        // The worker's own time is not the desktop's proof of a window.
+        read(&mut f, Duration::ZERO);
+        assert_eq!(f.send(probe("no-desktop", "Notes"))[0]["outcome"], "not_run");
+        assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+
+        f.engine.window_answer = Some(if background {
+            |_| Ok("app=0 window=7 background".into())
+        } else {
+            |_| Ok("app=0 window=7 foreground".into())
+        });
+        read(&mut f, Duration::ZERO);
+        let trace = f.send(probe("window", "Notes"));
+        assert_eq!(trace.len(), 1, "a look at the approved window asks nothing");
+        assert_eq!(trace[0]["outcome"], "ran");
+        assert_eq!(trace[0]["content"][0]["text"], label);
+        // It neither uses up nor renews the read, and never repeats an id.
+        assert!(f.engine.task.as_ref().unwrap().observation.is_some());
+        assert_eq!(f.send(probe("window", "Notes"))[0]["outcome"], "not_run");
+        // The first step of the plan still asks.
+        f.question("click", "computer.app('Notes').read(view='tree', full=True)");
+        f.send(json!({"type":"pause","task":"p"}));
+        assert_eq!(f.send(probe("paused", "Notes"))[0]["outcome"], "not_run");
+        f.send(json!({"type":"resume","task":"p"}));
+
+        // Another app, an old read, another form of the call and a changed
+        // window never confirm anything.
+        read(&mut f, Duration::ZERO);
+        assert_eq!(f.send(probe("other", "Mail"))[0]["outcome"], "not_run");
+        read(&mut f, FRESH + Duration::from_secs(1));
+        assert_eq!(f.send(probe("old", "Notes"))[0]["note"], EXPIRED);
+        read(&mut f, Duration::ZERO);
+        let mut marked = probe("marked", "Notes");
+        marked["risky"] = json!(true);
+        assert_eq!(f.send(marked)[0]["outcome"], "not_run");
+        // The names of all apps are never part of the plan. Private mode has
+        // none to give, and any other worker asks its own question.
+        if background {
+            let ask = f.send(step("list", "computer.list_apps()"));
+            assert_eq!((ask.len(), &ask[0]["type"]), (1, &json!("confirm")));
+            f.send(json!({"type":"answer","task":"p","id":ask[0]["id"],"allow":false}));
+        } else {
+            assert_eq!(f.send(step("list", "computer.list_apps()"))[0]["outcome"], "not_run");
+        }
+        f.engine.window_answer = Some(|_| Err(EXPIRED));
+        read(&mut f, Duration::ZERO);
+        assert_eq!(f.send(probe("moved", "Notes"))[0]["outcome"], "not_run");
+        assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+    }
+    // A read-only background worker keeps no window.
+    let mut f = Fixture::new(background_drive::launch(dir));
+    f.engine.window_answer = Some(|_| panic!("no window to answer from"));
+    f.send(drive("act"));
+    f.engine.task.as_mut().unwrap().observation = Some(("Notes".into(), Instant::now()));
+    assert_eq!(f.send(probe("read-only", "Notes"))[0]["note"], background_drive::REFUSAL);
 }

@@ -8,7 +8,7 @@ const FLAG: &str = "--background-read";
 const DIRECTED: &str = "--background-directed";
 const EDITOR: &str = "--background-directed-editor";
 pub(super) const DIRECTED_REFUSAL: &str =
-    "Read one named background window first. Approve each click, scroll or drag in that image separately.";
+    "With Background input on, read the image of one named window first. Then send a left, right or double click, scroll or drag in that image, or type one line or press one editing key in its focused text box. No other key, chord or step works here. No input was sent.";
 pub(super) const REFUSAL: &str = "Windows background reads require one named app. This route cannot send input.";
 
 pub(crate) fn launch(dir: &Path) -> Invocation {
@@ -20,6 +20,7 @@ pub(crate) fn launch(dir: &Path) -> Invocation {
     }
 }
 
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) fn directed_launch(dir: &Path) -> Invocation {
     let mut config = launch(dir);
     config.args[1] = DIRECTED.into();
@@ -28,6 +29,7 @@ pub(crate) fn directed_launch(dir: &Path) -> Invocation {
 
 // The desktop selector checks the saved background settings
 // and explicit launcher opt-ins before choosing this distinct profile.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) fn editor_launch(dir: &Path) -> Invocation {
     let mut config = launch(dir);
     config.args[1] = EDITOR.into();
@@ -85,7 +87,9 @@ pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
     if !valid(config) {
         return false;
     }
-    allows(action)
+    // Names only, with their own question. No window is captured.
+    *action == serde_json::json!({"version":1,"kind":"list_apps"})
+        || allows(action)
         || (editor(config)
             && action["app"].as_str().is_some_and(private_drive::valid_name)
             && super::desktop::Desktop::supports_editor(action))
@@ -107,8 +111,36 @@ pub(crate) const HANDOFF: &str = "--handoff-background";
 pub(crate) const HANDOFF_EDITOR: &str = "--handoff-background-editor";
 pub(crate) const HANDOFF_MULTI_EDITOR: &str = "--handoff-background-multi-editor";
 
+/// The profile that a hosted worker names after its own marker. The bar and another agent's task have different ones.
+pub(super) fn hosted(flag: &str, remote: bool) -> Option<&'static str> {
+    let profiles: &[&'static str] = if remote {
+        &[HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR]
+    } else {
+        &[BAR, GESTURE_BAR, EDITOR_BAR, MULTI_EDITOR_BAR]
+    };
+    profiles.iter().find(|profile| **profile == flag).copied()
+}
+
+/// For a local model the profile is the kind of worker itself.
+fn named(config: &Invocation) -> Option<&str> {
+    match super::hosted::worker(config) {
+        Some(worker) => worker.background,
+        None => config.args.get(1).map(String::as_str),
+    }
+}
+
+fn hosted_planner(config: &Invocation) -> bool {
+    super::hosted::worker(config).is_some_and(|worker| worker.background.is_some()) && super::supports_cloud(config)
+}
+
+/// The worker's own arguments give its model pictures of the window. No planner works in the background without them.
+fn sees(config: &Invocation) -> bool {
+    super::visual_model(config).is_some() || hosted_planner(config)
+}
+
 // Mark malformed requests for rejection before dispatch. Only an exact
-// two-argument profile is accepted by the model and worker validators.
+// two-argument profile, or a hosted worker's own, is accepted by the model and
+// worker validators.
 pub(crate) fn handoff(config: &Invocation) -> bool {
     config.args.iter().any(|arg| arg.starts_with(HANDOFF))
 }
@@ -117,6 +149,12 @@ pub(crate) fn valid_handoff(config: &Invocation) -> bool {
     matches!(config.args.as_slice(), [base, flag] if base == "--native-agent"
         && matches!(flag.as_str(), HANDOFF | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR))
         && super::visual_model(config).is_some()
+        || (hosted_planner(config) && super::hosted::worker(config).is_some_and(|worker| worker.origin.remote()))
+}
+
+/// The bar's planner in one background window, for a model that gets its pictures.
+pub(super) fn valid_bar(config: &Invocation) -> bool {
+    bar(config) && sees(config)
 }
 
 pub(super) fn planner(config: &Invocation) -> bool {
@@ -133,10 +171,18 @@ pub(crate) fn bar(config: &Invocation) -> bool {
     })
 }
 
+/// The model that may get the person's previous turn again, after a question.
+/// Only the bar has such a turn. A task of an MCP client is never continued.
+pub(super) fn recap_model(config: &Invocation) -> Option<(&str, &str)> {
+    use super::desktop::DirectedProfile::{Bar, BarEditor};
+    (cfg!(all(windows, feature = "native-runtime")) && !handoff(config) && matches!(profile(config)?, Bar | BarEditor))
+        .then(|| super::visual_model(config))?
+}
+
 pub(super) fn gestures(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
         && matches!(
-            config.args.get(1).map(String::as_str),
+            named(config),
             Some(GESTURE_BAR | EDITOR_BAR | MULTI_EDITOR_BAR | HANDOFF | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR)
         )
 }
@@ -144,17 +190,23 @@ pub(super) fn gestures(config: &Invocation) -> bool {
 pub(super) fn planner_editor(config: &Invocation) -> bool {
     cfg!(all(windows, feature = "native-runtime"))
         && matches!(
-            config.args.get(1).map(String::as_str),
+            named(config),
             Some(EDITOR_BAR | MULTI_EDITOR_BAR | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR)
         )
-        && super::visual_model(config).is_some()
+        && sees(config)
 }
 
 pub(super) fn multi_editor(config: &Invocation) -> bool {
-    matches!(
-        config.args.get(1).map(String::as_str),
-        Some(MULTI_EDITOR_BAR | HANDOFF_MULTI_EDITOR)
-    ) && planner_editor(config)
+    matches!(named(config), Some(MULTI_EDITOR_BAR | HANDOFF_MULTI_EDITOR)) && planner_editor(config)
+}
+
+/// Edits in one task, as its question says.
+pub(super) fn edits(config: &Invocation) -> usize {
+    match (multi_editor(config), planner_editor(config)) {
+        (true, _) => 3,
+        (_, true) => 1,
+        _ => 0,
+    }
 }
 
 // The desktop also recognizes aliases for some keys. Keep a single
@@ -174,7 +226,7 @@ pub(super) fn profile(config: &Invocation) -> Option<super::desktop::DirectedPro
     if valid_handoff(config) {
         return Some(if planner_editor(config) { HandoffEditor } else { Handoff });
     }
-    if bar(config) && super::visual_model(config).is_some() {
+    if valid_bar(config) {
         return Some(if planner_editor(config) { BarEditor } else { Bar });
     }
     None
@@ -184,7 +236,7 @@ pub(super) fn profile(config: &Invocation) -> Option<super::desktop::DirectedPro
 // bounds, then the driver verifies the observation and receiver again.
 pub(super) fn planner_input(config: &Invocation, action: &Value) -> bool {
     planner(config)
-        && super::visual_model(config).is_some()
+        && sees(config)
         && action["version"].as_u64() == Some(1)
         && action["app"].as_str().is_some_and(private_drive::valid_name)
         && action.get("element").is_none()
@@ -274,6 +326,63 @@ mod tests {
                 assert!(profile(&malformed).is_none());
                 assert!(!planner_editor(&malformed));
                 assert!(!multi_editor(&malformed));
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn a_hosted_worker_gets_the_same_input_as_a_local_one_with_its_profile() {
+        use super::super::{desktop::DirectedProfile, hosted};
+        let env = crate::model_ref::ModelRef::parse("openai/sees-all").unwrap().env();
+        let input = |kind: &str| {
+            let mut action = serde_json::json!({"version":1,"kind":kind,"app":"Notes"});
+            match kind {
+                "type" => action["text"] = "draft".into(),
+                _ => (action["x"], action["y"]) = (1.into(), 2.into()),
+            }
+            action
+        };
+        for (marker, flag, expected, most) in [
+            ("--cloud-bar", BAR, DirectedProfile::Bar, 0),
+            ("--cloud-bar", GESTURE_BAR, DirectedProfile::Bar, 0),
+            ("--cloud-bar", EDITOR_BAR, DirectedProfile::BarEditor, 1),
+            ("--cloud-bar", MULTI_EDITOR_BAR, DirectedProfile::BarEditor, 3),
+            ("--cloud-handoff", HANDOFF, DirectedProfile::Handoff, 0),
+            ("--cloud-handoff", HANDOFF_EDITOR, DirectedProfile::HandoffEditor, 1),
+            (
+                "--cloud-handoff",
+                HANDOFF_MULTI_EDITOR,
+                DirectedProfile::HandoffEditor,
+                3,
+            ),
+        ] {
+            let config = Invocation {
+                args: ["--native-agent", marker, hosted::PICTURES, flag]
+                    .map(Into::into)
+                    .into(),
+                env: env.clone().into(),
+                ..launch(Path::new("absent"))
+            };
+            let remote = marker == "--cloud-handoff";
+            assert_eq!((valid_handoff(&config), valid_bar(&config)), (remote, !remote));
+            assert!(planner(&config) && profile(&config) == Some(expected) && edits(&config) == most);
+            assert!(!requested(&config) && !valid(&config) && !directed(&config));
+            // The bar's previous turn goes to a hosted model by a rule of its own.
+            assert!(recap_model(&config).is_none());
+            assert!(planner_input(&config, &input("click")));
+            assert_eq!(planner_input(&config, &input("right_click")), flag != BAR);
+            assert_eq!(planner_input(&config, &input("type")), most > 0);
+            // Without its pictures, for a provider that has none, or out of order, it is no worker.
+            let mut blind = config.clone();
+            blind.args.remove(2);
+            let mut unknown = config.clone();
+            unknown.env[0].1 = "somewhere".into();
+            let mut twice = config.clone();
+            twice.args.push(flag.into());
+            for bad in [blind, unknown, twice] {
+                assert!(profile(&bad).is_none() && !planner_editor(&bad) && edits(&bad) == 0);
+                assert!(!planner_input(&bad, &input("click")));
             }
         }
     }

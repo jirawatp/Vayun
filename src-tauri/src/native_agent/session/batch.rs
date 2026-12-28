@@ -41,9 +41,12 @@ pub(super) fn question(task: &Task, data: &Value, code: &str, location: &str, se
             Some(format!("Capture the foreground window of {app} once and read visible text on this PC to {reason}?{pixels} This check sends no image or recognized text to the model."))
         }
         Some(risky) if data.get("element").is_some() && !location.is_empty() && data["kind"] != READ => {
-            let warning = caution(None, code, sensitive || risky);
+            let (keys, notes) = super::reach::details(data);
+            let warning = caution(None, code, sensitive || risky || keys);
+            let reason = planner.pending_reason();
+            let plan = if planner.elsewhere() { "checked" } else { "local" };
             Some(format!(
-                "{warning}Allow this one action in the local plan on the observed window? {code}{location}"
+                "{warning}{reason}Allow this one action in the {plan} plan on the observed window? {code}{location}{notes}"
             ))
         }
         _ => None,
@@ -56,14 +59,16 @@ impl<F: Fn(String)> Engine<F> {
     pub(in crate::native_agent) fn plan_timeout(&self) -> Option<Duration> {
         let (until, owner) = self.task.as_ref()?.plan_delay()?;
         // A queued control owns a latched token. Do not spin on a past deadline.
-        (!owner.load(Ordering::Acquire)).then(|| until.saturating_duration_since(Instant::now()))
+        // While someone holds the task, letting go wakes the worker.
+        (!owner.load(Ordering::Acquire) && self.controls.free())
+            .then(|| until.saturating_duration_since(Instant::now()))
     }
 
     pub(in crate::native_agent) fn advance_plan(&mut self, now: Instant) {
         let Some((until, owner)) = self.task.as_ref().and_then(Task::plan_delay) else {
             return;
         };
-        if now < until || owner.load(Ordering::Acquire) {
+        if now < until || owner.load(Ordering::Acquire) || !self.controls.free() {
             return;
         }
         let owner = owner.clone();
@@ -108,19 +113,28 @@ impl<F: Fn(String)> Engine<F> {
                     Route::Model(planner) => !planner.has_recap(),
                     _ => false,
                 }
+        } else if self.one_app.is_some() || self.background_planner() {
+            // A plan is checked on the front window, and no plan is offered for one picked app.
+            false
+        } else if self.cloud.is_some() && self.local_bar.is_none() {
+            // An MCP task with a hosted model. Its question allows no notes and no earlier request.
+            #[cfg(all(windows, feature = "native-runtime"))]
+            if self.voice.active() {
+                return false;
+            }
+            !self.dry_handoff && task.notes.is_none()
         } else {
             self.local_bar.is_some()
         };
         cfg!(windows)
             && authorized
-            && self.visual()
+            && self.shows(task)
             && !self.background_planner()
             && !self.private_bar()
             && !self.classic
             && !self.private
             && !self.fake
             && !self.scoped_drive
-            && self.cloud.is_none()
             && task.mode == "act"
             && !task.paused
     }

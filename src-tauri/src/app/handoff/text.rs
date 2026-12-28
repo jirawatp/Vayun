@@ -15,6 +15,7 @@ pub(super) fn defer(settings: &Settings, fake: bool, visual_configured: bool) ->
     native_bar::default_mode(settings, mode, fake, false, visual_configured)
 }
 
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
 pub(super) fn default_handoff(var: impl Fn(&str) -> Option<OsString>) -> bool {
     cfg!(all(windows, feature = "native-drive"))
         && [
@@ -52,6 +53,13 @@ pub(super) fn handoff(
     }
     let mut launch = native_agent::invocation(dir, settings, false, false);
     launch.args.push(native_agent::TEXT_HANDOFF.into());
+    native_agent::text_handoff_profile(&launch).then_some(launch)
+}
+
+/// Keep such a worker to the app picked for Private mode, or give none.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn confine(mut launch: Invocation, app: &str) -> Option<Invocation> {
+    launch.args.push(app.to_owned());
     native_agent::text_handoff_profile(&launch).then_some(launch)
 }
 

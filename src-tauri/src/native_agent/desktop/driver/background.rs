@@ -495,7 +495,7 @@ mod with_a_driver_process {
     fn the_private_mode_list_names_running_programs() {
         super::super::super::super::input_monitor::arm_for_test();
         let window = TestWindow::open("Entwurf 4");
-        let names = Driver::running_applications(&std::env::current_exe().unwrap()).unwrap();
+        let names = Driver::running_applications(&std::env::current_exe().unwrap(), Duration::from_secs(20), &Arc::default()).unwrap();
         assert!(names.contains(&window.app));
         assert!(!names.iter().any(|name| name.contains("Entwurf")), "names, no titles");
     }

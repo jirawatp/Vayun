@@ -2,6 +2,22 @@
 
 # The local model (`locate`, `watch_and_click`)
 
+## Which task models see the window in the native Windows build
+
+A task model on this PC and one that runs elsewhere both get the picture of a window you approved,
+each after its own question:
+
+- **Ollama or LM Studio** gets it on this PC only, for a model that is known to accept images.
+  `VAYUN_LOCAL_VISUAL_AGENT` changes that for these models, and for no other.
+- **A hosted model, a server of your own, Qwen Omni or Streaming** gets it over the network, or
+  on this PC if your server runs here. `VAYUN_HOSTED_PICTURES=0` keeps it to short captions.
+  See [what goes there](privacy.md#window-pictures-for-hosted-models).
+
+Both work in one background window and with the one app of [Private mode](private-mode.md) as well. Background
+work needs a model that accepts images: without them it does not start.
+
+The search below is another thing. Its model runs inside Vayun and sends no picture anywhere.
+
 ## Read-only search in the native Windows build
 
 In the isolated `native-runtime` development build, a typed request such as
@@ -23,8 +39,8 @@ completion within the 240-second search deadline remain unverified.
 - Use the standard local foreground Act profile with Ollama or LM Studio
   selected, pause on input enabled, and no live voice, voice approvals,
   dictation, early start, background input, task policy or Private mode.
-  Use a new typed task with no follow-up context. Keep the existing
-  `VAYUN_LOCAL_VISUAL_AGENT=1` opt-in and add `VAYUN_NATIVE_LOCATOR=1`.
+  Use a new typed task with no follow-up context. Set
+  `VAYUN_NATIVE_LOCATOR=1` and leave `VAYUN_LOCAL_VISUAL_AGENT` unset or at `1`.
   Use only in the development build. The installed compatibility version
   does not reserve this command.
 - Point `VAYUN_LOCATE_WEIGHTS` at an existing folder of the 11 pinned files

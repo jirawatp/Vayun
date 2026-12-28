@@ -41,6 +41,13 @@ export type AgentEvent =
       w: number;
       h: number;
       label: string;
+      /**
+       * The agent follows along. The event then stands for step `n` that is already in the list, its place is in the
+       * pixels of the main screen, and an `answer` to this id says the person is done with the step.
+       */
+      next?: string;
+      /** The agent saw the person do step `n`: the list goes on by itself. */
+      acted?: true;
     }
   /**
    * `question` is the bridge's own words. `preview` is a picture of what is asked about: present whenever the
@@ -279,7 +286,7 @@ export function isTarget(value: unknown): value is string {
 }
 
 /** The one event type each optional mark belongs to; anything but `true` is left out. */
-const MARKS = { early: "voice_request", withdrawn: "stopped" } as const;
+const MARKS = { early: "voice_request", withdrawn: "stopped", acted: "guide" } as const;
 
 function keepMarks(event: Record<string, unknown>, json: Record<string, unknown>): void {
   for (const [mark, type] of Object.entries(MARKS)) if (event["type"] === type && json[mark] === true) event[mark] = true;
@@ -321,6 +328,7 @@ export function parseEvent(line: string): AgentEvent | null {
     if (isTarget(json["target"])) event["target"] = json["target"];
   }
   keepMarks(event, json);
+  if (event["type"] === "guide" && typeof json["next"] === "string" && json["next"] !== "") event["next"] = json["next"];
   const known = KNOWN_STATES[event["type"] as string];
   if (known && !known.includes(event["state"])) return null;
   if (event["type"] === "live_voice" && VOICE_PROVIDERS.includes(json["voice_provider"] as VoiceProvider)) {

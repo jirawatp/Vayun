@@ -160,13 +160,16 @@ fn the_edit_receipt_is_private_and_its_budget_survives_history_eviction() {
         );
         assert!(matches!(after, Ok(Turn::Action(a)) if a == click()));
         planner.verification("Click dispatched", &token).unwrap();
-        wire(
-            &mut planner,
-            Some(LABEL),
-            Some(image("Notes")),
-            json!({"action":read_image()}),
-        )
-        .unwrap();
+        // Read until the edit has left the bounded history.
+        for _ in 0..HISTORY {
+            wire(
+                &mut planner,
+                Some(LABEL),
+                Some(image("Notes")),
+                json!({"action":read_image()}),
+            )
+            .unwrap();
+        }
         assert_eq!(planner.conversation.history.len(), HISTORY);
         assert!(planner.conversation.history.iter().all(|s| !visual::edit(&s["action"])));
         let replay = wire(
@@ -311,7 +314,8 @@ fn extended_background_wire_uses_the_png_and_requires_a_verification_read() {
         let mut p = Planner::new(&extended(), GOAL).unwrap();
         p.enable_bar_plans();
         assert_eq!(p.batch_capacity(MAX_TURNS), 0);
-        assert!(p.editable().is_none());
+        // A change is possible here too, after its own question.
+        assert!(p.editable().is_some());
         let read = wire(&mut p, None, None, json!({"action":read_image()})).unwrap();
         assert!(matches!(read, Turn::Action(a) if a == read_image()));
         let proposed = wire(&mut p, Some(LABEL), Some(image("Notes")), json!({"action":action})).unwrap();
@@ -351,12 +355,62 @@ fn background_models_require_the_exact_in_process_windows_profile() {
         }
         assert!(visual_model(&invalid).is_none());
         assert!(Planner::new(&invalid, GOAL).is_err(), "{variant}");
+        assert!(Planner::with_recap(&invalid, GOAL, earlier()).is_err(), "{variant}");
     }
-    let recap = Recap {
+}
+
+fn earlier() -> Option<Box<Recap>> {
+    Some(Box::new(Recap {
         request: "Earlier".into(),
-        summary: "Not for this app".into(),
-    };
-    assert!(Planner::with_recap(&spec(), GOAL, Some(Box::new(recap))).is_err());
+        summary: "Typed AB".into(),
+    }))
+}
+
+#[test]
+fn only_the_bar_may_go_on_with_a_background_turn_and_it_goes_as_untrusted_text() {
+    use crate::native_agent::{background_drive as profile, recap_model};
+    let enabled = cfg!(all(windows, feature = "native-runtime"));
+    for flag in [
+        profile::BAR,
+        profile::GESTURE_BAR,
+        profile::EDITOR_BAR,
+        profile::MULTI_EDITOR_BAR,
+    ] {
+        let mut launch = spec();
+        launch.args[1] = flag.into();
+        assert_eq!(recap_model(&launch).is_some(), enabled);
+        // It is no licence for notes, steering or anything else of a local bar worker.
+        assert!(crate::native_agent::follow_up_model(&launch).is_none());
+        let planner = Planner::with_recap(&launch, GOAL, earlier());
+        assert_eq!(planner.is_ok(), enabled, "{flag}");
+        let Ok(mut planner) = planner else { continue };
+        planner.set_notes(Some(Box::new(json!({"Notes":["private"]}))));
+        let mut sent = Value::Null;
+        let turn = planner.next_with(None, None, &AtomicBool::new(false), async |_, dest, request, _| {
+            assert!(matches!(dest, Destination::Local(_)));
+            let Request::LocalVisual(bytes, None) = request else {
+                panic!("no picture before a read")
+            };
+            sent = serde_json::from_slice(&bytes).unwrap();
+            Ok(Turn::Action(read_image()))
+        });
+        assert!(matches!(turn, Ok(Turn::Action(_))));
+        let data: Value = serde_json::from_str(sent["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            data,
+            json!({"goal":GOAL,"recent_steps":[],"previous_turn":{"request":"Earlier","summary":"Typed AB"}})
+        );
+        assert!(sent["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("untrusted background"));
+    }
+    for flag in [profile::HANDOFF, profile::HANDOFF_EDITOR, profile::HANDOFF_MULTI_EDITOR] {
+        let mut launch = spec();
+        launch.args[1] = flag.into();
+        assert!(recap_model(&launch).is_none());
+        assert!(Planner::with_recap(&launch, GOAL, earlier()).is_err(), "{flag}");
+    }
 }
 
 #[test]

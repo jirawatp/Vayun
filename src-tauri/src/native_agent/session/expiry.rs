@@ -1,16 +1,22 @@
 //! One deadline for the current prompt, driven by the worker mailbox. An
-//! unanswered question cannot outlive its planner or keep a task busy forever.
+//! unanswered question cannot keep a task busy forever.
 use super::*;
 
 pub(super) const LIFETIME: Duration = Duration::from_secs(600);
 const EXPIRED_PROMPT: &str = "Approval expired. Check the window before starting a new task.";
 
 impl Task {
+    /// A person's time is not the task's time. The planner's clock stands still until it works again.
+    pub(super) fn hold(&mut self) {
+        if let Route::Model(planner) = &mut self.route {
+            planner.hold();
+        }
+    }
+
     fn approval_deadline(&self) -> Option<Instant> {
         let issued = self.waiting.as_ref()?.issued;
         let until = issued.checked_add(LIFETIME).unwrap_or(issued);
         Some(match &self.route {
-            Route::Model(planner) => until.min(planner.deadline()),
             #[cfg(all(windows, feature = "native-runtime"))]
             Route::Locator(Some(limit)) => until.min(*limit),
             _ => until,
@@ -38,6 +44,12 @@ impl<F: Fn(String)> Engine<F> {
             self.simple(&task, "thinking");
             self.clear(&mut task, "not_run", "Approval was skipped or expired.");
             self.task = Some(task);
+            return;
+        }
+        if task.walk.is_some() {
+            // The guide itself is done. Without an answer nothing looks.
+            task.waiting = None;
+            self.end_walk(&mut task);
             return;
         }
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -136,7 +148,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn the_planner_deadline_expires_a_pending_local_check() {
+    fn a_pending_local_check_expires_by_its_own_lifetime_and_leaves_the_planner_its_time() {
         let events = RefCell::default();
         let mut engine = waiting(local(), &events);
         engine.local_bar = Some(Arc::new(|_| false));
@@ -145,11 +157,14 @@ mod tests {
         let mut task = engine.task.take().unwrap();
         task.waiting.take().unwrap();
         let (planner, read) = Planner::fixture_bar_plan(&engine.invocation, "Notes");
-        let until = planner.deadline();
+        let ends = planner.deadline();
         task.route = Route::Model(Box::new(planner));
         assert!(engine.planned(&mut task, Ok(read), &token));
         assert!(task.checking_plan());
+        let until = task.waiting.as_ref().unwrap().issued + LIFETIME;
         assert_eq!(task.approval_deadline(), Some(until));
+        // Waiting for the person neither ends the task early nor adds time to it.
+        assert!(until < ends);
         engine.task = Some(task);
         assert_eq!(events.take().last().unwrap()["type"], "confirm");
         engine.expire_approval(until);

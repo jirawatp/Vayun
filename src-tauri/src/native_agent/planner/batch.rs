@@ -1,6 +1,6 @@
-//! A local plan is a queue of proposals. Every observation and input goes
+//! A checked plan is a queue of proposals. Every observation and input goes
 //! back through the session's approval path. Only the final, independent
-//! image read can restart communication with the local model.
+//! image read can restart communication with the model.
 use super::*;
 use crate::mcp_native::{LocalProposal, VisualBatch};
 use std::sync::Arc;
@@ -31,17 +31,13 @@ enum Stage {
 
 impl Planner {
     pub(in crate::native_agent) fn enable_bar_plans(&mut self) {
-        self.allow_batch = self.visual
-            && !self.dry
-            && !self.background
-            && self.conversation.private_app.is_none()
-            && matches!(self.destination, Destination::Local(_));
+        self.allow_batch = self.sees() && !self.dry && !self.background && self.conversation.private_app.is_none();
     }
 
     pub(super) fn batch_capacity(&self, remaining: usize) -> usize {
         // One initial OCR read, input/wait + check per step, then one separately
         // approved image and one model turn to inspect the result.
-        if self.allow_batch {
+        if self.allow_batch && self.sees() {
             (remaining.saturating_sub(3) / 2).min(7)
         } else {
             0
@@ -54,7 +50,7 @@ impl Planner {
         remaining: usize,
         cancelled: &AtomicBool,
     ) -> Result<Turn, &'static str> {
-        if self.batch_capacity(remaining) == 0 || !self.visual || !matches!(self.destination, Destination::Local(_)) {
+        if self.batch_capacity(remaining) == 0 || !self.sees() {
             return Err(INVALID);
         }
         if interrupted(cancelled) {
@@ -92,6 +88,10 @@ impl Planner {
             Stage::Input(risky) => Some(risky),
             _ => None,
         }
+    }
+
+    pub(in crate::native_agent) fn pending_reason(&self) -> &'static str {
+        self.batch.as_ref().map_or("", |b| b.plan.reason())
     }
 
     pub(in crate::native_agent) fn cancel_batch(&mut self) {
@@ -135,7 +135,7 @@ impl Planner {
         if interrupted(owner) || now < until {
             return Err(STOPPED);
         }
-        if now >= self.deadline {
+        if self.clock.left(now).is_zero() {
             return Err(LIMIT);
         }
         let pending = self.conversation.history.back().ok_or(READ_FIRST)?;
@@ -173,7 +173,7 @@ impl Planner {
             return Err(STOPPED);
         }
         let first = matches!(batch.stage, Stage::Origin);
-        if !self.visual
+        if !self.sees()
             || !self.allow_batch
             || matches!(batch.stage, Stage::Input(_) | Stage::Waiting { .. })
             || first != initial.is_some()
@@ -195,7 +195,7 @@ impl Planner {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        if Instant::now() >= self.deadline {
+        if self.clock.left(Instant::now()).is_zero() {
             return Err(LIMIT);
         }
         pending["feedback"] = json!(if first {
@@ -208,7 +208,7 @@ impl Planner {
                 let until = Instant::now() + duration;
                 // Reserve the wait, its local check, a separate final image and
                 // one model response. A pause replaces this pending read.
-                if until >= self.deadline || remaining < 4 {
+                if until >= self.clock.deadline || remaining < 4 {
                     return Err(LIMIT);
                 }
                 let read = Turn::Action(pending["action"].clone());

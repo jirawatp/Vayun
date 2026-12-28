@@ -1,0 +1,674 @@
+//! Chooses the worker for one request in the build without Python, or says why
+//! none takes it. The person's saved settings decide first. A launcher variable
+//! can only turn a route off or name another of its profiles. Nothing here
+//! starts a worker, contacts a model or looks up a key.
+use super::refusal as why;
+use super::{
+    background_bar, bar_selection, classic_bar, cloud_bar, dry_handoff, native_bar, native_text_mode, plain_recap,
+    private_bar, realtime_bar, select, sight, text, timed_handoff, ui_demo, visual_handoff, visual_launch, with_cloud,
+    with_preview, BarOptions, Path, Routing, Value,
+};
+use crate::agent::{DriveCall, Route};
+use crate::backend::Invocation;
+use crate::native_agent::{self, background_drive, classic::Choice, locator, policy_image, private_drive};
+use crate::settings::{OverlayMode, Settings, TaskModel, VoiceSource};
+use std::ffi::{OsStr, OsString};
+
+pub(crate) struct Ask<'a> {
+    pub(crate) dir: &'a Path,
+    pub(crate) saved: &'a Settings,
+    pub(crate) command: &'a Value,
+    /// The `set_mode` that came just before a follow-up.
+    pub(crate) pending: Option<&'a str>,
+    /// The launcher asked for the scripted Demo.
+    pub(crate) fake: bool,
+    pub(crate) var: &'a dyn Fn(&str) -> Option<OsString>,
+}
+
+fn local(settings: &Settings) -> bool {
+    matches!(settings.model.provider.as_str(), "ollama" | "lmstudio")
+}
+
+/// The saved settings as they bear on one task of `mode`. What belongs to
+/// voice, to another mode or to another kind of task has no say in it: no
+/// microphone listens for a typed request, and the mode is the request's own.
+fn quiet(saved: &Settings, mode: OverlayMode) -> Settings {
+    Settings {
+        mode,
+        mic_on: false,
+        voice_source: None,
+        voice_on: None,
+        voice_approvals: false,
+        early_start: false,
+        pause_on_input: true,
+        background_input: false,
+        private_mode: false,
+        private_app: None,
+        task_model: TaskModel::Configured,
+        ..saved.clone()
+    }
+}
+
+/// The person's choice not to pause on their own input goes to the worker as a
+/// marker. It is no kind of worker, and it changes no question.
+fn paced(mut launch: Invocation, saved: &Settings) -> Invocation {
+    use native_agent::KEEP_ON;
+    if !saved.pause_on_input && !launch.args.iter().any(|arg| arg == KEEP_ON) {
+        launch.args.insert(1, KEEP_ON.into());
+    }
+    launch
+}
+
+impl Ask<'_> {
+    fn is_set(&self, name: &str) -> bool {
+        (self.var)(name).is_some()
+    }
+
+    /// None if unset. Every value but 1 turns the route off.
+    fn switch(&self, name: &str) -> Option<bool> {
+        (self.var)(name).map(|value| value == "1")
+    }
+
+    /// A route that is on unless its variable says something else than 1.
+    fn on(&self, name: &str, off: &'static str) -> Result<(), &'static str> {
+        (self.switch(name) != Some(false)).then_some(()).ok_or(off)
+    }
+
+    fn demo(&self) -> bool {
+        self.fake || self.saved.model.is_demo()
+    }
+
+    fn follow_up(&self) -> bool {
+        self.command["type"] == "follow_up"
+    }
+
+    /// The mode of this very request, and whether it asks to stay in the
+    /// background. A follow-up has none of its own.
+    fn mode(&self) -> Option<(OverlayMode, bool)> {
+        let pending;
+        let source = match self.command["type"].as_str()? {
+            "start" if self.pending.is_none() => self.command,
+            "follow_up" => {
+                pending = crate::mcp_native::parse_json(self.pending?.as_bytes())?;
+                if pending["dir"] != "command" || pending["type"] != "set_mode" {
+                    return None;
+                }
+                &pending
+            }
+            _ => return None,
+        };
+        let background = source.get("background").map_or(Some(false), Value::as_bool)?;
+        let mode = match source["mode"].as_str()? {
+            "act" => OverlayMode::Act,
+            "guide" => OverlayMode::Guide,
+            "dry" => OverlayMode::Dry,
+            _ => return None,
+        };
+        (mode == OverlayMode::Act || !background).then_some((mode, background))
+    }
+
+    /// Whether the saved local model gets pictures: as `name` says, or else
+    /// by what the model is known to take.
+    fn pictures(&self, name: &str, unknown: &'static str) -> Result<bool, &'static str> {
+        match (self.var)(name) {
+            None => Ok(sight::accepts_images(&self.saved.model.model)),
+            Some(value) if value == "1" => Ok(true),
+            Some(value) if value == "0" => Ok(false),
+            Some(_) => Err(unknown),
+        }
+    }
+
+    /// The bar's pictures, for a route that cannot do without them.
+    fn needs_pictures(&self, missing: &'static str) -> Result<(), &'static str> {
+        const NAME: &str = "VAYUN_LOCAL_VISUAL_AGENT";
+        match self.pictures(NAME, why::PICTURES_VALUE)? {
+            true => Ok(()),
+            false if self.is_set(NAME) => Err(why::PICTURES_OFF),
+            false => Err(missing),
+        }
+    }
+
+    /// The same spelling and address checks as in the worker, before any
+    /// other reason is given.
+    fn local_model(&self) -> Result<(), &'static str> {
+        let mut launch = native_agent::invocation(self.dir, &quiet(self.saved, OverlayMode::Act), false, false);
+        launch.args.push("--local-act".into());
+        native_agent::follow_up_model(&launch)
+            .map(|_| ())
+            .ok_or(why::LOCAL_MODEL)
+    }
+
+    /// Whether the text and fields of the request are ones a worker reads,
+    /// in whatever mode.
+    fn readable(&self) -> bool {
+        // Saved notes are no part of the request.
+        let Some(command) = native_agent::app_notes::without_notes(self.command) else {
+            return false;
+        };
+        let Some(plain) = native_agent::reply::request(self.saved.language, &command) else {
+            return false;
+        };
+        if self.follow_up() {
+            return plain_recap(&plain);
+        }
+        let mut act = plain.into_owned();
+        act["mode"] = "act".into();
+        native_agent::visual_start(&act)
+    }
+
+    /// The request itself or its saved notes, or else what `other` names.
+    fn unfit(&self, other: &'static str) -> &'static str {
+        if !self.readable() {
+            why::REQUEST
+        } else if self.command.get("notes").is_some() && native_agent::app_notes::select_local(self.command).is_err() {
+            why::NOTES
+        } else {
+            other
+        }
+    }
+
+    fn accept(&self, launch: Option<Invocation>, refused: &'static str) -> Route {
+        let launch = launch.ok_or(refused)?;
+        // A server address that cannot be used has a reason of its own.
+        if let Some(reason) = native_agent::hosted::refused(&launch) {
+            return Err(reason);
+        }
+        // The question about a hosted model says that pictures go there.
+        let launch = native_agent::hosted::with_pictures(launch, self.switch("VAYUN_HOSTED_PICTURES"));
+        Ok(paced(launch, self.saved))
+    }
+
+    /// The same command without a background flag, which a script ignores.
+    fn foreground(&self) -> (Value, Option<String>) {
+        let mut command = self.command.clone();
+        if let Some(fields) = command.as_object_mut() {
+            fields.remove("background");
+        }
+        let pending = self.pending.and_then(|line| {
+            let mut mode = crate::mcp_native::parse_json(line.as_bytes())?;
+            mode.as_object_mut()?.remove("background");
+            Some(mode.to_string())
+        });
+        (command, pending)
+    }
+}
+
+/// A request from the person at this computer.
+pub(crate) fn bar(ask: &Ask<'_>) -> Route {
+    if ask.command["type"] == "set_live_voice" {
+        // A conversation is no task: which agent runs tasks has no say in it.
+        return crate::native_voice::bar::choose(ask.dir, ask.saved, ask.command, ask.fake);
+    }
+    let agent = native_agent::classic::choice((ask.var)("VAYUN_AGENT").as_deref());
+    if agent == Choice::Invalid {
+        return Err(why::AGENT);
+    }
+    if ask.is_set("VAYUN_NATIVE_AGENT") {
+        return Err(why::NATIVE_AGENT);
+    }
+    if locator::marked(ask.command) {
+        return locate(ask);
+    }
+    if let Some(raw) = (ask.var)("VAYUN_TASK_POLICY") {
+        return policy(ask, &raw);
+    }
+    if ask.demo() {
+        let (command, pending) = ask.foreground();
+        return ui_demo(&quiet(ask.saved, ask.saved.mode), true, &command, pending.as_deref()).ok_or(why::SCRIPT);
+    }
+    ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
+    if agent == Choice::Classic {
+        return classic(ask);
+    }
+    let (mode, background) = ask.mode().ok_or(why::REQUEST)?;
+    if ask.saved.private_mode {
+        return private(ask, mode, background);
+    }
+    if background || (mode == OverlayMode::Act && ask.saved.background_input) {
+        return in_background(ask, background);
+    }
+    if ask.saved.brain().is_some() {
+        return realtime(ask, mode);
+    }
+    if local(ask.saved) {
+        return on_this_pc(ask, mode);
+    }
+    hosted_bar(ask, mode)
+}
+
+fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
+    let settings = quiet(ask.saved, mode);
+    let launch = cloud_bar::select(ask.dir, &settings, ask.command, ask.pending, false, false);
+    ask.accept(launch, ask.unfit(why::CLOUD_MODEL))
+}
+
+/// Text or pictures for a model on this computer. The provider was chosen
+/// before, so this never decides where a request goes.
+fn on_this_pc(ask: &Ask<'_>, mode: OverlayMode) -> Route {
+    ask.local_model()?;
+    let mut settings = quiet(ask.saved, mode);
+    if ask.saved.mic_on {
+        // The words may have been dictated. Such a request may not use the
+        // locator, so it is checked as dictation even if it was typed.
+        settings.mic_on = true;
+        settings.voice_source = Some(VoiceSource::Dictation);
+    }
+    let name = match mode {
+        OverlayMode::Act => "act",
+        OverlayMode::Guide => "guide",
+        _ => "dry",
+    };
+    let act = mode == OverlayMode::Act;
+    let pictures = act && ask.pictures("VAYUN_LOCAL_VISUAL_AGENT", why::PICTURES_VALUE)?;
+    // The launcher may ask for the older worker that shows one step. In
+    // Private mode a dry run looks at nothing, so it never gets that one.
+    let single = !act
+        && ask
+            .switch("VAYUN_LOCAL_PREVIEW")
+            .map_or(Ok(false), |on| on.then_some(true).ok_or(why::PREVIEW))?
+        && !(ask.saved.private_mode && mode == OverlayMode::Dry);
+    let launch = if !single && native_text_mode(name, pictures) {
+        native_bar::select(ask.dir, settings, ask.command, ask.pending, name, false, false)
+    } else {
+        let options = BarOptions {
+            dry: !act && !single,
+            preview: single.then_some(OsStr::new("1")),
+            visual: pictures.then_some(OsStr::new("1")),
+            live: false,
+            fake: false,
+        };
+        bar_selection(settings, ask.command, ask.pending, options, || Some(ask.dir.to_owned()))
+    };
+    let notes = ask.command.get("notes").is_some() && ask.readable();
+    ask.accept(launch, if notes { why::NOTES } else { why::REQUEST })
+}
+
+/// The app picked in Private mode, or none while the mode is off.
+fn picked<'a>(ask: &Ask<'a>) -> Result<Option<&'a str>, &'static str> {
+    if !ask.saved.private_mode {
+        return Ok(None);
+    }
+    let app = ask.saved.shared_app().filter(|app| !app.is_empty());
+    app.map(Some).ok_or(why::NO_PRIVATE_APP)
+}
+
+/// The same worker, kept to that app. Its question names the app, and it never leaves it.
+fn confined(launch: Invocation, app: Option<&str>) -> Route {
+    match app {
+        Some(app) => native_agent::private_bar::confine(launch, app).ok_or(why::PRIVATE_APP),
+        None => Ok(launch),
+    }
+}
+
+/// One picked app. Act and Guide keep to it, with pictures or captions, and a
+/// dry run looks at nothing. The worker holds the exact name in each case.
+fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
+    let app = picked(ask)?.ok_or(why::NO_PRIVATE_APP)?;
+    if mode == OverlayMode::Act {
+        ask.on("VAYUN_PRIVATE_VISUAL_AGENT", why::PRIVATE_OFF)?;
+    }
+    if background || (mode == OverlayMode::Act && ask.saved.background_input) {
+        return confined(in_background(ask, background)?, Some(app));
+    }
+    if !local(ask.saved) {
+        return confined(hosted_bar(ask, mode)?, Some(app));
+    }
+    ask.local_model()?;
+    if mode != OverlayMode::Act || !ask.pictures("VAYUN_LOCAL_VISUAL_AGENT", why::PICTURES_VALUE)? {
+        return confined(on_this_pc(ask, mode)?, Some(app));
+    }
+    let settings = Settings {
+        private_mode: true,
+        private_app: Some(app.to_owned()),
+        ..quiet(ask.saved, mode)
+    };
+    if native_agent::private_bar::launch(ask.dir, &settings).is_none() {
+        return Err(why::PRIVATE_APP);
+    }
+    let launch = private_bar::select(ask.dir, &settings, ask.command, ask.pending, false, false);
+    ask.accept(launch, why::REQUEST)
+}
+
+fn realtime(ask: &Ask<'_>, mode: OverlayMode) -> Route {
+    let settings = with_brain(ask, mode);
+    let launch = realtime_bar::select(ask.dir, &settings, ask.command, ask.pending, false, false);
+    ask.accept(launch, ask.unfit(why::REQUEST))
+}
+
+/// Private mode has no realtime model, whatever is saved. Then the saved chat model runs the task.
+fn with_brain(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
+    let task_model = ask
+        .saved
+        .brain()
+        .map_or(TaskModel::Configured, |_| ask.saved.task_model);
+    Settings {
+        task_model,
+        ..quiet(ask.saved, mode)
+    }
+}
+
+/// Input goes to the window itself, never through the real mouse or keyboard.
+/// An Act request gets this worker too while the person asks for direct input:
+/// no other worker here can promise that.
+fn in_background(ask: &Ask<'_>, chosen: bool) -> Route {
+    let brain = ask.saved.brain().is_some();
+    background_input(ask)?;
+    if brain || !local(ask.saved) {
+        // The same worker as in front, which gets the window's profile after the check of the request.
+        let (command, pending) = ask.foreground();
+        let settings = with_brain(ask, OverlayMode::Act);
+        let select = if brain { realtime_bar::select } else { cloud_bar::select };
+        let launch = select(ask.dir, &settings, &command, pending.as_deref(), false, false);
+        let refused = ask.unfit(if brain { why::REQUEST } else { why::CLOUD_MODEL });
+        return hosted_background(ask, launch, background_bar::profile(ask.var), refused);
+    }
+    ask.local_model()?;
+    ask.needs_pictures(if chosen { why::NEEDS_PICTURES } else { why::DIRECT_INPUT })?;
+    if !ask.follow_up() && ask.command.get("background").is_some_and(|flag| flag != true) {
+        return Err(why::REQUEST);
+    }
+    let settings = Settings {
+        background_input: true,
+        ..quiet(ask.saved, OverlayMode::Background)
+    };
+    // Core adds saved notes before it knows the worker. This one takes none,
+    // and Agent drops them from the line as well.
+    let mut command = native_agent::app_notes::without_notes(ask.command).ok_or(why::REQUEST)?;
+    if !ask.follow_up() {
+        command["background"] = true.into();
+    }
+    let flag = background_bar::profile(ask.var);
+    let launch = background_bar::select_with(ask.dir, &settings, &command, ask.pending, false, false, flag);
+    ask.accept(launch, why::REQUEST)
+}
+
+/// A model that runs elsewhere, in one background window. It works from pictures only, so none may be turned off.
+fn hosted_background(ask: &Ask<'_>, launch: Option<Invocation>, flag: &'static str, refused: &'static str) -> Route {
+    let launch = launch.ok_or(refused)?;
+    if let Some(reason) = native_agent::hosted::refused(&launch) {
+        return Err(reason);
+    }
+    if ask.switch("VAYUN_HOSTED_PICTURES") == Some(false) {
+        return Err(why::HOSTED_PICTURES_OFF);
+    }
+    ask.accept(native_agent::hosted::in_background(launch, flag), refused)
+}
+
+fn background_input(ask: &Ask<'_>) -> Result<(), &'static str> {
+    ask.on("VAYUN_NATIVE_BACKGROUND_INPUT", why::BACKGROUND_OFF)?;
+    if ask.is_set("VAYUN_NATIVE_BACKGROUND_READ") {
+        return Err(why::BACKGROUND_READ_ONLY);
+    }
+    Ok(())
+}
+
+/// One picture for one task, whatever else is saved. The worker always ends on
+/// the person's input here, also when they turned the pause off.
+fn policy(ask: &Ask<'_>, raw: &OsStr) -> Route {
+    ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
+    let settings = Settings {
+        private_mode: ask.saved.private_mode,
+        private_app: ask.saved.private_app.clone(),
+        ..quiet(ask.saved, OverlayMode::Act)
+    };
+    if ask.demo() || !local(&settings) || !settings.private_mode {
+        return Err(why::POLICY_PROFILE);
+    }
+    if ask.pending.is_some() || !native_agent::visual_start(ask.command) {
+        return Err(why::POLICY_REQUEST);
+    }
+    policy_image::choose(ask.dir, raw, &settings, ask.command)
+}
+
+/// Whether the launcher let this worker run one task only.
+pub(crate) fn single_use(launch: &Invocation) -> bool {
+    policy_image::requested(launch)
+}
+
+fn classic(ask: &Ask<'_>) -> Route {
+    if ask.follow_up() {
+        return Err(why::CLASSIC);
+    }
+    let (mode, background) = ask.mode().ok_or(why::REQUEST)?;
+    let settings = quiet(ask.saved, mode);
+    if background
+        || ask.saved.private_mode
+        || ask.saved.brain().is_some()
+        || (mode == OverlayMode::Act && ask.saved.background_input)
+        || !classic_bar::available(&settings.model, ask.var)
+    {
+        return Err(why::CLASSIC_PROFILE);
+    }
+    let launch = classic_bar::select(ask.dir, settings, ask.command, ask.pending, false, ask.var);
+    ask.accept(launch, why::REQUEST)
+}
+
+/// A local search in one approved picture. It uses no model server, no notes
+/// and no language, and no other sender can ask for it.
+pub(crate) fn locate(ask: &Ask<'_>) -> Route {
+    match native_agent::classic::choice((ask.var)("VAYUN_AGENT").as_deref()) {
+        Choice::Standard => {}
+        Choice::Classic => return Err(why::CLASSIC),
+        Choice::Invalid => return Err(why::AGENT),
+    }
+    if ask.is_set("VAYUN_NATIVE_AGENT") {
+        return Err(why::NATIVE_AGENT);
+    }
+    if ask.is_set("VAYUN_TASK_POLICY") {
+        return Err(why::POLICY_REQUEST);
+    }
+    if ask.demo()
+        || !matches!(ask.mode(), Some((OverlayMode::Act, false)))
+        || ask.saved.private_mode
+        || ask.saved.background_input
+        || !locator::requested(ask.command)
+    {
+        return Err(why::LOCATE);
+    }
+    ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
+    if ask.switch("VAYUN_LOCAL_VISUAL_AGENT") == Some(false) {
+        return Err(why::PICTURES_OFF);
+    }
+    let settings = Settings {
+        language: Default::default(),
+        ..quiet(ask.saved, OverlayMode::Act)
+    };
+    let launch = visual_launch(ask.dir, &settings, false, Some(OsStr::new("1"))).map(|mut launch| {
+        if locator::click_requested(ask.command) {
+            launch.args.push(locator::CLICK.into());
+        } else if locator::watch_requested(ask.command) {
+            launch.args.push(locator::WATCH.into());
+        }
+        launch
+    });
+    ask.accept(launch, why::LOCATE)
+}
+
+/// A task another agent hands over. The request names no provider, model, key
+/// or profile, and nothing typed at the bar or saved for it is added.
+pub(crate) fn handoff(ask: &Ask<'_>) -> Route {
+    if locator::marked(ask.command) {
+        return Err(why::LOCATE_REMOTE);
+    }
+    match native_agent::classic::choice((ask.var)("VAYUN_AGENT").as_deref()) {
+        Choice::Standard => {}
+        Choice::Classic => return Err(why::CLASSIC),
+        Choice::Invalid => return Err(why::AGENT),
+    }
+    shared(ask)?;
+    ask.on("VAYUN_NATIVE_HANDOFF", why::HANDOFF_OFF)?;
+    let Some((mode, false)) = ask.mode().filter(|_| ask.command["type"] == "start") else {
+        return Err(why::REQUEST);
+    };
+    let settings = quiet(ask.saved, mode);
+    if ask.demo() {
+        // The two scripts differ in pace only. These profiles had the timed one.
+        return if ask.saved.background_input || ask.saved.early_start {
+            timed_handoff(&settings, true, ask.command)
+        } else {
+            select(ask.dir, &settings, true, Routing::Demo, ask.command)
+        }
+        .ok_or(why::REQUEST);
+    }
+    ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
+    let app = picked(ask)?;
+    if app.is_some() && mode == OverlayMode::Act {
+        ask.on("VAYUN_PRIVATE_VISUAL_AGENT", why::PRIVATE_OFF)?;
+    }
+    if ask.saved.brain().is_some() || !local(ask.saved) {
+        return confined(handoff_elsewhere(ask, mode)?, app);
+    }
+    let route = with_preview(Routing::Local, (ask.var)("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref());
+    let aside = mode == OverlayMode::Act && ask.saved.background_input;
+    if let Some(app) = app.filter(|_| mode != OverlayMode::Dry && !aside) {
+        return handoff_private(ask, &settings, mode, app);
+    }
+    ask.local_model()?;
+    if mode == OverlayMode::Act {
+        return confined(handoff_act(ask, settings)?, app);
+    }
+    let launch = match ask.switch("VAYUN_NATIVE_HANDOFF_PREVIEW") {
+        Some(false) => return Err(why::HANDOFF_PREVIEW),
+        // That worker reads the window in front. In Private mode a dry run looks at nothing.
+        Some(true) if app.is_none() => select(ask.dir, &settings, false, route, ask.command),
+        _ if mode == OverlayMode::Dry => dry_handoff(ask.dir, &settings, ask.command, true, false),
+        _ => text::handoff(ask.dir, &settings, ask.command, true, false),
+    };
+    confined(ask.accept(launch, why::REQUEST)?, app)
+}
+
+/// Another agent's Act or Guide in Private mode keeps to the picked app and
+/// shares short captions of it, whatever the model could see.
+fn handoff_private(ask: &Ask<'_>, settings: &Settings, mode: OverlayMode, app: &str) -> Route {
+    if mode != OverlayMode::Act {
+        ask.on("VAYUN_NATIVE_HANDOFF_PREVIEW", why::HANDOFF_PREVIEW)?;
+    }
+    ask.local_model()?;
+    let launch = text::handoff(ask.dir, settings, ask.command, true, false).ok_or(why::REQUEST)?;
+    ask.accept(text::confine(launch, app), why::PRIVATE_APP)
+}
+
+fn handoff_act(ask: &Ask<'_>, mut settings: Settings) -> Route {
+    const PICTURES: &str = "VAYUN_NATIVE_HANDOFF_VISUAL";
+    let pictures = ask.pictures(PICTURES, why::HANDOFF_PICTURES_VALUE)?;
+    if !ask.saved.background_input {
+        if !pictures {
+            let launch = text::handoff(ask.dir, &settings, ask.command, true, false);
+            return ask.accept(launch, why::REQUEST);
+        }
+        let launch = visual_handoff(ask.dir, &settings, Routing::Local, ask.command, true, false, None);
+        let checked = launch.map(|mut launch| {
+            launch.args.push(native_agent::HANDOFF_PLAN.into());
+            launch
+        });
+        return ask.accept(checked, why::REQUEST);
+    }
+    background_input(ask)?;
+    let (profile, _) = handoff_profile(ask)?;
+    if !pictures {
+        return Err(if ask.is_set(PICTURES) {
+            why::HANDOFF_PICTURES_OFF
+        } else {
+            why::HANDOFF_NEEDS_PICTURES
+        });
+    }
+    settings.background_input = true;
+    let launch = visual_handoff(
+        ask.dir,
+        &settings,
+        Routing::Local,
+        ask.command,
+        true,
+        false,
+        Some(profile.as_ref()),
+    );
+    ask.accept(launch, why::REQUEST)
+}
+
+/// What a background task from another agent may do. Every edit still has a question of its own.
+fn handoff_profile(ask: &Ask<'_>) -> Result<(&'static str, &'static str), &'static str> {
+    const PROFILES: [(&str, &str); 3] = [
+        ("gestures", background_drive::HANDOFF),
+        ("editor", background_drive::HANDOFF_EDITOR),
+        ("multi-editor", background_drive::HANDOFF_MULTI_EDITOR),
+    ];
+    let chosen = (ask.var)("VAYUN_NATIVE_HANDOFF_BACKGROUND").unwrap_or_else(|| "multi-editor".into());
+    let known = PROFILES.into_iter().find(|(name, _)| chosen == *name);
+    known.ok_or(why::HANDOFF_BACKGROUND)
+}
+
+/// Qwen Omni, Streaming, or a chat model that is not Ollama's or LM Studio's
+/// own. The worker names it and asks before anything goes there. The launcher
+/// can turn this off.
+fn handoff_elsewhere(ask: &Ask<'_>, mode: OverlayMode) -> Route {
+    if mode != OverlayMode::Act {
+        ask.on("VAYUN_NATIVE_HANDOFF_PREVIEW", why::HANDOFF_PREVIEW)?;
+    }
+    ask.on("VAYUN_NATIVE_CLOUD_HANDOFF", why::HANDOFF_CLOUD_OFF)?;
+    let settings = with_brain(ask, mode);
+    let (launch, refused) = if settings.brain().is_some() {
+        (realtime_bar::handoff(ask.dir, &settings, ask.command), why::REQUEST)
+    } else {
+        let route = with_cloud(Routing::Local, Some(OsStr::new("1")));
+        (select(ask.dir, &settings, false, route, ask.command), why::CLOUD_MODEL)
+    };
+    if mode == OverlayMode::Act && ask.saved.background_input {
+        background_input(ask)?;
+        let (_, flag) = handoff_profile(ask)?;
+        return hosted_background(ask, launch, flag, refused);
+    }
+    ask.accept(launch, refused)
+}
+
+/// What holds for every request from another agent.
+fn shared(ask: &Ask<'_>) -> Result<(), &'static str> {
+    if ask.is_set("VAYUN_NATIVE_AGENT") {
+        return Err(why::NATIVE_AGENT);
+    }
+    if ask.is_set("VAYUN_TASK_POLICY") {
+        return Err(why::POLICY_BAR);
+    }
+    ask.saved.mcp_enabled.then_some(()).ok_or(why::MCP_OFF)
+}
+
+/// Single steps for another agent, which plans them itself. No model runs, so
+/// neither the saved model nor its voice has a say.
+pub(crate) fn drive(ask: &Ask<'_>, call: DriveCall) -> Route {
+    shared(ask)?;
+    let settings = quiet(ask.saved, OverlayMode::Act);
+    if ask.demo() {
+        let value = (ask.var)("VAYUN_NATIVE_DEMO_DRIVE");
+        return crate::app::demo_drive_profile(&settings, true, false, value.as_deref()).ok_or(why::DEMO_DRIVE);
+    }
+    ask.on("VAYUN_NATIVE_DRIVE", why::DRIVER)?;
+    let app = picked(ask)?;
+    if let Some(app) = app.filter(|_| !ask.saved.background_input) {
+        let launch = private_drive::launch(ask.dir, app);
+        // An unusable name was dropped, and the worker would refuse it.
+        if launch.args.last().is_none_or(|name| name != app) {
+            return Err(why::PRIVATE_APP);
+        }
+        return ask.accept(call.plain.then_some(launch), why::REQUEST);
+    }
+    if ask.saved.background_input {
+        let launch = match ask.switch("VAYUN_NATIVE_BACKGROUND_READ") {
+            Some(false) => return Err(why::BACKGROUND_READ_OFF),
+            Some(true) => background_drive::launch(ask.dir),
+            None if ask.switch("VAYUN_NATIVE_BACKGROUND_INPUT") == Some(false) => background_drive::launch(ask.dir),
+            None if ask.switch("VAYUN_NATIVE_BACKGROUND_EDITOR") == Some(false) => {
+                background_drive::directed_launch(ask.dir)
+            }
+            None => background_drive::editor_launch(ask.dir),
+        };
+        return confined(ask.accept(call.plain.then_some(launch), why::REQUEST)?, app);
+    }
+    // This worker has no model service. It only needs the packaged driver.
+    let mut launch = native_agent::invocation(ask.dir, &settings, false, false);
+    launch.env.clear();
+    Ok(paced(launch, ask.saved))
+}
+
+#[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
+mod end_to_end;
+#[cfg(test)]
+mod tests;

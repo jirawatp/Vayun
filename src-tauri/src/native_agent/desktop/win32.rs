@@ -43,15 +43,16 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             GetAncestor, GetClassNameW, GetClipCursor, GetForegroundWindow, GetGUIThreadInfo, GetPhysicalCursorPos,
             GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-            IsIconic, IsWindowVisible, WindowFromPhysicalPoint, ES_PASSWORD, ES_READONLY, GA_ROOT, GUITHREADINFO,
-            GWL_STYLE, GW_HWNDPREV, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            IsIconic, IsWindowVisible, SendMessageTimeoutW, WindowFromPhysicalPoint, ES_PASSWORD, ES_READONLY, GA_ROOT,
+            GUITHREADINFO, GWL_STYLE, GW_HWNDPREV, SMTO_ABORTIFHUNG, SM_CXDRAG, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+            SM_CYDRAG, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_NULL,
         },
     },
 };
 
+pub(super) const CHANGED: &str = "Foreground window identity, focus or geometry changed during the operation.";
 const BUSY: &str = "Manual input detected or input state unavailable. Read the foreground window again.";
-const OBSCURED: &str = "Show one unobscured foreground window before reading it.";
+const OBSCURED: &str = super::NO_FRONT;
 const ACCESS: &str = "Input cannot verify the target's Windows integrity level or the target is elevated.";
 const FOCUS: &str = "Focus the requested native control and read it again before keyboard input.";
 const MOVEMENT_UNKNOWN: &str = "Pointer movement could not be confirmed. Inspect the window before continuing.";
@@ -186,6 +187,12 @@ fn frame(hwnd: HWND) -> Result<[i32; 4]> {
     Ok([rect.left, rect.top, rect.right, rect.bottom])
 }
 
+/// The size of the main screen, whose top left corner is the origin.
+pub(super) fn main_screen() -> [i32; 2] {
+    // SAFETY: both queries take a value and return one.
+    unsafe { [GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)] }
+}
+
 fn uncloaked(hwnd: HWND) -> Result<bool> {
     let mut flags = 0u32;
     // SAFETY: DWMWA_CLOAKED returns one DWORD.
@@ -210,6 +217,12 @@ fn uncloaked(hwnd: HWND) -> Result<bool> {
     Ok(flags == 0)
 }
 
+/// Only this very process. A helper, a second copy of Vayun or an unknown
+/// owner still counts as an overlap.
+fn ours(pid: u32) -> bool {
+    pid != 0 && pid == std::process::id()
+}
+
 fn unobscured(hwnd: HWND, [l, t, r, b]: [i32; 4]) -> Result<()> {
     if r <= l || b <= t || !uncloaked(hwnd)? {
         return Err(OBSCURED);
@@ -218,7 +231,9 @@ fn unobscured(hwnd: HWND, [l, t, r, b]: [i32; 4]) -> Result<()> {
     // Bound enumeration if z-order keeps changing. Even a topmost popup
     // owned by this same process can intercept a click.
     for _ in 0..256 {
+        let mut pid = 0;
         // SAFETY: these are borrowed window identifiers, never dereferenced.
+        // The process identifier goes to a local of the right type.
         unsafe {
             above = GetWindow(above, GW_HWNDPREV);
             if above.is_null() {
@@ -227,6 +242,13 @@ fn unobscured(hwnd: HWND, [l, t, r, b]: [i32; 4]) -> Result<()> {
             if IsWindowVisible(above) == 0 || IsIconic(above) != 0 {
                 continue;
             }
+            GetWindowThreadProcessId(above, &mut pid);
+        }
+        // The driver captures the window alone, so our own bar over it hides
+        // nothing in the image. A click still has to reach the target itself:
+        // Guard::check and Motion ask Windows what is under each point.
+        if ours(pid) {
+            continue;
         }
         let [x, y, right, bottom] = bounds(above)?;
         if x < r && y < b && right > l && bottom > t && uncloaked(above)? {
@@ -264,7 +286,7 @@ impl Foreground {
             }
             let thread = GetWindowThreadProcessId(hwnd, &mut pid);
             if pid == std::process::id() {
-                return Err("Vayun has focus. Return to the target window before requesting a read.");
+                return Err(super::OURS);
             }
             if thread == 0 || pid == 0 || GetGUIThreadInfo(thread, &mut gui) == 0 || gui.hwndActive != hwnd {
                 return Err("The active Windows input queue does not confirm the foreground window.");
@@ -274,7 +296,7 @@ impl Foreground {
             }
             let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
             if !(1..4095).contains(&len) {
-                return Err("The foreground window has no usable native title.");
+                return Err(super::NO_TITLE);
             }
             (hwnd, len as usize)
         };
@@ -305,6 +327,25 @@ impl Foreground {
         })
     }
 
+    pub(super) fn is(&self, hwnd: usize, pid: u32) -> bool {
+        self.hwnd == hwnd && self.pid == pid
+    }
+
+    pub(super) fn identity(&self) -> (usize, u32) {
+        (self.hwnd, self.pid)
+    }
+
+    // Typed text can change the title, for example to mark an unsaved file.
+    // Everything else has to stay as it was.
+    fn same_field(&self, other: &Self) -> bool {
+        self.hwnd == other.hwnd
+            && self.pid == other.pid
+            && self.focus == other.focus
+            && self.app == other.app
+            && self.rect == other.rect
+            && self.frame == other.frame
+    }
+
     // A plan can change focus between observations. An individual input
     // must still match the entire original snapshot in check() below.
     pub(super) fn same_document(&self, other: &Self) -> bool {
@@ -318,9 +359,38 @@ impl Foreground {
 
     pub(super) fn check(&self) -> Result<()> {
         if &Self::get()? != self {
-            return Err("Foreground window identity, focus or geometry changed during the operation.");
+            return Err(CHANGED);
         }
         Ok(())
+    }
+
+    /// For a circle drawn over the window, not for input: the same window is in
+    /// front, where it was, and nothing of another program covers the point.
+    /// Vayun's own circle does, and lets every click through.
+    pub(super) fn stands(&self, at: [i32; 2]) -> bool {
+        let hwnd = self.hwnd as HWND;
+        let (mut pid, mut above) = (0, 0);
+        // SAFETY: borrowed window identifiers that may no longer exist. Each
+        // query checks them, and the outputs are locals of the right type.
+        let same = unsafe {
+            let hit = WindowFromPhysicalPoint(POINT { x: at[0], y: at[1] });
+            GetForegroundWindow() == hwnd
+                && IsIconic(hwnd) == 0
+                && GetWindowThreadProcessId(hwnd, &mut pid) != 0
+                && pid == self.pid
+                && !hit.is_null()
+                && (GetAncestor(hit, GA_ROOT) == hwnd
+                    || (GetWindowThreadProcessId(hit, &mut above) != 0 && above == std::process::id()))
+        };
+        if !same || bounds(hwnd) != Ok(self.rect) {
+            return false;
+        }
+        // Another page or document in the same window has another title.
+        let mut buf = [0u16; 4096];
+        // SAFETY: the buffer is a local, and its size is passed with it.
+        let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        let title = usize::try_from(len).ok().and_then(|len| buf.get(..len));
+        title.is_some_and(|title| String::from_utf16_lossy(title) == self.title)
     }
 
     pub(super) fn check_geometry(&self, image: &Image) -> Result<()> {
@@ -338,7 +408,7 @@ impl Foreground {
     }
 }
 
-fn input_tick() -> Result<u32> {
+pub(super) fn input_tick() -> Result<u32> {
     let mut input = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         dwTime: 0,
@@ -388,6 +458,83 @@ fn check_control(focus: HWND, root: usize, [x, y]: [i32; 2], typing: bool) -> Re
         return Err(FOCUS);
     }
     Ok(())
+}
+
+/// Whether the focused control hides its text. None when Windows does not say.
+/// `ask` is false once accessibility gave no answer for this field. A program
+/// that hangs would otherwise cost a thread and the full wait at every part.
+pub(super) fn password(window: &Foreground, ask: bool) -> Option<bool> {
+    let focus = window.focus as HWND;
+    let mut name = [0u16; 64];
+    // SAFETY: reads only the class and style of the focused control. Windows
+    // writes at most the buffer's length.
+    let (len, style) = unsafe {
+        (
+            GetClassNameW(focus, name.as_mut_ptr(), name.len() as i32),
+            GetWindowLongW(focus, GWL_STYLE),
+        )
+    };
+    let class = usize::try_from(len)
+        .ok()
+        .and_then(|len| name.get(..len))
+        .map(String::from_utf16_lossy);
+    if class.is_some_and(|class| hides_text(&class.to_ascii_lowercase(), style)) {
+        return Some(true);
+    }
+    ask.then(accessible_password).flatten()
+}
+
+fn hides_text(class: &str, style: i32) -> bool {
+    (class == "edit" || class.starts_with("richedit")) && style & ES_PASSWORD != 0
+}
+
+// Browsers and most new apps draw their own fields. Only accessibility knows
+// about those. Another program answers this call, so it has a time limit.
+fn accessible_password() -> Option<bool> {
+    use windows::Win32::{
+        System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
+        UI::Accessibility::{CUIAutomation, IUIAutomation},
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("vayun-focus".into())
+        .spawn(move || {
+            let ask = || {
+                // SAFETY: calls on interfaces that this closure owns and
+                // releases before the thread leaves its COM apartment.
+                unsafe {
+                    let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                    automation.GetFocusedElement()?.CurrentIsPassword()
+                }
+            };
+            // SAFETY: first COM call on a new thread, undone after its use.
+            let answer = unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).is_ok().then(|| {
+                    let answer = ask().ok().map(|found| found.as_bool());
+                    CoUninitialize();
+                    answer
+                })
+            };
+            let _ = tx.send(answer.flatten());
+        })
+        .ok()?;
+    rx.recv_timeout(Duration::from_millis(800)).ok().flatten()
+}
+
+/// The app has taken its messages, so it is not stuck before a paste.
+pub(super) fn responsive(window: &Foreground) -> bool {
+    // SAFETY: an empty message without pointers, with a time limit.
+    unsafe {
+        SendMessageTimeoutW(
+            window.hwnd as HWND,
+            WM_NULL,
+            0,
+            0,
+            SMTO_ABORTIFHUNG,
+            1000,
+            std::ptr::null_mut(),
+        ) != 0
+    }
 }
 
 fn cursor() -> Result<[i32; 2]> {
@@ -555,6 +702,26 @@ impl Guard {
         Ok(guard)
     }
 
+    /// The guard for the next part of one approved text. The last input must
+    /// be the part before it, whose counter is `tick`, in the same field of
+    /// the same window. That is newer proof than the read, so its age starts
+    /// again and a long text does not stop halfway only because it is long.
+    pub(super) fn again(&self, tick: u32, cancel: &AtomicBool) -> Result<Self> {
+        check_cancel(cancel)?;
+        let window = Foreground::get()?;
+        if !self.window.same_field(&window) || input_tick()? != tick {
+            return Err(BUSY);
+        }
+        let guard = Self {
+            window,
+            captured: Instant::now(),
+            tick,
+            ..self.clone()
+        };
+        guard.check_window()?;
+        Ok(guard)
+    }
+
     pub(super) fn with_point(mut self, point: Option<[i32; 2]>) -> Self {
         self.point = point;
         self
@@ -713,6 +880,50 @@ mod tests {
             assert!(!supported_control("edit", style, true));
             assert!(!supported_control("edit", style, false));
         }
+    }
+
+    #[test]
+    fn only_this_process_may_overlap_the_window() {
+        assert!(ours(std::process::id()));
+        for other in [0, std::process::id() ^ 4] {
+            assert!(!ours(other));
+        }
+    }
+
+    #[test]
+    fn the_next_part_of_a_text_allows_a_new_title_and_nothing_else() {
+        let before = Foreground {
+            hwnd: 1,
+            pid: 2,
+            focus: 3,
+            rect: [0, 0, 100, 100],
+            frame: [0, 0, 100, 100],
+            app: "Edit".into(),
+            title: "Document".into(),
+        };
+        let mut after = before.clone();
+        after.title = "*Document".into();
+        assert!(before.same_field(&after));
+        for change in 0..6 {
+            let mut other = after.clone();
+            match change {
+                0 => other.hwnd = 9,
+                1 => other.pid = 9,
+                2 => other.focus = 9,
+                3 => other.rect[0] = 9,
+                4 => other.frame[0] = 9,
+                _ => other.app = "Mail".into(),
+            }
+            assert!(!before.same_field(&other));
+        }
+    }
+
+    #[test]
+    fn a_password_control_is_known_by_its_style() {
+        let child = 0x4000_0000;
+        assert!(hides_text("edit", child | ES_PASSWORD));
+        assert!(hides_text("richedit50w", child | ES_PASSWORD));
+        assert!(!hides_text("edit", child) && !hides_text("button", child | ES_PASSWORD));
     }
 
     #[test]

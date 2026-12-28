@@ -1,6 +1,7 @@
 //! Where an API key comes from: the environment, then the login shell, then the system keychain.
 //! Keys are never written to a file of ours.
 
+use crate::mcp_native::scrub;
 use crate::providers::{self, PROVIDERS};
 
 pub const SERVICE: &str = "com.jirawatp.vayun";
@@ -19,6 +20,11 @@ fn is_known(variable: &str) -> bool {
     PROVIDERS.iter().any(|provider| provider.key_variable.as_deref() == Some(variable))
 }
 
+/// Whether the value is a key (`KEY_VARIABLES` in model_config.py). A region and a workspace are looked up here too.
+fn is_secret(variable: &str) -> bool {
+    is_known(variable) || variable == crate::brain::NEEDS[0]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum KeySource {
@@ -27,7 +33,7 @@ pub enum KeySource {
     Keychain,
 }
 
-/// The key and where it was found: the environment first, then the keychain.
+/// The key and where it was found: the environment first, then the keychain. A key found is hidden in all later text.
 pub fn locate_key(
     variable: &str,
     shell: &dyn Fn(&str) -> Option<String>,
@@ -37,6 +43,11 @@ pub fn locate_key(
     from_shell
         .or_else(|| vault.get(variable).map(|key| (key, KeySource::Keychain)))
         .filter(|(key, _)| !key.is_empty())
+        .inspect(|(key, _)| {
+            if is_secret(variable) {
+                scrub::remember(key);
+            }
+        })
 }
 
 pub fn find_key(variable: &str, shell: &dyn Fn(&str) -> Option<String>, vault: &dyn KeyVault) -> Option<String> {
@@ -51,6 +62,7 @@ pub fn store_key(vault: &dyn KeyVault, variable: &str, key: &str) -> Result<(), 
     if key.is_empty() {
         return Err("The key is empty".into());
     }
+    scrub::remember(key);
     vault.set(variable, key)
 }
 
@@ -125,6 +137,35 @@ mod tests {
         ];
         for (provider, variable) in expected {
             assert_eq!(key_variable(provider), variable, "{provider}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_was_looked_up_or_stored_is_hidden_from_then_on() {
+        let vault = MemoryVault::default();
+        let (stored, shell) = ("made up phrase", "other made up phrase");
+        let text = format!("{shell}, {stored}");
+        let shown = |text: &str| scrub::Scrubber::fixture().text(text);
+        vault.set("OPENAI_API_KEY", stored).unwrap();
+        assert_eq!(shown(&text), text);
+        find_key("OPENAI_API_KEY", &none, &vault).unwrap();
+        assert_eq!(shown(&text), "other [redacted], [redacted]");
+        find_key("DASHSCOPE_API_KEY", &|_| Some(shell.into()), &vault).unwrap();
+        assert_eq!(shown(&text), "[redacted], [redacted]");
+        // Replacing a key hides both.
+        store_key(&vault, "OPENAI_API_KEY", " third made up one ").unwrap();
+        assert_eq!(shown("third made up one, made up phrase"), "[redacted], [redacted]");
+    }
+
+    #[test]
+    fn a_region_or_a_workspace_is_not_hidden() {
+        for (variable, value) in [
+            ("DASHSCOPE_REGION", "singapore"),
+            ("DASHSCOPE_WORKSPACE_ID", "made-up-workspace"),
+        ] {
+            let found = find_key(variable, &|_| Some(value.into()), &MemoryVault::default());
+            assert_eq!(found.as_deref(), Some(value));
+            assert_eq!(scrub::Scrubber::fixture().text(value), value);
         }
     }
 

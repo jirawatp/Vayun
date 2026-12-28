@@ -109,16 +109,25 @@ impl<F: Fn(String)> Engine<F> {
         deadline: Instant,
         cancelled: &Arc<AtomicBool>,
     ) {
+        // The bar can lie over the matched control. Let this one click pass.
+        let pointer = json!({"kind":"click"});
+        let aside = match matches!(step, Step::Click(_)).then(|| self.borrow(&task, &pointer, cancelled)) {
+            Some(Err(reason)) => {
+                self.end(&mut task, reason);
+                return;
+            }
+            Some(Ok(aside)) => aside,
+            None => None,
+        };
         let next = self.click_step(step, cancelled, deadline);
+        drop(aside);
         let current = self.locator_origin() && input_monitor::armed() && !interrupted(cancelled);
         match next {
             Ok(Some((step, question, limit))) if current && Instant::now() < limit => {
                 task.route = Route::Locator(Some(limit));
                 if self.confirmation(&mut task, Approval::Locator(Stage::Single(step)), question) {
                     // Preserve the initial consent deadline across all four stages.
-                    if let Some(prompt) = &mut task.waiting {
-                        prompt.issued = issued;
-                    }
+                    task.keep_deadline(issued);
                     self.task = Some(task);
                 }
             }

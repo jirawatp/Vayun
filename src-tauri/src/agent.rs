@@ -6,7 +6,10 @@ pub(crate) mod demo_bench;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod local_pause;
 mod text_turn;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod voice_slot;
 
+use crate::native_agent::{kind_of, profile};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -20,8 +23,29 @@ use text_turn::TextTurn;
 pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 const VOICE_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Voice stopped with the agent. Turn Cloud voice on again."}"#;
 pub type ExitHook = Arc<dyn Fn() + Send + Sync>;
-type Handoff = dyn Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync;
-type OverlayRoute = dyn Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync;
+/// The worker for a task, or why there is none: a short text for the person
+/// that names the setting in the way. It holds nothing of the request.
+pub(crate) type Route = Result<Invocation, &'static str>;
+type DriveRoute = dyn Fn(DriveCall) -> Route + Send + Sync;
+type Handoff = dyn Fn(&serde_json::Value) -> Route + Send + Sync;
+type OverlayRoute = dyn Fn(&serde_json::Value, Option<&str>) -> Route + Send + Sync;
+#[cfg(all(windows, feature = "native-runtime"))]
+const NOT_CONTINUED: &str =
+    "This task cannot go on: the model, the mode or a setting changed since. Dismiss it, then send a new request.";
+#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+const NO_WORKER: &str =
+    "No worker in this Windows build takes this request. Check the model and mode in Settings, then send it again.";
+
+/// What only the Agent knows of a Drive request. No command field sets it.
+#[derive(Clone, Copy)]
+pub(crate) struct DriveCall {
+    /// An admitted MCP request that asks for no early, background or steered run.
+    pub(crate) plain: bool,
+    /// Cloud voice is on or starting. Without the bridge it ends before the
+    /// task, so there it chooses nothing.
+    #[cfg_attr(all(windows, feature = "native-runtime"), allow(dead_code))]
+    pub(crate) live: bool,
+}
 
 /// Never reuse a Drive worker for Handoff. A native worker owns its launch
 /// configuration, including its model and address. Do not retain process keys.
@@ -42,12 +66,25 @@ enum Revoke {
     Drive,
 }
 
+/// These planners work for another program, which may not end a conversation.
+fn silent_handoff(worker: &Worker) -> Option<&'static str> {
+    if worker.checked_handoff() || worker.background_handoff() {
+        Some("Stop voice before requesting a visual handoff.")
+    } else if worker.text_handoff() {
+        Some("Stop voice before requesting a text handoff.")
+    } else {
+        worker.dry_handoff().then_some("Stop voice before requesting a dry run.")
+    }
+}
+
 impl Worker {
     #[cfg(all(windows, feature = "native-runtime"))]
     fn cloud_bar(&self) -> bool {
-        matches!(self, Self::UiLocal(config)
-            if config.args.get(1).is_some_and(|s| matches!(s.as_str(), "--cloud-bar" | "--realtime-bar"))
-            && crate::native_agent::supports_cloud(config))
+        matches!(self, Self::UiLocal(config) if {
+            let config = kind_of(config);
+            config.args.get(1).is_some_and(|s| matches!(s.as_str(), "--cloud-bar" | "--realtime-bar"))
+                && crate::native_agent::supports_cloud(&config)
+        })
     }
 
     fn local_dry(&self) -> bool {
@@ -56,18 +93,24 @@ impl Worker {
 
     fn visual_handoff(&self) -> bool {
         self.checked_handoff()
-            || matches!(self, Self::Handoff(config) if crate::native_agent::visual_model(config).is_some())
+            || matches!(self, Self::Handoff(config) if crate::native_agent::visual_model(&kind_of(config)).is_some())
     }
 
     fn checked_handoff(&self) -> bool {
         cfg!(all(windows, feature = "native-runtime"))
             && matches!(self, Self::Handoff(config)
                 if config.program.as_os_str().is_empty()
-                    && config.args == ["--native-agent", "--local-visual", crate::native_agent::HANDOFF_PLAN])
+                    && profile(config).args == ["--native-agent", "--local-visual", crate::native_agent::HANDOFF_PLAN])
     }
 
     fn background_handoff(&self) -> bool {
-        matches!(self, Self::Handoff(config) if crate::native_agent::background_drive::valid_handoff(config))
+        matches!(self, Self::Handoff(config)
+            if crate::native_agent::background_drive::valid_handoff(&kind_of(config)))
+    }
+
+    fn background_bar(&self) -> bool {
+        matches!(self, Self::UiLocal(config)
+            if crate::native_agent::background_drive::bar(&kind_of(config)))
     }
 
     fn dry_handoff(&self) -> bool {
@@ -77,10 +120,23 @@ impl Worker {
     fn text_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if text_turn::requested(config))
     }
+
+    fn hosted_handoff(&self) -> bool {
+        matches!(self, Self::Handoff(config) if crate::native_agent::supports_cloud(&kind_of(config)))
+    }
+}
+
+/// The command without a background flag, if it has one.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn without_background(line: &str) -> Option<String> {
+    let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+    command.as_object_mut()?.remove("background")?;
+    Some(command.to_string())
 }
 
 // Core can attach stored app preferences to a start before it knows
-// which worker will run it. Remote visual, text and Dry plans have no access to them.
+// which worker will run it. Remote plans have no access to them, whatever
+// their model, and neither has the background worker of the bar.
 // Drop only these local fields. Every other field is checked by the
 // strict start parser, including the supported UI contract.
 fn without_saved_context(line: &str) -> Option<String> {
@@ -88,6 +144,21 @@ fn without_saved_context(line: &str) -> Option<String> {
     let fields = command.as_object_mut()?;
     fields.remove("notes");
     fields.remove("front_app");
+    Some(command.to_string())
+}
+
+/// A request that is not early may say so. The bridge runs it as any other,
+/// and the workers here take no key they do not know.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn without_early(line: &str) -> Option<String> {
+    if !line.contains("early") {
+        return None;
+    }
+    let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+    if !matches!(command["type"].as_str(), Some("start" | "drive" | "follow_up")) || command["early"] != false {
+        return None;
+    }
+    command.as_object_mut()?.remove("early");
     Some(command.to_string())
 }
 
@@ -157,24 +228,28 @@ fn deferred_mode(command: &serde_json::Value) -> Option<String> {
 }
 
 // Check the original envelope before deferred_mode drops unrelated fields.
-// A mode from MCP, background, steering or an old command is not authority
-// to share a previous bar turn with a provider.
+// A mode from MCP, steering or an old command is not authority to share a
+// previous bar turn with a provider. The second value is the bar's switch for
+// the background, which only Act has.
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) fn cloud_act_mode(line: &str) -> Option<&'static str> {
+pub(crate) fn cloud_mode(line: &str) -> Option<(&'static str, bool)> {
     let mode = crate::mcp_native::parse_json(line.as_bytes())?;
+    let name = crate::native_agent::hosted::Mode::parse(mode["mode"].as_str()?)?.name();
+    let background = match mode.get("background") {
+        None => false,
+        Some(value) => value.as_bool().filter(|on| !on || name == "act")?,
+    };
     (mode["dir"] == "command"
         && mode["type"] == "set_mode"
-        && mode["mode"] == "act"
-        && mode.get("background").is_none_or(|v| v == false)
         && mode.as_object()?.len() == 3 + usize::from(mode.get("background").is_some()))
-    .then_some("act")
+    .then_some((name, background))
 }
 
 pub struct Agent {
     note_policy: crate::native_agent::NotePolicy,
     captures: Option<crate::native_agent::CaptureSource>,
     invocation: Box<dyn Fn() -> Invocation + Send + Sync>,
-    drive: Option<Box<dyn Fn(bool) -> Option<Invocation> + Send + Sync>>,
+    drive: Option<Box<DriveRoute>>,
     handoff: Option<Box<Handoff>>,
     overlay: Option<Box<OverlayRoute>>,
     admission: Mutex<Admission>,
@@ -182,6 +257,12 @@ pub struct Agent {
     tracker: Arc<Mutex<TaskTracker>>,
     running: Arc<Mutex<Option<Running>>>,
     pub(crate) duplex: Arc<crate::voice::duplex::Duplex>,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    voice: voice_slot::Slot,
+    /// Set while the microphone listens for a running task's own pause words,
+    /// the only time a task worker has anything to do with it.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pause_words: Arc<AtomicBool>,
     /// Which bridge process is the current one; lines and exits from a replaced one are ignored.
     generation: Arc<AtomicU64>,
     /// Set when the bridge must be replaced once the task it is running is over.
@@ -204,6 +285,10 @@ impl Agent {
             tracker: Arc::new(Mutex::new(TaskTracker::default())),
             running: Arc::default(),
             duplex: Arc::default(),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            voice: voice_slot::Slot::default(),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            pause_words: Arc::default(),
             generation: Arc::new(AtomicU64::new(0)),
             stale: AtomicBool::new(false),
             exit_hook: Arc::new(Mutex::new(None)),
@@ -216,7 +301,14 @@ impl Agent {
 
     /// The selector may treat saved early speech as idle only for an admitted,
     /// ordinary MCP request. This fact cannot be supplied by a command field.
-    pub(crate) fn with_drive(mut self, route: impl Fn(bool) -> Option<Invocation> + Send + Sync + 'static) -> Self {
+    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+    pub(crate) fn with_drive(self, route: impl Fn(bool) -> Option<Invocation> + Send + Sync + 'static) -> Self {
+        self.with_drive_route(move |call| route(call.plain && !call.live).ok_or(NO_WORKER))
+    }
+
+    /// As `with_drive`, and says why there is no worker. A build without the
+    /// bridge has nothing else to give the task to, so it tells the person.
+    pub(crate) fn with_drive_route(mut self, route: impl Fn(DriveCall) -> Route + Send + Sync + 'static) -> Self {
         self.drive = Some(Box::new(route));
         self
     }
@@ -234,17 +326,33 @@ impl Agent {
         self
     }
 
+    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
     pub(crate) fn with_overlay(
-        mut self,
+        self,
         route: impl Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync + 'static,
+    ) -> Self {
+        self.with_overlay_route(move |command, mode| route(command, mode).ok_or(NO_WORKER))
+    }
+
+    pub(crate) fn with_overlay_route(
+        mut self,
+        route: impl Fn(&serde_json::Value, Option<&str>) -> Route + Send + Sync + 'static,
     ) -> Self {
         self.overlay = Some(Box::new(route));
         self
     }
 
+    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
     pub(crate) fn with_handoff(
-        mut self,
+        self,
         route: impl Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync + 'static,
+    ) -> Self {
+        self.with_handoff_route(move |command| route(command).ok_or(NO_WORKER))
+    }
+
+    pub(crate) fn with_handoff_route(
+        mut self,
+        route: impl Fn(&serde_json::Value) -> Route + Send + Sync + 'static,
     ) -> Self {
         self.handoff = Some(Box::new(route));
         self
@@ -266,6 +374,10 @@ impl Agent {
     }
 
     fn dispatch(&self, line: &str, remote: bool) {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let whole = without_early(line);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let line = whole.as_deref().unwrap_or(line);
         let command = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
         let kind = command["type"].as_str().unwrap_or("");
         let mut admission = self.admission.lock().unwrap();
@@ -279,7 +391,7 @@ impl Agent {
             // start was queued just before the first one reached us.
             if let Some(task) = other {
                 drop(admission);
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"Another task is running","detail":"nothing changed"})
                     .to_string(),
@@ -289,17 +401,24 @@ impl Agent {
         }
         #[cfg(all(windows, feature = "native-runtime"))]
         if admission.cloud_turn != CloudTurn::Other && kind == "follow_up" {
-            if command["steer"] == true {
+            let steer = command["steer"] == true;
+            // The bar may change its own running turn. Its worker asks again
+            // before the changed text goes to the paid model.
+            let plain = ["previous_request", "previous_summary"]
+                .iter()
+                .all(|key| command.get(*key).is_none());
+            let live = !idle && !remote && !admission.stop_sent && admission.cloud_turn == CloudTurn::Bar;
+            if steer && !(live && plain) {
                 admission.pending_mode = None;
                 drop(admission);
                 if let Some(task) = command["task"].as_str() {
-                    (self.sink)(
+                    self.report(
                         serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
                     );
                 }
                 return;
             }
-            if !idle {
+            if !idle && !steer {
                 return;
             }
         }
@@ -312,7 +431,7 @@ impl Agent {
             }
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
                 );
             }
@@ -334,7 +453,7 @@ impl Agent {
             drop(running);
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
                 );
             }
@@ -347,7 +466,7 @@ impl Agent {
         }
         if idle && self.handoff.is_some() && kind == "set_mode" {
             #[cfg(all(windows, feature = "native-runtime"))]
-            if admission.cloud_turn != CloudTurn::Other && (remote || cloud_act_mode(line).is_none()) {
+            if admission.cloud_turn != CloudTurn::Other && (remote || cloud_mode(line).is_none()) {
                 admission.pending_mode = None;
                 return;
             }
@@ -362,7 +481,7 @@ impl Agent {
                 // client must never promote a preview by omitting its mode.
                 drop(admission);
                 if let Some(task) = command["task"].as_str() {
-                    (self.sink)(
+                    self.report(
                         serde_json::json!({"dir":"event","type":"failed","task":task,
                         "reason":"Select a mode before continuing this task.","detail":"nothing changed"})
                         .to_string(),
@@ -370,6 +489,17 @@ impl Agent {
                 }
                 return;
             }
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if kind == "set_live_voice" || kind.starts_with("voice_") {
+            return self.voice_command(admission, &command, line, remote, idle);
+        }
+        // Nobody here heard a sentence begin, so its first words are not run.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if starts && command["early"] == true {
+            self.tracker.lock().unwrap().sent(line);
+            drop(admission);
+            return self.withdraw();
         }
         // Closing an overlay can send voice-off before anything has run. Reply
         // exactly as an uninitialized voice session would, without starting one.
@@ -387,12 +517,6 @@ impl Agent {
             return;
         }
         let opening = turns_voice_on(&command);
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if opening && !idle && admission.local_overlay {
-            drop(admission);
-            self.reject_page_voice();
-            return;
-        }
         let replacing = idle && self.stale.swap(false, Ordering::SeqCst);
         // Replacing a stale worker clears pending voice state. It must
         // not make a Drive or Dry request during voice startup look silent.
@@ -401,88 +525,80 @@ impl Agent {
             self.replace(opening);
         }
         let route = idle && (opening || starts || kind == "follow_up");
-        let mut worker = match kind {
-            #[cfg(all(windows, feature = "native-runtime"))]
-            "set_live_voice" if opening && idle && !remote && self.duplex.requested_or_active()
-                && crate::mcp_native::parse_json(line.as_bytes()).is_some() => self
-                .overlay
-                .as_ref()
-                .and_then(|select| select(&command, None))
-                .filter(crate::native_voice::bar::selected)
-                .map(Worker::UiLocal),
-            "drive" if route => self.drive.as_ref().and_then(|select| {
-                let silent_mcp = remote
+        let picked = match kind {
+            "drive" if route => self.drive.as_ref().map(|select| {
+                let plain = remote
                     && command["dir"] == "command"
-                    && ["early", "background", "steer"].iter().all(|key| command.get(*key).is_none_or(|v| v == false))
-                    && !was_live
-                    && !self.duplex.requested_or_active();
-                select(silent_mcp)
-            }).map(Worker::Drive),
-            "start" | "follow_up" if route && !remote && command["dir"] == "command" => self
-                .overlay
-                .as_ref()
-                .and_then(|select| {
+                    && ["early", "background", "steer"]
+                        .iter()
+                        .all(|key| command.get(*key).is_none_or(|v| v == false));
+                let live = was_live || self.duplex.requested_or_active();
+                select(DriveCall { plain, live }).map(Worker::Drive)
+            }),
+            "start" | "follow_up" if route && !remote && command["dir"] == "command" => {
+                self.overlay.as_ref().map(|select| {
                     // A fresh start owns its mode. Only a follow-up can inherit
                     // a pending set_mode, exactly as when forwarding below.
                     let pending = admission.pending_mode.as_deref().filter(|_| kind == "follow_up");
-                    select(&command, pending)
+                    select(&command, pending).map(|config| {
+                        if crate::native_agent::background_drive::bar(&kind_of(&config))
+                            || config.args.iter().any(|a| {
+                                matches!(
+                                    a.as_str(),
+                                    "--local-preview"
+                                        | "--local-visual"
+                                        | "--local-dry"
+                                        | "--local-act"
+                                        | "--policy-image"
+                                        | "--cloud-bar"
+                                        | "--realtime-bar"
+                                        | "--private-visual"
+                                        | "--private-guide"
+                                        | "--private-text"
+                                )
+                            })
+                        {
+                            Worker::UiLocal(config)
+                        } else {
+                            Worker::UiDemo(config)
+                        }
+                    })
                 })
-                .map(|config| {
-                    if crate::native_agent::background_drive::bar(&config)
-                        || config.args.iter().any(|a| matches!(
-                            a.as_str(),
-                            "--local-preview" | "--local-visual" | "--local-dry" | "--local-act"
-                                | "--policy-image" | "--cloud-bar" | "--realtime-bar" | "--private-visual"
-                        ))
-                    {
-                        Worker::UiLocal(config)
-                    } else {
-                        Worker::UiDemo(config)
-                    }
-                }),
+            }
             "start" if route && remote && command["dir"] == "command" => self
                 .handoff
                 .as_ref()
-                .and_then(|select| select(&command))
-                .map(Worker::Handoff),
+                .map(|select| select(&command).map(Worker::Handoff)),
             _ => None,
-        }
-        .unwrap_or(Worker::Process);
-        #[cfg(all(windows, feature = "native-runtime"))]
-        let line = if opening {
-            let provider = match &worker {
-                Worker::UiLocal(config) => crate::native_voice::bar::provider(config),
-                _ => None,
-            };
-            let Some(provider) = provider else {
-                drop(admission);
-                self.duplex.stop();
-                (self.sink)(r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Choose Gemini, OpenAI, OpenRouter or Qwen audio only outside Private mode and finish the current task before using voice."}"#.to_owned());
-                return;
-            };
-            provider.opening(command["voice_sound"] != false)
-        } else {
-            line
         };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let unavailable = match &picked {
+            // Nothing else runs a new task here. No worker or conversation is
+            // touched, and the request goes nowhere.
+            Some(Err(reason)) if starts => return self.refuse(admission, &command, reason),
+            Some(Err(reason)) => Some(*reason),
+            _ => None,
+        };
+        let mut worker = picked.and_then(Result::ok).unwrap_or(Worker::Process);
         // The selector sees only current voice state. A deferred restart
         // can clear a pending request just before selection. Never share an
         // admitted remote request with a different backend after that race.
-        if (worker.dry_handoff() || worker.checked_handoff() || worker.background_handoff() || worker.text_handoff())
-            && (was_live || self.duplex.requested_or_active())
-        {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let floor = if route { self.floor(&worker) } else { voice_slot::Floor::Free };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let talking = match &floor {
+            voice_slot::Floor::Refuse(reason) => Some(*reason),
+            _ => None,
+        };
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let talking = silent_handoff(&worker).filter(|_| was_live || self.duplex.requested_or_active());
+        if let Some(reason) = talking {
             // The bar can still show a refused text request. Its follow-up
             // must not give that text to the voice bridge.
             admission.text_seen |= worker.text_handoff();
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                let reason = if worker.checked_handoff() || worker.background_handoff() {
-                    "Stop voice before requesting a visual handoff."
-                } else if worker.text_handoff() {
-                    "Stop voice before requesting a text handoff."
-                } else {
-                    "Stop voice before requesting a dry run."
-                };
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":reason,"detail":"nothing changed"})
                     .to_string(),
@@ -493,31 +609,37 @@ impl Agent {
         // A local transcript can use the text-only planner solely while
         // voice is idle. Recheck after selection, including the state lost
         // to a deferred restart. The prior dry task guard below still
-        // prevents a recap from spilling into another worker.
+        // prevents a recap from spilling into another worker. A build without
+        // the bridge ends the conversation further down instead.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let cloud_follow_up = idle && kind == "follow_up" && (admission.cloud_turn != CloudTurn::Other || worker.cloud_bar());
+        let carried = idle && kind == "follow_up" && !remote && other.is_none() && self.carries(&worker, line);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let carried = false;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let cloud_follow_up =
+            idle && !carried && kind == "follow_up" && (admission.cloud_turn != CloudTurn::Other || worker.cloud_bar());
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let cloud_follow_up = false;
-        let silent_bar = matches!(&worker, Worker::UiLocal(config)
-            if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config)
-                || crate::native_agent::private_bar::requested(config) || crate::native_agent::classic::requested(config));
-        #[cfg(all(windows, feature = "native-runtime"))]
-        let silent_bar = silent_bar || matches!(&worker, Worker::UiLocal(config)
-            if crate::native_agent::locator::marked(&command)
-                || config.args.last().is_some_and(|a| a == crate::native_agent::locator::PLANNER));
-        // The compatibility build keeps a new request made during voice on
-        // the voice bridge. A follow-up to a text turn is refused below.
-        #[cfg(all(windows, feature = "native-drive", not(feature = "native-runtime")))]
-        let silent_bar = silent_bar
-            || (kind == "start"
-                && matches!(TextTurn::of(&worker, command["mode"].as_str().unwrap_or("")), TextTurn::Bar(_)));
-        if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
-            worker = Worker::Process;
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        {
+            let silent_bar = matches!(&worker, Worker::UiLocal(config)
+                if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config)
+                    || crate::native_agent::private_bar::requested(config) || crate::native_agent::classic::requested(config));
+            // The compatibility build keeps a new request made during voice on
+            // the voice bridge. A follow-up to a text turn is refused below.
+            #[cfg(all(windows, feature = "native-drive"))]
+            let silent_bar = silent_bar
+                || (kind == "start"
+                    && matches!(TextTurn::of(&worker, command["mode"].as_str().unwrap_or("")), TextTurn::Bar(_)));
+            if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
+                worker = Worker::Process;
+            }
         }
         // Local recap is a continuation of an eligible overlay request.
         // A fresh worker, different model, new task or an MCP task keeps
         // its existing routing. No data crosses from such a turn to this planner.
         if kind == "follow_up"
+            && !carried
             && matches!(worker, Worker::UiLocal(_))
             && (command["task"].as_str().is_none()
                 || other.is_some()
@@ -539,13 +661,14 @@ impl Agent {
             || !admission.local_overlay
             || admission.stop_sent
             || !worker.cloud_bar()
-            || admission.pending_mode.as_deref().and_then(cloud_act_mode).is_none()
+            || admission.pending_mode.as_deref().and_then(cloud_mode)
+                .is_none_or(|(_, background)| background && !worker.background_bar())
             || crate::mcp_native::parse_json(line.as_bytes()).is_none())
         {
             admission.pending_mode = None;
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"Start a new request without the previous cloud turn.","detail":"nothing changed"})
                     .to_string(),
@@ -556,17 +679,18 @@ impl Agent {
         // Refuse before anything can be replaced or started. A follow-up that
         // passes goes to the worker that is up now, or fails. While a run is
         // active, only its own steering gets here and it needs no new turn.
-        let text_follow_up = idle && text_follow_up;
+        let text_follow_up = idle && text_follow_up && !carried;
+        let live = cfg!(not(all(windows, feature = "native-runtime")))
+            && (was_live || self.duplex.requested_or_active());
         if text_follow_up
             && (remote
-                || was_live
-                || self.duplex.requested_or_active()
+                || live
                 || !admission.continues_text(&command, line, &worker))
         {
             admission.pending_mode = None;
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"Start a new request without the previous text task.","detail":"nothing changed"})
                     .to_string(),
@@ -576,11 +700,11 @@ impl Agent {
         }
         // A stopped overlay can reappear under a new task id. A declined
         // request must never be handed to a process as follow-up context.
-        if idle && kind == "follow_up" && admission.local_dry && !worker.local_dry() {
+        if idle && kind == "follow_up" && admission.local_dry && !worker.local_dry() && !carried {
             admission.pending_mode = None;
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"Start a new request without the previous dry run.","detail":"nothing changed"})
                     .to_string(),
@@ -588,13 +712,14 @@ impl Agent {
             }
             return;
         }
-        if !remote && matches!(&worker, Worker::Drive(config)
-            if crate::native_agent::private_drive::requested(config)
-                || crate::native_agent::background_drive::requested(config))
-        {
+        if !remote && matches!(&worker, Worker::Drive(config) if {
+            let config = kind_of(config);
+            crate::native_agent::private_drive::requested(&config)
+                || crate::native_agent::background_drive::requested(&config)
+        }) {
             drop(admission);
             if let Some(task) = command["task"].as_str() {
-                (self.sink)(
+                self.report(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"This Drive profile requires an admitted MCP task.","detail":"nothing changed"})
                     .to_string(),
@@ -602,16 +727,30 @@ impl Agent {
             }
             return;
         }
+        // With a selector for its sender, a task never goes to a worker that
+        // the selector did not name.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if route && worker == Worker::Process {
+            let selects = match kind {
+                "drive" => self.drive.is_some(),
+                _ if remote => self.handoff.is_some(),
+                _ => self.overlay.is_some(),
+            };
+            if selects {
+                return self.refuse(admission, &command, unavailable.unwrap_or(NOT_CONTINUED));
+            }
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if matches!(floor, voice_slot::Floor::End) {
+            self.end_voice_for_task();
+        }
         if route
             && self
                 .running
                 .lock()
                 .unwrap()
                 .as_ref()
-                // Give each microphone switch a fresh generation. A late
-                // PCM writer or device error belongs only to the old turn.
-                .is_some_and(|r| r.worker != worker || (cfg!(all(windows, feature = "native-runtime"))
-                    && opening && r.listens))
+                .is_some_and(|r| r.worker != worker)
         {
             self.replace(opening);
         }
@@ -647,10 +786,24 @@ impl Agent {
                 return;
             }
         }
+        // A script does the same in the background, and its session takes no
+        // such flag, neither on a request nor on the mode before a follow-up.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let (shown, mode) = if matches!(worker, Worker::UiDemo(_)) {
+            (without_background(line), mode.map(|mode| without_background(&mode).unwrap_or(mode)))
+        } else {
+            (None, mode)
+        };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let line = shown.as_deref().unwrap_or(line);
         let isolated;
-        let line = if remote
-            && starts
-            && (worker.visual_handoff() || worker.dry_handoff() || worker.text_handoff())
+        let line = if (worker.background_bar()
+            || (remote
+                && starts
+                && (worker.visual_handoff()
+                    || worker.dry_handoff()
+                    || worker.text_handoff()
+                    || worker.hosted_handoff())))
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);
@@ -710,6 +863,20 @@ impl Agent {
         }
     }
 
+    /// Whether a new worker, for another model or mode, can take over the
+    /// bar's last conversation. The app kept it, the command only names it,
+    /// and that worker asks before anything of it goes to its model. The
+    /// worker that is up now has its own proof of the turn.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn carries(&self, worker: &Worker, line: &str) -> bool {
+        let running = self.running.lock().unwrap();
+        let same = running.as_ref().is_some_and(|active| active.is_up() && active.worker == *worker);
+        !same
+            && matches!(worker, Worker::UiLocal(config)
+                if crate::mcp_native::parse_json(line.as_bytes())
+                    .is_some_and(|command| crate::native_agent::conversation::remembers(config, &command)))
+    }
+
     fn ensure_running(
         &self,
         running: &mut Option<Running>,
@@ -726,6 +893,8 @@ impl Agent {
     /// Gives a line to the bridge that runs now, if one does; starts none. For news the core alone has, such as
     /// Private mode being chosen while a task keeps the old bridge.
     pub fn tell_if_running(&self, line: &str) -> std::io::Result<()> {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.tell_voice(line);
         let mut running = self.running.lock().unwrap();
         if let Some(started) = running.as_mut().filter(|r| r.is_up()) {
             return started.backend.send(line);
@@ -744,17 +913,6 @@ impl Agent {
 
     /// Revoke a native cloud task without dispatching a new command to a
     /// replacement worker. Take the same locks in the same order as dispatch.
-    #[cfg(all(windows, feature = "native-runtime"))]
-    pub(crate) fn cancel_realtime_voice(&self) {
-        let _admission = self.admission.lock().unwrap();
-        let voice = self.running.lock().unwrap().as_ref().is_some_and(|active| {
-            matches!(&active.worker, Worker::UiLocal(config) if crate::native_voice::bar::selected(config))
-        });
-        if voice {
-            self.replace(false);
-        }
-    }
-
     pub(crate) fn cancel_cloud(&self) {
         #[cfg(all(windows, feature = "native-runtime"))]
         self.cancel_realtime_voice();
@@ -799,9 +957,9 @@ impl Agent {
             let mut running = self.running.lock().unwrap();
             let Some(active) = running.as_mut() else { return };
             let cloud_handoff =
-                matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config));
+                matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(&kind_of(config)));
             let cloud = cloud_handoff
-                || matches!(&active.worker, Worker::UiLocal(config) if crate::native_agent::supports_cloud(config));
+                || matches!(&active.worker, Worker::UiLocal(config) if crate::native_agent::supports_cloud(&kind_of(config)));
             let remote = active.worker.visual_handoff()
                 || active.worker.dry_handoff()
                 || active.worker.text_handoff()
@@ -840,7 +998,7 @@ impl Agent {
             })
         };
         if let Some(event) = failure {
-            (self.sink)(event);
+            self.report(event);
         }
     }
 
@@ -858,11 +1016,15 @@ impl Agent {
     fn replace(&self, opening: bool) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         // Keep a pending click for the new process. Never re-arm a request revoked by close or Private.
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let lost = if opening {
             self.duplex.stop_device()
         } else {
             self.duplex.stop()
         };
+        // A conversation has its own slot. Only pause words end with the task.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let lost = !opening && self.pause_words.swap(false, Ordering::SeqCst) && self.duplex.stop();
         if lost {
             (self.sink)(VOICE_LOST.to_owned());
         }
@@ -870,15 +1032,38 @@ impl Agent {
         *self.running.lock().unwrap() = None;
     }
 
+    /// What the Agent itself says of a task goes where the worker's lines go.
+    fn report(&self, event: String) {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.voice.tee()(&event);
+        (self.sink)(event);
+    }
+
+    /// Ends a request that no worker took. Nothing was started or sent.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn refuse(&self, mut admission: std::sync::MutexGuard<'_, Admission>, command: &serde_json::Value, reason: &str) {
+        admission.pending_mode = None;
+        drop(admission);
+        if let Some(task) = command["task"].as_str() {
+            self.report(
+                serde_json::json!({"dir":"event","type":"failed","task":task,
+                "reason":reason,"detail":"nothing changed"})
+                .to_string(),
+            );
+        }
+    }
+
     fn fail(&self, reason: &str) {
-        if let Some(event) = self.tracker.lock().unwrap().failure(reason) {
-            (self.sink)(event);
+        let failure = self.tracker.lock().unwrap().failure(reason);
+        if let Some(event) = failure {
+            self.report(event);
         }
     }
 
     fn withdraw(&self) {
-        if let Some(event) = self.tracker.lock().unwrap().withdrawal() {
-            (self.sink)(event);
+        let withdrawal = self.tracker.lock().unwrap().withdrawal();
+        if let Some(event) = withdrawal {
+            self.report(event);
         }
     }
 
@@ -910,10 +1095,20 @@ impl Agent {
             }
         });
         let duplex = self.duplex.clone();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee());
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
-                if duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
+                #[cfg(all(windows, feature = "native-runtime"))]
+                let listens = pause_words.load(Ordering::SeqCst);
+                #[cfg(not(all(windows, feature = "native-runtime")))]
+                let listens = true;
+                if listens && duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
                     return;
+                }
+                #[cfg(all(windows, feature = "native-runtime"))]
+                if !listens && voice_slot::is_audio(&line) {
+                    return; // Neither the conversation's microphone nor its speaker.
                 }
                 {
                     let mut tracker = tracker.lock().unwrap();
@@ -922,6 +1117,8 @@ impl Agent {
                     }
                     tracker.received(&line);
                 }
+                #[cfg(all(windows, feature = "native-runtime"))]
+                tee(&line);
                 sink(line);
             }
         };
@@ -929,12 +1126,18 @@ impl Agent {
         let current = self.generation.clone();
         let hook = self.exit_hook.clone();
         let duplex = self.duplex.clone();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee());
         let on_exit = move || {
             flag.store(false, Ordering::SeqCst);
             if current.load(Ordering::SeqCst) != mine {
                 return;
             }
-            if duplex.stop() {
+            #[cfg(all(windows, feature = "native-runtime"))]
+            let listens = pause_words.swap(false, Ordering::SeqCst);
+            #[cfg(not(all(windows, feature = "native-runtime")))]
+            let listens = true;
+            if listens && duplex.stop() {
                 sink(VOICE_LOST.to_owned());
             }
             let failure = {
@@ -945,6 +1148,8 @@ impl Agent {
                 tracker.failure("The agent stopped unexpectedly")
             };
             if let Some(event) = failure {
+                #[cfg(all(windows, feature = "native-runtime"))]
+                tee(&event);
                 sink(event);
             }
             let hook = hook.lock().unwrap().clone();
@@ -952,21 +1157,17 @@ impl Agent {
                 hook();
             }
         };
+        // A conversation has its own slot and never runs as a task's worker.
         #[cfg(all(windows, feature = "native-runtime"))]
-        if let Some(provider) = crate::native_voice::bar::provider(invocation) {
-            if !matches!(worker, Worker::UiLocal(_)) || !self.duplex.requested_or_active() {
-                return Err(std::io::ErrorKind::PermissionDenied.into());
-            }
-            let backend = crate::native_voice::cloud::start(
-                provider, invocation.cwd.clone(), invocation.env.first().map(|(_, value)| value.clone()), on_line, on_exit,
-            )?;
-            return Ok(Running { backend, worker, alive, listens: false });
+        if crate::native_voice::bar::selected(invocation) {
+            return Err(std::io::ErrorKind::PermissionDenied.into());
         }
+        let plain = kind_of(invocation);
         let backend: Box<dyn AgentBackend> = if text_turn::requested(invocation) {
             // Check the origin, profile and voice again at the last moment.
             // No other origin can use this marker, and none falls back.
             if !worker.text_handoff()
-                || !crate::native_agent::text_handoff_profile(invocation)
+                || !crate::native_agent::text_handoff_profile(&plain)
                 || self.duplex.requested_or_active()
             {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -975,7 +1176,7 @@ impl Agent {
                 invocation, on_line, on_exit,
             )?)
         } else if crate::native_agent::handoff_plan_requested(invocation)
-            || crate::native_agent::background_drive::handoff(invocation)
+            || crate::native_agent::background_drive::handoff(&plain)
         {
             if !(worker.checked_handoff() || worker.background_handoff()) || self.duplex.requested_or_active() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -1270,33 +1471,34 @@ mod handoff_tests {
         let on = bar::Provider::OpenAi.opening(false);
         let config = select(&serde_json::from_str(on).unwrap(), None).unwrap();
         let (agent, events) = test_agent(|| panic!("voice cannot use a process"));
-        let agent = agent.with_overlay(select);
-        let (tx, rx) = mpsc::sync_channel(3);
-        *agent.running.lock().unwrap() = Some(Running {
-            backend: Box::new(Mailbox(tx)),
-            worker: Worker::UiLocal(config),
-            alive: Arc::new(AtomicBool::new(true)),
-            listens: false,
+        let mut agent = agent.with_overlay(select);
+        let (opened, talks) = mpsc::channel();
+        let opened = Mutex::new(opened);
+        agent.voice.open = Box::new(move |provider, picked, _, _| {
+            assert!(provider == bar::Provider::OpenAi && picked.args == config.args);
+            let (tx, rx) = mpsc::sync_channel(3);
+            opened.lock().unwrap().send(rx).unwrap();
+            Ok(voice_slot::Opened { backend: Box::new(Mailbox(tx)), controls_tasks: false, listener: None })
         });
         agent.send(on);
         agent.duplex.request();
         agent.send_remote(on);
         agent.duplex.request();
         agent.send(r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai","task":"wrong"}"#);
-        assert!(!agent.duplex.requested_or_active() && rx.try_recv().is_err());
+        assert!(!agent.duplex.requested_or_active() && talks.try_recv().is_err());
         assert_eq!(events.try_iter().filter(|e| e["type"] == "live_voice" && e["on"] == false).count(), 3);
         agent.duplex.request();
         agent.send(on);
+        let rx = talks.try_recv().unwrap();
         assert_eq!(rx.try_recv().unwrap(), serde_json::from_str::<Value>(on).unwrap());
-        assert!(!agent.is_busy());
+        assert!(!agent.is_busy() && agent.running.lock().unwrap().is_none());
         agent.duplex.stop();
         agent.send(r#"{"dir":"command","type":"set_live_voice","on":false,"why":"switch"}"#);
         assert_eq!(rx.try_recv().unwrap()["on"], false);
         assert!(events.try_recv().is_err());
-        let generation = agent.generation.load(Ordering::Acquire);
         agent.cancel_cloud();
-        assert!(agent.running.lock().unwrap().is_none());
-        assert_ne!(generation, agent.generation.load(Ordering::Acquire));
+        assert!(!agent.voice.is_up());
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
@@ -1362,6 +1564,14 @@ mod handoff_tests {
         agent.send(&steer.to_string());
         assert_eq!(events.try_recv().unwrap()["state"], "not_taken");
         assert!(agent.is_busy() && commands.try_recv().is_err());
+        // The bar may change its own running turn. Nobody else may.
+        let change = json!({"dir":"command","type":"follow_up","task":"current","text":"Read Mail",
+            "steer":true,"ui":["confirm_picture"]});
+        agent.send_remote(&change.to_string());
+        assert_eq!(events.try_recv().unwrap()["state"], "not_taken");
+        agent.send(&change.to_string());
+        assert_eq!(commands.try_recv().unwrap(), change);
+        assert!(events.try_recv().is_err());
         ended();
         for mode in [
             r#"{"dir":"command","type":"set_mode","mode":"act","extra":true}"#,
@@ -1423,6 +1633,75 @@ mod handoff_tests {
         agent.cancel_cloud();
         assert_eq!(commands.try_recv().unwrap(), json!({"dir":"command","type":"stop","task":"current"}));
         assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn a_picked_app_or_a_window_profile_does_not_hide_what_kind_of_worker_it_is() {
+        use crate::native_agent::{background_drive, hosted, private_bar};
+        let hosted = |marker: &str, profile: Option<&'static str>| {
+            let mut launch = cloud();
+            launch.args[1] = marker.into();
+            match profile {
+                Some(profile) => hosted::in_background(launch, profile).unwrap(),
+                None => launch,
+            }
+        };
+        let local = |flag: &str| {
+            let mut launch = hosted("--cloud-bar", None);
+            launch.args[1] = flag.into();
+            launch.env[0].1 = "ollama".into();
+            launch
+        };
+        for (launch, background, runs_here) in [
+            (hosted("--cloud-bar", None), false, false),
+            (hosted("--cloud-bar", Some(background_drive::MULTI_EDITOR_BAR)), true, false),
+            (local(background_drive::MULTI_EDITOR_BAR), true, true),
+        ] {
+            for config in [private_bar::confine(launch.clone(), "Notes").unwrap(), launch] {
+                let worker = Worker::UiLocal(config);
+                assert_eq!((worker.background_bar(), worker.cloud_bar()), (background, !runs_here));
+                let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
+                let commands = active(&agent, worker, 1);
+                agent.cancel_cloud();
+                assert_eq!(commands.try_recv().is_ok(), !runs_here, "a key was replaced");
+                agent.cancel_planner();
+                assert_eq!(commands.try_recv().is_ok(), runs_here, "the app or the model changed");
+            }
+        }
+        for (launch, background, runs_here) in [
+            (hosted("--cloud-handoff", None), false, false),
+            (hosted("--cloud-handoff", Some(background_drive::HANDOFF)), true, false),
+            (local(background_drive::HANDOFF), true, true),
+        ] {
+            for config in [private_bar::confine(launch.clone(), "Notes").unwrap(), launch] {
+                let worker = Worker::Handoff(config);
+                assert_eq!((worker.background_handoff(), worker.hosted_handoff()), (background, !runs_here));
+                assert!(runs_here || !worker.visual_handoff());
+                let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
+                let commands = active(&agent, worker, 1);
+                agent.cancel_handoff();
+                assert_eq!(commands.try_recv().unwrap()["type"], "stop");
+            }
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn only_the_bars_own_act_mode_can_name_the_background() {
+        let read = |fields: &str| cloud_mode(&format!(r#"{{"dir":"command","type":"set_mode",{fields}}}"#));
+        assert_eq!(read(r#""mode":"act""#), Some(("act", false)));
+        assert_eq!(read(r#""mode":"guide","background":false"#), Some(("guide", false)));
+        assert_eq!(read(r#""mode":"act","background":true"#), Some(("act", true)));
+        for other in [
+            r#""mode":"guide","background":true"#,
+            r#""mode":"dry","background":true"#,
+            r#""mode":"act","background":"yes""#,
+            r#""mode":"act","background":true,"extra":1"#,
+            r#""mode":"act","extra":true"#,
+        ] {
+            assert_eq!(read(other), None, "{other}");
+        }
     }
 
     #[test]
@@ -1610,12 +1889,9 @@ mod handoff_tests {
             agent.stale.store(stale, Ordering::SeqCst);
             agent.duplex.request();
             agent.send_remote(&start.to_string());
-            if stale {
-                let lost = rx.recv_timeout(Duration::from_secs(3)).unwrap();
-                assert_eq!(lost["type"], "live_voice");
-                assert_eq!(lost["on"], false);
-            }
             let denied = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            // Another program's request leaves the person's conversation alone.
+            assert!(agent.duplex.requested_or_active());
             assert_eq!(denied["type"], "failed");
             assert!(denied["reason"].as_str().unwrap().contains("voice"));
             assert!(agent.running.lock().unwrap().is_none());
@@ -1680,6 +1956,44 @@ mod handoff_tests {
     }
 
     #[test]
+    fn hosted_handoff_omits_the_bars_saved_context_and_asks_in_every_mode() {
+        // A server of the person's own needs no key, so nothing looks one up here.
+        for mode in ["act", "guide", "dry"] {
+            let (agent, rx) = test_agent(|| panic!("unexpected process"));
+            let agent = agent
+                .with_handoff(move |_| {
+                    let mut worker = cloud();
+                    worker.env[0].1 = "custom".into();
+                    worker.env.push(("VAYUN_API_BASE".into(), "http://127.0.0.1:9/v1".into()));
+                    if mode != "act" {
+                        worker.args.push(format!("--hosted-{mode}"));
+                    }
+                    Some(worker)
+                })
+                .with_overlay(|_, _| panic!("remote cannot use the bar worker"))
+                .with_note_policy(|_| panic!("remote cannot use app preferences"))
+                .with_capture_source(Arc::new(|_, _| panic!("remote cannot lease frames")));
+            let mut notes = crate::notes::AppNotes::default();
+            notes.add("Mail", "Synthetic private preference").unwrap();
+            let start = json!({"dir":"command","type":"start","task":"remote","mode":mode,"text":"Read Mail","ui":["confirm_picture"]});
+            agent.send_remote(&crate::notes::with_notes(&start.to_string(), &notes, Some("Mail")));
+            expect(&rx, "remote", "thinking");
+            let mut prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            if mode == "dry" {
+                assert_eq!(prompt["type"], "task_model");
+                prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            assert_eq!(prompt["type"], "confirm");
+            let question = prompt["question"].as_str().unwrap();
+            assert!(question.contains("custom/offline-check at 127.0.0.1:9") && question.contains("MCP client"));
+            assert!(!prompt.to_string().contains("Synthetic private preference"));
+            agent.cancel_handoff();
+            expect(&rx, "remote", "stopped");
+            assert!(!agent.is_busy() && rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
     fn a_remote_visual_worker_cannot_accept_recap_or_client_fields() {
         for (name, value) in [
             ("previous_summary", json!("Already done")),
@@ -1723,7 +2037,16 @@ mod handoff_tests {
         let local = agent.generation.load(Ordering::SeqCst);
         assert_ne!(generation, local);
         agent.send_remote(&start("other_provider"));
-        expect(&rx, "other_provider", "done");
+        if cfg!(all(windows, feature = "native-runtime")) {
+            // Nothing else runs it there, and the worker that is up stays.
+            let refused = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(refused["type"], "failed");
+            assert_eq!(refused["detail"], "nothing changed");
+            assert!(refused["reason"].as_str().unwrap().contains("Settings"));
+            assert!(!agent.is_busy() && rx.try_recv().is_err());
+        } else {
+            expect(&rx, "other_provider", "done");
+        }
         assert_eq!(agent.generation.load(Ordering::SeqCst), local);
     }
 

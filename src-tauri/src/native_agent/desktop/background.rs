@@ -192,11 +192,27 @@ impl Desktop {
         data: &Value,
         profile: DirectedProfile,
     ) -> Result<(String, bool)> {
+        #[cfg(test)]
+        if self.script.is_some() {
+            return Ok(("window pixel (0, 0)".into(), false));
+        }
         let observed = self.directed.as_ref().ok_or(STALE)?;
         match observed.request(profile, self.background_pin.as_deref(), data)? {
             Request::Editor(_) => Ok((observed.proof.editor_location()?, true)),
             Request::Pointer(pointer) => Ok((pointer.location(observed.size)?, pointer.sensitive)),
         }
+    }
+
+    /// For run_plan. The window of the last approved text read, if it is still
+    /// that window. No other window is looked up.
+    pub(in crate::native_agent) fn background_window(&self, app: &str, profile: DirectedProfile) -> Result<String> {
+        let observed = self.directed.as_ref().ok_or(STALE)?;
+        if self.shared.is_some() || observed.app != app || observed.text.is_none() {
+            return Err(STALE);
+        }
+        observed.proof.check_origin(profile, self.background_pin.as_deref())?;
+        observed.proof.check()?;
+        Ok(format!("app=0 window={} background", self.serial))
     }
 
     pub(in crate::native_agent) fn perform_directed(
@@ -205,6 +221,10 @@ impl Desktop {
         profile: DirectedProfile,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            return script.background().act(data);
+        }
         let previous = self.directed.take();
         self.invalidate();
         if self.shared.is_some() || !input_monitor::armed() {
@@ -247,6 +267,11 @@ impl Desktop {
         profile: DirectedProfile,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(String, super::WindowImage)> {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            assert!(profile.pinned());
+            return script.background().image(data);
+        }
         self.invalidate();
         if !profile.pinned()
             || self.shared.is_some()

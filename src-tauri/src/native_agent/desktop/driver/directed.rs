@@ -8,7 +8,7 @@ use super::super::{
 use super::{
     background::{self, Target},
     check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Image, Instant, Path, Result, Value, WriteGuard,
-    BLOCKED, MAX_DIMENSION, UNKNOWN,
+    MAX_DIMENSION, UNKNOWN,
 };
 
 mod gesture;
@@ -17,8 +17,10 @@ use crate::native_agent::input_monitor;
 use gesture::Gesture;
 
 const NO_EDITOR: &str =
-    "An approved image of a background window with a focused, writable native text box is required.";
-const DENIED: &str = "No verified background input route for this window. No input was sent.";
+    "Typing in the background needs a window image and a standard Windows text box that already has the focus. Many apps have none. Use the app in front instead. No input was sent.";
+// Never escalate to global input. Say what the person or the client can do.
+const DENIED: &str =
+    "This window has no verified way to take input in the background. Use it yourself, or turn Background input off and use it in front. No input was sent.";
 
 pub(super) fn contract(hello: &Value) -> Option<&'static str> {
     let capabilities = hello["capabilities"].as_array()?;
@@ -630,7 +632,13 @@ impl Driver {
             input_monitor::before_dispatch()
         };
         let result = (|| {
-            typing::send(&editor, input, recheck)?;
+            input_monitor::dispatching();
+            typing::send(&editor, input, recheck).inspect_err(|reason| {
+                // Any other reason comes before its first message.
+                if *reason != UNKNOWN {
+                    input_monitor::withheld();
+                }
+            })?;
             // No input retry, even if this following frame cannot be read.
             let after = (|| {
                 recheck()?;
@@ -689,6 +697,7 @@ impl Driver {
         };
         // Leave hands-off monitoring armed through this operation's single
         // guarded dispatch, cleanup and the verification read.
+        input_monitor::dispatching();
         let reply = self
             .call(
                 "execute",
@@ -697,13 +706,10 @@ impl Driver {
                 cancel,
             )
             .map_err(|reason| {
-                if reason == BLOCKED {
-                    return BLOCKED;
-                }
                 if self.unanswered {
                     self.let_go(&press, &Live);
                 }
-                UNKNOWN
+                super::outcome(reason)
             })?;
         let result = (|| {
             self.finish(operation, cancel)?;
@@ -740,7 +746,10 @@ fn every_dispatch_requires_its_exact_read_origin_and_pin() {
             assert_eq!(same_origin(requested, proof, None), valid && !needs_pin);
             for pinned in profiles {
                 let pin = Some((pinned, identity));
-                assert_eq!(same_origin(requested, proof, pin), valid && needs_pin && issued == pinned);
+                assert_eq!(
+                    same_origin(requested, proof, pin),
+                    valid && needs_pin && issued == pinned
+                );
             }
             for other in [("Mail", 11, 22), ("Notes", 12, 22), ("Notes", 11, 23)] {
                 assert!(!same_origin(requested, proof, Some((issued, other))));

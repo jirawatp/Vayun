@@ -2,7 +2,7 @@
 //! permissions, reads and input. This object has no desktop or transport.
 mod region;
 
-use super::{action, only, text, tree, Observation, Step};
+use super::{action, only, risk, text, tree, Observation, Step};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ struct Batch {
     app: String,
     steps: std::vec::IntoIter<LocalStep>,
     check: Option<Check>,
+    past: risk::Past,
+    warning: Option<risk::Risk>,
 }
 
 struct LocalStep {
@@ -124,6 +126,8 @@ impl VisualBatch {
             app: app.to_owned(),
             steps: steps.into_iter(),
             check: None,
+            past: risk::Past::default(),
+            warning: None,
         }))))
     }
 
@@ -135,6 +139,12 @@ impl VisualBatch {
                 step.risky |= sensitive(&step.title) || step.target.as_ref().is_some_and(|(_, label)| sensitive(label));
             }
         }
+    }
+
+    /// Why the proposed input needs a warning, from the steps before it. Fixed words, or none.
+    pub(crate) fn reason(&self) -> &'static str {
+        let warning = self.0.as_ref().and_then(|batch| batch.warning);
+        warning.map_or("", risk::Risk::reason)
     }
 
     /// A check can also be the starting frame for the next input. The
@@ -205,6 +215,9 @@ impl VisualBatch {
             }
             return Ok(None);
         };
+        batch.warning = risk::of(&step, &batch.past, &observed);
+        // The next proposal needs this step's check to hold.
+        batch.past.passed(&step, &observed);
         let mut center = None;
         let proposal = if let Some(delay) = step.delay {
             LocalProposal::Wait(delay)
@@ -215,7 +228,7 @@ impl VisualBatch {
             if region {
                 center = Some(point(&action)?);
             }
-            LocalProposal::Input(action, step.risky)
+            LocalProposal::Input(action, step.risky || batch.warning.is_some())
         };
         let region = region::check(prior, center, png, observed.visual.ok_or(INVALID)?)?;
         batch.check = Some(Check {
@@ -356,6 +369,35 @@ mod tests {
                 Ok(Some(LocalProposal::Input(_, true)))
             ));
         }
+    }
+
+    #[test]
+    fn a_step_is_marked_for_what_ran_before_it_and_says_why() {
+        let input = |kind: &str, text: &str| {
+            let mut item = click("Open");
+            item["kind"] = json!(kind);
+            item["text"] = json!(text);
+            item
+        };
+        let mut b = batch(vec![input("key", "tab"), input("type", "a"), input("key", "enter")]);
+        assert_eq!(b.reason(), "");
+        for (byte, first, marked, reason) in [
+            (0xaa, INITIAL, false, ""),
+            (0xbb, None, false, ""),
+            (0xcc, None, true, "It presses whatever Tab moved the focus to. "),
+        ] {
+            let (_, risky) = expect_input(b.observe(&frame(byte, ROWS), first).unwrap());
+            assert_eq!((risky, b.reason()), (marked, reason));
+        }
+        assert_eq!(b.observe(&frame(0xdd, ROWS), None), Ok(None));
+        assert_eq!(b.reason(), "");
+
+        let mut b = batch(vec![input("type", "a"), click("Open")]);
+        let form = format!("{ROWS}\n4 visual Password");
+        let (_, risky) = expect_input(b.observe(&frame(0xaa, &form), INITIAL).unwrap());
+        assert!(risky && b.reason().contains("password field") && !b.reason().contains("Open"));
+        let (_, risky) = expect_input(b.observe(&frame(0xbb, &form), None).unwrap());
+        assert!(!risky && b.reason().is_empty());
     }
 
     #[test]
