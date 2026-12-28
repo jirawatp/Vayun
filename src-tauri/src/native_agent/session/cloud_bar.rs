@@ -83,7 +83,12 @@ impl<F: Fn(String)> Engine<F> {
             return !self.invocation.args.iter().any(|flag| {
                 matches!(
                     flag.as_str(),
-                    "--cloud-bar" | "--realtime-bar" | "--cloud-handoff" | hosted::GUIDE | hosted::DRY
+                    "--cloud-bar"
+                        | "--realtime-bar"
+                        | "--cloud-handoff"
+                        | hosted::GUIDE
+                        | hosted::DRY
+                        | hosted::PICTURES
                 )
             });
         };

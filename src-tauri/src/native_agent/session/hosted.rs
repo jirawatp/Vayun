@@ -52,7 +52,24 @@ impl<F: Fn(String)> Engine<F> {
             ""
         };
         let (name, link, paid) = (&to.name, to.link(), if to.metered { "paid " } else { "" });
+        let shows = self.hosted_pictures(task);
+        let none = if self.refused_pictures(task) {
+            format!("{} ", pictures::NONE_TAKEN)
+        } else {
+            String::new()
+        };
         let ask = match worker.mode {
+            Mode::Act if shows => format!(
+                "Allow {name} to plan this {what}{link}? Up to {MAX_TURNS} {paid}requests may send the task{before}, \
+                 the last {HISTORY} actions (including typed text), short app captions and a picture of each window \
+                 you approve, the latest one only. Text that Vayun reads in a window to check a plan stays on this PC. \
+                 Each read and each input needs separate approval."
+            ),
+            Mode::Guide if shows => format!(
+                "Let {name} suggest up to {SHOWN} steps for this {what}{link}? Up to three {paid}requests may send the \
+                 task{before}, one short app caption and a picture of the window you approve. Reading the window needs \
+                 separate approval. No input."
+            ),
             Mode::Act => format!(
                 "Allow {name} to plan this {what}{link}? Up to {MAX_TURNS} {paid}requests may send the task{before}, \
                  the last {HISTORY} actions (including typed text) and short app captions. No screenshots or OCR. \
@@ -83,7 +100,7 @@ impl<F: Fn(String)> Engine<F> {
             ""
         };
         Some(format!(
-            "{notes}{ask} The provider may keep what it gets.{}{client}",
+            "{none}{notes}{ask} The provider may keep what it gets.{}{client}",
             to.key_note()
         ))
     }

@@ -51,7 +51,7 @@ mod native_voice;
 pub use native_voice::{realtime, transport as realtime_transport};
 pub mod notes;
 pub mod permissions;
-// Hosted task models and cloud voice will use it. No route does yet.
+// Hosted task models use it. The recipes for cloud voice have no route yet.
 #[cfg(all(windows, feature = "native-runtime"))]
 #[cfg_attr(not(test), allow(dead_code))]
 mod picture;

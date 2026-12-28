@@ -14,6 +14,7 @@ mod hold;
 mod hosted;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
+mod pictures;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
@@ -573,7 +574,7 @@ impl<F: Fn(String)> Engine<F> {
 
     /// Workers that take no step unless the person's own input is watched.
     fn watched(&self, task: &Task) -> bool {
-        self.local_guide(task) || self.text_handoff || self.visual() || self.cloud_bar() || self.text_act()
+        self.local_guide(task) || self.text_handoff || self.shows(task) || self.cloud_bar() || self.text_act()
     }
 
     fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, &'static str> {
@@ -922,6 +923,7 @@ impl<F: Fn(String)> Engine<F> {
             || self.policy_image()
             || self.visual_handoff
             || self.cloud_bar()
+            || self.hosted_pictures(task)
             || self.background_planner()
             || self.private_bar()
             || self.one_app.is_some()
@@ -1666,10 +1668,11 @@ impl<F: Fn(String)> Engine<F> {
             self.end(task, INTERRUPTED);
             return false;
         }
+        let shows = self.shows(task);
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
-        if (self.visual() || self.text_act() || self.cloud_bar()) && !input_monitor::armed() {
+        if (shows || self.text_act() || self.cloud_bar()) && !input_monitor::armed() {
             self.end(task, INTERRUPTED);
             return false;
         }
@@ -1712,7 +1715,7 @@ impl<F: Fn(String)> Engine<F> {
     // proposal locally, but never capture on the input's authorization.
     // The model has not yet seen this result or any further steering.
     fn verify_input(&mut self, task: &mut Task, feedback: &str, target: &str, cancelled: &Arc<AtomicBool>) -> bool {
-        if !self.visual()
+        if !self.shows(task)
             || self.private
             || self.fake
             || task.mode != "act"
@@ -2188,6 +2191,11 @@ impl<F: Fn(String)> Engine<F> {
                 _ => return self.refuse(task, id.as_deref(), INVALID),
             };
             format!("{warning}Allow {gesture} in the background window of {target}? {code}{location}. The driver may send a local pointer position. Check this window locally before and after the gesture. Share the dispatch status with the {recipient}.")
+        } else if read && self.hosted_pictures(task) {
+            let Some(prompt) = self.picture_question(target) else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
+            };
+            prompt
         } else if read && self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -2215,7 +2223,12 @@ impl<F: Fn(String)> Engine<F> {
                 (_, Some(to)) => to.name,
                 _ => return self.refuse(task, id.as_deref(), RESTRICTED),
             };
-            format!("Capture {target} for this step? Only a short text result goes to {model}.")
+            let none = if self.refused_pictures(task) {
+                format!("{} ", pictures::NONE_TAKEN)
+            } else {
+                String::new()
+            };
+            format!("{none}Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
             let (sensitive_point, unknown) = Desktop::at_point(self.desktop.as_ref(), &data);
             let (risky, notes) = reach::details(&data);
@@ -2340,7 +2353,7 @@ impl<F: Fn(String)> Engine<F> {
                 return keep;
             }
         }
-        if self.visual() {
+        if self.shows(task) {
             if task.checking_plan() {
                 if !self.bar_plans(task) || id.is_some() || op.stream.is_some() {
                     return self.refuse(task, id, RESTRICTED);
@@ -2499,7 +2512,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             // Drop any unused image block before the next model round trip.
             drop(content);
-            if self.visual() && !read && !self.left_window(&op.data) {
+            if self.shows(task) && !read && !self.left_window(&op.data) {
                 return self.verify_input(task, &feedback, target, cancelled);
             }
             self.plan(task, Some(&feedback), None, cancelled)

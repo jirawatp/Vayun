@@ -1,0 +1,213 @@
+use super::*;
+use crate::{
+    model_ref::ModelRef,
+    native_agent::{
+        fake_model::{busy, window},
+        planner::RULES,
+    },
+};
+
+fn launch(marker: &str, provider: &str, model: &str) -> Invocation {
+    Invocation {
+        program: Default::default(),
+        cwd: Default::default(),
+        args: ["--native-agent", marker, hosted::PICTURES].map(Into::into).into(),
+        env: vec![
+            ("VAYUN_PROVIDER".into(), provider.into()),
+            ("VAYUN_MODEL".into(), model.into()),
+        ],
+    }
+}
+
+pub(in crate::native_agent::planner) fn realtime_planner(brain: crate::brain::Brain) -> Planner {
+    let model = hosted::brain_model(brain);
+    Planner::new(&launch("--realtime-bar", brain.id(), model), "Save the note").unwrap()
+}
+
+/// The request that follows an approved read of Notes, as a realtime worker gets it.
+pub(in crate::native_agent::planner) fn after_read(planner: &mut Planner, png: String) -> Request {
+    let read = Turn::Action(json!({"version":1,"kind":"read","app":"Notes","view":"image"}));
+    planner.conversation.check(&read, planner.remaining).unwrap();
+    let model = planner.model.clone();
+    let body = planner
+        .conversation
+        .request(&model, Some("Notes, short caption"))
+        .unwrap();
+    let image = WindowImage::fixture("Notes", png).unwrap();
+    planner.show(Request::Json(body), Some(image), 20).unwrap()
+}
+
+#[test]
+fn a_point_of_the_grid_is_the_pixel_that_python_takes() {
+    // From `_pixel` of live_brain.py, ties included.
+    for (side, points) in [
+        (1280, [(1, 1), (2, 3), (250, 320), (333, 426), (500, 640), (999, 1278)]),
+        (800, [(1, 1), (2, 2), (250, 200), (333, 266), (500, 400), (999, 798)]),
+        (2, [(1, 0), (2, 0), (250, 0), (500, 0), (501, 1), (999, 1)]),
+        (4, [(1, 0), (166, 0), (167, 1), (500, 2), (833, 2), (834, 3)]),
+        (6, [(100, 0), (300, 2), (500, 2), (700, 4), (900, 4), (901, 5)]),
+    ] {
+        for (at, expected) in points {
+            assert_eq!(pixel(at, side), expected, "{at} of {side}");
+        }
+        assert_eq!((pixel(0, side), pixel(1000, side)), (0, u64::from(side) - 1));
+    }
+    // What the history says about a step points at the same pixel again.
+    for side in [1, 2, 3, 97, 640, 1000, 1001, 1280] {
+        for at in 0..=1000 {
+            let there = pixel(at, side);
+            assert!(there < u64::from(side));
+            assert!(grid(there, side) <= 1000);
+            assert_eq!(pixel(grid(there, side), side), there, "{at} of {side}");
+        }
+    }
+}
+
+#[test]
+fn a_realtime_answer_is_moved_to_the_window_and_never_clamped() {
+    let mut planner = realtime_planner(crate::brain::Brain::QwenOmni);
+    let request = after_read(&mut planner, window([1280, 800]));
+    let Request::Picture(shown) = request else {
+        panic!("expected a picture")
+    };
+    let answer = |action: Value| {
+        shown
+            .expect
+            .read(&json!({"action":action}).to_string())
+            .and_then(|turn| match turn {
+                Turn::Action(action) => Some(action),
+                _ => None,
+            })
+    };
+    let click = |x: Value, y: Value| json!({"version":1,"kind":"click","app":"Notes","x":x,"y":y});
+    assert_eq!(
+        answer(click(json!(500), json!(1000))),
+        Some(click(json!(640), json!(799)))
+    );
+    let drag = |points: [u32; 4]| {
+        let [x, y, end_x, end_y] = points;
+        json!({"version":1,"kind":"drag","app":"Notes","x":x,"y":y,"end_x":end_x,"end_y":end_y})
+    };
+    assert_eq!(answer(drag([0, 0, 1000, 1000])), Some(drag([0, 0, 1279, 799])));
+    for bad in [
+        click(json!(1001), json!(1)),
+        click(json!(-1), json!(1)),
+        click(json!("5"), json!(1)),
+        // Two points of the grid that are one pixel are no drag.
+        drag([1, 1, 1, 1]),
+    ] {
+        assert!(answer(bad.clone()).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn the_history_keeps_no_picture_and_repeats_the_points_as_the_model_gave_them() {
+    let mut planner = realtime_planner(crate::brain::Brain::GeminiLive);
+    let Request::Picture(shown) = after_read(&mut planner, window([1280, 800])) else {
+        panic!("expected a picture")
+    };
+    let said = r#"{"action":{"version":1,"kind":"click","app":"Notes","x":500,"y":250}}"#;
+    let turn = shown.expect.read(said).unwrap();
+    planner.conversation.check(&turn, 20).unwrap();
+    planner.keep_grid();
+    let last = planner.conversation.history.back().unwrap();
+    assert_eq!((&last["action"]["x"], &last["action"]["y"]), (&json!(640), &json!(200)));
+    let body = planner.conversation.request("m", Some("Clicked")).unwrap();
+    let input: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        input["recent_steps"][1],
+        json!({"action":{"version":1,"kind":"click","app":"Notes","x":500,"y":250},"feedback":"Clicked"})
+    );
+    assert!(!body.to_string().contains("iVBOR"));
+}
+
+#[test]
+fn the_rules_fit_what_the_request_brings() {
+    let (pixels, points) = (rules(None, false), rules(None, true));
+    assert!(pixels.contains(PIXELS) && !pixels.contains(GRID));
+    assert!(points.contains(GRID) && !points.contains(PIXELS));
+    assert_eq!(points.len() - GRID.len(), pixels.len() - PIXELS.len());
+    let first = rules(Some(false), false);
+    assert!(first.contains("propose a read with") && first != guide::START);
+    let steps = rules(Some(true), false);
+    for (caption, picture) in GUIDED {
+        assert!(guide::RULES.contains(caption), "{caption}");
+        assert!(steps.contains(picture) && !steps.contains(caption), "{picture}");
+    }
+    assert!(!pixels.contains(RULES));
+}
+
+#[test]
+fn a_realtime_picture_stays_under_the_limit_of_its_server() {
+    let go = AtomicBool::new(false);
+    let mut planner = realtime_planner(crate::brain::Brain::QwenOmni);
+    let small = window([1280, 800]);
+    assert!(small.len() <= REALTIME);
+    let large = busy([1280, 800]);
+    let mut wire = |png: &str, longest: u32| {
+        planner.conversation.history.clear();
+        let Request::Picture(shown) = after_read(&mut planner, png.to_owned()) else {
+            panic!("expected a picture")
+        };
+        shown.realtime(longest, &go).unwrap()
+    };
+    assert_eq!(wire(&small, 0), small, "a small one goes as it is");
+    for (png, longest) in [(&large, 0), (&small, 640), (&large, 640)] {
+        let sent = wire(png, longest);
+        assert!(sent.starts_with("/9j/") && sent.len() <= REALTIME, "{}", sent.len());
+    }
+    // As in live_brain.py, anything but a number leaves the size alone.
+    for (set, expected) in [
+        (None, 0),
+        (Some(""), 0),
+        (Some("large"), 0),
+        (Some("-1"), 0),
+        (Some(" 960 "), 960),
+    ] {
+        assert_eq!(longest(set), expected);
+    }
+    let stop = AtomicBool::new(true);
+    let request = after_read(&mut realtime_planner(crate::brain::Brain::QwenOmni), large);
+    assert_eq!(realtime(request, &stop).err(), Some(STOPPED));
+}
+
+#[test]
+fn only_a_marked_worker_shows_pictures_and_never_in_a_private_task() {
+    for provider in ["openai", "openrouter", "google", "deepseek", "anthropic"] {
+        for marker in ["--cloud-bar", "--cloud-handoff"] {
+            let mut spec = launch(marker, provider, "sees-all");
+            assert!(takes(&spec) && Planner::new(&spec, "Save the note").unwrap().sees());
+            spec.args.pop();
+            assert!(!takes(&spec) && !Planner::new(&spec, "Save the note").unwrap().sees());
+        }
+    }
+    let dry = Invocation {
+        args: ["--native-agent", "--cloud-bar", hosted::DRY, hosted::PICTURES]
+            .map(Into::into)
+            .into(),
+        ..launch("--cloud-bar", "openai", "sees-all")
+    };
+    assert!(!takes(&dry) && Planner::new(&dry, "Save the note").is_err());
+    let env = ModelRef::parse("ollama/llama3.2-vision").unwrap().env().into();
+    let local = Invocation {
+        env,
+        ..launch("--cloud-bar", "openai", "sees-all")
+    };
+    assert!(Planner::new(&local, "Save the note").is_err());
+    let mut planner = realtime_planner(crate::brain::Brain::QwenOmni);
+    planner.confine("Notes");
+    let body = planner.conversation.request("m", None).unwrap();
+    assert_eq!(planner.show(Request::Json(body), None, 20).err(), Some(LOCAL));
+}
+
+#[test]
+fn a_model_that_refused_pictures_is_never_forgotten() {
+    let mut list = Vec::new();
+    for at in 0..MOST_BLIND + 2 {
+        remember(&mut list, &format!("model {at}"));
+        remember(&mut list, "model 0");
+    }
+    assert_eq!(list.len(), MOST_BLIND);
+    assert_eq!(list.iter().filter(|name| *name == "model 0").count(), 1);
+    assert!(!list.contains(&format!("model {MOST_BLIND}")));
+}

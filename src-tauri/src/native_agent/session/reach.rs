@@ -187,6 +187,13 @@ impl<F: Fn(String)> Engine<F> {
     fn sharing(&self, task: &Task, read: &Value) -> Option<String> {
         Some(if task.drive() {
             format!("share {} with {CLIENT}", shared(read))
+        } else if self.hosted_pictures(task) {
+            let to = self.recipient()?;
+            format!(
+                "send this one picture and its title to {}{}, which may keep it",
+                to.name,
+                to.link()
+            )
         } else if self.visual() {
             let (provider, model) = super::super::visual_model(&self.invocation)?;
             format!("send this one image to {provider}/{model} on this PC, which may retain or forward it")
@@ -329,7 +336,7 @@ impl<F: Fn(String)> Engine<F> {
     // image, and any other planner chooses its next read.
     fn reached(&mut self, task: &mut Task, app: &str, text: &str, cancelled: &Arc<AtomicBool>) -> bool {
         let text = self.scrubber.text(text);
-        if self.visual() {
+        if self.shows(task) {
             self.simple(task, "thinking");
             return self.verify_input(task, &text, app, cancelled);
         }

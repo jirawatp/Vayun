@@ -6,6 +6,8 @@ use crate::{backend::Invocation, language::Language};
 /// Guide shows steps and Dry previews them. Neither can send input, and Dry cannot read.
 pub(crate) const GUIDE: &str = "--hosted-guide";
 pub(crate) const DRY: &str = "--hosted-dry";
+/// Each approved read sends a picture of its window. The question about the model says so first.
+pub(crate) const PICTURES: &str = "--hosted-pictures";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
@@ -55,6 +57,7 @@ impl Mode {
 pub(crate) struct Worker {
     pub(crate) origin: Origin,
     pub(crate) mode: Mode,
+    pub(crate) pictures: bool,
     /// The person's saved language. An MCP task never carries it.
     pub(crate) language: Language,
 }
@@ -89,12 +92,25 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         }
         _ => Mode::Act,
     };
+    let pictures = rest.first().is_some_and(|flag| flag == PICTURES);
+    if pictures {
+        // Dry reads nothing. Only the final build can make the pictures.
+        if mode == Mode::Dry || !cfg!(all(windows, feature = "native-runtime")) {
+            return None;
+        }
+        rest = &rest[1..];
+    }
     let language = match rest {
         [] => Language::Auto,
         [tag] if origin != Origin::Handoff => super::reply::tagged(tag)?,
         _ => return None,
     };
-    Some(Worker { origin, mode, language })
+    Some(Worker {
+        origin,
+        mode,
+        pictures,
+        language,
+    })
 }
 
 const BAD_ADDRESS: &str = "--refuse=address";
@@ -145,6 +161,7 @@ mod tests {
             Some(Worker {
                 origin: Origin::Handoff,
                 mode,
+                pictures: false,
                 language: Language::Auto,
             })
         };
@@ -172,6 +189,11 @@ mod tests {
             &[base, "--cloud-bar", "--reply-language=auto"],
             &[base, "--cloud-bar", "--cloud-handoff"],
             &[base, "--local-dry"],
+            &[base, PICTURES],
+            &[base, "--cloud-handoff", DRY, PICTURES],
+            &[base, "--cloud-handoff", PICTURES, GUIDE],
+            &[base, "--cloud-handoff", PICTURES, PICTURES],
+            &[base, "--cloud-bar", "--reply-language=th", PICTURES],
         ] {
             assert_eq!(read(bad), None, "{bad:?}");
         }

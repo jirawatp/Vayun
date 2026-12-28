@@ -19,7 +19,7 @@ impl Planner {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        if !self.visual || !matches!(self.destination, Destination::Local(_)) {
+        if !self.sees() {
             return Err(LOCAL);
         }
         let local = self.checking_plan();

@@ -11,6 +11,8 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod fake_model;
 pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;

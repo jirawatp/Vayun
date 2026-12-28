@@ -278,3 +278,34 @@ fn a_connection_lost_while_the_task_goes_out_is_not_repeated_and_counts_once_the
         assert_eq!((sent.borrow().len(), budget.spent()), (sends, cost), "{sends}");
     }
 }
+
+#[test]
+fn an_approved_picture_is_part_of_the_one_typed_turn() {
+    use crate::native_agent::{
+        fake_model::{busy, window},
+        planner::pictures::tests::{after_read, realtime_planner},
+    };
+    let click = said(r#"{"action":{"version":1,"kind":"click","app":"Notes","x":0,"y":1000}}"#);
+    for (png, mime) in [(window([640, 480]), "image/png"), (busy([1280, 800]), "image/jpeg")] {
+        let height = if mime == "image/png" { 480 } else { 800 };
+        let mut planner = realtime_planner(Brain::GeminiLive);
+        let request = after_read(&mut planner, png.clone());
+        let messages = [READY, &click, BILL, DONE];
+        let Run { result, sent } = with(request, Endpoint::gemini(), &messages, &mut Budget::new(1.0), None);
+        assert!(matches!(result, Ok(Turn::Action(at)) if at["x"] == 0 && at["y"] == height - 1));
+        assert_eq!(sent.len(), 5);
+        assert!(sent[1]["realtimeInput"]["activityStart"].is_object());
+        assert!(sent[2]["realtimeInput"]["text"].is_string());
+        let video = &sent[3]["realtimeInput"]["video"];
+        assert_eq!(video["mimeType"], mime);
+        let data = video["data"].as_str().unwrap();
+        assert!(data.len() <= 200_000 && (data == png || mime == "image/jpeg"));
+        assert!(sent[4]["realtimeInput"]["activityEnd"].is_object());
+        assert!(!json!(sent).to_string().contains("protected phrase"));
+    }
+    // Stopped before the session was ready, nothing about the window went out.
+    let mut planner = realtime_planner(Brain::GeminiLive);
+    let request = after_read(&mut planner, window([640, 480]));
+    let Run { result, sent } = with(request, Endpoint::gemini(), &[READY], &mut Budget::new(1.0), Some(1));
+    assert_eq!((result.err(), sent.len()), (Some(STOPPED), 1));
+}
