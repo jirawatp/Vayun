@@ -68,7 +68,8 @@ restart each other.
   followed the window.
 - Every point of a drag must be on a display, and the pointer must not be
   confined by another program.
-- A native password field gets no text and no paste.
+- A native password field gets no text and no paste. Password fields that a
+  browser, WPF or a store app draws itself are not recognised. C# checked none.
 - Text over 4096 UTF-16 units is refused before the first character. So is
   text that cannot fit in the time that is left.
 - In a covered window, WPF windows, menus and disabled controls are refused
@@ -85,6 +86,14 @@ restart each other.
   the whole driver. If the driver dies in the middle of a drag in a covered
   window, the app asks that one window, once, to drop the press. In C# a
   second process did that.
+- A press put into the queue of a covered window can wait there longer than
+  the request to drop it. After a stop the driver therefore looks for that
+  press first, about 0.1 seconds at most if the program answers. If it never
+  shows, the reply says that the clean-up failed. By reading, C# called that
+  complete.
+- After a panic in a gesture, or if Windows does not confirm that the driver
+  left the window's input queue, the clean-up counts as failed too, and only a
+  new driver process gets more work.
 - A refusal before the first event is an error. The app still tells the
   person that input may have been sent, as before.
 
@@ -152,13 +161,13 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target with `native-runtime` | Passed |
 | Clippy, Windows GNU target without it, and Linux | Passed |
-| Application library under Wine | 1,528 passed, 24 ignored |
-| Application library on Linux | 1,155 passed, 7 ignored |
+| Application library under Wine | 1,534 passed, 24 ignored |
+| Application library on Linux | 1,161 passed, 7 ignored |
 | The end-to-end tests above, six more runs in two loops at once | All passed |
 | Script tests | 361 run, 7 skipped, none failed |
 
 Every test name of [round 17](migration-17.md) remains with the same
-result under Wine; 307 names are new since then, not all of them for the driver.
+result under Wine; 313 names are new since then, not all of them for the driver.
 
 ## What needs real Windows
 
