@@ -578,8 +578,9 @@ impl AgentBackend for Backend {
         // the current planner waiting for a control it will never receive.
         // Preserve cancellation for global settings, Drive and unscoped stops.
         let stale = matches!((self.planning_task.as_deref(), task), (Some(owner), Some(id)) if owner != id);
-        if interrupts_plan
-            || (matches!(kind, Some("stop" | "pause")) && !stale)
+        if interrupts_plan {
+            self.token.revoke_for_change();
+        } else if (matches!(kind, Some("stop" | "pause")) && !stale)
             || matches!(kind, Some("private_mode" | "set_mode" | "input_settings"))
         {
             self.token.revoke();

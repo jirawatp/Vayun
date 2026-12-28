@@ -4,7 +4,7 @@ use super::super::holds::{TaskNote, VoiceFeed};
 use super::super::{background_drive, locator, HANDOFF_PLAN, TEXT_HANDOFF};
 use super::pause_off::launch;
 use super::*;
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -100,5 +100,55 @@ fn no_worker_asks_or_steps_before_the_conversation_lets_it_begin() {
         drop(worker);
         gone.recv_timeout(WAIT).unwrap();
         assert!(!voice.running() && !voice.stop() && !voice.release_soft_hold());
+    }
+}
+
+/// The rest of a request that a breath split: voice hands it on as the task says that it begins.
+#[test]
+fn a_change_that_comes_as_the_task_begins_is_taken_and_a_stop_still_stops() {
+    let launch = launch(Some("ollama/offline-check"), &["--local-visual"]);
+    let stop = json!({"dir":"command","type":"stop","task":"one"});
+    let change = json!({"dir":"command","type":"follow_up","task":"one","text":"Draft B","steer":true,
+        "ui":["confirm_picture"]});
+    for (sent, ends) in [
+        (vec![change.clone()], "confirm"),
+        (vec![stop.clone()], "stopped"),
+        (vec![change, stop], "stopped"),
+    ] {
+        let worker: Arc<Mutex<Option<Backend>>> = Arc::default();
+        let (out, trace) = mpsc::channel();
+        let begins = worker.clone();
+        let emit = move |line: String| {
+            let event: Value = serde_json::from_str(&line).unwrap();
+            if event["type"] == "thinking" {
+                let mut worker = begins.lock().unwrap();
+                for command in &sent {
+                    worker.as_mut().unwrap().send(&command.to_string()).unwrap();
+                }
+            }
+            let _ = out.send(event);
+        };
+        let backend = Backend::start_scoped(&launch, emit, || {}, None, Some(Arc::new(|_| false))).unwrap();
+        let mut slot = worker.lock().unwrap();
+        let start = json!({"dir":"command","type":"start","task":"one","mode":"act","text":"Draft A",
+            "ui":["confirm_picture"]});
+        slot.insert(backend).send(&start.to_string()).unwrap();
+        drop(slot);
+        let mut seen: Vec<Value> = Vec::new();
+        let last = loop {
+            let event = trace
+                .recv_timeout(WAIT)
+                .unwrap_or_else(|_| panic!("it ends after {seen:?}"));
+            let taken = seen.iter().any(|e| e["type"] == "steer" && e["state"] == "taken");
+            if event["type"] == "stopped" || (event["type"] == "confirm" && taken) {
+                break event;
+            }
+            seen.push(event);
+        };
+        assert_eq!(last["type"], ends, "{seen:?}");
+        if ends == "confirm" {
+            assert!(last["question"].as_str().unwrap().contains("Draft B"), "{last}");
+        }
+        drop(worker.lock().unwrap().take());
     }
 }

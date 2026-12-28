@@ -1464,7 +1464,11 @@ impl<F: Fn(String)> Engine<F> {
             } else if !self.cloud_bar() && self.cloud.is_some_and(|provider| !(self.key_available)(provider)) {
                 self.end(&mut task, NO_KEY);
                 false
-            } else if interrupted(cancelled) && !self.voice_decides(&task) {
+            } else if interrupted(cancelled)
+                && !self.voice_decides(&task)
+                // It is next in the mailbox. A request in two breaths gets here within milliseconds.
+                && (input_monitor::interrupted() || !self.controls.cut_for_change())
+            {
                 self.simple(&task, "stopped");
                 false
             } else {

@@ -219,6 +219,8 @@ pub(super) struct Controls {
     // The flag of the work under way. A control sets it once and issues a new
     // one. Nobody clears a flag that an earlier operation still holds.
     token: Mutex<Token>,
+    /// What the last one was for.
+    change: AtomicBool,
     mailbox: Mutex<Option<mpsc::SyncSender<Message>>>,
 }
 
@@ -254,7 +256,22 @@ impl Controls {
 
     /// Cut the work under way. Everything sent later gets a new flag.
     pub(super) fn revoke(&self) -> Token {
+        self.cut(false)
+    }
+
+    /// The same for the person's change of the task, which comes next.
+    pub(super) fn revoke_for_change(&self) {
+        self.cut(true);
+    }
+
+    /// The last cut was for a change. A task that only begins is not over by it.
+    pub(super) fn cut_for_change(&self) -> bool {
+        self.change.load(Ordering::Acquire)
+    }
+
+    fn cut(&self, change: bool) -> Token {
         let mut token = self.token();
+        self.change.store(change, Ordering::Release);
         token.store(true, Ordering::Release);
         *token = Token::default();
         token.clone()
