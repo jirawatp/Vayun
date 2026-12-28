@@ -7,7 +7,8 @@
 //!   answer fails the connect. Cookies and automatic Windows authentication are off, so no local credential is sent.
 //! * The key is sent only in the upgrade's `Authorization` header, or Gemini's `x-goog-api-key`, never in an address,
 //!   and the header buffer is overwritten after.
-//! * WinHTTP uses per-operation timeouts. Messages must be bounded, strict UTF-8 text. Only Gemini may send that text
+//! * WinHTTP uses per-operation timeouts until the upgrade. After it nothing ends a quiet connection but WinHTTP's own
+//!   keep-alive, and [`Transport::close`] cancels a receive that the server leaves waiting. Messages must be bounded, strict UTF-8 text. Only Gemini may send that text
 //!   in binary messages, as it does.
 //! * Faults are kinds only: no system error, response text or key is kept or logged. Nothing is retried.
 //!
@@ -15,6 +16,8 @@
 //! one receive outstanding at once on a WebSocket handle.
 #![cfg(windows)]
 
+#[cfg(test)]
+mod quiet;
 mod words;
 
 use std::ffi::c_void;
@@ -25,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketCompleteUpgrade,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose, WinHttpWebSocketCompleteUpgrade,
     WinHttpWebSocketQueryCloseStatus, WinHttpWebSocketReceive, WinHttpWebSocketSend, WinHttpWebSocketShutdown,
     WINHTTP_ACCESS_TYPE_NO_PROXY as ACCESS_TYPE_NO_PROXY,
     WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH as AUTOLOGON_SECURITY_LEVEL_HIGH,
@@ -35,6 +38,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_OPTION_DISABLE_FEATURE as OPTION_DISABLE_FEATURE, WINHTTP_OPTION_REDIRECT_POLICY as OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_NEVER as REDIRECT_POLICY_NEVER,
     WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET as OPTION_UPGRADE_TO_WEB_SOCKET,
+    WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT as OPTION_CLOSE_TIMEOUT,
     WINHTTP_QUERY_FLAG_NUMBER as QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE as QUERY_STATUS_CODE,
     WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE as BINARY_FRAGMENT,
     WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE as BINARY_MESSAGE, WINHTTP_WEB_SOCKET_BUFFER_TYPE,
@@ -55,6 +59,8 @@ const HTTPS_PORT: u16 = 443;
 const NORMAL_CLOSURE: u16 = WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS as u16;
 /// Whole messages waiting for the owner at most; the reader waits when it is full.
 const QUEUE: usize = 8;
+/// How long the server may take to answer the end of a connection, before the receive that waits for it is cancelled.
+const CLOSE_WAIT: Duration = Duration::from_secs(2);
 
 // Shutdown is cooperative in synchronous WinHTTP. A slow peer must not
 // let someone create an unlimited number of outstanding receiver threads.
@@ -81,8 +87,25 @@ struct Timeouts {
     pub resolve: Duration,
     pub connect: Duration,
     pub send: Duration,
-    /// Receive timeout during the HTTP upgrade.
+    /// Receive timeout during the HTTP upgrade, and only then: a person can be quiet for longer.
     pub receive: Duration,
+}
+
+impl Timeouts {
+    /// `handle`: a session or a request. A `receive` of 0 never ends.
+    fn set(&self, handle: &Handle, receive: i32) -> bool {
+        // SAFETY: an open handle; plain integers.
+        let ok = unsafe {
+            WinHttpSetTimeouts(
+                handle.0,
+                millis(self.resolve),
+                millis(self.connect),
+                millis(self.send),
+                receive,
+            )
+        };
+        ok != 0
+    }
 }
 
 fn millis(d: Duration) -> i32 {
@@ -135,8 +158,8 @@ struct Socket {
 }
 
 // SAFETY: WinHTTP handles may be used from any thread. The reader thread only receives and the owner only sends
-// (behind `&mut self`) or shuts down, which WinHTTP allows at the same time on one WebSocket handle. The handles are
-// closed only when the last reference drops.
+// (behind `&mut self`) or shuts down, which WinHTTP allows at the same time on one WebSocket handle, as it does the
+// close after that, which cancels the receive. The handles are closed only when the last reference drops.
 unsafe impl Send for Socket {}
 // SAFETY: as above; no Rust-side state is shared but the handle values.
 unsafe impl Sync for Socket {}
@@ -275,9 +298,34 @@ fn key_header(service: Service, credential: &Credential) -> Vec<u16> {
     header
 }
 
+/// Where a socket goes. Only a test makes one that is not the endpoint's own host over TLS.
+struct Place<'a> {
+    host: &'a str,
+    port: u16,
+    flags: u32,
+    /// The longest wait for the answer to the upgrade.
+    answer: Duration,
+}
+
 /// Opens the WebSocket to `endpoint` with the key the app authorized for it. Call only after the person's consent
 /// and the app's gate; nothing here reads settings or keys.
 pub(crate) fn connect(
+    endpoint: &Endpoint,
+    credential: &Credential,
+    deadline: Instant,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<WinHttpSocket, TransportFault> {
+    let place = Place {
+        host: endpoint.host(),
+        port: HTTPS_PORT,
+        flags: FLAG_SECURE,
+        answer: Duration::from_secs(8),
+    };
+    connect_to(&place, endpoint, credential, deadline, cancelled)
+}
+
+fn connect_to(
+    place: &Place,
     endpoint: &Endpoint,
     credential: &Credential,
     deadline: Instant,
@@ -299,33 +347,23 @@ pub(crate) fn connect(
         resolve: left.min(Duration::from_secs(3)),
         connect: left.min(Duration::from_secs(4)),
         send: left.min(Duration::from_secs(3)),
-        receive: left.min(Duration::from_secs(8)),
+        receive: left.min(place.answer),
     };
     let agent = wide("Vayun");
-    let host = wide(endpoint.host());
+    let host = wide(place.host);
     let path = wide(endpoint.path());
     let verb = wide("GET");
 
     // SAFETY: the agent string is NUL-terminated and outlives the call. This is a direct connection.
     let session = Handle::new(unsafe { WinHttpOpen(agent.as_ptr(), ACCESS_TYPE_NO_PROXY, null(), null(), 0) })?;
     session.set_u32(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)?;
-    // SAFETY: an open session handle; plain integers.
-    let ok = unsafe {
-        WinHttpSetTimeouts(
-            session.0,
-            millis(timeouts.resolve),
-            millis(timeouts.connect),
-            millis(timeouts.send),
-            millis(timeouts.receive),
-        )
-    };
-    if ok == 0 {
+    if !timeouts.set(&session, millis(timeouts.receive)) {
         return Err(TransportFault::Failed);
     }
     // SAFETY: an open session handle and a NUL-terminated host that outlives the call.
-    let connection = Handle::new(unsafe { WinHttpConnect(session.0, host.as_ptr(), HTTPS_PORT, 0) })?;
+    let connection = Handle::new(unsafe { WinHttpConnect(session.0, host.as_ptr(), place.port, 0) })?;
     // SAFETY: an open connect handle; verb and path are NUL-terminated and outlive the call; null version, referrer
-    // and accept types select the defaults. FLAG_SECURE makes it TLS with the system's checks.
+    // and accept types select the defaults. FLAG_SECURE, which `connect` asks for, makes it TLS with the system's checks.
     let request = Handle::new(unsafe {
         WinHttpOpenRequest(
             connection.0,
@@ -334,7 +372,7 @@ pub(crate) fn connect(
             null(),
             null(),
             null(),
-            FLAG_SECURE,
+            place.flags,
         )
     })?;
     request.set_u32(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)?;
@@ -387,8 +425,14 @@ pub(crate) fn connect(
         300..=399 => return Err(TransportFault::Redirected),
         _ => return Err(TransportFault::Refused),
     }
+    // The WebSocket is made from the request. Windows does not document whether a receive on it still ends after the
+    // request's timeout, and a conversation is quiet for minutes. Without the timeout WinHTTP's keep-alive, each 30 s,
+    // finds a dead network, and `close` ends a receive.
+    timeouts.set(&request, 0);
     // SAFETY: an open request handle answered with 101; the context is unused.
     let socket = Handle::new(unsafe { WinHttpWebSocketCompleteUpgrade(request.0, 0) })?;
+    // Without it the default of 10 s holds.
+    let _ = socket.set_u32(OPTION_CLOSE_TIMEOUT, millis(CLOSE_WAIT) as u32);
     drop(request); // the WebSocket handle no longer needs it
 
     let socket = Arc::new(Socket {
@@ -591,18 +635,28 @@ impl Transport for WinHttpSocket {
         }
     }
 
-    /// Sends the close frame; the reader ends on the server's close or its receive timeout, and the handles close
-    /// with the last reference.
+    /// Sends the close frame. The reader ends on the server's own, or when WinHTTP cancels its receive after
+    /// [`CLOSE_WAIT`], which nobody waits for here. The handles close with the last reference.
     fn close(&mut self) {
         if std::mem::replace(&mut self.closed, true) {
             return;
         }
         self.stopping.store(true, Ordering::Release);
         self.messages.take(); // release a reader blocked in a full channel
-                              // SAFETY: the WebSocket handle is open while `self.socket` lives; no reason buffer is given.
+
+        // SAFETY: the WebSocket handle is open while `self.socket` lives; no reason buffer is given.
         unsafe {
             WinHttpWebSocketShutdown(self.socket.socket.0, NORMAL_CLOSURE, null(), 0);
         }
+        // A shutdown leaves the receive waiting, and with it the reader, the handles and one of the few slots.
+        let socket = self.socket.clone();
+        let _ = std::thread::Builder::new()
+            .name("vayun-realtime-end".into())
+            .spawn(move || {
+                // SAFETY: the WebSocket handle is open while `socket` lives. A close after a shutdown, during a receive,
+                // is what WinHTTP documents for a caller that does not wait for the server's close itself.
+                unsafe { WinHttpWebSocketClose(socket.socket.0, NORMAL_CLOSURE, null(), 0) };
+            });
     }
 }
 

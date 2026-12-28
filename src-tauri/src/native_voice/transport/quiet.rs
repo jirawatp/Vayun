@@ -1,0 +1,112 @@
+//! What a connection does while nobody talks and as it ends, on real WinHTTP sockets to a service on this computer.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::thread;
+
+const ANSWER: Duration = Duration::from_millis(400);
+
+/// The first connection, upgraded.
+fn upgraded(listener: &TcpListener) -> TcpStream {
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (mut request, mut byte) = (Vec::new(), [0]);
+    while !request.ends_with(b"\r\n\r\n") {
+        stream.read_exact(&mut byte).unwrap();
+        request.push(byte[0]);
+        assert!(request.len() < 8192);
+    }
+    let request = String::from_utf8(request).unwrap();
+    let key = request.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("sec-websocket-key").then(|| value.trim())
+    });
+    let key = format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key.unwrap());
+    let accept = STANDARD.encode(ring::digest::digest(
+        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+        key.as_bytes(),
+    ));
+    let answer = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    stream.write_all(answer.as_bytes()).unwrap();
+    stream
+}
+
+/// A connection, and the service's side of it.
+fn pair() -> (WinHttpSocket, TcpStream) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let place = Place {
+        host: "127.0.0.1",
+        port: listener.local_addr().unwrap().port(),
+        flags: 0,
+        answer: ANSWER,
+    };
+    let service = thread::spawn(move || upgraded(&listener));
+    let key = Credential::new("x".repeat(16)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let socket = connect_to(&place, &Endpoint::openai(), &key, deadline, &|| false).unwrap();
+    (socket, service.join().unwrap())
+}
+
+fn wine() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let ntdll = wide("ntdll.dll");
+    // SAFETY: both names end with a zero, and the library is in every process.
+    unsafe { GetProcAddress(GetModuleHandleW(ntdll.as_ptr()), c"wine_get_version".as_ptr().cast()).is_some() }
+}
+
+fn text(words: &str) -> Vec<u8> {
+    [&[0x81, words.len() as u8], words.as_bytes()].concat()
+}
+
+/// One small frame from the app, unmasked.
+fn frame(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+    let mut head = [0; 6];
+    stream.read_exact(&mut head).unwrap();
+    assert_eq!(head[1] & 0x80, 0x80, "the app masks what it sends");
+    let mut body = vec![0; usize::from(head[1] & 0x7F)];
+    stream.read_exact(&mut body).unwrap();
+    for (at, byte) in body.iter_mut().enumerate() {
+        *byte ^= head[2 + at % 4];
+    }
+    (head[0] & 0x0F, body)
+}
+
+#[test]
+fn a_quiet_connection_outlives_the_wait_for_its_upgrade() {
+    let (mut socket, mut service) = pair();
+    assert_eq!(socket.recv(Instant::now() + ANSWER * 3), Ok(None), "nobody said a word");
+    socket.send("{}", Instant::now() + Duration::from_secs(1)).unwrap();
+    assert_eq!(frame(&mut service), (1, b"{}".to_vec()));
+    service.write_all(&text("{\"late\":1}")).unwrap();
+    let late = socket.recv(Instant::now() + Duration::from_secs(5));
+    assert_eq!(late, Ok(Some("{\"late\":1}".into())));
+}
+
+#[test]
+fn an_end_that_the_service_never_answers_keeps_nothing_open() {
+    let (mut socket, mut service) = pair();
+    let kept = Arc::downgrade(&socket.socket);
+    let began = Instant::now();
+    socket.close();
+    assert!(
+        began.elapsed() < CLOSE_WAIT / 2,
+        "nobody waits for the service's answer"
+    );
+    drop(socket);
+    assert_eq!(frame(&mut service).0, 8, "the service is told");
+    if wine() {
+        // Its close does not cancel a receive as Windows documents, so there the service answers after all.
+        service.write_all(&[0x88, 0]).unwrap();
+        eprintln!("Not checked: a service that never answers. Wine cancels no receive.");
+    }
+    while kept.upgrade().is_some() {
+        assert!(
+            began.elapsed() < CLOSE_WAIT * 4,
+            "a reader still waits, with its handles and its slot"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
