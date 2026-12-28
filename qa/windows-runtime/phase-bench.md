@@ -1,0 +1,148 @@
+# Run a phase comparison on a Windows 11 PC
+
+[qa/phase_bench.py](../phase_bench.py) runs the same synthetic work on the original build and the end build of a phase
+and gives a verdict for every metric. This page has the steps. The rule and how to read the result are in
+[docs/performance.md](../../docs/performance.md#compare-two-builds-on-a-pc). No results are recorded here yet: the kit
+was written and tested without a Windows PC.
+
+It takes a few evenings. The PC has to be left alone while it measures: about 3.7 hours for the five workloads of
+Phase 1 and 4.3 hours for the six of Phase 2.
+
+## What it does to the PC
+
+- It starts `vayun.exe` and its workers from the two folders you name, in Demo or against a scripted app, with a new
+  settings folder per run under `build\`. The Demo bar appears on the screen. Nothing is clicked or typed.
+- It needs no key, no model and no network. The kit answers every question with Decline.
+- Everything together, the kit included, stays under the
+  [limits for Windows tests](../../native/guard/README.md): 10% CPU, 1,920 MiB, 32 processes, below normal priority.
+- It never installs, updates or removes anything. It refuses a folder with an uninstaller, and it does not start while
+  a Vayun is open. It ends only processes it started.
+- It writes two JSON files into the folder after `--out`. They hold numbers, digests, the Windows build number, the
+  number of processors and the memory size. A path, a user name or a computer name stops the report from being saved.
+
+## 1. Prepare
+
+Use PowerShell 7 in the checkout that has the kit, and the same window for all steps. `Phase` is 1 or 2.
+
+```powershell
+$Kit = (Get-Location).Path
+$Phase = 1
+$Work = "$Kit\build\phase-$Phase"
+New-Item -ItemType Directory -Force $Work | Out-Null
+uv venv --python 3.12 "$Work\python"
+uv pip install --python "$Work\python" "mcp>=1.2,<2" "pillow>=13,<14"
+$Py = "$Work\python\Scripts\python.exe"
+& $Py -I -B qa\phase_bench.py plan
+```
+
+The two packages are for the scripted app that the kit takes from the tests. Neither build under test uses them.
+
+## 2. Get the two builds, without installing them
+
+Both are plain folders. Do not run a setup `.exe`, and do not add `-Install` to any command. Building needs Rust,
+Node.js, uv and the Visual Studio C++ Build Tools. It downloads and compiles, so do it before the measuring and not
+between two runs.
+
+### The original build of Phase 1
+
+`70aabdfa` in a worktree of its own. Its own script builds the application folder in `src-tauri\target\release` before
+it makes a setup file from it. Copy what the setup file would hold.
+
+```powershell
+$Source = "$Kit\..\vayun-70aabdfa"
+git fetch origin 70aabdfafb1513f54b5112568661c4c000f26b0c
+git worktree add --detach $Source 70aabdfafb1513f54b5112568661c4c000f26b0c
+Push-Location $Source
+npm ci
+scripts\build-exe.ps1
+Pop-Location
+
+$Release = "$Source\src-tauri\target\release"
+New-Item -ItemType Directory "$Work\reference" | Out-Null
+Copy-Item "$Release\vayun.exe", "$Release\LICENSE", "$Release\NOTICE", "$Release\THIRD_PARTY_LICENSES.txt" "$Work\reference"
+Copy-Item -Recurse "$Release\bridge" "$Work\reference\bridge"
+```
+
+`reference\bridge` must hold `openskydive_bridge`, `runtime` and `screen-stream-win`, and nothing else. Use a new
+worktree: an older `target` folder can still hold files of another version.
+
+### The end build of Phase 1
+
+The [native package](../../docs/rust-migration.md#isolated-native-windows-development-package) is a folder already.
+Build it at the commit that ends the phase, with an unused number, through the [job runner](../../native/guard/README.md)
+that you built before. `build\native-deps-01` is the reviewed set of driver and speech files. If it is missing, the
+migration guide says how to stage it from an earlier package.
+
+```powershell
+$PowerShellPath = (Get-Command pwsh.exe).Source
+& build\rust-guard\debug\vayun-guard.exe --idle --suite native-stage -- $PowerShellPath -NoProfile -NonInteractive `
+  -File scripts\build-windows-app.ps1 -NativeRuntime -Name native-runtime-21 -DepsName native-deps-01 -BuildInputs
+$End = "$Kit\build\native-runtime-21"
+$Reference = "$Work\reference"
+```
+
+### Phase 2
+
+Both sides are native packages. The original is the commit immediately before the first C# removal, and it stays the
+same through every fix. Build it in its own worktree with the command above (run `npm ci` and stage `native-deps-01`
+there first), and copy its `build\native-runtime-N` to `$Work\reference`. The end build comes from the commit that ends the phase. If the standard installer uses the native
+package by then, the folder it is made from is still the right one.
+
+## 3. Try one block
+
+Close Vayun from its tray menu, and everything else that works in the background. On a laptop, plug in the charger. Keep
+the PC from sleeping. One block takes 7 to 14 minutes and shows whether both builds run. It is too little for a verdict.
+
+```powershell
+& $Py -I -B qa\phase_bench.py run --blocks 1 --only mcp-drive `
+  --build "reference=$Reference" --build "end=$End" --out "$Work\trial"
+& $Py -I -B qa\phase_bench.py run --blocks 1 --only desktop-demo `
+  --build "reference=$Reference" --build "end=$End" --out "$Work\trial"
+```
+
+Every line should end in `ok`. A line with `FAILED` names the step and the kind of error. Solve that before a full run.
+
+## 4. Measure
+
+The first build is the original one. The workloads can run on different evenings: use the same two folders and the same
+`--out`, and restart the PC before each. Do not change the checkout in between. Another version of the kit, another
+Windows build or another build folder starts a new report.
+
+```powershell
+$Report = "$Work\report"
+$Run = "qa\phase_bench.py", "run", "--build", "reference=$Reference", "--build", "end=$End", "--out", $Report
+& $Py -I -B @Run --only mcp-handoff --only mcp-drive     # about 1.3 hours
+& $Py -I -B @Run --only mcp-decision --only worker       # about 1.3 hours
+& $Py -I -B @Run --only desktop-demo                     # about 1.2 hours
+& $Py -I -B @Run --only driver-pipe                      # about 0.6 hours in Phase 2, a second in Phase 1
+```
+
+Ctrl+C stops the kit and what it started. The workloads that are done are kept. The open one is noted as interrupted and
+has to be run again.
+
+## 5. Compare
+
+```powershell
+& $Py -I -B qa\phase_bench.py compare "$Report\reference.json" "$Report\end.json" --json "$Work\verdict.json"
+$LASTEXITCODE
+```
+
+| Exit code | Meaning |
+| ---: | --- |
+| 0 | Every measured metric passed. Not a permission to install: see the list the command prints. |
+| 1 | At least one metric is worse than in the original build. |
+| 2 | Evidence is missing, noisy or inconclusive, or the two files cannot be compared. |
+
+Without `--all` it lists only what did not pass. For `inconclusive`, measure again with more blocks (`--blocks 10`) into
+a new folder. For `noisy`, first find out what else ran on the PC. Do not choose between two reports: keep both, and say
+in the write-up why the second one was made. Put the two reports and the verdict under `qa/windows-runtime/` with the
+commits of both builds.
+
+## 6. Clean up
+
+```powershell
+git worktree remove --force "$Kit\..\vayun-70aabdfa"
+Remove-Item -Recurse "$Work\trial"
+```
+
+Keep `$Work\reference` until the phase is accepted. Every fix is compared with that same folder.
