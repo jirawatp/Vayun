@@ -480,3 +480,30 @@ fn a_model_that_refused_pictures_is_never_forgotten() {
     assert_eq!(list.iter().filter(|name| *name == "model 0").count(), 1);
     assert!(!list.contains(&format!("model {MOST_BLIND}")));
 }
+
+#[test]
+fn an_answer_names_the_point_as_this_model_counts_it() {
+    let sight = |provider| Sight::new(&launch("--cloud-bar", provider, "sees-all"));
+    let same = "(1920, 1000) in the app's latest picture (3840x2000 px)";
+    assert_eq!(sight("openai").place([1920, 1000], [3840, 2000]), same);
+    let small = sight("anthropic");
+    let [w, h] = unscaled([3840, 2000]);
+    assert!(w < 3840 && h < 2000);
+    let told = small.place([1920, 1000], [3840, 2000]);
+    assert!(told.ends_with(&format!("({w}x{h} px)")), "{told}");
+    // The same words as a click come back to the point, give or take one pixel of the smaller picture.
+    let (points, _) = small.points([3840, 2000]);
+    let (x, y) = told
+        .trim_start_matches('(')
+        .split_once(')')
+        .unwrap()
+        .0
+        .split_once(", ")
+        .unwrap();
+    let there = [(x, 0), (y, 1)].map(|(at, axis)| points.there(at.parse().unwrap(), axis).unwrap());
+    assert!(
+        there[0].abs_diff(1920) <= 3 && there[1].abs_diff(1000) <= 3,
+        "{there:?}"
+    );
+    assert_eq!(small.place([-1, 4], [3840, 2000]), "a point that cannot be told");
+}

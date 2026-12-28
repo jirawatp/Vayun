@@ -150,6 +150,8 @@ fn the_block_is_clicked_in_each_new_place_up_to_the_agreed_number() {
             "{:?}",
             report.end
         );
+        // The last press can still be on its way to the window.
+        thread::sleep(Duration::from_millis(100));
         assert_eq!(presses(&mut game.app), [0, 1, 2, 3].map(middle));
         assert!(ended(driver), "the driver outlived the run");
     }

@@ -174,6 +174,11 @@ pub(super) fn click_enabled() -> bool {
     enabled() && std::env::var_os("VAYUN_NATIVE_LOCATOR_CLICK").is_some_and(|v| v == "1")
 }
 
+/// What the launcher switched on: the search, its one click, repeated clicks.
+pub(crate) fn switches() -> [bool; 3] {
+    [enabled(), click_enabled(), watch_enabled()]
+}
+
 pub(crate) fn requested(command: &serde_json::Value) -> bool {
     super::visual_start(command) && command["text"].as_str().and_then(request).is_some()
 }
