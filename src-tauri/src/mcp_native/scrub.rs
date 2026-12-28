@@ -8,6 +8,9 @@ use std::sync::{LazyLock, OnceLock};
 use icu_normalizer::ComposingNormalizerBorrowed as Normalizer;
 use regex::{Captures, Regex};
 
+mod known;
+pub(crate) use known::remember;
+
 const PROVIDER_VARIABLES: &[&str] = include!(concat!(env!("OUT_DIR"), "/mcp-variables.rs"));
 
 // Query the process identity directly on Windows. USERPROFILE and HOME may
@@ -124,6 +127,18 @@ fn redact_credentials(clean: &mut Cow<'_, str>) {
     }
 }
 
+// `Redactor.from_env`. The keychain is not read for this: a key joins `known` when it is used.
+fn configured() -> Vec<String> {
+    PROVIDER_VARIABLES
+        .iter()
+        .copied()
+        .chain(["DASHSCOPE_API_KEY"])
+        .filter_map(|var| std::env::var(var).ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| value.chars().count() >= 8)
+        .collect()
+}
+
 impl Scrubber {
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
@@ -131,15 +146,7 @@ impl Scrubber {
     }
 
     pub(crate) fn new() -> Self {
-        let secrets = PROVIDER_VARIABLES
-            .iter()
-            .copied()
-            .chain(["DASHSCOPE_API_KEY"])
-            .filter_map(|var| std::env::var(var).ok())
-            .map(|value| value.trim().to_owned())
-            .filter(|value| value.chars().count() >= 8)
-            .collect();
-        Self::from_parts(&home_directory().unwrap_or_default().to_string_lossy(), secrets)
+        Self::from_parts(&home_directory().unwrap_or_default().to_string_lossy(), configured())
     }
 
     fn from_parts(home: &str, mut secrets: Vec<String>) -> Self {
@@ -184,11 +191,7 @@ impl Scrubber {
     }
 
     fn sensitive(&self, clean: &mut Cow<'_, str>) {
-        for secret in &self.secrets {
-            if clean.contains(secret) {
-                *clean = Cow::Owned(clean.replace(secret, HIDDEN));
-            }
-        }
+        known::hide(&self.secrets, clean);
         redact_credentials(clean);
         if clean.contains("://") {
             *clean = Cow::Owned(PROXY.replace_all(clean, "$1[redacted]@").into_owned());

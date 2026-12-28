@@ -1042,7 +1042,9 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 - **Your keys** stay in the system keychain (or your environment) and go only to the provider they belong to. The
   keychain is Keychain on macOS, Credential Manager on Windows and Secret Service on Linux, and the entries are
   under `com.jirawatp.vayun`. Vayun can replace a saved key but never deletes one: remove it in the
-  keychain itself.
+  keychain itself. Each key the app looks up (up to 64) stays in its memory until it closes, also after you
+  replace it, so that text the app sends or writes to its error output shows `[redacted]` in its place. No key is
+  looked up for this alone.
 - **Setup on Windows and Linux** looks for every listed provider's key and shows the variable's name and where the key was
   found, never the key. **Check again** reads those variables again, and the ones Qwen and a custom server need: from your
   user and system environment variables in the Windows registry, or from your login shell on Linux. Nothing is sent.
