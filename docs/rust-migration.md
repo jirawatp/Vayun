@@ -16,6 +16,48 @@ for each phase. Record the before and after measurements as development
 proceeds. Tune performance after functional migration. Keep the installed
 build until every performance and resource gate passes.
 
+### Isolated native Windows development package
+
+The new `native-runtime` Cargo feature includes `native-drive`. It builds a
+separate Windows development package. The release installer still carries the
+compatibility runtime. The [native package report](../qa/windows-runtime/native-package.md)
+tracks the two independently.
+
+After staging the ordinary Windows release inputs and WebView distribution,
+`bridge/.venv/Scripts/python.exe -B scripts/test_windows.py native-stage`
+runs the offline [packager](../scripts/build-windows-native-runtime.ps1)
+under the Windows job limits. Use an idle release cache. The script snapshots
+its previous desktop files, applies the native-only Tauri configuration,
+verifies the compiled features, restores the previous executable and stages
+an allowlist under `build/native-runtime`. It refuses an existing destination.
+The checkout interpreter runs developer tooling only. Neither the staging
+command nor the audit installs an application or modifies a client.
+
+In this package the following restrictions apply.
+
+- A rejected request stops in Rust. The application cannot spawn a Python
+  task worker, follow `VAYUN_BRIDGE_DIR` or select the checkout driver.
+  Missing or modified Windows driver files fail verification.
+- The local bar can offer text-only foreground Act, Guide preview and Dry.
+  Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
+  input has a separate confirmation. Guide stops at a proposed input.
+  The experimental cloud Handoff flag remains off by default.
+- A saved background preference permits only background reads over an
+  otherwise eligible, silent MCP connection. `VAYUN_NATIVE_BACKGROUND_READ=0`
+  disables that route. Background input remains unavailable here.
+- A launcher-supplied `VAYUN_TASK_POLICY` restricts the bar to one approved
+  foreground image and one text reply. It must match the selected Private app
+  and the selected keyless local server. A tree, additional action, unrelated
+  model, changed scope, late approval or second task cannot extend it.
+- Optional [local pause words](privacy.md#native-windows-development-package)
+  have a separate tray gesture and physical consent prompt. The runtime checks
+  its own speech models and driver files. Doctor reports unavailable features.
+
+The image-only policy and local pause path cover specific uses. General agent
+tools, alternate provider combinations, realtime voice and live planning,
+optional GUI-Actor inference, installed-client compatibility and clean-VM
+qualification remain part of the Phase 1 exit gate.
+
 ### Phase 1 progress on Windows
 
 Use the path taken by each task to judge progress. The installed
