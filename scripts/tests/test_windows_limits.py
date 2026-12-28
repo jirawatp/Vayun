@@ -19,6 +19,18 @@ class WindowsRunner(unittest.TestCase):
         self.assertTrue((test_windows.ROOT / command[3]).is_file())
         self.assertNotIn("calls", test_windows.suites())
 
+    def test_powershell_from_the_store_is_refused_because_it_leaves_the_job(self):
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File", "scripts/build-windows-app.ps1"]
+        for path in (r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\pwsh.exe",
+                     r"C:\Program Files\WindowsApps\Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe\pwsh.exe"):
+            with patch.object(test_windows.shutil, "which", return_value=path):
+                with self.assertRaisesRegex(SystemExit, "Microsoft Store"):
+                    test_windows.stays_in_job(command)
+                test_windows.stays_in_job(["cargo", "test"])
+        for path in (r"C:\Program Files\PowerShell\7\pwsh.exe", None):
+            with patch.object(test_windows.shutil, "which", return_value=path):
+                test_windows.stays_in_job(command)
+
     def test_native_stage_is_explicit_and_builds_without_installing_or_opening_the_app(self):
         self.assertNotIn("native-stage", test_windows.suites())
         self.assertEqual(list(test_windows.native_stage_commands()), [

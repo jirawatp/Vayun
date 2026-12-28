@@ -5,6 +5,7 @@ import ctypes as ct
 from ctypes import wintypes as win
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import threading
@@ -202,6 +203,14 @@ def release_sample_commands(through="drive", launcher=False):
     yield [python, "-I", "-B", "qa/profile_mcp_release.py", f"src-tauri/target/release/{binary}", "--through", through]
 
 
+def stays_in_job(command):
+    """Refuse PowerShell from the Microsoft Store. Windows starts it outside the job, where no limit applies."""
+    shell = shutil.which("pwsh") if command[0] == "pwsh" else None
+    if shell and "\\windowsapps\\" in shell.lower():
+        raise SystemExit("PowerShell 7 from the Microsoft Store leaves the job and its limits. "
+                         "Put another PowerShell 7 first in PATH, see native/guard/README.md.")
+
+
 def native_commands(through, *, launcher=False, stress=False):
     """Build one Rust binary. Only explicit stress runs use the high-launch-count tools."""
     shell = ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
@@ -286,6 +295,7 @@ def main():
         for name, commands in groups.items():
             if args.suite in ("all", name):
                 for command in commands:
+                    stays_in_job(command)
                     print("Running", subprocess.list2cmdline(command), flush=True)
                     code = run_guarded(command, peak, name)
                     if code:
