@@ -116,8 +116,9 @@ restart each other.
 [`joined.rs`](../../src-tauri/src/native_agent/desktop/driver/joined.rs)
 runs the app's own client code against a real second process, on a window
 of a third program that says what it got. The test program plays all
-three parts. All but the last one return at once anywhere but in Wine,
-because they move the real pointer.
+three parts. All but the last one move the real pointer. They only run in
+Wine and in the [hosted check](#the-hosted-check). Anywhere else they say
+that they were skipped and return.
 
 | Test | What was shown |
 |---|---|
@@ -145,6 +146,34 @@ not run as a whole.
 A `vayun.exe` built for the test answered the offline driver benchmark
 (`--native-bridge --probe-driver`) with its own second process. Wine lacks
 one library that the app needs for its glass effect. A stub took its place.
+
+## The hosted check
+
+[`windows-desktop.yml`](../../.github/workflows/windows-desktop.yml) runs
+the same tests on a Windows runner of GitHub, with real input and with
+pictures from the compositor. It replaces the Windows part of
+`background-mode.yml`. A pull request that changes the driver or its client
+starts it. It needs no secret. [Which old case is where](driver-cases.md).
+
+The tests ask `testbed::real_input` first. It says yes in Wine, and on
+Windows only with `VAYUN_TESTS_USE_THIS_DESKTOP=hosted-runner` on a runner
+that says it is hosted by GitHub. With the variable set anywhere else the
+tests fail instead of sending input. **Do not set it on a computer in use.**
+
+On Windows no picture is painted by the driver. The test window draws the
+same pattern itself, and the picture must match it in every pixel. More than
+in Wine:
+
+- the two picture tests that are ignored elsewhere;
+- the region stream of a visible window, with a picture that changes and a
+  window that moves away;
+- the controls of `charmap.exe` or `winver.exe`, read through UI Automation.
+
+`scripts/test-windows-desktop.ps1` gives each test its own process and at
+most four minutes, ends only what it started, and lists every test with its
+time. Only the last test above may skip itself, on a Windows without these
+programs. **The job has not run yet.** It is written from the documentation
+and its script was tested with a stand-in for the test program.
 
 ## Reproduction
 
@@ -175,10 +204,8 @@ result under Wine; 314 names are new since then, not all of them for the driver.
 No speed, memory or size was measured on Windows, and nothing was compared
 with the C# driver side by side. The Phase 2 gate stays open.
 
-1. **Pictures.** Two tests wait for a desktop:
-   `a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected` and
-   `the_real_display_gives_pictures_of_the_right_size`. Run them with
-   `--ignored`. Then: maximized, snapped, borderless and store apps, mixed
+1. **Pictures.** First the [hosted check](#the-hosted-check). It covers one
+   plain window at 100%. Then: maximized, snapped, borderless and store apps, mixed
    scaling, Windows 10 and 11, no graphics card, remote desktop, HDR.
 2. **Time.** Read, picture and click must fit in the one second a watched
    button allows. Compare `--probe-driver` with the last C# build.
