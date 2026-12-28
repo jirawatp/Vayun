@@ -1,11 +1,10 @@
 """Windows voice text adapter. The policy and number parser are in Rust.
 
-The live session supplies the reference Unicode normalization. Conversion
-between Chinese scripts, number parsing and comparisons remain in Rust.
+Send the original fields in one call. Rust normalizes only spoken text
+and keeps intent tags, answers and literal readback sources intact.
 """
 import ctypes as c
 from functools import cache
-import unicodedata
 
 from .speech_detect import _native
 
@@ -14,20 +13,14 @@ _LIMIT = 65536
 _MAX_FIELDS = 512
 
 
-def _plain(value):
-    if not isinstance(value, str) or len(value) > _LIMIT:
-        raise ValueError("Invalid voice field")
-    return unicodedata.normalize("NFKC", value).casefold()
-
-
 @cache
 def _api():
     dll = _native()
     version = dll.vayun_voice_policy_abi
     version.argtypes, version.restype = (), c.c_uint32
-    if version() != 2:
+    if version() != 3:
         raise OSError("Incompatible voice policy")
-    query = dll.vayun_voice_query_v2
+    query = dll.vayun_voice_query_v3
     query.argtypes = (c.c_uint32, c.c_uint32, c.c_char_p, c.c_size_t, c.c_void_p, c.c_size_t)
     query.restype = c.c_int32
     return query
@@ -41,11 +34,12 @@ def _query(op, fields, flags=0, *, text=False):
             raise ValueError("Invalid voice input")
         encoded = part.encode("utf-8")
         used += len(encoded) + bool(parts)
-        if used > _LIMIT:
+        # The Rust policy enforces the original 64-KiB post-normalization budget.
+        if used > _LIMIT * 16:
             raise ValueError("Voice input too large")
         parts.append(encoded)
     packed = b"\0".join(parts)
-    capacity = min(_LIMIT * 16, 64 + used * 16) if text else 0
+    capacity = (64 if op == 6 else min(_LIMIT * 16, 64 + used * 16)) if text else 0
     out = c.create_string_buffer(capacity) if text else None
     result = _api()(op, flags, packed, used, out, capacity)
     if result < 0 or (text and result > capacity):
@@ -55,7 +49,7 @@ def _query(op, fields, flags=0, *, text=False):
 
 def _check(op, fields, *, failed=False):
     try:
-        value = _query(op, (_plain(item) for item in fields))
+        value = _query(op, fields)
         return bool(value) if value in (0, 1) else failed
     except (ValueError, OSError, AttributeError):
         return failed
@@ -66,11 +60,11 @@ def needs_checking(text):
 
 
 def read_back(text):
-    return _query(8, (text, _plain(text)), text=True)
+    return _query(8, (text,), text=True)
 
 
 def heard_once(text):
-    return _query(9, (text, _plain(text)), text=True)
+    return _query(9, (text,), text=True)
 
 
 def numbers_conflict(*texts):
@@ -78,7 +72,7 @@ def numbers_conflict(*texts):
 
 
 def to_compare(text):
-    return _query(11, (_plain(text),), text=True)
+    return _query(11, (text,), text=True)
 
 
 def quote_differs(quote, transcript):

@@ -153,6 +153,41 @@ def check_conversion(n):
     print("Matched OpenCC conversion for", len(samples), "dictionary entries and", len(context), "contexts")
 
 
+def check_normalization(old, new, before, after):
+    for original, alternate in [
+        ("ＡＬＬＯＷ", "allow"), ("ß", "SS"), ("ﬃ", "ffi"), ("e\u0301", "é"),
+        ("บัญชี １２３", "บัญชี 123"), ("ＡＣＣＯＵＮＴ ０００１２", "account 00012"),
+        ("각", "각"), ("請繼續", "请继续"), ("三①", "三1"),
+    ]:
+        assert new.whole(original, alternate) == old.whole(original, alternate)
+        assert new.grounded(alternate, original) == old.grounded(alternate, original)
+        for name in ("read_back", "heard_once", "to_compare", "is_yes"):
+            assert getattr(after, name)(original) == getattr(before, name)(original), (name, original)
+    for kind, answer, allow in [
+        ("answer", "allow", True), ("Answer", "allow", False), ("ａｎｓｗｅｒ", "allow", False),
+        ("answer", "Allow", False), ("answer", "ａｌｌｏｗ", False), ("answer", "ＡＬＬＯＷ", False),
+    ]:
+        def decision(module):
+            heard = module.Heard(kind, "ＹＥＳ", "Yes", answer, local="yes")
+            return module.decide(heard, module.State(card=True))
+        action = decision(new)
+        assert action == decision(old) and (action[0] == new.ANSWER) == allow
+    # A large raw query may shrink into the budget. Two individually
+    # acceptable utterances can jointly exceed it after normalization.
+    assert new.whole("Ａ" * 32000, "a" * 32000)
+    expanded = "㍿" * 3000
+    assert not new.whole(expanded, expanded)
+    assert new.decide(new.Heard("answer", expanded, expanded, "allow"), new.State(card=True))[0] == new.DEFAULT
+    assert new.syllables("\ufdfa" * 4096) == -1
+    for raw in ("Ａ" * 65537, "A" * 65536):
+        try:
+            after.heard_once(raw)
+        except ValueError:
+            continue
+        raise AssertionError("Oversized readback was not rejected")
+    print("Matched normalized fields, exact tags, original readbacks and post-normalization budgets")
+
+
 def main():
     if sys.platform != "win32" or not (sys.flags.isolated and sys.flags.dont_write_bytecode
                                        and sys.flags.no_site and not sys.flags.optimize):
@@ -165,13 +200,21 @@ def main():
         expected = ROOT / ("build/speech/release" if file.suffix == ".dll" else "bridge/windows") / item
         assert not file.is_symlink() and file.read_bytes() == expected.read_bytes()
     print("Speech DLL SHA-256", hashlib.sha256((source / "vayun_speech.dll").read_bytes()).hexdigest())
+    previous = set(sys.modules)
     new, after = load("native", source)
     assert new.NATIVE_WINDOWS and after.NATIVE_WINDOWS
     new.check_native()
-    assert "opencc" not in sys.modules
+    assert "opencc" not in sys.modules and "unicodedata" not in set(sys.modules) - previous
+    playback = importlib.import_module("native.speech_detect")
+    assert playback._normalized("ＹＥＳ ① ß กุ้ง 각") == "yes 1 ss กุ้ง 각".encode()
+    assert playback._normalized("") == b""
+    for invalid in ("yes\0no", "y" * 65537, "ﷺ" * 4096):
+        assert not playback.possible_ack(invalid, 0.2)
+    assert "unicodedata" not in set(sys.modules) - previous
     check_conversion(after)
     # Only the checkout reference uses the development wheel loaded above.
     old, before = load("reference", ROOT / "bridge/openskydive_bridge")
+    check_normalization(old, new, before, after)
     check_state(old, new)
     check_text(old, new, before, after)
     check_faults(new, after)

@@ -326,6 +326,7 @@ def _playback_api():
     if bind("playback_abi")() != 1 or c.sizeof(Overlap) != 32 or Overlap.cut_first.offset != 28:
         raise OSError("Incompatible Windows playback worker")
     return SimpleNamespace(
+        normalize=bind("voice_normalize", *buf, c.c_void_p, c.c_size_t),
         start=bind("playback_start", p, f, i),
         audio=bind("playback_audio", p, *buf, f, c.c_void_p, c.c_size_t),
         level=bind("microphone_level", *buf, c.POINTER(f)),
@@ -345,8 +346,15 @@ def _decision(result):
 
 
 def _normalized(text):
-    from .voice_numbers import _plain
-    return _plain(text).encode()
+    if not isinstance(text, str) or len(text) > 65536:
+        raise ValueError("Invalid playback text")
+    raw = text.encode("utf-8")
+    capacity = min(65536, 64 + 32 * len(raw))
+    out = c.create_string_buffer(capacity)
+    used = _playback_api().normalize(raw, len(raw), out, capacity)
+    if not 0 <= used <= capacity:
+        raise ValueError("Invalid playback text")
+    return out[:used]
 
 
 def frame_level(pcm):

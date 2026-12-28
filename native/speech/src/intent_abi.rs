@@ -1,16 +1,68 @@
 //! Windows live session adapter. UTF-8 fields are NUL separated, with no
 //! terminator. A reply is either a scalar or the number of bytes written.
 //! No pointers or text survive the call.
-use crate::{numbers, policy, t2s, uppercase};
+use crate::{normalize::nfkc_casefold, numbers, policy, t2s, uppercase};
+use std::borrow::Cow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 const LIMIT: usize = 64 * 1024;
 const MAX_REPLY: usize = 16 * LIMIT;
 const MAX_FIELDS: usize = 512;
+// Before normalization a UTF-8 scalar takes up to four bytes. A canonical
+// composite can represent multiple scalars. The actual policy input still
+// has to fit in LIMIT bytes including the field separators.
+const MAX_RAW: usize = 16 * LIMIT;
 
 #[no_mangle]
 extern "C" fn vayun_voice_policy_abi() -> u32 {
-    2
+    3
+}
+
+fn policy_input(op: u32, raw: &str) -> Option<Cow<'_, str>> {
+    if raw.len() > MAX_RAW || !matches!(op, 1..=16) {
+        return None;
+    }
+    // The uppercase number parser and isolated t2s comparison use original text.
+    if op >= 14 {
+        return (raw.len() <= LIMIT).then_some(Cow::Borrowed(raw));
+    }
+    // Readbacks need both the original and the comparable text, even for ASCII.
+    if matches!(op, 8 | 9) {
+        if raw.len() >= LIMIT {
+            return None;
+        }
+        let normalized = nfkc_casefold(raw)?;
+        if raw.len() + 1 + normalized.len() > LIMIT {
+            return None;
+        }
+        return Some(Cow::Owned(format!("{raw}\0{normalized}")));
+    }
+    if raw.is_ascii() && !raw.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return (raw.len() <= LIMIT).then_some(Cow::Borrowed(raw));
+    }
+    let mut packed = String::with_capacity(raw.len().min(LIMIT));
+    for (index, field) in raw.split('\0').enumerate() {
+        if index == MAX_FIELDS || packed.len() == LIMIT {
+            return None;
+        }
+        if index != 0 {
+            packed.push('\0');
+        }
+        // Intent and answer are protocol tags. A different spelling or
+        // case must never turn into a valid action or approval.
+        let spoken;
+        let value = if op == 6 && matches!(index, 0 | 3) {
+            field
+        } else {
+            spoken = nfkc_casefold(field)?;
+            &spoken
+        };
+        if value.len() > LIMIT - packed.len() {
+            return None;
+        }
+        packed.push_str(value);
+    }
+    Some(Cow::Owned(packed))
 }
 
 fn decision(fields: &[&str], flags: u32) -> Option<String> {
@@ -106,7 +158,7 @@ fn dispatch(op: u32, flags: u32, input: &str, output: &mut [u8]) -> Option<i32> 
 // SAFETY: the adapter supplies independent readable/writable buffers with
 // their exact byte lengths. Neither buffer may be retained.
 #[no_mangle]
-unsafe extern "C" fn vayun_voice_query_v2(
+unsafe extern "C" fn vayun_voice_query_v3(
     op: u32,
     flags: u32,
     data: *const u8,
@@ -115,7 +167,7 @@ unsafe extern "C" fn vayun_voice_query_v2(
     cap: usize,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        if size > LIMIT || cap > MAX_REPLY || data.is_null() || (cap != 0 && out.is_null()) {
+        if size > MAX_RAW || cap > MAX_REPLY || data.is_null() || (cap != 0 && out.is_null()) {
             return None;
         }
         // SAFETY: bounded by the caller's independent buffer lengths.
@@ -126,7 +178,7 @@ unsafe extern "C" fn vayun_voice_query_v2(
             // SAFETY: exclusive for the duration of this call.
             unsafe { std::slice::from_raw_parts_mut(out, cap) }
         };
-        dispatch(op, flags, input, output)
+        dispatch(op, flags, &policy_input(op, input)?, output)
     }))
     .ok()
     .flatten()
@@ -167,15 +219,49 @@ mod tests {
     }
 
     #[test]
+    fn spoken_words_are_folded_but_tags_and_readback_sources_are_exact() {
+        let mut out = [0; 128];
+        let card = (1 << 4) | (3 << 14);
+        for (kind, answer, allowed) in [
+            ("answer", "allow", true),
+            ("Answer", "allow", false),
+            ("ａｎｓｗｅｒ", "allow", false),
+            ("answer", "ＡＬＬＯＷ", false),
+            ("answer", "Allow", false),
+            ("answer", "ａｌｌｏｗ", false),
+        ] {
+            let raw = format!("{kind}\0ＹＥＳ\0Yes\0{answer}\0");
+            let packed = policy_input(6, &raw).unwrap();
+            let n = dispatch(6, card, &packed, &mut out).unwrap();
+            assert_eq!(&out[..n as usize] == b"answer\0", allowed);
+        }
+        assert_eq!(
+            policy_input(8, "ＰＡＹ ①").as_deref(),
+            Some("ＰＡＹ ①\0pay 1")
+        );
+        assert_eq!(policy_input(14, "ONE").as_deref(), Some("ONE"));
+        assert!(policy_input(8, "a\0b").is_none());
+        assert!(policy_input(3, &"a".repeat(LIMIT + 1)).is_none());
+        assert!(policy_input(6, &"Ａ".repeat(LIMIT + 1)).is_none());
+        let expanded = format!("{}\0{}", "ﬃ".repeat(12000), "ﬃ".repeat(12000));
+        assert!(policy_input(3, &expanded).is_none());
+        let normalized = format!("{}\0{}", "Ａ".repeat(LIMIT / 2), "Ａ".repeat(LIMIT / 2));
+        assert!(policy_input(3, &normalized).is_none());
+        assert_eq!(policy_input(11, &"Ａ".repeat(LIMIT)).unwrap().len(), LIMIT);
+        let too_many = "Ａ\0".repeat(MAX_FIELDS);
+        assert!(policy_input(5, &too_many).is_none());
+    }
+
+    #[test]
     fn invalid_buffers_are_rejected_before_use() {
         for (input, size) in [
             (std::ptr::null(), 0),
-            (b"yes".as_ptr(), LIMIT + 1),
+            (b"yes".as_ptr(), MAX_RAW + 1),
             (b"\xff".as_ptr(), 1),
         ] {
             // SAFETY: no bytes may be read on invalid length or null input.
             assert_eq!(
-                unsafe { vayun_voice_query_v2(13, 0, input, size, std::ptr::null_mut(), 0) },
+                unsafe { vayun_voice_query_v3(13, 0, input, size, std::ptr::null_mut(), 0) },
                 -1
             );
         }

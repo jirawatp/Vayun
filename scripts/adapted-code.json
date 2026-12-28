@@ -23,5 +23,13 @@
       "native/speech/t2s/TSCharacters.tsv"
     ],
     "what": "Four dictionaries for comparing traditional and simplified Chinese in local voice commands. Vayun sorted the keys and kept the first conversion for each."
+  },
+  {
+    "name": "Unicode Character Database 15.0.0",
+    "source": "https://www.unicode.org/Public/15.0.0/ucd/",
+    "license": "Unicode-3.0",
+    "copyright": "Copyright © 1991-2023 Unicode, Inc.",
+    "files": ["native/speech/unicode/tables.rs"],
+    "what": "Vayun extracts compatibility decomposition, combining classes, canonical compositions and full case folding for voice comparisons from CPython 3.12 Unicode queries."
   }
 ]

@@ -248,8 +248,11 @@ numbers, confirmation answers and local pause state. These inputs and
 the result stay in the existing process. For Chinese script comparisons,
 Rust reads four OpenCC 1.4.2 conversion tables compiled into the speech
 library. No converter process runs in the app. The policy has no file, audio
-device, network or desktop input interface. Its bridge exchanges at most
-64 KiB per input request. A failed comparison cannot authorize a step.
+device, network or desktop input interface. For spoken comparisons, Rust normalizes text
+locally using Unicode 15 tables. A request can contain at most 512 fields
+and 1 MiB of unnormalized UTF-8, with at most 65,536 code points per field.
+The comparison still accepts at most 64 KiB after normalization.
+Action and answer labels stay exact. A failed comparison cannot authorize a step.
 The existing live voice sharing and history settings still apply.
 The local development checks use synthetic words and report timing,
 memory and fixed test fingerprints in `build/voice-policy`. They do
@@ -259,6 +262,9 @@ a pinned local wheel. The conversion check uses synthetic inputs in
 `build/voice-t2s`. A Windows build archives known old OpenCC files under
 `build/speech/retired/<sha256>` before removing those copies from the
 generated runtime. It refuses unknown files, links and changed contents.
+The Unicode tables in `native/speech/unicode` are generated from the
+local development interpreter. Offline parity tests and a development
+backup of the replaced adapters use `build/voice-unicode`.
 
 When you speak during a reply, the same library checks microphone
 levels and lowers or interrupts playback. Each session holds its own

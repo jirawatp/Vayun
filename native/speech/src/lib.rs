@@ -12,6 +12,7 @@ pub mod detector;
 mod intent_abi;
 #[cfg(windows)]
 mod loader;
+pub mod normalize;
 pub mod numbers;
 pub mod overlap;
 #[cfg(windows)]

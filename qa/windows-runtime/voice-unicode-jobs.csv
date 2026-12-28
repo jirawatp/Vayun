@@ -1,0 +1,7 @@
+local_time,suite,state,elapsed_s,job_processes,job_cpu_s,job_peak_mib,free_mib,commit_mib,limit_mib,system_processes,system_threads,system_handles
+2026-12-28T07:00:58,t2s-after,passed,3.9,1,1.55,75.8,28228,25868,58237,368,6038,186828
+2026-12-28T07:20:16,unicode-rust,passed,73.0,2,12.88,359.7,23600,31261,58237,371,6055,188191
+2026-12-28T07:22:05,unicode-parity,passed,74.4,1,11.14,111.9,23250,31588,58237,375,5976,188336
+2026-12-28T07:22:40,unicode-stage,failed,0.8,1,0.95,45.1,22972,31898,58237,387,6053,191255
+2026-12-28T07:25:01,unicode-restage,failed,76.2,1,18.64,118.7,22112,32715,58237,391,6255,194133
+2026-12-28T07:31:10,unicode-playback,passed,107.6,1,17.27,331.7,30266,25162,58237,364,5886,186283

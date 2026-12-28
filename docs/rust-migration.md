@@ -20,7 +20,7 @@ build until every performance and resource gate passes.
 
 Use the path taken by each task to judge progress. The installed
 `07b38d43` package contains 108 first-party Python sources and the
-[development build](../qa/windows-runtime/voice-budget.md) contains 98.
+[development build](../qa/windows-runtime/voice-unicode.md) contains 98.
 Twelve installed modules were removed and two were added. The Windows
 manifest also omits the new checkout-only voice ledger. Some retained names are
 adapters over Rust. These counts exclude the runtime and are not
@@ -80,8 +80,8 @@ and verify Handoff separately.
    local and hosted Handoff, voice, and follow-ups separately.
 2. For Windows speech, compare transcripts and the timing of holds with
    the existing command and Silero models. Verify interruption and session
-   cleanup. Move the remaining turn handling, Unicode normalization,
-   case folding and realtime provider connections off Python. Optional vision inference
+   cleanup. Move the remaining turn handling, including early-start
+   normalization, and realtime provider connections off Python. Optional vision inference
    also needs a native route.
 3. Retire the interpreter discovery and runtime checks only after replacing
    their work. Inspect all files, loaded libraries and child processes for
@@ -147,7 +147,11 @@ task only pauses it. A spoken resume cannot undo a pause button.
 Rust also checks [numbers](../native/speech/src/numbers.rs), keeps
 account zeros, handles [unfinished spoken scales](../native/speech/src/uppercase.rs)
 and compares the local and remote hearings. The [Windows bridge](../bridge/windows/voice_numbers.py)
-still supplies Unicode normalization and case folding. Rust handles
+passes the original spoken fields to the speech library. Rust applies
+[Unicode 15 NFKC and full case folding](../native/speech/src/normalize.rs)
+in that order for comparisons. Intent names and answer codes keep their
+exact spelling. See the [comparison results](../qa/windows-runtime/voice-unicode.md).
+Rust handles
 [Chinese script comparisons](../native/speech/src/t2s.rs) without a Python
 callback. The four conversion tables come from the pinned OpenCC 1.4.2
 dictionaries. Windows build checks reject the old wheel. See the
