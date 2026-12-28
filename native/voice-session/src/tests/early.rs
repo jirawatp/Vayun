@@ -741,9 +741,11 @@ fn a_pause_said_in_the_sentence_that_started_the_task_holds_it() {
 fn a_number_that_cannot_be_shown_pauses_the_task_its_sentence_began() {
     let mut a = app();
     let words = "Open Calculator and add 1500\0"; // no question can be made of it
-    a.utter("Open Calculator and add");
+    a.say(&["Open Calculator and add"]);
+    a.finish("Open Calculator and add 1500");
     assert!(a.running() && a.v.app.held == Held::No);
     a.says([heard_once(words), start(words)]);
+    assert_eq!(a.v.alerts(), [SAY_AGAIN]);
     assert_eq!(a.v.app.held, Held::Voice, "before the reply is over");
     a.says([done()]);
     assert!(a.v.steers().is_empty());

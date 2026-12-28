@@ -45,8 +45,12 @@ pub enum Send {
     SpeechStart,
     /// 16 kHz PCM16, at most [`crate::Profile::buffered_audio`] bytes or one block.
     Audio(Vec<u8>),
-    /// One JPEG, only after audio of the same sentence.
-    Frame(Vec<u8>),
+    /// One JPEG, only after audio of the same sentence. `task`: the running task's window, under its own switch. Else the
+    /// whole screen while no task runs, under the other one. The connection checks the same switch again.
+    Frame {
+        task: bool,
+        jpeg: Vec<u8>,
+    },
     SpeechEnd,
     /// Told before a sentence, a reply or a sign of life when it changed.
     Task(TaskView),
@@ -72,7 +76,7 @@ impl fmt::Debug for Send {
         match self {
             Self::SpeechStart => f.write_str("SpeechStart"),
             Self::Audio(pcm) => write!(f, "Audio({} bytes)", pcm.len()),
-            Self::Frame(jpeg) => write!(f, "Frame({} bytes)", jpeg.len()),
+            Self::Frame { task, jpeg } => write!(f, "Frame(task: {task}, {} bytes)", jpeg.len()),
             Self::SpeechEnd => f.write_str("SpeechEnd"),
             Self::Task(_) => f.write_str("Task"),
             Self::Context(text) => write!(f, "Context({} bytes)", text.len()),

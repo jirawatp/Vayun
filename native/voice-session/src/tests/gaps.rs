@@ -454,7 +454,7 @@ fn a_picture_of_the_last_tasks_window_never_goes_as_the_next_tasks() {
     assert!(task);
     v.with(|s, w, _| s.picture(w, n, Some(vec![1, 2, 3])));
     v.end();
-    assert!(!v.sent.iter().any(|s| matches!(s, Send::Frame(_))));
+    assert!(!v.sent.iter().any(|s| matches!(s, Send::Frame { .. })));
 }
 
 // --- the question on screen ------------------------------------------------------------------------------------------

@@ -7,7 +7,7 @@ fn jpeg(n: u8) -> Option<Vec<u8>> {
 }
 
 fn frames(v: &Voice) -> usize {
-    v.sent.iter().filter(|s| matches!(s, Send::Frame(_))).count()
+    v.sent.iter().filter(|s| matches!(s, Send::Frame { .. })).count()
 }
 
 /// A task runs, and its window is shared with voice.
@@ -42,8 +42,8 @@ fn one_picture_goes_with_a_sentence_after_its_first_audio() {
     v.end();
     assert_eq!(frames(&v), 1);
     let at = |wanted: fn(&Send) -> bool| v.sent.iter().position(wanted).unwrap();
-    assert!(at(|s| matches!(s, Send::Audio(_))) < at(|s| matches!(s, Send::Frame(_))));
-    assert!(at(|s| matches!(s, Send::Frame(_))) < at(|s| *s == Send::SpeechEnd));
+    assert!(at(|s| matches!(s, Send::Audio(_))) < at(|s| matches!(s, Send::Frame { .. })));
+    assert!(at(|s| matches!(s, Send::Frame { .. })) < at(|s| *s == Send::SpeechEnd));
     let mark = v.marked("live_picture")[0].clone();
     let fields = [
         ("turn", Field::Count(1)),
@@ -125,6 +125,23 @@ fn the_idle_screen_has_its_own_switch_and_never_goes_as_the_tasks_window() {
     taken(&mut v, jpeg(1));
     v.end();
     assert_eq!(frames(&v), 0);
+}
+
+#[test]
+fn a_picture_says_which_switch_it_goes_under() {
+    let mut idle = Voice::on();
+    idle.app.idle_screen = true;
+    for (mut v, whose) in [(idle, false), (sharing(), true)] {
+        v.begin();
+        v.go_on(0.8);
+        taken(&mut v, jpeg(1));
+        v.end();
+        let sent = v.sent.iter().find_map(|s| match s {
+            Send::Frame { task, jpeg } => Some((*task, jpeg.clone())),
+            _ => None,
+        });
+        assert_eq!(sent, jpeg(1).map(|picture| (whose, picture)));
+    }
 }
 
 #[test]

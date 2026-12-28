@@ -212,7 +212,10 @@ fn nothing_said_shown_or_asked_is_in_what_a_log_could_print() {
     let mut printed = format!("{events:?}");
     let sends = [
         Send::Audio(word.into()),
-        Send::Frame(word.into()),
+        Send::Frame {
+            task: true,
+            jpeg: word.into(),
+        },
         Send::Task(task.clone()),
         Send::Context(text()),
         Send::ToolResult {

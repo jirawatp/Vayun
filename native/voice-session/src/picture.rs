@@ -78,6 +78,6 @@ impl Session {
                 ("task", Field::Flag(task)),
             ],
         );
-        self.send(Send::Frame(jpeg));
+        self.send(Send::Frame { task, jpeg });
     }
 }

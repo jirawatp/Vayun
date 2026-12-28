@@ -29,7 +29,8 @@ pub struct Profile {
     /// Its first settings carry the person's language, so a refusal can be about that. OpenRouter's goes with each
     /// sentence. Gemini and Qwen are not told it.
     pub language_at_setup: bool,
-    /// It takes a picture with a sentence. The consent of the connection has to share the screen too.
+    /// It takes a picture with a sentence. The consent of the connection has to share the screen too: the task's window
+    /// and the whole screen each under their own switch.
     pub pictures: bool,
     /// It is told the task's state, which picks its rules. Without it the ear still names kinds, by its tool alone.
     pub task: bool,
@@ -52,7 +53,8 @@ pub struct Profile {
 }
 
 impl Profile {
-    /// What `native/realtime` can do with each provider.
+    /// What `native/realtime` can do with each provider. A connection that only talks has `pictures`, `task`, `context` and
+    /// `say` off.
     pub fn of(provider: Provider) -> Self {
         let (keep_alive_s, renew_after_s) = match provider {
             Provider::Gemini => (60.0, 50.0 * 60.0),
