@@ -77,6 +77,9 @@ restart each other.
   by the driver itself. If the cover for a drag cannot be shown, there is
   no drag.
 - Rights are tested again directly before the first event.
+- A click or a key goes only to a control of the approved window's own process.
+  Store apps such as Calculator show another process inside their frame, so
+  they can be read and not used. C# looked only at the window.
 
 **It fails differently.**
 
@@ -205,8 +208,10 @@ No speed, memory or size was measured on Windows, and nothing was compared
 with the C# driver side by side. The Phase 2 gate stays open.
 
 1. **Pictures.** First the [hosted check](#the-hosted-check). It covers one
-   plain window at 100%. Then: maximized, snapped, borderless and store apps, mixed
-   scaling, Windows 10 and 11, no graphics card, remote desktop, HDR.
+   plain window at 100%, and whether Windows says of an ordinary window that it
+   [allows pictures](driver-cases.md#what-real-windows-can-do-differently-from-wine).
+   Then: maximized, snapped, borderless and store apps, mixed scaling,
+   Windows 10 and 11, no graphics card, remote desktop, HDR.
 2. **Time.** Read, picture and click must fit in the one second a watched
    button allows. Compare `--probe-driver` with the last C# build.
 3. **Input in front.** Swapped buttons, first of all in a drag. Displays left
