@@ -382,15 +382,17 @@ the verified point on each axis are retained between checks. The region
 and its OCR text stay local. This adds no capture or network destination.
 
 Local pause words are off by default. In this development build,
-`VAYUN_LOCAL_PAUSE=1` offers a tray control for a local foreground task waiting
-for approval. Opening the microphone requires a physical F8 in a visible native
-dialog within 20 seconds. Audio is processed locally by the packaged recognizer.
-A bounded queue holds at most 12 pending 20 ms frames. The recognizer can
-interrupt a task. It cannot grant permission, start another task, or resume it.
-Use the tray item again to turn listening off. Pausing, closing the task or
-changing scope ends listening. No audio or transcript is sent to a provider
-or saved by this path. It uses the existing speech model cache. Cloud
-conversation is unavailable in this package.
+`VAYUN_LOCAL_PAUSE=1` offers a tray control for a local foreground task that
+runs or waits for your answer, while Cloud voice is off. Opening the microphone
+requires a physical F8 in a visible native dialog within 20 seconds. Audio is
+processed locally by the packaged recognizer. At most three seconds of sound
+wait in memory. "Pause", "stop" or "wait" pauses the task. So does a microphone
+or recognizer that fails, and sound that was lost: a "stop" may have been in it.
+It cannot grant permission, start another task, or resume one.
+Use the tray item again to turn listening off. A pause, the end of the task or
+a change of scope ends listening, and the next task needs a new F8. No audio or
+transcript is sent to a provider or saved by this path. It uses the existing
+speech model cache.
 
 The offline build writes a separate staging directory in `build/`, its SHA-256
 receipt and a temporary release snapshot in the matching work directory. The

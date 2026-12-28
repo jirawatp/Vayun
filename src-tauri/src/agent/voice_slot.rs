@@ -4,23 +4,31 @@
 use super::{Admission, Agent, Invocation, Ordering, Worker, VOICE_LOST};
 use crate::backend::AgentBackend;
 use crate::native_agent::holds::{TaskControl, TaskNote, VoiceFeed};
-use crate::native_voice::bar::Provider;
+use crate::native_voice::bar::{self, Provider};
 use serde_json::Value;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 type Emit = Box<dyn Fn(String) + Send + Sync>;
 type Exit = Box<dyn FnOnce() + Send>;
 type Open = dyn Fn(Provider, &Invocation, Emit, Exit) -> io::Result<Opened> + Send + Sync;
+/// Pause words for the one task that the person agreed to, with its id.
+type Words = dyn Fn(PathBuf, String, Emit, Exit) -> io::Result<Opened> + Send + Sync;
 
 const VOICE_ENDED: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Voice ended because a task started. Turn Cloud voice on again to talk."}"#;
 const VOICE_OFF: &str =
     r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":""}"#;
+const WORDS_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Local pause listening ended."}"#;
 const BUSY: &str = "Finish or stop the current task, then turn Cloud voice on.";
 const ORIGIN: &str = "Turn Cloud voice on from the bar on this computer.";
 const NOT_VOICE: &str =
     "Choose Gemini, OpenAI, OpenRouter or Qwen audio only outside Private mode, then turn Cloud voice on.";
+
+/// The whole switch of the tray. It names no provider, so nothing of it can
+/// open a connection.
+const WORDS_ON: &str = r#"{"dir":"command","type":"set_live_voice","on":true}"#;
 
 /// What the voice worker is, as the one who starts it says. Never a command.
 pub(super) struct Opened {
@@ -34,10 +42,21 @@ pub(super) struct Opened {
 
 fn cloud(provider: Provider, config: &Invocation, emit: Emit, exit: Exit) -> io::Result<Opened> {
     let language = config.env.first().map(|(_, value)| value.clone());
+    let shares = bar::shares(config).ok_or(io::ErrorKind::PermissionDenied)?;
+    let (backend, feed) = crate::native_voice::cloud::open(provider, config.cwd.clone(), language, shares, emit, exit)?;
     Ok(Opened {
-        backend: crate::native_voice::cloud::start(provider, config.cwd.clone(), language, emit, exit)?,
+        backend,
         controls_tasks: provider.controls_tasks(),
-        feed: None,
+        feed: Some(feed),
+    })
+}
+
+fn words(bridge: PathBuf, task: String, emit: Emit, exit: Exit) -> io::Result<Opened> {
+    let (backend, feed) = crate::native_voice::local::open(bridge, task, emit, exit)?;
+    Ok(Opened {
+        backend,
+        controls_tasks: true,
+        feed: Some(feed),
     })
 }
 
@@ -46,6 +65,8 @@ struct Conversation {
     alive: Arc<AtomicBool>,
     /// What its last `live_voice` event said.
     on: Arc<AtomicBool>,
+    /// It only listens for pause words, for the task that the person named.
+    local: bool,
 }
 
 impl Conversation {
@@ -60,6 +81,7 @@ pub(super) struct Slot {
     generation: Arc<AtomicU64>,
     pub(super) seat: Arc<Mutex<Seat>>,
     pub(super) open: Box<Open>,
+    pub(super) words: Box<Words>,
 }
 
 impl Default for Slot {
@@ -69,8 +91,16 @@ impl Default for Slot {
             generation: Arc::default(),
             seat: Arc::default(),
             open: Box::new(cloud),
+            words: Box::new(words),
         }
     }
+}
+
+/// How a conversation is started, and the one line that turns it on.
+struct Launch<'a> {
+    local: bool,
+    line: &'a str,
+    open: &'a dyn Fn(Emit, Exit) -> io::Result<Opened>,
 }
 
 impl Slot {
@@ -95,6 +125,15 @@ impl Slot {
     /// Whether a conversation that controls tasks is on or connecting.
     pub(super) fn controls_tasks(&self) -> bool {
         self.seat.lock().unwrap().controls_tasks
+    }
+
+    /// Whether pause words listen, or are about to.
+    fn is_local(&self) -> bool {
+        self.running
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| c.is_up() && c.local)
     }
 
     /// Returns whether the overlay still believes that voice is on. No word or
@@ -150,6 +189,11 @@ impl Seat {
         (self.number, self.feed, self.controls_tasks) = (number, feed, true);
     }
 
+    /// It says itself how long a request of its own can still arrive.
+    fn hears_requests(&self) -> bool {
+        self.feed.as_ref().is_some_and(|feed| feed.ready.load(Ordering::SeqCst))
+    }
+
     /// Only the conversation with this number, or whoever sits here. It keeps
     /// its hold until it lets go, but learns nothing more.
     fn leave(&mut self, number: Option<u64>) {
@@ -166,7 +210,7 @@ impl Seat {
 
     /// The feed never waits and never calls back.
     fn tell(&self, mut note: TaskNote) {
-        let Some(feed) = self.feed.as_ref().filter(|feed| feed.ready.load(Ordering::SeqCst)) else {
+        let Some(feed) = self.feed.as_ref().filter(|_| self.hears_requests()) else {
             return;
         };
         if let TaskNote::Ended { done: Some(summary), .. } = &mut note {
@@ -226,6 +270,9 @@ impl Farewell {
     }
 }
 
+/// The voice slot, taken for a conversation that is about to start.
+pub(super) struct VoiceSlot<'a>(MutexGuard<'a, Option<Conversation>>);
+
 /// What a conversation means for a task that is about to start.
 pub(super) enum Floor {
     /// Nobody talks, or the conversation stays on during the task.
@@ -262,7 +309,7 @@ impl Agent {
             // Also while it connects: a hold needs no answer from the cloud.
             Floor::Free
         } else if self.voice.talking() || self.duplex.requested_or_active() {
-            // A pending switch or the pause words of an earlier task count too.
+            // A pending switch counts too.
             // A task ends it, also one of an MCP client. Only a Handoff to a
             // local model waits for the person instead.
             super::silent_handoff(worker).map_or(Floor::End, Floor::Refuse)
@@ -271,21 +318,33 @@ impl Agent {
         }
     }
 
-    /// Whether a request that comes now may have been said to a conversation.
+    /// Whether a request that comes now may have been said to a conversation:
+    /// while it is on or connects, and as long after it as a request of its
+    /// own can still arrive. Pause words alone say no request.
     pub(crate) fn voiced(&self) -> bool {
-        self.voice.controls_tasks()
+        let (controls, hears) = {
+            let seat = self.voice.seat.lock().unwrap();
+            (seat.controls_tasks, seat.hears_requests())
+        };
+        hears || (controls && !self.voice.is_local() && self.duplex.requested_or_active())
     }
 
     pub(super) fn end_voice(&self, event: &str) {
         let told = self.voice.retire();
-        self.pause_words.store(false, Ordering::SeqCst);
         if self.duplex.stop() || told {
             (self.sink)(event.to_owned());
         }
     }
 
+    /// Ends what runs now for a reason that is not the person's switch.
+    fn lose_voice(&self) {
+        let event = if self.voice.is_local() { WORDS_LOST } else { VOICE_LOST };
+        self.end_voice(event);
+    }
+
     pub(super) fn end_voice_for_task(&self) {
-        self.end_voice(VOICE_ENDED);
+        let event = if self.voice.is_local() { WORDS_LOST } else { VOICE_ENDED };
+        self.end_voice(event);
     }
 
     /// Every voice command. None of them starts, changes or answers a task.
@@ -301,19 +360,13 @@ impl Agent {
             return self.voice_on(admission, command, line, remote, idle);
         }
         let off = command["type"] == "set_live_voice";
-        let sent = if remote && !off {
+        if remote && !off {
             return;
-        } else if self.pause_words.load(Ordering::SeqCst) && !idle {
-            let mut running = self.running.lock().unwrap();
-            drop(admission);
-            running.as_mut().filter(|r| r.is_up()).map(|r| r.backend.send(line))
-        } else {
-            drop(admission);
-            self.voice.tell(line)
-        };
+        }
+        drop(admission);
+        let sent = self.voice.tell(line);
         if off {
             self.duplex.stop();
-            self.pause_words.store(false, Ordering::SeqCst);
         }
         match sent {
             Some(Ok(())) => {}
@@ -322,15 +375,12 @@ impl Agent {
                 self.voice.retire();
                 (self.sink)(VOICE_OFF.to_owned());
             }
-            Some(Err(_)) => self.end_voice(VOICE_LOST),
+            Some(Err(_)) => self.lose_voice(),
             None => {}
         }
     }
 
     fn voice_on(&self, admission: MutexGuard<'_, Admission>, command: &Value, line: &str, remote: bool, idle: bool) {
-        if !idle && admission.local_overlay && self.reject_page_voice() {
-            return; // That worker says for itself that nothing listens.
-        }
         let picked = if !idle {
             Err(BUSY)
         } else if remote
@@ -343,11 +393,13 @@ impl Agent {
                 .as_ref()
                 .map_or(Err(NOT_VOICE), |select| select(command, None))
                 .and_then(|config| {
-                    let provider = crate::native_voice::bar::provider(&config).ok_or(NOT_VOICE)?;
-                    Ok((provider, config))
+                    let provider = bar::provider(&config).ok_or(NOT_VOICE)?;
+                    // Rebuilt from what was selected: no field of the page's.
+                    let line = bar::opening(&config, command["voice_sound"] != false).ok_or(NOT_VOICE)?;
+                    Ok((provider, config, line))
                 })
         };
-        let (provider, config) = match picked {
+        let (provider, config, line) = match picked {
             Ok(picked) => picked,
             Err(reason) => {
                 drop(admission);
@@ -362,27 +414,55 @@ impl Agent {
         // waits here, and then ends this conversation.
         let slot = self.voice.running.lock().unwrap();
         drop(admission);
-        if self
-            .converse(slot, provider, &config, command["voice_sound"] != false)
-            .is_err()
-        {
+        let open = |emit, exit| (self.voice.open)(provider, &config, emit, exit);
+        let launch = Launch {
+            local: false,
+            line: &line,
+            open: &open,
+        };
+        if self.converse(slot, launch).is_err() {
             self.end_voice(VOICE_LOST);
         }
     }
 
+    /// Off for pause words, whoever asks and whatever became of their task.
+    /// False when none listen.
+    pub(super) fn end_words(&self) -> bool {
+        if !self.voice.is_local() {
+            return false;
+        }
+        self.end_voice(WORDS_LOST);
+        true
+    }
+
+    /// After the person's own F8 for this task. `slot` was taken while the
+    /// task was looked at, so no other one can have begun since.
+    pub(super) fn begin_words(&self, slot: VoiceSlot<'_>, bridge: PathBuf, task: String) -> io::Result<()> {
+        let open = |emit, exit| (self.voice.words)(bridge.clone(), task.clone(), emit, exit);
+        let launch = Launch {
+            local: true,
+            line: WORDS_ON,
+            open: &open,
+        };
+        let begun = self.converse(slot.0, launch);
+        if begun.is_err() {
+            self.end_voice(WORDS_LOST);
+        }
+        begun
+    }
+
+    /// Taken under the locks of the Agent, and held while they are let go.
+    pub(super) fn voice_slot(&self) -> VoiceSlot<'_> {
+        VoiceSlot(self.voice.running.lock().unwrap())
+    }
+
     /// Each switch gets a new worker, so that a late line, exit or microphone
     /// frame of the last one belongs to nobody.
-    fn converse(
-        &self,
-        mut slot: MutexGuard<'_, Option<Conversation>>,
-        provider: Provider,
-        config: &Invocation,
-        sound: bool,
-    ) -> io::Result<()> {
+    fn converse(&self, mut slot: MutexGuard<'_, Option<Conversation>>, launch: Launch<'_>) -> io::Result<()> {
+        let lost = if launch.local { WORDS_LOST } else { VOICE_LOST };
         let mine = self.voice.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.voice.seat.lock().unwrap().leave(None);
         *slot = None;
-        self.pause_words.store(false, Ordering::SeqCst);
         // Keep the click that asked for this one, not the old microphone.
         if self.duplex.stop_device() {
             (self.sink)(VOICE_LOST.to_owned());
@@ -404,7 +484,7 @@ impl Agent {
                 sink(line);
                 // It ended while this line was on its way: the last word is off.
                 if state == Some(true) && !mic() {
-                    sink(VOICE_LOST.to_owned());
+                    sink(lost.to_owned());
                 }
             }
         });
@@ -420,10 +500,10 @@ impl Agent {
                 return;
             }
             if duplex.stop() || said.swap(false, Ordering::SeqCst) {
-                sink(VOICE_LOST.to_owned());
+                sink(lost.to_owned());
             }
         });
-        let opened = (self.voice.open)(provider, config, emit, exit)?;
+        let opened = (launch.open)(emit, exit)?;
         if opened.controls_tasks {
             let feed = opened.feed.map(|feed| farewell.watch(feed));
             self.voice.seat.lock().unwrap().sit(mine, feed);
@@ -437,9 +517,9 @@ impl Agent {
             backend: opened.backend,
             alive,
             on,
+            local: launch.local,
         });
-        // The switch is rebuilt from its provider: no field of the page's.
-        started.backend.send(provider.opening(sound))
+        started.backend.send(launch.line)
     }
 
     /// The microphone writes to this conversation only, never to a task.
@@ -458,7 +538,7 @@ impl Agent {
     /// News for both workers. A conversation that cannot hear it ends.
     pub(super) fn tell_voice(&self, line: &str) {
         if self.voice.tell(line).is_some_and(|sent| sent.is_err()) {
-            self.end_voice(VOICE_LOST);
+            self.lose_voice();
         }
     }
 
@@ -467,7 +547,7 @@ impl Agent {
     pub(crate) fn cancel_realtime_voice(&self) {
         let _admission = self.admission.lock().unwrap();
         if self.voice.is_up() {
-            self.end_voice(VOICE_LOST);
+            self.lose_voice();
         }
     }
 }

@@ -71,7 +71,6 @@ impl Shares {
 }
 
 /// The whole switch, built from what `select` admitted. No text of the page is in it.
-#[cfg_attr(not(test), allow(dead_code))] // The Agent sends it once a conversation may share something.
 pub(crate) fn opening(config: &Invocation, sound: bool) -> Option<String> {
     let mut line = serde_json::json!({
         "dir": "command", "type": "set_live_voice", "on": true, "voice_provider": provider(config)?.id(),
@@ -113,7 +112,8 @@ impl Provider {
         }
     }
 
-    // Rebuild the complete switch instead of forwarding any untrusted fields.
+    /// The switch of a conversation that shares nothing.
+    #[cfg(test)]
     pub(crate) fn opening(self, sound: bool) -> &'static str {
         match (self, sound) {
             (Self::OpenAi, true) => r#"{"dir":"command","type":"set_live_voice","on":true,"voice_provider":"openai"}"#,
@@ -215,7 +215,7 @@ pub(crate) fn provider(config: &Invocation) -> Option<Provider> {
     parse(config).map(|(provider, _)| provider)
 }
 
-pub(super) fn shares(config: &Invocation) -> Option<Shares> {
+pub(crate) fn shares(config: &Invocation) -> Option<Shares> {
     parse(config).map(|(_, shares)| shares)
 }
 

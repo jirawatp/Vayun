@@ -113,9 +113,10 @@ impl Shared {
 
 /// For the person's own click in the tray, never for a command of the page. The feed is for the worker that runs the task
 /// and must be attached before the switch is sent. `emit` and `on_exit` are called from this worker's thread only.
-#[allow(dead_code)] // The tray still opens `Ingress`.
+/// It listens for `task` and for no other one, also when that one began before the switch arrived.
 pub(crate) fn open(
     bridge: PathBuf,
+    task: String,
     emit: impl Fn(String) + Send + 'static,
     on_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<(Box<dyn AgentBackend>, VoiceFeed)> {
@@ -125,11 +126,12 @@ pub(crate) fn open(
             Box::new(windows::commands(&bridge)?),
         ))
     };
-    let (backend, feed) = launch(Box::new(load), MIC_SILENT, emit, on_exit)?;
+    let (backend, feed) = launch(task, Box::new(load), MIC_SILENT, emit, on_exit)?;
     Ok((Box::new(backend), feed))
 }
 
 fn launch(
+    task: String,
     load: Load,
     silent: Duration,
     emit: impl Fn(String) + Send + 'static,
@@ -146,6 +148,7 @@ fn launch(
     })?;
     let feed = shared.feed();
     let backend = Backend {
+        task,
         shared,
         news,
         load: Some(load),
@@ -170,6 +173,8 @@ fn tell(news: &Receiver<News>, shared: &Shared, emit: &impl Fn(String)) {
 }
 
 struct Backend {
+    /// The one that the person agreed to.
+    task: String,
     shared: Shared,
     news: SyncSender<News>,
     /// Until the switch.
@@ -193,10 +198,12 @@ impl Backend {
     }
 
     fn start(&mut self, load: Load) {
-        // The one that the person agreed to. The next one may begin while the models are loading.
-        let Some(task) = self.shared.worker().and_then(|worker| worker.task()) else {
+        // The next one may begin before the switch arrives, or while the models are loading.
+        let now = self.shared.worker().and_then(|worker| worker.task());
+        if now.as_ref() != Some(&self.task) {
             return self.over(OFF);
-        };
+        }
+        let task = self.task.clone();
         let (frames, sound) = sync_channel(FRAMES);
         let (shared, news, silent) = (self.shared.clone(), self.news.clone(), self.silent);
         let listen = move || {
@@ -484,7 +491,7 @@ mod tests {
             let on_exit = move || {
                 exited.fetch_add(1, Ordering::AcqRel);
             };
-            let (backend, feed) = launch(Box::new(load), silent, emit, on_exit).unwrap();
+            let (backend, feed) = launch("t1".into(), Box::new(load), silent, emit, on_exit).unwrap();
             view.attach(feed);
             Self {
                 backend: Some(backend),
@@ -691,12 +698,17 @@ mod tests {
             rig.ends(reason, None);
             assert_eq!(stage.loads.load(Ordering::Acquire), 0);
         }
-        let stage = Stage::default();
-        let mut rig = Rig::new(&stage);
-        rig.task.end();
-        rig.send(SWITCH);
-        rig.ends(OFF, None);
-        assert_eq!(stage.loads.load(Ordering::Acquire), 0);
+        for next in [false, true] {
+            let stage = Stage::default();
+            let mut rig = Rig::new(&stage);
+            rig.task.end();
+            if next {
+                rig.task.begin("t2", "another", true, true);
+            }
+            rig.send(SWITCH);
+            rig.ends(OFF, None);
+            assert_eq!(stage.loads.load(Ordering::Acquire), 0);
+        }
     }
 
     #[test]

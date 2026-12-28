@@ -382,21 +382,10 @@ impl Studio for Local {
 
 // --- the worker ----------------------------------------------------------------------------------------------------
 
-/// The worker for one opted-in person that only talks. `bridge` is the packaged bridge folder and `language` the tag
-/// picked in Settings. `emit` and `on_exit` are called only from the worker's own thread, `on_exit` once.
-pub(crate) fn start(
-    provider: Provider,
-    bridge: PathBuf,
-    language: Option<String>,
-    emit: impl Fn(String) + Send + Sync + 'static,
-    on_exit: impl FnOnce() + Send + 'static,
-) -> io::Result<Box<dyn AgentBackend>> {
-    let (backend, _) = open(provider, bridge, language, Shares::default(), emit, on_exit)?;
-    Ok(backend)
-}
-
-/// The same for one that may control a task, with what `bar::shares` read of the person's choices. The feed is for the
-/// worker that runs tasks (`TaskControl::attach`), and stays good for as long as this worker lives.
+/// The worker for one opted-in person. `bridge` is the packaged bridge folder, `language` the tag picked in Settings and
+/// `shares` what `bar::shares` read of the person's choices. `emit` and `on_exit` are called only from the worker's own
+/// thread, `on_exit` once. The feed is for the worker that runs tasks (`TaskControl::attach`), and stays good for as long
+/// as this worker lives.
 pub(crate) fn open(
     provider: Provider,
     bridge: PathBuf,

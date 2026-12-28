@@ -33,6 +33,8 @@ struct Bench {
     talks: mpsc::Receiver<Talk>,
     /// What tasks tell the conversation. Only one that controls them has it.
     heard: mpsc::Receiver<TaskNote>,
+    /// What the conversation says of itself: a request of its own can still arrive.
+    ready: Arc<AtomicBool>,
 }
 
 fn launch(args: &[&str]) -> Invocation {
@@ -62,6 +64,8 @@ fn bench(controls_tasks: bool) -> Bench {
     let (opened, talks) = mpsc::channel();
     let (ear, heard) = mpsc::sync_channel(32);
     let opened = Mutex::new(opened);
+    let ready = Arc::new(AtomicBool::new(true));
+    let says = ready.clone();
     agent.voice.open = Box::new(move |provider, config, emit, exit| {
         assert_eq!(provider, Provider::OpenAi);
         assert!(config.env.is_empty());
@@ -79,7 +83,7 @@ fn bench(controls_tasks: bool) -> Bench {
         let ear = ear.clone();
         let feed = VoiceFeed {
             send: Arc::new(move |note| ear.try_send(note).is_ok()),
-            ready: Arc::new(AtomicBool::new(true)),
+            ready: says.clone(),
             answers: false,
             words: true,
         };
@@ -95,6 +99,7 @@ fn bench(controls_tasks: bool) -> Bench {
         events,
         talks,
         heard,
+        ready,
     }
 }
 

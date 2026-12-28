@@ -273,12 +273,10 @@ pub struct Agent {
     tracker: Arc<Mutex<TaskTracker>>,
     running: Arc<Mutex<Option<Running>>>,
     pub(crate) duplex: Arc<crate::voice::duplex::Duplex>,
+    /// Cloud voice, or pause words without it. A task worker has nothing to
+    /// do with the microphone.
     #[cfg(all(windows, feature = "native-runtime"))]
     voice: voice_slot::Slot,
-    /// Set while the microphone listens for a running task's own pause words,
-    /// the only time a task worker has anything to do with it.
-    #[cfg(all(windows, feature = "native-runtime"))]
-    pause_words: Arc<AtomicBool>,
     /// Which bridge process is the current one; lines and exits from a replaced one are ignored.
     generation: Arc<AtomicU64>,
     /// Set when the bridge must be replaced once the task it is running is over.
@@ -303,8 +301,6 @@ impl Agent {
             duplex: Arc::default(),
             #[cfg(all(windows, feature = "native-runtime"))]
             voice: voice_slot::Slot::default(),
-            #[cfg(all(windows, feature = "native-runtime"))]
-            pause_words: Arc::default(),
             generation: Arc::new(AtomicU64::new(0)),
             stale: AtomicBool::new(false),
             exit_hook: Arc::new(Mutex::new(None)),
@@ -1051,9 +1047,9 @@ impl Agent {
         } else {
             self.duplex.stop()
         };
-        // A conversation has its own slot. Only pause words end with the task.
+        // A conversation has its own slot and goes on with the next worker.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let lost = !opening && self.pause_words.swap(false, Ordering::SeqCst) && self.duplex.stop();
+        let (_, lost) = (opening, false);
         if lost {
             (self.sink)(VOICE_LOST.to_owned());
         }
@@ -1130,8 +1126,13 @@ impl Agent {
         let mine = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let current = self.generation.clone();
         let (sink, tracker) = (self.sink.clone(), self.tracker.clone());
+        // The microphone writes to the bridge that opened it. Without the
+        // bridge only the voice slot has one.
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let running = Arc::downgrade(&self.running);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let generation = current.clone();
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let write: crate::voice::duplex::SendLine = Arc::new(move |line| {
             if let Some(running) = running.upgrade() {
                 let mut slot = running.lock().unwrap();
@@ -1142,20 +1143,18 @@ impl Agent {
                 }
             }
         });
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee(false));
+        let tee = self.voice.tee(false);
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
-                #[cfg(all(windows, feature = "native-runtime"))]
-                let listens = pause_words.load(Ordering::SeqCst);
                 #[cfg(not(all(windows, feature = "native-runtime")))]
-                let listens = true;
-                if listens && duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
+                if duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
                     return;
                 }
                 #[cfg(all(windows, feature = "native-runtime"))]
-                if !listens && voice_slot::is_audio(&line) {
+                if voice_slot::is_audio(&line) {
                     return; // Neither the conversation's microphone nor its speaker.
                 }
                 {
@@ -1173,19 +1172,17 @@ impl Agent {
         let (sink, tracker, flag) = (self.sink.clone(), self.tracker.clone(), alive.clone());
         let current = self.generation.clone();
         let hook = self.exit_hook.clone();
+        #[cfg(not(all(windows, feature = "native-runtime")))]
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee(false));
+        let tee = self.voice.tee(false);
         let on_exit = move || {
             flag.store(false, Ordering::SeqCst);
             if current.load(Ordering::SeqCst) != mine {
                 return;
             }
-            #[cfg(all(windows, feature = "native-runtime"))]
-            let listens = pause_words.swap(false, Ordering::SeqCst);
             #[cfg(not(all(windows, feature = "native-runtime")))]
-            let listens = true;
-            if listens && duplex.stop() {
+            if duplex.stop() {
                 sink(VOICE_LOST.to_owned());
             }
             let failure = {

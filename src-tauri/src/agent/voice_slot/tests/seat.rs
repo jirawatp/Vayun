@@ -204,6 +204,24 @@ fn a_conversation_that_still_connects_is_not_ended_by_a_task() {
     assert_eq!(bench.next()["on"], true);
 }
 
+// Its worker stays until the next switch. That alone says nothing of who asked.
+#[test]
+fn a_request_counts_as_spoken_only_while_a_conversation_could_have_said_it() {
+    let bench = bench(true);
+    assert!(!bench.agent.voiced());
+    bench.ready.store(false, Ordering::SeqCst);
+    bench.agent.duplex.request();
+    bench.agent.send(ON);
+    let talk = bench.talks.try_recv().unwrap();
+    assert!(bench.agent.voiced(), "it connects");
+    bench.ready.store(true, Ordering::SeqCst);
+    bench.agent.send(OFF);
+    (talk.emit)(VOICE_OFF.to_owned());
+    assert!(bench.agent.voiced(), "a request may be on its way");
+    bench.ready.store(false, Ordering::SeqCst);
+    assert!(bench.agent.voice.is_up() && !bench.agent.voiced());
+}
+
 #[test]
 fn a_handoff_runs_beside_a_voice_that_can_stop_it_and_waits_for_one_that_cannot() {
     use crate::native_agent::{HANDOFF_PLAN, TEXT_HANDOFF};

@@ -1,7 +1,6 @@
 //! The speech files of this app, checked before the pinned runtime in `native/speech` reads them. Each detector and
 //! recognizer is created, used and freed on the one thread that owns it.
-use super::ear::{Commands, PauseWords, Silero};
-use super::Recognizer;
+use super::ear::{Commands, Silero};
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -168,10 +167,6 @@ pub(super) fn commands(bridge: &Path) -> Option<Commands> {
     Some(Commands(sherpa::Spotter::new(&bridge.join(API), &files.folder)?))
 }
 
-pub(super) fn open(bridge: &Path) -> Option<Box<dyn Recognizer>> {
-    Some(Box::new(PauseWords::new(silero(bridge)?, commands(bridge)?)))
-}
-
 /// Seconds since 1970 and since this computer started, as every writer of
 /// the spending file counts them.
 pub(super) fn clock() -> budget::Clock {
@@ -196,7 +191,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         for bridge in [folder.path(), Path::new("relative")] {
             assert!(!vad_ready(bridge) && !models_ready(bridge));
-            assert!(silero(bridge).is_none() && commands(bridge).is_none() && open(bridge).is_none());
+            assert!(silero(bridge).is_none() && commands(bridge).is_none());
         }
     }
 

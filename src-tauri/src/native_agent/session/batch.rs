@@ -98,10 +98,6 @@ impl<F: Fn(String)> Engine<F> {
 
     pub(super) fn bar_plans(&self, task: &Task) -> bool {
         let authorized = if self.visual_handoff {
-            #[cfg(all(windows, feature = "native-runtime"))]
-            if self.voice.active() {
-                return false;
-            }
             self.local_bar.is_none()
                 && self.captures.is_none()
                 && !self.dry_handoff

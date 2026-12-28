@@ -312,8 +312,6 @@ pub(super) struct Engine<F> {
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
     #[cfg(all(windows, feature = "native-runtime"))]
-    pub(super) voice: crate::native_voice::Session,
-    #[cfg(all(windows, feature = "native-runtime"))]
     policy: Option<super::policy::Session>,
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
@@ -392,8 +390,6 @@ impl<F: Fn(String)> Engine<F> {
             #[cfg(test)]
             eyes: None,
             captures: None,
-            #[cfg(all(windows, feature = "native-runtime"))]
-            voice: Default::default(),
             #[cfg(all(windows, feature = "native-runtime"))]
             policy: super::policy_image::from_environment(&invocation).ok(),
             local_bar: None,
@@ -626,7 +622,6 @@ impl<F: Fn(String)> Engine<F> {
             && self.captures.is_none()
             && self.cloud.is_none()
             && self.policy.is_none()
-            && !self.voice.active()
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -981,63 +976,8 @@ impl<F: Fn(String)> Engine<F> {
         true
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
-    pub(super) fn retire_voice(&mut self) {
-        if self.private || self.task.as_ref().is_none_or(|task| task.paused) {
-            self.voice.close(&self.emit);
-        }
-    }
-
-    #[cfg(all(windows, feature = "native-runtime"))]
-    fn handle_voice(&mut self, msg: &Value, cancelled: &Arc<AtomicBool>) -> bool {
-        use crate::native_voice::{Context, Outcome};
-        if !self.voice.active() && msg["type"] != "set_live_voice" {
-            // Ignore a late wake or device frame from a retired listener.
-            return msg.is_null() || matches!(msg["type"].as_str(), Some("voice_pcm" | "voice_device_failed"));
-        }
-        let consent = self.local_bar.is_some()
-            && !self.fake
-            && self.cloud.is_none()
-            && !self.dry_handoff
-            && !self.scoped_drive
-            && !self.background_read
-            && !self.background_planner()
-            && !self.private_bar()
-            && !self.classic
-            && std::env::var_os("VAYUN_LOCAL_PAUSE").is_some_and(|v| v == "1");
-        let context = Context {
-            consent,
-            private: self.private,
-            task: self
-                .task
-                .as_ref()
-                .filter(|task| {
-                    !task.paused
-                        && (self.voice.active() || task.waiting.is_some())
-                        && matches!(task.route, Route::Model(_))
-                })
-                .map(|task| task.id.as_str()),
-        };
-        match self
-            .voice
-            .handle(msg, &self.invocation.cwd, context, cancelled, &self.emit)
-        {
-            Outcome::Unrelated => false,
-            Outcome::Consumed => true,
-            Outcome::Hold => {
-                if let Some(mut task) = self.task.take() {
-                    if task.paused || self.pause_for_review(&mut task, "Voice interruption. Review before resuming.") {
-                        self.task = Some(task);
-                    }
-                }
-                true
-            }
-        }
-    }
-
     pub(super) fn accept(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
-        // A device frame or a wake of the listener decides nothing.
-        let adrift = self.adrift() && msg["dir"] == "command" && msg["type"] != "voice_pcm";
+        let adrift = self.adrift() && msg["dir"] == "command";
         if hold::wake(&msg) {
             self.control(cancelled);
         } else {
@@ -1057,10 +997,6 @@ impl<F: Fn(String)> Engine<F> {
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.task.as_ref().is_some_and(Task::locating) {
             self.locator_command(&msg, cancelled);
-            return;
-        }
-        #[cfg(all(windows, feature = "native-runtime"))]
-        if self.handle_voice(&msg, cancelled) {
             return;
         }
         let kind = msg["type"].as_str().unwrap_or("");
