@@ -318,7 +318,7 @@ fn demo_drive_base(
 }
 
 /// WebView dictation supplies text to the bar. Only the control routes below
-/// may use this profile. It is never saved, used for cloud planning, or passed
+/// and the bar's own planners may use this profile. It is never saved or passed
 /// to an interpreter. Preserve the existing route for a live voice session.
 fn local_dictation(settings: &Settings) -> bool {
     cfg!(all(windows, feature = "native-drive"))

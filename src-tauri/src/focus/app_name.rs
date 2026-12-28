@@ -3,7 +3,7 @@
 //! the names of saved app notes. It is never sent, logged or kept.
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HWND},
-    Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+    Storage::FileSystem::{GetDriveTypeW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
     System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
     UI::WindowsAndMessaging::GetWindowThreadProcessId,
 };
@@ -44,18 +44,35 @@ fn of_file(path: &str) -> Option<String> {
     if stem.eq_ignore_ascii_case("ApplicationFrameHost") {
         return None;
     }
-    // Opening a file on a share could wait for the network. Its name is enough.
-    let described = if path.starts_with(r"\\") {
-        None
-    } else {
-        description(path)
-    };
+    // Opening a file on a share or a mapped drive could wait for the network. Its name is enough.
+    let described = if on_this_pc(path) { description(path) } else { None };
     let name = described.as_deref().map(str::trim).filter(|name| usable(name));
     name.or_else(|| usable(stem).then_some(stem)).map(str::to_owned)
 }
 
+/// Only a path with a letter of a drive that is part of this PC. Windows answers this without opening the drive.
+fn on_this_pc(path: &str) -> bool {
+    let [letter, b':', b'\\', ..] = path.as_bytes() else {
+        return false;
+    };
+    let root = [u16::from(*letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` ends with a zero and outlives the call.
+    in_this_pc(unsafe { GetDriveTypeW(root.as_ptr()) })
+}
+
+/// A removable, fixed or RAM drive. 4 is a network drive, and 5 a disc that may have to spin up first.
+fn in_this_pc(kind: u32) -> bool {
+    matches!(kind, 2 | 3 | 6)
+}
+
+/// The rules for a name in a request with notes. Another name there would refuse the whole request.
 fn usable(name: &str) -> bool {
-    !name.is_empty() && name.len() <= MAX_NAME && !name.chars().any(char::is_control)
+    name.len() <= MAX_NAME
+        && name.trim() == name
+        && crate::native_agent::preview_goal(name)
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
 
 fn description(path: &str) -> Option<String> {
@@ -122,9 +139,40 @@ mod tests {
     }
 
     #[test]
+    fn only_a_program_on_a_drive_of_this_pc_is_opened_for_its_description() {
+        assert!(on_this_pc(&image(std::process::id()).unwrap()));
+        for elsewhere in [
+            "",
+            "C:",
+            "C:relative.exe",
+            r"\\absent\share\a.exe",
+            r"\\?\C:\a.exe",
+            r"é:\a.exe",
+        ] {
+            assert!(!on_this_pc(elsewhere), "{elsewhere}");
+        }
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5, 6, 7].map(in_this_pc),
+            [false, false, true, true, false, false, true, false]
+        );
+    }
+
+    /// Core sends the name with the notes, where a name that breaks their rules would refuse the whole request.
+    #[test]
     fn a_name_that_cannot_be_an_app_note_is_no_name() {
-        for name in ["", "line\nbreak", &"x".repeat(MAX_NAME + 1)] {
-            assert!(!usable(name));
+        for name in [
+            "",
+            " ",
+            " Sample",
+            "Sample ",
+            "line\nbreak",
+            "a\u{2028}b",
+            &"x".repeat(MAX_NAME + 1),
+        ] {
+            assert!(!usable(name), "{name:?}");
+            let request = serde_json::json!({"dir":"command","type":"start","task":"t","mode":"act","text":"Go on",
+                "notes":{"Mail":["One"]},"front_app":name});
+            assert!(crate::native_agent::app_notes::select_local(&request).is_err());
         }
         assert!(usable("สมุดบันทึก"));
     }

@@ -633,7 +633,9 @@ active. The caption-only path is limited to Dry run or Guide. The
 opt-in. To submit a completed transcript there, both the selected and
 requested modes must be Act. Each route can handle a follow-up on the
 same task and worker after explicit mode selection. The saved microphone
-setting never changes. With MCP off, an eligible profile can skip the
+setting never changes. The bar's workers for a hosted or custom model take such a
+transcript in Act, Guide and Dry run under the same rules. MCP tasks still need the
+microphone off. With MCP off, an eligible profile can skip the
 Python preload for its own mode.
 
 ### Local Dry run on Windows

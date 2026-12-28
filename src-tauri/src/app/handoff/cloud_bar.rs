@@ -11,6 +11,9 @@ pub(super) fn select(
     fake: bool,
     live: bool,
 ) -> Option<Invocation> {
+    // Words dictated in the WebView are in the bar as text, and the person submits them there. The worker gets no
+    // microphone, and its own question comes before they go anywhere.
+    let settings = &super::super::foreground_profile(settings.clone(), || live);
     if fake
         || live
         || !settings.pause_on_input
@@ -102,6 +105,65 @@ mod tests {
             let mut request = start();
             request["mode"] = json!(mode.name());
             assert!(choose(&profile, &request).is_none());
+        }
+    }
+
+    #[test]
+    fn dictated_text_is_a_typed_request_but_no_other_microphone_setting_is() {
+        use crate::settings::VoiceSource;
+        for (saved, mode) in MODES {
+            let typed = Settings {
+                mode: saved,
+                ..settings("openai/chosen-model")
+            };
+            let dictated = Settings {
+                mic_on: true,
+                voice_source: Some(VoiceSource::Dictation),
+                ..typed.clone()
+            };
+            let mut request = start();
+            request["mode"] = json!(mode.name());
+            let worker = choose(&dictated, &request).unwrap();
+            assert_eq!(Some(&worker), choose(&typed, &request).as_ref());
+            assert!(!worker.args.iter().any(|arg| arg == "--restricted"));
+            // A live voice session has its own route to a task.
+            assert!(select(Path::new(""), &dictated, &request, None, false, true).is_none());
+            for altered in [
+                Settings {
+                    voice_source: None,
+                    ..dictated.clone()
+                },
+                Settings {
+                    voice_source: Some(VoiceSource::OpenAi),
+                    ..dictated.clone()
+                },
+                Settings {
+                    voice_on: Some(true),
+                    ..dictated.clone()
+                },
+                Settings {
+                    voice_approvals: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    early_start: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    private_mode: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    background_input: true,
+                    ..dictated.clone()
+                },
+                Settings {
+                    pause_on_input: false,
+                    ..dictated.clone()
+                },
+            ] {
+                assert!(choose(&altered, &request).is_none());
+            }
         }
     }
 

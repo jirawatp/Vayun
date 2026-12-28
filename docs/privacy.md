@@ -228,6 +228,9 @@ have been billed. When a request fails, Vayun shows one of its own sentences,
 never the provider's text. The time a question waits for you does not count
 toward the task's 15 minutes.
 
+With **Dictation** as the voice, words you dictate into the bar and submit are
+the text of such a request, after the same question. This worker gets no audio.
+
 The key is read after you approve and goes only in a header to the provider's
 fixed address below. An answer that contains the key anywhere is dropped, and a
 task that contains it is not sent. A key shorter than eight characters, such as
@@ -688,7 +691,8 @@ task. This feature adds no file on disk.
 On Windows, a request typed in the bar can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar),
 with a local, hosted or custom task model. They are the notes of an app that the
 request names and of the app that was in front of the bar. To find the latter,
-Vayun reads the description or file name of that window's program on this PC. It
+Vayun reads the description or file name of that window's program on this PC, if
+there is a note to send. A program on a network drive gives only its file name. Vayun
 uses this only to choose the notes, and sends, logs and keeps none of it. The
 question says how many notes go with each request, and to which provider and
 model. Only the selected notes go in the model's
