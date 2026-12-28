@@ -47,7 +47,6 @@ use windows_sys::Win32::{
 
 /// The one argument of the driver process.
 pub(crate) const DRIVER: &str = "--desktop-driver";
-const STREAM: &str = "--desktop-stream";
 
 const REFUSED: i32 = 2;
 const FAILED: i32 = 1;
@@ -63,7 +62,7 @@ pub fn run() -> Option<i32> {
     if mode == DRIVER {
         return Some(if rest.is_empty() { drive() } else { REFUSED });
     }
-    (mode == STREAM).then(|| stream::run(&rest))
+    (mode == stream::MODE).then(|| stream::run(&rest))
 }
 
 fn drive() -> i32 {
@@ -133,7 +132,7 @@ fn end_soon() {
 /// Takes both standard pipes away from the rest of the program, so that no
 /// stray print can end up between two replies. Anything but a pipe is refused:
 /// this mode is not for a console.
-fn pipes() -> Option<(File, File)> {
+pub(super) fn pipes() -> Option<(File, File)> {
     let take = |which: STD_HANDLE| {
         // SAFETY: plain values. The copy is owned unless the call failed. The
         // original is closed once, after nobody can find it any more.
@@ -156,7 +155,7 @@ fn pipes() -> Option<(File, File)> {
 
 /// Without this Windows would report scaled coordinates, and a click would
 /// land somewhere else. Must run before the first window call.
-fn physical_pixels() -> bool {
+pub(super) fn physical_pixels() -> bool {
     // SAFETY: plain values. The answer of the first call is not enough: it also
     // fails when the process already is what we want. Both per-monitor modes
     // have the same coordinates. Wine 9 only knows the older one.
@@ -167,15 +166,15 @@ fn physical_pixels() -> bool {
 }
 
 /// The app that started us.
-struct Parent(OwnedHandle);
+pub(super) struct Parent(OwnedHandle);
 
 /// The app ended before we could look.
-struct Gone;
+pub(super) struct Gone;
 
 impl Parent {
     /// `None` when Windows does not say. Then only the pipe and the app's job
     /// object end this process, as before.
-    fn find() -> std::result::Result<Option<Self>, Gone> {
+    pub(super) fn find() -> std::result::Result<Option<Self>, Gone> {
         // SAFETY: a plain call. The snapshot is owned unless it failed.
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
@@ -226,7 +225,7 @@ impl Parent {
     }
 
     /// Returns only when the process has ended.
-    fn wait(&self) {
+    pub(super) fn wait(&self) {
         // SAFETY: an owned handle.
         while unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
             std::thread::sleep(Duration::from_secs(1));

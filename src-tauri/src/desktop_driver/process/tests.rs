@@ -2,7 +2,7 @@
 //! second process, also through the client's own code. It can play a window
 //! too: a small one off the screen that is never activated.
 use super::*;
-use crate::desktop_driver::wire;
+use crate::desktop_driver::{stream::win32::tests as painted, wire};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -36,6 +36,10 @@ extern "C" fn early() {
     let code = match std::env::args().nth(1).as_deref() {
         Some(WINDOW) => window(),
         Some(PARENT) => parent(),
+        Some(painted::PAINTED) => {
+            let rest: Vec<_> = std::env::args_os().skip(2).collect();
+            Some(painted::painted(&rest))
+        }
         _ => run(),
     };
     if let Some(code) = code {
@@ -140,6 +144,7 @@ pub(crate) struct TestWindow {
     copy: Option<PathBuf>,
     /// The program's name as the driver shows it.
     pub(crate) app: String,
+    hwnd: u32,
 }
 
 impl TestWindow {
@@ -176,9 +181,15 @@ impl TestWindow {
             answers,
             app: exe.file_stem().unwrap().to_str().unwrap().to_owned(),
             copy: copied.then_some(exe),
+            hwnd: 0,
         };
         window.tell(verb, title);
         window
+    }
+
+    /// The window it used last.
+    pub(crate) fn hwnd(&self) -> u32 {
+        self.hwnd
     }
 
     /// `title` changes the title, `reopen` replaces the window by another one
@@ -189,7 +200,7 @@ impl TestWindow {
         writeln!(input, "{verb} {title}").unwrap();
         let mut answer = String::new();
         self.answers.read_line(&mut answer).unwrap();
-        assert!(answer.trim().parse::<isize>().is_ok());
+        self.hwnd = answer.trim().parse().unwrap();
     }
 }
 
@@ -314,5 +325,5 @@ fn a_start_by_hand_or_with_another_argument_does_nothing() {
     assert_eq!(start(&[DRIVER, "x"], Stdio::piped(), Stdio::piped()), refused);
     assert_eq!(start(&[DRIVER], Stdio::null(), Stdio::piped()), refused);
     assert_eq!(start(&[DRIVER], Stdio::piped(), Stdio::null()), refused);
-    assert_eq!(start(&[STREAM], Stdio::piped(), Stdio::piped()), refused);
+    assert_eq!(start(&[stream::MODE], Stdio::piped(), Stdio::piped()), refused);
 }

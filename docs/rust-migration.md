@@ -1206,17 +1206,22 @@ read of a named foreground window. Its deadline is three seconds.
 It does not continuously record the desktop.
 
 The separate [OSSS v2 decoder](../src-tauri/src/native_agent/desktop/region.rs)
-is built for tests only. It reads the Windows helper layout from synthetic
-memory, with a 32 MiB limit per frame and a 128 MiB mapping limit. It can
-recycle one owned buffer between pulls in the same approved read.
+reads the shared memory of the region stream, with a 32 MiB limit per frame
+and a 128 MiB mapping limit. It can recycle one owned buffer between pulls in
+the same approved read. The [Rust writer](../src-tauri/src/desktop_driver/stream/)
+of the same layout is another mode of the app's own program,
+`--desktop-stream`. Nothing starts it yet: the area mode of `watch_and_click`
+will. While the window is moved, hidden or closed to captures, it publishes
+black pixels and says that the window left. The reader refuses those.
 The [64-bit Windows adapter](../src-tauri/src/native_agent/desktop/region/windows.rs)
 checks the helper handshake and reads a pinned read-only mapping.
 Synthetic tests use a real Windows file mapping without starting a helper.
+Others start the writer as a second process that paints its own frames.
 A display region can include other windows. It cannot replace the
 window-only capture authorized by the bar.
 [Measurements and remaining checks](../qa/windows-runtime/region-reader.md)
 cover the copy and validation costs. Python and the C# helper still own
-production region streaming.
+production region streaming until the area mode moves.
 
 Other targets have [Swift and a C shim for macOS](../bridge/native/screen-stream/)
 and [C for Linux X11](../bridge/native/screen-stream-linux/).

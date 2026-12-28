@@ -505,10 +505,12 @@ mod frame_bench;
 mod protocol;
 #[cfg(test)]
 pub(crate) use protocol::read_capture;
-// The region reader remains isolated until the window guard and mapping
-// lifetime can be verified together. Production keeps its approved reads.
-#[cfg(test)]
-mod region;
+// Both sides of the region stream use it. The driver's stream mode writes what
+// this reads. `watch_and_click` keeps its approved window reads until its area
+// mode is built on the reader.
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg_attr(not(test), allow(dead_code, reason = "the reading half waits for the area mode"))]
+pub(crate) mod region;
 #[cfg(any(windows, test))]
 mod stream;
 #[cfg(any(windows, test))]

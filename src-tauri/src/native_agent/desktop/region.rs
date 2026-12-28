@@ -1,5 +1,6 @@
-//! Windows OSSS v2 region frames (ScreenStream.cs, H and Slots). Only the
-//! exact tracked window at physical pixel scale. No mapping or capture here.
+//! Windows OSSS v2 region frames, written by `desktop_driver::stream` or by
+//! ScreenStream.cs (H and Slots). Only the exact tracked window at physical
+//! pixel scale. No mapping or capture here.
 //! The owner must separately enforce consent, cancellation, helper lifetime,
 //! window ownership, focus and occlusion. WinOnScreen alone cannot prove them.
 
@@ -7,13 +8,14 @@
 // Windows supports the adapter's aligned, read-only sequence loads.
 #[cfg(all(windows, feature = "native-drive", target_pointer_width = "64"))]
 #[path = "region/windows.rs"]
-pub(super) mod windows;
+pub(crate) mod windows;
 
-const PAGE: usize = 16_384;
-const TABLE: usize = 512;
-const META: usize = 96;
-const LATEST: usize = 96;
-const WINDOW: usize = 128;
+// Also used by the writer.
+pub(crate) const PAGE: usize = 16_384;
+pub(crate) const TABLE: usize = 512;
+pub(crate) const META: usize = 96;
+pub(crate) const LATEST: usize = 96;
+pub(crate) const WINDOW: usize = 128;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 const MAX_MAPPING: usize = 128 * 1024 * 1024;
 const MAX_AGE_NS: u64 = 250_000_000;
@@ -23,7 +25,7 @@ const DELIVERY_NS: u64 = 16_666_667; // area_stream.py rounds arrival back one f
 /// Copy into owned storage. A live adapter must never borrow the producer's
 /// mutable pages as a Rust slice. Keep one mapping pinned, check every range,
 /// and return failure on a short copy, lost producer or revoked access.
-pub(super) trait Mapping {
+pub(crate) trait Mapping {
     fn byte_len(&self) -> usize;
     fn copy(&mut self, offset: usize, out: &mut [u8]) -> bool;
     /// Append exactly one copy to an empty, preallocated buffer.
@@ -34,8 +36,8 @@ pub(super) trait Mapping {
 }
 
 /// From the owned helper process and approved target, never the shared header.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Target {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Target {
     pub helper_pid: u32,
     pub hwnd: u32,
     pub x: i32,
@@ -46,13 +48,13 @@ pub(super) struct Target {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct After {
+pub(crate) struct After {
     pub sequence: u64,
     /// Strict lower bound in QPC nanoseconds, including any intervening input.
     pub time_ns: u64,
 }
 
-pub(super) struct Frame {
+pub(crate) struct Frame {
     target: Target,
     pub sequence: u64,
     pub captured_ns: u64,
@@ -60,7 +62,7 @@ pub(super) struct Frame {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Error {
+pub(crate) enum Error {
     Unavailable,
     Layout,
     TargetChanged,
@@ -92,8 +94,9 @@ impl Target {
             .all(|(i, v)| wide(bytes, at + i * 8) == v.to_bits())
     }
 
-    /// Derive all offsets independently of what the producer advertises.
-    fn bounds(&self) -> Result<(usize, usize, usize), Error> {
+    /// Derive all offsets independently of what the producer advertises: the
+    /// bytes of one frame, from one slot to the next, and of the whole mapping.
+    pub(crate) fn bounds(&self) -> Result<(usize, usize, usize), Error> {
         if self.helper_pid == 0
             || self.hwnd == 0
             || !(2..=8).contains(&self.slots)
@@ -150,7 +153,7 @@ impl Target {
 /// One attempt, one bounded owned pixel buffer, no retry loop. A newer
 /// publication during the copy invalidates this attempt. Callers must use a
 /// bounded deadline and recheck permissions before another attempt.
-pub(super) fn latest(
+pub(crate) fn latest(
     map: &mut impl Mapping,
     target: Target,
     after: After,

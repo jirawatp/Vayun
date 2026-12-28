@@ -3,7 +3,7 @@
 // (https://github.com/openJiuwen-ai/computer-use, commit a42ba925ad758566959737faf4af3d5f4f3e957c,
 // os_adapter/windows/Workers/Capture/Program.cs). Licensed under the Apache License, Version 2.0. See LICENSE.
 //! Windows.Graphics.Capture and the little Direct3D it needs, for pictures of
-//! one window. Every type undoes itself when it is
+//! one window and for the region stream. Every type undoes itself when it is
 //! dropped. The calls have no time limit of their own.
 //!
 //! The capture border stays: it tells the person that the screen is being
@@ -33,6 +33,7 @@ use windows::{
                 Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
                 IDXGIDevice, DXGI_ERROR_WAS_STILL_DRAWING,
             },
+            Gdi::HMONITOR,
         },
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -70,6 +71,11 @@ fn interop() -> Result<IGraphicsCaptureItemInterop> {
 pub(super) fn window_item(window: Hwnd) -> Result<GraphicsCaptureItem> {
     // SAFETY: Windows checks the window number. The result is owned.
     unsafe { interop()?.CreateForWindow(HWND(window.raw())) }
+}
+
+pub(super) fn display_item(display: HMONITOR) -> Result<GraphicsCaptureItem> {
+    // SAFETY: Windows checks the display number. The result is owned.
+    unsafe { interop()?.CreateForMonitor(display) }
 }
 
 /// Width and height. `None` when a side is not positive.
@@ -211,6 +217,12 @@ pub(super) struct Frame(Direct3D11CaptureFrame);
 impl Frame {
     pub(super) fn size(&self) -> Result<Option<[u32; 2]>> {
         Ok(sides(self.0.ContentSize()?))
+    }
+
+    /// When the compositor made it, in nanoseconds of the performance counter.
+    pub(super) fn time_ns(&self) -> Result<u64> {
+        let ticks = u64::try_from(self.0.SystemRelativeTime()?.Duration).unwrap_or(0);
+        Ok(ticks.saturating_mul(100))
     }
 }
 

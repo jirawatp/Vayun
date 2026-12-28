@@ -13,6 +13,8 @@ mod dry_handoff_bench;
 pub(crate) use desktop::process_name;
 #[cfg(test)]
 pub(crate) use desktop::read_capture;
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+pub(crate) use desktop::region;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
