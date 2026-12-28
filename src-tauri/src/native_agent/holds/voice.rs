@@ -30,7 +30,7 @@ pub(crate) enum TaskNote {
     Steered { task: String, text: String, taken: bool },
     /// The Resume button ended a hold.
     Resumed { task: String },
-    /// A summary only after `done`.
+    /// A summary only after `done`, and an empty one if it may not leave.
     Ended { task: String, done: Option<String> },
     /// Agent itself refused a change, before any worker saw it.
     NotTaken { task: String },

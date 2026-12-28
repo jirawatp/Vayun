@@ -29,6 +29,7 @@ fn app(saved: Settings, vars: Vars) -> App {
                 command,
                 pending,
                 fake: false,
+                voiced: false,
                 var: &|name| {
                     vars.iter()
                         .find(|(key, _)| *key == name)
@@ -302,6 +303,7 @@ fn pick_worker(app: &App, mode: &str) -> Invocation {
         command: &start(mode, false),
         pending: None,
         fake: false,
+        voiced: false,
         var: &|_| None,
     })
     .unwrap()

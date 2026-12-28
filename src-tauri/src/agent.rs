@@ -67,6 +67,7 @@ enum Revoke {
 }
 
 /// These planners work for another program, which may not end a conversation.
+/// Only one that cannot control their task is in the way.
 fn silent_handoff(worker: &Worker) -> Option<&'static str> {
     if worker.checked_handoff() || worker.background_handoff() {
         Some("Stop voice before requesting a visual handoff.")
@@ -516,7 +517,7 @@ impl Agent {
         let replacing = idle && self.stale.swap(false, Ordering::SeqCst);
         // Replacing a stale worker clears pending voice state. It must
         // not make a Drive or Dry request during voice startup look silent.
-        let was_live = replacing && self.duplex.requested_or_active();
+        let was_live = replacing && self.deaf_voice();
         if replacing {
             self.replace(opening);
         }
@@ -528,7 +529,7 @@ impl Agent {
                     && ["early", "background", "steer"]
                         .iter()
                         .all(|key| command.get(*key).is_none_or(|v| v == false));
-                let live = was_live || self.duplex.requested_or_active();
+                let live = was_live || self.deaf_voice();
                 select(DriveCall { plain, live }).map(Worker::Drive)
             }),
             "start" | "follow_up" if route && !remote && command["dir"] == "command" => {
@@ -1024,13 +1025,15 @@ impl Agent {
             (self.sink)(VOICE_LOST.to_owned());
         }
         self.stale.store(false, Ordering::SeqCst);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.voice.seat.lock().unwrap().no_worker();
         *self.running.lock().unwrap() = None;
     }
 
     /// What the Agent itself says of a task goes where the worker's lines go.
     fn report(&self, event: String) {
         #[cfg(all(windows, feature = "native-runtime"))]
-        self.voice.tee()(&event);
+        self.voice.tee(true)(&event);
         (self.sink)(event);
     }
 
@@ -1062,6 +1065,23 @@ impl Agent {
         }
     }
 
+    /// Voice that is on or starting and cannot hear "stop" for a task.
+    fn deaf_voice(&self) -> bool {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if self.voice.controls_tasks() {
+            return false;
+        }
+        self.duplex.requested_or_active()
+    }
+
+    /// The conversation gets the worker before the worker gets its first line,
+    /// so no task can begin unseen.
+    fn seated(&self, backend: crate::native_agent::Backend) -> Box<dyn AgentBackend> {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        self.voice.seat.lock().unwrap().worker(backend.control());
+        Box::new(backend)
+    }
+
     fn spawn(&self, worker: Worker, process: impl FnOnce() -> Invocation) -> std::io::Result<Running> {
         let fallback;
         let invocation = match &worker {
@@ -1091,7 +1111,7 @@ impl Agent {
         });
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee());
+        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee(false));
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
                 #[cfg(all(windows, feature = "native-runtime"))]
@@ -1122,7 +1142,7 @@ impl Agent {
         let hook = self.exit_hook.clone();
         let duplex = self.duplex.clone();
         #[cfg(all(windows, feature = "native-runtime"))]
-        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee());
+        let (pause_words, tee) = (self.pause_words.clone(), self.voice.tee(false));
         let on_exit = move || {
             flag.store(false, Ordering::SeqCst);
             if current.load(Ordering::SeqCst) != mine {
@@ -1163,24 +1183,24 @@ impl Agent {
             // No other origin can use this marker, and none falls back.
             if !worker.text_handoff()
                 || !crate::native_agent::text_handoff_profile(&plain)
-                || self.duplex.requested_or_active()
+                || self.deaf_voice()
             {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
-            Box::new(crate::native_agent::Backend::start_text_handoff(
+            self.seated(crate::native_agent::Backend::start_text_handoff(
                 invocation, on_line, on_exit,
             )?)
         } else if crate::native_agent::handoff_plan_requested(invocation)
             || crate::native_agent::background_drive::handoff(&plain)
         {
-            if !(worker.checked_handoff() || worker.background_handoff()) || self.duplex.requested_or_active() {
+            if !(worker.checked_handoff() || worker.background_handoff()) || self.deaf_voice() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
             }
-            Box::new(crate::native_agent::Backend::start_visual_handoff(
+            self.seated(crate::native_agent::Backend::start_visual_handoff(
                 invocation, on_line, on_exit,
             )?)
         } else if worker.dry_handoff() {
-            Box::new(crate::native_agent::Backend::start_dry_handoff(
+            self.seated(crate::native_agent::Backend::start_dry_handoff(
                 invocation, on_line, on_exit,
             )?)
         } else if crate::native_agent::selected(invocation) {
@@ -1194,7 +1214,7 @@ impl Agent {
             } else {
                 None
             };
-            Box::new(crate::native_agent::Backend::start_scoped(
+            self.seated(crate::native_agent::Backend::start_scoped(
                 invocation,
                 on_line,
                 on_exit,
@@ -1473,7 +1493,7 @@ mod handoff_tests {
             assert!(provider == bar::Provider::OpenAi && picked.args == config.args);
             let (tx, rx) = mpsc::sync_channel(3);
             opened.lock().unwrap().send(rx).unwrap();
-            Ok(voice_slot::Opened { backend: Box::new(Mailbox(tx)), controls_tasks: false, listener: None })
+            Ok(voice_slot::Opened { backend: Box::new(Mailbox(tx)), controls_tasks: false, feed: None })
         });
         agent.send(on);
         agent.duplex.request();

@@ -22,6 +22,8 @@ pub(crate) struct Ask<'a> {
     pub(crate) pending: Option<&'a str>,
     /// The launcher asked for the scripted Demo.
     pub(crate) fake: bool,
+    /// A conversation that may start tasks is on, so the words may be spoken.
+    pub(crate) voiced: bool,
     pub(crate) var: &'a dyn Fn(&str) -> Option<OsString>,
 }
 
@@ -236,17 +238,22 @@ pub(crate) fn bar(ask: &Ask<'_>) -> Route {
     ask.accept(launch, ask.unfit(why::CLOUD_MODEL))
 }
 
+/// The words may have been dictated or said to a conversation. Such a request
+/// may not use the locator, so it is checked as dictation even if it was typed.
+fn perhaps_spoken(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
+    let mut settings = quiet(ask.saved, mode);
+    if ask.saved.mic_on || ask.voiced {
+        settings.mic_on = true;
+        settings.voice_source = Some(VoiceSource::Dictation);
+    }
+    settings
+}
+
 /// Text or pictures for a model on this computer. The provider was chosen
 /// before, so this never decides where a request goes.
 fn on_this_pc(ask: &Ask<'_>, mode: OverlayMode) -> Route {
     ask.local_model()?;
-    let mut settings = quiet(ask.saved, mode);
-    if ask.saved.mic_on {
-        // The words may have been dictated. Such a request may not use the
-        // locator, so it is checked as dictation even if it was typed.
-        settings.mic_on = true;
-        settings.voice_source = Some(VoiceSource::Dictation);
-    }
+    let settings = perhaps_spoken(ask, mode);
     let name = match mode {
         OverlayMode::Act => "act",
         OverlayMode::Guide => "guide",

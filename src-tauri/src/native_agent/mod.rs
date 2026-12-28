@@ -550,7 +550,7 @@ impl Backend {
     }
 
     /// For a voice worker of this task worker, never for a remote client.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
     pub(crate) fn control(&self) -> holds::TaskControl {
         holds::TaskControl::new(self.token.clone())
     }
