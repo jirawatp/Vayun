@@ -27,6 +27,11 @@
 - [ขั้นตอนแพ็กแอป](docs/rust-migration.md#isolated-native-windows-development-package)
   รองรับ `-NativeRuntime` จากสองสคริปต์หลัก ตรวจเวอร์ชันและเอกสารลิขสิทธิ์ร่วมกัน
   ดู [ผลตรวจรอบ 11](qa/windows-runtime/migration-11.md)
+- สร้างแพ็กเกจ QA จาก `eeece8a8` ใน `build/native-runtime-11`
+  ตรวจ 17 ไฟล์ ไม่พบตัวแปลหรือสคริปต์ Python ผ่านตัวตรวจ Rust 7 ข้อ
+  สร้างไฟล์ setup รุ่น QA ที่ `build/native-runtime-11-work/installer-target`
+  สำหรับ VM สะอาดเท่านั้น ยังไม่ได้รันแอปหรือตัวติดตั้งนี้
+  แฮชไฟล์ release เดิมทั้ง 6 ไฟล์ตรงกับก่อนบิลด์
 - **Phase 1 ยังไม่จบ** ต้องย้าย Agent และเครื่องมือหลายขั้นที่เหลือ เช่น
   watch-and-click งานต่อเนื่องและโปรไฟล์ที่ยังไม่มีตัวขับ Rust
   รวมทั้งเสียงและผู้ให้บริการที่เหลือก่อนถอด bridge จากตัวติดตั้งปกติ

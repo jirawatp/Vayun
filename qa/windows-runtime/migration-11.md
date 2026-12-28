@@ -77,14 +77,58 @@ the local manifest and two speech DLL digests under `build/native-deps-01`.
 The generated output included 278 Rust entries and two npm entries. The
 new Realtime entry was present. The two jobs peaked at 68.9 MiB and 139.3 MiB.
 
+## Native Windows build
+
+The cached build ran under a separate guarded PowerShell process. It used
+the existing frontend, launcher, native libraries and screen stream, plus
+eight verified Windows dependencies from `native-deps-01`. It recompiled
+the current desktop and Realtime code offline with a single Cargo worker.
+The six original release files were fingerprinted outside the packaging
+script and compared after it restored its own backups. All six matched.
+The installed app was left running throughout.
+
+```powershell
+& ./scripts/build-windows-native-runtime.ps1 -Name native-runtime-11 -DepsName native-deps-01 -UseReleaseCache
+& ./scripts/build-windows-native-runtime.ps1 -Name native-runtime-11 -DepsName native-deps-01 -AuditOnly
+$env:VAYUN_TEST_NATIVE_RUNTIME = 'native-runtime-11'
+cargo test --locked --offline --manifest-path native/phase-check/Cargo.toml --target-dir build/phase-check --config profile.test.package.vayun-phase-check.codegen-units=16 --test runtime -- --test-threads=1 --include-ignored
+```
+
+The stage and audit both reported 17 files. These include the desktop
+binary, 16 resources and no Python runtime, extension or Python scripts.
+The build job peaked at 1,798.3 MiB. The separate Rust inventory run
+passed all seven tests including `check_finished_package` at 16.3 MiB.
+The initial six-test result above is a subset of those seven tests.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| Windows desktop | `DDD5B61E65D8D37A43CC0789796E4D06FB8C8827F7A9549E65083D1A4B30E5D3` |
+| Licence notices | `F6DE5219F4DBBAE95E6D5138CE4C212FC4673E868CC2B7D92F0400CDEE6EC89B` |
+| QA installer | `7C773E518E933FA47FB8A5531C6EAEFB5382B009B2CADA48B28CE6B5EA4A8227` |
+
+### Installer qualification
+
+The QA bundle was made from the same stage, without starting the staged
+application or the setup executable. The NSIS toolchain was already cached.
+
+```powershell
+& ./scripts/build-exe.ps1 -NativeRuntime -Name native-runtime-11 -DepsName native-deps-01 -FromStage
+```
+
+The bundle job verified all 17 staged files again, checked the installer
+manifest, clean-machine hook, version and QA identity and wrote one x64
+setup file (11,752,517 bytes, product version 0.3.0). Peak job commit was
+251.2 MiB. An independent readback confirmed its hash and all six prior
+release checksums. No binary is committed. This is an isolated test build
+of [eeece8a8](https://github.com/jirawatp/Vayun/commit/eeece8a87c0adce539e88169740183793ea70f05).
+
 ## Boundaries
 
-The staged application and setup file were not built or installed. The
-checked-out Windows development build has its own isolated package route.
-This does not remove the compatibility worker from the normal installer.
-The complete inventory check needs a new stage and both receipts. A clean
-Windows VM, live desktop input, full model weights, audio endpoints, external
-provider credentials and installed-client behaviour remain unverified.
+The separate native package was built and audited, never launched or
+installed. The ordinary installer still includes the compatibility worker.
+A clean Windows VM, loaded-module and child-process checks, live desktop
+input, full model weights, audio endpoints, external provider credentials
+and installed-client behaviour remain unverified.
 Cloud Handoff stays experimental and was not called.
 
 The repository-wide `scripts/test.sh` was not run. Its frontend type check

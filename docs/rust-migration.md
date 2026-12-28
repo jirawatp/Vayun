@@ -91,7 +91,9 @@ needed. A fresh stage can be audited with `-AuditOnly` using the same
 name and dependency selection. The independent
 [Rust audit](../native/phase-check/README.md#offline-windows-package-checks)
 also checks the closed inventory. Archived package 07 predates the
-new receipt.
+new receipt. [Package 11](../qa/windows-runtime/migration-11.md#native-windows-build)
+passed the full inventory check and produced an isolated QA installer.
+It still needs live qualification in a clean VM.
 
 For clean Windows VM qualification, the [separate installer entry point](../scripts/build-windows-native-installer.ps1)
 takes the same stage and optional dependency name. Its default is to
