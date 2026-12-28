@@ -48,6 +48,9 @@ pub(super) struct State {
     pub(super) windows: HashMap<Hwnd, FakeWindow>,
     /// Top-level windows from front to back.
     pub(super) order: Vec<Hwnd>,
+    /// Answers about the window above another one that hold once: a window
+    /// moved between two questions.
+    pub(super) crossing: Vec<(Hwnd, Hwnd)>,
     pub(super) front: Option<Hwnd>,
     pub(super) guis: HashMap<u32, Gui>,
     /// These threads do not say anything about their queue.
@@ -109,6 +112,7 @@ impl Fake {
         let state = State {
             windows: HashMap::new(),
             order: Vec::new(),
+            crossing: Vec::new(),
             front: None,
             guis: HashMap::new(),
             silent: HashSet::new(),
@@ -317,7 +321,10 @@ impl Win32 for Fake {
         }
     }
     fn above(&self, window: Hwnd) -> Option<Hwnd> {
-        let state = self.state();
+        let mut state = self.state();
+        if let Some(nth) = state.crossing.iter().position(|(below, _)| *below == window) {
+            return Some(state.crossing.remove(nth).1);
+        }
         let place = state.order.iter().position(|other| *other == window)?;
         place.checked_sub(1).map(|place| state.order[place])
     }

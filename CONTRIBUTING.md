@@ -57,7 +57,8 @@ see [Windows setup .exe](docs/building.md#windows-setup-exe).
 On Windows, run `bridge\.venv\Scripts\python.exe scripts/test_windows.py` to run the non-live
 suites serially. The Windows job limits the runner and all its child processes together to 10% of
 CPU time, 1,920 MiB of committed memory and 32 processes at below-normal priority. It aborts if
-Windows cannot apply the limits. Append `ui`, `rust`, `bridge` or `scripts` to run one suite.
+Windows cannot apply the limits. Append `ui`, `rust`, `rust-native`, `bridge` or `scripts` to run
+one suite. `rust-native` tests the build that ships on Windows.
 The runner checks memory before each command and every five seconds. It stops the job after 15 minutes
 per command, below 2 GiB of available RAM, below 3 GiB of commit headroom or at 85% system commit.
 Inspect the [local diagnostic counters](docs/privacy.md#windows-test-runner) if a suite stops early.
@@ -104,6 +105,10 @@ commit, on Ubuntu (see that folder's README.md).
 there. In PowerShell 7, run one test with `pwsh -NoProfile -File scripts/tests/test_windows_artifact.ps1`. Most of them
 also run on Linux. The job runs the tests of the standard build a second time in Windows PowerShell 5.1, because
 `build-exe.ps1` has to work there too.
+
+`windows-desktop` is a workflow of its own. It runs the Windows driver's tests with real windows, input and pictures on
+the desktop of a hosted runner ([what it covers](qa/windows-runtime/rust-driver.md#the-hosted-check)). Those tests skip
+themselves on your computer. Do not set the variable that switches them on.
 
 A pull request runs only the jobs that read a file it changes; a push to `main` runs all of them. The list is in
 `scripts/ci_jobs.py`. When a job starts to read another file or folder, add it there. A file the list does not name

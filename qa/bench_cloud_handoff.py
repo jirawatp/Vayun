@@ -200,7 +200,8 @@ def main():
     bridge = exe.parent / "bridge"
     require(exe.is_file() and exe.name.lower() == "vayun.exe" and mcp.is_file()
             and mcp.name.lower() in {"vayun.exe", "vayun-mcp.exe"}, "Expected reviewed release binaries")
-    require((bridge / "runtime/python.exe").is_file() and not (bridge / ".venv").exists(),
+    # Only the reference has a Python runtime. The native package has none to compare with.
+    require((args.expect == "rust" or (bridge / "runtime/python.exe").is_file()) and not (bridge / ".venv").exists(),
             "Expected a packaged runtime for the controlled comparison")
     require(args.out.suffix.lower() == ".json" and args.out.parent.is_dir() and not args.out.exists(),
             "Choose an unused JSON report path")

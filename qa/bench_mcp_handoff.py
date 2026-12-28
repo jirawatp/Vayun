@@ -64,6 +64,18 @@ def _family(roots, processes, created):
     return known.intersection(processes)
 
 
+def _roles(pids, processes, kinds):
+    """Count each kind. The native build is its own driver: a vayun.exe that a vayun.exe started."""
+    app = "native_adapter"
+    counts = dict.fromkeys(("driver", "capture_helper", "session_helper", app), 0)
+    for pid in pids:
+        parent = processes[pid][0]
+        kind = "driver" if kinds[pid] == app and parent in pids and kinds[parent] == app else kinds[pid]
+        if kind in counts:
+            counts[kind] += 1
+    return counts
+
+
 def sample(roots, *, driver_counts=False):
     """Aggregate just these launchers and descendants. Do not retain process names."""
     api = ct.WinDLL("kernel32", use_last_error=True)
@@ -125,8 +137,7 @@ def sample(roots, *, driver_counts=False):
             totals["read_bytes"] += io[3]
             totals["write_bytes"] += io[4]
     if driver_counts:
-        for key in ("driver", "capture_helper", "session_helper", "native_adapter"):
-            totals[key] = sum(kinds[pid] == key for pid in pids)
+        totals.update(_roles(pids, processes, kinds))
     totals["python"] = sum(kinds[pid] == "python" for pid in pids)
     totals["console"] = sum(kinds[pid] == "console" for pid in pids)
     return totals, identities
