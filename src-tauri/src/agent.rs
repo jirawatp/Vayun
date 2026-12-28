@@ -167,18 +167,29 @@ fn without_saved_context(line: &str) -> Option<String> {
     Some(command.to_string())
 }
 
-/// A request that is not early may say so. The bridge runs it as any other,
-/// and the workers here take no key they do not know.
+/// A request without its `early`, and whether it is one: the first words of a
+/// sentence. The worker is chosen for it as for any other. A request that is
+/// not early may say so, and the workers here take no key they do not know.
 #[cfg(all(windows, feature = "native-runtime"))]
-fn without_early(line: &str) -> Option<String> {
+fn without_early(line: &str) -> Option<(String, bool)> {
     if !line.contains("early") {
         return None;
     }
     let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
-    if !matches!(command["type"].as_str(), Some("start" | "drive" | "follow_up")) || command["early"] != false {
-        return None;
-    }
+    let early = match command["type"].as_str()? {
+        "start" | "drive" | "follow_up" if command["early"] == false => false,
+        "start" | "follow_up" if command["early"] == true && command["steer"] != true => true,
+        _ => return None,
+    };
     command.as_object_mut()?.remove("early");
+    Some((command.to_string(), early))
+}
+
+/// The same request again as its worker gets it.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn with_early(line: &str) -> Option<String> {
+    let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
+    command.as_object_mut()?.insert("early".into(), true.into());
     Some(command.to_string())
 }
 
@@ -391,9 +402,9 @@ impl Agent {
 
     fn dispatch(&self, line: &str, remote: bool) {
         #[cfg(all(windows, feature = "native-runtime"))]
-        let whole = without_early(line);
+        let plain = without_early(line);
         #[cfg(all(windows, feature = "native-runtime"))]
-        let line = whole.as_deref().unwrap_or(line);
+        let (line, early) = plain.as_ref().map_or((line, false), |(plain, early)| (plain.as_str(), *early));
         let command = serde_json::from_str::<serde_json::Value>(line).unwrap_or_default();
         let kind = command["type"].as_str().unwrap_or("");
         let mut admission = self.admission.lock().unwrap();
@@ -522,12 +533,15 @@ impl Agent {
         if kind == "set_live_voice" || kind.starts_with("voice_") {
             return self.voice_command(admission, &command, line, remote, idle);
         }
-        // Nobody here heard a sentence begin, so its first words are not run.
+        // Only a conversation can say how the sentence ends. Without one its
+        // first words are not run.
         #[cfg(all(windows, feature = "native-runtime"))]
-        if starts && command["early"] == true {
-            self.tracker.lock().unwrap().sent(line);
-            drop(admission);
-            return self.withdraw();
+        if (starts && command["early"] == true) || (early && idle && (remote || !self.voice.hears_sentences())) {
+            return self.take_back(admission, line);
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if early && !idle {
+            return; // The task that runs is no part of it, so it must not end with it.
         }
         // Closing an overlay can send voice-off before anything has run. Reply
         // exactly as an uninitialized voice session would, without starting one.
@@ -603,6 +617,8 @@ impl Agent {
         let unavailable = match &picked {
             // Nothing else runs a new task here. No worker or conversation is
             // touched, and the request goes nowhere.
+            // The whole sentence gets the reason.
+            Some(Err(_)) if early => return self.take_back(admission, line),
             Some(Err(reason)) if starts => return self.refuse(admission, &command, reason),
             Some(Err(reason)) => Some(*reason),
             _ => None,
@@ -764,9 +780,17 @@ impl Agent {
                 _ if remote => self.handoff.is_some(),
                 _ => self.overlay.is_some(),
             };
+            if selects && early {
+                return self.take_back(admission, line);
+            }
             if selects {
                 return self.refuse(admission, &command, unavailable.unwrap_or(NOT_CONTINUED));
             }
+        }
+        // A script has nothing to get ready.
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if early && !matches!(worker, Worker::UiLocal(_)) {
+            return self.take_back(admission, line);
         }
         #[cfg(all(windows, feature = "native-runtime"))]
         if matches!(floor, voice_slot::Floor::End) {
@@ -840,6 +864,20 @@ impl Agent {
         } else if !idle && kind == "follow_up" && command["steer"] == true {
             isolated = running.as_ref().and_then(|active| active.worker.change(line));
             isolated.as_deref().unwrap_or(line)
+        } else {
+            line
+        };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let first;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let line = if early {
+            first = with_early(line);
+            // Never half a sentence as a whole request.
+            let Some(first) = first.as_deref() else {
+                drop(running);
+                return self.take_back(admission, line);
+            };
+            first
         } else {
             line
         };
@@ -1084,6 +1122,16 @@ impl Agent {
                 .to_string(),
             );
         }
+    }
+
+    /// Ends a request on the first words of a sentence, which nobody took. The
+    /// overlay goes back to its prompt, and voice sends the whole of it later.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn take_back(&self, mut admission: std::sync::MutexGuard<'_, Admission>, line: &str) {
+        admission.pending_mode = None;
+        self.tracker.lock().unwrap().sent(line);
+        drop(admission);
+        self.withdraw();
     }
 
     fn fail(&self, reason: &str) {

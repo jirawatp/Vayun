@@ -132,6 +132,16 @@ impl Slot {
         self.seat.lock().unwrap().controls_tasks
     }
 
+    /// Whether a conversation sits here that says how a sentence ends. Pause
+    /// words hear none, and one that is ending may not live to its end.
+    pub(super) fn hears_sentences(&self) -> bool {
+        if self.is_local() {
+            return false;
+        }
+        let seat = self.seat.lock().unwrap();
+        seat.controls_tasks && !seat.parting && seat.hears_requests()
+    }
+
     /// Whether pause words listen, or are about to.
     fn is_local(&self) -> bool {
         self.running

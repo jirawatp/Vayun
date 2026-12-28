@@ -10,7 +10,8 @@ use crate::native_agent::{
 };
 
 /// Changes of one task. Each needs an answer of its own.
-const CHANGES: u8 = 8;
+pub(super) const CHANGES: u8 = 8;
+pub(super) const NOT_APPLIED: &str = "Change not applied. Resume the original task or stop to start again.";
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -83,7 +84,7 @@ fn instruction<'a>(tag: Option<&str>, msg: &'a Value) -> Option<&'a str> {
 impl<F: Fn(String)> Engine<F> {
     // Every task with a planner. Its app, mode and permissions stay as they
     // are, and the changed words go nowhere before the person agrees.
-    fn takes_changes(&self) -> bool {
+    pub(super) fn takes_changes(&self) -> bool {
         !self.fake
             && !self.private
             && !self.classic
@@ -122,20 +123,32 @@ impl<F: Fn(String)> Engine<F> {
         self.takes_changes() && task.planning() && task.changes.count < CHANGES
     }
 
-    fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
-        if !self.steerable(task) || task.id != msg["task"].as_str()? {
-            return None;
-        }
-        let selected = self.consume_notes(&mut msg).ok()?;
+    /// The words of a change in its exact shape, without notes.
+    pub(super) fn instructs<'a>(&self, msg: &'a Value) -> Option<&'a str> {
         // A request of an MCP client has no reply language of its own.
         let tag = match &self.local_bar {
             Some(_) => reply::language(&self.invocation)?.tag(),
             None => None,
         };
-        let text = instruction(tag, &msg)?;
-        if self.scrubber.text(text) != text {
+        instruction(tag, msg)
+    }
+
+    /// The words of a change that may be added, with the notes for them.
+    fn checked<'a>(&self, msg: &'a mut Value) -> Option<(&'a str, Option<Box<Value>>)> {
+        let selected = self.consume_notes(msg).ok()?;
+        let text = self.instructs(msg)?;
+        (self.scrubber.text(text) == text).then_some((text, selected))
+    }
+
+    pub(super) fn is_change(&self, msg: &Value) -> bool {
+        self.checked(&mut msg.clone()).is_some()
+    }
+
+    pub(super) fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
+        if !self.steerable(task) || task.id != msg["task"].as_str()? {
             return None;
         }
+        let (text, selected) = self.checked(&mut msg)?;
         let (goal, recap) = match &mut task.route {
             Route::PlannerConsent(goal, recap) => (goal, recap.as_deref()),
             Route::Model(planner) => planner.editable()?,
@@ -165,10 +178,7 @@ impl<F: Fn(String)> Engine<F> {
         let taken = !interrupted(cancelled) && self.amend(task, msg).is_some();
         if !taken {
             self.steered(task, &words, false);
-            return self.pause_for_review(
-                task,
-                "Change not applied. Resume the original task or stop to start again.",
-            );
+            return self.pause_for_review(task, NOT_APPLIED);
         }
         self.clear(task, "not_run", INTERRUPTED);
         // The list was for the task as it was.

@@ -344,6 +344,13 @@ desktop agent still uses its own model and sharing settings.
   before you have finished, the task ends (`stopped` with `"withdrawn": true`): the panel is open, Cloud voice goes on
   listening, and the history has a record only if the task had taken a step. The Stop button and its shortcut still turn
   Cloud voice off. Speech too faint to start a task starts none early either.
+- In the Windows build without Python the first three words only get the task ready. The bar says "Thinking", and an Act
+  task starts the program that reads and clicks, which looks at no window yet. Until you have finished, the task's model
+  gets no word, no window is read and no question opens. Then the whole sentence is the request, and the bar shows it
+  beside the first question. What you type meanwhile is a change of it. A pause keeps the sentence, and Stop ends the
+  task. A sentence that was no request, voice going off, or a change to another mode, to Background or to Private mode
+  ends it without a question or a step. A task with nothing to get ready, such as `/locate`, starts when the sentence is
+  over. The setting counts the next time Cloud voice is turned on, and never with Qwen Omni as the task model.
 - OpenRouter (`voice_provider` `openrouter`): `OPENROUTER_API_KEY`, the same extra, model, rules and prices as GPT Realtime.
   OpenRouter relays the session (`/api/alpha/realtime`) and refuses to transcribe it, so each sentence also goes to its
   transcription endpoint with `gpt-4o-mini-transcribe`. Every sentence waits for that text at most 3 s after its reply ended;

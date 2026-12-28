@@ -22,6 +22,8 @@ pub(super) enum Deferred {
     Ask(Prompt),
     Step(Value),
     Script,
+    /// The rest of the sentence that began the task.
+    Sentence(Box<sentence::Sentence>),
 }
 
 // How often in a row a model may look again after a step that did not run.
@@ -229,8 +231,9 @@ impl<F: Fn(String)> Engine<F> {
         // fresh read. A request under way was cut and counted before this.
         self.rest_walk(task);
         if !waits {
+            let sentence = task.keep_sentence();
             self.clear(task, "not_run", INTERRUPTED);
-            task.deferred = question.map(|prompt| Box::new(Deferred::Ask(prompt)));
+            task.deferred = sentence.or_else(|| question.map(|prompt| Box::new(Deferred::Ask(prompt))));
         }
         task.paused = true;
         task.hold();
@@ -578,6 +581,7 @@ impl<F: Fn(String)> Engine<F> {
             }
             Some(Deferred::Step(msg)) => self.step(task, &msg, cancelled),
             Some(Deferred::Script) => self.script(task, cancelled),
+            Some(Deferred::Sentence(sentence)) => self.sentence_ends(task, sentence, cancelled),
         }
     }
 

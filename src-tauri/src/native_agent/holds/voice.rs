@@ -5,6 +5,12 @@ use super::*;
 
 /// How long a task that just began waits for voice. A "stop" may be on its way.
 const GATE_WAIT: Duration = Duration::from_secs(2);
+/// How long a task waits for the end of the sentence that began it: 30 s for
+/// the longest sentence, 8 s for what the voice model makes of it, and
+/// `HANDED_WAIT`. Voice itself takes the task back long before.
+const SENTENCE_WAIT: Duration = Duration::from_secs(41);
+/// How long the bar may take to pass the whole sentence on.
+const HANDED_WAIT: Duration = Duration::from_secs(3);
 /// The longest step title a conversation is told, in characters.
 const TITLE: usize = 300;
 
@@ -94,11 +100,20 @@ pub(super) struct Line {
 struct OfTask {
     /// When the task stops waiting for voice.
     gate: Option<Instant>,
+    /// Only while the task waits for the end of the sentence that began it.
+    sentence: Option<Sentence>,
     /// Its words and pictures may leave it: no Private mode and no single app.
     leaves: bool,
     steerable: bool,
     progress: Option<(usize, String)>,
     shot: Option<Arc<Shot>>,
+}
+
+/// The sentence is still being said, or voice said what the whole of it is and
+/// the bar has yet to pass that on.
+enum Sentence {
+    Said,
+    Whole(String),
 }
 
 impl Line {
@@ -167,6 +182,13 @@ impl State {
         self.line.task.gate = None;
         std::mem::take(&mut self.arbiter.gated)
     }
+
+    // Half a sentence starts nothing. The task ends as if it never began.
+    fn take_back(&mut self) {
+        self.arbiter.stop();
+        self.withdrawn = true;
+        self.line.task.gate = None;
+    }
 }
 
 /// The engine's side.
@@ -189,6 +211,39 @@ impl Controls {
         state.line.task.gate = Some(Instant::now() + wait);
     }
 
+    /// A task begins on the first words of a sentence. It stays at its gate
+    /// until the bar passes on the whole of it, whatever else voice says.
+    /// False: nobody listens, so nobody would tell it how the sentence ends.
+    pub(in crate::native_agent) fn begin_sentence(&self, task: &str, words: &str) -> bool {
+        let mut state = self.state();
+        if state.line.muted || state.line.listening().is_none() {
+            return false;
+        }
+        state.turn_to(Some(task));
+        let (task, request) = (task.to_owned(), words.to_owned());
+        if !state.line.tell(|| TaskNote::Begun { task, request }) {
+            return false;
+        }
+        state.arbiter.gated = true;
+        state.line.task.leaves = true;
+        state.line.task.steerable = true;
+        state.line.task.sentence = Some(Sentence::Said);
+        state.line.task.gate = Some(Instant::now() + SENTENCE_WAIT);
+        true
+    }
+
+    /// Whether this text of the bar is the sentence that voice handed over.
+    pub(in crate::native_agent) fn is_whole(&self, text: &str) -> bool {
+        matches!(&self.state().line.task.sentence, Some(Sentence::Whole(words)) if words == text.trim())
+    }
+
+    /// The whole sentence is here. The task may begin with it.
+    pub(in crate::native_agent) fn sentence_over(&self) {
+        let mut state = self.state();
+        state.line.task.sentence = None;
+        state.open_gate();
+    }
+
     /// The task began, and voice has not said yet whether it may go on.
     pub(in crate::native_agent) fn gated(&self) -> bool {
         self.state().arbiter.gated
@@ -201,10 +256,18 @@ impl Controls {
 
     /// Voice did not answer in time. What it did not say may have been "stop",
     /// so the task is paused for the person and never starts by itself. False
-    /// also when the person paused or stopped it meanwhile.
+    /// also when the person paused or stopped it meanwhile, and for half a
+    /// sentence, which is no task to go on with.
     pub(in crate::native_agent) fn gate_over(&self, now: Instant) -> bool {
         let mut state = self.state();
-        if state.line.task.gate.is_none_or(|end| now < end) || !state.open_gate() {
+        if state.line.task.gate.is_none_or(|end| now < end) {
+            return false;
+        }
+        if state.line.task.sentence.is_some() {
+            state.take_back();
+            return false;
+        }
+        if !state.open_gate() {
             return false;
         }
         state.arbiter.pause(Holder::Button, false, now)
@@ -296,10 +359,32 @@ impl TaskControl {
         }
     }
 
-    /// The task may go on from "thinking". False: it did not wait for voice.
+    /// The task may go on from "thinking". False: it did not wait for voice,
+    /// or it waits for the end of a sentence.
     pub(crate) fn open_gate(&self) -> bool {
         self.apply(false, |state, task| {
-            state.open_gate().then_some(Request::Follow { task })
+            let opens = state.line.task.sentence.is_none() && state.open_gate();
+            opens.then_some(Request::Follow { task })
+        })
+    }
+
+    /// The task waits for the end of the sentence that began it.
+    pub(crate) fn hears(&self) -> bool {
+        self.view(|state| Some(matches!(state.line.task.sentence, Some(Sentence::Said)))) == Some(true)
+    }
+
+    /// The sentence is over, and this is the whole of it. The bar passes it on
+    /// at once. False: no sentence is waited for.
+    pub(crate) fn whole(&self, words: &str) -> bool {
+        self.apply(false, |state, task| {
+            let waits = !state.arbiter.stopped && matches!(state.line.task.sentence, Some(Sentence::Said));
+            let words = words.trim();
+            if !waits || words.is_empty() {
+                return None;
+            }
+            state.line.task.sentence = Some(Sentence::Whole(words.to_owned()));
+            state.line.task.gate = Some(Instant::now() + HANDED_WAIT);
+            Some(Request::Follow { task })
         })
     }
 
@@ -319,14 +404,20 @@ impl TaskControl {
     /// The conversation is over. `clean`: it said all it had to say, so a task
     /// that waits for it goes on, and a pause stays as it is. Otherwise the
     /// person decides with the button. So they do for a hold of speaking, which
-    /// nobody is left to end.
+    /// nobody is left to end. A task that began on a sentence ends with it. If
+    /// voice handed over the whole of it, the task is the bar's.
     pub(crate) fn let_go(&self, clean: bool) {
         let mut feed = None;
         // One step: the next conversation, and its task, may come right after.
         self.controls.change(|state, task| {
             feed = self.leave(state);
             feed.as_ref()?;
-            let gated = state.open_gate();
+            let sentence = state.line.task.sentence.as_ref();
+            if matches!(sentence, Some(Sentence::Said)) && !state.arbiter.stopped {
+                state.take_back();
+                return Some((true, Request::Follow { task }));
+            }
+            let gated = sentence.is_none() && state.open_gate();
             let speaking = state.arbiter.hold.is_some_and(|hold| hold.by == Holder::VoiceSoft);
             let taken = (speaking || (!clean && gated && state.arbiter.hold.is_none()))
                 && state.arbiter.pause(Holder::Button, false, Instant::now());
@@ -425,6 +516,22 @@ impl Fixture {
     pub(crate) fn begin(&self, task: &str, request: &str, leaves: bool, steerable: bool) {
         self.controls.begin(task, request, leaves, steerable);
         self.follow(Some(task), None, false, false);
+    }
+
+    /// It begins on the first words of a sentence.
+    pub(crate) fn begin_sentence(&self, task: &str, words: &str) -> bool {
+        let begun = self.controls.begin_sentence(task, words);
+        self.follow(begun.then_some(task), None, false, false);
+        begun
+    }
+
+    /// The bar passes the whole sentence on. False: these are other words.
+    pub(crate) fn passed_on(&self, words: &str) -> bool {
+        let whole = self.controls.is_whole(words);
+        if whole {
+            self.controls.sentence_over();
+        }
+        whole
     }
 
     /// False while something holds the task or it still waits for voice.

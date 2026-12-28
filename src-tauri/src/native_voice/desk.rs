@@ -332,9 +332,18 @@ impl Hands for Desk {
         if words.is_empty() || words.len() > LONGEST_CHANGE || self.changes.len() >= CHANGES {
             return false;
         }
-        let Some((_, task)) = self.at_work().filter(|(control, _)| control.steerable()) else {
+        let Some((control, task)) = self.at_work().filter(|(control, _)| control.steerable()) else {
             return false;
         };
+        // The end of the sentence that began the task. It is the request, not a change of it.
+        if control.hears() {
+            if !control.whole(words) {
+                return false;
+            }
+            if let Some(known) = self.known.as_mut() {
+                words.clone_into(&mut known.request);
+            }
+        }
         self.changes.push_back((task, words.to_owned()));
         true
     }
@@ -395,6 +404,12 @@ impl Hands for Desk {
         self.shares.idle && self.there().is_none()
     }
 
+    // The task gets ready, and no word goes to its model before `steer` brings the whole sentence. So there is nothing
+    // for `hear` to do: Python hands its model the words as they are said.
+    fn listens(&self) -> bool {
+        self.shares.early
+    }
+
     fn may_start(&self) -> bool {
         self.starts
     }
@@ -411,6 +426,7 @@ mod tests {
         answers: true,
         task: true,
         idle: true,
+        early: false,
     };
 
     /// A desk attached to a real record of a task, as the Agent attaches it.
@@ -616,6 +632,48 @@ mod tests {
         let (mut desk, task, _) = desk_of_a_driven_task();
         assert!(!desk.steer("faster"));
         task.end();
+    }
+
+    #[test]
+    fn only_a_conversation_with_the_setting_lets_a_task_begin_early() {
+        let early = Shares { early: true, ..ALL };
+        for (shares, starts, listens) in [(ALL, true, false), (early, true, true), (early, false, true)] {
+            let desk = Desk::new(Instant::now(), shares, starts);
+            assert_eq!((desk.listens(), desk.may_start()), (listens, starts));
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_sentence_becomes_the_request_and_what_follows_is_a_change() {
+        let (mut desk, task, _) = desk(Shares { early: true, ..ALL });
+        assert!(task.begin_sentence("t1", "open the"));
+        desk.begun("t1".into(), "open the".into());
+        desk.decided("t1", AtStart::Run);
+        assert!(!task.free(), "it waits for the sentence");
+        desk.hear("open the notes and");
+        assert!(
+            !task.passed_on("open the notes and"),
+            "no part of a sentence is passed on"
+        );
+        assert!(desk.steer("open the notes and hurry"));
+        assert!(task.passed_on("open the notes and hurry"));
+        // Its result names the whole request, and the page still says that it took it.
+        assert_eq!(desk.change_refused("t1").as_deref(), Some("open the notes and hurry"));
+        let ended = Over::Task {
+            request: "open the notes and hurry".into(),
+            leaves: true,
+        };
+        assert_eq!(desk.ended("t1", true), ended);
+
+        // Nothing that is no sentence begins it.
+        let (mut desk, task, _) = self::desk(Shares { early: true, ..ALL });
+        assert!(task.begin_sentence("t1", "open the"));
+        desk.begun("t1".into(), "open the".into());
+        desk.decided("t1", AtStart::Run);
+        assert!(!desk.steer("  "));
+        desk.withdraw();
+        assert_eq!(task.stopped("t1"), Some(true));
+        assert!(!desk.steer("open the notes"), "it is over");
     }
 
     fn desk_of_a_driven_task() -> (Desk, Fixture, ()) {
