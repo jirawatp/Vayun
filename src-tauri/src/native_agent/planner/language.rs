@@ -7,7 +7,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 /// Not a language. Every letter is in the Latin alphabet, in English and in Spanish alike.
-pub(super) const LATIN: &str = "Latin";
+pub(crate) const LATIN: &str = "Latin";
 /// Fewer words may be a name, a file, an address or a reply such as "OK".
 const MIN_LATIN_WORDS: usize = 3;
 /// The words of an app's name have 2 to 23 letters.
@@ -133,7 +133,7 @@ fn of_text(text: &str) -> Option<&'static str> {
 }
 
 /// The latest instruction decides. A correction that says nothing keeps the language of the task.
-pub(super) fn of(goal: &str) -> Option<&'static str> {
+pub(crate) fn of(goal: &str) -> Option<&'static str> {
     goal.rsplit(CHANGED).find_map(of_text)
 }
 

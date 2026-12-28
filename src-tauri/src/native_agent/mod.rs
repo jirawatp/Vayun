@@ -38,6 +38,8 @@ pub(crate) mod policy_image;
 pub(crate) mod private_bar;
 pub(crate) mod private_drive;
 pub(crate) mod reply;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use planner::language;
 pub(crate) use planner::{preview_goal, visual_model};
 mod session;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]

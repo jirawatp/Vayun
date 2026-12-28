@@ -9,6 +9,8 @@ pub(crate) mod cloud;
 mod desk;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod text;
 pub mod transport;
 #[cfg(windows)]
 mod windows;

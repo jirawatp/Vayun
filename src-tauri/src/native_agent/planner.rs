@@ -11,7 +11,7 @@ mod guide;
 pub(super) use guide::control as guided_control;
 mod hold;
 pub(super) use hold::Resumed;
-mod language;
+pub(crate) mod language;
 pub(super) mod limits;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod lookup;
