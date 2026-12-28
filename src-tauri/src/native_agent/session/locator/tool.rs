@@ -282,7 +282,7 @@ impl<F: Fn(String)> Engine<F> {
         self.invalidate(task);
         // Two drivers at once would be two owners of the same window.
         if let Some(desktop) = &mut self.desktop {
-            desktop.retire();
+            desktop.step_aside();
         }
         task.steps += 1;
         self.event(task, "step", json!({"title":title,"n":task.steps,"dry":false}));
