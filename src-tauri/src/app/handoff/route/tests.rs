@@ -43,11 +43,15 @@ fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, v
         voiced: false,
         var: &|name| {
             vars.iter()
+                .chain(&[SEARCH_OFF])
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| OsString::from(*value))
         },
     })
 }
+
+/// The search on this PC is on without a variable and adds one argument. It has a test of its own.
+const SEARCH_OFF: (&str, &str) = ("VAYUN_NATIVE_LOCATOR", "0");
 
 /// The arguments without the one for lists, which has a test of its own.
 fn args(route: Route) -> Vec<String> {
@@ -129,7 +133,6 @@ fn idle_voice_settings_and_the_saved_mode_never_change_a_typed_task() {
     }
 }
 
-// The locator takes typed words only. `bar_worker` tells them by the microphone.
 #[test]
 fn a_request_beside_a_conversation_is_checked_as_a_spoken_one() {
     let settings = saved("ollama/qwen3-vl:4b");
@@ -290,14 +293,16 @@ fn a_task_that_does_not_pause_on_input_only_gains_a_marker() {
 }
 
 #[test]
-fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task_in_front() {
+fn a_model_that_sees_pictures_hears_of_the_local_tools_unless_the_launcher_turns_them_off() {
     const ON: (&str, &str) = ("VAYUN_NATIVE_LOCATOR", "1");
     let marked = |args: &[String]| args.last().is_some_and(|arg| arg == locator::PLANNER);
     let live = Settings {
         task_model: TaskModel::QwenOmni,
         ..saved("openai/offline-check")
     };
-    for settings in elsewhere().into_iter().chain([live]) {
+    let here = saved("ollama/qwen3-vl:4b");
+    for settings in elsewhere().into_iter().chain([live, here]) {
+        let local = settings.model.provider == "ollama";
         let act = set_mode("act", false);
         for (command, pending) in [(start("act"), None), (follow_up(), Some(act.as_str()))] {
             let plain = args(pick(bar, &settings, &command, pending, &[]));
@@ -305,22 +310,44 @@ fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task
             assert!(marked(&with) && !marked(&plain));
             with.pop();
             assert_eq!(with, plain, "nothing else changes");
+            let blind = if local {
+                "VAYUN_LOCAL_VISUAL_AGENT"
+            } else {
+                "VAYUN_HOSTED_PICTURES"
+            };
             for vars in [
                 &[("VAYUN_NATIVE_LOCATOR", "0")][..],
+                &[("VAYUN_NATIVE_LOCATOR", "yes")],
                 &[ON, ("VAYUN_LOCATE", "off")],
-                &[ON, ("VAYUN_HOSTED_PICTURES", "0")],
+                &[ON, (blind, "0")],
             ] {
                 assert!(
                     !marked(&args(pick(bar, &settings, &command, pending, vars))),
                     "{vars:?}"
                 );
             }
-            // The words may have been dictated.
+            // No variable is needed, and the words may be spoken, as in the bridge.
+            let ask = |settings: &Settings, voiced| {
+                args(bar(&Ask {
+                    dir: Path::new("app"),
+                    saved: settings,
+                    command: &command,
+                    pending,
+                    fake: false,
+                    voiced,
+                    var: &|_| None,
+                }))
+            };
             let voice = Settings {
                 mic_on: true,
                 ..settings.clone()
             };
-            assert_eq!(args(pick(bar, &voice, &command, pending, &[ON])), plain);
+            let with = args(pick(bar, &settings, &command, pending, &[ON]));
+            assert_eq!(ask(&settings, false), with);
+            if pending.is_none() {
+                assert_eq!(ask(&settings, true), with);
+                assert_eq!(ask(&voice, false), with);
+            }
         }
         for mode in ["guide", "dry"] {
             assert!(!marked(&args(pick(bar, &settings, &start(mode), None, &[ON]))));
@@ -332,8 +359,22 @@ fn a_hosted_model_hears_of_the_local_tools_only_with_the_switch_and_a_typed_task
             private_app: Some("Notes".into()),
             ..settings
         };
-        assert!(!marked(&args(pick(bar, &private, &start("act"), None, &[ON]))));
+        // Kept to the picked app, as every other part of the task.
+        let with = args(pick(bar, &private, &start("act"), None, &[ON]));
+        assert!(marked(&with) && with.iter().any(|arg| arg == "Notes"));
+        assert!(!marked(&args(pick(bar, &private, &start("act"), None, &[]))));
+        for command in [start("guide"), start("dry"), covered()] {
+            assert!(!marked(&args(pick(bar, &private, &command, None, &[ON]))));
+        }
+        assert!(!marked(&args(pick(handoff, &private, &start("act"), None, &[ON]))));
     }
+}
+
+#[test]
+fn classic_never_gets_the_marker_of_the_local_tools() {
+    let on: Vars<'_> = &[("VAYUN_AGENT", "classic"), ("VAYUN_NATIVE_LOCATOR", "1")];
+    let chosen = args(pick(bar, &saved("ollama/qwen3-vl:4b"), &start("act"), None, on));
+    assert!(!chosen.is_empty() && chosen.iter().all(|arg| arg != locator::PLANNER));
 }
 
 #[test]
@@ -1353,8 +1394,12 @@ fn a_picture_search_that_cannot_run_says_so() {
     search["text"] = json!("/locate Notes | Save");
     let sees = saved("ollama/qwen3-vl:4b");
     let reason = |settings: &Settings, vars: Vars<'_>| pick(bar, settings, &search, None, vars).err();
-    // The feature is off without its own variable, whatever the model.
-    assert_eq!(reason(&sees, &[]), Some(why::LOCATE));
+    // It runs without a variable, and the launcher can turn it off.
+    const ON: (&str, &str) = ("VAYUN_NATIVE_LOCATOR", "1");
+    assert_eq!(args(pick(bar, &sees, &search, None, &[ON])), ["--local-visual"]);
+    for off in [&[SEARCH_OFF][..], &[ON, ("VAYUN_LOCATE", "off")]] {
+        assert_eq!(reason(&sees, off), Some(why::LOCATE));
+    }
     for settings in [
         saved("demo/scripted"),
         Settings {
@@ -1367,7 +1412,7 @@ fn a_picture_search_that_cannot_run_says_so() {
             ..sees.clone()
         },
     ] {
-        assert_eq!(reason(&settings, &[]), Some(why::LOCATE));
+        assert_eq!(reason(&settings, &[ON]), Some(why::LOCATE));
     }
     for (name, value, expected) in [
         ("VAYUN_AGENT", "classic", why::CLASSIC),

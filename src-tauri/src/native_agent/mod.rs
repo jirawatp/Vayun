@@ -15,12 +15,12 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
-#[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use desktop::{check_integrity, process_name};
 #[cfg(test)]
 pub(crate) use desktop::read_capture;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) use desktop::region;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) use desktop::{check_integrity, process_name};
 #[cfg(all(test, windows, feature = "native-runtime"))]
 pub(crate) mod fake_model;
 pub(crate) mod hosted;
@@ -280,6 +280,15 @@ pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
     std::borrow::Cow::Owned(plain)
 }
 
+/// The profile of a worker without the marker for its local tools, which says nothing about its model.
+pub(crate) fn without_tools(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
+    let mut plain = profile(launch);
+    if plain.args.last().is_some_and(|arg| arg == hosted::TOOLS) {
+        plain.to_mut().args.pop();
+    }
+    plain
+}
+
 /// The same worker with lists of controls, if it is one that can use them.
 /// The route decides whether the model needs them.
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -449,7 +458,7 @@ impl Backend {
         #[cfg(all(windows, feature = "native-runtime"))]
         let finder = locator::unpack(
             launch,
-            origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none() && picked.is_none(),
+            origin == WorkerOrigin::Standard && local_bar.is_some() && captures.is_none(),
         )?;
         #[cfg(all(windows, feature = "native-runtime"))]
         let planner_locator = finder.is_some() && !locator_click && !locator_watch;
@@ -661,7 +670,7 @@ impl AgentBackend for Backend {
                 self.token.revoke();
             }
             // The same for a search or a run of clicks that the planner of
-            // an opt-in bar request may propose in any of its turns.
+            // a bar request may propose in any of its turns.
             self.locating = locator::marked(&command) || self.planner_locator;
         }
         if kind == Some("drive") {

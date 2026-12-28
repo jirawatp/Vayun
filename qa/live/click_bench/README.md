@@ -18,8 +18,8 @@ under test only sees screen pixels and sends OS mouse clicks.
 bar, by the [area mode in Rust](../../../docs/local-model.md#repeated-clicks-in-the-native-windows-build). **This takes
 your mouse.** Nobody has run it on a real Windows machine yet, so there are no numbers.
 
-1. Put the pinned model files in place and start Vayun from a shell with `VAYUN_NATIVE_LOCATOR=1` and
-   `VAYUN_NATIVE_WATCH_AND_CLICK=1`. Pick a local model in **Settings → Models**.
+1. Put the pinned model files in place and start Vayun from a shell with `VAYUN_NATIVE_WATCH_AND_CLICK=1`. Pick a local
+   model in **Settings → Models**.
 2. Open the page with `?duration=60&seed=1` in a browser window of about 900x880 px. The area may take at most 60% of
    the window.
 3. Press Alt+Print Screen, paste into Paint and note the grid's left, top, right and bottom edge in pixels.

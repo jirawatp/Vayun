@@ -26,17 +26,24 @@ pub(crate) const PLANNER: &str = super::hosted::TOOLS;
 pub(crate) const WATCH: &str = "--bar-watch-and-click";
 pub(crate) const CLICK: &str = "--bar-locate-click";
 
-pub(crate) fn bind(mut launch: super::Invocation, typed: bool, opt_in: bool) -> super::Invocation {
-    if !typed || !opt_in {
+/// The model of this worker sees pictures and may propose a search in them, as each task model of the bridge could.
+/// Any other worker is left alone.
+pub(crate) fn bind(mut launch: super::Invocation, on: bool) -> super::Invocation {
+    if !on {
         return launch;
     }
-    if launch.args.get(1).is_some_and(|s| s == "--local-visual") {
-        if super::visual_model(&launch).is_some() {
-            launch.args.push(PLANNER.into());
-        }
+    if on_this_pc(&launch) {
+        launch.args.push(PLANNER.into());
         return launch;
     }
     super::hosted::with_tools(launch)
+}
+
+/// A local model that sees the window in front, or only the app picked in Private mode.
+fn on_this_pc(launch: &super::Invocation) -> bool {
+    let plain = super::profile(launch);
+    plain.args.get(1).is_some_and(|flag| flag == "--local-visual") && super::visual_model(&plain).is_some()
+        || super::private_bar::scope(&plain).is_some()
 }
 
 pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::Result<Option<super::Invocation>> {
@@ -59,11 +66,7 @@ pub(super) fn unpack(launch: &super::Invocation, local_only: bool) -> std::io::R
     let mut plain = launch.clone();
     // The session checks the rest of a hosted worker like that of any other.
     let hosted = super::hosted::worker(launch).is_some_and(|worker| worker.tools);
-    if !local_only
-        || plain.args.pop().as_deref() != Some(PLANNER)
-        || !hosted
-            && (plain.args.get(1).is_none_or(|s| s != "--local-visual") || super::visual_model(&plain).is_none())
-    {
+    if !local_only || plain.args.pop().as_deref() != Some(PLANNER) || !hosted && !on_this_pc(&plain) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     Ok(Some(plain))
@@ -146,9 +149,16 @@ pub(crate) fn enabled() -> bool {
     switched_on(|name| std::env::var_os(name))
 }
 
+/// On unless the launcher says otherwise. The files decide whether a task hears of it.
 pub(crate) fn switched_on(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    var("VAYUN_NATIVE_LOCATOR").is_some_and(|x| x == "1")
+    var("VAYUN_NATIVE_LOCATOR").is_none_or(|x| x == "1")
         && var("VAYUN_LOCATE").is_none_or(|s| s.to_str().is_some_and(|s| !disabled(s)))
+}
+
+/// Whether a local model may also ask for a search before it saw any window. That takes the place of the first look
+/// at the app, which the bridge always had, so the launcher has to ask for it.
+pub(super) fn before_the_first_look() -> bool {
+    enabled() && std::env::var_os("VAYUN_NATIVE_LOCATOR").is_some()
 }
 
 pub(super) fn request(goal: &str) -> Option<Request> {
@@ -267,7 +277,7 @@ fn threshold() -> Option<f64> {
 
 /// Whether the pinned files are there, by name and size. A planner that hears
 /// of a tool without them would only ask the person in vain. Asked once for a
-/// task, after the person agreed to its model, and only with the opt-in on.
+/// task, after the person agreed to its model.
 pub(super) fn ready() -> bool {
     enabled() && weights::check(false).is_ok()
 }

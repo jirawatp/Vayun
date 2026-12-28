@@ -211,13 +211,14 @@ pub(super) fn prepare_private(
     image: Option<WindowImage>,
     recap: bool,
     reply: Option<&'static str>,
+    extra: Extra,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     if previous.is_some_and(|p| !named(p) || p["kind"] != "read" || p["app"] != app) {
         return Err(READ_FIRST);
     }
     let rules = format!("{RULES}{}", super::PRIVATE);
     body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
-    prepare_image(body, previous, image, Extra::default())
+    prepare_image(body, previous, image, extra)
 }
 
 pub(super) fn prepare_background(

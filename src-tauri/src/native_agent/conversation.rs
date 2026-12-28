@@ -215,7 +215,7 @@ pub(crate) fn remembers(launch: &Invocation, command: &Value) -> bool {
 
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 fn can_go_on(shelf: &Shelf, launch: &Invocation, command: &Value) -> bool {
-    let launch = super::profile(launch);
+    let launch = super::without_tools(launch);
     // A background window has turns of its own, whatever model works in it.
     let can = super::follow_up_model(&launch).is_some()
         || (super::hosted_follow_up_model(&launch).is_some() && !super::background_drive::planner(&launch));
@@ -329,6 +329,9 @@ mod tests {
             change["steer"] = json!(true);
             assert!(!can_go_on(&seat.shelf, &bar, &change));
         }
+        // What tools it has is no part of who it is.
+        let tools = with(&["--native-agent", "--local-visual", crate::native_agent::hosted::TOOLS]);
+        assert!(can_go_on(&seat.shelf, &tools, &command));
         for args in [
             vec!["--native-agent"],
             vec!["--native-agent", "--fake", "--ui-demo"],

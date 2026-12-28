@@ -14,6 +14,9 @@ use crate::native_agent::{
 #[cfg(test)]
 pub(super) use {area::Agreement, tool::Fixture as ToolFixture};
 
+const NO_FILES: &str =
+    "The files of GUI-Actor are not on this PC, or are not the reviewed ones. docs/local-model.md says how to add them.";
+
 pub(super) enum Stage {
     Continue(Box<continuation::Step>),
     Process(Request),
@@ -86,6 +89,23 @@ impl<F: Fn(String)> Engine<F> {
         !self.locator_click && !self.locator_watch && self.planner_locator && self.initial_visual_task(task)
     }
 
+    /// Only where the launcher asked for it. Otherwise the task begins with a look at its app, as in the bridge.
+    pub(super) fn searches_first(&self, task: &Task) -> bool {
+        #[cfg(test)]
+        if self.tool_fixture.is_none() {
+            return self.can_offer_lookup(task);
+        }
+        self.can_offer_lookup(task) && local::before_the_first_look()
+    }
+
+    fn has_files(&self) -> bool {
+        #[cfg(test)]
+        if self.locator_fixture.is_some() || self.position_fixture.is_some() || self.tool_fixture.is_some() {
+            return true;
+        }
+        local::ready()
+    }
+
     pub(super) fn propose_lookup(&mut self, task: &mut Task, query: Request, continuing: bool) -> bool {
         let Route::Model(planner) = &task.route else {
             self.end(task, RESTRICTED);
@@ -150,6 +170,10 @@ impl<F: Fn(String)> Engine<F> {
             self.end(&mut task, RESTRICTED);
             return;
         };
+        if !self.has_files() {
+            self.end(&mut task, NO_FILES);
+            return;
+        }
         self.desktop = None;
         self.mode = "act".into();
         self.simple(&task, "thinking");
@@ -738,19 +762,27 @@ mod tests {
     }
 
     #[test]
-    fn planner_marker_is_bound_only_to_the_typed_local_worker() {
-        let check = Check::new();
-        let raw = check.engine.invocation.clone();
-        for (typed, enabled) in [(false, true), (true, false)] {
-            assert!(local::unpack(&local::bind(raw.clone(), typed, enabled), true)
-                .unwrap()
-                .is_none());
+    fn planner_marker_is_bound_only_to_a_worker_of_the_bar_that_sees_pictures() {
+        let raw = Check::new().engine.invocation.clone();
+        let mut private = raw.clone();
+        private.args.splice(1.., ["--private-visual".into(), "Notes".into()]);
+        for raw in [raw, private] {
+            assert_eq!(local::bind(raw.clone(), false), raw);
+            assert!(local::unpack(&raw, true).unwrap().is_none());
+            let mut tagged = local::bind(raw.clone(), true);
+            assert!(local::unpack(&tagged, false).is_err());
+            assert_eq!(local::unpack(&tagged, true).unwrap().unwrap().args, raw.args);
+            tagged.args.push(local::PLANNER.into());
+            assert!(local::unpack(&tagged, true).is_err());
+            // The switches of the session stand before the kind of worker.
+            let mut switched = raw.clone();
+            switched.args.insert(1, crate::native_agent::KEEP_ON.into());
+            assert!(local::bind(switched, true).args.ends_with(&[local::PLANNER.into()]));
+            // A model that gets words alone has no picture to search in.
+            let mut words = raw;
+            words.args[1] = "--local-act".into();
+            assert_eq!(local::bind(words.clone(), true), words);
         }
-        let mut tagged = local::bind(raw.clone(), true, true);
-        assert!(local::unpack(&tagged, false).is_err());
-        assert_eq!(local::unpack(&tagged, true).unwrap().unwrap().args, raw.args);
-        tagged.args.push(local::PLANNER.into());
-        assert!(local::unpack(&tagged, true).is_err());
     }
 
     #[test]

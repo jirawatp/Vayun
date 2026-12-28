@@ -452,7 +452,11 @@ fn a_new_model_or_mode_takes_the_conversation_over_after_its_own_question() {
         let asked = (0..50).find_map(|_| go_on("").ok()).expect("a question");
         let question = asked["question"].as_str().unwrap();
         assert!(question.contains("previous request"), "{before} {next}: {question}");
-        assert_eq!(question.contains(&format!("went to {before}")), before != after, "{question}");
+        assert_eq!(
+            question.contains(&format!("went to {before}")),
+            before != after,
+            "{question}"
+        );
         assert!(go_on(" Allowed.").is_err());
     }
 }

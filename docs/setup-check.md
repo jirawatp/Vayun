@@ -30,7 +30,7 @@ the tools; the model loads at their first use, so a broken download or too littl
 `VAYUN_AGENT=classic` the line is `warn`, since that agent does not use them. Your home folder shows as `~`
 and other folders by their last part only. Settings → Models shows the same line.
 In the Windows app the line is always `warn`. It names which of the
-[opt-ins](local-model.md#read-only-search-in-the-native-windows-build) are set and does not look for the files.
+[switches](local-model.md#read-only-search-in-the-native-windows-build) are on and does not look for the files.
 
 Add `--ping` to send the chosen model one short request as well. The request uses a few tokens on your model
 account, so the check sends it only when asked.

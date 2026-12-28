@@ -900,8 +900,10 @@ impl<F: Fn(String)> Engine<F> {
 
     fn reply(&self, id: Option<&str>, outcome: &str, note: &str, content: Vec<Value>) {
         let Some(id) = id else { return };
-        (self.emit)(scrub::line(json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
-          "content":content,"note":note,"is_error":outcome=="failed"})));
+        (self.emit)(scrub::line(
+            json!({"dir":"reply","type":"step_result","id":id,"outcome":outcome,
+          "content":content,"note":note,"is_error":outcome=="failed"}),
+        ));
     }
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
@@ -1293,7 +1295,7 @@ impl<F: Fn(String)> Engine<F> {
                                     planner.enable_bar_plans();
                                 }
                                 #[cfg(all(windows, feature = "native-runtime"))]
-                                if self.can_offer_lookup(&task) {
+                                if self.searches_first(&task) {
                                     planner.offer_lookup();
                                 }
                                 #[cfg(all(windows, feature = "native-runtime"))]
@@ -1699,10 +1701,7 @@ impl<F: Fn(String)> Engine<F> {
             return self.held_back(task, hold::Deferred::Plan { feedback, image });
         }
         if self.text_handoff
-            && (!self.text_task(task)
-                || task.changes.needs_consent()
-                || image.is_some()
-                || !input_monitor::armed())
+            && (!self.text_task(task) || task.changes.needs_consent() || image.is_some() || !input_monitor::armed())
         {
             self.end(task, INTERRUPTED);
             return false;
@@ -2466,7 +2465,9 @@ impl<F: Fn(String)> Engine<F> {
             if read {
                 let private = self.private_bar();
                 let background = self.background_planner();
-                let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+                let desktop = self
+                    .desktop
+                    .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
                 let observed = if private {
                     let Some(app) = super::private_bar::scope(&self.invocation) else {
                         return self.refuse(task, id, private_drive::REFUSAL);
@@ -2521,7 +2522,9 @@ impl<F: Fn(String)> Engine<F> {
             };
             driver.perform_directed(&op.data, profile, cancelled)
         } else if self.background_read {
-            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self
+                .desktop
+                .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             if background_drive::directed(&self.invocation) {
                 let Some(profile) = background_drive::profile(&self.invocation) else {
                     return self.refuse(task, id, RESTRICTED);
@@ -2539,14 +2542,18 @@ impl<F: Fn(String)> Engine<F> {
             let Some(shared) = scope.map(str::to_owned) else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
-            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self
+                .desktop
+                .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             driver.perform_private(&shared, &op.data, cancelled)
         } else if self.fake {
             Ok(vec![
                 json!({"type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{}",op.code)}),
             ])
         } else {
-            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+            let driver = self
+                .desktop
+                .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             driver.perform(
                 &op.data,
                 op.stream.as_ref().map(|flag| (approved, flag.clone())),
@@ -2623,7 +2630,13 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     /// A failed read sent nothing. If the app quit or restarted, the model may ask for a new read of its own.
-    fn lost_read(&mut self, task: &mut Task, id: Option<&str>, reason: &'static str, cancelled: &Arc<AtomicBool>) -> bool {
+    fn lost_read(
+        &mut self,
+        task: &mut Task,
+        id: Option<&str>,
+        reason: &'static str,
+        cancelled: &Arc<AtomicBool>,
+    ) -> bool {
         let note = match &task.route {
             Route::Model(planner) if id.is_none() && !task.checking_plan() => planner.after_lost_window(reason),
             _ => None,

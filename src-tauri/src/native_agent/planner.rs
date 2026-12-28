@@ -843,7 +843,13 @@ impl Planner {
             let only = self.conversation.private_app.as_deref();
             let (wire, frame) = if let Some(app) = only.filter(|_| !self.background) {
                 let recap = self.conversation.previous.is_some();
-                visual::prepare_private(body, app, previous, image, recap, self.conversation.answer_in())?
+                let extra = visual::Extra {
+                    // One step at a time there.
+                    capacity: 0,
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    tools: self.tools,
+                };
+                visual::prepare_private(body, app, previous, image, recap, self.conversation.answer_in(), extra)?
             } else if self.background {
                 let (wire, frame) = visual::prepare_background(
                     body,

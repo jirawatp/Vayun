@@ -535,7 +535,8 @@ impl Planner {
             (Some(app), Some(image)) => {
                 let png = image.into_png(app)?;
                 let mut frame = visual::Frame::from_png(app, &png)?;
-                if guided.is_none() && !self.background && c.private_app.is_none() {
+                if guided.is_none() && !self.background {
+                    // Zero in Private mode.
                     frame.capacity = self.batch_capacity(remaining);
                     frame.tools = self.tools;
                 }

@@ -295,15 +295,16 @@ pub(crate) fn bar(ask: &Ask<'_>) -> Route {
         return realtime(ask, mode).map(|launch| searching(ask, launch));
     }
     if local(ask.saved) {
-        return on_this_pc(ask, mode);
+        return on_this_pc(ask, mode).map(|launch| searching(ask, launch));
     }
     hosted_bar(ask, mode).map(|launch| searching(ask, launch))
 }
 
-/// Its model may propose a search on this computer in the picture it just got.
-/// As for a local model, words that may have been dictated do not lead there.
+/// Its model may propose a search on this computer in the picture it just got, also for words that were spoken and in
+/// Private mode, as in the bridge. Each part is asked, and a question with a picture is read in the panel before a
+/// spoken yes counts.
 fn searching(ask: &Ask<'_>, launch: Invocation) -> Invocation {
-    locator::bind(launch, !ask.saved.mic_on, locator::switched_on(ask.var))
+    locator::bind(launch, locator::switched_on(ask.var))
 }
 
 fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
@@ -313,7 +314,7 @@ fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
 }
 
 /// The words may have been dictated or said to a conversation. Such a request
-/// may not use the locator, so it is checked as dictation even if it was typed.
+/// is checked as dictation, even if it was typed.
 fn perhaps_spoken(ask: &Ask<'_>, mode: OverlayMode) -> Settings {
     let mut settings = quiet(ask.saved, mode);
     if ask.saved.mic_on || ask.voiced {
@@ -386,7 +387,7 @@ fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
         return confined(in_background(ask)?, Some(app));
     }
     if !local(ask.saved) {
-        return confined(hosted_bar(ask, mode)?, Some(app));
+        return confined(searching(ask, hosted_bar(ask, mode)?), Some(app));
     }
     ask.local_model()?;
     if mode != OverlayMode::Act || !ask.pictures(LOCAL_PICTURES, why::PICTURES_VALUE)? {
@@ -401,7 +402,7 @@ fn private(ask: &Ask<'_>, mode: OverlayMode, background: bool) -> Route {
         return Err(why::PRIVATE_APP);
     }
     let launch = private_bar::select(ask.dir, &settings, ask.command, ask.pending, false, false);
-    ask.accept(launch, why::REQUEST)
+    ask.accept(launch, why::REQUEST).map(|launch| searching(ask, launch))
 }
 
 fn realtime(ask: &Ask<'_>, mode: OverlayMode) -> Route {
@@ -549,6 +550,7 @@ pub(crate) fn locate(ask: &Ask<'_>) -> Route {
         || !matches!(ask.mode(), Some((OverlayMode::Act, false)))
         || ask.saved.private_mode
         || ask.saved.background_input
+        || !locator::switched_on(ask.var)
         || !locator::requested(ask.command)
     {
         return Err(why::LOCATE);

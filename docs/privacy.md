@@ -52,7 +52,14 @@ request goes to the selected local model server, including the user's app,
 target and limits. The planner receives no pixels or OCR from this run.
 Stopping or losing the target ends the run and releases the driver.
 
-An ordinary task on the local visual bar may instead offer the same
+With the model's files on this PC, the task model may propose
+[such a search in the middle of a task](local-model.md#the-tools-in-the-middle-of-a-task-in-the-native-windows-build),
+also for a spoken task, and in Private mode for the app you picked. The search and its picture stay on this PC, each
+after its own question. The answer goes to the task model, here or hosted, only after a question that shows its exact
+text: the point, the score and the words at that place. After repeated clicks the task model is told how many
+were sent and why they ended.
+
+With `VAYUN_NATIVE_LOCATOR=1` an ordinary task on the local visual bar may instead offer the same
 search after its first approved text request to the local model service.
 That service may log or forward task text. The search question identifies
 the proposed app and description from the user's request. The planner is

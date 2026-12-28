@@ -365,13 +365,7 @@ fn handoff_dry_enabled(route: Routing, var: impl Fn(&str) -> Option<OsString>) -
 // Called only after an authenticated remote start. Validate the profile
 // here. The dedicated worker checks the entire start after removal of
 // Core's note fields. No fallback on malformed context or after denial.
-fn dry_handoff(
-    dir: &Path,
-    settings: &Settings,
-    command: &Value,
-    enabled: bool,
-    live: bool,
-) -> Option<Invocation> {
+fn dry_handoff(dir: &Path, settings: &Settings, command: &Value, enabled: bool, live: bool) -> Option<Invocation> {
     if !enabled
         || live
         || !settings.mcp_enabled
@@ -502,7 +496,8 @@ pub(super) fn defer_overlay(settings: &Settings, fake: bool, live: impl FnOnce()
     let route = configured();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     let default = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
-    if default && !cfg!(feature = "native-runtime")
+    if default
+        && !cfg!(feature = "native-runtime")
         && text::defer(settings, fake, std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_some())
     {
         return !live();
@@ -612,7 +607,12 @@ fn dictated_dry(settings: &Settings) -> bool {
 fn defer_dictated_dry(settings: &Settings, fake: bool, enabled: bool) -> bool {
     enabled
         && dictated_dry(settings)
-        && defer_dry(&super::foreground_profile(settings.clone(), || false), enabled, fake, || false)
+        && defer_dry(
+            &super::foreground_profile(settings.clone(), || false),
+            enabled,
+            fake,
+            || false,
+        )
 }
 
 fn bar_selection(
@@ -671,8 +671,6 @@ fn bar_worker(
     directory: impl FnOnce() -> Option<std::path::PathBuf>,
 ) -> Option<Invocation> {
     use crate::native_agent::reply;
-    #[cfg(all(windows, feature = "native-runtime"))]
-    let typed = !settings.mic_on && settings.mode == crate::settings::OverlayMode::Act;
     let dry = flags.dry
         && flags.preview.is_none()
         && (command["mode"] == "dry" || pending.is_some())
@@ -736,10 +734,7 @@ fn bar_worker(
         }
         overlay_preview(&directory()?, &settings, flags.fake, Some(flag), command, flags.live)?
     };
-    let launch = reply::bind(launch, selected)?;
-    #[cfg(all(windows, feature = "native-runtime"))]
-    let launch = crate::native_agent::locator::bind(launch, typed, crate::native_agent::locator::enabled());
-    Some(launch)
+    reply::bind(launch, selected)
 }
 
 // Only Demo shares microphone normalization with authenticated Handoff.
@@ -782,7 +777,11 @@ fn an_unrecognized_agent_cannot_claim_default_or_classic_tasks() {
     for option in ["", " Default ", "jiuWen", "  "] {
         assert!(standard_agent(Some(OsStr::new(option))));
     }
-    for name in [OsString::from("clas sic"), OsString::from("other"), OsString::from_wide(&[0xd800])] {
+    for name in [
+        OsString::from("clas sic"),
+        OsString::from("other"),
+        OsString::from_wide(&[0xd800]),
+    ] {
         assert!(!classic_bar::requested(Some(&name)));
         assert!(!standard_agent(Some(&name)));
     }
@@ -945,9 +944,11 @@ pub(crate) mod classic_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod cloud_bar;
 mod hosted;
+mod native_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod private_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod realtime_bar;
-mod native_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod refusal;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -955,8 +956,6 @@ mod route;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod sight;
 mod text;
-#[cfg(all(windows, feature = "native-runtime"))]
-mod private_bar;
 
 // A model that gets pictures for Act must never lose caption-only Guide.
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
@@ -2295,7 +2294,15 @@ mod tests {
         command["dir"] = json!("command");
         command["ui"] = json!(["confirm_picture"]);
         let choose = |s: &Settings, cmd: &Value, profile: &str, enabled, live| {
-            visual_handoff(Path::new(""), s, Routing::Local, cmd, enabled, live, Some(OsStr::new(profile)))
+            visual_handoff(
+                Path::new(""),
+                s,
+                Routing::Local,
+                cmd,
+                enabled,
+                live,
+                Some(OsStr::new(profile)),
+            )
         };
         let mut settings = example("ollama/local-test");
         settings.language = crate::language::Language::Thai;
@@ -2321,22 +2328,50 @@ mod tests {
             assert!(choose(&settings, &command, name, false, false).is_none());
             assert!(choose(&settings, &command, name, true, true).is_none());
             for (key, value) in [
-                ("type", json!("drive")), ("mode", json!("dry")), ("mode", json!("guide")),
-                ("background", json!(true)), ("early", json!(true)), ("steer", json!(true)),
+                ("type", json!("drive")),
+                ("mode", json!("dry")),
+                ("mode", json!("guide")),
+                ("background", json!(true)),
+                ("early", json!(true)),
+                ("steer", json!(true)),
             ] {
                 let mut bad = command.clone();
                 bad[key] = value;
                 assert!(choose(&settings, &bad, name, true, false).is_none());
             }
             for excluded in [
-                Settings { private_mode: true, ..settings.clone() },
-                Settings { mcp_enabled: false, ..settings.clone() },
-                Settings { mic_on: true, ..settings.clone() },
-                Settings { early_start: true, ..settings.clone() },
-                Settings { voice_approvals: true, ..settings.clone() },
-                Settings { pause_on_input: false, ..settings.clone() },
-                Settings { model: example("openai/test").model, ..settings.clone() },
-                Settings { model: example("ollama/test:cloud").model, ..settings.clone() },
+                Settings {
+                    private_mode: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    mcp_enabled: false,
+                    ..settings.clone()
+                },
+                Settings {
+                    mic_on: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    early_start: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    voice_approvals: true,
+                    ..settings.clone()
+                },
+                Settings {
+                    pause_on_input: false,
+                    ..settings.clone()
+                },
+                Settings {
+                    model: example("openai/test").model,
+                    ..settings.clone()
+                },
+                Settings {
+                    model: example("ollama/test:cloud").model,
+                    ..settings.clone()
+                },
             ] {
                 assert!(choose(&excluded, &command, name, true, false).is_none());
             }
@@ -2440,7 +2475,10 @@ mod tests {
                 assert!(!crate::native_agent::supports_local(&launch));
                 for mode in ["guide", "dry"] {
                     let shown = select(dir, &s, false, route, &start(mode)).unwrap();
-                    assert_eq!(shown.args, ["--native-agent", "--cloud-handoff", &format!("--hosted-{mode}")]);
+                    assert_eq!(
+                        shown.args,
+                        ["--native-agent", "--cloud-handoff", &format!("--hosted-{mode}")]
+                    );
                     assert_eq!(shown.env, s.model.env());
                     let unguarded = Settings {
                         pause_on_input: false,
@@ -2461,7 +2499,10 @@ mod tests {
         let own = select(dir, &custom, false, both, &start("act")).unwrap();
         assert_eq!(own.args, ["--native-agent", "--cloud-handoff"]);
         assert_eq!(own.env[0].1, "custom");
-        assert_eq!(own.env[2], ("VAYUN_API_BASE".into(), "https://api.openai.com/v1".into()));
+        assert_eq!(
+            own.env[2],
+            ("VAYUN_API_BASE".into(), "https://api.openai.com/v1".into())
+        );
         assert!(select(dir, &custom, false, Routing::Local, &start("act")).is_none());
     }
 

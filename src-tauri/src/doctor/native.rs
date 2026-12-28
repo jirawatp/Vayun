@@ -149,12 +149,12 @@ pub(super) fn local_capability() -> Line {
 /// clicks. It stays a warning, because nothing here looks for the files.
 fn capability([search, click, repeat]: [bool; 3]) -> Line {
     let text = if !search {
-        "off. /locate and the assistant's locate tool need VAYUN_NATIVE_LOCATOR=1 and the model's files.".into()
+        "off. VAYUN_NATIVE_LOCATOR or VAYUN_LOCATE turns off /locate and the assistant's locate tool.".into()
     } else {
         let state = |on: bool| if on { "on" } else { "off" };
         format!(
-            "locate is switched on, /locate-click is {}, watch_and_click is {}. \
-             The model's files are checked when a search starts, and every search and click is asked first.",
+            "locate is on when the model's files are on this PC, /locate-click is {}, watch_and_click is {}. \
+             Nothing here looks for the files, and every search and click is asked first.",
             state(click),
             state(repeat)
         )
@@ -456,11 +456,14 @@ mod tests {
     #[test]
     fn the_local_model_line_names_what_is_switched_on_and_never_claims_that_it_works() {
         for (on, words) in [
-            ([false; 3], &["off.", "VAYUN_NATIVE_LOCATOR=1"][..]),
+            (
+                [false; 3],
+                &["off.", "VAYUN_NATIVE_LOCATOR or VAYUN_LOCATE turns off"][..],
+            ),
             (
                 [true, false, false],
                 &[
-                    "locate is switched on",
+                    "locate is on when the model's files are on this PC",
                     "/locate-click is off",
                     "watch_and_click is off",
                 ],

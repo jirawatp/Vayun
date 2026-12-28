@@ -290,9 +290,10 @@ has a separate two-confirmation session. A single `ForegroundRead` driver
 verifies the foreground app and frame without negotiating global input.
 This route excludes Handoff, Private, Classic, dictation, live sessions,
 notes, recent context and edits. The result cannot be reused as a mouse
-command. The feature remains off by default.
+command. It works when the model's files are on the PC, and
+`VAYUN_NATIVE_LOCATOR=0` turns it off.
 
-With the same opt-in, the local Act [planner](../src-tauri/src/native_agent/planner/lookup.rs)
+With `VAYUN_NATIVE_LOCATOR=1`, the local Act [planner](../src-tauri/src/native_agent/planner/lookup.rs)
 can propose one search on its first text-only turn. Core tags the eligible
 local worker. A model cannot change that tag, supply a screenshot or add an
 action. A separate prompt names the target before the capture prompt.
@@ -307,9 +308,9 @@ same time and turn limits. Only a final answer or a read proposal for
 that same application can follow it. Any later input needs a new approved
 read and the normal action review. No watch or click uses this path.
 
-The same opt-ins offer `locate` and `watch_and_click` as
+`locate`, with the model's files alone, and `watch_and_click`, with its switch, are
 [tools in the middle of a task](local-model.md#the-tools-in-the-middle-of-a-task-in-the-native-windows-build),
-to the local visual bar and to a hosted model of the bar. The
+for the local visual bar and for a hosted model of the bar, also in Private mode and for a spoken task. The
 [session](../src-tauri/src/native_agent/session/locator/tool.rs) asks the same questions as for the command,
 keeps the planner and its clock waiting, and gives it the answer. A new
 approved read follows. The [loop](../src-tauri/src/native_agent/area.rs) of the area mode holds no window code,

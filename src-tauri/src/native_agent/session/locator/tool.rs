@@ -60,9 +60,10 @@ pub(in crate::native_agent::session) struct Fixture {
 }
 
 impl<F: Fn(String)> Engine<F> {
-    /// The worker the person's own typed request started, for a planner that
-    /// gets pictures of the window in front. Another agent's task, Private
-    /// mode, a background window and a task that voice started have no tools.
+    /// The worker the person's own request started, typed or spoken, for a
+    /// planner that gets pictures of the window in front. Another agent's task
+    /// and a background window have no tools. In Private mode they stay with
+    /// the picked app.
     pub(super) fn tools_here(&self) -> bool {
         let hosted = || {
             self.direct_hosted()
@@ -79,8 +80,26 @@ impl<F: Fn(String)> Engine<F> {
         self.planner_locator
             && !self.locator_click
             && !self.locator_watch
-            && self.one_app.is_none()
-            && (self.local_visual_bar() || hosted())
+            && (self.local_visual_bar() || self.private_visual_bar() || hosted())
+    }
+
+    /// A local model that sees only the app picked in Private mode.
+    fn private_visual_bar(&self) -> bool {
+        self.private_bar()
+            && self.private_scope().is_some()
+            && self.local_bar.is_some()
+            && self.captures.is_none()
+            && self.cloud.is_none()
+            && self.policy.is_none()
+            && !self.fake
+            && !self.classic
+            && !self.scoped_drive
+            && !self.background_read
+    }
+
+    /// The planner can only name the app of its picture. This is the session's own check of the picked one.
+    fn may_search(&self, request: &Request) -> bool {
+        self.tools_here() && self.private_scope().is_none_or(|only| only == request.app) && self.tool_on(request)
     }
 
     /// Asked once, after the person agreed to the model: the switches and the
@@ -93,7 +112,7 @@ impl<F: Fn(String)> Engine<F> {
         if let Some(fixture) = self.tool_fixture {
             return fixture.offer;
         }
-        if !local::ready() {
+        if !self.has_files() {
             return Offer::default();
         }
         Offer {
@@ -141,7 +160,7 @@ impl<F: Fn(String)> Engine<F> {
         if kept(&request.app) || kept(&request.description) {
             return self.tool_answer(task, SECRET, cancelled);
         }
-        let ready = self.tools_here() && self.tool_on(&request) && input_monitor::armed();
+        let ready = self.may_search(&request) && input_monitor::armed();
         let Some(planner) = self.planner_name().filter(|_| ready) else {
             return self.refuse(task, None, RESTRICTED);
         };
@@ -184,7 +203,7 @@ impl<F: Fn(String)> Engine<F> {
     ) -> bool {
         let Step { request, until, stage } = step;
         let until = until.unwrap_or(issued.checked_add(expiry::LIFETIME).unwrap_or(issued));
-        let ready = self.tools_here() && self.shows(task) && self.tool_on(&request) && input_monitor::armed();
+        let ready = self.may_search(&request) && self.shows(task) && input_monitor::armed();
         if !ready || task.mode != "act" || interrupted(cancelled) {
             return self.cut_short(task, None, cancelled, RESTRICTED);
         }

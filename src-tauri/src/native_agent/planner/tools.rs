@@ -101,7 +101,7 @@ impl Offer {
 
 impl Planner {
     pub(in crate::native_agent) fn offer_tools(&mut self, offer: Offer) {
-        let fits = self.sees() && !self.background && !self.guide && self.conversation.private_app.is_none();
+        let fits = self.sees() && !self.background && !self.guide;
         self.tools = if fits { offer } else { Offer::default() };
     }
 
