@@ -26,6 +26,7 @@ pub(crate) const PAINTED: &str = "--driver-test-stream";
 const LONG: Duration = Duration::from_secs(20);
 
 pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
+    crate::accessibility::record::stream_began();
     // A test display without a window in front looks locked. Tests that run at
     // the same time open and close theirs, so leave that question out.
     start(

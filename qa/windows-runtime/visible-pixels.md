@@ -31,8 +31,8 @@ that reads the text of a control.
 ## The whole path with a failing adapter
 
 In the tests an [adapter](../../src-tauri/src/accessibility/record.rs) stands
-in the door. It writes down each call of the app, its workers and its driver
-processes, and it makes the call fail.
+in the door. It writes down each call of the app, its workers, its driver
+processes and the second process of the area mode, and it makes the call fail.
 [`whole_path.rs`](../../src-tauri/src/app/handoff/route/whole_path.rs) then
 runs whole tasks with the setting on: the choice of the worker, the running
 apps, the picture, its text, the model, each question, the input and the read
@@ -48,9 +48,18 @@ anybody asked it for its accessibility object.
 | Drive, `run_plan` | Read, click, proof by new text after a picture that only changed | 0 |
 | Drive, a visual choice | Picture, choice, the same picture again, click, proof | 0 |
 | Drive, a window that changes while the question is open | Another picture, title or place, or another window on top | 0, and no input |
+| Bar, a model that proposes `locate` | Read, search, its answer, the next read | 0 |
+| Bar, a model that proposes `watch_and_click` | Read, search, three clicks on one control, the next read | 0 |
+| The same with an area | Read, search, three clicks on a block that moves, with the stream, the next read | 0 |
+| The person's own `/locate`, `/locate-click` and `/watch_and_click`, each also **without** the setting | Search, one click, three clicks, three clicks in an area | 0 |
 | Drive **without** the setting | Type, then read | `Focus`, then `Tree` |
 
-The last row shows that the adapter sees a call when there is one.
+The last row shows that the adapter sees a call when there is one. The four
+rows before it are in
+[`whole_path/local_tools.rs`](../../src-tauri/src/app/handoff/route/whole_path/local_tools.rs).
+The first run of them found an error that had nothing to do with
+accessibility. After a local tool the next read was refused for up to 30
+seconds, because the task's own driver counted as one that had failed.
 
 A driver session for pixels only does not name the methods for controls and
 covered windows in its `hello`, and it refuses them if they are asked for
@@ -75,6 +84,7 @@ anyway: `a_session_for_pixels_only_is_offered_less_and_says_so`,
 | Stop when the focus, the place, the size, the scale or the displays changed | [`input/eyes.rs`](../../src-tauri/src/desktop_driver/input/eyes.rs) | `a_changed_or_blocked_place_gets_no_pointer_input`, `a_changed_or_blocked_field_gets_nothing`, `typing_stops_when_the_field_changes` |
 | Stop when a line of text is there twice or lies in another | [`visual.rs`](../../src-tauri/src/native_agent/desktop/visual.rs) | `labels_are_untrusted_and_never_create_driver_segments` |
 | Stop at windows that refuse pictures, a locked screen and secure prompts | [`capture/mod.rs`](../../src-tauri/src/desktop_driver/capture/mod.rs) | `a_window_that_cannot_be_pictured_gives_a_reply_and_no_pixels`, `a_changed_or_locked_desktop_ends_the_capture` |
+| The local search and its clicks use pictures alone, with and without the setting | [`desktop/locator.rs`](../../src-tauri/src/native_agent/desktop/locator.rs), [`desktop/locator/area.rs`](../../src-tauri/src/native_agent/desktop/locator/area.rs) | The four rows above, `the_special_requests_of_the_bar_know_it_too`, `a_model_hears_of_the_local_tools_all_the_same` |
 | A change of the setting ends the running worker | [`scope_epoch.rs`](../../src-tauri/src/app/scope_epoch.rs) | `visible_pixels_only_revokes_every_worker_in_both_directions` |
 | Off by default, on Windows only, saved from Settings alone | [`settings.rs`](../../src-tauri/src/settings.rs), [`settingsView.ts`](../../src/settings/settingsView.ts) | `visible_pixels_only_is_saved_from_settings_alone_and_only_where_it_holds`, [`settingsView.test.ts`](../../tests/settingsView.test.ts) |
 
@@ -128,13 +138,21 @@ with counts of pictures and requests. That was not measured.
 - **The picture.** Wine cannot take one, so a test window has a painted
   pattern. Everything before and after the pixels is the code that ships.
 - **The text in it.** Wine has no text recognition. For four of these
-  patterns the test gives fixed lines instead
-  ([`ocr.rs`](../../src-tauri/src/native_agent/ocr.rs)). They depend on the
-  pixels alone.
+  patterns and for the pictures with a moving block the test gives fixed lines
+  instead ([`ocr.rs`](../../src-tauri/src/native_agent/ocr.rs)). They depend on
+  the pixels alone.
+- **The local model of the search.** A function finds the painted word or the
+  block ([`eye.rs`](../../src-tauri/src/native_agent/locator/eye.rs)). The
+  pictures it gets, the comparison before each click and the clicks are the
+  real ones.
+- **The stream.** The second process paints its pictures in place of a capture.
+  Its memory, its reader and its end are the real ones.
 - **The models.** A server on the same PC gave written answers. The answer to
   the visual choice came from the test itself.
 - **The app around it.** The test answers the questions in place of the bar and
   hands messages from the MCP connection to the task worker in place of `app.rs`.
+  [`hands.rs`](../../src-tauri/src/hands.rs) decides when the bar steps aside,
+  but there is no bar.
 - **The place.** The whole-path tests run on the virtual display of Wine alone,
   because they move the real pointer. Anywhere else they return at once and
   count as passed, so a green run on Windows says nothing about them.
@@ -155,3 +173,7 @@ with counts of pictures and requests. That was not measured.
    a click is open, then allow it. Repeat it by moving the app to a display with
    another scale. Expected: no click both times, and Vayun looks again or stops.
 4. Start a Background task. Expected: a reason that names the setting, and no question.
+5. Start Vayun with the switches of the [local tools](../../docs/local-model.md) and with this setting on. Let a
+   task with a hosted model use `locate` in Chrome, and run `/watch_and_click` with and without an area on the
+   [page for clicks](../live/click_bench/README.md). Load `chrome://accessibility` again after each. Expected: the
+   clicks land as without the setting, and native accessibility support is still off.

@@ -148,6 +148,10 @@ impl Search {
         crop: [u32; 4],
         stop: &dyn Fn() -> bool,
     ) -> Option<Located> {
+        #[cfg(test)]
+        if let Some(eye) = super::eye::EYE.get() {
+            return eye(pixels, size, description, crop).filter(|_| !stop());
+        }
         if self.0.is_none() {
             let (json, weights) = weights::model(stop)?;
             let tokenizer = Tokenizer::from_json(&json)?;

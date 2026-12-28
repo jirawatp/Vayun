@@ -23,7 +23,9 @@ Both work in one background window and with the one app of [Private mode](privat
 or with that text. With `VAYUN_WINDOW_CONTROLS=0` a model gets no such text. Then background work needs one that
 accepts images.
 
-The search below is another thing. Its model runs inside Vayun and sends no picture anywhere.
+The search below is another thing. Its model runs inside Vayun and sends no picture anywhere. The search and its
+clicks look at pictures alone and never ask an app for its controls, so they work the same with
+[Visible pixels only](using.md#visible-pixels-only-windows) on.
 
 ## Read-only search in the native Windows build
 
