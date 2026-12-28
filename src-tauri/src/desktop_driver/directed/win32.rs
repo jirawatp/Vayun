@@ -325,7 +325,7 @@ impl Win32 for Live {
             active: some(info.hwndActive),
             focus: some(info.hwndFocus),
             capture: some(info.hwndCapture),
-            busy: info.flags & BUSY != 0,
+            busy: info.flags & BUSY != 0 || !info.hwndMenuOwner.is_null() || !info.hwndMoveSize.is_null(),
         })
     }
 

@@ -89,6 +89,8 @@ enum Step {
 
 pub(super) struct Press {
     pub(super) button: Button,
+    /// The whole gesture has only this one press.
+    pub(super) only: bool,
     /// The second press of a double click.
     pub(super) again: bool,
     pub(super) dragging: bool,
@@ -146,7 +148,9 @@ impl<'a> Pair<'a> {
         let whole = source.hwnd == root.hwnd() && !win.has_child(root.hwnd());
         let queued = whole
             && press.button == Button::Left
-            && !press.again
+            // A second press that is sent could overtake a first one that
+            // still waits in the queue.
+            && press.only
             && win.foreground().is_some_and(|front| front != root.hwnd());
         let token = Some(world.events.await_capture(win, root.hwnd(), source.thread));
         let mut pair = Self {

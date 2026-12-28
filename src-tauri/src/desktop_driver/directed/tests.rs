@@ -281,10 +281,27 @@ fn a_window_without_controls_gets_a_posted_click() {
     assert_eq!(stages(&reply, "input"), [("PostMessageW", "invoked")]);
     assert!(!reply["detail"].as_str().unwrap().contains("handled"));
     assert_eq!(reply["click"]["transportEvidence"]["submitted"], 2);
-    // Only the first press of a double click, and never a right one.
     let mut bench = Bench::new().capturing();
     bench.click("right", 1).unwrap();
     assert!(messages(&bench).iter().all(|line| line.starts_with("send")));
+}
+
+/// PointerDelivery.PreferQueue: only a click by itself waits in the queue. A
+/// second press that is sent could overtake a first one that still waits.
+#[test]
+fn both_halves_of_a_double_click_take_the_same_way() {
+    let mut bench = Bench::new().capturing();
+    let reply = bench.click("left", 2).unwrap();
+    assert_eq!(
+        messages(&bench),
+        [
+            "send left 40 1 20,30",
+            "send left-up 40 0 20,30",
+            "send left-again 40 1 20,30",
+            "send left-up 40 0 20,30",
+        ]
+    );
+    assert_eq!(stages(&reply, "input"), [("SendMessageTimeoutW", "invoked")]);
 }
 
 #[test]

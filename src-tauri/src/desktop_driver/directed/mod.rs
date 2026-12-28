@@ -244,7 +244,11 @@ impl Gesture {
         match self.kind {
             Kind::Click { button, count } => {
                 for nth in 0..count {
-                    let press = self.press(button, nth == 1)?;
+                    let press = Press {
+                        only: count == 1,
+                        again: nth == 1,
+                        ..self.press(button)?
+                    };
                     let mut pair = Pair::new(
                         &self.world,
                         &self.root,
@@ -263,7 +267,7 @@ impl Gesture {
             }
             Kind::Scroll { id, forward, pages } => {
                 for delta in point::notches(pages, forward) {
-                    let at = self.press(Button::Left, false)?.at;
+                    let at = self.press(Button::Left)?.at;
                     let notch = Notch { id, delta, at };
                     let result = wheel(&self.world, &self.root, source, &self.owner, sent, &notch, request);
                     self.clean &= !sent.joined;
@@ -273,7 +277,7 @@ impl Gesture {
                 request.check()
             }
             Kind::Drag => {
-                let mut press = self.press(Button::Left, false)?;
+                let mut press = self.press(Button::Left)?;
                 press.dragging = true;
                 let mut pair = Pair::new(
                     &self.world,
@@ -302,11 +306,12 @@ impl Gesture {
         }
     }
 
-    fn press(&self, button: Button, again: bool) -> Result<Press> {
+    fn press(&self, button: Button) -> Result<Press> {
         let frame = self.world.win.rect(self.root.hwnd()).ok_or(ENDED)?;
         Ok(Press {
             button,
-            again,
+            only: true,
+            again: false,
             dragging: false,
             at: point::follow(self.points[0], self.image.window, frame)?,
             frame,
