@@ -86,6 +86,8 @@
 {"dir":"event","type":"voice_intent","intent":"answer","text":"","heard":"可以","done":true,"note":""}
 {"dir":"event","type":"voice_answer","task":"t1","id":"c1","allow":true}
 {"dir":"event","type":"voice_answer","task":"t1","id":"c1","allow":false}
+{"dir":"command","type":"voice_refused","task":"t1","what":"answer","id":"c1","why":"look"}
+{"dir":"command","type":"voice_refused","task":"t1","what":"steer","why":"busy"}
 {"dir":"event","type":"voice_queue","text":"打开备忘录写下明天开会","count":1}
 {"dir":"event","type":"voice_queue","text":"","count":0}
 {"dir":"event","type":"voice_intent","intent":"start_task","text":"打开备忘录写下明天开会","heard":"打开备忘录写下明天开会","done":true,"note":"queued: it starts when this task ends"}

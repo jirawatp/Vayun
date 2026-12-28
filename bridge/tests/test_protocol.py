@@ -90,3 +90,39 @@ def test_voice_off_says_why_in_one_of_the_known_words():
     line = '{"dir":"command","type":"set_live_voice","on":false,"why":"%s"}'
     assert protocol.parse_command(line % "overlay_closed").fields["why"] == "overlay_closed"
     assert protocol.parse_command(line % "because I said so") is None
+
+
+REFUSED = dict(dir="command", type="voice_refused", task="t1")
+
+
+@pytest.mark.parametrize("why", ["look", "busy", "gone", "off"])
+def test_a_refused_answer_names_its_question_and_why(why):
+    command = protocol.parse_command(json.dumps({**REFUSED, "what": "answer", "id": "c1", "why": why}))
+    assert (command.task, command.what, command.id, command.why) == ("t1", "answer", "c1", why)
+
+
+@pytest.mark.parametrize("why", ["busy", "gone", "off"])
+def test_a_refused_change_has_no_question(why):
+    command = protocol.parse_command(json.dumps({**REFUSED, "what": "steer", "why": why}))
+    assert (command.what, command.why) == ("steer", why) and "id" not in command.fields
+
+
+@pytest.mark.parametrize("fields", [
+    {"what": "answer", "why": "look"},
+    {"what": "answer", "id": 1, "why": "look"},
+    {"what": "answer", "id": "c1"},
+    {"what": "answer", "id": "c1", "why": "switch"},
+    {"what": "answer", "id": "c1", "why": ["look"]},
+    {"what": "steer", "why": "look"},
+    {"what": "steer", "id": "c1", "why": "busy"},
+    {"what": "start", "why": "busy"},
+    {"why": "busy"},
+])
+def test_a_refusal_outside_its_words_is_no_command(fields):
+    assert protocol.parse_command(json.dumps({**REFUSED, **fields})) is None
+
+
+def test_the_words_of_a_refusal_do_not_turn_voice_off():
+    for why in ("look", "busy", "gone", "off"):
+        line = json.dumps(dict(dir="command", type="set_live_voice", on=False, why=why))
+        assert protocol.parse_command(line) is None
