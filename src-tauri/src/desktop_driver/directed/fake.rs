@@ -63,6 +63,8 @@ pub(super) struct State {
     pub(super) typing: bool,
     pub(super) scaled: bool,
     pub(super) pauses: Vec<Duration>,
+    /// How long each sent message was allowed to take.
+    pub(super) limits: Vec<(u32, Duration)>,
     pub(super) lending: Lending,
     pub(super) shield_fails: bool,
     pub(super) touched: bool,
@@ -118,6 +120,7 @@ impl Fake {
             typing: false,
             scaled: false,
             pauses: Vec::new(),
+            limits: Vec::new(),
             lending: Lending::Works,
             shield_fails: false,
             touched: false,
@@ -409,7 +412,8 @@ impl Win32 for Fake {
     fn clipboard(&self) -> u32 {
         self.state().clipboard
     }
-    fn send(&self, window: Hwnd, message: Message, _: Duration) -> Option<usize> {
+    fn send(&self, window: Hwnd, message: Message, limit: Duration) -> Option<usize> {
+        self.state().limits.push((message.id, limit));
         self.deliver("send", window, message)
     }
     fn post(&self, window: Hwnd, message: Message) -> bool {

@@ -679,6 +679,54 @@ fn time_that_runs_out_before_an_event_counts_only_the_ones_before() {
     }
 }
 
+/// Every message has its own limit. What the wait before it took is not
+/// taken off, or a slow program would lose its drag in the middle.
+#[test]
+fn a_program_that_answers_slowly_gets_the_whole_drag() {
+    let slow = |bench: &Bench| {
+        let clock = bench.clock.clone();
+        bench.fake.app(move |fake, call| {
+            clock.advance(ms(30));
+            match call.message.id {
+                0x201 => fake.capture(THREAD, Some(call.to)),
+                0x202 | 0x1f => fake.capture(THREAD, None),
+                _ => {}
+            }
+            Some(0)
+        });
+    };
+    for child in [true, false] {
+        let mut bench = if child { Bench::new().with_child() } else { Bench::new() };
+        slow(&bench);
+        let reply = bench.drag().unwrap();
+        assert_eq!(
+            (&reply["dispatch"], &reply["errorCode"]),
+            (&json!("dispatched"), &Value::Null),
+            "{reply}"
+        );
+        let limits = bench.fake.state().limits.clone();
+        let moves: Vec<_> = limits.iter().filter(|(id, _)| *id == 0x200).collect();
+        assert_eq!(moves, vec![&(0x200, ms(100)); 3]);
+    }
+    // The request as a whole still ends in time, and the button with it.
+    let mut bench = Bench::new().with_child();
+    slow(&bench);
+    let long = json!({"fromX": 20, "fromY": 30, "toX": 270, "toY": 30});
+    let reply = bench.run("drag", long).unwrap();
+    assert_eq!(
+        (&reply["dispatch"], &reply["errorCode"]),
+        (&json!("partial"), &json!("deadline_exceeded"))
+    );
+    assert_eq!(reply["cleanup"], "complete");
+    let sent = messages(&bench);
+    assert!(sent.iter().any(|line| line.starts_with("send left ")), "{sent:?}");
+    assert!(
+        !sent.iter().any(|line| line.contains("left-up")),
+        "never a drop: {sent:?}"
+    );
+    assert!(sent.last().unwrap().contains("cancel"), "{sent:?}");
+}
+
 #[test]
 fn a_cancel_during_a_drag_lets_the_window_drop_it() {
     let mut bench = Bench::new().with_child().capturing();

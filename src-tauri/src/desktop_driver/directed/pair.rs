@@ -426,13 +426,15 @@ impl<'a> Pair<'a> {
     fn step(&mut self, step: Step, to: Recipient, mut at: Point, limit: Duration, request: &Request) -> Result<()> {
         self.free()?;
         let win = self.win();
-        let time = request.within(limit);
+        // The limit is for the one message, not for everything before it:
+        // the marker alone can take most of a MOVE's time.
+        let left = || limit.min(request.remaining());
         let edge = self.queued && step != Step::Move;
         let buttons = if step == Step::Up { 0 } else { self.press.button.key() };
         let marked = if edge && (step == Step::Down || !self.moved) {
             // Taking the posted button from the queue sets the position.
             request.sending()?;
-            match turn(win, to.hwnd, ms(35).min(time.remaining())) {
+            match turn(win, to.hwnd, ms(35).min(left())) {
                 true => Marked::Waited,
                 false => Marked::Skipped,
             }
@@ -443,7 +445,7 @@ impl<'a> Pair<'a> {
                 press: step == Step::Down,
             };
             marker::place(win, self.root.hwnd(), &to, &marker, request, || {
-                time.check()?;
+                request.check()?;
                 self.free()?;
                 match step {
                     Step::Down => self.idle(),
@@ -469,7 +471,7 @@ impl<'a> Pair<'a> {
         }
         to.check(win)?;
         self.free()?;
-        time.check()?;
+        request.check()?;
         // Last: nobody else took the mouse in the meantime.
         match step {
             Step::Down => self.idle()?,
@@ -498,9 +500,9 @@ impl<'a> Pair<'a> {
         };
         let message = message(id, buttons, place);
         if edge {
-            self.post(step == Step::Up, &to, message, time.remaining(), request)?;
+            self.post(step == Step::Up, &to, message, left(), request)?;
         } else {
-            self.emit(step, &to, message, time.remaining())?;
+            self.emit(step, &to, message, left())?;
         }
         self.releasing = false;
         self.unanswered = false;
