@@ -80,6 +80,9 @@ class WindowsRunner(unittest.TestCase):
         self.assertIn("--test-threads=1", vision[0])
         self.assertTrue(all("--locked" in command for command in vision))
         self.assertIn("not live", commands["bridge"][0])
+        for command in commands["rust-native"]:
+            self.assertEqual(command[command.index("--features") + 1], "native-runtime")
+        self.assertIn("--test-threads=1", commands["rust-native"][0])
 
     def test_low_headroom_stops_the_job_before_the_next_child(self):
         self.assertIsNone(test_windows.pressure(8192, 10000, 64000))
