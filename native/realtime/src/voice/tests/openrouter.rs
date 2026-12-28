@@ -107,7 +107,7 @@ fn the_setup_asks_for_no_transcription_and_no_server_turns() {
 }
 
 #[test]
-fn consent_is_needed_and_a_screen_or_a_task_is_refused() {
+fn consent_is_needed_and_a_screen_is_shared_only_with_a_task() {
     let open = |consent, task| Session::open_openrouter(consent, setup(task)).err();
     assert_eq!(open(Consent::default(), None), Some(Fault::NoConsent));
     let shared = Consent {
@@ -115,11 +115,11 @@ fn consent_is_needed_and_a_screen_or_a_task_is_refused() {
         screen: true,
     };
     assert_eq!(open(shared, None), Some(Fault::AudioOnly));
-    assert_eq!(
-        open(on(), Some(TaskView::default())),
-        Some(Fault::AudioOnly)
-    );
-    assert_eq!(open(on(), None), None);
+    let task = || Some(TaskView::default());
+    assert_eq!(open(Consent::default(), task()), Some(Fault::NoConsent));
+    for (consent, task) in [(on(), None), (on(), task()), (shared, task())] {
+        assert_eq!(open(consent, task), None);
+    }
 }
 
 #[test]

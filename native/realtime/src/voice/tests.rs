@@ -30,6 +30,21 @@ fn ready() -> Session {
     ready_with(on(), None)
 }
 
+/// With what the task shows, too.
+fn shared() -> Consent {
+    Consent {
+        screen: true,
+        ..on()
+    }
+}
+
+fn running() -> TaskView {
+    TaskView {
+        running: true,
+        ..TaskView::default()
+    }
+}
+
 fn sent(steps: &[Step]) -> Vec<Value> {
     steps
         .iter()
@@ -546,11 +561,8 @@ fn a_later_sentence_waits_for_the_one_before_it() {
 
 #[test]
 fn the_task_state_and_status_are_told_before_a_sentence_once() {
-    let running = TaskView {
-        running: true,
-        ..TaskView::default()
-    };
-    let mut session = ready_with(on(), Some(running.clone()));
+    let running = running();
+    let mut session = ready_with(shared(), Some(running.clone()));
     assert!(
         session.speech_start().unwrap().is_empty(),
         "configured for this state already"
@@ -594,21 +606,17 @@ fn the_task_state_and_status_are_told_before_a_sentence_once() {
 #[test]
 fn one_picture_a_sentence_and_only_with_screen_consent() {
     let jpeg: [u8; 6] = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2];
-    let mut session = ready();
-    session.speech_start().unwrap();
-    session.audio(&pcm(&[1, 2])).unwrap();
-    assert!(
-        session.frame(&jpeg).unwrap().is_empty(),
-        "the screen was not shared"
-    );
+    for (consent, task) in [(on(), Some(running())), (shared(), None)] {
+        let mut session = ready_with(consent, task);
+        session.speech_start().unwrap();
+        session.audio(&pcm(&[1, 2])).unwrap();
+        assert!(
+            session.frame(&jpeg).unwrap().is_empty(),
+            "the screen was not shared, or there is no task to show"
+        );
+    }
 
-    let mut session = ready_with(
-        Consent {
-            cloud_voice: true,
-            screen: true,
-        },
-        None,
-    );
+    let mut session = ready_with(shared(), Some(running()));
     session.speech_start().unwrap();
     assert!(
         session.frame(&jpeg).unwrap().is_empty(),
@@ -702,7 +710,11 @@ fn too_many_sentences_without_a_reply_fail_closed() {
 // --- Qwen ------------------------------------------------------------------------------------------------------------
 
 fn qwen_in(region: Region, task: Option<TaskView>) -> Session {
-    let (mut session, _) = Session::open_qwen(region, on(), setup(task)).unwrap();
+    qwen_with(region, on(), task)
+}
+
+fn qwen_with(region: Region, consent: Consent, task: Option<TaskView>) -> Session {
+    let (mut session, _) = Session::open_qwen(region, consent, setup(task)).unwrap();
     assert_eq!(
         session.setup(&json!({"type": "session.created"})),
         Ok(false)
@@ -753,7 +765,7 @@ fn qwen_is_set_up_for_manual_turns_of_16_khz_speech_with_no_language_hint() {
 }
 
 #[test]
-fn qwen_refuses_a_shared_screen_and_never_sends_a_picture() {
+fn qwen_with_no_task_refuses_a_shared_screen_and_never_sends_a_picture() {
     let consent = |cloud_voice, screen| Consent {
         cloud_voice,
         screen,
@@ -1071,7 +1083,7 @@ fn qwen_is_told_the_task_as_status_and_nothing_of_the_history() {
         progress: Some("Step 2 of 3".into()),
         ..TaskView::default()
     };
-    let mut session = qwen_in(Region::CnBeijing, Some(running.clone()));
+    let mut session = qwen_with(Region::CnBeijing, shared(), Some(running.clone()));
     let status = sent(&session.speech_start().unwrap());
     assert_eq!(status.len(), 1, "configured for this state already");
     assert_eq!(

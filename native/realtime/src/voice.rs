@@ -3,7 +3,9 @@
 //!
 //! * Manual turns: `turn_detection` off. Audio goes only between [`Session::speech_start`] and
 //!   [`Session::speech_end`], while the local activity detector hears the person; silence is never sent.
-//! * The task state picks the rules and tools (`session.update` before a sentence when it changed).
+//! * The task state picks the rules and tools (`session.update` before a sentence when it changed). The progress and the
+//!   question on screen go before a sentence too, and one picture with it, each only with the person's consent
+//!   ([`Consent::screen`], [`Picture`]).
 //! * Every call the person's words decide ([`WAITS_FOR_WORDS`]) waits for its sentence's transcript, at most
 //!   [`WORDS_WAIT`] after the reply ended ([`Step::WaitForWords`], then [`Session::words_timed_out`]). The caller
 //!   decides from the transcript; a call that comes without one is passed on for the caller to refuse as unheard.
@@ -11,14 +13,17 @@
 //! * Only such a reply is played; speech next to calls never is. Speech onset cancels it.
 //! * Speech goes up at 24 kHz, upsampled here; the reply is 24 kHz PCM.
 //!
-//! [`Session::open_qwen`] is the same session on Qwen's realtime API (`live_qwen.QwenLive`), audio only. It differs in
-//! its setup and event names, in the speech (16 kHz, as the device gives it) and in what a reply costs: its region's
-//! prices, or a fixed charge when it does not say. No picture is ever sent there.
+//! [`Session::open_qwen`] is the same session on Qwen's realtime API (`live_qwen.QwenLive`). It differs in its setup and
+//! event names, in the speech (16 kHz, as the device gives it), in how a picture goes (into a buffer beside the speech)
+//! and in what a reply costs: its region's prices, or a fixed charge when it does not say. It is told no saved text.
 //!
-//! [`Session::open_openrouter`] is the first one relayed by OpenRouter as it is (`live_openrouter.OpenRouterRealtime`),
-//! audio only. OpenRouter writes down no words in a session, so every sentence is also a [`Step::WriteDown`], answered
-//! with [`Session::written_down`]: no call is passed on without the words of its own sentence, and a transcript in the
+//! [`Session::open_openrouter`] is the first one relayed by OpenRouter as it is (`live_openrouter.OpenRouterRealtime`).
+//! OpenRouter writes down no words in a session, so every sentence is also a [`Step::WriteDown`], answered with
+//! [`Session::written_down`]: no call is passed on without the words of its own sentence, and a transcript in the
 //! session's events is never one.
+//!
+//! On OpenRouter and Gemini a session opened with no task only talks: it
+//! is never told one afterwards, nor any saved text or status, and nothing of the screen goes there.
 //!
 //! The transport (and the key, which goes only into its `Authorization` header) is the caller's. No provider error
 //! text is kept: only its kind.
@@ -36,8 +41,10 @@ use super::brain::{qwen_price, Region};
 use super::port::{
     Call, CloseReason, LiveEvent, Progress, SetupFault, Tool, Usage, WAITS_FOR_WORDS,
 };
-use super::rules::{rules, TaskState, TaskView};
+use super::rules::{rules, TaskView};
 use super::wire::{cost_usd, count, transcription_usd, Upsampler, Wire};
+use brief::Brief;
+pub use brief::{Picture, MAX_STATUS};
 
 pub const MODEL: &str = "gpt-realtime-2.1";
 /// The fastest of three measured, and the transcript the caller judges.
@@ -105,7 +112,8 @@ enum Host {
 pub struct Consent {
     /// Cloud voice is turned on for this session.
     pub cloud_voice: bool,
-    /// One picture of the screen may go with a sentence.
+    /// What the running task shows may go: one picture of its window with a sentence, its progress and the words of a
+    /// question. The whole screen while no task runs is a choice of its own ([`Picture::Idle`]).
     pub screen: bool,
 }
 
@@ -117,6 +125,7 @@ pub struct Setup {
     /// Qwen, where a language hint turned speech in another language into the wrong words (`live_qwen`). OpenRouter's
     /// session is not told it either: it goes with each sentence that is written down.
     pub language_prompt: Option<String>,
+    /// The task as it is now, idle too. None on OpenRouter or Gemini opens a session that only talks.
     pub task: Option<TaskView>,
 }
 
@@ -145,8 +154,8 @@ pub enum Step {
 pub enum Fault {
     /// Cloud voice was not turned on.
     NoConsent,
-    /// The screen was shared with Qwen, Gemini or OpenRouter, which only hear, or a task with one of the last two:
-    /// nothing was sent.
+    /// The screen was shared with Qwen, Gemini or OpenRouter in a session told no task, which only talks: whose picture
+    /// it would be is not known, so nothing was sent.
     AudioOnly,
     /// A model with no known price was asked for: its spend could not be held to the cap, so nothing was sent.
     UnpricedModel,
@@ -302,12 +311,10 @@ fn common_name(host: Host, kind: &str) -> &str {
 
 pub struct Session {
     host: Host,
-    consent: Consent,
     phase: Phase,
     instructions: String,
     tools: Vec<Tool>,
-    task: Option<TaskView>,
-    configured: Option<TaskState>,
+    brief: Brief,
     pending: VecDeque<Turn>,
     // Retain ids for this connection, even after a turn is popped. Replaying
     // a stale commit must never attach its words to another sentence.
@@ -315,9 +322,6 @@ pub struct Session {
     turns: u64,
     speaking: bool,
     has_audio: bool,
-    sent_frame: bool,
-    told_progress: String,
-    told_question: String,
     up: Upsampler,
     /// OpenRouter only: the sentence being said as the device gave it, at most [`words::MAX_PCM`], and the language it is
     /// written down with.
@@ -332,14 +336,13 @@ impl Session {
         Self::open_on(Host::OpenAi, consent, setup)
     }
 
-    /// The same relayed by OpenRouter, for talk alone: consent that shares the screen, or a task, is refused, and it is
-    /// told no saved text and no status.
+    /// The same relayed by OpenRouter. Without a task it only talks: consent that shares the screen is refused, and it is
+    /// told no task, saved text or status afterwards.
     pub fn open_openrouter(consent: Consent, setup: Setup) -> Result<(Self, Wire), Fault> {
         Self::open_on(Host::OpenRouter, consent, setup)
     }
 
-    /// The same on Qwen, billed at `region`'s prices. It only hears: consent that shares the screen is refused, so
-    /// that nobody takes a picture for it.
+    /// The same on Qwen, billed at `region`'s prices. Consent that shares the screen is refused without a task.
     pub fn open_qwen(
         region: Region,
         consent: Consent,
@@ -352,32 +355,25 @@ impl Session {
         if !consent.cloud_voice {
             return Err(Fault::NoConsent);
         }
-        if (consent.screen && host != Host::OpenAi)
-            || (setup.task.is_some() && host == Host::OpenRouter)
-        {
+        if consent.screen && setup.task.is_none() && host != Host::OpenAi {
             return Err(Fault::AudioOnly);
         }
         let session = Self {
             host,
-            consent,
             phase: Phase::Setup,
             instructions: setup.instructions,
             tools: setup.tools,
-            configured: setup.task.as_ref().map(TaskState::of),
-            task: setup.task,
+            brief: Brief::new(consent, setup.task, host != Host::OpenRouter),
             pending: VecDeque::new(),
             ids: HashSet::new(),
             turns: 0,
             speaking: false,
             has_audio: false,
-            sent_frame: false,
-            told_progress: String::new(),
-            told_question: String::new(),
             up: Upsampler::default(),
             sentence: Vec::new(),
             language_prompt: setup.language_prompt,
         };
-        let mut settings = session.settings(session.configured);
+        let mut settings = session.settings();
         match host {
             Host::OpenAi | Host::OpenRouter => {
                 let transcription = match &session.language_prompt {
@@ -462,11 +458,16 @@ impl Session {
         }
     }
 
-    /// The task as the caller sees it now; told to the model before the next sentence, but never to OpenRouter.
+    /// The task as the caller sees it now; told to the model before the next sentence or reply. Nothing changes in a
+    /// session on OpenRouter that was opened with none.
     pub fn set_task(&mut self, task: Option<TaskView>) {
-        if self.host != Host::OpenRouter {
-            self.task = task;
-        }
+        self.brief.set_task(task);
+    }
+
+    /// The person's own choice to show the whole screen while no task runs ([`Picture::Idle`]), never command or model
+    /// data. It is off until this is called and does not come with [`Consent::screen`].
+    pub fn share_idle_screen(&mut self, on: bool) {
+        self.brief.share_idle_screen(on);
     }
 
     fn ready(&self) -> Result<(), Fault> {
@@ -490,8 +491,9 @@ impl Session {
         self.sentence.clear();
     }
 
-    fn settings(&self, state: Option<TaskState>) -> Map<String, Value> {
-        let (instructions, tools) = rules(&self.instructions, &self.tools, state);
+    /// The rules and tools for the task as it is now.
+    fn settings(&self) -> Map<String, Value> {
+        let (instructions, tools) = rules(&self.instructions, &self.tools, self.brief.state());
         let tools = tools.into_iter();
         let settings = match self.host {
             Host::OpenAi | Host::OpenRouter => {
@@ -897,10 +899,11 @@ impl Session {
             }
         }
         self.refresh_state(&mut out);
-        self.refresh_notes(&mut out);
+        for note in self.brief.notes() {
+            Self::item_text(&mut out, &note);
+        }
         self.up.reset();
         self.forget_sentence();
-        self.sent_frame = false;
         self.has_audio = false;
         self.speaking = true;
         Ok(out)
@@ -939,33 +942,49 @@ impl Session {
         Ok(out)
     }
 
-    /// Whether a picture may go with the sentence now.
-    pub fn accepts_frame(&self) -> bool {
-        self.consent.screen
-            && self.phase == Phase::Ready
-            && self.speaking
-            && self.has_audio
-            && !self.sent_frame
+    /// Whether this picture may go with the sentence now: one a sentence, while it is said, after some of its speech.
+    pub fn accepts(&self, picture: Picture) -> bool {
+        self.phase == Phase::Ready && self.speaking && self.has_audio && self.brief.accepts(picture)
     }
 
-    /// One JPEG of the screen a sentence, while it is said, with the person's permission to share the screen.
-    pub fn frame(&mut self, jpeg: &[u8]) -> Steps {
+    /// [`Self::accepts`] for the running task's picture.
+    pub fn accepts_frame(&self) -> bool {
+        self.accepts(Picture::Task)
+    }
+
+    /// One JPEG with the sentence being said. One that may not go now, or is no JPEG or too large, changes nothing.
+    pub fn picture(&mut self, picture: Picture, jpeg: &[u8]) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if self.accepts_frame()
-            && jpeg.starts_with(&[0xFF, 0xD8, 0xFF])
-            && jpeg.len() <= MAX_FRAME_BYTES
-        {
-            self.sent_frame = true;
-            let url = format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg));
-            let content = json!([{"type": "input_image", "image_url": url}]);
-            send(
+        if !self.accepts(picture) {
+            return Ok(out);
+        }
+        let Some(image) = self.brief.picture(picture, jpeg) else {
+            return Ok(out);
+        };
+        match self.host {
+            // Only after speech in the same buffer, and committed with it.
+            Host::Qwen(_) => send(
                 &mut out,
-                "conversation.item.create",
-                json!({"item": {"type": "message", "role": "user", "content": content}}),
-            );
+                "input_image_buffer.append",
+                json!({"image": image}),
+            ),
+            Host::OpenAi | Host::OpenRouter => {
+                let url = format!("data:image/jpeg;base64,{image}");
+                let content = json!([{"type": "input_image", "image_url": url}]);
+                send(
+                    &mut out,
+                    "conversation.item.create",
+                    json!({"item": {"type": "message", "role": "user", "content": content}}),
+                );
+            }
         }
         Ok(out)
+    }
+
+    /// The running task's picture ([`Picture::Task`]).
+    pub fn frame(&mut self, jpeg: &[u8]) -> Steps {
+        self.picture(Picture::Task, jpeg)
     }
 
     /// The sentence ended: it is committed and its reply asked for.
@@ -983,6 +1002,7 @@ impl Session {
         self.pending.push_back(turn);
         let mut out = Vec::new();
         send(&mut out, "input_audio_buffer.commit", json!({}));
+        self.brief.sentence_sent();
         if let Err(fault) = self.request_reply(id, &mut out) {
             return Err(self.fail(fault));
         }
@@ -1026,81 +1046,47 @@ impl Session {
         );
     }
 
-    /// What came before, said by this machine, as untrusted context. Qwen is told nothing of it, as in `live_qwen`, nor is
-    /// OpenRouter, which only hears.
+    /// Whether saved text and status may go: never on Qwen, as in `live_qwen`, nor where the session only talks.
+    fn takes_notes(&self) -> bool {
+        !matches!(self.host, Host::Qwen(_)) && self.brief.takes_task()
+    }
+
+    /// What came before, said by this machine, as untrusted context: the person's own words, nothing of the screen.
     pub fn context(&mut self, summary: &str) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if !summary.is_empty() && self.host == Host::OpenAi {
+        if !summary.is_empty() && self.takes_notes() {
             Self::item_text(&mut out, &format!("{CONTEXT_HEAD}\n{summary}"));
         }
         Ok(out)
     }
 
-    /// A line of status that asks for no reply. Not sent to Qwen or OpenRouter either.
+    /// A line of status that asks for no reply.
     pub fn note(&mut self, text: &str) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
-        if self.host == Host::OpenAi {
+        if self.takes_notes() {
             Self::item_text(&mut out, text);
         }
         Ok(out)
     }
 
-    /// The task's progress and the question on screen, when they changed: status from this machine, as data.
-    fn refresh_notes(&mut self, out: &mut Vec<Step>) {
-        let Some(task) = &self.task else {
-            self.told_progress.clear();
-            self.told_question.clear();
-            return;
-        };
-        let state = TaskState::of(task);
-        let progress = task
-            .progress
-            .as_deref()
-            .filter(|_| state.tells_progress())
-            .unwrap_or_default();
-        if !progress.is_empty() && progress != self.told_progress {
-            self.told_progress = progress.to_owned();
-            Self::item_text(out, &format!("{PROGRESS_NOTE}{progress}"));
-        }
-        let words = task
-            .question
-            .as_deref()
-            .filter(|_| state.confirm)
-            .unwrap_or_default();
-        if words.is_empty() {
-            self.told_question.clear();
-        } else if words != self.told_question {
-            self.told_question = words.to_owned();
-            Self::item_text(out, &format!("{QUESTION_NOTE}{words}"));
-        }
-    }
-
     fn refresh_state(&mut self, out: &mut Vec<Step>) {
-        let Some(task) = &self.task else { return };
-        let state = Some(TaskState::of(task));
-        if state != self.configured {
-            send(
-                out,
-                "session.update",
-                json!({"session": self.settings(state)}),
-            );
-            self.configured = state;
+        if self.brief.configure() {
+            send(out, "session.update", json!({"session": self.settings()}));
         }
     }
 
     /// Tells an idle session it is still wanted: the current settings again, nothing the model answers.
     pub fn keep_alive(&mut self) -> Steps {
         self.ready()?;
-        let state = self.task.as_ref().map(TaskState::of);
+        self.brief.configure();
         let mut out = Vec::new();
         send(
             &mut out,
             "session.update",
-            json!({"session": self.settings(state)}),
+            json!({"session": self.settings()}),
         );
-        self.configured = state;
         Ok(out)
     }
 
@@ -1223,6 +1209,7 @@ fn bill(turn: &Turn, out: &mut Vec<Step>) {
     }
 }
 
+mod brief;
 pub mod gemini;
 #[cfg(test)]
 mod replay;

@@ -9,6 +9,7 @@ use super::*;
 use crate::port::{intent_tool, Progress};
 
 mod openrouter;
+mod task;
 
 #[derive(Default)]
 struct State {
@@ -535,7 +536,7 @@ fn gemini_and_the_other_services_never_share_a_connection() {
 }
 
 #[test]
-fn gemini_is_told_nothing_but_speech() {
+fn gemini_with_no_task_is_told_nothing_but_speech() {
     let (harness, mut connection) = gemini_voice(1.0);
     connection.set_task(Some(TaskView {
         running: true,
@@ -678,7 +679,7 @@ fn qwen_voice_opens_only_on_exactly_the_workspace_expected() {
 }
 
 #[test]
-fn qwen_voice_sends_nothing_without_consent_a_budget_or_with_the_screen_shared() {
+fn qwen_voice_sends_nothing_without_consent_a_budget_or_a_task_to_share_the_screen_of() {
     let shared = Consent {
         cloud_voice: true,
         screen: true,

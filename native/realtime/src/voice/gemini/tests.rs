@@ -147,7 +147,7 @@ fn the_setup_is_the_measured_one_with_manual_activity_and_audio_only() {
 }
 
 #[test]
-fn no_consent_a_shared_screen_or_a_task_opens_nothing() {
+fn no_consent_or_a_shared_screen_without_a_task_opens_nothing() {
     let off = Consent::default();
     let shares = Consent { screen: true, ..ON };
     assert_eq!(Session::open(off, settings()).err(), Some(Fault::NoConsent));
@@ -159,7 +159,7 @@ fn no_consent_a_shared_screen_or_a_task_opens_nothing() {
         task: Some(TaskView::default()),
         ..settings()
     };
-    assert_eq!(Session::open(ON, task).err(), Some(Fault::AudioOnly));
+    assert_eq!(Session::open(off, task).err(), Some(Fault::NoConsent));
     let (mut session, _) = Session::open(ON, settings()).unwrap();
     let refused = session.setup(&json!({"error": {"message": "private detail"}}));
     assert_eq!(refused, Err(SetupFault::Failed));

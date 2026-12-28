@@ -55,11 +55,13 @@ pub struct TaskView {
     pub paused: bool,
     /// The person was just asked which thing they meant.
     pub asked: bool,
-    /// The question on screen now, its words: given only with "Approve confirmations by voice" on.
+    /// The question on screen now, its words: given only with "Approve confirmations by voice" on. They go to the
+    /// provider only with `Consent::screen`; without it the model knows just that there is a question.
     pub question: Option<String>,
     /// The running task waits at a card the person answers by clicking.
     pub card: bool,
-    /// One line on the running task's steps, told before a sentence when it changed. Status, never an instruction.
+    /// One line on the running task's steps, told before a sentence when it changed, only with `Consent::screen`.
+    /// Status, never an instruction.
     pub progress: Option<String>,
 }
 
