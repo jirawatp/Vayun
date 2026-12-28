@@ -11,7 +11,7 @@
 //! * Tool results are `SILENT`; [`Session::respond`] lets the model speak once more, the only speech that is played.
 //! * The task state picks the rules and tools (`contextUpdate` before a sentence when it changed). Status, saved text
 //!   and the question on screen go as turns that ask for no reply, one picture on the video channel. The person's
-//!   consent decides what of the screen goes ([`super::Brief`]), as for the other services.
+//!   consent decides what of the screen goes, as for the other services ([`Consent`], [`Picture`]).
 //! * Opened with no task it only talks: no picture, saved text, note or task state is ever sent, so no answer to a
 //!   question on screen is offered either.
 //!
