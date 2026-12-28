@@ -693,7 +693,9 @@ uses this only to choose the notes, and sends, logs and keeps none of it. The
 question says how many notes go with each request, and to which provider and
 model. Only the selected notes go in the model's
 user message, separate from the goal. The model may quote them in its
-response. Switching off sharing or removing a selected note drops the
+response. A selected note that may hold a key, a file path or your account name
+stays on this PC. Vayun then ends the request before its question and says why.
+Switching off sharing or removing a selected note drops the
 selection before the next model request. It cannot recall an earlier
 request. The provider may retain data or forward it. This uses
 the existing notes file and the endpoints of the chosen model. No new file,

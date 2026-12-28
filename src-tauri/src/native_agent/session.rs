@@ -101,6 +101,9 @@ const RESTRICTED: &str = if cfg!(all(windows, feature = "native-runtime")) {
 const INTERRUPTED: &str = "Interrupted. Check the window before continuing.";
 const NO_KEY: &str = "The selected cloud model needs an API key.";
 
+/// The app in front can choose such a note too, so the person may not know which one it is.
+const NOTE_KEPT: &str = "A saved note for an app in this request or in front may hold a key, a file path or your account name, so it stays on this PC. Change it in Settings → Notes for one app, or turn on Never send notes. No action was sent.";
+
 struct Operation {
     // Bound to this exact prompt. A later flag change cannot expand it.
     stream: Option<Arc<AtomicBool>>,
@@ -519,7 +522,17 @@ impl<F: Fn(String)> Engine<F> {
         })
     }
 
-    fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, ()> {
+    /// The person approved the step in the overlay, which may still have the focus. A hosted MCP task asks there too.
+    fn waits_for_bar(&self, task: &Task) -> bool {
+        (self.watched(task) && !self.background_planner()) || self.cloud.is_some()
+    }
+
+    /// Workers that take no step unless the person's own input is watched.
+    fn watched(&self, task: &Task) -> bool {
+        self.local_guide(task) || self.text_handoff || self.visual() || self.cloud_bar() || self.text_act()
+    }
+
+    fn consume_notes(&self, msg: &mut Value) -> Result<Option<Box<Value>>, &'static str> {
         if msg.get("notes").is_none() {
             return Ok(None);
         }
@@ -530,22 +543,22 @@ impl<F: Fn(String)> Engine<F> {
             || self.fake
             || (super::follow_up_model(&self.invocation).is_none() && !self.cloud_bar())
         {
-            return Err(());
+            return Err(RESTRICTED);
         }
-        let selected = super::app_notes::select_local(msg)?;
+        let selected = super::app_notes::select_local(msg).map_err(|()| RESTRICTED)?;
         // The app in front only chose among the notes. It goes no further.
-        let fields = msg.as_object_mut().ok_or(())?;
+        let fields = msg.as_object_mut().ok_or(RESTRICTED)?;
         fields.remove("notes");
         fields.remove("front_app");
         if let Some(selected) = &selected {
-            for (app, values) in selected.as_object().ok_or(())? {
+            for (app, values) in selected.as_object().ok_or(RESTRICTED)? {
                 if self.scrubber.text(app) != *app {
-                    return Err(());
+                    return Err(NOTE_KEPT);
                 }
-                for entry in values.as_array().ok_or(())? {
-                    let note = entry.as_str().ok_or(())?;
+                for entry in values.as_array().ok_or(RESTRICTED)? {
+                    let note = entry.as_str().ok_or(RESTRICTED)?;
                     if self.scrubber.text(note) != note {
-                        return Err(());
+                        return Err(NOTE_KEPT);
                     }
                 }
             }
@@ -1228,7 +1241,7 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             Ok(None)
         };
-        let notes_ok = notes.is_ok();
+        let kept = notes.as_ref().err().copied();
         // Only a local bar start carries the saved Background mode flag.
         // Authenticated Handoff retains the original, strict Act grammar.
         let background_ok = if self.background_handoff {
@@ -1297,7 +1310,7 @@ impl<F: Fn(String)> Engine<F> {
                         self.captures.is_some(),
                     )
                     || !super::private_bar::scope(&self.invocation).is_some_and(|app| self.scrubber.text(app) == app)))
-            || !notes_ok
+            || kept.is_some()
             || !self.valid_cloud_bar_start(msg, mode, hosted)
             || self.private
             || !supported_mode(mode)
@@ -1333,7 +1346,7 @@ impl<F: Fn(String)> Engine<F> {
             || msg["steer"] == true
             || self.invocation.args.iter().any(|v| v == "--restricted")
         {
-            let reason = super::hosted::refused(&self.invocation).unwrap_or(RESTRICTED);
+            let reason = super::hosted::refused(&self.invocation).or(kept).unwrap_or(RESTRICTED);
             self.end(&mut task, reason);
             return;
         }
@@ -2066,20 +2079,19 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, id, INTERRUPTED);
         }
         let guide = self.local_guide(task);
-        if guide || self.text_handoff || self.visual() || self.cloud_bar() || self.text_act() {
-            if !input_monitor::armed()
+        if self.watched(task)
+            && (!input_monitor::armed()
                 || !matches!(task.route, Route::Model(_))
                 || (guide && (!read || id.is_some() || op.stream.is_some()))
-                || (!guide && task.mode != "act")
-            {
-                return self.refuse(task, id, RESTRICTED);
-            }
-            // Only wait out our own overlay. The desktop must still verify
-            // the named foreground window and recheck all evidence for inputs.
-            if !self.background_planner() {
-                if let Err(reason) = Desktop::wait_for_bar(cancelled) {
-                    return self.refuse(task, id, reason);
-                }
+                || (!guide && task.mode != "act"))
+        {
+            return self.refuse(task, id, RESTRICTED);
+        }
+        // Only wait out our own overlay. The desktop must still verify
+        // the named foreground window and recheck all evidence for inputs.
+        if self.waits_for_bar(task) {
+            if let Err(reason) = Desktop::wait_for_bar(cancelled) {
+                return self.refuse(task, id, reason);
             }
         }
         if self.visual() {

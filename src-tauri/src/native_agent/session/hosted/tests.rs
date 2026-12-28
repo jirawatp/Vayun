@@ -376,6 +376,52 @@ fn approved_notes_name_their_number_and_recipient_and_are_checked_again_before_e
     }
 }
 
+/// Core sends notes for the app in front too, so the person must learn that a note is the reason.
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn a_note_that_must_stay_here_is_named_as_the_reason_and_nothing_is_asked() {
+    for (note, reason) in [
+        (r"Files are in C:\Users\someone\Desktop", NOTE_KEPT),
+        ("Sign with Best, Sam", ""),
+    ] {
+        let events = Events::default();
+        let mut e = engine(launch("--cloud-bar", Mode::Act, "openai/chosen", None), &events);
+        e.local_bar = Some(Arc::new(|_| true));
+        let mut message = start(Mode::Act);
+        message["notes"] = json!({"Mail":[note]});
+        message["front_app"] = json!("Mail");
+        e.accept(message, &token());
+        let trace = events.take();
+        let last = trace.last().unwrap();
+        if reason.is_empty() {
+            assert_eq!(last["type"], "confirm");
+            continue;
+        }
+        assert_eq!(
+            (last["type"].as_str(), last["reason"].as_str()),
+            (Some("failed"), Some(reason))
+        );
+        assert!(trace.iter().all(|event| !event.to_string().contains("someone")));
+        assert!(e.task.is_none() && !e.has_driver());
+    }
+}
+
+/// A step is approved in the overlay. The window in front is read only after the overlay let go of the focus.
+#[test]
+fn every_worker_that_uses_the_window_in_front_waits_for_the_overlay() {
+    for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode != Mode::Dry) {
+        let events = Events::default();
+        let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
+        let task = planning(&e, mode);
+        assert!(e.waits_for_bar(&task), "{marker} {mode:?}");
+        // An MCP task keeps this when input pauses are off.
+        if marker == "--cloud-handoff" && mode == Mode::Act {
+            e.invocation.args.insert(1, "--no-pause-on-input".into());
+            assert!(e.waits_for_bar(&task));
+        }
+    }
+}
+
 /// The app the request names is read first, after the usual question about that read, and its list stays here.
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]

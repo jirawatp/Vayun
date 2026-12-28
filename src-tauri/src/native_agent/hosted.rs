@@ -108,7 +108,7 @@ const REFUSALS: [(Refusal, &str, &str); 2] = [
     (
         Refusal::HandoffOff,
         "--refuse=handoff-off",
-        "Cloud models are turned off for MCP tasks by VAYUN_NATIVE_CLOUD_HANDOFF. No action was sent.",
+        "MCP tasks can use only Ollama or LM Studio here, because VAYUN_NATIVE_CLOUD_HANDOFF turns other models off. No action was sent.",
     ),
     (
         Refusal::Address,
