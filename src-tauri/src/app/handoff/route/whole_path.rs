@@ -272,13 +272,19 @@ impl World {
         Ok(client)
     }
 
-    fn clicked(&mut self, at: [i32; 2]) -> bool {
-        let lines = self.app.seen();
-        let [x, y] = at;
+    /// Whether the window got one press and one release there since the last look.
+    fn clicked(&mut self, [x, y]: [i32; 2]) -> bool {
         let expected = [format!("0x201 0x1 {x},{y} 10"), format!("0x202 0x0 {x},{y} 00")];
-        expected
-            .iter()
-            .all(|line| lines.iter().filter(|seen| *seen == line).count() == 1)
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut lines = self.app.seen();
+        while !expected.iter().all(|line| lines.contains(line)) && Instant::now() < end {
+            sleep(Duration::from_millis(20));
+            lines.extend(self.app.seen());
+        }
+        sleep(Duration::from_millis(20));
+        lines.extend(self.app.seen());
+        let times = |line| lines.iter().filter(|seen| *seen == line).count();
+        expected.iter().all(|line| times(line) == 1)
     }
 
     /// The adapter and the window agree: nobody asked for anything.
@@ -286,6 +292,13 @@ impl World {
         assert_eq!(self.calls.calls(), []);
         // Not even a call that went around the door would be missed here.
         assert_eq!(self.app.ask("asked"), "0");
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        // The next test may run on this thread.
+        PORT.set(None);
     }
 }
 
