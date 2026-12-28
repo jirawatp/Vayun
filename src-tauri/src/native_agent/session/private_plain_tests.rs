@@ -90,7 +90,7 @@ fn a_confined_text_task_names_its_app_and_ends_on_any_change_of_scope() {
             let question = again["question"].as_str().unwrap();
             assert!(again["id"].as_str().unwrap().starts_with("native-private-") && again["id"] != ask["id"]);
             assert!(question.starts_with("The task now also says: “Open Mail”."));
-            assert!(question.contains(&format!("Only the selected Private app “{APP}” is used, and its name goes along.")));
+            assert!(question.contains(&format!("Private mode: only the selected app “{APP}” is used, and its name goes along.")));
             assert!(question.contains(if mode == "act" { "No screenshots" } else { "No input" }));
             assert!(e.within_scope(&json!({"version":1,"kind":"read","app":APP,"view":"image"})));
             assert!(!e.within_scope(&json!({"version":1,"kind":"read","app":"Mail","view":"image"})));

@@ -3,9 +3,16 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 const ANSWER: Duration = Duration::from_millis(400);
+
+/// Three readers are all there may be, so tests with real ones take turns.
+pub(super) fn alone() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The first connection, upgraded.
 fn upgraded(listener: &TcpListener) -> TcpStream {
@@ -76,6 +83,7 @@ fn frame(stream: &mut TcpStream) -> (u8, Vec<u8>) {
 
 #[test]
 fn a_quiet_connection_outlives_the_wait_for_its_upgrade() {
+    let _alone = alone();
     let (mut socket, mut service) = pair();
     assert_eq!(socket.recv(Instant::now() + ANSWER * 3), Ok(None), "nobody said a word");
     socket.send("{}", Instant::now() + Duration::from_secs(1)).unwrap();
@@ -87,6 +95,7 @@ fn a_quiet_connection_outlives_the_wait_for_its_upgrade() {
 
 #[test]
 fn an_end_that_the_service_never_answers_keeps_nothing_open() {
+    let _alone = alone();
     let (mut socket, mut service) = pair();
     let kept = Arc::downgrade(&socket.socket);
     let began = Instant::now();
