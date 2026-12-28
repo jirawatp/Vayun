@@ -41,8 +41,13 @@ impl Fixture {
             assert!(event.get("form_call").is_none() && event.get("challenge").is_none());
             if event["dir"] == "reply" {
                 assert_eq!(event["type"], "step_result");
-                assert_ne!(event["outcome"], "ran");
-                assert_eq!(event["content"], json!([]));
+                // Only the window that run_plan confirms has an answer here.
+                if event["outcome"] == "ran" {
+                    let text = event["content"][0]["text"].as_str().unwrap();
+                    assert!(event["content"].as_array().unwrap().len() == 1 && text.starts_with("app=0 window=7 "));
+                } else {
+                    assert_eq!(event["content"], json!([]));
+                }
             }
             out.borrow_mut().push(event);
         });
@@ -728,8 +733,11 @@ fn private_steps_cannot_enumerate_escape_or_use_an_alias_even_in_preview() {
 }
 
 #[test]
-fn a_plan_cannot_even_list_the_scoped_window_after_a_fresh_read() {
-    for app in ["Notes", "Other"] {
+fn a_plan_cannot_confirm_the_scoped_window_without_the_proof_of_the_desktop() {
+    for (app, note) in [
+        ("Notes", EXPIRED),
+        ("Other", crate::native_agent::private_drive::REFUSAL),
+    ] {
         let mut f = Fixture::active("act");
         // A synthetic freshness marker isolates the scope check. The desktop
         // stays absent, so a fall-through to the foreground probe yields EXPIRED.
@@ -738,7 +746,7 @@ fn a_plan_cannot_even_list_the_scoped_window_after_a_fresh_read() {
         let trace = f.send(step("guard", &source));
         assert_eq!(trace.len(), 1);
         assert_eq!(trace[0]["outcome"], "not_run");
-        assert_eq!(trace[0]["note"], crate::native_agent::private_drive::REFUSAL);
+        assert_eq!(trace[0]["note"], note);
         assert!(f.engine.task.as_ref().unwrap().observation.is_none());
     }
 }
@@ -850,4 +858,80 @@ fn scoped_worker_rejects_planning_and_unsupported_drive_modes() {
         request[key] = value;
         rejected(launch(), request);
     }
+}
+
+fn probe(id: &str, app: &str) -> Value {
+    let mut msg = step(id, &format!("print(computer.list_windows(app_name={}))", json!(app)));
+    msg["risky"] = json!(false);
+    msg
+}
+
+#[test]
+fn run_plan_confirms_only_the_approved_window_of_the_worker_and_asks_for_the_rest() {
+    let dir = std::path::Path::new("absent");
+    let directed = cfg!(all(windows, feature = "native-runtime"));
+    for (config, label) in [
+        (private_drive::launch(dir, "Notes"), "app=0 window=7 foreground"),
+        (background_drive::directed_launch(dir), "app=0 window=7 background"),
+    ] {
+        let background = label.ends_with("background");
+        if background && !directed {
+            continue;
+        }
+        let mut f = Fixture::new(config);
+        f.send(drive("act"));
+        // Before an approved read there is no window to confirm.
+        let trace = f.send(probe("early", "Notes"));
+        assert_eq!((trace.len(), &trace[0]["outcome"]), (1, &json!("not_run")));
+        assert_eq!(trace[0]["note"], EXPIRED);
+        let read = |f: &mut Fixture, age: Duration| {
+            let at = Instant::now().checked_sub(age).unwrap();
+            f.engine.task.as_mut().unwrap().observation = Some(("Notes".into(), at));
+        };
+        // The worker's own time is not the desktop's proof of a window.
+        read(&mut f, Duration::ZERO);
+        assert_eq!(f.send(probe("no-desktop", "Notes"))[0]["outcome"], "not_run");
+        assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+
+        f.engine.window_answer = Some(if background {
+            |_| Ok("app=0 window=7 background".into())
+        } else {
+            |_| Ok("app=0 window=7 foreground".into())
+        });
+        read(&mut f, Duration::ZERO);
+        let trace = f.send(probe("window", "Notes"));
+        assert_eq!(trace.len(), 1, "a look at the approved window asks nothing");
+        assert_eq!(trace[0]["outcome"], "ran");
+        assert_eq!(trace[0]["content"][0]["text"], label);
+        // It neither uses up nor renews the read, and never repeats an id.
+        assert!(f.engine.task.as_ref().unwrap().observation.is_some());
+        assert_eq!(f.send(probe("window", "Notes"))[0]["outcome"], "not_run");
+        // The first step of the plan still asks.
+        f.question("click", "computer.app('Notes').read(view='tree', full=True)");
+        f.send(json!({"type":"pause","task":"p"}));
+        assert_eq!(f.send(probe("paused", "Notes"))[0]["outcome"], "not_run");
+        f.send(json!({"type":"resume","task":"p"}));
+
+        // Another app, an old read, another form of the call and a changed
+        // window never confirm anything.
+        read(&mut f, Duration::ZERO);
+        assert_eq!(f.send(probe("other", "Mail"))[0]["outcome"], "not_run");
+        read(&mut f, FRESH + Duration::from_secs(1));
+        assert_eq!(f.send(probe("old", "Notes"))[0]["note"], EXPIRED);
+        read(&mut f, Duration::ZERO);
+        let mut marked = probe("marked", "Notes");
+        marked["risky"] = json!(true);
+        assert_eq!(f.send(marked)[0]["outcome"], "not_run");
+        assert_eq!(f.send(step("list", "computer.list_apps()"))[0]["outcome"], "not_run");
+        f.engine.window_answer = Some(|_| Err(EXPIRED));
+        read(&mut f, Duration::ZERO);
+        assert_eq!(f.send(probe("moved", "Notes"))[0]["outcome"], "not_run");
+        assert!(f.engine.task.as_ref().unwrap().observation.is_none());
+    }
+    // A read-only background worker keeps no window.
+    let mut f = Fixture::new(background_drive::launch(dir));
+    f.engine.window_answer = Some(|_| panic!("no window to answer from"));
+    f.send(drive("act"));
+    f.engine.task.as_mut().unwrap().observation = Some(("Notes".into(), Instant::now()));
+    assert_eq!(f.send(probe("read-only", "Notes"))[0]["note"], background_drive::REFUSAL);
 }

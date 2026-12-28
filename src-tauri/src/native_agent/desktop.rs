@@ -297,6 +297,11 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
+    pub(super) fn background_window(&self, _: &str, _: DirectedProfile) -> Result<String> {
+        Err(super::background_drive::DIRECTED_REFUSAL)
+    }
+
+    #[cfg(not(windows))]
     pub(super) fn perform_directed(
         &mut self,
         _: &Value,

@@ -228,6 +228,9 @@ pub(super) fn valid_recap(command: &Value) -> bool {
     follow_up::fields(command).is_some()
 }
 
+#[cfg(test)]
+type WindowAnswer = fn(&str) -> Result<String, &'static str>;
+
 /// One literal emitted by run_plan, never a general list-windows capability.
 fn plan_window(source: &str) -> Option<String> {
     let raw = source
@@ -260,6 +263,8 @@ pub(super) struct Engine<F> {
     pub(super) locator_watch: bool,
     #[cfg(test)]
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
+    #[cfg(test)]
+    window_answer: Option<WindowAnswer>,
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -332,6 +337,8 @@ impl<F: Fn(String)> Engine<F> {
             locator_watch: false,
             #[cfg(test)]
             dry_response: None,
+            #[cfg(test)]
+            window_answer: None,
             captures: None,
             #[cfg(all(windows, feature = "native-runtime"))]
             voice: Default::default(),
@@ -1642,6 +1649,11 @@ impl<F: Fn(String)> Engine<F> {
             };
             return self.offer(task, Some(id.into()), Some(msg), data, cancelled);
         }
+        if !self.fake && msg["risky"] == false {
+            if let Some(app) = plan_window(source).filter(|app| self.may_confirm_window(app)) {
+                return self.confirm_window(task, id, &app, cancelled);
+            }
+        }
         if self.background_read {
             let Some(data) = action::decode(source).filter(|a| self.within_scope(a)) else {
                 let reason = if background_drive::directed(&self.invocation) {
@@ -1655,34 +1667,11 @@ impl<F: Fn(String)> Engine<F> {
         }
         if self.scoped_drive {
             // Only the parsed, single named app grammar. Never accept
-            // plan_window, list_apps, global reads or unqualified input.
+            // list_apps, global reads, another app or unqualified input.
             let Some(data) = action::decode(source).filter(|a| self.within_scope(a)) else {
                 return self.refuse(task, Some(id), private_drive::REFUSAL);
             };
             return self.offer(task, Some(id.into()), Some(msg), data, cancelled);
-        }
-        if !self.fake && msg["risky"] == false {
-            if let Some(app) = plan_window(source) {
-                if !Self::fresh(task, &app) {
-                    return self.refuse(task, Some(id), EXPIRED);
-                }
-                let label = match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| d.foreground(&app)) {
-                    Ok(label) => label,
-                    Err(reason) => return self.refuse(task, Some(id), reason),
-                };
-                if interrupted(cancelled) {
-                    return self.refuse(task, Some(id), INTERRUPTED);
-                }
-                // This verifies the single approved window without consuming its
-                // observation, renewing it or enumerating any other windows.
-                self.reply(
-                    Some(id),
-                    "ran",
-                    "",
-                    vec![json!({"type":"text","text":self.scrubber.text(&label)})],
-                );
-                return true;
-            }
         }
         let Some(data) = action::decode(source) else {
             return self.refuse(task, Some(id), INVALID);
@@ -1708,6 +1697,46 @@ impl<F: Fn(String)> Engine<F> {
             return self.confirmation(task, Approval::Operation(op), "Allow this simulated action?".into());
         }
         self.offer(task, Some(id.into()), Some(msg), data, cancelled)
+    }
+
+    /// Whether run_plan may ask about this app here. A read-only background
+    /// worker keeps no window to answer from, and no plan could act in it.
+    fn may_confirm_window(&self, app: &str) -> bool {
+        if self.background_read {
+            return !self.private && background_drive::directed(&self.invocation);
+        }
+        !self.scoped_drive || (!self.private && private_drive::scope(&self.invocation) == Some(app))
+    }
+
+    /// This verifies the single approved window without consuming its
+    /// observation, renewing it or enumerating any other windows.
+    fn confirm_window(&mut self, task: &mut Task, id: &str, app: &str, cancelled: &AtomicBool) -> bool {
+        if !Self::fresh(task, app) {
+            return self.refuse(task, Some(id), EXPIRED);
+        }
+        let label = match self.approved_window(app) {
+            Ok(label) => label,
+            Err(reason) => return self.refuse(task, Some(id), reason),
+        };
+        if interrupted(cancelled) {
+            return self.refuse(task, Some(id), INTERRUPTED);
+        }
+        let text = self.scrubber.text(&label);
+        self.reply(Some(id), "ran", "", vec![json!({"type":"text","text":text})]);
+        true
+    }
+
+    fn approved_window(&self, app: &str) -> Result<String, &'static str> {
+        #[cfg(test)]
+        if let Some(answer) = self.window_answer {
+            return answer(app);
+        }
+        let desktop = self.desktop.as_ref().ok_or(EXPIRED)?;
+        if self.background_read {
+            let profile = background_drive::profile(&self.invocation).ok_or(EXPIRED)?;
+            return desktop.background_window(app, profile);
+        }
+        desktop.foreground(app)
     }
 
     fn refuse(&mut self, task: &mut Task, id: Option<&str>, note: &str) -> bool {

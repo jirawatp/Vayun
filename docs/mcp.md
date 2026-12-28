@@ -303,6 +303,12 @@ a visual choice cause the worker to stop. Ordinary image-only reads remain
 available without OCR. For the previous backend, launch the desktop app
 with `VAYUN_NATIVE_DRIVE=0`. See [which sessions qualify](rust-migration.md#windows-foreground-drive).
 
+In Private mode a plan runs in the selected app only. With directed background
+input it runs in the named background window. The worker checks the one window
+of the approved text read and lists no other. Each read and input still asks.
+A `choose` step stops there, since Private mode and a covered window share no
+image with a decision model.
+
 ### Example with a legacy observation
 
 Suppose an observation shows `1 button One`, `2 button Two` and `3 text 0`.
