@@ -303,6 +303,11 @@ impl TaskControl {
         })
     }
 
+    /// The task waits at its gate. Then its `Begun` was told.
+    pub(crate) fn gated(&self) -> bool {
+        self.view(|state| Some(state.arbiter.gated)) == Some(true)
+    }
+
     /// No word, picture or answer passes from now on. It wakes nobody.
     pub(crate) fn mute(&self) {
         let mut state = self.controls.state();

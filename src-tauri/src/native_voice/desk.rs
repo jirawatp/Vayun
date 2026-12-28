@@ -238,7 +238,7 @@ impl Desk {
     }
 
     /// The worker and its task, from the moment that begins until its end was told.
-    fn at_work(&self) -> Option<(&TaskControl, String)> {
+    fn there(&self) -> Option<(&TaskControl, String)> {
         let control = self.control.as_ref()?;
         let task = control.task()?;
         let over = self
@@ -246,6 +246,14 @@ impl Desk {
             .as_ref()
             .is_some_and(|known| known.ended && known.task == task);
         (!over).then_some((control, task))
+    }
+
+    /// The same as the core may count it. A task can begin on its own thread while the core is in the middle of a
+    /// sentence. Until the core was told, it still waits for its request to begin, or the rest of a request that a breath
+    /// split would be a change without its first half.
+    fn at_work(&self) -> Option<(&TaskControl, String)> {
+        let told = |task: &String| self.known.as_ref().is_some_and(|known| known.task == *task);
+        self.there().filter(|(control, task)| told(task) || !control.gated())
     }
 }
 
@@ -291,7 +299,7 @@ impl Hands for Desk {
     }
 
     fn pause(&mut self) -> bool {
-        self.at_work().is_some_and(|(control, _)| control.pause(Holder::Voice))
+        self.there().is_some_and(|(control, _)| control.pause(Holder::Voice))
     }
 
     fn resume(&mut self) -> bool {
@@ -308,13 +316,13 @@ impl Hands for Desk {
     }
 
     fn stop(&mut self) {
-        if let Some((control, _)) = self.at_work() {
+        if let Some((control, _)) = self.there() {
             control.stop();
         }
     }
 
     fn withdraw(&mut self) {
-        if let Some((control, _)) = self.at_work() {
+        if let Some((control, _)) = self.there() {
             control.withdraw();
         }
     }
@@ -384,7 +392,7 @@ impl Hands for Desk {
     }
 
     fn may_show_idle(&self) -> bool {
-        self.shares.idle && !self.running()
+        self.shares.idle && self.there().is_none()
     }
 
     fn may_start(&self) -> bool {
@@ -442,8 +450,15 @@ mod tests {
         assert!(!desk.running() && desk.task().is_empty() && desk.held() == Held::No);
         assert!(!desk.soft_hold() && !desk.pause() && !desk.resume() && !desk.steer("faster"));
         task.begin("t1", "open the notes", true, true);
-        assert!(desk.running() && !task.free(), "it waits for voice");
+        assert!(
+            !desk.running() && !task.free(),
+            "it waits for voice, which was not told yet"
+        );
+        assert!(!desk.may_show_idle() && !desk.steer("faster") && !desk.soft_hold());
+        desk.look();
+        assert!(!desk.running());
         desk.begun("t1".into(), "open the notes".into());
+        assert!(desk.running() && !task.free());
         desk.decided("another", AtStart::Run);
         assert!(!task.free(), "said about another task");
         desk.decided("t1", AtStart::Run);
@@ -458,6 +473,23 @@ mod tests {
         assert_eq!(desk.ended("t1", false), Over::Nobodys, "it ends once");
         task.end();
         assert!(!desk.running());
+    }
+
+    #[test]
+    fn a_task_that_voice_was_not_told_of_can_still_be_paused_and_stopped() {
+        for stops in [false, true] {
+            let (mut desk, task, _) = desk(ALL);
+            task.begin("t1", "open the notes", true, true);
+            if stops {
+                desk.stop();
+            } else {
+                assert!(desk.pause());
+            }
+            desk.begun("t1".into(), "open the notes".into());
+            desk.decided("t1", AtStart::Run);
+            assert!(!task.free());
+            assert_eq!(task.stopped("t1"), stops.then_some(false));
+        }
     }
 
     #[test]
@@ -678,6 +710,7 @@ mod tests {
         desk.look();
         assert_eq!(desk.ended("t1", false), Over::Nobodys);
         task.begin("t1", "open the notes", true, true);
+        task.gate_over();
         desk.look();
         let over = Over::Task {
             request: String::new(),
@@ -693,6 +726,7 @@ mod tests {
         let (mut desk, task) = at_work(ALL);
         task.end();
         task.begin("t2", "close them", true, true);
+        task.gate_over();
         desk.look();
         let over = Over::Task {
             request: "open the notes".into(),
