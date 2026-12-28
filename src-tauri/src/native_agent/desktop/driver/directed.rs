@@ -1,13 +1,19 @@
-//! Protocol 6 addressed clicks. Request only the minimum inspection of the
+//! Protocol 6 addressed pointer input. Request only the minimum inspection of the
 //! original capture. No element resolution, preparation, global input or retry.
-use super::super::{protocol::complete, win32::BackgroundWindow};
+use super::super::{
+    protocol::{complete, Input},
+    win32::{BackgroundWindow, Receiver},
+};
 use super::{
     background::{self, Target},
     check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Image, Instant, Path, Result, Value, WriteGuard,
     BLOCKED, MAX_DIMENSION, UNKNOWN,
 };
 
-const DENIED: &str = "No verified background click route for this window. No input was sent.";
+mod gesture;
+use gesture::Gesture;
+
+const DENIED: &str = "No verified background pointer route for this window. No input was sent.";
 
 pub(super) fn contract(hello: &Value) -> Option<&'static str> {
     let capabilities = hello["capabilities"].as_array()?;
@@ -20,7 +26,7 @@ pub(super) fn contract(hello: &Value) -> Option<&'static str> {
     .find_map(|(name, version)| capabilities.iter().any(|item| item == name).then_some(version))
 }
 
-/// An observation is consumed by one attempted click. Keep the image digest,
+/// An observation is consumed by one attempted gesture. Keep the image digest,
 /// window identity and its exact application selection, never the PNG here.
 pub(in crate::native_agent::desktop) struct Directed {
     app: String,
@@ -58,9 +64,15 @@ fn begin(target: &Value, version: &str, [x, y]: [i32; 2], button: &str, count: u
 }
 
 fn acknowledged<'a>(opened: &'a Value, target: &Value, version: &str) -> Result<&'a str> {
+    if opened["clickContract"] != version {
+        return Err(DENIED);
+    }
+    acknowledged_write(opened, target)
+}
+
+fn acknowledged_write<'a>(opened: &'a Value, target: &Value) -> Result<&'a str> {
     if opened["target"] != *target
         || !complete(opened)
-        || opened["clickContract"] != version
         || opened["dispatchEvidence"] != "v1"
         || !matches!(opened["remainingMs"].as_u64(), Some(1..=120_000))
         || ["intentEvidence", "actionIntentOffers", "windowVisibilityPrepared"]
@@ -87,7 +99,56 @@ fn execute(target: &Value, operation: &str, primitive: &str) -> Value {
         "target":target,"foreground":false}})
 }
 
+// A screenshot binds the surface, not its enabled child. Freeze the
+// window under each endpoint without asking for a node or activating it.
+struct Recipient {
+    point: [i32; 2],
+    receiver: Receiver,
+}
+
+impl Recipient {
+    fn capture(window: &BackgroundWindow, image: &Image, at: [i32; 2]) -> Result<Self> {
+        let point = image.physical(at, true)?;
+        Ok(Self {
+            point,
+            receiver: window.receiver(point)?,
+        })
+    }
+
+    fn check(&self, window: &BackgroundWindow) -> Result<()> {
+        (window.receiver(self.point)? == self.receiver)
+            .then_some(())
+            .ok_or(DENIED)
+    }
+}
+
+struct Recipients {
+    start: Recipient,
+    end: Option<Recipient>,
+}
+
+impl Recipients {
+    fn capture(approved: &Directed, gesture: Gesture<'_>) -> Result<Self> {
+        let capture = |at| Recipient::capture(&approved.window, &approved.image, at);
+        let (start, end) = match gesture {
+            Gesture::Click { at, .. } | Gesture::Scroll { at, .. } => (capture(at)?, None),
+            Gesture::Drag { from, to } => (capture(from)?, Some(capture(to)?)),
+        };
+        Ok(Self { start, end })
+    }
+
+    fn check(&self, approved: &Directed) -> Result<()> {
+        approved.check()?;
+        if let Some(end) = &self.end {
+            end.check(&approved.window)?;
+        }
+        self.start.check(&approved.window)?;
+        approved.check()
+    }
+}
+
 pub(super) struct Submission {
+    recipients: Box<Recipients>,
     observed: Arc<Directed>,
     target: Value,
     operation: String,
@@ -96,7 +157,7 @@ pub(super) struct Submission {
 
 impl Submission {
     pub(super) fn check(&self) -> Result<()> {
-        self.observed.check()
+        self.recipients.check(&self.observed)
     }
 
     fn params(&self) -> Value {
@@ -130,19 +191,7 @@ pub(super) fn permits(
         return false;
     }
     match (method, guard) {
-        ("begin", None) => {
-            let p = &params["intent"]["parameters"];
-            let pixel = |v: &Value| v.as_u64().filter(|n| *n < u64::from(MAX_DIMENSION)).map(|n| n as i32);
-            let Some(button) = p["button"].as_str() else {
-                return false;
-            };
-            let Some(count) = p["count"].as_u64().and_then(|n| u8::try_from(n).ok()) else {
-                return false;
-            };
-            supported(button, count)
-                && matches!((pixel(&p["x"]), pixel(&p["y"])),
-                    (Some(x), Some(y)) if *params == begin(target, version, [x, y], button, count))
-        }
+        ("begin", None) => Gesture::decode(params).is_some_and(|g| g.begin(target, version) == *params),
         ("inspect", None) => token(&params["operation"]).is_ok_and(|op| *params == inspect(target, op)),
         ("execute", Some(WriteGuard::Directed(submission))) => *params == submission.params(),
         _ => false,
@@ -181,15 +230,25 @@ fn background_context(input: &Value, target: &Value) -> bool {
         && input.get("pointerRoute").is_none_or(|v| v == "yes")
 }
 
-fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a str)> {
+fn pointer_context<'a>(facts: &'a Value, target: &Value) -> Result<&'a [Value]> {
     if facts["kind"] != "inputContext"
         || facts["binding"] != *target
         || !complete(facts)
         || token(&facts["observed"]).is_err()
         || !identity(&facts["targetLabel"])
-        || ["identity", "withinScope", "enabled"]
-            .iter()
-            .any(|k| facts[*k] != "yes")
+        || facts["identity"] != "yes"
+        || facts["withinScope"] != "yes"
+        // Minimum v6 returns unknown for an image point. This is only
+        // a candidate offer. The independent Win32 recipient proof is
+        // mandatory both at selection and in the guarded pipe write.
+        || !(facts["enabled"] == "yes"
+            || (facts["enabled"] == "unknown"
+                && facts["targetLabel"] == "Original window point"
+                && target.get("node").is_some_and(Value::is_null)
+                && token(&target["capture"]).is_ok()
+                && empty(&facts["within"])
+                && facts["input"]["pointerRoute"] == "yes"
+                && facts["primitives"].as_array().is_some_and(|p| p.len() == 1)))
         || !empty(&facts["blockedBy"])
         || facts.get("within").is_some_and(|v| !empty(v))
         || [
@@ -206,15 +265,44 @@ fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a s
     {
         return Err(DENIED);
     }
-    let primitives = facts["primitives"]
+    facts["primitives"]
         .as_array()
         .filter(|p| p.len() <= 256)
-        .ok_or(DENIED)?;
+        .map(Vec::as_slice)
+        .ok_or(DENIED)
+}
+
+fn ready_pointer(p: &Value) -> bool {
+    p["unit"] == "pointer_sequence"
+        && p["channel"] == "pointer"
+        && p["supported"] == "yes"
+        && p["readiness"] == "yes"
+        && p["globalInput"] == "no"
+        && matches!(p["backgroundPreparation"].as_str(), Some("yes" | "no"))
+        && empty(&p["pending"])
+        && [
+            "action",
+            "textRoute",
+            "mechanismFamily",
+            "keyboardEditing",
+            "satisfiesIntent",
+        ]
+        .iter()
+        .all(|key| p.get(*key).is_none())
+        && p.get("preparationImpact").is_none_or(|v| {
+            ["activation", "mouse", "keyboard", "clipboard"]
+                .iter()
+                .all(|k| v[*k] == "no")
+        })
+}
+
+fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a str)> {
+    let primitives = pointer_context(facts, target)?;
     let mut ids = std::collections::HashSet::new();
     let mut selected = None;
     for p in primitives {
         let id = token(&p["id"]).map_err(|_| DENIED)?;
-        if !ids.insert(id) {
+        if !ids.insert(id) || !p["click"].is_object() {
             return Err(DENIED);
         }
         let click = &p["click"];
@@ -222,28 +310,8 @@ fn surface_offer<'a>(facts: &'a Value, target: &Value) -> Result<(&'a str, &'a s
             continue;
         }
         if selected.is_some()
-            || p["unit"] != "pointer_sequence"
-            || p["channel"] != "pointer"
-            || p["supported"] != "yes"
-            || p["readiness"] != "yes"
-            || p["globalInput"] != "no"
-            || !matches!(p["backgroundPreparation"].as_str(), Some("yes" | "no"))
-            || !empty(&p["pending"])
-            || [
-                "action",
-                "preparationOptions",
-                "textRoute",
-                "mechanismFamily",
-                "keyboardEditing",
-                "satisfiesIntent",
-            ]
-            .iter()
-            .any(|key| p.get(*key).is_some())
-            || p.get("preparationImpact").is_some_and(|v| {
-                ["activation", "mouse", "keyboard", "clipboard"]
-                    .iter()
-                    .any(|k| v[*k] != "no")
-            })
+            || !ready_pointer(p)
+            || p.get("preparationOptions").is_some()
             || click["interaction"] != "pointer"
             || click["admission"] != "ready"
             || !click.get("reason").is_some_and(Value::is_null)
@@ -284,6 +352,21 @@ fn confirmed(reply: &Value, target: &Value, family: &str) -> bool {
         (Some(n), Some(m)) if n == m => n.as_u64().is_some_and(|n| n > 0),
         _ => false,
     };
+    dispatched(reply, target, false)
+        && empty(&click["preparationEvidence"])
+        && transport["kind"] == "posted"
+        && transport["callEntered"] == true
+        && transport["callReturned"] == true
+        && count
+        && next["target"] == *target
+        && next["routeFamily"] == family
+        && matches!(next["kind"].as_str(), Some("observe" | "stop"))
+}
+
+// Windows reports an unavailable semantic confirmation even when all
+// messages were sent. The caller always returns a dispatch-only status.
+fn dispatched(reply: &Value, target: &Value, drag: bool) -> bool {
+    let handoff = drag && reply["preparation"] == json!(["dragHandoff"]);
     reply["target"] == *target
         && reply["dispatch"] == "dispatched"
         && reply["cleanup"] == "complete"
@@ -297,17 +380,12 @@ fn confirmed(reply: &Value, target: &Value, family: &str) -> bool {
         && reply.get("observationIntent").is_none()
         && reply.get("observeWindowLayout").is_none()
         && reply.get("application").is_none()
-        && matches!(reply["confirmation"].as_str(), Some("confirmed" | "notRequested"))
-        && empty(&reply["preparation"])
-        && empty(&click["preparationEvidence"])
-        && transport["kind"] == "posted"
-        && transport["callEntered"] == true
-        && transport["callReturned"] == true
-        && count
-        && next["target"] == *target
-        && next["routeFamily"] == family
-        && matches!(next["kind"].as_str(), Some("observe" | "stop"))
-        && undisturbed(&reply["impact"])
+        && matches!(
+            reply["confirmation"].as_str(),
+            Some("confirmed" | "notRequested" | "unavailable")
+        )
+        && (empty(&reply["preparation"]) || handoff)
+        && undisturbed(&reply["impact"], handoff)
 }
 
 fn desktop_unchanged(changes: &Value) -> bool {
@@ -326,11 +404,13 @@ fn desktop_unchanged(changes: &Value) -> bool {
         && changes.as_object().is_some_and(|o| o.values().all(|v| v == "no"))
 }
 
-fn local_pointer_effects(value: &Value) -> bool {
+fn local_pointer_effects(value: &Value, handoff: bool) -> bool {
     let Some(effects) = value.as_array().filter(|effects| effects.len() <= 128) else {
         return false;
     };
     let mut invoked = false;
+    let mut shield = false;
+    let mut point = false;
     for e in effects {
         if !e["mechanism"]
             .as_str()
@@ -341,30 +421,44 @@ fn local_pointer_effects(value: &Value) -> bool {
         if e["state"] == "notInvoked" {
             continue;
         }
-        if e["stage"] != "input" || e["device"] != "mouse" || e["transport"] != "process" || e["state"] != "invoked" {
+        if e["device"] != "mouse" || e["transport"] != "process" || e["state"] != "invoked" {
             return false;
         }
-        invoked = true;
+        match (e["stage"].as_str(), e["mechanism"].as_str()) {
+            (Some("input"), _) => invoked = true,
+            // A client-thread position message is local to the addressed
+            // queue. The drag shield is a temporary takeover surface.
+            (Some("preparation"), Some("PostThreadMessageW(WM_MOUSEMOVE)")) if !point && !invoked => point = true,
+            (Some("preparation"), Some("dragHandoff")) if !shield && !invoked && handoff => shield = true,
+            _ => return false,
+        }
     }
-    invoked
+    invoked && shield == handoff
 }
 
 fn consistent_observations(value: &Value) -> bool {
     value.as_array().is_some_and(|items| {
+        // Windows uses a cumulative activation stamp. A positive stamp
+        // needs both ends of the observation, with no intervening change.
+        let stamp = items.first().and_then(|o| o["activations"].as_u64());
+        let stages = matches!(items.as_slice(), [first, last] if first["stage"]=="start" && last["stage"]=="finish")
+            || matches!(items.as_slice(), [first, before, last] if first["stage"]=="start" && before["stage"]=="before" && last["stage"]=="after");
         items.len() <= 4
+            && stamp.is_some()
+            && (stamp == Some(0) || stages)
             && items.iter().all(|item| {
                 matches!(item["stage"].as_str(), Some("start" | "before" | "after" | "finish"))
                     && item["timeMs"].as_f64().is_some_and(|ms| ms >= 0.0)
                     && item["source"] == "desktop"
                     && item["foreground"] == "other"
-                    && item["activations"] == 0
+                    && item["activations"].as_u64() == stamp
                     && item["focusKnown"] == true
                     && item["activityKnown"] == true
             })
     })
 }
 
-fn undisturbed(impact: &Value) -> bool {
+fn undisturbed(impact: &Value, handoff: bool) -> bool {
     impact["coverage"] == "complete"
         && impact["foregroundChanged"] == "no"
         && impact.get("omittedEffects").is_none_or(|n| n == 0)
@@ -376,7 +470,7 @@ fn undisturbed(impact: &Value) -> bool {
             .get("foregroundRestoration")
             .is_none_or(|v| v == "notUsed" || v == "notNeeded")
         && desktop_unchanged(&impact["desktopChanges"])
-        && local_pointer_effects(&impact["effects"])
+        && local_pointer_effects(&impact["effects"], handoff)
         && impact.get("observations").is_none_or(consistent_observations)
 }
 
@@ -407,23 +501,19 @@ impl Driver {
         Ok((frame, proof))
     }
 
-    pub(in crate::native_agent::desktop) fn click_directed(
+    pub(in crate::native_agent::desktop) fn pointer_directed(
         &mut self,
         approved: Directed,
-        point: [i32; 2],
-        button: &str,
-        count: u8,
+        input: Input<'_>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Frame> {
-        if self.access != Access::Directed
-            || approved.target.binding["session"] != self.session
-            || !supported(button, count)
-        {
+        if self.access != Access::Directed || approved.target.binding["session"] != self.session {
             return Err(DENIED);
         }
         check_cancel(cancel)?;
         approved.check()?;
-        approved.image.physical(point, true)?;
+        let gesture = Gesture::checked(input, &approved.image)?;
+        let recipients = Box::new(Recipients::capture(&approved, gesture)?);
         let prior = Some((&approved.target, &approved.window));
         let image = self.capture_exact(&approved.app, prior, cancel)?.0.image;
         verified_capture(&approved.image, &image)?;
@@ -431,25 +521,29 @@ impl Driver {
         let mut target = approved.target.binding.clone();
         target["capture"] = json!(image.capture_id());
         let version = self.click_contract.ok_or(DENIED)?;
-        let opened = self.call("begin", begin(&target, version, point, button, count), None, cancel)?;
-        let Ok(operation) = acknowledged(&opened, &target, version) else {
+        let opened = self.call("begin", gesture.begin(&target, version), None, cancel)?;
+        let Ok(operation) = gesture.operation(&opened, &target, version) else {
             self.retired = true;
             return Err(DENIED);
         };
         let facts = self.call("inspect", inspect(&target, operation), None, cancel)?;
-        let Ok((primitive, family)) = surface_offer(&facts, &target) else {
+        let Ok(offer) = recipients
+            .check(&approved)
+            .and_then(|_| gesture.select(&facts, &target))
+        else {
             self.finish(operation, cancel)?;
             return Err(DENIED);
         };
         let observed = Arc::new(approved);
         let submission = Submission {
+            recipients,
             observed: observed.clone(),
             target: target.clone(),
             operation: operation.into(),
-            primitive: primitive.into(),
+            primitive: offer.id().into(),
         };
-        // A posted message never owns the user's mouse. Leave hands-off
-        // monitoring armed through dispatch, cleanup and the verification read.
+        // Leave hands-off monitoring armed through this operation's single
+        // guarded dispatch, cleanup and the verification read.
         let reply = self
             .call(
                 "execute",
@@ -460,7 +554,7 @@ impl Driver {
             .map_err(|reason| if reason == BLOCKED { BLOCKED } else { UNKNOWN })?;
         let result = (|| {
             self.finish(operation, cancel)?;
-            if !confirmed(&reply, &target, family) {
+            if !offer.confirmed(&reply, &target) {
                 return Err(UNKNOWN);
             }
             observed.check()?;

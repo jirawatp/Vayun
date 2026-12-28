@@ -155,6 +155,15 @@ impl Monitor {
 
     /// A poll must never extend the driver's existing idle lifetime.
     pub(super) fn timeout(&self, engine: &Engine<impl Fn(String)>) -> Option<Duration> {
+        self.activity_timeout(engine)
+            .into_iter()
+            .chain(engine.approval_timeout())
+            .min()
+    }
+
+    // Waiting for permission disarms desktop polling. The mailbox can still
+    // wake once at the approval deadline without watching the user's input.
+    fn activity_timeout(&self, engine: &Engine<impl Fn(String)>) -> Option<Duration> {
         let active = self.watch(engine, false);
         let wake = if engine.has_driver() {
             let idle = RETIRE.saturating_sub(self.last_command.elapsed());
@@ -174,6 +183,7 @@ impl Monitor {
             engine.retire_driver();
         }
         let now = Instant::now();
+        engine.expire_approval(now);
         engine.advance_plan(now);
         engine.advance_demo(now);
     }
@@ -313,6 +323,13 @@ mod tests {
         }
     }
 
+    fn only_approval_timer(monitor: &Monitor, engine: &Engine<impl Fn(String)>) {
+        assert_eq!(monitor.activity_timeout(engine), None);
+        let wake = monitor.timeout(engine).expect("pending prompt deadline");
+        assert!(!armed());
+        assert!(wake > POLL && wake <= Duration::from_secs(600));
+    }
+
     #[test]
     fn local_handoff_disarms_while_asking_and_pauses_if_input_cannot_be_checked() {
         let config = Invocation::bridge(std::path::Path::new("absent"), false, cfg!(windows));
@@ -331,7 +348,7 @@ mod tests {
             message(json!({"type":"start","task":"t","mode":"act","text":"check"})),
         );
         let question = take().pop().unwrap();
-        assert_eq!(monitor.timeout(&engine), None);
+        only_approval_timer(&monitor, &engine);
         INPUT.set(None);
         monitor.accept(
             &mut engine,
@@ -346,7 +363,7 @@ mod tests {
         monitor.accept(&mut engine, message(json!({"type":"resume","task":"t"})));
         let fresh = take().pop().unwrap();
         assert_ne!(fresh["id"], question["id"]);
-        assert_eq!(monitor.timeout(&engine), None);
+        only_approval_timer(&monitor, &engine);
         INPUT.set(Some(3));
         monitor.accept(
             &mut engine,
@@ -406,7 +423,7 @@ mod tests {
         monitor.accept(&mut engine, read());
         let question = take();
         assert_eq!(question[0]["type"], "confirm");
-        assert_eq!(monitor.timeout(&engine), None);
+        only_approval_timer(&monitor, &engine);
         INPUT.set(Some(4)); // The press that answered the question.
         monitor.accept(
             &mut engine,
@@ -446,7 +463,7 @@ mod tests {
             assert_eq!(prompt["type"], "confirm");
             let allow = || message(json!({"type":"answer","task":"t","id":prompt["id"],"allow":true}));
             if interrupt_at == "step" {
-                assert_eq!(monitor.timeout(&engine), None);
+                only_approval_timer(&monitor, &engine);
                 monitor.accept(&mut engine, allow());
                 result = take();
             }

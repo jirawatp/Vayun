@@ -52,9 +52,13 @@ The [directed background option](rust-migration.md#directed-background-input-on-
 can capture a covered window. A silent MCP client can receive approved images
 or OCR. A local Background task can send an approved image to Ollama or LM
 Studio, whose server may retain or forward it. The two routes have distinct
-permissions. MCP accepts left, right and double left clicks. The local
-planner accepts single left clicks. Each gesture requires a new prompt. Two local
-verification images of the same window are used for that click. Only a status
+permissions. MCP accepts left, right and double left clicks, anchored
+scrolls and drags within the named window. The local planner accepts
+single left clicks. Each gesture requires a new prompt. The driver may
+send a local pointer position and display a temporary takeover panel
+during a drag. Rust checks the enabled client area, process, window
+class and geometry of each recipient in memory using Win32. Two local
+verification images of the same window are used for the gesture. Only a status
 is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
@@ -149,10 +153,13 @@ forward this information. Core removes the stored notes and foreground
 hint before the visual worker receives the task. The image is excluded
 from history and the client does not receive the PNG. The task summary
 may describe visible information and goes back to its requesting client.
-If the user enables client forms, the originating MCP client can also
-receive the approval question, including text proposed for typing,
-before the user approves the input. The initial consent describes both
-disclosures.
+In the isolated native Windows package, the local visual planner can
+propose checked sequences. Vayun shows the questions locally even when
+client forms are enabled. Only a pending status goes to other listeners.
+The text and pixels obtained for the checks stay in memory on this PC.
+In the compatibility build, enabling client forms can also send the
+approval question, including text proposed for typing, to the requesting
+client. The initial consent describes that disclosure.
 The user must approve all reads, including the next read proposed locally
 to verify a successful input. The check never takes a picture by itself.
 This adds no network destination, credential or persistent file.

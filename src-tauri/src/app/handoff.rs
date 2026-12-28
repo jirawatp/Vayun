@@ -153,11 +153,7 @@ fn default_dry(route: Routing, preview: Option<&OsStr>, var: impl Fn(&str) -> Op
     route != Routing::Legacy
         && preview.is_none()
         && super::native_drive_enabled(var("VAYUN_NATIVE_DRIVE").as_deref())
-        && var("VAYUN_AGENT").is_none_or(|agent| {
-            agent
-                .to_str()
-                .is_some_and(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "default" | "jiuwen"))
-        })
+        && standard_agent(var("VAYUN_AGENT").as_deref())
 }
 
 fn dry_launch(dir: &Path, settings: &Settings) -> Option<Invocation> {
@@ -738,12 +734,36 @@ pub(crate) fn timed_handoff(profile: &Settings, fake: bool, command: &Value) -> 
     ui_demo(profile, fake, command, None)
 }
 
+fn standard_agent(value: Option<&OsStr>) -> bool {
+    crate::native_agent::classic::choice(value) == crate::native_agent::classic::Choice::Standard
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn an_unrecognized_agent_cannot_claim_default_or_classic_tasks() {
+    use std::os::windows::ffi::OsStringExt;
+    assert!(standard_agent(None));
+    for option in ["", " Default ", "jiuWen", "  "] {
+        assert!(standard_agent(Some(OsStr::new(option))));
+    }
+    for name in [OsString::from("clas sic"), OsString::from("other"), OsString::from_wide(&[0xd800])] {
+        assert!(!classic_bar::requested(Some(&name)));
+        assert!(!standard_agent(Some(&name)));
+    }
+    assert!(!standard_agent(Some(OsStr::new(" classic "))));
+}
+
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     #[cfg(all(windows, feature = "native-runtime"))]
-    if classic_bar::requested(std::env::var_os("VAYUN_AGENT").as_deref()) {
-        // An explicit choice owns the bar even when its profile is unsupported.
-        // No policy, cloud, notes, preview or remote Handoff fallback.
-        return classic_bar::attach(agent, app);
+    {
+        use crate::native_agent::classic::{choice, Choice};
+        // Select before policy, preview and remote planner admission. The
+        // isolated build cannot spawn a generic worker on a refusal.
+        match choice(std::env::var_os("VAYUN_AGENT").as_deref()) {
+            Choice::Classic => return classic_bar::attach(agent, app),
+            Choice::Invalid => return agent.with_handoff(|_| None).with_overlay(|_, _| None),
+            Choice::Standard => {}
+        }
     }
     #[cfg(all(windows, feature = "native-runtime"))]
     if let Some(raw) = std::env::var_os("VAYUN_TASK_POLICY") {
@@ -849,9 +869,15 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         let dir = bridge_dir(handle.path().resource_dir().ok());
         if !fake && !settings.model.is_demo() && (dry_remote || visual_remote) {
             let live = core.agent.duplex.requested_or_active();
-            if let Some(launch) = dry_handoff(&dir, &settings, command, dry_remote, live)
-                .or_else(|| visual_handoff(&dir, &settings, route, command, visual_remote, live))
-            {
+            if let Some(launch) = dry_handoff(&dir, &settings, command, dry_remote, live) {
+                return Some(launch);
+            }
+            if let Some(mut launch) = visual_handoff(&dir, &settings, route, command, visual_remote, live) {
+                // Only this claimed, opted-in local Act request can use
+                // checked plans. Keep the base visual selector unchanged.
+                if cfg!(all(windows, feature = "native-runtime")) {
+                    launch.args.push(crate::native_agent::HANDOFF_PLAN.into());
+                }
                 return Some(launch);
             }
         }

@@ -201,10 +201,11 @@ voice off and the intended app in front. Review the first question for
 the **model name and window images** before accepting. Every image needs
 its own permission. Each approved image goes to the local service, which
 can store or forward it. After an input Vayun asks to read the same app
-again to check the result. The requesting client gets a summary. If you
-allow client forms, the client may also see proposed text in a question
-before you approve typing. Use Drive if you want the calling agent to
-plan the task itself.
+again to check the result. The requesting client gets a summary. In the
+compatibility build, client forms can also show text proposed for typing
+before you approve the input. In the isolated native build, the local
+visual Handoff always asks in Vayun. Use Drive if you want the calling
+agent to plan the task itself.
 
 For the Rust cloud preview, set `VAYUN_NATIVE_CLOUD_HANDOFF=1` on a desktop
 build that includes it. Launch with MCP enabled and use `run_task` in Act.
@@ -219,6 +220,29 @@ flag and relaunch to restore the standard cloud worker. Voice, Private
 mode, background input and task policies keep their existing workers.
 See the [routing rules](rust-migration.md#windows-mcp-handoff)
 and [privacy details](privacy.md#optional-rust-agent-on-windows).
+
+## Testing background pointer input on Windows
+
+The [isolated native package](rust-migration.md#directed-background-input-on-windows)
+can address an approved background window. A new Drive must start
+with the desktop opt-in set. Use `observe` on the one named app, select
+an image and give `act` a new request ID. For example, a scroll in Notes
+could use this action if the indicated point is in that image.
+
+```json
+{"title":"Scroll Notes","request_id":"notes-scroll-1","action":{"version":1,"kind":"scroll","app":"Notes","direction":"down","pages":0.5,"x":140,"y":230}}
+```
+
+A drag uses `x`, `y`, `end_x` and `end_y` in the same window image.
+A new read is required for the next gesture. Inspect the application
+result before proceeding. Never replay an uncertain dispatch. The
+read-only option, the foreground driver and the installed application
+keep their previous behavior.
+
+The experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
+can also propose a checked foreground plan inside `run_task`. The local
+planner chooses the steps. Vayun displays the questions for this route
+even when the MCP client supports forms.
 
 ## Sending several checked steps with run_plan
 

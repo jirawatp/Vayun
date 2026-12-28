@@ -6,6 +6,28 @@ use std::io;
 
 const FLAG: &str = "--classic-bar";
 
+// A misspelling must never select a different agent, even with a preview flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Standard,
+    Classic,
+    Invalid,
+}
+
+pub(crate) fn choice(name: Option<&std::ffi::OsStr>) -> Choice {
+    let Some(name) = name else { return Choice::Standard };
+    let Some(value) = name.to_str().map(str::trim) else {
+        return Choice::Invalid;
+    };
+    if value.is_empty() || value.eq_ignore_ascii_case("default") || value.eq_ignore_ascii_case("jiuwen") {
+        Choice::Standard
+    } else if value.eq_ignore_ascii_case("classic") {
+        Choice::Classic
+    } else {
+        Choice::Invalid
+    }
+}
+
 pub(crate) fn requested(launch: &Invocation) -> bool {
     launch.args.iter().any(|s| s == FLAG || s.starts_with("--classic-bar="))
 }

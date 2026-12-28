@@ -59,6 +59,36 @@ fn dry_handoff_config(launch: &Invocation) -> bool {
     launch.args == ["--native-agent", "--local-dry"] && planner::overlay_model(launch, "--local-dry").is_some()
 }
 
+// The marker is internal to the selected MCP worker. It is never passed to
+// the planner, accepted from the wire or interpreted as a language option.
+pub(crate) const HANDOFF_PLAN: &str = "--handoff-plan";
+
+pub(crate) fn handoff_plan_requested(launch: &Invocation) -> bool {
+    launch
+        .args
+        .iter()
+        .any(|arg| arg == HANDOFF_PLAN || arg.starts_with("--handoff-plan="))
+}
+
+fn visual_handoff_profile(launch: &Invocation) -> bool {
+    cfg!(all(windows, feature = "native-runtime"))
+        && launch.args == ["--native-agent", "--local-visual"]
+        && visual_model(launch)
+            .is_some_and(|(id, _)| crate::providers::find(id).is_some_and(|p| p.key_variable.is_none()))
+}
+
+fn unpack_visual_handoff(launch: &Invocation) -> io::Result<Invocation> {
+    if launch.args != ["--native-agent", "--local-visual", HANDOFF_PLAN] {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut local = launch.clone();
+    local.args.pop();
+    if !visual_handoff_profile(&local) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(local)
+}
+
 pub(crate) fn dry_start(command: &Value) -> bool {
     overlay_start(command, "dry")
 }
@@ -154,6 +184,13 @@ struct Message {
     cancelled: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerOrigin {
+    Standard,
+    DryHandoff,
+    VisualHandoff,
+}
+
 pub(crate) struct Backend {
     #[cfg(all(windows, feature = "native-runtime"))]
     voice: Option<crate::native_voice::Ingress>,
@@ -179,7 +216,7 @@ impl Backend {
         captures: Option<CaptureSource>,
         local_bar: Option<NotePolicy>,
     ) -> io::Result<Self> {
-        Self::start_worker(launch, emit, on_exit, captures, local_bar, false)
+        Self::start_worker(launch, emit, on_exit, captures, local_bar, WorkerOrigin::Standard)
     }
 
     // Only Agent can choose this constructor after claiming an MCP
@@ -192,7 +229,17 @@ impl Backend {
         if !dry_handoff_config(launch) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Self::start_worker(launch, emit, on_exit, None, None, true)
+        Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::DryHandoff)
+    }
+
+    // Agent selects this entry point only for an authenticated visual
+    // Handoff. Validate the complete environment before retaining any keys.
+    pub(crate) fn start_visual_handoff(
+        launch: &Invocation,
+        emit: impl Fn(String) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::VisualHandoff)
     }
 
     fn start_worker(
@@ -201,14 +248,27 @@ impl Backend {
         on_exit: impl FnOnce() + Send + 'static,
         captures: Option<CaptureSource>,
         local_bar: Option<NotePolicy>,
-        dry_handoff: bool,
+        origin: WorkerOrigin,
     ) -> io::Result<Self> {
+        let dry_handoff = origin == WorkerOrigin::DryHandoff;
+        let visual_handoff = origin == WorkerOrigin::VisualHandoff;
+        let handoff = if visual_handoff {
+            if local_bar.is_some() || captures.is_some() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Some(unpack_visual_handoff(launch)?)
+        } else if handoff_plan_requested(launch) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        } else {
+            None
+        };
+        let original = launch;
+        let launch = handoff.as_ref().unwrap_or(original);
         let (tx, rx) = mpsc::sync_channel::<Message>(16);
         let closed = Arc::new(AtomicBool::new(false));
         let done = closed.clone();
         let classic = classic::unpack(launch, local_bar.is_some(), dry_handoff, captures.is_some())?;
-        let original = launch;
-        let launch = classic.as_ref().unwrap_or(original);
+        let launch = classic.as_ref().unwrap_or(launch);
         // Check the original invocation before stripping unused variables.
         // No matching credential or capture lease is permitted in Private mode.
         if !private_bar::admitted(launch, local_bar.is_some(), dry_handoff, captures.is_some()) {
@@ -280,7 +340,7 @@ impl Backend {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let is_classic = classic.is_some();
-        let mut config = classic.unwrap_or_else(|| original.clone());
+        let mut config = classic.or(handoff).unwrap_or_else(|| original.clone());
         config
             .env
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
@@ -296,6 +356,7 @@ impl Backend {
                 // This comes from the admitted worker, never a field on the wire.
                 engine.local_bar = local_bar;
                 engine.dry_handoff = dry_handoff;
+                engine.visual_handoff = visual_handoff;
                 engine.classic = is_classic;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {

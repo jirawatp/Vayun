@@ -4,6 +4,7 @@ mod batch;
 pub(super) mod cloud_bar;
 mod demo_drive;
 mod dry;
+mod expiry;
 mod follow_up;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod policy_read;
@@ -13,6 +14,31 @@ mod review;
 mod steering;
 #[cfg(test)]
 mod visual_tests;
+
+#[test]
+fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
+    let config = Invocation {
+        program: Default::default(),
+        cwd: Default::default(),
+        args: vec!["--native-agent".into(), "--local-visual".into()],
+        env: vec![
+            ("VAYUN_PROVIDER".into(), "ollama".into()),
+            ("VAYUN_MODEL".into(), "offline-check".into()),
+        ],
+    };
+    let monitor = input_monitor::Monitor::new(&config);
+    let mut engine = Engine::new(config, |_| {});
+    engine.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
+    engine.begin(
+        json!({"dir":"command","type":"start","task":"timer","text":"Check Notes",
+            "mode":"act","ui":["confirm_picture"]}),
+        &Arc::new(AtomicBool::new(false)),
+    );
+    assert!(engine.task.as_ref().unwrap().waiting.is_some());
+    assert!(engine.desktop.is_none());
+    let wake = monitor.timeout(&engine).expect("a pending question needs a deadline");
+    assert!(wake <= Duration::from_secs(600) && !wake.is_zero());
+}
 
 use super::{
     background_drive,
@@ -165,6 +191,7 @@ pub(super) struct Engine<F> {
     policy: Option<super::policy::Session>,
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
+    pub(super) visual_handoff: bool,
     pub(super) classic: bool,
     invocation: Invocation,
     cloud: Option<&'static str>,
@@ -218,6 +245,7 @@ impl<F: Fn(String)> Engine<F> {
             policy: super::policy_image::from_environment(&invocation).ok(),
             local_bar: None,
             dry_handoff: false,
+            visual_handoff: false,
             classic: false,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
@@ -434,6 +462,8 @@ impl<F: Fn(String)> Engine<F> {
                     return false;
                 };
                 format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, app name, four recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. Each read and input needs separate approval.")
+            } else if self.visual_handoff {
+                format!("Let {provider}/{model} on this PC plan the MCP task? Up to 16 requests can include the task, four recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
             } else if self.background_bar() {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include the goal, recent actions and the latest approved image even if covered. The server may retain or forward data. Every image and left click needs separate approval.")
             } else {
@@ -573,6 +603,7 @@ impl<F: Fn(String)> Engine<F> {
         // A presentation hint for the bar. The random id is still single-use.
         let prefix = if self.scoped_drive
             || self.policy_image()
+            || self.visual_handoff
             || self.cloud_bar()
             || self.background_bar()
             || self.private_bar()
@@ -673,6 +704,11 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         let kind = msg["type"].as_str().unwrap_or("");
+        // A reply can win the mailbox race with the deadline. Never let it
+        // revive an expired question, even if the timer has not polled yet.
+        if kind == "answer" && !cancelled.load(Ordering::Acquire) {
+            self.expire_approval(Instant::now());
+        }
         if kind != "follow_up" {
             self.follow_mode = kind == "set_mode"
                 && self.task.is_none()
@@ -755,7 +791,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         let keep = match kind {
             "set_mode" | "input_settings" | "private_mode"
-                if self.background_bar() || self.private_bar() || self.classic =>
+                if self.background_bar() || self.private_bar() || self.classic || self.visual_handoff =>
             {
                 self.end(&mut task, RESTRICTED);
                 false
@@ -847,7 +883,7 @@ impl<F: Fn(String)> Engine<F> {
             "answer" if !task.paused && task.waiting.as_ref().is_some_and(|p| msg["id"] == p.id) => {
                 let prompt = task.waiting.take().unwrap();
                 let allow = msg["allow"] == true
-                    && prompt.issued.elapsed() < Duration::from_secs(600)
+                    && prompt.issued.elapsed() < expiry::LIFETIME
                     && !cancelled.load(Ordering::Acquire);
                 match prompt.kind {
                     Approval::Model
@@ -984,6 +1020,14 @@ impl<F: Fn(String)> Engine<F> {
         let continuing = msg["type"] == "follow_up" && (self.visual() || self.text_act() || self.preview_only());
         if !language_ok
             || !background_ok
+            || (self.visual_handoff
+                && (msg["type"] != "start"
+                    || self.local_bar.is_some()
+                    || self.captures.is_some()
+                    || self.dry_handoff
+                    || self.classic
+                    || !super::visual_handoff_profile(&self.invocation)
+                    || !super::visual_start(msg)))
             || (self.classic
                 && (self.local_bar.is_none()
                     || self.dry_handoff
@@ -1571,9 +1615,11 @@ impl<F: Fn(String)> Engine<F> {
                 "click" => "one left click",
                 "double_click" => "one double click",
                 "right_click" => "one right click",
+                "scroll" => "one scroll",
+                "drag" => "one drag with a temporary takeover panel",
                 _ => return self.refuse(task, id.as_deref(), INVALID),
             };
-            format!("{warning}Allow {gesture} in the background window of {target}? {code}{location}. Check this window locally before and after the click. Share the result status with the {recipient}.")
+            format!("{warning}Allow {gesture} in the background window of {target}? {code}{location}. The driver may send a local pointer position. Check this window locally before and after the gesture. Share the dispatch status with the {recipient}.")
         } else if read && self.visual() {
             let Some((provider, model)) = super::visual_model(&self.invocation) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);

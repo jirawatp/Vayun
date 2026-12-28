@@ -46,7 +46,15 @@ impl Worker {
     }
 
     fn visual_handoff(&self) -> bool {
-        matches!(self, Self::Handoff(config) if crate::native_agent::visual_model(config).is_some())
+        self.checked_handoff()
+            || matches!(self, Self::Handoff(config) if crate::native_agent::visual_model(config).is_some())
+    }
+
+    fn checked_handoff(&self) -> bool {
+        cfg!(all(windows, feature = "native-runtime"))
+            && matches!(self, Self::Handoff(config)
+                if config.program.as_os_str().is_empty()
+                    && config.args == ["--native-agent", "--local-visual", crate::native_agent::HANDOFF_PLAN])
     }
 
     fn dry_handoff(&self) -> bool {
@@ -343,13 +351,18 @@ impl Agent {
         .unwrap_or(Worker::Process);
         // The selector sees only current voice state. A deferred restart
         // can clear a pending request just before selection. Never share an
-        // admitted Dry request with a different backend after that race.
-        if worker.dry_handoff() && (was_live || self.duplex.requested_or_active()) {
+        // admitted remote request with a different backend after that race.
+        if (worker.dry_handoff() || worker.checked_handoff()) && (was_live || self.duplex.requested_or_active()) {
             drop(admission);
             if let Some(task) = command["task"].as_str() {
+                let reason = if worker.checked_handoff() {
+                    "Stop voice before requesting a visual handoff."
+                } else {
+                    "Stop voice before requesting a dry run."
+                };
                 (self.sink)(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
-                    "reason":"Stop voice before requesting a dry run.","detail":"nothing changed"})
+                    "reason":reason,"detail":"nothing changed"})
                     .to_string(),
                 );
             }
@@ -720,8 +733,17 @@ impl Agent {
                 hook();
             }
         };
-        let backend: Box<dyn AgentBackend> = if worker.dry_handoff() {
-            Box::new(crate::native_agent::Backend::start_dry_handoff(invocation, on_line, on_exit)?)
+        let backend: Box<dyn AgentBackend> = if crate::native_agent::handoff_plan_requested(invocation) {
+            if !worker.checked_handoff() || self.duplex.requested_or_active() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            Box::new(crate::native_agent::Backend::start_visual_handoff(
+                invocation, on_line, on_exit,
+            )?)
+        } else if worker.dry_handoff() {
+            Box::new(crate::native_agent::Backend::start_dry_handoff(
+                invocation, on_line, on_exit,
+            )?)
         } else if crate::native_agent::selected(invocation) {
             let captures = if matches!(worker, Worker::Drive(_))
                 && !invocation
@@ -1175,6 +1197,49 @@ mod handoff_tests {
                 ("VAYUN_MODEL".into(), "offline-check".into()),
             ],
         }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn checked_visual_handoff_rejects_voice_and_keeps_its_own_local_approval() {
+        let mut launch = handoff_visual();
+        launch.args.push(crate::native_agent::HANDOFF_PLAN.into());
+        assert!(Worker::Handoff(launch.clone()).checked_handoff());
+        assert!(!Worker::Drive(launch.clone()).checked_handoff());
+        assert!(!Worker::UiLocal(launch.clone()).checked_handoff());
+        let (agent, rx) = test_agent(|| panic!("unexpected process"));
+        let agent = agent
+            .with_handoff(move |_| Some(launch.clone()))
+            .with_overlay(|_, _| panic!("Handoff cannot inherit the local bar"))
+            .with_note_policy(|_| panic!("Handoff cannot read saved notes"))
+            .with_capture_source(Arc::new(|_, _| panic!("Handoff cannot stream")));
+        let start = json!({"dir":"command","type":"start","task":"remote","mode":"act",
+            "text":"Read Mail","ui":["confirm_picture"],"front_app":"Mail","notes":{"Mail":["private"]}});
+        for stale in [false, true] {
+            agent.stale.store(stale, Ordering::SeqCst);
+            agent.duplex.request();
+            agent.send_remote(&start.to_string());
+            if stale {
+                let lost = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert_eq!(lost["type"], "live_voice");
+                assert_eq!(lost["on"], false);
+            }
+            let denied = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(denied["type"], "failed");
+            assert!(denied["reason"].as_str().unwrap().contains("voice"));
+            assert!(agent.running.lock().unwrap().is_none());
+            agent.duplex.stop();
+        }
+        agent.send_remote(&start.to_string());
+        expect(&rx, "remote", "thinking");
+        let ask = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(ask["type"], "confirm");
+        assert!(ask["id"].as_str().unwrap().starts_with("native-private-"));
+        assert!(ask["question"].as_str().unwrap().contains("MCP client"));
+        assert!(agent.running.lock().unwrap().as_ref().unwrap().worker.visual_handoff());
+        agent.cancel_handoff();
+        expect(&rx, "remote", "stopped");
+        assert!(!agent.is_busy());
     }
 
     #[test]

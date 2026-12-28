@@ -5,9 +5,7 @@ use crate::model_ref::ModelRef;
 use crate::settings::OverlayMode;
 
 pub(super) fn requested(agent: Option<&OsStr>) -> bool {
-    agent
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name.trim().eq_ignore_ascii_case("classic"))
+    crate::native_agent::classic::choice(agent) == crate::native_agent::classic::Choice::Classic
 }
 
 // Doctor can check the selected model and launcher flags without opening

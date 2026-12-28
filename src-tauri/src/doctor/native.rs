@@ -83,9 +83,10 @@ fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::Os
         ));
     }
     if let Some(agent) = var("VAYUN_AGENT") {
-        let choice = agent.to_str().map(|value| value.trim().to_ascii_lowercase());
-        if !matches!(choice.as_deref(), Some("" | "default" | "jiuwen")) {
-            let why = if choice.as_deref() == Some("classic") {
+        use crate::native_agent::classic::{choice, Choice};
+        let selected = choice(Some(&agent));
+        if selected != Choice::Standard {
+            let why = if selected == Choice::Classic {
                 #[cfg(all(windows, feature = "native-runtime"))]
                 if input.policy.is_none() && crate::app::classic_bar::available(input.model, &var) {
                     return Some(line(

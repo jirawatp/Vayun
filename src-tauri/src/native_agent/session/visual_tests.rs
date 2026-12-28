@@ -304,6 +304,106 @@ fn completed_visual_input_requests_a_new_image_without_dispatch_or_a_model_turn(
     }
 }
 
+#[test]
+fn a_marker_alone_cannot_grant_visual_handoff_authority() {
+    use crate::native_agent::{handoff_plan_requested, unpack_visual_handoff, Backend, HANDOFF_PLAN};
+    let mut config = launch("ollama");
+    assert!(!handoff_plan_requested(&config));
+    assert!(unpack_visual_handoff(&config).is_err());
+    config.args.push(HANDOFF_PLAN.into());
+    assert!(handoff_plan_requested(&config));
+    assert!(Backend::start(&config, |_| panic!(), || {}).is_err());
+    assert_eq!(
+        unpack_visual_handoff(&config).is_ok(),
+        cfg!(all(windows, feature = "native-runtime"))
+    );
+    assert_eq!(config.args.len(), 3);
+    for flag in [
+        "--local-dry",
+        "--cloud-bar",
+        "--background-visual",
+        "--private-visual",
+        "--fake",
+    ] {
+        let mut other = config.clone();
+        other.args[1] = flag.into();
+        assert!(unpack_visual_handoff(&other).is_err());
+    }
+    for extra in [
+        HANDOFF_PLAN,
+        "--no-pause-on-input",
+        "--classic-bar",
+        "--reply-language=th",
+    ] {
+        let mut other = config.clone();
+        other.args.push(extra.into());
+        assert!(unpack_visual_handoff(&other).is_err());
+    }
+    let mut override_env = config.clone();
+    override_env.env.push(("VAYUN_API_BASE".into(), "custom".into()));
+    assert!(unpack_visual_handoff(&override_env).is_err());
+    config.args[2] = "--handoff-plan=1".into();
+    assert!(handoff_plan_requested(&config));
+    assert!(unpack_visual_handoff(&config).is_err());
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
+    for change in ["pause", "stop", "private_mode", "input_settings", "set_mode"] {
+        let events = Events::default();
+        let mut e = engine(launch("ollama"), &events);
+        e.visual_handoff = true;
+        e.begin(start(), &token());
+        assert_eq!(events.take().last().unwrap()["type"], "failed");
+        e.captures = None;
+        for (key, value) in [
+            ("type", json!("follow_up")),
+            ("type", json!("drive")),
+            ("previous_request", json!("earlier")),
+            ("notes", json!({})),
+            ("language", json!("th")),
+        ] {
+            let mut wrong = start();
+            wrong[key] = value;
+            e.begin(wrong, &token());
+            assert_eq!(events.take().last().unwrap()["type"], "failed");
+        }
+        e.begin(start(), &token());
+        let initial = events.take().pop().unwrap();
+        assert_eq!(initial["type"], "confirm");
+        assert!(initial["id"].as_str().unwrap().starts_with("native-private-"));
+        let mut task = e.task.take().unwrap();
+        assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
+        assert!(e.bar_plans(&task));
+        let (planner, read) = Planner::fixture_bar_plan(&e.invocation, APP);
+        task.route = Route::Model(Box::new(planner));
+        assert!(e.planned(&mut task, Ok(read), &token()));
+        let check = events.take().pop().unwrap();
+        assert!(check["id"].as_str().unwrap().starts_with("native-private-"));
+        assert_ne!(check["id"], initial["id"]);
+        assert!(check["question"]
+            .as_str()
+            .unwrap()
+            .contains("no image or recognized text"));
+        assert!(check.get("client_form").is_none());
+        e.task = Some(task);
+        e.accept(deny(&initial["id"]), &token());
+        assert!(events.take().is_empty());
+        e.accept(json!({"type":change,"task":"v"}), &token());
+        if change == "pause" {
+            assert_eq!(events.take().last().unwrap()["type"], "paused");
+            assert!(!e.task.as_ref().unwrap().checking_plan());
+            e.accept(json!({"type":"resume","task":"v"}), &token());
+            let fresh = events.take().pop().unwrap();
+            assert!(fresh["id"].as_str().unwrap().starts_with("native-private-"));
+            assert_ne!(check["id"], fresh["id"]);
+            e.accept(deny(&fresh["id"]), &token());
+        }
+        assert!(e.task.is_none() && e.desktop.is_none());
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn bar_plan_checks_use_individual_approvals_and_no_drive_or_provider_authority() {

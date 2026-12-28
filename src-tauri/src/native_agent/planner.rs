@@ -275,6 +275,10 @@ impl Planner {
         Ok(planner)
     }
 
+    pub(super) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     pub(super) fn check_budget(&self) -> Result<(), &'static str> {
         if self.remaining == 0 || Instant::now() >= self.deadline {
             return Err(LIMIT);

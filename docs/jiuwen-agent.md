@@ -2,7 +2,13 @@
 
 # The agent (v2, the jiuwen agent)
 
-Every task runs with Vayun's agent, the jiuwen agent (v2), assembled on openJiuwen's `DeepAgent` with the
+The separate [Windows Rust development build](rust-migration.md#isolated-native-windows-development-package)
+uses a native planner. A [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows)
+can propose a checked plan after reading a foreground image. Vayun asks
+for each action and verification locally. For background tasks, see the
+[separate Drive and bar controls](rust-migration.md#directed-background-input-on-windows).
+
+The compatibility worker uses the jiuwen agent (v2), assembled on openJiuwen's `DeepAgent` with the
 computer-use driver's tools. Nothing needs to be set for it. The agent Vayun used before it (v1, the
 classic agent) is still there as an option: see [The classic agent (v1)](#the-classic-agent-v1).
 

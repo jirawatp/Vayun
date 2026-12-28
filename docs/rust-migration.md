@@ -60,6 +60,18 @@ In this package the following restrictions apply.
   have a separate tray gesture and physical consent prompt. The runtime checks
   its own speech models and driver files. Doctor reports unavailable features.
 
+The native Agent recognizes an unset or blank `VAYUN_AGENT`, `default`
+and `jiuwen` as the usual planner. `classic` selects only the restricted
+bar. An unrecognized name disables planner admission, including explicit
+visual Handoff and task policy requests. A Drive request still has its own
+admission and does not use the local planner.
+
+An unanswered native approval expires after ten minutes or at the
+current planner deadline, whichever comes first. The existing mailbox
+wakes at that deadline. Input monitoring stays disarmed while waiting.
+An expired Drive step returns `not_run` once and clears the observation.
+An expired Agent request ends the task. A late answer grants no permission.
+
 The image-only policy, local pause, Private visual Act and Classic bar cover
 specific uses. General agent
 tools, alternate provider combinations, realtime voice and live planning,
@@ -714,10 +726,12 @@ on and set `VAYUN_NATIVE_BACKGROUND_INPUT=1`. Leave
 selection takes precedence. The installer defaults have not changed.
 
 - MCP requires a fresh silent Drive. Request an image of one named window,
-  then a left click, right click or double left click at an approved
-  point. A double click uses a single driver command. An OCR
-  element can only refer to a numbered label from the approved read.
-  A text-only read grants no raw pixel target.
+  then request one left click, right click, double left click, anchored
+  scroll or drag in that window. Scroll up, down, left or right by more
+  than zero and at most ten pages. For a drag, both endpoints must lie
+  in the approved image and map to different pixels. Only clicks and
+  scrolls can target a numbered OCR label. A text-only read grants no
+  raw pixel target. Double clicks and drags each use a single dispatch.
 - For a typed task from the bar, also select Background mode and set
   `VAYUN_LOCAL_VISUAL_AGENT=1`. Use a keyless local Ollama or LM Studio
   task model. The model can propose an image read and a left click using
@@ -725,17 +739,31 @@ selection takes precedence. The installer defaults have not changed.
   no batch, recap, note sharing, voice, steering or remote start. The
   next step after input is a separate approval to verify by image.
 
-Every read and click asks separately. Before a click, the driver client
-checks the same window, geometry, image digest, human input and fresh
-capture ID. It requires a ready surface pointer on a no-global-input
-connection. The driver must acknowledge version 1 dispatch evidence
-and report a completed local pointer operation with no change to focus,
-cursor, window order, clipboard, input activity or global input. This
-path does not admit scroll, typing, shortcuts or drag. It never requests
-activation, a preparatory action or a global
-fallback. Missing evidence ends the attempt. A second local capture
-checks for a visible change after dispatch. A difference does not establish
-task success. Do not replay uncertain input.
+Each read and gesture needs separate approval. The client checks the
+window, geometry, image digest, human input and fresh capture ID. It uses
+Win32 to check which enabled client windows contain each endpoint, again
+after inspection and just before the pipe write. All must have the same
+owner process as the approved window. The checks exclude title bars,
+disabled children, menus, WPF capture surfaces and ambiguous hits. This
+independent check covers the minimum protocol 6 point response where
+the driver reports enablement as unknown. A negative response stops
+the operation.
+
+Only a ready surface pointer on a connection with global input disabled
+is eligible. A wheel or drag requires a single raw pointer offer. The
+driver must acknowledge dispatch evidence v1 and report local dispatch
+and complete cleanup with unchanged focus, cursor, window order,
+clipboard, input activity and global input. A local position message
+can accompany a gesture. The driver may place a temporary takeover
+panel over the target of a drag. An uncertain or unreported side effect
+ends the attempt. No keyboard input, activation, held-drag session or
+global fallback is available here. Protocol 6 keyboard requests can
+prepare a different editor before sending input.
+
+A separate local capture checks for a visible change after dispatch.
+The driver can acknowledge dispatch without confirming the effect of
+the gesture. Verify the result with a fresh approved read. Never replay
+uncertain input.
 
 For a foreground visual plan, `region_change` compares a clipped 25 by
 25 pixel patch centered on the verified OCR target of a click, double
@@ -1025,6 +1053,16 @@ It discards Core's saved app notes and foreground hint. Its initial
 consent identifies the local service and model, with separate questions
 for every read and input. It receives no Drive frame lease. The new
 visual workflow uses the same checks and turn budget as the local bar.
+
+In the isolated Windows package, a claimed local visual Handoff may
+also use the [checked plan subset](#checked-plans-on-the-windows-bar).
+The local model can propose a plan after an approved foreground image.
+Vayun asks locally for each check and input, including when the client
+supports forms. The client receives task status and the summary. The
+approval text, OCR rows and comparison pixels stay local. Changing mode,
+changing input settings or entering Private mode ends the task. A pause
+discards the pending plan. Neither an MCP field nor a planner reply
+can enable this worker or supply an existing approval.
 
 The separate bar flag `VAYUN_LOCAL_VISUAL_AGENT` cannot enable this
 route. Removing the visual Handoff flag restores the previous routing.

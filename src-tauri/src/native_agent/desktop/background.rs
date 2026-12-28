@@ -59,57 +59,79 @@ pub(super) struct Observed {
     hash: [u8; 32],
 }
 
-struct Click {
-    point: [i32; 2],
-    button: &'static str,
-    count: u8,
+use super::protocol::Input;
+use std::borrow::Cow;
+
+// Keep the original request borrowed for raw pixels. A numbered OCR
+// target is projected locally, never turned into a driver node.
+struct Pointer<'a> {
+    data: Cow<'a, Value>,
     sensitive: bool,
 }
 
+fn resolve<'a>(app: &str, text: Option<&visual::Index>, image_shared: bool, data: &'a Value) -> Result<Pointer<'a>> {
+    if data["app"].as_str() != Some(app) {
+        return Err(STALE);
+    }
+    if let Some(element) = data.get("element") {
+        let id = element.as_u64().ok_or(STALE)?;
+        let text = text.ok_or(STALE)?;
+        let (projected, None) = visual::project(data, text.point(id)?)? else {
+            return Err(STALE);
+        };
+        return Ok(Pointer {
+            data: Cow::Owned(projected),
+            sensitive: text.sensitive(id)?,
+        });
+    }
+    if !image_shared {
+        return Err(STALE);
+    }
+    Ok(Pointer {
+        data: Cow::Borrowed(data),
+        sensitive: true,
+    })
+}
+
+impl Pointer<'_> {
+    fn input(&self, [width, height]: [u32; 2]) -> Result<Input<'_>> {
+        let Action::Write(Some(_), input) = Action::parse(&self.data)? else {
+            return Err(STALE);
+        };
+        let inside = |[x, y]: [i32; 2]| x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height;
+        match &input {
+            Input::Click { x, y, .. } if inside([*x, *y]) => Ok(input),
+            Input::Scroll { at, .. } if inside(*at) => Ok(input),
+            Input::Drag { from, to } if inside(*from) && inside(*to) && from != to => Ok(input),
+            _ => Err(STALE),
+        }
+    }
+
+    fn location(&self, size: [u32; 2]) -> Result<String> {
+        match self.input(size)? {
+            Input::Click { x, y, .. } | Input::Scroll { at: [x, y], .. } => Ok(format!("window pixel ({x}, {y})")),
+            Input::Drag {
+                from: [x, y],
+                to: [end_x, end_y],
+            } => Ok(format!("window pixels ({x}, {y}) to ({end_x}, {end_y})")),
+            _ => Err(STALE),
+        }
+    }
+}
+
 impl Observed {
-    fn click(&self, data: &Value) -> Result<Click> {
-        use super::protocol::Input;
-        if data["app"].as_str() != Some(self.app.as_str()) {
-            return Err(STALE);
-        }
-        let resolved;
-        let (action, sensitive) = if let Some(element) = data.get("element") {
-            let id = element.as_u64().ok_or(STALE)?;
-            let text = self.text.as_ref().ok_or(STALE)?;
-            let (projected, None) = visual::project(data, text.point(id)?)? else {
-                return Err(STALE);
-            };
-            resolved = projected;
-            (&resolved, text.sensitive(id)?)
-        } else if self.image_shared {
-            (data, true)
-        } else {
-            return Err(STALE);
-        };
-        let Action::Write(Some(_), Input::Click { x, y, count, button }) = Action::parse(action)? else {
-            return Err(STALE);
-        };
-        if x < 0 || y < 0 || x as u32 >= self.size[0] || y as u32 >= self.size[1] {
-            return Err(STALE);
-        }
+    fn pointer<'a>(&self, data: &'a Value) -> Result<Pointer<'a>> {
+        let pointer = resolve(&self.app, self.text.as_ref(), self.image_shared, data)?;
         self.proof.check()?;
-        Ok(Click {
-            point: [x, y],
-            button,
-            count,
-            sensitive,
-        })
+        Ok(pointer)
     }
 }
 
 impl Desktop {
     pub(in crate::native_agent) fn directed_target(&self, data: &Value) -> Result<(String, bool)> {
-        let Click {
-            point: [x, y],
-            sensitive,
-            ..
-        } = self.directed.as_ref().ok_or(STALE)?.click(data)?;
-        Ok((format!("window pixel ({x}, {y})"), sensitive))
+        let observed = self.directed.as_ref().ok_or(STALE)?;
+        let pointer = observed.pointer(data)?;
+        Ok((pointer.location(observed.size)?, pointer.sensitive))
     }
 
     pub(in crate::native_agent) fn perform_directed(
@@ -126,20 +148,19 @@ impl Desktop {
         input_monitor::before_dispatch()?;
         if !background_drive::allows(data) {
             let previous = previous.ok_or(STALE)?;
-            let Click {
-                point, button, count, ..
-            } = previous.click(data)?;
+            let pointer = previous.pointer(data)?;
+            let input = pointer.input(previous.size)?;
             let driver = self.driver.as_mut().ok_or(STALE)?;
-            let result = driver.click_directed(previous.proof, point, button, count, cancel);
+            let result = driver.pointer_directed(previous.proof, input, cancel);
             let after = self.finish_request(result, cancel)?;
             check_cancel(cancel)?;
             input_monitor::before_dispatch()?;
-            // A posted click proves delivery only. Never treat a pixel
+            // A pointer receipt proves dispatch only. Never treat a pixel
             // difference as success of the requested task or retry it.
             let note = if after.image.fingerprint() != &previous.hash {
                 "The background window changed after dispatch. Read again to verify the result."
             } else {
-                "No visible change after dispatch. Do not repeat the click. Read again to verify."
+                "No visible change after dispatch. Do not repeat the gesture. Read again to verify."
             };
             return Ok(vec![serde_json::json!({"type":"text","text":note})]);
         }
@@ -235,6 +256,62 @@ fn caption(text: Option<String>, app: &str, [w, h]: [u32; 2], only_text: bool) -
         ));
     }
     label
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+    use serde_json::json;
+
+    const SIZE: [u32; 2] = [80, 60];
+
+    #[test]
+    fn pointer_scope_rechecks_both_drag_endpoints_and_the_wheel_anchor() {
+        let drag = json!({"version":1,"kind":"drag","app":"Notes","x":0,"y":1,"end_x":79,"end_y":59});
+        let scroll = json!({"version":1,"kind":"scroll","app":"Notes","x":79,"y":59,"direction":"down","pages":0.5});
+        for request in [&drag, &scroll] {
+            assert!(resolve("Mail", None, true, request).is_err());
+            assert!(resolve("Notes", None, false, request).is_err());
+            let p = resolve("Notes", None, true, request).unwrap();
+            assert!(p.sensitive);
+            assert!(p.location(SIZE).unwrap().contains("(79, 59)"));
+            assert!(p.input([79, 60]).is_err());
+            assert!(p.input([80, 59]).is_err());
+            assert!(p.input(SIZE).is_ok());
+        }
+        let invalid = |v: &Value| resolve("Notes", None, true, v).is_ok_and(|p| p.input(SIZE).is_err());
+        for (key, bad) in [("x", -1), ("x", 80), ("y", 60), ("end_x", -5), ("end_y", 60)] {
+            let mut other = drag.clone();
+            other[key] = json!(bad);
+            assert!(invalid(&other));
+        }
+        for value in [json!(0), json!(10.01), json!(-0.5), json!("1")] {
+            let mut other = scroll.clone();
+            other["pages"] = value;
+            assert!(invalid(&other));
+        }
+        for kind in ["type", "key"] {
+            assert!(invalid(&json!({"version":1,"kind":kind,"app":"Notes","text":"a"})));
+        }
+    }
+
+    #[test]
+    fn a_scroll_uses_only_the_label_the_caller_saw() {
+        let rows = visual::Index::new(vec![("Next".into(), [30, 20, 10, 10])], SIZE).unwrap();
+        let mut data = json!({"version":1,"kind":"scroll","direction":"up","element":1,"app":"Notes"});
+        assert!(resolve("Notes", None, true, &data).is_err());
+        let p = resolve("Notes", Some(&rows), false, &data).unwrap();
+        let Input::Scroll { at, direction, pages } = p.input(SIZE).unwrap() else {
+            panic!()
+        };
+        assert_eq!(at, rows.point(1).unwrap());
+        assert_eq!((direction, pages), ("up", 1.0));
+        data["element"] = json!(2);
+        assert!(resolve("Notes", Some(&rows), true, &data).is_err());
+        data["element"] = json!(1);
+        data["x"] = json!(1);
+        assert!(resolve("Notes", Some(&rows), true, &data).is_err());
+    }
 }
 
 #[test]

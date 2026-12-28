@@ -93,8 +93,26 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn bar_plans(&self, task: &Task) -> bool {
+        let authorized = if self.visual_handoff {
+            #[cfg(all(windows, feature = "native-runtime"))]
+            if self.voice.active() {
+                return false;
+            }
+            self.local_bar.is_none()
+                && self.captures.is_none()
+                && !self.dry_handoff
+                && task.notes.is_none()
+                && super::super::visual_handoff_profile(&self.invocation)
+                && match &task.route {
+                    Route::PlannerConsent(_, None) => true,
+                    Route::Model(planner) => !planner.has_recap(),
+                    _ => false,
+                }
+        } else {
+            self.local_bar.is_some()
+        };
         cfg!(windows)
-            && self.local_bar.is_some()
+            && authorized
             && self.visual()
             && !self.background_bar()
             && !self.private_bar()

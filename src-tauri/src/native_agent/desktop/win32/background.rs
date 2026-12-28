@@ -1,5 +1,8 @@
 //! Non-activating interlocks for a single native caption resolved by the driver.
 //! No activation, accessibility lookup or foreground fallback.
+mod receiver;
+pub(in crate::native_agent::desktop) use receiver::Receiver;
+
 use super::{
     bounds, check_integrity, frame, process_name, uncloaked, GetForegroundWindow, Image, IsWindowEnabled, Result, STALE,
 };

@@ -1,6 +1,8 @@
 //! Scripted protocol 6 messages only. No driver process or Win32 calls.
 use super::*;
 
+mod raw_pointer;
+
 fn target() -> Value {
     json!({"session":"s","instance":"instance","rootWindow":"root","surface":"pane","node":null,"capture":"new"})
 }

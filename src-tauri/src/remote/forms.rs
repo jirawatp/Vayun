@@ -55,6 +55,21 @@ pub(crate) struct Form {
     deadline: Instant,
 }
 
+// Check the local-only marker before resolving a socket or allocating a
+// challenge. A plan prompt may describe a locally resolved OCR row and point.
+fn client_question(event: &Value) -> Option<(&str, &str)> {
+    let id = event["id"].as_str()?;
+    let question = event["question"].as_str()?;
+    if id.starts_with("native-private-")
+        || question.trim().is_empty()
+        || question.len() > 4096
+        || !event["allow"].is_string()
+    {
+        return None;
+    }
+    Some((id, question))
+}
+
 impl RemoteHub {
     /// A task id in a status broadcast is not a capability to drive or finish that task.
     pub(crate) fn owns_task(&self, task: &str, sender: &Reply) -> bool {
@@ -92,11 +107,7 @@ impl RemoteHub {
             return None;
         }
         let task = event["task"].as_str()?;
-        let id = event["id"].as_str()?;
-        let question = event["question"].as_str()?;
-        if question.trim().is_empty() || question.len() > 4096 || !event["allow"].is_string() {
-            return None;
-        }
+        let (id, question) = client_question(event)?;
         let owner = self.owner.lock().unwrap();
         let (current, starter) = owner.as_ref()?;
         if current != task {
@@ -129,6 +140,20 @@ impl RemoteHub {
             deadline: Instant::now() + WAIT,
         })
     }
+}
+
+#[test]
+fn local_plan_questions_do_not_reach_the_owners_form_or_status() {
+    let mut event = json!({"dir":"event","type":"confirm","task":"t",
+        "id":"native-private-one","question":"OCR #5 at (8, 2)","allow":"Allow"});
+    assert!(client_question(&event).is_none());
+    assert_eq!(
+        super::remote_event(&event.to_string(), |_| true),
+        Some(json!({"dir":"event","type":"confirm","task":"t"}))
+    );
+    event["id"] = json!("native-one");
+    event["question"] = json!("Continue?");
+    assert_eq!(client_question(&event), Some(("native-one", "Continue?")));
 }
 
 impl Form {
