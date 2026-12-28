@@ -10,6 +10,7 @@ import { decisionPicker } from "./decisionPicker";
 import { createModelPicker, whileLocked } from "./modelPicker";
 import { notesPane } from "./notesPane";
 import { configuredName, createTaskModes } from "./taskModes";
+import { withinReach } from "./voiceSwitches";
 
 export interface SettingsView {
   /** Settings another window saved: later changes here are made on top of them. */
@@ -470,6 +471,14 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           t("Works in supported apps. Windows can still come forward. Your pause setting still applies in Act mode.",
             "ใช้ได้กับบางแอป หน้าต่างอาจเลื่อนมาด้านหน้า การพักงานในโหมดลงมือทำยังมีผล"), into),
       );
+      const cloudVoice = {
+        approvals: toggle(t("Approve confirmations by voice", "ยืนยันด้วยเสียง"), "voiceApprovals",
+          t("Say “yes” or “确认” to approve, “no” or “不要” to decline. “Okay” and “好的” leave the question open. Voice can mishear you and cannot identify speakers. A question with a picture or a longer text must be read in the panel first. Restart cloud voice to apply.",
+            "พูด “yes” หรือ “确认” เพื่ออนุญาต และ “no” หรือ “不要” เพื่อปฏิเสธ “Okay” และ “好的” ไม่มีผล ระบบอาจฟังผิดและแยกผู้พูดไม่ได้ คำถามที่มีภาพหรือข้อความยาวต้องอ่านในแผงก่อน มีผลเมื่อเปิดเสียงบนคลาวด์ครั้งต่อไป"), into),
+        early: toggle(t("Start while I am still speaking (experimental)", "เริ่มทำก่อนฉันพูดจบ (ทดลอง)"), "earlyStart",
+          t("Vayun can act on half-heard words and send nearby speech to your provider. Applies to the next task. If cloud voice was on, turn it on again.",
+            "อาจคลิกหรือพิมพ์จากคำสั่งที่ได้ยินไม่ครบ และส่งเสียงคนรอบข้างให้ผู้ให้บริการ เริ่มใช้งานถัดไป ถ้าเปิดเสียงบนคลาวด์อยู่ ให้ปิดแล้วเปิดใหม่"), into),
+      };
       into.append(controls, input,
         group(t("App access and history", "ขอบเขตแอปและประวัติ"),
           ...privateModeRows(t, {
@@ -482,14 +491,10 @@ export async function createSettingsView(root: HTMLElement, api: SettingsApi, in
           toggle(t("Keep history", "เก็บประวัติงาน"), "keepHistory", t("Saves your request and the result, without screenshots. Private mode always skips history.",
             "บันทึกคำสั่งและผลลัพธ์โดยไม่เก็บภาพหน้าจอ โหมดส่วนตัวจะไม่บันทึกประวัติ"), into),
         ),
-        group(t("Cloud voice", "สั่งงานด้วยเสียงบนคลาวด์"),
-          toggle(t("Approve confirmations by voice", "ยืนยันด้วยเสียง"), "voiceApprovals",
-            t("Say “yes” or “确认” to approve, “no” or “不要” to decline. “Okay” and “好的” leave the question open. Voice can mishear you and cannot identify speakers. Restart cloud voice to apply.",
-              "พูด “yes” หรือ “确认” เพื่ออนุญาต และ “no” หรือ “不要” เพื่อปฏิเสธ “Okay” และ “好的” ไม่มีผล ระบบอาจฟังผิดและแยกผู้พูดไม่ได้ มีผลเมื่อเปิดเสียงบนคลาวด์ครั้งต่อไป"), into),
-          toggle(t("Start while I am still speaking (experimental)", "เริ่มทำก่อนฉันพูดจบ (ทดลอง)"), "earlyStart",
-            t("Vayun can act on half-heard words and send nearby speech to your provider. Applies to the next task. If cloud voice was on, turn it on again.",
-              "อาจคลิกหรือพิมพ์จากคำสั่งที่ได้ยินไม่ครบ และส่งเสียงคนรอบข้างให้ผู้ให้บริการ เริ่มใช้งานถัดไป ถ้าเปิดเสียงบนคลาวด์อยู่ ให้ปิดแล้วเปิดใหม่"), into),
-        ),
+        withinReach(group(t("Cloud voice", "สั่งงานด้วยเสียงบนคลาวด์"), cloudVoice.approvals, cloudVoice.early), [
+          { row: cloudVoice.approvals, on: settings.voiceApprovals, needs: "tasks" },
+          { row: cloudVoice.early, on: settings.earlyStart, needs: "early" },
+        ], { api, settings, t }),
         jump("mcp", t("Choose where to answer approval requests.", "เลือกว่าจะตอบคำขออนุญาตที่ไหน")),
       );
     },

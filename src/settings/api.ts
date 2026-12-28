@@ -3,6 +3,7 @@ import type { ModelRef } from "../core/modelRef";
 import type { OverlayMode } from "../core/protocol";
 import type { Platform } from "../core/shortcuts";
 import type { VoiceSource } from "../ui/voiceChecklist";
+import type { VoiceReach } from "../ui/voiceReach";
 
 /** Where the bar opens: the top of the screen, or under the tray icon. */
 export type Appearance = "pill" | "popover";
@@ -152,6 +153,8 @@ export interface SettingsApi extends NotesApi {
   openUpdate(): Promise<void>;
   /** The apps that are running now. Rejects with a message a person can read. */
   runningApps(): Promise<string[]>;
+  /** What cloud voice can do in this build. */
+  voiceReach(source: VoiceSource | null): Promise<VoiceReach>;
   /** Takes several seconds: the check starts the agent's runtime. */
   localModelStatus(): Promise<LocalModelStatus>;
   /** Whether the system has Vayun's login item switched on. Rejects with a message a person can read. */
