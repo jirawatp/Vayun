@@ -1,0 +1,350 @@
+"""Compare two Windows builds of one migration phase: plan, run on a real PC, then compare.
+
+  plan                                       what would run and for how long. Touches nothing.
+  run --build NAME=FOLDER --build NAME=FOLDER --out FOLDER
+                                             reference first, then the end build. Writes NAME.json for each.
+  compare REFERENCE.json END.json            a verdict for every metric of every workload.
+
+Both builds are unpacked folders. Nothing is installed, and no key, model, personal window or real input is used.
+Steps for a PC: qa/windows-runtime/phase-bench.md. How to read the result: docs/performance.md.
+"""
+
+import argparse
+import asyncio
+import hashlib
+from importlib.util import find_spec
+import json
+from pathlib import Path
+import secrets
+import sys
+import tempfile
+from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "qa"))
+import phase_rules as rules
+
+BLOCKS = 5
+# The slowest launches of a computer come right after another one: scanners and caches are still busy with it.
+GAP_S = 31
+RUN_LIMIT_S = 600
+WATCH_S = 5  # As often as the other Windows test runners look at the memory of the computer.
+# Everything that decides what is measured. Two reports with another version of any of these are not comparable.
+KIT = ("qa/phase_bench.py", "qa/phase_rules.py", "qa/phase_workloads.py", "qa/phase_windows.py", "qa/bench_mcp_batch.py",
+       "qa/bench_mcp_decision.py", "qa/bench_mcp_drive.py", "qa/bench_mcp_handoff.py", "qa/bench_native_agent.py",
+       "qa/bench_remote_demo.py", "qa/profile_mcp_calls.py", "scripts/test_windows.py", "bridge/tests/fake_app.py")
+
+
+class Build(NamedTuple):
+    label: str
+    folder: Path
+    exe: Path
+    python: Path | None
+    identity: dict
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def open_build(text):
+    """NAME=FOLDER of an unpacked build. Reads it once in full: its size is a metric and its digest its identity."""
+    label, _, folder = text.partition("=")
+    if not rules.LABEL.fullmatch(label) or not folder:
+        raise SystemExit("Give a build as NAME=FOLDER. The name takes small letters, digits, dots and dashes")
+    try:
+        folder = Path(folder).resolve(strict=True)
+        exe = folder / "vayun.exe"
+        if not exe.is_file():
+            raise SystemExit(f"{label}: no vayun.exe in this folder")
+        # An installed copy is somebody's, and a cargo folder has gigabytes no installation has.
+        if any((folder / name).exists() for name in ("uninstall.exe", "Uninstall.exe", "deps", ".fingerprint")):
+            raise SystemExit(f"{label}: give an unpacked copy, not an installation or a cargo target folder")
+        paths = sorted(folder.rglob("*"))
+        if any(path.is_symlink() or path.is_junction() for path in paths):
+            raise SystemExit(f"{label}: the folder has links, so its size is not its own")
+        files = [path for path in paths if path.is_file()]
+        whole, total = hashlib.sha256(), 0
+        for path in files:
+            whole.update(f"{path.relative_to(folder).as_posix()}\n{digest(path)}\n".encode())
+            total += path.stat().st_size
+    except OSError as error:
+        raise SystemExit(f"{label}: the build cannot be read ({type(error).__name__})") from None
+    python = folder / "bridge/runtime/python.exe"
+    python = python if python.is_file() else None
+    identity = dict(exe_sha256=digest(exe), exe_bytes=exe.stat().st_size, files=len(files), bytes=total,
+                    digest=whole.hexdigest(), python=python is not None)
+    return Build(label, folder, exe, python, identity)
+
+
+def protocol():
+    kit = hashlib.sha256()
+    for name in KIT:
+        kit.update((ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
+    return dict(kit=kit.hexdigest(), gap_s=GAP_S, cpu_percent=10, memory_mib=1920)
+
+
+def minutes(names, blocks):
+    return sum((work.launches * GAP_S + work.seconds) * blocks * len(rules.ORDER)
+               for work in map(rules.WORKLOADS.get, names)) / 60
+
+
+def plan(names, blocks):
+    print(f"{blocks} blocks per workload. A block is four runs: reference, end, end, reference.")
+    print("Each run: cold start, idle, paced work, the same work back to back, cancel, stop, reconnect, close, warm start.")
+    print(f"At least {GAP_S} s between two program starts. CPU 10%, memory 1,920 MiB for everything together.\n")
+    for name in names:
+        work = rules.WORKLOADS[name]
+        note = f" Only if both builds know {work.needs}." if work.needs else ""
+        print(f"{name:<13} about {minutes([name], blocks):4.0f} min  {len(work.metrics)} metrics  {work.about}.{note}")
+    print(f"\nTogether about {minutes(names, blocks) / 60:.1f} hours. "
+          "Workloads can be run on different evenings with --only and the same --out.")
+    print("\nNot covered, so still open after a clean result:")
+    for text in rules.UNCOVERED:
+        print(" -", text)
+
+
+def cause(error):
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    return type(error).__name__
+
+
+def fresh(build, role, machine):
+    return dict(format=rules.FORMAT, kit=rules.KIT_NAME, role=role, label=build.label, identity=build.identity,
+                protocol=protocol(), machine=machine, workloads={}, no_counterpart={}, interrupted=[])
+
+
+def load(path):
+    if path.stat().st_size > 2**26:
+        raise ValueError
+    return json.loads(path.read_text(encoding="utf8"))
+
+
+def save(out, reports, private):
+    for report in reports:
+        rules.check_private(report, private)
+    for report in reports:
+        pending = out / f"{report['label']}.json.new"
+        pending.write_text(json.dumps(report, indent=1) + "\n", encoding="utf8")
+        pending.replace(out / f"{report['label']}.json")
+
+
+def prepare(out, builds, names, machine):
+    """New reports, or the earlier ones of the same builds, kit and computer, to add workloads to."""
+    reports = [fresh(build, role, machine) for build, role in zip(builds, ("reference", "end"))]
+    for n, report in enumerate(reports):
+        path = out / f"{report['label']}.json"
+        if not path.exists():
+            continue
+        try:
+            earlier = load(path)
+            same = all(earlier[key] == report[key] for key in ("format", "kit", "role", "identity", "protocol", "machine"))
+        except (ValueError, KeyError, TypeError, OSError):
+            same = False
+        if not same:
+            raise SystemExit(f"{report['label']}.json is from another build, kit or computer. Choose a new folder")
+        if repeated := [name for name in names if name in earlier["workloads"]]:
+            raise SystemExit(f"Already measured: {', '.join(repeated)}. Choose a new folder to measure again")
+        reports[n] = earlier
+    if len(reports) == 2 and set(reports[0]["workloads"]) != set(reports[1]["workloads"]):
+        raise SystemExit("The two earlier reports do not belong together. Choose a new folder")
+    return reports
+
+
+async def session(builds, names, blocks, host, pacer, out, reports, kinds, measure):
+    """All runs of the chosen workloads, one after another. Every failed run is kept as a failed run."""
+    private = host.private()
+    for name in names:
+        if rules.WORKLOADS[name].needs and any(build.python for build in builds):
+            print(f"{name}: skipped. {rules.NO_COMMAND}")
+            for report in reports:
+                report["no_counterpart"][name] = rules.NO_COMMAND
+            save(out, reports, private)
+            continue
+        identifier, runs = secrets.token_hex(16), [[] for _ in builds]
+        done = 0
+        order = [side for side in rules.ORDER if side < len(builds)]
+        try:
+            for block in range(blocks):
+                for slot, side in enumerate(order):
+                    run = await one(kinds[name], builds[side], host, pacer, measure)
+                    runs[side].append(dict(block=block, slot=slot, **run))
+                    print(f"{name} block {block + 1} of {blocks}, run {slot + 1} of {len(order)}, {builds[side].label}: "
+                          + ("ok" if run["ok"] else f"FAILED at {run['stage']} ({run['error']})"), flush=True)
+                done += 1
+                if block == 0 and any(not any(run["ok"] for run in part) for part in runs):
+                    print(f"{name}: a build failed every run of the first block. Going on would only repeat that")
+                    break
+        except BaseException:
+            for report, part in zip(reports, runs):
+                report["interrupted"].append(dict(workload=name, runs=len(part), failed=sum(not run["ok"] for run in part)))
+            save(out, reports, private)
+            raise
+        for report, part in zip(reports, runs):
+            report["workloads"][name] = dict(session=identifier, blocks=done, runs=part)
+        save(out, reports, private)
+
+
+async def watched(work, headroom):
+    """The work, ended when it takes too long or when the computer runs short of memory while it goes on."""
+    task = asyncio.ensure_future(work)
+    try:
+        async with asyncio.timeout(RUN_LIMIT_S):
+            while not (await asyncio.wait({task}, timeout=WATCH_S))[0]:
+                headroom()
+        return task.result()
+    finally:
+        task.cancel()
+        await asyncio.wait({task})  # It still has to end what it started.
+
+
+async def one(kind, build, host, pacer, measure):
+    where = ["start"]
+    folder = ROOT / "build"
+    folder.mkdir(exist_ok=True)
+    # A browser of the app can hold a file of its profile for a moment longer than the app lives.
+    with tempfile.TemporaryDirectory(prefix="vayun-phase-", dir=folder, ignore_cleanup_errors=True) as home:
+        try:
+            metrics = await watched(measure(kind, build, Path(home), host, pacer, stage=where.append), host.headroom)
+            return dict(ok=True, metrics=metrics)
+        except host.refused:  # The computer is out of room. That says nothing about the build.
+            raise
+        except Exception as error:
+            # Only the type: a message can hold a path or what a program printed.
+            return dict(ok=False, stage=where[-1], error=cause(error), metrics={})
+
+
+def run(args, names):
+    if not __debug__:
+        raise SystemExit("Run without -O: the scripted app checks every message with an assertion")
+    if not 1 <= len(args.build) <= 2:
+        raise SystemExit("Give the reference build first and then the end build. One build alone is only a trial")
+    if not (find_spec("mcp") and find_spec("PIL")):
+        # Found out later, this would look like a build that fails.
+        raise SystemExit("Install mcp and pillow for this Python first (qa/windows-runtime/phase-bench.md, step 1)")
+    if not args.out.parent.is_dir():
+        raise SystemExit("The folder above --out does not exist")
+    builds = [open_build(text) for text in args.build]
+    if len({build.label for build in builds}) != len(builds) or len({b.identity["digest"] for b in builds}) != len(builds):
+        raise SystemExit("Give two different builds with two different names")
+    from phase_windows import Host
+
+    host = Host()
+    from phase_workloads import KINDS, measure
+    from profile_mcp_calls import Pacer
+
+    args.out.mkdir(exist_ok=True)
+    reports = prepare(args.out, builds, names, host.machine())
+    try:
+        rules.check_private(reports, host.private())  # Found out later, this would cost the measurement.
+    except ValueError:
+        raise SystemExit("Name the builds without the name of this user or computer") from None
+    plan(names, args.blocks)
+    print("\nLeave the computer alone until the end. Ctrl+C stops, and only what the kit started ends.\n", flush=True)
+    try:
+        asyncio.run(session(builds, names, args.blocks, host, Gap(Pacer()), args.out, reports, KINDS, measure))
+    except KeyboardInterrupt:
+        raise SystemExit("Stopped. Finished workloads are saved, the open one has to be run again") from None
+    except host.refused as error:
+        raise SystemExit(f"Stopped: {error}. Finished workloads are saved, the open one has to be run again") from None
+    print("Done. Next: compare with the reference report first, then the end report.")
+    return 0
+
+
+class Gap:
+    """The pacer of qa/profile_mcp_calls.py, with a second to spare, and also after a start that failed."""
+
+    def __init__(self, pacer):
+        self.pacer = pacer
+
+    async def wait(self):
+        await self.pacer.wait()
+        await asyncio.sleep(GAP_S - 30 if self.pacer.ready else 0)
+        self.pacer.started()
+
+    def started(self):
+        self.pacer.started()
+
+
+def shown(value):
+    if value is None:
+        return "-"
+    return f"{value:,.0f}" if abs(value) >= 1000 or value == int(value) else f"{value:,.3f}"
+
+
+def report_result(result, every):
+    rows = result["rows"]
+    print(f"{'workload':<13} {'metric':<20} {'':<7} {'reference':>14} {'end':>14}  {'end minus reference':<32} verdict")
+    for item in rows:
+        if every or item["verdict"] != rules.PASS:
+            found = "" if item["interval"] is None else " to ".join(map(shown, item["interval"]))
+            print(f"{item['workload']:<13} {item['metric']:<20} {item['statistic']:<7} {shown(item['reference']):>14} "
+                  f"{shown(item['end']):>14}  {found:<32} {item['verdict']}{' (' + item['note'] + ')' if item['note'] else ''}")
+    counts = {}
+    for item in rows:
+        counts[item["verdict"]] = counts.get(item["verdict"], 0) + 1
+    print("\n" + ", ".join(f"{count} {verdict}" for verdict, count in counts.items()))
+    for name, why in result["no_counterpart"].items():
+        print(f"No counterpart, so not compared: {name}. {why}.")
+    for item in result["interrupted"]:
+        print(f"Stopped by hand or for lack of room: {item['workload']} after {item['runs']} runs. Only their failures "
+              f"count: {item['failed'][0]} of the reference, {item['failed'][1]} of the end build.")
+    print("\nNo evidence from this kit, whatever the result above:")
+    for text in result["uncovered"]:
+        print(" -", text)
+    print({rules.PASS: "\nEvery measured metric passed. This is not a permission to install or release.",
+           rules.FAIL: "\nFAIL: at least one metric is worse than in the original build, or a run of the end build failed.",
+           "blocked": "\nBLOCKED: nothing is shown to be worse, but not every metric is shown to be better."}[result["verdict"]])
+
+
+def compare(args):
+    try:
+        result = rules.compare(load(args.reference), load(args.end))
+    except rules.NotComparable as error:
+        print(f"Not comparable: {error}", file=sys.stderr)
+        return 2
+    except Exception as error:  # Whatever is wrong with a file, it must not look like exit code 1, a worse build.
+        print(f"Not comparable: a report is missing or not complete ({type(error).__name__})", file=sys.stderr)
+        return 2
+    try:
+        report_result(result, args.all)
+        if args.json:
+            with args.json.open("x", encoding="utf8") as stream:
+                json.dump(result, stream, indent=1)
+                stream.write("\n")
+    except OSError as error:
+        print(f"The verdict is not shown or not saved. --json needs a new file ({type(error).__name__})", file=sys.stderr)
+        return 2
+    return {rules.PASS: 0, rules.FAIL: 1}.get(result["verdict"], 2)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("plan", "run"):
+        command = commands.add_parser(name)
+        command.add_argument("--only", action="append", choices=rules.WORKLOADS, help="this workload. Can be repeated")
+        command.add_argument("--blocks", type=int, default=BLOCKS, choices=range(1, 13), metavar="1-12",
+                             help=f"blocks of four runs, {BLOCKS} by default. Fewer than 4 can only be a trial")
+        if name == "run":
+            command.add_argument("--build", action="append", default=[], metavar="NAME=FOLDER")
+            command.add_argument("--out", type=Path, required=True)
+    command = commands.add_parser("compare")
+    command.add_argument("reference", type=Path)
+    command.add_argument("end", type=Path)
+    command.add_argument("--all", action="store_true", help="also list the metrics that passed")
+    command.add_argument("--json", type=Path, help="write every verdict to this new file")
+    args = parser.parse_args(argv)
+    if args.command == "compare":
+        return compare(args)
+    names = [name for name in rules.WORKLOADS if not args.only or name in args.only]
+    if args.command == "run":
+        return run(args, names)
+    plan(names, args.blocks)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

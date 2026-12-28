@@ -230,7 +230,14 @@ fn compare(before: &Metrics, after: &Metrics) -> Check<Vec<Row>> {
         .map(|(key, &v)| {
             let next = after[key];
             (
-                if next > v { "regression" } else { "pass" },
+                // To pass is to be better. Only a counter at zero cannot be.
+                if next > v {
+                    "regression"
+                } else if next < v || v == 0. {
+                    "pass"
+                } else {
+                    "no gain"
+                },
                 key.clone(),
                 v,
                 next,
@@ -376,10 +383,12 @@ mod tests {
             }
         }
         let after = suite.metrics(&data, Some(TEST_HASH)).unwrap();
-        assert!(compare(&before, &after)
-            .unwrap()
-            .iter()
-            .all(|r| r.0 == "pass"));
+        // Fewer processes are better. Everything else stayed the same, and that is not enough.
+        for (status, key, was, _) in compare(&before, &after).unwrap() {
+            let fewer = key.contains(".python.") || key.contains(".processes.");
+            let expected = if fewer || was == 0. { "pass" } else { "no gain" };
+            assert_eq!(status, expected, "{key}");
+        }
         data["rows"][1]["pending"]["private"] = json!(1_000_000_000);
         let mut after = suite.metrics(&data, Some(TEST_HASH)).unwrap();
         let failed: Vec<_> = compare(&before, &after)

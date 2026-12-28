@@ -1769,6 +1769,7 @@ removal. Each phase keeps one fixed reference through all its fixes.
 - After the migration of a phase, optimize speed and resource use. The end build must be better than the
   original in every metric below, not only as good. The one exception is a value that cannot get better,
   such as zero external requests, and it must then be equal. Name each such value in the report.
+  The [comparison kit](../qa/windows-runtime/phase-bench.md) applies this rule on a Windows PC.
 - Performance: check median and tail latency separately for startup, observation,
   frame age, input, approval display and stop. Compare throughput on identical completed work.
 - Resource use: check CPU time and utilization, RAM (steady, peak and after stop,
