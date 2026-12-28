@@ -288,21 +288,25 @@ async def trial(rust, sample, case=PRIVATE, *, pipe_only=False):
         env, argv = command(home, rust, case)
         flags = subprocess.DETACHED_PROCESS if pipe_only else subprocess.CREATE_NO_WINDOW
         read_job = worker_job()
-        launch = perf_counter_ns()
-        process = await asyncio.create_subprocess_exec(
-            *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=flags, limit=4096)
-        created = elapsed(launch)
         try:
-            spawned = read_job()
-            async with asyncio.timeout(60):
-                report = await exercise(process, launch, rust is not None, sample, read_job, case)
-            require(not any(home.iterdir()), "Unexpected worker files")
-            return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned, **report)
+            launch = perf_counter_ns()
+            process = await asyncio.create_subprocess_exec(
+                *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=flags, limit=4096)
+            created = elapsed(launch)
+            try:
+                spawned = read_job()
+                async with asyncio.timeout(60):
+                    report = await exercise(process, launch, rust is not None, sample, read_job, case)
+                require(not any(home.iterdir()), "Unexpected worker files")
+                return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned,
+                            notifications=read_job.notifications(process.pid), **report)
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
+            read_job.close()
 
 
 def main(case=PRIVATE, description=__doc__):

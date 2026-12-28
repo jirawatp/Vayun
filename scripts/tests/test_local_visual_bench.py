@@ -91,7 +91,8 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
 
         for suite in (bench, drive):
             read = Mock(return_value=(4, 2, 0))
-            process = SimpleNamespace(returncode=0)
+            process = SimpleNamespace(returncode=0, pid=101)
+            read.notifications.return_value = {"other_paired": 2}
             with (tempfile.TemporaryDirectory() as folder,
                   patch.object(suite, "BUILD", Path(folder)),
                   patch.object(suite, "command", return_value=({}, ["simulated"])),
@@ -105,8 +106,18 @@ class VisualMetrics(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(create.await_args.kwargs["creationflags"], 8)
                 self.assertIs(exercise.await_args.args[4], read)
                 self.assertEqual(report["job_at_spawn"], (4, 2, 0))
+                read.close.assert_called_once_with()
+                read.notifications.assert_called_once_with(process.pid)
+                self.assertEqual(report["notifications"], {"other_paired": 2})
                 self.assertTrue(report["pipe_only"])
                 self.assertEqual(report["process_check"], "failed")
+
+    def test_short_lived_process_evidence_reports_counts_only(self):
+        events = [(6, 101), (6, 102), (6, 3431), (7, 3431), (6, 3401), (8, 3401),
+                  (7, 102), (7, 7701), (3, None), (6, None)]
+        self.assertEqual(bench.notification_counts(events, 101, 102),
+                         dict(harness_started=1, worker_started=1, worker_exit=1,
+                              other_started=2, other_exit=3, other_abnormal=1, other_paired=2, active_limit=1))
 
     async def test_only_a_sampled_console_can_explain_a_third_process(self):
         await bench.check_job(lambda: (3, 3, 0), 1)

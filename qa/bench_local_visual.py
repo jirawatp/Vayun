@@ -166,6 +166,69 @@ class JobMismatch(Exception):
     """Only numeric job counters may leave a failed measurement."""
 
 
+def notification_counts(events, harness, worker):
+    """Return only counts. Packets can be missing, so job accounting stays authoritative."""
+    result = dict(harness_started=0, worker_started=0, worker_exit=0, other_started=0,
+                  other_exit=0, other_abnormal=0, other_paired=0, active_limit=0)
+    seen = set()
+    for message, pid in events:
+        if message == 3:  # JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT
+            result["active_limit"] += 1
+        elif pid and message == 6:  # JOB_OBJECT_MSG_NEW_PROCESS
+            if pid == harness:
+                result["harness_started"] += 1
+            elif pid == worker:
+                result["worker_started"] += 1
+            else:
+                result["other_started"] += 1
+                seen.add(pid)
+        elif pid and message in (7, 8):  # EXIT_PROCESS or ABNORMAL_EXIT_PROCESS
+            if pid == worker:
+                result["worker_exit"] += 1
+            elif pid != harness:
+                result["other_exit"] += 1
+                result["other_abnormal"] += int(message == 8)
+                if pid in seen:
+                    result["other_paired"] += 1
+                    seen.remove(pid)
+    return result
+
+
+def watch_job(api, job, configure, bind):
+    """A private completion port, polled once after timing. No sampling thread or extra process."""
+    import ctypes as ct
+    from ctypes import wintypes as win
+
+    class Association(ct.Structure):
+        _fields_ = [("key", ct.c_void_p), ("port", win.HANDLE)]
+
+    create = bind(api, "CreateIoCompletionPort", win.HANDLE, win.HANDLE, win.HANDLE, ct.c_size_t, win.DWORD)
+    close = bind(api, "CloseHandle", win.BOOL, win.HANDLE)
+    get = api.GetQueuedCompletionStatus
+    get.argtypes = win.HANDLE, ct.POINTER(win.DWORD), ct.POINTER(ct.c_size_t), ct.POINTER(ct.c_void_p), win.DWORD
+    get.restype = win.BOOL
+    port = create(win.HANDLE(-1), None, 0, 1)
+    link = Association(1, port)
+    try:
+        configure(job, 7, ct.byref(link), ct.sizeof(link))  # JobObjectAssociateCompletionPortInformation
+    except BaseException:
+        close(port)
+        raise
+
+    def notifications(pid):
+        message, key, value = win.DWORD(), ct.c_size_t(), ct.c_void_p()
+        events = []
+        for _ in range(64):
+            if not get(port, ct.byref(message), ct.byref(key), ct.byref(value), 0):
+                require(ct.get_last_error() == 258, "Job notification query failed")  # WAIT_TIMEOUT
+                return notification_counts(events, os.getpid(), pid)
+            require(key.value == 1, "Unexpected completion key")
+            events.append((message.value, value.value))
+        raise ValueError("Too many job notifications")
+
+    return notifications, lambda: close(port)
+
+
 def worker_job():
     """Keep the existing CPU and memory caps. Bound the host and optional console separately."""
     import ctypes as ct
@@ -198,6 +261,7 @@ def worker_job():
     rules.flags = limits.JOB_OBJECT_LIMIT_ACTIVE_PROCESS | limits.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     rules.active_process_limit = 3  # This runner, one backend, and at most its Windows console.
     configure(job, limits.EXTENDED_LIMIT_INFORMATION, ct.byref(rules), ct.sizeof(rules))
+    notifications, close = watch_job(api, job, configure, limits._bind)
     assign(job, current())
 
     def read():
@@ -206,6 +270,8 @@ def worker_job():
         return stats.total, stats.active, stats.terminated
 
     require(read() == (1, 1, 0), "Expected only the harness")
+    read.notifications = notifications
+    read.close = close
     return read
 
 
@@ -362,21 +428,25 @@ async def trial(rust, sample, plan=None, *, pipe_only=False):
         # console in the paired diagnostic, keeping the same job and counts.
         flags = subprocess.DETACHED_PROCESS if pipe_only else subprocess.CREATE_NO_WINDOW
         read_job = worker_job()
-        launch = perf_counter_ns()
-        process = await asyncio.create_subprocess_exec(
-            *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            creationflags=flags, limit=4096)
-        created = elapsed(launch)
         try:
-            spawned = read_job()
-            async with asyncio.timeout(60):
-                report = await exercise(process, launch, rust is not None, sample, read_job, plan)
-            require(not any(home.iterdir()), "Unexpected worker files")
-            return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned, **report)
+            launch = perf_counter_ns()
+            process = await asyncio.create_subprocess_exec(
+                *argv, cwd=home, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                creationflags=flags, limit=4096)
+            created = elapsed(launch)
+            try:
+                spawned = read_job()
+                async with asyncio.timeout(60):
+                    report = await exercise(process, launch, rust is not None, sample, read_job, plan)
+                require(not any(home.iterdir()), "Unexpected worker files")
+                return dict(process_create_ms=created, pipe_only=pipe_only, job_at_spawn=spawned,
+                            notifications=read_job.notifications(process.pid), **report)
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.wait()
+            read_job.close()
 
 
 def main():
