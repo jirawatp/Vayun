@@ -654,7 +654,8 @@ databases or saved tasks are moved.
 
 ## Windows test runner
 
-During development, `scripts/test_windows.py` writes aggregate resource counters to
+During development, the [Rust job runner](../native/guard/README.md) and
+`scripts/test_windows.py` write aggregate resource counters to
 `build/windows-test-resources.csv` at each command boundary and every five seconds. It records
 local timestamps, the suite and state, elapsed time, the test job's process count, CPU time and
 peak committed memory, and overall Windows memory, process, thread and handle counts.
