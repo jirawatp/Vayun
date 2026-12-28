@@ -138,6 +138,14 @@ class Compare(unittest.TestCase):
         self.assertEqual(found(result, "mcp-drive", "gpu_memory_peak"), {"": rules.MISSING})
         self.assertEqual(result["verdict"], "blocked")
 
+    def test_a_counter_that_reads_zero_for_a_running_program_blocks(self):
+        for side in ("reference", "end"):
+            for run in self.runs(side):
+                run["metrics"].update(cpu_start_ms=0, cpu_idle_ms=0)
+        result = self.compare()
+        self.assertEqual(found(result, "mcp-drive", "cpu_start_ms"), {"": rules.MISSING})
+        self.assertEqual(found(result, "mcp-drive", "cpu_idle_ms"), {"value": rules.PASS})
+
     def test_a_workload_nobody_ran_blocks(self):
         for side in (self.reference, self.end):
             del side["workloads"]["desktop-demo"]

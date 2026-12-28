@@ -85,6 +85,9 @@ METRICS = {
     "growth_handles": Metric("handles", "handles gained over the paced cycles"),
     "growth_threads": Metric("threads", "threads gained over the paced cycles"),
 }
+# A program that runs has some of each. A zero here is a counter that does not work, not a saving.
+NEVER_ZERO = {"cpu_start_ms", "io_read", *(f"{name}_{state}" for name in ("private", "ws", "handles", "threads", "processes")
+                                          for state in ("idle", "peak"))}
 RESOURCES = tuple(name for name in METRICS if name.split("_")[0] in (
     "cpu", "private", "ws", "handles", "threads", "processes", "gpu", "io", "net", "growth"))
 OFFLINE = tuple(name for name in RESOURCES if not name.startswith("net_"))  # Pipes only, no connection to count.
@@ -206,7 +209,7 @@ def series(runs, name):
         if not values or not all(isinstance(v, list) and v and all(map(number, v)) for v in values):
             return None
         return {"median": [median(v) for v in values], "p95": [p95(v) for v in values]}
-    if not values or not all(map(number, values)):
+    if not values or not all(map(number, values)) or (name in NEVER_ZERO and min(values) <= 0):
         return None
     if metric.kind == "value":
         return {"value": values}
@@ -265,7 +268,7 @@ def compare(reference, end):
         for metric in workload.metrics:
             values = [series(part, metric) for part in good]
             if None in values:
-                rows.append(row(name, metric, "", MISSING, note="unavailable in at least one run"))
+                rows.append(row(name, metric, "", MISSING, note="unavailable or zero in at least one run"))
                 continue
             for statistic in values[0]:
                 a, b = values[0][statistic], values[1][statistic]
@@ -278,7 +281,8 @@ def compare(reference, end):
     verdicts = {item["verdict"] for item in rows}
     overall = FAIL if FAIL in verdicts else PASS if verdicts == {PASS} else "blocked"
     skipped = {**reference["no_counterpart"], **end["no_counterpart"]}
-    return dict(verdict=overall, rows=rows, no_counterpart=skipped, uncovered=list(UNCOVERED))
+    return dict(verdict=overall, rows=rows, no_counterpart=skipped, interrupted=end["interrupted"],
+                uncovered=list(UNCOVERED))
 
 
 UNSAFE = re.compile(r"[\\/:@%$~\r\n]")
