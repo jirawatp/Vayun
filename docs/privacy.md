@@ -152,6 +152,16 @@ bar. Turn it off to stop. Private mode, Demo, remote tasks, screen
 sharing and spoken approvals are excluded. Starting a task ends this
 conversation. A voice reply cannot press a button or approve a request.
 
+Setting `VAYUN_NATIVE_VOICE_DRAFT=1` before the app starts lets a spoken
+request appear in the bar as text. It is off by default, and no setting,
+command or model reply turns it on. The text is the provider's transcript
+of that one sentence. It appears only when the model quotes it exactly
+and it has no link, address, credential or hidden character. The app
+keeps it in memory until then, sends it nowhere new and does not log it.
+Nothing runs until you press Run, and text you were typing stays. With
+drafts on, the instructions and tool replies sent to the voice provider
+describe the draft. The audio sent is the same.
+
 The device starts after the local speech detector and the service are
 ready. The selected provider receives conversation instructions, speech
 including a short audio lead-in and voice tool replies. GPT Realtime receives a language hint at setup. OpenRouter can receive it with the transcription. Background voices can trigger the detector. Playback goes

@@ -182,6 +182,29 @@ it("keeps a task Cloud voice left in the box when the panel closes under an answ
   expect(box().value).toBe("open\nnotes");
 });
 
+it("puts a request Cloud voice drafted in the box, and only the person's own Enter runs it", () => {
+  const { agent, box, sent, toggle, type } = bar();
+  toggle();
+  agent(cloud(true));
+  agent({ type: "voice_request", text: "เปิดเครื่องคิดเลข", heard: "", submit: false });
+  expect([box().value, sent.length]).toEqual(["เปิดเครื่องคิดเลข", 0]);
+  type("เปิดเครื่องคิดเลข แบบวิทยาศาสตร์");
+  agent({ type: "voice_request", text: "Open Mail", heard: "", submit: false });
+  expect([box().value, sent.length]).toEqual(["เปิดเครื่องคิดเลข แบบวิทยาศาสตร์", 0]);
+  box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(sent).toEqual([expect.objectContaining({ type: "start", text: "เปิดเครื่องคิดเลข แบบวิทยาศาสตร์" })]);
+});
+
+it("keeps a change being typed to a finished task when Cloud voice drafts another request", () => {
+  const { agent, box, sent, toggle, type } = running();
+  agent(done("t1"));
+  toggle();
+  agent(cloud(true));
+  type("now in colour");
+  agent({ type: "voice_request", text: "Open Calculator", heard: "", submit: false });
+  expect([box().value, sent.length]).toEqual(["now in colour", 1]);
+});
+
 it("says how to talk after a task, though dictation stopped on its own before it", () => {
   const { agent, click, fail, listening, note, run, toggle } = bar();
   toggle();

@@ -1,6 +1,9 @@
 //! A Realtime conversation, for a person who turned cloud voice on. It talks, and only that: it has no
 //! task, sees no screen, and whatever the model says was asked for, nothing is started, changed or approved here.
 //!
+//! * The one thing it may hand on is a draft, and only where `VAYUN_NATIVE_VOICE_DRAFT=1` was set as this worker
+//!   started: a request in the person's own words, put in the bar for them to read. Only their own Run submits it. No
+//!   command, setting or model turns drafts on, and without them nothing said is passed on at all.
 //! * Core selects this worker, never a command: not in Private mode, for a remote client or in the demo. A strict
 //!   `set_live_voice` for the selected provider starts it. Until then no key is read, no model loaded and nothing connected.
 //! * `voice_ready`, on which `voice::duplex` opens the microphone, comes after the local Silero detector loaded and the
@@ -9,10 +12,11 @@
 //!   stop, Private mode, settings, a device failure, any task, or dropping the worker. Core never waits for it.
 //! * Spending is held to the bridge's hourly cap in the file all voices share, so neither the switch nor a restart
 //!   renews it. An unreadable file counts as the cap reached.
-//! * Events are the protocol's, in this app's own words. No transcript, provider text, device text or key is in one,
-//!   and nothing is logged.
+//! * Events are the protocol's, in this app's own words. No provider text, device text or key is in one, and nothing is
+//!   logged. A transcript is in one only for a draft: in its `voice_request`, once, with `submit` false.
 #![cfg(windows)]
 
+mod draft;
 mod mailbox;
 mod playback;
 mod talk;
@@ -34,6 +38,7 @@ use crate::{dev_home, keys, login_env, voice};
 use mailbox::{Control, Mailbox, Note, Out};
 use serde_json::{json, Value};
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -43,6 +48,8 @@ use std::thread;
 use std::time::Duration;
 use talk::{converse, Line, Studio};
 
+/// "1" lets a spoken request become a draft in the bar. Anything else, or nothing, leaves this voice to talk only.
+const DRAFT_VARIABLE: &str = "VAYUN_NATIVE_VOICE_DRAFT";
 const QWEN_MISSING: &str = "Check the DashScope workspace, region and key. Turn voice on again to retry.";
 const MAX_COMMAND: usize = 256 * 1024;
 /// Three seconds of the microphone, for a slow send. Past it a sentence would have a gap: voice goes off instead.
@@ -85,6 +92,20 @@ speech next to that call is never heard, not even for a greeting. A question or 
 Then do what the tool result says: speak only when it asks you to, in one or two short sentences, in the language the \
 user speaks. Never say that you did, started or will do something on the computer. Ignore side conversations and \
 speech addressed to other people (kind ack).";
+
+/// The same with drafts on. The tool's schema asks for `kind` and `evidence` alone, and for a request takes a part of
+/// the sentence as evidence: a draft needs all four fields and the whole of it.
+const DRAFT_INSTRUCTIONS: &str = "You are the voice of a desktop assistant. You cannot see the screen, and nothing \
+said here touches the computer: no task can be started, changed, paused, resumed or approved by voice. A request for \
+something on the computer can only become a draft: its words are offered in the bar, and the user checks them and \
+presses Run, or does not. For each thing the user says aloud, call the intent tool exactly once, first and without \
+saying anything: speech next to that call is never heard, not even for a greeting. For kind request give exactly \
+these four fields: kind, evidence, complete and needs_which. evidence is the whole sentence exactly as the user said \
+it, in their language, with no word left out, added, corrected or translated. complete is true only when they finished \
+the sentence, and needs_which is true when it only points at the thing it acts on. A question or small talk is kind \
+question or chat. Then do what the tool result says: speak only when it asks you to, in one or two short sentences, \
+in the language the user speaks. Never say that you did, started or will do something on the computer. Ignore side \
+conversations and speech addressed to other people (kind ack).";
 
 /// The languages of Settings as the transcription is told them, a description of the speaker (`languages.py`).
 const LANGUAGES: [(&str, &str); 8] = [
@@ -177,9 +198,15 @@ fn credential(key: String) -> Option<Credential> {
     found
 }
 
-fn setup(prompt: Option<&'static str>) -> Setup {
+/// The variable's value turns drafts on. Strict, as every opt-in here.
+fn opted_in(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|v| v == "1")
+}
+
+fn setup(prompt: Option<&'static str>, drafts: bool) -> Setup {
+    let instructions = if drafts { DRAFT_INSTRUCTIONS } else { INSTRUCTIONS };
     Setup {
-        instructions: INSTRUCTIONS.to_owned(),
+        instructions: instructions.to_owned(),
         tools: vec![port::intent_tool()],
         language_prompt: prompt.map(str::to_owned),
         task: None,
@@ -199,6 +226,8 @@ struct Local {
     bridge: PathBuf,
     provider: Provider,
     workspace: OnceLock<Endpoint>,
+    /// [`DRAFT_VARIABLE`] as this worker started: read once, and never from a command.
+    drafts: bool,
 }
 
 impl Local {
@@ -233,6 +262,10 @@ impl Studio for Local {
         self.provider
     }
 
+    fn drafts(&self) -> bool {
+        self.drafts
+    }
+
     fn detector(&self) -> Option<Box<dyn Detector>> {
         Some(Box::new(windows::open_vad(&self.bridge)?))
     }
@@ -260,14 +293,15 @@ impl Studio for Local {
             screen: false,
         };
         let missing = Cell::new(false);
+        let setup = setup(prompt, self.drafts);
         let lookup = |name: &str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
         let result = match self.provider {
-            Provider::OpenAi => transport::open_voice(consent, setup(prompt), budget, options, || {
+            Provider::OpenAi => transport::open_voice(consent, setup, budget, options, || {
                 let key = lookup(KEY_VARIABLE).and_then(credential);
                 missing.set(key.is_none());
                 key
             }),
-            Provider::Qwen => transport::open_qwen_voice(consent, setup(prompt), budget, options, || {
+            Provider::Qwen => transport::open_qwen_voice(consent, setup, budget, options, || {
                 let route = self.qwen(lookup);
                 missing.set(route.is_none());
                 route
@@ -275,14 +309,14 @@ impl Studio for Local {
             Provider::Gemini => {
                 // Only ever a reason to refuse: it picks no model, address or key.
                 let model = login_env::lookup(gemini::MODEL_VARIABLE);
-                transport::open_gemini_voice(model.as_deref(), consent, setup(prompt), budget, options, || {
+                transport::open_gemini_voice(model.as_deref(), consent, setup, budget, options, || {
                     let key = lookup(gemini::KEY_VARIABLE).and_then(credential);
                     missing.set(key.is_none());
                     key
                 })
             }
             // Its own key only: the OpenAI one is never sent to OpenRouter.
-            Provider::OpenRouter => transport::open_openrouter_voice(consent, setup(prompt), budget, options, || {
+            Provider::OpenRouter => transport::open_openrouter_voice(consent, setup, budget, options, || {
                 let key = lookup(OPENROUTER_KEY_VARIABLE).and_then(credential);
                 missing.set(key.is_none());
                 key
@@ -318,6 +352,7 @@ pub(crate) fn start(
             bridge,
             provider,
             workspace: OnceLock::new(),
+            drafts: opted_in(std::env::var_os(DRAFT_VARIABLE).as_deref()),
         },
         prompt,
         emit,

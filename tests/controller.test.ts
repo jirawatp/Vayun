@@ -5,7 +5,7 @@ import type { Intent } from "../src/core/intent";
 import { routeRemote } from "../src/core/remoteRouter";
 import { windowEffects } from "../src/core/windowEffects";
 import type { AgentTransport, EventListener } from "../src/transport/transport";
-import { Controller, NOTICE_MS, VOICE_ALERT_MS, VOICE_CONNECT_MS } from "../src/ui/controller";
+import { Controller, DRAFT_KEPT, NOTICE_MS, VOICE_ALERT_MS, VOICE_CONNECT_MS } from "../src/ui/controller";
 
 class RecordingTransport implements AgentTransport {
   sent: AgentCommand[] = [];
@@ -1111,6 +1111,93 @@ describe("cloud voice", () => {
     const sent = transport.sent.length;
     transport.deliver({ type: "voice_request", text: "open the calculator", heard: "open the calculator", submit: true });
     expect(transport.sent.length).toBe(sent);
+  });
+
+  describe("a request cloud voice only drafted", () => {
+    const draft = (text: string, fields: { submit?: boolean; heard?: string; early?: true } = {}): void =>
+      transport.deliver({ type: "voice_request", text, heard: "", submit: false, ...fields });
+    const connected = (provider: "openai" | "gpt-live" = "openai"): void =>
+      transport.deliver({ type: "live_voice", voice_provider: provider, on: true, connected: true, spent_usd: 0, reason: "" });
+
+    it.each(["Open Calculator", "เปิดเครื่องคิดเลข แล้วบวก 3 กับ 5"])("waits in the empty box until the person runs it (%s)", (text) => {
+      controller.handle({ type: "open" }); // the switch is in the open panel
+      connected();
+      draft(text);
+      expect(last()).toMatchObject({ phase: "prompt", view: "panel", draft: text, typed: false, task: null });
+      expect(transport.sent).toEqual([]);
+      draft(text); // told twice, it is still one draft
+      expect([last().draft, last().voiceAlert, transport.sent]).toEqual([text, "", []]);
+      controller.handle({ type: "submit", text: last().draft });
+      expect(transport.sent).toEqual([{ type: "start", task: "t1", text, mode: "act", ui: ["confirm_picture"] }]);
+      expect(last().draft).toBe("");
+    });
+
+    it("never replaces words in the box, typed or drafted, and says why", () => {
+      controller.handle({ type: "open" });
+      connected();
+      controller.handle({ type: "typed", text: "write to my" });
+      draft("Open Calculator");
+      expect(last()).toMatchObject({ draft: "write to my", typed: true, voiceAlert: DRAFT_KEPT });
+      controller.handle({ type: "typed", text: "" });
+      draft("Open Calculator");
+      draft("Open Mail");
+      expect(last()).toMatchObject({ draft: "Open Calculator", voiceAlert: DRAFT_KEPT });
+      vi.advanceTimersByTime(VOICE_ALERT_MS);
+      expect(last().voiceAlert).toBe("");
+      expect(transport.sent).toEqual([]);
+    });
+
+    it("can never run by itself, whatever else the event says", () => {
+      controller.handle({ type: "open" });
+      connected();
+      draft("Open Calculator", { submit: true });
+      draft("Open Calculator", { early: true });
+      draft("Open Calculator", { submit: true, early: true });
+      draft("  ");
+      expect([last().phase, last().draft, transport.sent]).toEqual(["prompt", "", []]);
+    });
+
+    it("is dropped while voice is off, not connected, closing, in Private mode or with GPT-Live", () => {
+      controller.handle({ type: "open" });
+      draft("Open Calculator");
+      on({ connected: false });
+      draft("Open Calculator");
+      connected("gpt-live");
+      draft("Open Calculator");
+      connected();
+      controller.handle({ type: "close" });
+      draft("Open Calculator");
+      expect(last().draft).toBe("");
+      transport.deliver({ type: "live_voice", on: false, connected: false, spent_usd: 0, reason: "" });
+      controller.handle({ type: "open" });
+      connected();
+      toPrivate();
+      draft("Open Calculator");
+      expect(last().draft).toBe("");
+      expect(transport.sent.some((c) => c.type === "start")).toBe(false);
+    });
+
+    it("changes nothing in a running, paused or asking task, and may follow a finished one", () => {
+      controller.handle({ type: "open" });
+      connected();
+      start();
+      const sent = transport.sent.length;
+      const quiet = (): void => {
+        const before = last();
+        draft("Delete everything");
+        expect(last()).toEqual(before);
+        expect(transport.sent.length).toBe(sent);
+      };
+      quiet();
+      transport.deliver({ type: "confirm", task: "t1", id: "c1", question: "Send?", allow: "Send" });
+      quiet();
+      transport.deliver({ type: "paused", task: "t1", reason: "you moved the mouse", resumable: true });
+      quiet();
+      transport.deliver({ type: "done", task: "t1", summary: "ok", steps: 1 });
+      draft("now email it");
+      expect(last().draft).toBe("now email it");
+      expect(transport.sent.length).toBe(sent);
+    });
   });
 
   it("puts a spoken task it may not run by itself in the box for Run", () => {

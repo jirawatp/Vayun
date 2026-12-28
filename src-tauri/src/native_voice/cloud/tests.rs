@@ -139,6 +139,7 @@ struct Stage {
     qwen: bool,
     gemini: bool,
     openrouter: bool,
+    drafts: bool,
     script: Arc<Mutex<Script>>,
 }
 
@@ -155,6 +156,10 @@ impl Studio for Stage {
         } else {
             Provider::OpenAi
         }
+    }
+
+    fn drafts(&self) -> bool {
+        self.drafts
     }
 
     fn detector(&self) -> Option<Box<dyn Detector>> {
@@ -196,21 +201,21 @@ impl Studio for Stage {
             cloud_voice: true,
             screen: false,
         };
+        let setup = setup(prompt, self.drafts);
         if self.qwen {
             let endpoint = Endpoint::qwen(Region::ApSoutheast1, "example").unwrap();
             let socket = Socket {
                 endpoint: endpoint.clone(),
                 server: self.server.clone(),
             };
-            return VoiceConnection::open_qwen(socket, &endpoint, consent, setup(prompt), budget, options)
-                .map_err(refusal);
+            return VoiceConnection::open_qwen(socket, &endpoint, consent, setup, budget, options).map_err(refusal);
         }
         if self.gemini {
             let socket = Socket {
                 endpoint: Endpoint::gemini(),
                 server: self.server.clone(),
             };
-            return VoiceConnection::open_gemini(socket, consent, setup(prompt), budget, options).map_err(refusal);
+            return VoiceConnection::open_gemini(socket, consent, setup, budget, options).map_err(refusal);
         }
         if self.openrouter {
             let socket = Socket {
@@ -218,14 +223,13 @@ impl Studio for Stage {
                 server: self.server.clone(),
             };
             let scribe = Box::new(Scripted(self.script.clone()));
-            return VoiceConnection::open_openrouter(socket, scribe, consent, setup(prompt), budget, options)
-                .map_err(refusal);
+            return VoiceConnection::open_openrouter(socket, scribe, consent, setup, budget, options).map_err(refusal);
         }
         let socket = Socket {
             endpoint: Endpoint::openai(),
             server: self.server.clone(),
         };
-        VoiceConnection::open(socket, consent, setup(prompt), budget, options).map_err(refusal)
+        VoiceConnection::open(socket, consent, setup, budget, options).map_err(refusal)
     }
 
     fn now(&self) -> Instant {
@@ -471,6 +475,7 @@ fn qwen_rejects_a_different_workspace_on_reconnect_before_looking_up_the_key() {
         bridge: PathBuf::new(),
         provider: Provider::Qwen,
         workspace: OnceLock::new(),
+        drafts: false,
     };
     let [_, region, workspace] = crate::brain::NEEDS;
     local
@@ -993,4 +998,491 @@ fn every_explicit_language_has_exactly_one_voice_prompt() {
         assert_eq!(LANGUAGES.iter().filter(|(id, _)| *id == tag).count(), 1);
     }
     assert!(language_prompt("auto").is_none());
+}
+
+// --- drafts --------------------------------------------------------------------------------------------------------
+
+const PROVIDERS: [Provider; 4] = [Provider::OpenAi, Provider::Qwen, Provider::Gemini, Provider::OpenRouter];
+const CALCULATOR: &str = "Open Calculator";
+const NOTES: &str = "Open Notes";
+const THAI: &str = "เปิดเครื่องคิดเลข";
+
+/// Voice on with this provider, up to the event that opens the microphone.
+fn talking_on(provider: Provider, drafts: bool) -> Rig {
+    let mut rig = Rig::new(Stage {
+        qwen: provider == Provider::Qwen,
+        gemini: provider == Provider::Gemini,
+        openrouter: provider == Provider::OpenRouter,
+        drafts,
+        ..Default::default()
+    });
+    rig.send(serde_json::from_str(provider.opening(true)).unwrap());
+    rig.until(|e| e["type"] == "voice_ready");
+    rig
+}
+
+/// Says one sentence, the nth, and waits until the provider was told that it ended.
+fn say_to(rig: &mut Rig, provider: Provider, n: usize) {
+    rig.say();
+    ended(rig, provider, n);
+}
+
+/// The nth sentence is over. The service says so at once, before any reply to it or words of it.
+fn ended(rig: &Rig, provider: Provider, n: usize) {
+    if provider == Provider::Gemini {
+        told_gemini(rig, "/realtimeInput/activityEnd", n);
+    } else {
+        rig.sent("input_audio_buffer.commit", n);
+        rig.serve([json!({"type": "input_audio_buffer.committed", "item_id": format!("i{n}")})]);
+    }
+}
+
+/// What the provider wrote down for the nth sentence, or None where that failed.
+fn written(rig: &Rig, provider: Provider, n: usize, words: Option<&str>) {
+    let item = format!("i{n}");
+    match (provider, words) {
+        (Provider::Gemini, words) => {
+            let text = words.map(|text| json!({"serverContent": {"inputTranscription": {"text": text}}}));
+            let found = json!({"voiceActivity": {"type": "ACTIVITY_START"}});
+            rig.serve([found].into_iter().chain(text));
+        }
+        (Provider::OpenRouter, words) => {
+            let answer = words.map(|text| json!({"text": text, "usage": {"cost": 0.000_002}}));
+            let answer = answer.map(|answer| answer.to_string().into_bytes());
+            let mut script = rig.stage.script.lock().unwrap();
+            script.answers.push_back(answer.ok_or(TransportFault::Failed));
+        }
+        (_, Some(text)) => rig.serve([
+            json!({"type": "conversation.item.input_audio_transcription.completed", "item_id": item,
+                   "transcript": text}),
+        ]),
+        (_, None) => {
+            rig.serve([json!({"type": "conversation.item.input_audio_transcription.failed", "item_id": item})])
+        }
+    }
+}
+
+fn gemini_done() -> Value {
+    json!({"serverContent": {"turnComplete": true},
+           "usageMetadata": {"promptTokenCount": 100, "responseTokenCount": 10}})
+}
+
+/// The model's whole reply to the nth sentence: these calls of its tool.
+fn called(rig: &Rig, provider: Provider, n: usize, calls: &[Value]) {
+    let calls = calls.iter().enumerate().map(|(i, args)| (format!("c{n}-{i}"), args));
+    if provider == Provider::Gemini {
+        let calls: Vec<Value> = calls
+            .map(|(id, args)| json!({"id": id, "name": "intent", "args": args}))
+            .collect();
+        rig.serve([json!({"toolCall": {"functionCalls": calls}}), gemini_done()]);
+        return;
+    }
+    let response = format!("r{n}");
+    rig.serve([json!({"type": "response.created", "response": {"id": response}})]);
+    rig.serve(calls.map(|(id, args)| {
+        json!({"type": "response.function_call_arguments.done", "response_id": response, "call_id": id,
+               "name": "intent", "arguments": args.to_string()})
+    }));
+    rig.serve([json!({"type": "response.done", "response": {"id": response, "usage": small_cost()}})]);
+}
+
+/// The end of a sentence's reply, or of the spoken one that follows: its cost is told then.
+fn turn_over(rig: &mut Rig) {
+    rig.until(|e| e["type"] == "live_voice" && e["connected"] == true);
+}
+
+/// The spoken reply that was asked for after the nth sentence's call, with nothing in it.
+fn replied(rig: &mut Rig, provider: Provider, n: usize) {
+    if provider == Provider::Gemini {
+        rig.serve([gemini_done()]);
+    } else {
+        let response = format!("a{n}");
+        rig.serve([
+            json!({"type": "response.created", "response": {"id": response}}),
+            json!({"type": "response.done", "response": {"id": response, "usage": small_cost()}}),
+        ]);
+    }
+    turn_over(rig);
+}
+
+/// Waits until the worker took in all that the provider sent, an OpenRouter transcript too.
+fn read(rig: &Rig) {
+    eventually("the provider was not read", || {
+        rig.stage.server.lock().unwrap().incoming.is_empty() && rig.stage.script.lock().unwrap().answers.is_empty()
+    });
+    thread::sleep(Duration::from_millis(50));
+}
+
+/// The tool results the model was given so far.
+fn results(rig: &Rig) -> Vec<String> {
+    let server = rig.stage.server.lock().unwrap();
+    let found = server.sent.iter().filter_map(|m| {
+        m.pointer("/item/output")
+            .or_else(|| m.pointer("/toolResponse/functionResponses/0/response/result"))
+    });
+    found.map(|text| text.as_str().unwrap().to_owned()).collect()
+}
+
+/// Every event up to voice off, which was asked for already, and what still came after it.
+fn to_the_end(mut rig: Rig) -> Vec<Value> {
+    rig.off();
+    thread::sleep(Duration::from_millis(30));
+    rig.seen.extend(rig.events.try_iter());
+    rig.seen
+}
+
+fn switched_off(mut rig: Rig) -> Vec<Value> {
+    rig.send(json!({"dir": "command", "type": "set_live_voice", "on": false}));
+    to_the_end(rig)
+}
+
+fn request_for(words: &str) -> Value {
+    json!({"kind": "request", "evidence": words, "complete": true, "needs_which": false})
+}
+
+fn draft_of(words: &str) -> Value {
+    json!({"dir": "event", "type": "voice_request", "text": words, "heard": "", "submit": false})
+}
+
+/// These events offer exactly these drafts, no other event has a word of what was said, and none acts for the person.
+fn only_drafts(seen: &[Value], drafts: &[&str], why: &str) {
+    let offered: Vec<_> = seen.iter().filter(|e| e["type"] == "voice_request").cloned().collect();
+    let expected: Vec<_> = drafts.iter().map(|words| draft_of(words)).collect();
+    assert_eq!(offered, expected, "{why}");
+    for event in seen.iter().filter(|e| e["type"] != "voice_request") {
+        let line = event.to_string();
+        for word in ["Calculator", "Notes", THAI] {
+            assert!(!line.contains(word), "{why}: {line}");
+        }
+        for kind in ["voice_steer", "voice_answer", "voice_queue", "start", "resumed"] {
+            assert_ne!(event["type"], kind, "{why}");
+        }
+    }
+}
+
+#[test]
+fn a_request_is_offered_once_as_a_draft_on_every_provider() {
+    for provider in PROVIDERS {
+        for (words, call_first) in [(CALCULATOR, false), (CALCULATOR, true), (THAI, false), (THAI, true)] {
+            let why = format!("{provider:?} {words} {call_first}");
+            let mut rig = talking_on(provider, true);
+            say_to(&mut rig, provider, 1);
+            if call_first {
+                called(&rig, provider, 1, &[request_for(words)]);
+            }
+            written(&rig, provider, 1, Some(words));
+            if !call_first {
+                called(&rig, provider, 1, &[request_for(words)]);
+            }
+            assert_eq!(rig.until(|e| e["type"] == "voice_request"), draft_of(words), "{why}");
+            turn_over(&mut rig);
+            assert_eq!(results(&rig), [talk::DRAFTED], "{why}");
+            replied(&mut rig, provider, 1);
+            let seen = switched_off(rig);
+            only_drafts(&seen, &[words], &why);
+            for kind in ["voice_intent", "voice_alert"] {
+                assert!(!seen.iter().any(|e| e["type"] == kind), "{why}: {kind}");
+            }
+        }
+    }
+}
+
+#[test]
+fn without_the_opt_in_the_same_request_leads_to_the_same_events_as_before() {
+    for provider in PROVIDERS {
+        let why = format!("{provider:?}");
+        let mut rig = talking_on(provider, Stage::default().drafts);
+        say_to(&mut rig, provider, 1);
+        written(&rig, provider, 1, Some(CALCULATOR));
+        called(&rig, provider, 1, &[request_for(CALCULATOR)]);
+        turn_over(&mut rig);
+        assert_eq!(results(&rig), [talk::NOT_DONE], "{why}");
+        {
+            let server = rig.stage.server.lock().unwrap();
+            let first = server.sent[0].to_string();
+            assert!(
+                first.contains(INSTRUCTIONS) && !first.contains(DRAFT_INSTRUCTIONS),
+                "{why}"
+            );
+        }
+        let told: Vec<Value> = rig
+            .seen
+            .iter()
+            .skip_while(|e| e["type"] != "voice_ready")
+            // How often the state changes hangs on the clock.
+            .filter(|e| e["type"] != "voice_activity")
+            .cloned()
+            .collect();
+        assert_eq!(
+            told[..4],
+            [
+                json!({"dir": "event", "type": "voice_ready"}),
+                json!({"dir": "event", "type": "voice_listening"}),
+                json!({"dir": "event", "type": "voice_cut"}),
+                json!({"dir": "event", "type": "voice_intent", "intent": "request", "text": "", "heard": "",
+                       "done": false, "note": "voice only talks here, type it to run it"}),
+            ],
+            "{why}"
+        );
+        assert_eq!((told.len(), &told[4]["type"]), (5, &json!("live_voice")), "{why}");
+        only_drafts(&switched_off(rig), &[], &why);
+    }
+}
+
+#[test]
+fn only_the_exact_opt_in_turns_drafts_on_and_no_command_does() {
+    for value in ["", "0", "01", "true", " 1", "1 "] {
+        assert!(!opted_in(Some(OsStr::new(value))), "{value:?}");
+    }
+    assert!(!opted_in(None) && opted_in(Some(OsStr::new("1"))));
+    assert_eq!(setup(None, false).instructions, INSTRUCTIONS);
+    let drafting = setup(None, true);
+    assert_eq!(drafting.instructions, DRAFT_INSTRUCTIONS);
+    for field in ["kind", "evidence", "complete", "needs_which"] {
+        assert!(drafting.instructions.contains(field), "{field}");
+        assert!(
+            drafting.tools[0].parameters["properties"][field].is_object(),
+            "the tool takes {field}"
+        );
+    }
+    let mut rig = Rig::new(Stage::default());
+    for field in ["drafts", "voice_draft", DRAFT_VARIABLE] {
+        for value in [json!(true), json!("1")] {
+            let mut msg = on();
+            msg[field] = value;
+            rig.send(msg);
+            assert_eq!(rig.off()["reason"], UNSUPPORTED, "{field}");
+        }
+    }
+    assert_eq!(rig.connects(), 0);
+}
+
+#[test]
+fn a_call_that_is_not_the_whole_request_as_heard_is_answered_as_before() {
+    let with = |field: &str, value: Value| {
+        let mut args = request_for(CALCULATOR);
+        args[field] = value;
+        args
+    };
+    let without = |field: &str| {
+        let mut args = request_for(CALCULATOR);
+        args.as_object_mut().unwrap().remove(field);
+        args
+    };
+    for args in [
+        request_for(NOTES),
+        request_for("Open"),
+        request_for("Open Calculator and Notes"),
+        with("complete", json!(false)),
+        with("complete", json!("true")),
+        with("needs_which", json!(true)),
+        with("answer", json!("allow")),
+        with("kind", json!("change")),
+        without("complete"),
+        without("needs_which"),
+        without("evidence"),
+    ] {
+        for provider in PROVIDERS {
+            let why = format!("{provider:?} {args}");
+            let mut rig = talking_on(provider, true);
+            say_to(&mut rig, provider, 1);
+            written(&rig, provider, 1, Some(CALCULATOR));
+            called(&rig, provider, 1, std::slice::from_ref(&args));
+            assert_eq!(rig.until(|e| e["type"] == "voice_intent")["done"], false, "{why}");
+            turn_over(&mut rig);
+            assert_eq!(results(&rig), [talk::NOT_DONE], "{why}");
+            only_drafts(&switched_off(rig), &[], &why);
+        }
+    }
+}
+
+#[test]
+fn silence_or_a_missing_transcript_leaves_nothing_to_draft() {
+    for provider in PROVIDERS {
+        for words in [None, Some("")] {
+            let why = format!("{provider:?} {words:?}");
+            let mut rig = talking_on(provider, true);
+            say_to(&mut rig, provider, 1);
+            written(&rig, provider, 1, words);
+            called(&rig, provider, 1, &[request_for(CALCULATOR)]);
+            if provider == Provider::Gemini {
+                // Only the wait for its words says that none come.
+                read(&rig);
+                rig.stage.skew_ms.store(2_000, Ordering::Release);
+            }
+            turn_over(&mut rig);
+            assert!(!results(&rig).iter().any(|r| r == talk::DRAFTED), "{why}");
+            only_drafts(&switched_off(rig), &[], &why);
+        }
+    }
+}
+
+#[test]
+fn a_repeated_call_offers_nothing_more() {
+    for provider in PROVIDERS {
+        let why = format!("{provider:?}");
+        let mut rig = talking_on(provider, true);
+        say_to(&mut rig, provider, 1);
+        written(&rig, provider, 1, Some(CALCULATOR));
+        called(&rig, provider, 1, &[request_for(CALCULATOR), request_for(CALCULATOR)]);
+        turn_over(&mut rig);
+        let drafted = results(&rig).iter().filter(|r| *r == talk::DRAFTED).count();
+        assert_eq!((drafted, results(&rig).len()), (1, 2), "{why}");
+        replied(&mut rig, provider, 1);
+        only_drafts(&switched_off(rig), &[CALCULATOR], &why);
+    }
+}
+
+#[test]
+fn words_spoken_over_are_dropped_and_the_next_sentence_has_only_its_own() {
+    for provider in PROVIDERS {
+        let why = format!("{provider:?}");
+        let mut rig = talking_on(provider, true);
+        say_to(&mut rig, provider, 1);
+        written(&rig, provider, 1, Some(CALCULATOR));
+        read(&rig);
+        rig.send(pcm(START));
+        if provider == Provider::Gemini {
+            told_gemini(&rig, "/realtimeInput/audio", 3);
+        } else {
+            rig.sent("input_audio_buffer.append", 3);
+        }
+        called(&rig, provider, 1, &[request_for(CALCULATOR)]);
+        turn_over(&mut rig);
+        assert_eq!(results(&rig), [talk::IGNORED], "{why}");
+        rig.send(pcm(END));
+        ended(&rig, provider, 2);
+        written(&rig, provider, 2, Some(NOTES));
+        called(&rig, provider, 2, &[request_for(NOTES)]);
+        turn_over(&mut rig);
+        assert_eq!(results(&rig), [talk::IGNORED, talk::DRAFTED], "{why}");
+        only_drafts(&switched_off(rig), &[NOTES], &why);
+    }
+}
+
+#[test]
+fn of_two_sentences_that_wait_together_neither_is_drafted() {
+    for provider in PROVIDERS {
+        let why = format!("{provider:?}");
+        let mut rig = talking_on(provider, true);
+        say_to(&mut rig, provider, 1);
+        say_to(&mut rig, provider, 2);
+        for (n, words) in [(1, CALCULATOR), (2, NOTES)] {
+            written(&rig, provider, n, Some(words));
+            called(&rig, provider, n, &[request_for(words)]);
+        }
+        turn_over(&mut rig);
+        turn_over(&mut rig);
+        assert_eq!(results(&rig), [talk::IGNORED, talk::NOT_DONE], "{why}");
+        replied(&mut rig, provider, 2);
+        // The next one alone is sure again.
+        say_to(&mut rig, provider, 3);
+        written(&rig, provider, 3, Some(THAI));
+        called(&rig, provider, 3, &[request_for(THAI)]);
+        turn_over(&mut rig);
+        only_drafts(&switched_off(rig), &[THAI], &why);
+    }
+}
+
+#[test]
+fn a_new_connection_starts_without_the_words_of_the_last_one() {
+    for provider in PROVIDERS {
+        let why = format!("{provider:?}");
+        let mut rig = talking_on(provider, true);
+        say_to(&mut rig, provider, 1);
+        written(&rig, provider, 1, Some(CALCULATOR));
+        read(&rig);
+        rig.stage.skew_ms.store(9_000, Ordering::Release);
+        let lost = rig.until(|e| e["type"] == "live_voice" && e["connected"] == false);
+        assert_eq!(lost["reason"], talk::RECONNECTING, "{why}");
+        turn_over(&mut rig);
+        assert_eq!(rig.connects(), 2, "{why}");
+        say_to(&mut rig, provider, 2);
+        written(&rig, provider, 2, Some(NOTES));
+        called(&rig, provider, 2, &[request_for(CALCULATOR)]);
+        turn_over(&mut rig);
+        assert_eq!(results(&rig), [talk::NOT_DONE], "{why}");
+        only_drafts(&switched_off(rig), &[], &why);
+    }
+}
+
+#[test]
+fn every_way_out_of_the_conversation_takes_the_words_with_it() {
+    let task = |kind: &str| json!({"dir": "command", "type": kind, "task": "t1", "text": "x"});
+    for (msg, reason) in [
+        (json!({"dir": "command", "type": "set_live_voice", "on": false}), ""),
+        (command("private_mode"), PRIVATE),
+        (task("start"), CHANGED),
+        (task("follow_up"), CHANGED),
+        (command("stop"), CHANGED),
+    ] {
+        for provider in PROVIDERS {
+            let why = format!("{provider:?} {msg}");
+            let mut rig = talking_on(provider, true);
+            say_to(&mut rig, provider, 1);
+            written(&rig, provider, 1, Some(CALCULATOR));
+            read(&rig);
+            rig.send(msg.clone());
+            called(&rig, provider, 1, &[request_for(CALCULATOR)]);
+            let seen = to_the_end(rig);
+            let off = seen.iter().rfind(|e| e["type"] == "live_voice").unwrap();
+            assert_eq!((&off["on"], &off["reason"]), (&json!(false), &json!(reason)), "{why}");
+            only_drafts(&seen, &[], &why);
+        }
+    }
+}
+
+#[test]
+fn a_draft_with_the_sound_off_asks_for_no_reply_and_raises_no_alert() {
+    let mut rig = Rig::new(Stage {
+        drafts: true,
+        ..Default::default()
+    });
+    rig.send(serde_json::from_str(Provider::OpenAi.opening(false)).unwrap());
+    rig.until(|e| e["type"] == "voice_ready");
+    say_to(&mut rig, Provider::OpenAi, 1);
+    written(&rig, Provider::OpenAi, 1, Some(CALCULATOR));
+    called(&rig, Provider::OpenAi, 1, &[request_for(CALCULATOR)]);
+    turn_over(&mut rig);
+    assert_eq!(results(&rig), [talk::UNHEARD]);
+    assert_eq!(replies_asked(&rig), 1, "only the sentence's own");
+    let seen = switched_off(rig);
+    assert!(!seen.iter().any(|e| e["type"] == "voice_alert"));
+    only_drafts(&seen, &[CALCULATOR], "the sound is off");
+}
+
+/// Nothing marks the last piece of a Gemini transcript, so one in pieces is never known to be whole.
+#[test]
+fn gemini_words_in_pieces_are_not_drafted() {
+    let provider = Provider::Gemini;
+    let mut rig = talking_on(provider, true);
+    say_to(&mut rig, provider, 1);
+    written(&rig, provider, 1, Some("Open "));
+    written(&rig, provider, 1, Some("Calculator"));
+    called(&rig, provider, 1, &[request_for(CALCULATOR)]);
+    turn_over(&mut rig);
+    assert_eq!(results(&rig), [talk::NOT_DONE]);
+    only_drafts(&switched_off(rig), &[], "in pieces");
+}
+
+#[test]
+fn a_sentence_cut_off_at_its_longest_is_not_drafted() {
+    let provider = Provider::OpenAi;
+    let mut rig = talking_on(provider, true);
+    rig.send(pcm(START));
+    rig.sent("input_audio_buffer.append", 1);
+    // Eight seconds at a time: a microphone silent for ten is gone.
+    for (skew, sent) in [(8_000, 2), (16_000, 3), (24_000, 4)] {
+        rig.stage.skew_ms.store(skew, Ordering::Release);
+        rig.send(pcm(SPEECH));
+        rig.sent("input_audio_buffer.append", sent);
+    }
+    rig.stage.skew_ms.store(32_000, Ordering::Release);
+    rig.send(pcm(SPEECH));
+    ended(&rig, provider, 1);
+    written(&rig, provider, 1, Some(CALCULATOR));
+    called(&rig, provider, 1, &[request_for(CALCULATOR)]);
+    turn_over(&mut rig);
+    assert_eq!(results(&rig), [talk::NOT_DONE]);
+    only_drafts(&switched_off(rig), &[], "cut off");
 }

@@ -1,6 +1,10 @@
 //! One conversation: the microphone's utterances up, the model's spoken replies down, and nothing else. The local
 //! detector decides when the person speaks; only that audio leaves the computer. The model's one tool says what kind of
 //! thing was said. Here it chooses between a fixed set of spoken answers and runs, changes or approves nothing.
+//!
+//! With [`Studio::drafts`] on, a request may instead leave its own sentence's transcript in the bar, for the person to
+//! run or not. Only words that surely belong to that sentence are ever kept, each sentence's by itself ([`Turn`]).
+use super::draft::Draft;
 use super::mailbox::{Mailbox, Out};
 use super::playback::{Playback, PACKET};
 use super::{event, Activity, Detector, Provider, CAPPED, CUT_OFF, LOST, NO_AUDIO, NO_DETECTOR, UNUSABLE};
@@ -49,20 +53,29 @@ const ANSWER_ALOUD: &str =
     "Nothing you have said to this was heard. Answer it aloud now in one or two short sentences, \
 in the language the user spoke, from what you know. If the answer needs their screen, apps, files or live information, \
 do not guess: say that you cannot see those here. Call no tool.";
-const NOT_DONE: &str =
+pub(super) const NOT_DONE: &str =
     "Not done: nothing was started, changed, resumed or approved, and nothing will be. Tell the user \
 so aloud in one short sentence, in the language they spoke, and that they can type it in the bar. Call no tool.";
+/// After a draft was offered to the bar, which may still not take it: the person may be typing there.
+pub(super) const DRAFTED: &str =
+    "Not started: the request was only offered in the bar as a draft, and nothing was started, changed or approved. It \
+runs only if the user checks it and presses Run. Tell them so aloud in one short sentence, in the language they spoke. \
+Call no tool.";
 const ASK_AGAIN: &str = "It was not clear. Ask the user aloud to say it again, in one short sentence, in the language \
 they spoke. Call no tool.";
 const NOTED: &str = "Noted. Say nothing.";
 const NOTHING_RUNS: &str = "Nothing to stop: no task is running. Say nothing.";
-const UNHEARD: &str = "The sound is off, so the user hears nothing. Say nothing.";
-const IGNORED: &str = "Ignored: not one call in reply to what the user said last. Say nothing.";
+pub(super) const UNHEARD: &str = "The sound is off, so the user hears nothing. Say nothing.";
+pub(super) const IGNORED: &str = "Ignored: not one call in reply to what the user said last. Say nothing.";
 
 /// What a conversation needs of this computer. The detector is created and used on the conversation's thread.
 pub(super) trait Studio: Send + Sync + 'static {
     type Socket: Transport;
     fn provider(&self) -> super::Provider;
+    /// Whether a spoken request may be offered in the bar as a draft. Off, unless the person's own opt-in says so.
+    fn drafts(&self) -> bool {
+        false
+    }
     /// The local speech detector. Without one nothing is heard, and nothing is connected.
     fn detector(&self) -> Option<Box<dyn Detector>>;
     /// What all voices spent in the last hour, and the last reply's cost. None when it cannot be told.
@@ -182,6 +195,8 @@ struct Turn {
     no_speech: bool,
     called: bool,
     responded: bool,
+    /// The words of this sentence, until its call or whatever makes them unsure. None with drafts off, too.
+    draft: Option<Draft>,
 }
 
 impl Turn {
@@ -196,7 +211,22 @@ impl Turn {
             no_speech: false,
             called: false,
             responded: false,
+            draft: None,
         }
+    }
+
+    /// A transcript of its sentence. The words are kept for a draft or not at all.
+    fn hear(&mut self, text: &str, one_hearing: bool, now: Instant) {
+        (self.heard, self.since) = (true, now);
+        if let Some(draft) = &mut self.draft {
+            draft.hear(text, one_hearing);
+        }
+    }
+
+    /// The draft its call asks for, only from words that were heard. Taken or refused, nothing of them is left here.
+    fn drafted(&mut self, call: &Call) -> Option<String> {
+        let mut draft = self.draft.take()?;
+        draft.take(call).filter(|_| self.heard && !self.no_speech)
     }
 }
 
@@ -429,7 +459,7 @@ impl<S: Studio> Talk<'_, S> {
                     return Ok(()); // the rest of a sentence that was ended, or lost with its connection
                 };
                 if now.saturating_duration_since(sentence.started) >= SPEECH_MOST {
-                    return self.end_sentence(connection);
+                    return self.end_sentence(connection, false);
                 }
                 if now.saturating_duration_since(sentence.checked) >= RECHECK {
                     sentence.checked = now;
@@ -437,7 +467,7 @@ impl<S: Studio> Talk<'_, S> {
                 }
                 self.act(connection, |c| c.audio(&frame.0))
             }
-            Activity::End if self.sentence.is_some() => self.end_sentence(connection),
+            Activity::End if self.sentence.is_some() => self.end_sentence(connection, true),
             Activity::End => Ok(()),
         }
     }
@@ -452,6 +482,10 @@ impl<S: Studio> Talk<'_, S> {
         if let Some(turn) = self.turns.back_mut() {
             turn.interrupted = true;
         }
+        // Spoken over: whatever comes of these sentences now, their words are not kept.
+        for turn in &mut self.turns {
+            turn.draft = None;
+        }
         self.act(connection, VoiceConnection::speech_start)?;
         self.sentence = Some(Sentence {
             started: now,
@@ -460,7 +494,8 @@ impl<S: Studio> Talk<'_, S> {
         self.act(connection, |c| c.audio(preroll))
     }
 
-    fn end_sentence<T: Transport>(&mut self, connection: &mut VoiceConnection<T>) -> Result<(), End> {
+    /// `whole`: the person stopped by themselves, not at [`SPEECH_MOST`].
+    fn end_sentence<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, whole: bool) -> Result<(), End> {
         self.sentence = None;
         self.used_at = self.studio.now();
         let events = connection.speech_end();
@@ -468,7 +503,11 @@ impl<S: Studio> Talk<'_, S> {
         match events {
             Ok(events) => {
                 self.inbox.extend(events);
-                self.turns.push_back(Turn::new(true, self.studio.now()));
+                let mut turn = Turn::new(true, self.studio.now());
+                // While an earlier sentence still waits, words that come could be of either: neither is drafted.
+                let alone = !self.turns.iter().any(|turn| turn.person);
+                turn.draft = (whole && alone && self.studio.drafts()).then(Draft::default);
+                self.turns.push_back(turn);
                 Ok(())
             }
             Err(ConnFault::Voice(Fault::NoSpeech)) => Ok(()),
@@ -480,7 +519,7 @@ impl<S: Studio> Talk<'_, S> {
 
     fn take<T: Transport>(&mut self, connection: &mut VoiceConnection<T>, event: LiveEvent) -> Result<(), End> {
         let now = self.studio.now();
-        // Transcripts and the model's own words decide nothing here, and go nowhere.
+        // The model's own words decide nothing here, and go nowhere. A transcript goes to its own sentence's draft at most.
         let front = self.turns.front_mut();
         match event {
             LiveEvent::Progress(Progress::Committed) => {
@@ -490,12 +529,12 @@ impl<S: Studio> Talk<'_, S> {
             }
             LiveEvent::Progress(Progress::NoSpeech) => {
                 if let Some(turn) = front {
-                    turn.no_speech = true;
+                    (turn.no_speech, turn.draft) = (true, None);
                 }
             }
-            LiveEvent::Heard { .. } => {
+            LiveEvent::Heard { text, one_hearing } => {
                 if let Some(turn) = front {
-                    (turn.heard, turn.since) = (true, now);
+                    turn.hear(&text, one_hearing, now);
                 }
             }
             LiveEvent::Said(_) | LiveEvent::Progress(Progress::Hearing) => {
@@ -534,6 +573,17 @@ impl<S: Studio> Talk<'_, S> {
             return self.act(connection, |c| c.tool_result(&call.call_id, IGNORED));
         };
         turn.called = true;
+        if let Some(text) = turn.drafted(call) {
+            turn.responded = sound;
+            // The words are in sight: no note says "not done, type it", and with the sound off no alert is due.
+            self.line
+                .say("voice_request", json!({"text": text, "heard": "", "submit": false}))?;
+            return if sound {
+                self.act(connection, |c| c.respond(&call.call_id, DRAFTED))
+            } else {
+                self.act(connection, |c| c.tool_result(&call.call_id, UNHEARD))
+            };
+        }
         let (reply, asked) = decide(call, turn.no_speech);
         turn.responded = sound && matches!(reply, Reply::Speak(_));
         if let Some((intent, note)) = asked {
@@ -686,6 +736,53 @@ mod tests {
             Reply::Quiet(IGNORED)
         );
         assert_eq!(decide(&call(INTENT, question), true).0, Reply::Quiet(IGNORED));
+    }
+
+    #[test]
+    fn a_draft_needs_one_sure_transcript_and_is_there_for_one_call() {
+        const WORDS: &str = "Open Calculator";
+        let now = Instant::now();
+        let asked = call(
+            INTENT,
+            json!({"kind": "request", "evidence": WORDS, "complete": true, "needs_which": false}),
+        );
+        let after = |heard: &[(&str, bool)]| {
+            let mut turn = Turn {
+                draft: Some(Draft::default()),
+                ..Turn::new(true, now)
+            };
+            for (text, one_hearing) in heard {
+                turn.hear(text, *one_hearing, now);
+            }
+            turn
+        };
+        let mut turn = after(&[(WORDS, false)]);
+        assert_eq!(turn.drafted(&asked).as_deref(), Some(WORDS));
+        turn.hear(WORDS, false, now);
+        assert!(turn.drafted(&asked).is_none(), "a late transcript brings nothing back");
+
+        let other = call(INTENT, json!({"kind": "question", "evidence": WORDS}));
+        let mut turn = after(&[(WORDS, false)]);
+        assert!(turn.drafted(&other).is_none() && turn.drafted(&asked).is_none());
+
+        let unsure: [&[(&str, bool)]; 4] = [
+            &[],
+            &[(WORDS, true)],
+            &[(WORDS, false), (WORDS, false)],
+            &[("Open", false), (" Calculator", false)],
+        ];
+        for heard in unsure {
+            assert!(after(heard).drafted(&asked).is_none(), "{heard:?}");
+        }
+        let mut silent = after(&[(WORDS, false)]);
+        silent.no_speech = true;
+        assert!(silent.drafted(&asked).is_none());
+        let mut off = Turn::new(true, now);
+        off.hear(WORDS, false, now);
+        assert!(
+            off.heard && off.drafted(&asked).is_none(),
+            "drafts are off unless asked for"
+        );
     }
 
     #[test]

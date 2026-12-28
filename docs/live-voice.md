@@ -12,6 +12,11 @@
 > [native package](privacy.md#native-windows-development-package) uses a
 > local speech detector and the shared hourly cost estimate. The task
 > controls below still require the compatibility worker.
+>
+> `VAYUN_NATIVE_VOICE_DRAFT=1` in the environment of that build offers a
+> spoken request as text in the bar. Read it, change it and press Run
+> yourself. Voice still starts, changes and approves nothing. Gemini sends
+> its transcript in pieces, so it offers a draft less often.
 
 > **Preview.** Cloud voice and voice approval both start off. Adding a key does not turn either on.
 > A voice you explicitly left on can [start again](privacy.md#cloud-voice) when the bar opens.

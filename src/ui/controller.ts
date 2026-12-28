@@ -27,6 +27,8 @@ export const NOTICE_MS = 4000;
 export const VOICE_ALERT_MS = 4000;
 /** How long a voice that started with the bar may take to connect before dictation gets the microphone back. */
 export const VOICE_CONNECT_MS = 10_000;
+/** Said when a spoken request finds words in the box: they are the person's, and stay. */
+export const DRAFT_KEPT = "Run or clear the text in the box, then say it again";
 
 /** Saves cloud voice as the person leaves it. `on(null)`: turned off, so it does not start with the bar. */
 export interface VoiceKeeper {
@@ -90,7 +92,11 @@ export class Controller {
       if (this.state.liveVoice.provider === "gpt-live" && (event.type === "voice_request" || event.type === "voice_steer")) return;
       this.apply(event);
       if (event.type === "voice_alert" && this.state.voiceAlert === event.text) this.expireVoiceAlert(event.text);
-      if (event.type === "voice_request") this.spoken(event.text, event.submit, event.early);
+      if (event.type === "voice_request") {
+        // Without the words heard it is a draft to look at, whatever else it says: it can never run by itself.
+        if (event.heard === "") this.spokenDraft(event);
+        else this.spoken(event.text, event.submit, event.early);
+      }
       if (event.type === "voice_steer") this.spokenSteer(event.task, event.text);
       if (event.type === "voice_answer") this.spokenAnswer(event.task, event.id, event.allow);
       if (event.type === "live_voice") this.followVoice(event);
@@ -424,6 +430,24 @@ export class Controller {
     this.apply({ type: "ui/open" });
     if (submit) this.submit(text.trim(), false, undefined, early ? { early } : {});
     else this.apply({ type: "ui/draft", text: text.trim() });
+  }
+
+  /**
+   * A request cloud voice only wrote down (`heard` is empty): it goes into an empty box for the person to check and
+   * run. Nothing is sent, and words already in the box, typed or drafted, stay as they are.
+   */
+  private spokenDraft({ text, submit, early }: Extract<AgentEvent, { type: "voice_request" }>): void {
+    const { draft, hands, liveVoice, phase, sharing } = this.state;
+    if (submit || early || this.closingVoice || !liveVoice.on || !liveVoice.connected || sharing.kind !== "all") return;
+    const words = text.trim();
+    if (isRunning(phase) || hands !== null || words === "" || draft.trim() === words) return;
+    if (draft.trim() !== "") {
+      this.apply({ type: "voice_alert", text: DRAFT_KEPT });
+      if (this.state.voiceAlert === DRAFT_KEPT) this.expireVoiceAlert(DRAFT_KEPT);
+      return;
+    }
+    this.apply({ type: "ui/open" });
+    this.apply({ type: "ui/draft", text: words });
   }
 
   /** A change said aloud while the task runs: the same path as typed words, so one at a time, kept with the task. */

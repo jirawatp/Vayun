@@ -23,7 +23,8 @@ pub(super) enum Control {
     Say(String),
 }
 
-/// What a conversation reports. Its text is always this app's, never the provider's.
+/// What a conversation reports. Its text is this app's own, never the provider's, but for a draft: the person's sentence
+/// as it was written down (`draft.rs`).
 pub(super) enum Out {
     State {
         connected: bool,
