@@ -23,8 +23,6 @@ mod windows;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
-#[cfg(windows)]
-use std::path::Path;
 
 const FRAME: usize = 640; // Duplex: 320 little-endian i16 samples at 16 kHz
 const OFF: &str = "Local pause listening ended.";
@@ -59,10 +57,6 @@ impl Drop for Frame {
 
 #[cfg(windows)]
 pub(crate) use windows::models_ready;
-#[cfg(windows)]
-pub(crate) fn vad_ready(bridge: &Path) -> bool {
-    cloud::ready(bridge)
-}
 
 // Explicit provider, remote approvals and screen/audio-sharing options
 // must never be reinterpreted as a local microphone request.

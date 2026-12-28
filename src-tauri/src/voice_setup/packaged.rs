@@ -48,8 +48,6 @@ struct Layout {
     // Relative overrides are relative to the speech worker's working directory.
     overrides: [Option<PathBuf>; 2],
     packages: Option<String>,
-    #[cfg(feature = "native-runtime")]
-    detector_only: bool,
 }
 
 impl Layout {
@@ -57,15 +55,6 @@ impl Layout {
     fn new(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
         let problem = (!crate::doctor::speech_installed(dir)).then(|| BROKEN_SPEECH.into());
         Self::paths(dir, var, problem)
-    }
-
-    #[cfg(feature = "native-runtime")]
-    fn detector(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        // Silero segments cloud audio. The local pause-word recognizer and
-        // its override are irrelevant, even when that model is incomplete.
-        let mut layout = Self::new(dir, |name| if name == VARIABLES[0] { None } else { var(name) })?;
-        layout.detector_only = true;
-        Some(layout)
     }
 
     #[cfg(not(feature = "native-runtime"))]
@@ -123,8 +112,6 @@ impl Layout {
             profile,
             overrides,
             packages,
-            #[cfg(feature = "native-runtime")]
-            detector_only: false,
         })
     }
 
@@ -133,12 +120,8 @@ impl Layout {
     }
 
     fn missing(&self) -> [bool; 2] {
-        let vad = self.overrides[1].clone().unwrap_or_else(|| self.folder().join(VAD));
         // This also runs under the cache lock just before publication.
-        #[cfg(feature = "native-runtime")]
-        if self.detector_only {
-            return [false, !local::nonempty(&vad)];
-        }
+        let vad = self.overrides[1].clone().unwrap_or_else(|| self.folder().join(VAD));
         let model = self.overrides[0].clone().unwrap_or_else(|| self.folder().join(ASR));
         #[cfg(feature = "native-runtime")]
         let missing = [!local::transducer(&model), !local::nonempty(&vad)];
@@ -184,18 +167,6 @@ pub(super) fn inspect(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Opt
 
 pub(super) fn download(dir: &Path, progress: impl Fn(Progress)) -> Result<(), String> {
     let layout = Layout::new(dir, |key| std::env::var_os(key)).ok_or(NO_ANSWER)?;
-    download::run(&layout, progress)
-}
-
-#[cfg(feature = "native-runtime")]
-pub(super) fn detector_status(dir: &Path) -> Result<Models, String> {
-    let layout = Layout::detector(dir, |key| std::env::var_os(key)).ok_or(NO_ANSWER)?;
-    Ok(layout.session_status(|| crate::native_voice::vad_ready(dir)))
-}
-
-#[cfg(feature = "native-runtime")]
-pub(super) fn download_detector(dir: &Path, progress: impl Fn(Progress)) -> Result<(), String> {
-    let layout = Layout::detector(dir, |key| std::env::var_os(key)).ok_or(NO_ANSWER)?;
     download::run(&layout, progress)
 }
 

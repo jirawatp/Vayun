@@ -584,8 +584,7 @@ A Windows checkout with a `.venv` now checks the interpreter path and
 standard package directories there. Even a broken virtual environment
 takes precedence over the bundle. This is a metadata check, not an
 import test. Other platforms retain the original setup. The Windows native build
-checks the Silero model separately for Gemini, OpenAI, OpenRouter and Qwen audio. Local dictation
-and pause words still require the full local model set.
+asks for the same two models for Cloud voice, local dictation and pause words.
 
 In the Windows package, Rust checks the task provider and model, compares
 the installed provider list with the embedded list and handles an explicit

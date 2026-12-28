@@ -171,11 +171,6 @@ fn state(provider: Provider, on: bool, connected: bool, spent: f64, reason: &str
 
 // --- this computer -------------------------------------------------------------------------------------------------
 
-/// Whether the files a conversation needs are here. Reads metadata only: for a status, loads and connects nothing.
-pub(crate) fn ready(bridge: &Path) -> bool {
-    windows::vad_ready(bridge)
-}
-
 /// Kept for the life of the app: a charge that could not be written to the file still counts after voice is turned off
 /// and on, or this worker is replaced.
 static ACCOUNT: Mutex<Option<Ledger>> = Mutex::new(None);

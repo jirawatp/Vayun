@@ -180,9 +180,10 @@ seconds apart. The new connection is not told what you said before. The
 selected provider receives conversation instructions, speech
 including a short audio lead-in and voice tool replies. GPT Realtime receives a language hint at setup. OpenRouter can receive it with the transcription. Background voices can trigger the detector. Playback goes
 to the local speaker unless muted. Muting playback leaves the microphone
-on. Windows can download the pinned Silero detector from the existing
-speech model source on request. This conversation needs no local
-transcription model.
+on. On request Windows downloads both pinned local speech models, about
+135 MB, from the existing source: the detector, and the recognizer that
+hears "stop" and "pause" on this computer without the cloud. Voice does not
+turn on without them.
 
 This build also contains the part that lets a voice pause, change and answer a
 running task. No voice may use it yet, so none of this is sent today. It will

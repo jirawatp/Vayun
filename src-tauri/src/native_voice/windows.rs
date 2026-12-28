@@ -138,8 +138,7 @@ fn installed(bridge: &Path) -> Option<Installed> {
     Some(Installed { folder, _files: files })
 }
 
-/// Metadata and readable files only, like [`models_ready`]. A spoken cloud
-/// conversation needs the detector, not the local command recognizer.
+/// Metadata and readable files only, like [`models_ready`]. It tells which of the two models is missing.
 pub(super) fn vad_ready(bridge: &Path) -> bool {
     vad_files(bridge).is_some()
 }
