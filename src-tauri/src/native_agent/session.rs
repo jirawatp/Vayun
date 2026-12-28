@@ -15,6 +15,7 @@ mod locator;
 mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_drive_tests;
+mod recall;
 mod review;
 mod steering;
 mod text_handoff;
@@ -48,6 +49,7 @@ fn pending_prompt_wakes_an_idle_worker_without_an_answer() {
 
 use super::{
     background_drive,
+    conversation::Earlier,
     desktop::Desktop,
     holds::{Controls, Holder, Release},
     input_monitor,
@@ -157,6 +159,10 @@ struct Task {
     /// The hold the overlay was told about. Only `paused` drops a question.
     held: Option<Holder>,
     deferred: Option<Box<hold::Deferred>>,
+    /// The turns before this one, for the model that the next question names.
+    earlier: Option<Box<Earlier>>,
+    /// The steps that ran, for a later request in the same conversation.
+    did: Vec<String>,
     /// Said before the next question to use the model.
     cut_note: Option<String>,
     /// Why the last step did not run, said before the next one.
@@ -184,6 +190,8 @@ impl Task {
             paused: false,
             held: None,
             deferred: None,
+            earlier: None,
+            did: Vec::new(),
             cut_note: None,
             refused: None,
             refusals: 0,
@@ -295,6 +303,7 @@ pub(super) struct Engine<F> {
     task: Option<Task>,
     desktop: Option<Desktop>,
     pub(super) controls: Arc<Controls>,
+    pub(super) seat: super::conversation::Seat,
     scrubber: std::sync::LazyLock<Scrubber>,
     emit: F,
     mode: String,
@@ -364,6 +373,7 @@ impl<F: Fn(String)> Engine<F> {
             private,
             desktop: None,
             controls: Default::default(),
+            seat: Default::default(),
             task: None,
             scrubber: std::sync::LazyLock::new(Scrubber::new),
             emit,
@@ -786,12 +796,16 @@ impl<F: Fn(String)> Engine<F> {
         if self.cloud_bar() {
             self.completed = self.completed_turn(task, &clean);
         }
+        self.remember(task, &clean);
         self.event(task, "done", json!({"summary":clean,"steps":task.steps}));
     }
 
     fn confirmation(&mut self, task: &mut Task, kind: Approval, mut question: String) -> bool {
         if let (Approval::Model, Some(note)) = (&kind, &task.cut_note) {
             question.insert_str(0, note);
+        }
+        if let (Approval::Model, Some(note)) = (&kind, task.earlier.as_ref().and_then(|earlier| earlier.note())) {
+            question.insert_str(0, &note);
         }
         if let (Approval::Operation(_), Some(reason)) = (&kind, task.refused.take()) {
             question = format!("The last step did not run: {reason} {question}");
@@ -951,8 +965,13 @@ impl<F: Fn(String)> Engine<F> {
         if kind == "answer" && !cancelled.load(Ordering::Acquire) {
             self.expire_approval(Instant::now());
         }
+        if (kind == "stop" && self.local_bar.is_some()) || (kind == "private_mode" && msg["on"] != false) {
+            self.seat.forget();
+        }
         if kind != "follow_up" {
+            self.follow_mode = false;
             self.follow_mode = kind == "set_mode"
+                && self.exact_mode(&msg)
                 && self.task.is_none()
                 && msg["dir"] == "command"
                 && msg.get("background").is_none_or(|b| b == false);
@@ -1137,6 +1156,9 @@ impl<F: Fn(String)> Engine<F> {
                         };
                         match Planner::with_recap(&self.invocation, goal, recap.take()) {
                             Ok(mut planner) => {
+                                if let Some(earlier) = &task.earlier {
+                                    planner.remember(earlier.turns.clone());
+                                }
                                 if self.local_guide(&task) {
                                     planner.enable_local_guide();
                                 } else if self.bar_plans(&task) {
@@ -1199,7 +1221,13 @@ impl<F: Fn(String)> Engine<F> {
 
     fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
         // Consume the previous turn even on malformed or interrupted requests.
-        let hosted = self.take_hosted_follow_up(&message);
+        let first = self.seat.is_new();
+        let earlier = if self.local_bar.is_some() {
+            self.seat.take(&self.invocation, &message)
+        } else {
+            None
+        };
+        let hosted = self.take_hosted_follow_up(&message) || self.moved_here(&message, earlier.as_ref());
         if (self.text_handoff || super::text_handoff_requested(&self.invocation)) && !self.text_start(&message) {
             if let Some(id) = field(&message, "task", 256) {
                 let mut rejected = Task::new(id, "act", Route::PlannerConsent(String::new(), None), None);
@@ -1270,6 +1298,13 @@ impl<F: Fn(String)> Engine<F> {
         }
         let continuing =
             msg["type"] == "follow_up" && (hosted || self.visual() || self.text_act() || self.preview_only());
+        if msg["type"] == "follow_up"
+            && self.converses()
+            && ((self.cloud_bar() && !hosted) || (first && earlier.is_none()))
+        {
+            self.end(&mut task, recall::FORGOTTEN);
+            return;
+        }
         if !language_ok
             || !background_ok
             || (self.visual_handoff
@@ -1375,6 +1410,7 @@ impl<F: Fn(String)> Engine<F> {
                     };
                     self.event(&task, "task_model", json!({"model":model,"brain":false}));
                 }
+                task.earlier = earlier.filter(|_| recap.is_some()).map(Box::new);
                 task.route = Route::PlannerConsent(clean, recap);
                 self.consent(&mut task)
             }
@@ -2149,6 +2185,7 @@ impl<F: Fn(String)> Engine<F> {
                     Err(reason) => return self.not_sent(task, id, reason, cancelled),
                 };
                 task.observation = Some((target.to_owned(), Instant::now()));
+                self.did(task, &op.title, target);
                 self.simple(task, "thinking");
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
             }
@@ -2218,6 +2255,7 @@ impl<F: Fn(String)> Engine<F> {
         if !read {
             task.refusals = 0;
         }
+        self.did(task, &op.title, target);
         let mut feedback = String::new();
         for block in &mut content {
             if let Some(text) = block["text"].as_str() {

@@ -346,7 +346,10 @@ Each worker checks cancellation again before using a result.
   follow-up in foreground Act. It verifies a digest of its last completed
   request, summary, task ID, provider and model. Context transfer needs
   fresh approval. This applies to the native hosted text bar and Qwen
-  Omni. It never admits MCP origin, interrupted tasks or a different worker.
+  Omni. It never admits MCP origin or interrupted tasks. Another worker can
+  only take over what the last bar worker recorded, for example after a change
+  of model. It asks first and names the model that had the conversation.
+  Core still refuses such a change until it asks `conversation::remembers`.
 - The [offline transport checks](../qa/windows-runtime/migration-11.md)
   use synthetic frames. Live interoperability is unverified. OpenAI voice
   has an explicit library constructor that checks consent and budget before
@@ -866,8 +869,13 @@ input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.
 
 Each turn asks again before using the previous request and summary.
-Only these two fields accompany the new goal, up to 4,096 UTF-8 bytes
-in total across all three. The prior turn is untrusted text. There is no
+These two fields and the new goal hold up to 4,096 UTF-8 bytes in total.
+The [worker's own record](../src-tauri/src/native_agent/conversation.rs)
+adds the earlier turns of the conversation and the title and app of each
+step that ran, up to eight turns and 6 KiB. It is used only when the task
+ID, request and summary in the command match its last turn, so the page
+cannot supply it. The question says when it goes along. The
+prior turns are untrusted text. There is no
 reused action, input permission, frame or target. A previous summary is
 never a successful verification. The new planner starts with empty
 action history and a fresh budget. An unsafe or malformed recap on

@@ -5,6 +5,7 @@ mod background_bench;
 pub(crate) mod background_drive;
 pub(crate) mod classic;
 mod commitment;
+pub(crate) mod conversation;
 mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
@@ -222,9 +223,7 @@ pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
 /// Only select an in-process local task if the planner would accept this
 /// exact destination. No client, credential lookup or network probe here.
 pub(crate) fn supports_local(launch: &Invocation) -> bool {
-    selected(launch)
-        && launch.args.iter().skip(1).all(|arg| arg == KEEP_ON)
-        && planner::endpoint(launch).is_ok()
+    selected(launch) && launch.args.iter().skip(1).all(|arg| arg == KEEP_ON) && planner::endpoint(launch).is_ok()
 }
 
 pub(crate) fn supports_cloud(launch: &Invocation) -> bool {
@@ -456,6 +455,7 @@ impl Backend {
                 monitor.pause_on_input(pausing);
                 let mut engine = session::Engine::with_sink(config, emit);
                 engine.controls = shared;
+                engine.seat = conversation::Seat::shared();
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
                     engine.voice = session;

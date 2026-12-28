@@ -725,8 +725,21 @@ The [local overlay follow-up](rust-migration.md#local-overlay-follow-ups)
 asks again before sending the previous request and summary along with
 your new goal. This goes to the same local service. The two prior text
 fields can contain sensitive information. The new turn sends no previous
-images, action log, notes or permission. It uses the existing conversation
-recap sent by the overlay. There is no new storage or destination.
+images, window text, notes or permission.
+
+The bar's worker keeps the last conversation in memory so that a later
+request can go on from all of it. It keeps each request, how it ended, its
+mode and the title and app of each step that ran, for up to eight requests
+and 6 KB of text. Beyond what a request or its result says, it keeps no typed
+text and no window text, and never a picture. Nothing is written to disk. The question for the next
+request says when earlier requests or step titles go along. If you changed
+the model since, the question also names the model that had the conversation,
+and the new model gets nothing before you answer. A no, a stop, a failed task,
+a request in the bar that does not go on from it or a switch to Private mode forgets it,
+and so does closing Vayun. A web page in the overlay can only name the last
+request and its result. It cannot add to them or change them. Private,
+background, Classic, Drive and MCP tasks keep no conversation. There is no
+new destination.
 The [offline comparison](../qa/bench_local_follow_up.py) uses fixed
 synthetic text, no approval or provider and a temporary empty profile.
 Its JSON contains timings and process counters, without conversation text.
