@@ -7,7 +7,8 @@ macro_rules! diagnostic {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
         let text = format_args!($($arg)*).to_string();
-        let _ = writeln!(std::io::stderr().lock(), "{}", crate::mcp_native::scrub::credentials(&text));
+        let text = crate::mcp_native::scrub::credentials(&text);
+        let _ = writeln!(std::io::stderr().lock(), "{text}");
     }};
 }
 
