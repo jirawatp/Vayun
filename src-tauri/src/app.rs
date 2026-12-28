@@ -1271,6 +1271,10 @@ fn save_settings(
 fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) -> Result<Settings, String> {
     match label {
         SETTINGS => {
+            // Never show a promise that this build does not keep.
+            if settings.pixels_only && !before.pixels_only && !crate::settings::KEEPS_TO_PIXELS {
+                return Err("“Visible pixels only” needs the Windows app without Python.".into());
+            }
             if settings.decision_vision && settings.decision_provider == "builtin" {
                 return Err("Select a vision-capable model before allowing window images.".into());
             }
@@ -1298,6 +1302,7 @@ fn settings_from_page(label: &str, mut settings: Settings, before: &Settings) ->
             settings.decision_provider.clone_from(&before.decision_provider);
             settings.decision_model.clone_from(&before.decision_model);
             settings.decision_address.clone_from(&before.decision_address);
+            settings.pixels_only = before.pixels_only;
         }
         _ => return Err("Open Settings to change these preferences.".into()),
     }
@@ -3354,6 +3359,23 @@ mod tests {
             let s: Settings = serde_json::from_value(serde_json::json!({"decisionVision":malformed})).unwrap();
             assert!(!s.decision_vision);
         }
+    }
+
+    #[test]
+    fn visible_pixels_only_is_saved_from_settings_alone_and_only_where_it_holds() {
+        let off = Settings::default();
+        assert!(!off.pixels_only && !serde_json::from_str::<Settings>(r#"{"pixelsOnly":"yes"}"#).unwrap().pixels_only);
+        let on: Settings = serde_json::from_value(serde_json::json!({"pixelsOnly":true})).unwrap();
+        assert_eq!(serde_json::to_value(&on).unwrap()["pixelsOnly"], true);
+        let holds = cfg!(all(windows, feature = "native-runtime"));
+        assert_eq!(on.sees_pixels_only(), holds);
+        assert_eq!(settings_from_page(SETTINGS, on.clone(), &off).is_ok(), holds);
+        // A file from another build may have it, and it can always be turned off.
+        assert_eq!(settings_from_page(SETTINGS, on.clone(), &on).unwrap(), on);
+        assert_eq!(settings_from_page(SETTINGS, off.clone(), &on).unwrap(), off);
+        // Setup may have read the settings before the person changed them.
+        assert_eq!(settings_from_page(WELCOME, off.clone(), &on).unwrap(), on);
+        assert_eq!(settings_from_page(WELCOME, on.clone(), &off).unwrap(), off);
     }
 
     #[test]

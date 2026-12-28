@@ -23,7 +23,7 @@ fn app(saved: Settings, vars: Vars) -> App {
     let choose = |pick: fn(&Ask<'_>) -> Route| {
         let saved = saved.clone();
         move |command: &Value, pending: Option<&str>| {
-            pick(&Ask {
+            let ask = Ask {
                 dir: Path::new("absent-test-runtime"),
                 saved: &saved.lock().unwrap(),
                 command,
@@ -34,7 +34,8 @@ fn app(saved: Settings, vars: Vars) -> App {
                         .find(|(key, _)| *key == name)
                         .map(|(_, value)| OsString::from(*value))
                 },
-            })
+            };
+            super::choose(&ask, pick)
         }
     };
     let (person, client) = (choose(bar), choose(handoff));
@@ -270,6 +271,28 @@ fn each_local_task_reaches_its_own_question_and_goes_on_after_another_one() {
             app.decline(&next);
         }
     }
+}
+
+/// A running worker keeps what it was started with, so the switch has to end
+/// it (`scope_epoch`). A new task is refused before it has any question.
+#[test]
+fn a_background_task_gets_a_reason_and_no_question_with_pixels_only() {
+    let saved = |pixels_only| Settings {
+        pixels_only,
+        ..local(SEES)
+    };
+    let app = app(saved(false), &[]);
+    app.decline(&app.ask(&start("act", true)).unwrap());
+    *app.saved.lock().unwrap() = saved(true);
+    assert_eq!(app.ask(&start("act", true)), Err(why::PIXELS_BACKGROUND.into()));
+    app.agent.send_remote(&start("act", false).to_string());
+    app.decline(&app.answer("t").unwrap());
+    app.saved.lock().unwrap().background_input = true;
+    assert_eq!(app.ask(&start("act", false)), Err(why::PIXELS_BACKGROUND.into()));
+    app.agent.send_remote(&start("act", false).to_string());
+    assert_eq!(app.answer("t"), Err(why::PIXELS_BACKGROUND.into()));
+    app.saved.lock().unwrap().pixels_only = false;
+    app.decline(&app.ask(&start("act", false)).unwrap());
 }
 
 #[test]

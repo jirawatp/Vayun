@@ -123,6 +123,9 @@ pub struct Settings {
     pub language: Language,
     /// Windows only. Send input directly to supported app controls.
     pub background_input: bool,
+    /// Windows only. Work from pictures of the window in front: no accessibility call and no background input.
+    #[serde(deserialize_with = "known_or_default")]
+    pub pixels_only: bool,
     /// Private mode: the agent sees and uses only `private_app`, and nothing is written to History.
     pub private_mode: bool,
     /// The app Private mode shares, as computer-use names it; none until the person picks one.
@@ -197,6 +200,10 @@ pub struct LookChange {
     pub mascot: bool,
 }
 
+/// Only the workers and the driver in this program can keep to pixels. The Python bridge and the driver in C# read the
+/// controls of a window.
+pub const KEEPS_TO_PIXELS: bool = cfg!(all(windows, feature = "native-runtime"));
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -218,6 +225,7 @@ impl Default for Settings {
             early_start: false,
             language: Language::Auto,
             background_input: false,
+            pixels_only: false,
             private_mode: false,
             private_app: None,
             keep_history: false,
@@ -237,6 +245,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// **Visible pixels only**, in a build that keeps the promise.
+    pub fn sees_pixels_only(&self) -> bool {
+        self.pixels_only && KEEPS_TO_PIXELS
+    }
+
     /// The one app the agent may see, while Private mode is on; empty when none is picked, which shares nothing.
     pub fn shared_app(&self) -> Option<&str> {
         self.private_mode.then(|| self.private_app.as_deref().unwrap_or(""))
@@ -314,6 +327,7 @@ impl Settings {
             || self.confirm_all != after.confirm_all
             || self.pause_on_input != after.pause_on_input
             || (cfg!(windows) && self.background_input != after.background_input)
+            || self.sees_pixels_only() != after.sees_pixels_only()
             || self.shared_app() != after.shared_app()
     }
 }

@@ -6,7 +6,7 @@ const pages = {
   mcp: ["MCP connections", "เชื่อมต่อ MCP", "codex claude code cursor harness client approvals agent เชื่อมต่อ ตัวแทน อนุญาต ยืนยัน ถาม"],
   decision: ["Decision model", "โมเดลช่วยตัดสินใจ", "mcp api key test openai decisions luna ollama screenshot vision action คีย์ ทดสอบ ภาพ หน้าจอ สถานะ"],
   models: ["Models", "โมเดลงานหลัก", "model api key provider demo voice streaming gemini qwen local โมเดล คีย์ เสียง ทดลอง"],
-  privacy: ["Privacy and safety", "สิทธิ์และความปลอดภัย", "private mode pause keyboard mouse ask click voice history background approvals confirm input หยุด เมาส์ คลิก คีย์บอร์ด ไมค์ ความเป็นส่วนตัว แอป ยืนยัน อนุญาต เสียง ประวัติ"],
+  privacy: ["Privacy and safety", "สิทธิ์และความปลอดภัย", "private mode pixels only pause keyboard mouse ask click voice history background approvals confirm input พิกเซล ภาพ หยุด เมาส์ คลิก คีย์บอร์ด ไมค์ ความเป็นส่วนตัว แอป ยืนยัน อนุญาต เสียง ประวัติ"],
   appearance: ["Appearance", "หน้าตาและภาษา", "language mascot avatar bar startup launch login microphone lumi overlay ภาษา ไทย ไมค์ เสียง เปิดเครื่อง ลูมิ อวตาร แถบ"],
   shortcuts: ["Shortcuts", "แป้นพิมพ์ลัด", "hotkey shortcut keyboard escape stop pause คีย์ลัด ปุ่มลัด หยุด"],
   notes: ["Notes for one app", "โน้ตแต่ละแอป", "app notes instructions บันทึก ข้อความ หมายเหตุ"],

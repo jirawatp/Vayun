@@ -48,6 +48,8 @@ export interface Settings {
   language: Language;
   /** Windows only. Send input directly to supported app controls. */
   backgroundInput: boolean;
+  /** Windows only. Work from pictures of the window in front: no accessibility call and no background input. */
+  pixelsOnly: boolean;
   /** The agent sees and acts only in `privateApp`, and nothing is written to History. */
   privateMode: boolean;
   /** The app Private mode shares, as computer-use names it; `null` until one is picked. */

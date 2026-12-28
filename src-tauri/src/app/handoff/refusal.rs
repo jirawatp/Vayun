@@ -57,6 +57,7 @@ texts! {
     // The settings and the mode.
     NO_PRIVATE_APP = "Private mode is on and no app is picked. Pick one in Settings → Privacy and safety.";
     PRIVATE_APP = "The app picked for Private mode has a name this build cannot use. Pick it again in Settings → Privacy and safety.";
+    PIXELS_BACKGROUND = "Visible pixels only is on, so Vayun works only in the window in front. Choose Act instead of Background and turn off “Send input directly to controls (Windows)”, or turn off “Visible pixels only”, in Settings → Privacy and safety.";
     MCP_OFF = "Tasks from other agents are off. Turn on “Let other agents use Vayun (MCP)” in Settings first.";
     CLASSIC = "Classic takes only new requests from the bar. Remove VAYUN_AGENT and restart Vayun for other tasks.";
     CLASSIC_PROFILE = "Classic needs a local Ollama or LM Studio model, and works without Private mode, Background mode and other launcher variables. Check them, or remove VAYUN_AGENT and restart Vayun.";

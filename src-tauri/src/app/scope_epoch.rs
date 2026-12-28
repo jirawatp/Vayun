@@ -10,6 +10,8 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
     before.shared_app() != after.shared_app()
         || before.mcp_enabled != after.mcp_enabled
         || (cfg!(windows) && before.background_input != after.background_input)
+        // What a worker may ask of other programs is fixed when it starts.
+        || before.sees_pixels_only() != after.sees_pixels_only()
 }
 
 // The same conditions fence an unclaimed request and revoke an admitted
@@ -20,6 +22,7 @@ pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
         || (after.model.provider == "custom" && before.custom_address != after.custom_address)
         || before.shared_app() != after.shared_app()
         || before.background_input != after.background_input || before.language != after.language
+        || before.sees_pixels_only() != after.sees_pixels_only()
         || before.brain() != after.brain() || before.early_start != after.early_start
         || before.mic_on != after.mic_on || before.voice_on != after.voice_on
         || before.voice_source != after.voice_source || before.voice_approvals != after.voice_approvals
@@ -208,6 +211,24 @@ mod tests {
         for (from, to) in [(&foreground, &background), (&background, &foreground)] {
             assert_eq!(changed(from, to), cfg!(windows));
             assert!(!changed(from, from));
+        }
+    }
+
+    /// A worker is told once, when it starts, whether it may ask programs for
+    /// their controls. So no worker, question or request may outlive a change.
+    #[test]
+    fn visible_pixels_only_revokes_every_worker_in_both_directions() {
+        let off = Settings { mcp_enabled: true, ..Settings::default() };
+        let on = Settings { pixels_only: true, ..off.clone() };
+        for (from, to) in [(&off, &on), (&on, &off)] {
+            // Nothing changes in a build that cannot keep to pixels.
+            let kept = crate::settings::KEEPS_TO_PIXELS;
+            assert_eq!(kept, cfg!(all(windows, feature = "native-runtime")));
+            assert_eq!(changed(from, to), kept);
+            assert_eq!(planner_changed(from, to), kept);
+            assert_eq!(handoff_changed(from, to), kept);
+            assert_eq!(from.restarts_bridge(to), kept);
+            assert!(!changed(from, from) && !planner_changed(from, from) && !from.restarts_bridge(from));
         }
     }
 

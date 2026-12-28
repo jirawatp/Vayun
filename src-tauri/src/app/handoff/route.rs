@@ -244,6 +244,17 @@ impl Ask<'_> {
     }
 }
 
+/// Every worker of the app is chosen through here, whoever asked. With
+/// **Visible pixels only** each one is told so when it starts. The setting is
+/// read once, together with everything else that chose the worker.
+pub(crate) fn choose(ask: &Ask<'_>, pick: impl FnOnce(&Ask<'_>) -> Route) -> Route {
+    let launch = pick(ask)?;
+    Ok(match ask.saved.sees_pixels_only() {
+        true => native_agent::with_pixels(launch),
+        false => launch,
+    })
+}
+
 /// A request from the person at this computer.
 pub(crate) fn bar(ask: &Ask<'_>) -> Route {
     if ask.command["type"] == "set_live_voice" {
@@ -449,7 +460,16 @@ fn hosted_background(ask: &Ask<'_>, launch: Option<Invocation>, flag: &'static s
     ask.accept(native_agent::hosted::in_background(launch, flag), refused)
 }
 
+/// Whether a task may work in a covered window at all. That needs the controls
+/// of the window or input that nobody sees arrive.
+fn covered(ask: &Ask<'_>) -> Result<(), &'static str> {
+    (!ask.saved.sees_pixels_only())
+        .then_some(())
+        .ok_or(why::PIXELS_BACKGROUND)
+}
+
 fn background_input(ask: &Ask<'_>) -> Result<(), &'static str> {
+    covered(ask)?;
     ask.on("VAYUN_NATIVE_BACKGROUND_INPUT", why::BACKGROUND_OFF)?;
     if ask.is_set("VAYUN_NATIVE_BACKGROUND_READ") {
         return Err(why::BACKGROUND_READ_ONLY);
@@ -698,6 +718,7 @@ pub(crate) fn drive(ask: &Ask<'_>, call: DriveCall) -> Route {
         return ask.accept(call.plain.then_some(launch), why::REQUEST);
     }
     if ask.saved.background_input {
+        covered(ask)?;
         let launch = match ask.switch("VAYUN_NATIVE_BACKGROUND_READ") {
             Some(false) => return Err(why::BACKGROUND_READ_OFF),
             Some(true) => background_drive::launch(ask.dir),
@@ -717,5 +738,7 @@ pub(crate) fn drive(ask: &Ask<'_>, call: DriveCall) -> Route {
 
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod end_to_end;
+#[cfg(test)]
+mod pixels;
 #[cfg(test)]
 mod tests;
