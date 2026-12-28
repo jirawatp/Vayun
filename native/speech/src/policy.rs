@@ -34,6 +34,12 @@ fn cjk(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')
 }
 
+/// Whether a character that counts as a syllable by itself is in the text.
+/// The session answers in Chinese then, else in English.
+pub fn has_cjk(text: &str) -> bool {
+    text.chars().any(cjk)
+}
+
 fn letter(c: char) -> bool {
     !cjk(c) && is_word(c) && !decimal(c)
 }
@@ -502,6 +508,18 @@ mod tests {
             evidence: text,
             transcript: text,
             ..Heard::default()
+        }
+    }
+
+    #[test]
+    fn one_syllable_character_decides_the_language_of_a_message() {
+        for (text, expected) in [
+            ("", false),
+            ("Open Notes", false),
+            ("เปิด", false),
+            ("open 备忘录", true),
+        ] {
+            assert_eq!(has_cjk(text), expected, "{text}");
         }
     }
 
