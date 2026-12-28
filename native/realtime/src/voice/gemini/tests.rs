@@ -458,3 +458,97 @@ fn too_many_sentences_without_a_reply_close_the_session() {
     assert_eq!(session.speech_end(), Err(Fault::Backlog));
     assert!(session.close().is_empty());
 }
+
+fn inputs(steps: &[Step]) -> Vec<Value> {
+    sent(steps)
+        .into_iter()
+        .map(|m| m["realtimeInput"].clone())
+        .collect()
+}
+
+#[test]
+fn text_to_read_out_is_sent_as_a_turn_of_its_own_and_its_reply_is_played() {
+    let mut session = ready();
+    let steps = session.say("Tell the user: 130,543").unwrap();
+    let text = json!({"text": "Tell the user: 130,543"});
+    assert_eq!(
+        inputs(&steps),
+        [
+            json!({"activityStart": {}}),
+            text,
+            json!({"activityEnd": {}})
+        ]
+    );
+    assert_eq!(wait(&steps).1, REPLY_WAIT);
+    assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+    assert!(session.pending.is_empty());
+}
+
+#[test]
+fn a_text_to_read_out_that_gets_no_reply_ends_unanswered() {
+    let mut session = ready();
+    let (id, _) = wait(&session.say("Read this").unwrap());
+    let steps = session.words_timed_out(id).unwrap();
+    assert_eq!(told(&steps), ["usage", "done"]);
+}
+
+#[test]
+fn an_answer_said_before_the_text_is_read_out_keeps_its_own_reply() {
+    let cut = json!({"serverContent": {"interrupted": true}});
+    for ends in [vec![cut, done()], vec![done()], vec![]] {
+        let mut session = ready();
+        session.say("Read this question").unwrap();
+        let steps = say(&mut session, true);
+        assert_eq!(
+            told(&steps),
+            ["usage", "done"],
+            "the text's reply never comes"
+        );
+        for late in &ends {
+            let told = told(&session.receive(late).unwrap());
+            assert!(!told.contains(&"done"), "that end is not the answer's");
+        }
+        assert!(session.pending.len() == 1 && !session.pending[0].interrupted);
+        assert_eq!(
+            told(&session.receive(&words("stop")).unwrap()),
+            ["hearing", "heard"]
+        );
+        session.receive(&call("c1", "stop")).unwrap();
+        let steps = session.receive(&done()).unwrap();
+        let (id, _) = wait(&steps); // more of its words may still come
+        assert_eq!(told(&steps), ["usage"]);
+        let steps = session.words_timed_out(id).unwrap();
+        assert_eq!(told(&steps), ["call", "done"]);
+        assert!(session.pending.is_empty());
+    }
+}
+
+#[test]
+fn the_end_of_a_cut_text_that_comes_while_the_person_speaks_ends_nothing_later() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    session.speech_start().unwrap();
+    session.audio(&[1; 640]).unwrap();
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    session.speech_end().unwrap();
+    let steps = session.receive(&done()).unwrap();
+    assert_eq!(
+        told(&steps),
+        ["usage", "done"],
+        "the sentence's own silent reply"
+    );
+}
+
+#[test]
+fn nothing_is_read_out_while_the_person_speaks_or_a_reply_is_owed() {
+    let mut session = ready();
+    session.speech_start().unwrap();
+    assert!(session.say("Read this").unwrap().is_empty());
+    session.audio(&[1; 640]).unwrap();
+    session.speech_end().unwrap();
+    assert!(session.say("Read this").unwrap().is_empty());
+    session.receive(&done()).unwrap();
+    assert!(session.say("  ").unwrap().is_empty());
+    assert_eq!(inputs(&session.say("Read this").unwrap()).len(), 3);
+}

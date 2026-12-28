@@ -574,6 +574,14 @@ impl Voice {
         }
     }
 
+    // Only Gemini reads out a text that is nobody's sentence.
+    fn say(&mut self, text: &str) -> Steps {
+        match self {
+            Self::Realtime(_) => Ok(Vec::new()),
+            Self::Gemini(s) => s.say(text),
+        }
+    }
+
     // Gemini writes down its own sentences.
     fn written_down(&mut self, turn: TurnId, text: Option<String>, usd: f64) -> Steps {
         match self {
@@ -1006,6 +1014,18 @@ impl<T: Transport> VoiceConnection<T> {
             return Err(ConnFault::TooLarge);
         }
         let steps = self.session.respond(call_id, result);
+        self.run(steps)
+    }
+
+    /// A text of this computer to read out, on Gemini between sentences only. Elsewhere, while the person speaks or while
+    /// a reply is owed, nothing is sent and no reply comes. The text goes to the provider: only what the person agreed
+    /// to have read out, without keys.
+    pub fn say(&mut self, text: &str) -> Result<Vec<LiveEvent>, ConnFault> {
+        self.gate(true)?;
+        if text.len() > MAX_NOTE {
+            return Err(ConnFault::TooLarge);
+        }
+        let steps = self.session.say(text);
         self.run(steps)
     }
 
