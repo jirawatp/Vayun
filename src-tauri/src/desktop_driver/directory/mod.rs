@@ -99,8 +99,18 @@ impl Windows {
         &self.system
     }
 
+    /// The session every binding in a request must name.
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
+    /// A window that no request has named, for input to whatever is in front.
+    /// It gets no tokens. Fails unless it can be told apart from later ones.
+    pub(crate) fn identify(&self, window: Hwnd) -> Result<Window> {
+        Window::identify(window, &self.registry, &self.system)
+    }
+
     /// Notices when any window ends, also a child. See `Registry::watch`.
-    #[allow(dead_code, reason = "used by the directed part")]
     pub(crate) fn watch(&self, window: Hwnd) -> Watch {
         self.registry.watch(window)
     }

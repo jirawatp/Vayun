@@ -53,8 +53,24 @@ impl Clock for System {
         Instant::now()
     }
 
+    /// Windows ends a wait for a signal only with a tick of its clock, up to
+    /// 16 ms late. That is too coarse between two typed characters: 200 of
+    /// them would not fit in one request. A sleep has a finer timer, so a
+    /// short wait sleeps in small parts and looks for the cancel in between.
     fn wait(&self, cancel: &Cancel, time: Duration) {
-        cancel.wait(time);
+        const SHORT: Duration = Duration::from_millis(100);
+        const PART: Duration = Duration::from_millis(5);
+        if time > SHORT {
+            return cancel.wait(time);
+        }
+        let end = Instant::now() + time;
+        while !cancel.is_set() {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            std::thread::sleep(left.min(PART));
+        }
     }
 }
 
@@ -143,7 +159,6 @@ impl Request {
     /// Call directly before each call that can reach another program. From
     /// here a failure says "possible" even if the call then sends nothing.
     /// Releases must not use it: they run after cancel and deadline too.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn sending(&self) -> Result<()> {
         self.check()?;
         self.raise(Effect::Possible);
@@ -151,7 +166,6 @@ impl Request {
     }
 
     /// Windows accepted at least one event.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn accepted(&self) {
         self.raise(Effect::Partial);
     }
@@ -178,13 +192,11 @@ impl LastInput {
     const SETTLE: Duration = Duration::from_millis(500);
 
     /// Call after every accepted event, releases and pointer moves included.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn note(&self, request: &Request) {
         self.set(request.now());
     }
 
     /// For a release that runs without a request, such as a drop guard.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn note_now(&self) {
         self.set(Instant::now());
     }
@@ -315,6 +327,21 @@ mod tests {
         assert_eq!(request.wait(Duration::from_secs(30)).unwrap_err().code, Code::Cancelled);
         assert!(started.elapsed() < Duration::from_secs(10));
         stop.join().unwrap();
+    }
+
+    #[test]
+    fn a_short_wait_is_never_shorter_than_asked_and_wakes_on_cancel_too() {
+        let cancel = Cancel::default();
+        let request = Request::new(Arc::new(System), cancel.clone(), Duration::from_secs(60));
+        for time in [MS, 10 * MS, 15 * MS] {
+            let started = Instant::now();
+            request.wait(time).unwrap();
+            assert!(started.elapsed() >= time);
+        }
+        cancel.set();
+        let started = Instant::now();
+        System.wait(&cancel, 100 * MS);
+        assert!(started.elapsed() < 90 * MS);
     }
 
     #[test]

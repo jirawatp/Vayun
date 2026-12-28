@@ -10,7 +10,7 @@ mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) use desktop::process_name;
+pub(crate) use desktop::{check_integrity, process_name};
 #[cfg(test)]
 pub(crate) use desktop::read_capture;
 #[cfg(any(test, all(windows, feature = "native-runtime")))]

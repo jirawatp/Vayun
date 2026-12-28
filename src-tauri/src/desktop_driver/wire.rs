@@ -278,7 +278,6 @@ pub(crate) fn integer(map: &Map<String, Value>, key: &str, min: u64, max: u64) -
 }
 
 /// Bounds are inclusive. JSON has no infinity or NaN, but keep the check.
-#[allow(dead_code, reason = "scroll and drag parameters of the input parts")]
 pub(crate) fn number(map: &Map<String, Value>, key: &str, min: f64, max: f64) -> Result<f64> {
     map.get(key)
         .and_then(Value::as_f64)
@@ -322,7 +321,6 @@ pub(crate) fn reply(session: &str, id: u64, outcome: Result<Value>) -> Vec<u8> {
 
 /// How much of the requested input Windows accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "constructed by the input parts")]
 pub(crate) enum Dispatch {
     /// Nothing was accepted.
     NotDispatched,

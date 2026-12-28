@@ -89,7 +89,7 @@ fn integrity(handle: HANDLE) -> Result<u32> {
     }
 }
 
-fn check_integrity(pid: u32) -> Result<()> {
+pub(crate) fn check_integrity(pid: u32) -> Result<()> {
     // SAFETY: OpenProcess grants only query access. Own and close the
     // returned handle. GetCurrentProcess returns a borrowed pseudo-handle.
     unsafe {

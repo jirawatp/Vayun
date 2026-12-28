@@ -32,7 +32,6 @@ pub(crate) struct Context {
     pub(crate) last_input: LastInput,
     pub(crate) desktop: Rc<dyn Desktop>,
     pub(crate) capture: capture::State,
-    #[allow(dead_code, reason = "used by the global input part")]
     pub(crate) input: input::State,
     #[allow(dead_code, reason = "used by the directed input part")]
     pub(crate) directed: directed::State,
