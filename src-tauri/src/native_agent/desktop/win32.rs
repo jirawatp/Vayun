@@ -189,15 +189,24 @@ fn frame(hwnd: HWND) -> Result<[i32; 4]> {
 fn uncloaked(hwnd: HWND) -> Result<bool> {
     let mut flags = 0u32;
     // SAFETY: DWMWA_CLOAKED returns one DWORD.
-    unsafe {
+    let answer = unsafe {
         DwmGetWindowAttribute(
             DwmWindow(hwnd),
             DWMWA_CLOAKED,
             std::ptr::from_mut(&mut flags).cast(),
             size_of::<u32>() as u32,
         )
-        .map_err(|_| "The desktop compositor could not verify window visibility.")?;
+    };
+    // Wine, where the tests run, does not know this attribute and never cloaks
+    // a window. Windows always answers.
+    #[cfg(test)]
+    if answer
+        .as_ref()
+        .is_err_and(|e| e.code() == windows::Win32::Foundation::E_NOTIMPL)
+    {
+        return Ok(true);
     }
+    answer.map_err(|_| "The desktop compositor could not verify window visibility.")?;
     Ok(flags == 0)
 }
 
