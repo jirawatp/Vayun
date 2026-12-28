@@ -698,12 +698,15 @@ and any new window read needs separate permission. A change cannot grant
 input permission or reuse a previous image. This adds no stored file,
 destination or device access. Private tasks and MCP do not use this route.
 
-For both local experiments, choosing **My language** adds a fixed
-instruction naming your preferred answer language to the local model
-request. Automatic adds no language instruction. The planner checks
+Choosing **My language** adds a fixed
+instruction naming your preferred answer language to the model
+request of the Windows task planners. The planner checks
 the setting on the first request and each follow-up. It cannot reuse
 the same worker across language changes. Tasks started through MCP do
-not receive the preference. This change adds no destination or permission.
+not receive the preference. On Automatic, and for a task started through MCP,
+Vayun looks on this PC at the letters of the request. The instruction then names
+Chinese, Japanese, Korean or Thai, or says that the request is in none of the first
+three. A request it cannot place adds no instruction. This adds no destination or permission.
 
 A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).

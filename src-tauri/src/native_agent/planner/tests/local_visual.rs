@@ -249,7 +249,7 @@ fn recap_is_separate_untrusted_text_and_cannot_satisfy_the_read_before_input() {
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 2);
             let rules = messages[0]["content"].as_str().unwrap();
-            assert!(rules.ends_with(RECAP_RULES) && !rules.contains("Approved"));
+            assert!(rules.contains(RECAP_RULES) && !rules.contains("Approved"));
             let user: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
             assert_eq!(user["goal"], GOAL);
             assert_eq!(user["recent_steps"], json!([]));

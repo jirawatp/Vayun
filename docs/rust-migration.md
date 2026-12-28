@@ -787,6 +787,8 @@ The [Core](../src-tauri/src/language.rs) owns the language. A matching
 local request uses a [worker bound to that choice](../src-tauri/src/native_agent/reply.rs).
 The worker checks the tag again before asking to use the model.
 It uses a fixed instruction naming the language for the final answer.
+On Automatic, and for MCP tasks, every planner reads the [script of the request](../src-tauri/src/native_agent/planner/language.rs)
+by the rules of `request_language.py` and picks from the same fixed list.
 Model identifiers, JSON keys, app names, quoted input and recap data remain
 unchanged. The model can still answer incorrectly.
 

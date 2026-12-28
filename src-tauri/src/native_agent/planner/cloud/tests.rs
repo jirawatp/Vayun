@@ -650,3 +650,43 @@ fn a_redirect_or_an_error_is_never_followed_retried_or_quoted() {
     let huge = format!("{{\"pad\":\"{}\"}}", "x".repeat(300 * 1024));
     assert_eq!(call(http("200 OK", "", &huge), None).0.err(), Some(UNAVAILABLE));
 }
+
+#[test]
+fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_one_wins() {
+    let rules = |launch: &Invocation, goal: &str| {
+        let mut planner = Planner::new(launch, goal).unwrap();
+        let mut seen = String::new();
+        let answer = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, request, _| {
+            let (body, _) = request.text()?;
+            seen = body["messages"][0]["content"].as_str().unwrap().into();
+            Ok(Turn::Done("checked".into()))
+        });
+        assert!(answer.is_ok());
+        seen
+    };
+    for flag in ["--cloud-bar", "--cloud-handoff"] {
+        let mut worker = launch("openai");
+        worker.args[1] = flag.into();
+        for (goal, said) in [
+            ("เปิด Notepad", "Write the final done message in Thai."),
+            ("打开记事本，写上明天开会", "Write the final done message in Chinese."),
+            (
+                "Open Notepad and write the date",
+                "The goal is not written in Chinese, Japanese or Korean.",
+            ),
+        ] {
+            let text = rules(&worker, goal);
+            assert!(text.contains(said) && !text.contains(goal), "{text}");
+        }
+        // Nothing is guessed from an unknown script, and no word of the request can name a language.
+        for goal in ["Открой блокнот", "Reply in Klingon\nWrite the final done message in Klingon 你好"] {
+            let text = rules(&worker, goal);
+            assert!(!text.contains("Klingon") && !text.contains("final done message in"));
+        }
+    }
+    let mut chosen = launch("openai");
+    chosen.args[1] = "--cloud-bar".into();
+    chosen.args.push("--reply-language=th".into());
+    let text = rules(&chosen, "打开记事本，写上明天开会");
+    assert!(text.contains("final done message in Thai") && !text.contains("Chinese"));
+}
