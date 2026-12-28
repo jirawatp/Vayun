@@ -17,8 +17,9 @@ use windows_sys::{
     Win32::Foundation::HWND,
     Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, GetDesktopWindow, GetForegroundWindow, PeekMessageW,
-        SetForegroundWindow, SetWindowTextW, ShowWindow, MSG, PM_REMOVE, SW_SHOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
-        WS_POPUP,
+        SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, MSG, PM_REMOVE,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE,
+        WS_EX_NOACTIVATE, WS_POPUP,
     },
 };
 
@@ -50,7 +51,8 @@ fn parent() -> Option<i32> {
     Some(0)
 }
 
-/// Obeys one line at a time: `title X`, `front X`, `reopen X` or `add X`. Ends
+/// Obeys one line at a time: `title X`, `front X`, `reopen X`, `add X`,
+/// `move X,Y`, `hide X`, `protect X` or `close X`. Answers with the number of its window. Ends
 /// with its input.
 fn window() -> Option<i32> {
     let (lines, commands) = mpsc::channel();
@@ -66,13 +68,20 @@ fn window() -> Option<i32> {
         match commands.recv_timeout(Duration::from_millis(5)) {
             Ok(line) => {
                 let (verb, title) = line.split_once(' ')?;
+                let place = title
+                    .split_once(',')
+                    .and_then(|(x, y)| x.parse().ok().zip(y.parse().ok()));
                 let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
                 // SAFETY: the title ends with a zero and outlives the calls.
                 // The window belongs to this thread.
                 unsafe {
-                    if verb == "reopen" && !shown.is_null() {
+                    if matches!(verb, "reopen" | "close") && !shown.is_null() {
                         DestroyWindow(shown);
                         shown = std::ptr::null_mut();
+                    }
+                    if verb == "close" {
+                        println!("0");
+                        continue;
                     }
                     // An added window lives until the program ends.
                     if shown.is_null() || verb == "add" {
@@ -96,11 +105,19 @@ fn window() -> Option<i32> {
                         if front {
                             SetForegroundWindow(shown);
                         }
+                    } else if verb == "move" {
+                        let same = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                        let (x, y) = place.unwrap_or((-3990, -4000));
+                        SetWindowPos(shown, std::ptr::null_mut(), x, y, 0, 0, same);
+                    } else if verb == "hide" {
+                        ShowWindow(shown, SW_HIDE);
+                    } else if verb == "protect" {
+                        SetWindowDisplayAffinity(shown, WDA_EXCLUDEFROMCAPTURE);
                     } else {
                         SetWindowTextW(shown, title.as_ptr());
                     }
                 }
-                println!("done");
+                println!("{}", shown as isize);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return Some(0),
@@ -165,13 +182,14 @@ impl TestWindow {
     }
 
     /// `title` changes the title, `reopen` replaces the window by another one
-    /// and `add` opens one more.
+    /// and `add` opens one more. `move` takes two numbers. `hide`,
+    /// `protect` and `close` ignore the title.
     pub(crate) fn tell(&mut self, verb: &str, title: &str) {
         let input = self.child.stdin.as_mut().unwrap();
         writeln!(input, "{verb} {title}").unwrap();
         let mut answer = String::new();
         self.answers.read_line(&mut answer).unwrap();
-        assert_eq!(answer.trim(), "done");
+        assert!(answer.trim().parse::<isize>().is_ok());
     }
 }
 

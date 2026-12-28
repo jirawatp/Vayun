@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) mod win32;
 
 /// Physical pixels. `right` and `bottom` are outside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rect {
     pub(crate) left: i32,
     pub(crate) top: i32,
@@ -84,14 +84,12 @@ pub(crate) trait Desktop {
     fn interactive(&self) -> bool;
     /// The lid is closed and the display is off. Unknown is `false`.
     fn asleep(&self) -> bool;
-    #[allow(dead_code, reason = "used by the capture and input parts")]
     fn layout(&self) -> Result<Layout>;
     /// Waits for other drivers until the request stops.
     fn lease(&self, request: &Request) -> Result<Box<dyn Lease>>;
 }
 
 /// Call before and after a capture, and directly before input.
-#[allow(dead_code, reason = "used by the capture and input parts")]
 pub(crate) fn require_interactive(desktop: &dyn Desktop, request: &Request) -> Result<()> {
     request.check()?;
     match desktop.interactive() {

@@ -27,13 +27,10 @@ pub(crate) struct Context {
     /// Every window the session knows. `resolve` turns a binding into one.
     pub(crate) windows: directory::Windows,
     /// The pictures a click may refer to.
-    #[allow(dead_code, reason = "used by the capture and input parts")]
     pub(crate) captures: Captures,
     /// Every accepted input is noted here, whatever its route.
-    #[allow(dead_code, reason = "used by the capture and input parts")]
     pub(crate) last_input: LastInput,
     pub(crate) desktop: Rc<dyn Desktop>,
-    #[allow(dead_code, reason = "used by the capture part")]
     pub(crate) capture: capture::State,
     #[allow(dead_code, reason = "used by the global input part")]
     pub(crate) input: input::State,

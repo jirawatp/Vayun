@@ -41,7 +41,10 @@
     "license": "Apache-2.0",
     "copyright": "Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.",
     "files": [
+      "src-tauri/src/desktop_driver/capture/mod.rs",
       "src-tauri/src/desktop_driver/capture/registry.rs",
+      "src-tauri/src/desktop_driver/capture/win32.rs",
+      "src-tauri/src/desktop_driver/capture/worker.rs",
       "src-tauri/src/desktop_driver/directory/binding.rs",
       "src-tauri/src/desktop_driver/directory/context.rs",
       "src-tauri/src/desktop_driver/directory/events.rs",
@@ -51,6 +54,7 @@
       "src-tauri/src/desktop_driver/directory/system.rs",
       "src-tauri/src/desktop_driver/directory/tests.rs",
       "src-tauri/src/desktop_driver/directory/win32.rs",
+      "src-tauri/src/desktop_driver/graphics.rs",
       "src-tauri/src/desktop_driver/observer.rs",
       "src-tauri/src/desktop_driver/process.rs",
       "src-tauri/src/desktop_driver/request.rs",

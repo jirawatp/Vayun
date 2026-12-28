@@ -503,6 +503,8 @@ impl Desktop {
 mod frame_bench;
 #[cfg(any(windows, test))]
 mod protocol;
+#[cfg(test)]
+pub(crate) use protocol::read_capture;
 // The region reader remains isolated until the window guard and mapping
 // lifetime can be verified together. Production keeps its approved reads.
 #[cfg(test)]

@@ -94,6 +94,11 @@ impl Windows {
         Ok(record.window.clone())
     }
 
+    /// The Windows calls behind every window of this session.
+    pub(crate) fn system(&self) -> &Arc<dyn System> {
+        &self.system
+    }
+
     /// Notices when any window ends, also a child. See `Registry::watch`.
     #[allow(dead_code, reason = "used by the directed part")]
     pub(crate) fn watch(&self, window: Hwnd) -> Watch {

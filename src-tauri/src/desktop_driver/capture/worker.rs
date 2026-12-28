@@ -1,0 +1,190 @@
+// Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+// Ported to Rust and changed by Vayun from the openJiuwen computer-use Windows driver
+// (https://github.com/openJiuwen-ai/computer-use, commit a42ba925ad758566959737faf4af3d5f4f3e957c,
+// os_adapter/windows/Sources/Capture/NativeCaptureWorker.cs, Workers/Capture/Program.cs). Licensed under the Apache License, Version 2.0. See LICENSE.
+//! The one thread that talks to the graphics driver. Such a call can hang and
+//! has no time limit, so the thread that answers the client never makes one.
+//! A thread cannot be killed. If it does not come back, no second one is
+//! started, and the client ends the process.
+use super::{image, registry::Geometry, unavailable, Surface};
+use crate::{
+    desktop_driver::{
+        directory::identity::Window,
+        request::Request,
+        screen::Rect,
+        wire::{Code, Failure, Result},
+    },
+    resample::Pixel,
+};
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+        Arc,
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+/// For everything between the last check before the pixels and the first one
+/// after them.
+const LIMIT: Duration = Duration::from_millis(2500);
+/// How long the thread may take to notice a stop. The client kills this
+/// process 900 ms after its cancel, and the answer must arrive before that.
+const GRACE: Duration = Duration::from_millis(400);
+
+const SLOW: Failure = unavailable("The window gave no complete picture in time.");
+const BROKEN: Failure = unavailable("Taking the picture failed.");
+const STUCK: Failure = Failure::new(Code::ExecutionFailed, "the graphics driver does not answer");
+
+/// Raw pixels, and where on the screen they are.
+pub(super) struct Pixels {
+    pub(super) area: Rect,
+    pub(super) rgb: Vec<Pixel>,
+}
+
+/// Where pixels come from. It is made, used and dropped on the thread.
+pub(super) trait Source {
+    /// One complete picture of exactly this window. Nothing that was started
+    /// for it may outlive the call.
+    fn grab(&mut self, window: &Window, request: &Request) -> Result<Pixels>;
+}
+
+/// Makes a source on the thread, again after each failure.
+pub(super) type Make = Box<dyn Fn() -> Result<Box<dyn Source>> + Send>;
+
+pub(super) struct Job {
+    pub(super) window: Window,
+    /// We sent input just now, so wait until its effect is on the screen.
+    pub(super) settle: bool,
+    pub(super) max: u32,
+}
+
+pub(super) struct Picture {
+    pub(super) geometry: Geometry,
+    /// Base64.
+    pub(super) png: String,
+}
+
+struct Order {
+    job: Job,
+    request: Request,
+    answer: Sender<Result<Picture>>,
+}
+
+pub(super) struct Worker {
+    orders: Option<Sender<Order>>,
+    thread: Option<JoinHandle<()>>,
+    /// The answer nobody waited for any more. Until it arrives the thread
+    /// may be stuck, and nothing else is given to it.
+    late: Option<Receiver<Result<Picture>>>,
+}
+
+impl Worker {
+    pub(super) fn new(surface: Arc<dyn Surface>, make: Make) -> Self {
+        let (orders, queue) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("driver-capture".into())
+            .spawn(move || serve(&*surface, &make, &queue))
+            .ok();
+        Self {
+            orders: Some(orders),
+            thread,
+            late: None,
+        }
+    }
+
+    pub(super) fn take(&mut self, job: Job, request: &Request) -> Result<Picture> {
+        if let Some(late) = self.late.take() {
+            if matches!(late.try_recv(), Err(TryRecvError::Empty)) {
+                self.late = Some(late);
+                return Err(STUCK);
+            }
+        }
+        let limited = request.within(LIMIT);
+        let (answer, result) = mpsc::channel();
+        let order = Order {
+            job,
+            request: limited.clone(),
+            answer,
+        };
+        let sent = self.orders.as_ref().is_some_and(|orders| orders.send(order).is_ok());
+        if !sent {
+            return Err(STUCK);
+        }
+        let mut end = None;
+        loop {
+            match result.recv_timeout(Duration::from_millis(10)) {
+                Ok(taken) => {
+                    request.check()?;
+                    return match taken {
+                        // Its own limit passed, not the one of the request.
+                        Err(failure) if failure.stops() => Err(SLOW),
+                        other => other,
+                    };
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(STUCK),
+                Err(RecvTimeoutError::Timeout) if limited.check().is_ok() => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = Instant::now();
+                    if now >= *end.get_or_insert(now + GRACE) {
+                        self.late = Some(result);
+                        request.check()?;
+                        return Err(STUCK);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.orders = None;
+        // A stuck thread ends with the process.
+        if let Some(thread) = self.thread.take().filter(|_| self.late.is_none()) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(surface: &dyn Surface, make: &Make, orders: &Receiver<Order>) {
+    let mut source = None;
+    while let Ok(order) = orders.recv() {
+        let Order { job, request, answer } = order;
+        let taken = catch_unwind(AssertUnwindSafe(|| take(surface, make, &mut source, &job, &request)));
+        let taken = taken.unwrap_or(Err(BROKEN));
+        if taken.is_err() {
+            // A graphics device can be lost for good. The next picture starts
+            // with a new one. The answer waits, so that nobody uses the
+            // thread while it cleans up.
+            let _ = catch_unwind(AssertUnwindSafe(|| source = None));
+        }
+        let _ = answer.send(taken);
+    }
+}
+
+fn take(
+    surface: &dyn Surface,
+    make: &Make,
+    source: &mut Option<Box<dyn Source>>,
+    job: &Job,
+    request: &Request,
+) -> Result<Picture> {
+    if job.settle {
+        surface.composed();
+    }
+    request.check()?;
+    job.window.validate()?;
+    let source = match source {
+        Some(source) => source,
+        None => source.insert(make()?),
+    };
+    let Pixels { area, rgb } = source.grab(&job.window, request)?;
+    request.check()?;
+    let native = area.size().ok_or(BROKEN)?;
+    let geometry = Geometry::new([area.left, area.top], native, job.max)?;
+    let png = image::encode(rgb, native, geometry.size())?;
+    request.check()?;
+    Ok(Picture { geometry, png })
+}

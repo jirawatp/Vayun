@@ -470,6 +470,10 @@ destination. The MCP caller can receive the last image or text under
 the same sharing rules. Vision still requires separate permission.
 Stopping cannot retract an image already delivered to a client.
 
+Windows draws its capture border around a window for the moment in which the
+driver takes a picture of it. Vayun never asks Windows to leave it out. The
+driver refuses a window whose program keeps it out of captures.
+
 The Windows Settings check for an optional local model reads package
 names and the shipped Python search path configuration. Unrecognized
 installations retain the full runtime probe. The offline

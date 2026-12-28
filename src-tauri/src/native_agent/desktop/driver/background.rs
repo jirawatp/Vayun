@@ -500,6 +500,56 @@ mod with_a_driver_process {
         assert!(!names.iter().any(|name| name.contains("Entwurf")), "names, no titles");
     }
 
+    /// One picture of the window, and the driver that took it. A desktop with no
+    /// window in front counts as locked, which ends a driver. That happens
+    /// here while other tests close theirs, so start again then.
+    fn picture(window: &TestWindow) -> (Driver, Arc<AtomicBool>, Value, Result<Frame>) {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _front = TestWindow::front();
+            let (mut driver, cancel) = connect(Access::Background);
+            let target = resolve(&mut driver, &window.app, &cancel).0.binding;
+            let taken = driver.capture_bound(&target, &cancel);
+            if !driver.retired {
+                return (driver, cancel, target, taken);
+            }
+            assert!(Instant::now() < end, "{:?}", taken.err());
+        }
+    }
+
+    /// A window that gives no picture is one failed read and does not cost the
+    /// driver. Wine never gives a picture, Windows does.
+    #[test]
+    fn a_capture_works_or_costs_only_itself() {
+        let window = TestWindow::open("Entwurf 5");
+        let (mut driver, cancel, _, taken) = picture(&window);
+        match taken {
+            Ok(frame) => assert_eq!((frame.image.width, frame.image.height), (120, 80)),
+            Err(reason) => assert_eq!(
+                reason,
+                "The driver could not confirm a complete compositor window capture."
+            ),
+        }
+        driver.empty_read(&cancel).unwrap();
+    }
+
+    /// Needs a real compositor. It shows a small window off the screen, sends
+    /// no input and keeps no picture.
+    #[test]
+    #[ignore = "needs a Windows desktop"]
+    fn a_real_window_gives_the_same_picture_twice_and_none_when_it_is_protected() {
+        let mut window = TestWindow::open("Entwurf 6");
+        let (mut driver, cancel, target, first) = picture(&window);
+        let first = first.unwrap();
+        assert_eq!(first.image.rect, [-4000, -4000, 120, 80]);
+        let second = driver.capture_bound(&target, &cancel).unwrap();
+        assert!(second.image.matches(&first.image) && second.bytes == first.bytes);
+        assert_ne!(second.image.capture_id(), first.image.capture_id());
+        window.tell("protect", "-");
+        assert!(driver.capture_bound(&target, &cancel).is_err());
+        assert!(!driver.retired);
+    }
+
     #[test]
     fn a_stopped_request_retires_the_driver() {
         let (mut driver, cancel) = connect(Access::Background);

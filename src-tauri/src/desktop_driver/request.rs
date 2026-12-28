@@ -122,7 +122,6 @@ impl Request {
         }
     }
 
-    #[allow(dead_code, reason = "route limits of the capture and input parts")]
     pub(crate) fn within(&self, time: Duration) -> Self {
         self.until(self.now() + time)
     }
@@ -197,7 +196,6 @@ impl LastInput {
 
     /// Waits until our last input is 500 ms old. `true` if there was something
     /// to wait for: the caller then also waits for one composition.
-    #[allow(dead_code, reason = "used by the capture part")]
     pub(crate) fn settle(&self, request: &Request) -> Result<bool> {
         request.check()?;
         let last = *self.0.lock().unwrap_or_else(PoisonError::into_inner);

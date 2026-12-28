@@ -21,6 +21,7 @@
 //! | `input`     | the desktop's cursor and keyboard                       |
 //! | `directed`  | messages to one covered window                          |
 //! | `elements`  | reads inside a window                                   |
+//! | `graphics`  | the compositor's pixels, for `capture`                  |
 //! | `stream`    | the second mode, `--desktop-stream`                     |
 //!
 //! Windows calls sit behind traits, so everything else is tested anywhere.
@@ -31,6 +32,8 @@ mod capture;
 mod directed;
 mod directory;
 mod elements;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod graphics;
 mod input;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod observer;
