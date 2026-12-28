@@ -43,7 +43,7 @@ use super::{screen, transport, windows, Frame};
 use crate::backend::AgentBackend;
 use crate::mcp_native::parse_json;
 use crate::native_agent::holds::VoiceFeed;
-use crate::{dev_home, keys, login_env};
+use crate::{dev_home, keys, login_env, proxy};
 use director::{Director, Opening, Rooms};
 use hub::Hub;
 use inbox::{Control as Order, Refused};
@@ -77,6 +77,14 @@ const UNPRICED: &str = "Voice here uses gemini-4-live only. Remove VAYUN_LIVE_MO
 const REFUSED: &str =
     "The voice service refused the session. Check the selected provider key and its access, then try again.";
 const NOT_CONNECTED: &str = "Could not connect to the voice service. Turn voice on again to retry.";
+/// Why a connection did not open, where it tells the person what to do.
+const HELPFUL: [&str; 5] = [
+    REFUSED,
+    proxy::NOT_THROUGH,
+    proxy::UNUSABLE,
+    proxy::NO_TLS_TO_IT,
+    transport::EXPOSED,
+];
 const NO_AUDIO: &str = "Voice is off: the microphone sent no sound.";
 const CUT_OFF: &str = "Voice stopped. Turn it on again.";
 const BAD_AUDIO: &str = "Voice is off: the microphone sent sound that could not be read.";
@@ -189,6 +197,17 @@ fn unreached(fault: ConnFault) -> (Unreached, &'static str) {
     (why, refusal(fault))
 }
 
+/// With a proxy in between, a connection that never opened is about the proxy first.
+fn through_proxy(host: Option<&str>, fault: ConnFault) -> (Unreached, &'static str) {
+    let network = matches!(
+        fault,
+        ConnFault::Transport(TransportFault::Failed | TransportFault::Timeout)
+    );
+    let (why, text) = unreached(fault);
+    let proxy = host.filter(|_| network).and_then(transport::proxy_trouble);
+    (why, proxy.unwrap_or(text))
+}
+
 impl From<Provider> for session::Provider {
     fn from(provider: Provider) -> Self {
         match provider {
@@ -224,6 +243,17 @@ impl Local {
             return None;
         }
         Some((endpoint, credential(lookup(key)?)?))
+    }
+
+    /// Where this voice connects to. Qwen's address is known once it was looked up.
+    fn host(&self) -> Option<String> {
+        let endpoint = match self.provider {
+            Provider::OpenAi => Endpoint::openai(),
+            Provider::Gemini => Endpoint::gemini(),
+            Provider::OpenRouter => Endpoint::openrouter(),
+            Provider::Qwen => self.workspace.get()?.clone(),
+        };
+        Some(endpoint.host().to_owned())
     }
 
     fn account<T>(&self, act: impl FnOnce(&mut Ledger) -> T) -> Option<T> {
@@ -312,7 +342,7 @@ impl Studio for Local {
                 saved(OPENROUTER_KEY_VARIABLE).and_then(credential)
             }),
         };
-        let mut connection = result.map_err(unreached)?;
+        let mut connection = result.map_err(|fault| through_proxy(self.host().as_deref(), fault))?;
         connection.share_idle_screen(shares.idle);
         Ok(connection)
     }

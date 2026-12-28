@@ -653,6 +653,35 @@ fn a_server_that_is_not_there_is_not_called_a_slow_model() {
 }
 
 #[test]
+fn a_hosted_task_goes_through_the_proxy_unread_and_names_it_when_it_fails() {
+    use crate::proxy::{self, tests as pretend};
+    let send = |goal: &str| {
+        let mut planner = Planner::new(&launch("openai"), goal).unwrap();
+        let stop = AtomicBool::new(false);
+        planner.next_with(None, None, &stop, async |client, target, request, stop| {
+            let Destination::Cloud(route) = target else {
+                panic!("expected a hosted model")
+            };
+            let (body, expect) = request.text()?;
+            route
+                .send(client, body, &expect, stop, Some("synthetic-key".into()))
+                .await
+        })
+    };
+    let fake = pretend::Fake::start(false);
+    let here = pretend::pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+    // It hangs up after the first bytes. No provider is reached.
+    assert_eq!(send("inspect made up words").err(), Some(proxy::NOT_THROUGH));
+    let seen = fake.finish();
+    assert_eq!(seen.len(), 1, "sent once");
+    seen[0].holds_only_tls_for("api.openai.com", &["synthetic-key", "made up words", "chosen-model"]);
+    drop(here);
+    // One that cannot be used is said to be that, and nothing goes around it.
+    let _here = pretend::pretend(&[("ALL_PROXY", "socks5://127.0.0.1:9")], Default::default());
+    assert_eq!(send("inspect A").err(), Some(proxy::UNUSABLE));
+}
+
+#[test]
 fn the_persons_own_server_gets_one_request_with_the_key_only_when_there_is_one() {
     let answer = response("custom", r#"{"done":"checked"}"#).to_string();
     for key in [None, Some("synthetic")] {

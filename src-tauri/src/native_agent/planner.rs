@@ -400,9 +400,8 @@ fn client(destination: &Destination) -> Result<Client, &'static str> {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
     ];
-    Client::builder()
+    crate::proxy::honour(Client::builder())
         .resolve_to_addrs("localhost", &addresses)
-        .no_proxy()
         .redirect(redirect::Policy::none())
         .retry(retry::never())
         .connect_timeout(connection_budget(destination))

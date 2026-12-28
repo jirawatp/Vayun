@@ -820,6 +820,27 @@ fn gemini_takes_no_other_providers_switch_and_no_extra_field() {
 }
 
 #[test]
+fn a_voice_that_a_proxy_keeps_from_its_service_says_so_and_a_refused_key_stays_that() {
+    use crate::proxy::tests::pretend;
+    let endpoint = Endpoint::gemini();
+    let told = |fault| through_proxy(Some(endpoint.host()), ConnFault::Transport(fault));
+    assert_eq!(told(TransportFault::Failed), (Unreached::Failed, NOT_CONNECTED));
+    for address in ["http://127.0.0.1:9", "https://127.0.0.1:9", "socks5://127.0.0.1:9"] {
+        let _here = pretend(&[("HTTPS_PROXY", address)], Default::default());
+        for fault in [TransportFault::Failed, TransportFault::Timeout] {
+            let (why, text) = told(fault);
+            assert_eq!(why, Unreached::Failed, "nothing is tried again without the language");
+            assert_ne!(text, NOT_CONNECTED);
+            assert!(text.contains("proxy") && HELPFUL.contains(&text), "the page shows it");
+        }
+        assert_eq!(told(TransportFault::Refused).1, REFUSED);
+        assert_eq!(told(TransportFault::Closed).1, NOT_CONNECTED);
+        let unknown = through_proxy(None, ConnFault::Transport(TransportFault::Failed));
+        assert_eq!(unknown.1, NOT_CONNECTED);
+    }
+}
+
+#[test]
 fn gemini_going_away_is_renewed_between_sentences_on_the_same_provider() {
     let mut rig = gemini_talking();
     rig.serve([json!({"goAway": {"timeLeft": "50s"}})]);

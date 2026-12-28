@@ -8,7 +8,7 @@ use super::mailbox::{Mailbox, Out};
 use super::pictures::{Painter, Subject};
 use super::playback::{Playback, PACKET};
 use super::wire::{Cancels, Tally, Wire};
-use super::{line_of, state, Provider, CAPPED, CUT_OFF, NO_AUDIO, REFUSED};
+use super::{line_of, state, Provider, CAPPED, CUT_OFF, HELPFUL, NO_AUDIO};
 use crate::native_agent::holds::TaskNote;
 use crate::native_voice::bar::Shares;
 use crate::native_voice::desk::{Desk, Over};
@@ -376,9 +376,9 @@ impl<'a, S: Studio> Talk<'a, S> {
             }
             Event::Cut => self.playback.clear(),
             Event::Activity { state, .. } => self.idle = *state == "listening",
-            // The core has one text for both, and only this one says what the person can do.
-            Event::State { reason, .. } if *reason == strings::UNREACHABLE && self.unreached == REFUSED => {
-                REFUSED.clone_into(reason);
+            // The core has one text for all, and only these say what the person can do.
+            Event::State { reason, .. } if *reason == strings::UNREACHABLE && HELPFUL.contains(&self.unreached) => {
+                self.unreached.clone_into(reason);
             }
             _ => {}
         }

@@ -49,6 +49,7 @@ fn pair() -> (WinHttpSocket, TcpStream) {
         port: listener.local_addr().unwrap().port(),
         flags: 0,
         answer: ANSWER,
+        proxy: None,
     };
     let service = thread::spawn(move || upgraded(&listener));
     let key = Credential::new("x".repeat(16)).unwrap();
@@ -57,7 +58,7 @@ fn pair() -> (WinHttpSocket, TcpStream) {
     (socket, service.join().unwrap())
 }
 
-fn wine() -> bool {
+pub(super) fn wine() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     let ntdll = wide("ntdll.dll");
     // SAFETY: both names end with a zero, and the library is in every process.

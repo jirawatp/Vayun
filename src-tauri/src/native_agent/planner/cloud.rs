@@ -238,7 +238,7 @@ impl Route {
         }
         // Never sent twice: a request that failed after it left may still be billed.
         let unreachable = match self.reach {
-            Reach::Secure => failure::NOT_CONNECTED,
+            Reach::Secure => crate::proxy::trouble(&self.url).unwrap_or(failure::NOT_CONNECTED),
             Reach::ThisPc => failure::NOT_RUNNING,
             Reach::Open => failure::NOT_REACHED,
         };

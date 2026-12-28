@@ -118,9 +118,8 @@ async fn request(target: &Target<'_>) -> Result<(), &'static str> {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
         SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
     ];
-    let client = Client::builder()
+    let client = crate::proxy::honour(Client::builder())
         .resolve_to_addrs("localhost", &addresses)
-        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(TIMEOUT)
@@ -140,7 +139,10 @@ async fn request(target: &Target<'_>) -> Result<(), &'static str> {
         value.set_sensitive(true);
         request = request.header(header, value);
     }
-    let mut response = request.send().await.map_err(|_| UNAVAILABLE)?;
+    let mut response = request.send().await.map_err(|error| {
+        let proxy = crate::proxy::trouble(&target.endpoint).filter(|_| error.is_connect());
+        proxy.unwrap_or(UNAVAILABLE)
+    })?;
     if !response.status().is_success() {
         return Err(rejected(response.status().as_u16()));
     }
@@ -209,6 +211,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(local.endpoint.as_str(), "http://127.0.0.1:8100/v1/chat/completions");
+    }
+
+    #[test]
+    fn a_ping_goes_through_the_proxy_unread_and_names_it_when_it_fails() {
+        use crate::proxy::{
+            tests::{pretend, Fake},
+            NOT_THROUGH,
+        };
+        let model = ModelRef::parse("anthropic/chosen-model").unwrap();
+        let target = target(&model, None, Some("synthetic-key"), None).unwrap().unwrap();
+        let fake = Fake::start(false);
+        let _here = pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+        let answer = send(&target);
+        assert_eq!((answer.ok, answer.reason.as_str()), (false, NOT_THROUGH));
+        let seen = fake.finish();
+        assert_eq!(seen.len(), 1, "sent once");
+        seen[0].holds_only_tls_for(
+            "api.anthropic.com",
+            &["synthetic-key", "chosen-model", "Reply with OK."],
+        );
     }
 
     #[test]

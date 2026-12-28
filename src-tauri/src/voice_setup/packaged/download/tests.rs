@@ -316,3 +316,29 @@ fn an_override_that_disappears_during_transfer_blocks_publication() {
     assert!(!partial.join("tokens.txt").exists());
     assert_eq!(temporary_count(&layout), 0);
 }
+
+#[test]
+fn a_download_goes_through_the_proxy_and_names_it_when_it_fails() {
+    use crate::proxy::{
+        tests::{pretend, Fake},
+        NOT_THROUGH, UNUSABLE,
+    };
+    let fetched = || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime
+            .block_on(async { fetch(&client()?, &ASSETS[1], &mut |_| panic!("nothing was sent")).await })
+            .unwrap_err()
+    };
+    let fake = Fake::start(false);
+    let here = pretend(&[("HTTPS_PROXY", &fake.address())], Default::default());
+    assert_eq!(fetched(), NOT_THROUGH);
+    let seen = fake.finish();
+    assert_eq!(seen.len(), 1);
+    seen[0].holds_only_tls_for("github.com", &["sherpa-onnx"]);
+    drop(here);
+    let _here = pretend(&[("HTTPS_PROXY", "socks5://127.0.0.1:9")], Default::default());
+    assert_eq!(fetched(), UNUSABLE);
+}

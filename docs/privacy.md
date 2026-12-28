@@ -343,8 +343,28 @@ cannot work in background windows. This adds no destination, permission, key or 
 shows its name and port. `VAYUN_API_KEY` is optional and goes to that address
 only, over https or to this PC. Vayun refuses to send it over plain http to
 another computer. Without a key such a server can be used, and the question
-says that the request travels without encryption. Redirects and proxies are
-off. A new address, model or key ends a running task and its approval.
+says that the request travels without encryption. Redirects are off. A new address, model or key ends a running task and its approval.
+
+#### A proxy between this PC and a hosted service
+
+If your network uses a proxy, the native Windows build sends its hosted connections through it, as the Python version
+did. That covers task models, realtime voices and models, the transcription of OpenRouter, the Decision Model,
+`--doctor --ping` and the speech download from GitHub.
+
+- **Which proxy.** `HTTPS_PROXY`, else `ALL_PROXY`, in the environment Vayun was started with. If that names no proxy, the
+  address you set by hand under **Settings → Network & internet → Proxy** in Windows. Vayun does not run a setup script
+  (PAC). `NO_PROXY` and the exceptions in Windows name what goes direct.
+- **What it gets.** The name of the service, such as `api.openai.com`, the time and the size of the traffic, and the
+  proxy's own name and password if its address has them. The connection to the service stays encrypted from this PC to
+  the service, so the proxy cannot read your key, your words, sound or pictures.
+- **What never goes there.** Anything for this PC, such as Ollama, and a server that you reach over plain `http://`: a
+  proxy could read all of it.
+- **If it cannot be used,** Vayun connects to nothing hosted and says why. It does not go around the proxy. SOCKS is not
+  supported. Realtime voices and models need a proxy address that starts with `http://`.
+- **Its password** is used for the proxy only. It is in no log, error or report. Vayun does not store it.
+
+Before the first realtime connection through a proxy, Vayun checks once on this PC, with a made-up key, that Windows
+does not show the proxy the key. If it would, that connection is not made.
 
 An approved MCP task takes the model from your settings. The MCP client names
 no provider, model, address or key. Your saved app notes, the app in front and
@@ -666,8 +686,9 @@ In Act up to 40 requests may incur charges. Each includes instructions, the
 model, the goal and up to 12 recent actions with brief results. This can include
 typed text, keys, coordinates, app names, a window number, dimensions and
 foreground status. Captures stay local. This planner receives no image,
-OCR output or accessibility tree. It disables proxies, redirects and
-automatic retries. OpenAI requests set `store` to false. Provider policies
+OCR output or accessibility tree. It disables redirects and automatic
+retries, and goes through [your proxy](#a-proxy-between-this-pc-and-a-hosted-service)
+if one is set. OpenAI requests set `store` to false. Provider policies
 still apply. A list of running app names goes to the provider only after
 its own question. Stopping cancels local work and cannot recall a request that
 has already reached a provider. Only the originating MCP connection gets
@@ -1073,7 +1094,9 @@ passed to this process. Import failures return a generic explanation.
 Settings can request just the local tool status.
 
 Only an explicit `--ping` requests a model response from the configured task
-provider. The Windows request skips proxies, redirects and retries. It never
+provider. The Windows request skips redirects and retries, and goes through
+[your proxy](#a-proxy-between-this-pc-and-a-hosted-service) if one is set. The
+check says where that proxy is set, not its address or password. It never
 uses the Decision Model key. The check does not store keys or response bodies.
 
 Windows speech setup checks the installed speech libraries locally. A build
@@ -1081,6 +1104,7 @@ without `native-runtime` checks the interpreter and package files in
 the checkout's `.venv` instead. Neither starts an interpreter to show status. When the user chooses Download, Windows speech setup fetches the
 existing pinned assets from GitHub over HTTPS. Redirects may go to
 `release-assets.githubusercontent.com` or `objects.githubusercontent.com`.
+[Your proxy](#a-proxy-between-this-pc-and-a-hosted-service) is used if one is set.
 The app checks the size and SHA-256 before extraction. It uses the existing
 `~/.cache/vayun/voice/download.lock` and temporary `fetching-rs-*` folders
 under the same directory. An incomplete model moved aside during repair
@@ -1540,7 +1564,8 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 - **The update check** is off by default. When enabled it sends one GET to
   `https://api.github.com/repos/jirawatp/Vayun/releases/latest` at launch, once a day and when you
   turn the check on. It has the user agent `Vayun-update-check` and nothing else about you. GitHub sees your IP
-  address, as any server you connect to does. Turn it off in Settings → Updates. Vayun installs nothing itself:
+  address, as any server you connect to does. The system's `curl` sends it and follows `HTTPS_PROXY` by itself, but not
+  the proxy set in Windows. Turn it off in Settings → Updates. Vayun installs nothing itself:
   choosing the update opens its `github.com` address in your browser.
 - **Start at login** is in Settings → Appearance and is off by default. Turning it on adds a login item for your
   account only, and turning it off removes it. On Windows the item is the value `Vayun` under
