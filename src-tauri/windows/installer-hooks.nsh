@@ -1,11 +1,56 @@
 ; Hooks into the NSIS installer that Tauri builds (bundle.windows.nsis.installerHooks in tauri.conf.json).
 ;
 ; In-place updates copy new files over the old installation, and neither an in-app update nor a silent install runs the
-; old uninstaller. Earlier versions carried an embedded Python and a C# desktop driver. Remove the files Vayun shipped
-; for them: named files, the interpreter's own programs and libraries, and folders left empty. Never remove
-; bridge\runtime as a tree: a person can have installed PyTorch into it. What stays there is data that no program reads.
+; old uninstaller. Earlier versions carried an embedded Python and a C# desktop driver, so the update removes them:
+; bridge\runtime as a whole, with any package a person added to it, such as PyTorch (docs/privacy.md says so), and
+; everywhere else only files Vayun shipped, by name, and folders left empty.
 ; This runs after the running app was closed. A file still in use stays until the next update. Do not ask for a restart.
+
+!include LogicLib.nsh
+
+; Removes the folder on the stack and everything in it. RMDir /r follows junctions and links and empties the folders they
+; lead to, which can be anywhere on the computer. Here only the link itself goes.
+!macro VAYUN_REMOVE_TREE UN
+Function ${UN}VayunRemoveTree
+  Exch $0 ; The folder.
+  Push $1 ; The search in it.
+  Push $2 ; A name it found.
+  Push $3 ; The folder's attributes: 0x400 is a link, -1 is no such folder.
+  System::Call 'kernel32::GetFileAttributesW(w r0) i .r3'
+  ${If} $3 <> -1
+    IntOp $3 $3 & 0x400
+    ${If} $3 = 0
+      FindFirst $1 $2 "$0\*"
+      ${DoWhile} $2 != ""
+        ${If} $2 != "."
+        ${AndIf} $2 != ".."
+          ${If} ${FileExists} "$0\$2\*.*"
+            Push "$0\$2"
+            Call ${UN}VayunRemoveTree
+          ${Else}
+            Delete "$0\$2"
+            RMDir "$0\$2" ; A link whose folder is gone.
+          ${EndIf}
+        ${EndIf}
+        FindNext $1 $2
+      ${Loop}
+      FindClose $1
+    ${EndIf}
+    RMDir "$0"
+  ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+!macroend
+!insertmacro VAYUN_REMOVE_TREE ""
+!insertmacro VAYUN_REMOVE_TREE "un."
+
 !macro NSIS_HOOK_POSTINSTALL
+  ; The Python runtime with every package in it.
+  Push "$INSTDIR\bridge\runtime"
+  Call VayunRemoveTree
   ; The C# driver and the screen stream helper.
   Delete "$INSTDIR\bridge\windows-driver\os_adapter\windows\.build\computer-use-driver.exe"
   Delete "$INSTDIR\bridge\windows-driver\os_adapter\windows\.build\computer-use-capture.exe"
@@ -19,111 +64,6 @@
   RMDir "$INSTDIR\bridge\windows-driver\os_adapter"
   RMDir "$INSTDIR\bridge\windows-driver"
   RMDir "$INSTDIR\bridge\screen-stream-win"
-  ; The CPython 3.12 programs, their libraries and the standard extension modules. Installed packages are elsewhere.
-  Delete "$INSTDIR\bridge\runtime\python*.exe"
-  Delete "$INSTDIR\bridge\runtime\python3*.dll"
-  Delete "$INSTDIR\bridge\runtime\vcruntime140*.dll"
-  Delete "$INSTDIR\bridge\runtime\DLLs\*.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\*.dll"
-  RMDir "$INSTDIR\bridge\runtime\DLLs"
-  ; pywin32's service host starts Python inside itself. It is the one other program that can.
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\win32\pythonservice.exe"
-  ; Only the retired CPython 3.12 Windows x64 OpenCC 1.4.2 package.
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\DELVEWHEEL"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\INSTALLER"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\METADATA"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\RECORD"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\REQUESTED"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\WHEEL"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\entry_points.txt"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\licenses\AUTHORS"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\licenses\LICENSE"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc-1.4.2.dist-info\top_level.txt"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc.libs\msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\__init__.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\__pycache__\__init__.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\__pycache__\cli.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\cli.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\__init__.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\__pycache__\__init__.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\bin\opencc.exe"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\bin\opencc_dict.exe"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\bin\opencc_phrase_extract.exe"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\lib\cmake\opencc\OpenCCConfig.cmake"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\lib\cmake\opencc\OpenCCConfigVersion.cmake"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\lib\cmake\opencc\OpenCCTargets-release.cmake"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\lib\cmake\opencc\OpenCCTargets.cmake"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\lib\marisa.lib"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\lib\opencc.lib"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\lib\pkgconfig\opencc.pc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\opencc_clib.cp312-win_amd64.pyd"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\CJK_Compatibility_Ideographs.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\HKPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\HKPhrasesRev.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\HKVariants.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\HKVariantsPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\HKVariantsRev.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\HKVariantsRevPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\JPShinjitaiCharacters.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\JPShinjitaiCharactersRev.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\JPShinjitaiPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\STCharacters.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\STPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\STPhrases_GeneratedFromRegionalPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TSCharacters.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TSCharactersExt.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TSPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TWPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TWPhrasesRev.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TWVariants.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TWVariantsPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TWVariantsRev.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\TWVariantsRevPhrases.ocd2"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\hk2s.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\hk2sp.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\hk2t.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\jp2t.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\s2hk.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\s2hkp.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\s2t.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\s2tw.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\s2twp.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\t2hk.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\t2jp.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\t2s.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\t2tw.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\tw2s.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\tw2sp.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\clib\share\opencc\tw2t.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\opencc\py.typed"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__init__.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__main__.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\_info.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\cli.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\display.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\keyword_spotter.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\offline_recognizer.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\online_recognizer.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\utils.py"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\__init__.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\__main__.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\_info.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\cli.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\display.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\keyword_spotter.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\offline_recognizer.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\online_recognizer.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\__pycache__\utils.cpython-312.pyc"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\_sherpa_onnx.cp312-win_amd64.pyd"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-cxx-api.dll"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-c-api.dll"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\onnxruntime.dll"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\backend.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\manifest.json"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-driver.exe"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-child-session.exe"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\computer-use-capture.exe"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources\os_adapter\windows\.build\Interop.NativeUIA.dll"
   ; Vayun's own Python modules, by name. The provider list and two libraries in this folder are current files.
   Delete "$INSTDIR\bridge\openskydive_bridge\__init__.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\__main__.py"
@@ -246,19 +186,6 @@
   Delete "$INSTDIR\bridge\openskydive_bridge\region_guard.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\voice_overlap.py"
   Delete "$INSTDIR\bridge\openskydive_bridge\voice_ledger.py"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_ctypes_test.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testbuffer.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testcapi.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testclinic.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testconsole.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testimportmultiple.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testinternalcapi.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testmultiphase.pyd"
-  Delete "$INSTDIR\bridge\runtime\DLLs\_testsinglephase.pyd"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\numpy\_core\lib\npymath.lib"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\numpy\random\lib\npyrandom.lib"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-c-api.lib"
-  Delete "$INSTDIR\bridge\runtime\Lib\site-packages\sherpa_onnx\lib\sherpa-onnx-cxx-api.lib"
 !macroend
 
 ; Uninstalling removes the webview's own data (EBWebView, about 30 MB in %LOCALAPPDATA%\<bundle id>), which only
@@ -268,11 +195,16 @@
 ; runs the uninstaller without /UPDATE, so EBWebView goes then too; the app keeps nothing in web storage, so only the
 ; webview's cache is lost.
 ;
-; What stays, as docs/privacy.md and docs/local-model.md say: the run logs in %APPDATA%\<bundle id>, what is left of an
-; earlier version's bridge\runtime with the PyTorch a person added to it, and the local model's files in the Hugging
-; Face cache.
+; It also removes bridge\runtime, if files in use kept a part of it through the last update.
+;
+; What stays, as docs/privacy.md and docs/local-model.md say: the run logs in %APPDATA%\<bundle id> and the local
+; model's files in the Hugging Face cache.
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
+    Push "$INSTDIR\bridge\runtime"
+    Call un.VayunRemoveTree
+    RMDir "$INSTDIR\bridge"
+    RMDir "$INSTDIR"
     SetShellVarContext current
     RMDir /r "$LOCALAPPDATA\${BUNDLEID}\EBWebView"
     RMDir "$LOCALAPPDATA\${BUNDLEID}"

@@ -819,20 +819,17 @@ do not ask it again. See [Build the installers](building.md#windows-setup-exe).
 
 Versions before this one carried a Python runtime and a separate C# driver. When a newer version is installed over
 one of them, or updates it, the [installer](../src-tauri/windows/installer-hooks.nsh) removes these in the installation
-folder, by name:
+folder:
 
-- Vayun's own Python files in `bridge\openskydive_bridge`.
-- The four driver programs and two lists in `bridge\windows-driver`, and the helper in `bridge\screen-stream-win`.
-- In `bridge\runtime`, the Python programs and libraries (`python*.exe`, `python3*.dll`, `vcruntime140*.dll`), the
-  extension modules in `DLLs` and pywin32's service program. Without them this folder can no longer run anything.
+- Vayun's own Python files in `bridge\openskydive_bridge`, by name.
+- The four driver programs and two lists in `bridge\windows-driver`, and the helper in `bridge\screen-stream-win`, by
+  name.
+- The whole folder `bridge\runtime`: Python, its packages and **everything you added to it**, such as PyTorch for the
+  [local model](local-model.md#with-the-installed-app). No part of Vayun reads it now. It holds about 400 MB, or several
+  GB with PyTorch. If you want to keep something from it, copy it before you update.
 
-It leaves the rest of `bridge\runtime` (the standard library and installed packages), because you may have installed
-PyTorch there for the [local model](local-model.md#with-the-installed-app). No part of Vayun reads that folder now,
-and uninstalling leaves it too. To remove it, about 400 MB or several GB with PyTorch, run in PowerShell:
-
-```powershell
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Vayun\bridge\runtime"
-```
+For a link in `bridge\runtime` only the link goes, not the folder it leads to. A file that another program has open
+stays until the next update, or until you uninstall Vayun.
 
 An app installed elsewhere has its `bridge` folder there instead. Settings, keys, history and downloaded models are
 not in this folder and stay. The cleanup uses no network connection.
@@ -1149,8 +1146,7 @@ Vayun's own files are in its application data, a folder named `com.jirawatp.vayu
 - **What uninstalling leaves** on Windows: Vayun's own files, listed above, in
   `%APPDATA%\com.jirawatp.vayun` (ticking "Delete the application data" in the uninstaller removes them),
   an older version's driver log and `%USERPROFILE%\.computer-use\runtime` if it was used, your keys in Credential Manager,
-  the files in `%USERPROFILE%\.cache\vayun`, what an older version's Python and any PyTorch you added to it left in
-  `%LOCALAPPDATA%\Vayun\bridge\runtime` ([how to remove it](#windows-upgrades)), and the
+  the files in `%USERPROFILE%\.cache\vayun`, and the
   local model's files in the Hugging Face cache, which other programs share. The webview's own data
   (`EBWebView`, about 30 MB in `%LOCALAPPDATA%\com.jirawatp.vayun`) goes with the app.
 - **Demo recordings** are opt-in developer files. Running the Linux demo with `--record-cassettes`

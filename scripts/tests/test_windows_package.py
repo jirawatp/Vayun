@@ -160,19 +160,7 @@ class WindowsPackage(unittest.TestCase):
             self.assertIs(check["WALKED"], probe.WALKED)
             self.assertIs(check["CALL_TIME_PACKAGES"], probe.CALL_TIME_PACKAGES)
 
-    def test_in_place_updates_remove_only_files_that_vayun_shipped(self) -> None:
-        root = SCRIPTS.parent
-        hooks = (root / "src-tauri/windows/installer-hooks.nsh").read_text(encoding="utf-8")
-        self.assertIn("!macro NSIS_HOOK_POSTINSTALL", hooks)
-        post = hooks.split("!macro NSIS_HOOK_POSTINSTALL", 1)[1].split("!macroend", 1)[0]
-        retired = {"app_link", "remote_control", "remote_state", "mcp_forms", "mcp_plan", "mcp_server", "decision_model"}
-        expected = {rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}.py"' for name in retired | WINDOWS_OMITTED}
-        # The last package with an interpreter held these modules. The bridge of macOS and Linux can change since then.
-        frozen = json.loads((root / "qa/windows-python-modules.json").read_text(encoding="utf-8"))["bundle"]["resources"]
-        modules = {path.rsplit("/", 1)[1] for path in frozen.values() if path}
-        self.assertEqual(len(modules), 98)
-        self.assertFalse(modules & {name + ".py" for name in retired | WINDOWS_OMITTED})
-        expected.update(rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}"' for name in modules)
+    def test_the_lists_of_the_retired_runtime_stay_as_they_were(self) -> None:
         rules = runpy.run_path(str(SCRIPTS / "prune_runtime.py"))
         paths = {"DLLs/" + name for name in rules["WINDOWS_TEST_EXTENSIONS"]}
         paths.update("Lib/site-packages/" + "/".join(parts) for parts in rules["WINDOWS_LINK_LIBRARIES"])
@@ -191,45 +179,55 @@ class WindowsPackage(unittest.TestCase):
             "Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-c-api.lib",
             "Lib/site-packages/sherpa_onnx/lib/sherpa-onnx-cxx-api.lib",
         })
-        expected.update('Delete "$INSTDIR\\bridge\\runtime\\' + path.replace("/", "\\") + '"' for path in paths)
-        wheel = r"$INSTDIR\bridge\runtime\Lib\site-packages\computer_use\_resources"
-        old = ["backend.json", "manifest.json"]
-        old.extend(r"os_adapter\windows\.build" + "\\" + name for name in (
-            "computer-use-driver.exe", "computer-use-capture.exe",
-            "computer-use-child-session.exe", "Interop.NativeUIA.dll"))
-        expected.update('Delete "' + wheel + '\\' + path + '"' for path in old)
-        expected.update('Delete "$INSTDIR\\bridge\\windows-driver\\' + path + '"' for path in old)
-        expected.add(r'Delete "$INSTDIR\bridge\screen-stream-win\vayun-screen-stream.exe"')
-        # The only patterns: compiled copies of the modules, and CPython's own programs and libraries. A person's
-        # packages are in runtime\Lib and runtime\Scripts, where every path is a full name.
-        expected.update(rf'Delete "$INSTDIR\bridge\{pattern}"' for pattern in (
-            r"openskydive_bridge\__pycache__\*.cpython-312.pyc", r"runtime\python*.exe", r"runtime\python3*.dll",
-            r"runtime\vcruntime140*.dll", r"runtime\DLLs\*.pyd", r"runtime\DLLs\*.dll"))
-        self.assertEqual(sum("*" in line for line in expected), 6)
-        # pywin32 came with the runtime, and prune_runtime.py kept this program, which starts Python inside itself.
-        self.assertIn(("win32", "win32api.pyd"), rules["PYWIN32_NEEDED"])
-        self.assertFalse([part for part in rules["PYWIN32_UNUSED"] if part in (("win32",), ("win32", "pythonservice.exe"))])
-        expected.add(r'Delete "$INSTDIR\bridge\runtime\Lib\site-packages\win32\pythonservice.exe"')
         speech = runpy.run_path(str(SCRIPTS / "prepare_windows_speech.py"))
         self.assertEqual(len(speech["RETIRED"]), 20)
         self.assertFalse(set(speech["RETIRED"]) & set(speech["RETAINED"]))
-        expected.update('Delete "$INSTDIR\\bridge\\runtime\\Lib\\site-packages\\sherpa_onnx\\'
-                        + path.replace("/", "\\") + '"' for path in (*speech["RETIRED"], *speech["RETAINED"]))
         self.assertEqual(len(speech["OPENCC"]), 67)
         for path, fingerprint in speech["OPENCC"].items():
             self.assertRegex(path, r"^(opencc|opencc\.libs|opencc-1\.4\.2\.dist-info)/[A-Za-z0-9_./-]+$")
             self.assertNotIn("..", path)
             self.assertRegex(fingerprint, r"^[0-9a-f]{64}$")
-            expected.add('Delete "$INSTDIR\\bridge\\runtime\\Lib\\site-packages\\' + path.replace("/", "\\") + '"')
+
+    def test_an_update_removes_the_python_runtime_and_elsewhere_only_files_that_vayun_shipped(self) -> None:
+        root = SCRIPTS.parent
+        hooks = (root / "src-tauri/windows/installer-hooks.nsh").read_text(encoding="utf-8")
+        self.assertIn("!macro NSIS_HOOK_POSTINSTALL", hooks)
+        post = hooks.split("!macro NSIS_HOOK_POSTINSTALL", 1)[1].split("!macroend", 1)[0]
+        retired = {"app_link", "remote_control", "remote_state", "mcp_forms", "mcp_plan", "mcp_server", "decision_model"}
+        expected = {rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}.py"' for name in retired | WINDOWS_OMITTED}
+        # The last package with an interpreter held these modules. The bridge of macOS and Linux can change since then.
+        frozen = json.loads((root / "qa/windows-python-modules.json").read_text(encoding="utf-8"))["bundle"]["resources"]
+        modules = {path.rsplit("/", 1)[1] for path in frozen.values() if path}
+        self.assertEqual(len(modules), 98)
+        self.assertFalse(modules & {name + ".py" for name in retired | WINDOWS_OMITTED})
+        expected.update(rf'Delete "$INSTDIR\bridge\openskydive_bridge\{name}"' for name in modules)
+        old = ["backend.json", "manifest.json"]
+        old.extend(r"os_adapter\windows\.build" + "\\" + name for name in (
+            "computer-use-driver.exe", "computer-use-capture.exe",
+            "computer-use-child-session.exe", "Interop.NativeUIA.dll"))
+        expected.update('Delete "$INSTDIR\\bridge\\windows-driver\\' + path + '"' for path in old)
+        expected.add(r'Delete "$INSTDIR\bridge\screen-stream-win\vayun-screen-stream.exe"')
+        # The only pattern: compiled copies of the modules.
+        expected.add(r'Delete "$INSTDIR\bridge\openskydive_bridge\__pycache__\*.cpython-312.pyc"')
+        self.assertEqual(sum("*" in line for line in expected), 1)
         steps = [line.strip() for line in post.splitlines() if line.strip() and not line.strip().startswith(";")]
         self.assertEqual({line for line in steps if line.startswith("Delete")}, expected)
-        # Folders go only when they are empty. Nothing waits for a restart and nothing else happens here.
+        # One folder goes with everything in it. The others go only when they are empty. Nothing waits for a restart and
+        # nothing else happens here.
         folders = (r"windows-driver\os_adapter\windows\.build", r"windows-driver\os_adapter\windows",
-                   r"windows-driver\os_adapter", "windows-driver", "screen-stream-win", r"runtime\DLLs",
-                   r"openskydive_bridge\__pycache__")
+                   r"windows-driver\os_adapter", "windows-driver", "screen-stream-win", r"openskydive_bridge\__pycache__")
+        runtime = [r'Push "$INSTDIR\bridge\runtime"', "Call VayunRemoveTree"]
         self.assertEqual([line for line in steps if not line.startswith("Delete")],
-                         [rf'RMDir "$INSTDIR\bridge\{folder}"' for folder in folders])
-        self.assertEqual(len(steps), len(expected) + len(folders))
+                         runtime + [rf'RMDir "$INSTDIR\bridge\{folder}"' for folder in folders])
+        self.assertEqual(len(steps), len(expected) + len(folders) + len(runtime))
+        # RMDir /r follows links out of the folder, so it serves only for the webview's own data.
+        code = [line.split(";")[0] for line in hooks.splitlines()]
+        self.assertEqual([line.strip() for line in code if "/r" in line.lower().split()],
+                         [r'RMDir /r "$LOCALAPPDATA\${BUNDLEID}\EBWebView"'])
+        self.assertIn(r"kernel32::GetFileAttributesW(w r0) i .r3", hooks)
+        uninstall = hooks.split("!macro NSIS_HOOK_POSTUNINSTALL", 1)[1].split("!macroend", 1)[0]
+        self.assertIn("\n    ".join(('  ${If} $UpdateMode <> 1', runtime[0], "Call un.VayunRemoveTree",
+                                     r'RMDir "$INSTDIR\bridge"', 'RMDir "$INSTDIR"')), uninstall)
         for name in retired:
             self.assertFalse((root / "bridge/openskydive_bridge" / (name + ".py")).exists())
         # No file of the new package is among them.

@@ -145,15 +145,8 @@ reads the same 11 pinned files. It wants regular files on a fixed disk, not link
 [above](#read-only-search-in-the-native-windows-build). How long it takes on a real machine has not been measured.
 
 If you added PyTorch to an earlier version of the installed app (into `%LOCALAPPDATA%\Vayun\bridge\runtime`), an
-update keeps those packages but removes the Python that ran them, so nothing uses them any more. They were about 4.3 GB.
-Remove them, with what is left of that Python, in PowerShell:
-
-```powershell
-Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Vayun\bridge\runtime"
-```
-
-An app installed elsewhere with `/D=` has its `bridge` folder there instead. The model's files from step 2 stay in the
-Hugging Face cache, and the Rust search can use them.
+update removes it together with that Python, because nothing uses them any more. They were about 4.3 GB. The model's
+files from step 2 stay in the Hugging Face cache, and the Rust search can use them.
 
 The Windows numbers in [Benchmarks](benchmarks.md) are from an app of December 2026 that still had Python, with
 `torch==2.11.0+cu128`, `torchvision==0.26.0+cu128`, `transformers==5.27.1` and `safetensors==0.8.0` added, on Windows
