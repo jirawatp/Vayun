@@ -17,6 +17,7 @@
 //! | `session`   | operations: who may do what, in which order             |
 //! | `directory` | which windows exist, and proof that one is still itself |
 //! | `screen`    | the desktop: unlocked, awake, layout, right to input    |
+//! | `rights`    | whether another program has more rights than this one   |
 //! | `capture`   | pictures of one window                                  |
 //! | `input`     | the desktop's cursor and keyboard                       |
 //! | `directed`  | messages to one covered window                          |
@@ -37,6 +38,8 @@ mod observer;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod process;
 mod request;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod rights;
 mod screen;
 mod serve;
 mod session;
@@ -59,6 +62,9 @@ pub(crate) fn input_context_for_test(target: &serde_json::Value, primitive: &str
     };
     directory::context::input_context(&binding, "context:1", primitive, click)
 }
+
+#[cfg(test)]
+pub(crate) use directed::tests::reply as gesture_reply_for_test;
 
 /// What `hello` promises. The client refuses a driver that lacks a name it
 /// needs. A part adds its own when it can keep the promise.

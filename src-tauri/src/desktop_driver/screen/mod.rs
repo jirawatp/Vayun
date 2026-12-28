@@ -22,7 +22,6 @@ pub(crate) struct Rect {
     pub(crate) bottom: i32,
 }
 
-#[allow(dead_code, reason = "used by the capture and input parts")]
 impl Rect {
     pub(crate) fn contains(&self, [x, y]: [i32; 2]) -> bool {
         (self.left..self.right).contains(&x) && (self.top..self.bottom).contains(&y)
@@ -84,14 +83,12 @@ pub(crate) trait Desktop {
     fn interactive(&self) -> bool;
     /// The lid is closed and the display is off. Unknown is `false`.
     fn asleep(&self) -> bool;
-    #[allow(dead_code, reason = "used by the capture and input parts")]
     fn layout(&self) -> Result<Layout>;
     /// Waits for other drivers until the request stops.
     fn lease(&self, request: &Request) -> Result<Box<dyn Lease>>;
 }
 
 /// Call before and after a capture, and directly before input.
-#[allow(dead_code, reason = "used by the capture and input parts")]
 pub(crate) fn require_interactive(desktop: &dyn Desktop, request: &Request) -> Result<()> {
     request.check()?;
     match desktop.interactive() {
@@ -104,7 +101,6 @@ pub(crate) fn require_interactive(desktop: &dyn Desktop, request: &Request) -> R
 }
 
 /// Call directly before input, in addition to `require_interactive`.
-#[allow(dead_code, reason = "used by the input parts")]
 pub(crate) fn require_awake(desktop: &dyn Desktop) -> Result<()> {
     match desktop.asleep() {
         false => Ok(()),

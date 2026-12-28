@@ -122,7 +122,6 @@ impl Request {
         }
     }
 
-    #[allow(dead_code, reason = "route limits of the capture and input parts")]
     pub(crate) fn within(&self, time: Duration) -> Self {
         self.until(self.now() + time)
     }
@@ -144,7 +143,6 @@ impl Request {
     /// Call directly before each call that can reach another program. From
     /// here a failure says "possible" even if the call then sends nothing.
     /// Releases must not use it: they run after cancel and deadline too.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn sending(&self) -> Result<()> {
         self.check()?;
         self.raise(Effect::Possible);
@@ -152,7 +150,6 @@ impl Request {
     }
 
     /// Windows accepted at least one event.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn accepted(&self) {
         self.raise(Effect::Partial);
     }
@@ -179,13 +176,11 @@ impl LastInput {
     const SETTLE: Duration = Duration::from_millis(500);
 
     /// Call after every accepted event, releases and pointer moves included.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn note(&self, request: &Request) {
         self.set(request.now());
     }
 
     /// For a release that runs without a request, such as a drop guard.
-    #[allow(dead_code, reason = "used by the input parts")]
     pub(crate) fn note_now(&self) {
         self.set(Instant::now());
     }
