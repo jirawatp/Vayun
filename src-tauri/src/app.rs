@@ -1369,13 +1369,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
         core.history.restrict();
     }
     #[cfg(all(windows, feature = "native-runtime"))]
-    if before.voice_source != settings.voice_source
-        || before.language != settings.language
-        || before.private_mode != settings.private_mode
-        || before.voice_approvals != settings.voice_approvals
-        || before.voice_pictures != settings.voice_pictures
-        || (before.voice_on != settings.voice_on && settings.voice_on != Some(true))
-    {
+    if scope_epoch::voice_changed(&before, &settings) {
         core.agent.cancel_realtime_voice();
     }
     // Revoke a local plan before a changed provider or scope can use
@@ -1572,6 +1566,10 @@ fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key
         core.agent.cancel_cloud();
     }
     keys::store_key(&SystemVault, &variable, &key)?;
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if scope_epoch::voice_reads(&core.store.load(), &variable) {
+        core.agent.cancel_realtime_voice();
+    }
     core.agent.restart();
     start_bridge(&app);
     Ok(())

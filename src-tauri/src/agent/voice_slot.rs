@@ -150,7 +150,8 @@ impl Agent {
             Some(true) => Floor::Free,
             // A pending switch or the pause words of an earlier task count too.
             None if !self.duplex.requested_or_active() => Floor::Free,
-            // Another program may not end the person's conversation.
+            // A task ends it, also one of an MCP client. Only a Handoff to a
+            // local model waits for the person instead.
             _ => super::silent_handoff(worker).map_or(Floor::End, Floor::Refuse),
         }
     }

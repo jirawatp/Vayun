@@ -179,7 +179,8 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
 - **Voice settings.** A saved voice, microphone, spoken approval or early start
   has no say while no conversation is on. If one is on, a bar task or MCP Drive
   that has a worker ends it first and then runs. An MCP Handoff to a local
-  model is refused until you turn voice off.
+  model is refused until you turn voice off. A new key for the voice in use,
+  another voice source, another reply language and a change to Demo also end it.
 - **Saved mode.** The mode of the request counts, not the saved one.
 - **Private mode.** Act, Guide and Dry run keep to the picked app. Without
   pictures Act and Guide share captions of that app only. The next request can
