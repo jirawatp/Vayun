@@ -59,6 +59,7 @@ function Get-VayunNativeLibraryNotices([string]$Root, $Assets, $Crates, $Adapted
         'GUI-Actor' = @('MIT', 'https://github.com/microsoft/GUI-Actor')
         'OpenCC 1.4.2 conversion data' = @('Apache-2.0', 'https://github.com/BYVoid/OpenCC')
         'Unicode Character Database 15.0.0' = @('Unicode-3.0', 'https://www.unicode.org/Public/15.0.0/ucd/')
+        'openJiuwen computer-use Windows driver' = @('Apache-2.0', 'https://github.com/openJiuwen-ai/computer-use')
     }
     foreach ($Name in $Required.Keys) {
         $Items = @($Adapted | Where-Object { $_['name'] -ceq $Name })

@@ -20,6 +20,11 @@ pub mod brain;
 #[cfg(windows)]
 mod bridge_job;
 mod decision;
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+mod desktop_driver;
+/// The driver and stream modes of the same program. See `src/main.rs`.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub use desktop_driver::run as run_desktop_driver;
 pub mod dev_home;
 pub mod doctor;
 pub mod esc_esc;

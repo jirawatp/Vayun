@@ -34,5 +34,33 @@
     "copyright": "Copyright © 1991-2023 Unicode, Inc.",
     "files": ["native/speech/unicode/tables.rs"],
     "what": "Vayun extracts compatibility decomposition, combining classes, canonical compositions and full case folding for voice comparisons from CPython 3.12 Unicode queries."
+  },
+  {
+    "name": "openJiuwen computer-use Windows driver",
+    "source": "https://github.com/openJiuwen-ai/computer-use",
+    "license": "Apache-2.0",
+    "copyright": "Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.",
+    "files": [
+      "src-tauri/src/desktop_driver/capture/registry.rs",
+      "src-tauri/src/desktop_driver/directory/binding.rs",
+      "src-tauri/src/desktop_driver/directory/context.rs",
+      "src-tauri/src/desktop_driver/directory/events.rs",
+      "src-tauri/src/desktop_driver/directory/identity.rs",
+      "src-tauri/src/desktop_driver/directory/mod.rs",
+      "src-tauri/src/desktop_driver/directory/names.rs",
+      "src-tauri/src/desktop_driver/directory/system.rs",
+      "src-tauri/src/desktop_driver/directory/tests.rs",
+      "src-tauri/src/desktop_driver/directory/win32.rs",
+      "src-tauri/src/desktop_driver/observer.rs",
+      "src-tauri/src/desktop_driver/process.rs",
+      "src-tauri/src/desktop_driver/request.rs",
+      "src-tauri/src/desktop_driver/screen/mod.rs",
+      "src-tauri/src/desktop_driver/screen/win32.rs",
+      "src-tauri/src/desktop_driver/serve.rs",
+      "src-tauri/src/desktop_driver/session.rs",
+      "src-tauri/src/desktop_driver/session/tests.rs",
+      "src-tauri/src/desktop_driver/wire.rs"
+    ],
+    "what": "window reading, capture and checked input, ported from the C# driver (os_adapter/windows) with Vayun's changes"
   }
 ]

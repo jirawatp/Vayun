@@ -136,7 +136,8 @@ pub(super) struct Foreground {
     pub(super) title: String,
 }
 
-fn process_name(pid: u32) -> Result<String> {
+/// The driver uses the same rule: both sides compare this name.
+pub(crate) fn process_name(pid: u32) -> Result<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: query-only process handle, closed on all paths. The UTF-16

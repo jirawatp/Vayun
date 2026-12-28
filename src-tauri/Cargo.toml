@@ -29,7 +29,23 @@ mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.
 native-drive = []
 # Isolated Windows candidate. Keep the normal installer until all routes qualify.
-native-runtime = ["native-drive", "dep:vayun-realtime", "windows-sys/Win32_Networking_WinHttp"]
+native-runtime = [
+    "native-drive",
+    "dep:vayun-realtime",
+    "windows-sys/Win32_Networking_WinHttp",
+    # The computer-use driver (src/desktop_driver). Bindings only, no new crate.
+    "windows-sys/Win32_Globalization",
+    "windows-sys/Win32_Graphics_Dwm",
+    "windows-sys/Win32_Graphics_Gdi",
+    "windows-sys/Win32_Security_Authorization",
+    "windows-sys/Win32_System_Console",
+    "windows-sys/Win32_System_Diagnostics_ToolHelp",
+    "windows-sys/Win32_System_Power",
+    "windows-sys/Win32_System_RemoteDesktop",
+    "windows-sys/Win32_System_StationsAndDesktops",
+    "windows-sys/Win32_UI_Accessibility",
+    "windows-sys/Win32_UI_HiDpi",
+]
 # Optional unit-test partitions for low-memory Windows builders. Run both.
 # Neither feature alone affects production. With neither or both set, run all tests.
 qa-agent = []
