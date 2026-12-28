@@ -16,6 +16,8 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
 // worker. A change followed by a quick switch back still expires the claim.
 pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
     before.model != after.model || before.private_mode != after.private_mode
+        // The consent named this server. A new address is a new recipient, and gets no key by an old approval.
+        || (after.model.provider == "custom" && before.custom_address != after.custom_address)
         || before.shared_app() != after.shared_app()
         || before.background_input != after.background_input || before.language != after.language
         || before.brain() != after.brain() || before.early_start != after.early_start
@@ -215,6 +217,19 @@ mod tests {
             assert!(!scope.admit(queued, || panic!("stale request")));
             assert!(scope.admit(scope.revision(), || {}));
         }
+    }
+
+    #[test]
+    fn a_new_address_revokes_a_plan_for_the_persons_own_server_only() {
+        let at = |model: &str, address: &str| Settings {
+            model: crate::model_ref::ModelRef::parse(model).unwrap(),
+            custom_address: Some(address.into()),
+            ..Settings::default()
+        };
+        let [first, second] = ["https://one.example.test/v1", "https://two.example.test/v1"];
+        assert!(planner_changed(&at("custom/m", first), &at("custom/m", second)));
+        assert!(!planner_changed(&at("custom/m", first), &at("custom/m", first)));
+        assert!(!planner_changed(&at("openai/m", first), &at("openai/m", second)));
     }
 
     #[test]

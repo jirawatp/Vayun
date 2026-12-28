@@ -139,7 +139,7 @@ impl Planner {
         if interrupted(owner) || now < until {
             return Err(STOPPED);
         }
-        if now >= self.deadline {
+        if self.clock.left(now).is_zero() {
             return Err(LIMIT);
         }
         let pending = self.conversation.history.back().ok_or(READ_FIRST)?;
@@ -199,7 +199,7 @@ impl Planner {
         if interrupted(cancelled) {
             return Err(STOPPED);
         }
-        if Instant::now() >= self.deadline {
+        if self.clock.left(Instant::now()).is_zero() {
             return Err(LIMIT);
         }
         pending["feedback"] = json!(if first {
@@ -212,7 +212,7 @@ impl Planner {
                 let until = Instant::now() + duration;
                 // Reserve the wait, its local check, a separate final image and
                 // one model response. A pause replaces this pending read.
-                if until >= self.deadline || remaining < 4 {
+                if until >= self.clock.deadline || remaining < 4 {
                     return Err(LIMIT);
                 }
                 let read = Turn::Action(pending["action"].clone());

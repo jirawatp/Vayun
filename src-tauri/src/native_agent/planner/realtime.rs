@@ -1,41 +1,62 @@
-//! One approved, text-only Qwen proposal. Open a fresh session for each
-//! turn so the server sees at most the history described on the card.
-//! It cannot acquire a microphone, image lease, tools or a desktop driver.
-use super::{
-    cloud, interrupted, proposal, Duration, Instant, Invocation, Request, Turn, INVALID, LIMIT, STOPPED, UNAVAILABLE,
-};
+//! One approved, text-only proposal of Qwen Omni or Gemini Live. Open a fresh
+//! session for each turn so the server sees at most the history described on the
+//! card. It cannot acquire a microphone, image lease, tools or a desktop driver.
+mod gemini;
+
+use super::{cloud, interrupted, Duration, Instant, Invocation, Request, Turn, INVALID, STOPPED, UNAVAILABLE};
+use crate::realtime::voice::gemini as live;
 use crate::realtime::{
     brain::{Provider, Region, QWEN_MODEL},
     connection::{BrainConnection, Cancel, Credential, Endpoint, Options, Transport, TransportFault},
     wire::Budget,
 };
-use crate::{brain, keys, login_env, native_agent::reply, realtime_transport};
+use crate::{
+    brain::{self, Brain},
+    keys, login_env,
+    native_agent::hosted,
+    realtime_transport,
+};
 use std::sync::{atomic::AtomicBool, Mutex};
 
 const CONFIGURE: &str = "Check the Qwen Omni key, region and workspace in the shell.";
+const NO_KEY: &str = "Streaming needs a Gemini API key. Add it in Settings → Models, or pick another mode there.";
+/// Another model has no known price, so its spending could not be held to the cap. The voice route refuses it too.
+const UNPRICED: &str = "Only gemini-4-live can be used here. Remove VAYUN_LIVE_MODEL from your shell.";
+/// One message of the socket, which carries a reply in pieces.
+const MAX_FRAME: usize = 64 * 1024;
 const CAPPED: &str = "The realtime task model has reached its spending limit.";
 
 // This worker has no Python bridge. Keep the cap for the whole native app,
 // independent of task replacement. Do not queue behind another paid request.
 static ACCOUNT: Mutex<Option<Budget>> = Mutex::new(None);
 
-pub(super) fn selected(launch: &Invocation) -> bool {
-    let [(p, provider), (m, model)] = launch.env.as_slice() else {
-        return false;
+/// Who gets the requests, for the question. The ids of Settings name a model, not a company.
+pub(super) fn name(brain: Brain) -> String {
+    let at = match brain {
+        Brain::QwenOmni => "",
+        Brain::GeminiLive => " at Google",
     };
-    launch.program.as_os_str().is_empty()
-        && launch.args.get(1).is_some_and(|flag| flag == "--realtime-bar")
-        && reply::language(launch).is_some()
-        && p == "VAYUN_PROVIDER"
-        && provider == brain::Brain::QwenOmni.id()
-        && m == "VAYUN_MODEL"
-        && model == QWEN_MODEL
+    format!("{}/{}{at}", brain.id(), hosted::brain_model(brain))
+}
+
+pub(super) fn selected(launch: &Invocation) -> Option<Brain> {
+    let [(p, provider), (m, name)] = launch.env.as_slice() else {
+        return None;
+    };
+    if hosted::worker(launch)?.origin != hosted::Origin::Realtime || p != "VAYUN_PROVIDER" || m != "VAYUN_MODEL" {
+        return None;
+    }
+    [Brain::QwenOmni, Brain::GeminiLive]
+        .into_iter()
+        .find(|brain| provider == brain.id() && name == hosted::brain_model(*brain))
 }
 
 #[derive(Clone, Copy)]
 struct Window<'a> {
     stop: &'a AtomicBool,
     until: Instant,
+    /// What a request that ran out of time ends with.
+    late: &'static str,
 }
 
 impl Window<'_> {
@@ -43,7 +64,7 @@ impl Window<'_> {
         if interrupted(self.stop) {
             Err(STOPPED)
         } else if Instant::now() >= self.until {
-            Err(LIMIT)
+            Err(self.late)
         } else {
             Ok(())
         }
@@ -74,10 +95,17 @@ impl<T: Transport> Transport for Bound<'_, T> {
     }
 }
 
-pub(super) fn ask(body: Request, stop: &AtomicBool, timeout: Duration) -> Result<Turn, &'static str> {
+pub(super) fn ask(
+    brain: Brain,
+    body: Request,
+    stop: &AtomicBool,
+    timeout: Duration,
+    late: &'static str,
+) -> Result<Turn, &'static str> {
     let window = Window {
         stop,
         until: Instant::now() + timeout,
+        late,
     };
     window.check()?;
     let lookup = |name: &str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
@@ -85,6 +113,16 @@ pub(super) fn ask(body: Request, stop: &AtomicBool, timeout: Duration) -> Result
     let budget = guard.get_or_insert_with(|| Budget::new(brain::cap(&lookup)));
     if budget.exhausted() {
         return Err(CAPPED);
+    }
+    if brain == Brain::GeminiLive {
+        // Only ever a reason to refuse. It picks no model, address or key.
+        live::model(login_env::lookup(live::MODEL_VARIABLE).as_deref()).ok_or(UNPRICED)?;
+        let key = lookup(live::KEY_VARIABLE).and_then(|key| Credential::new(key.trim().into()));
+        let key = key.ok_or(NO_KEY)?;
+        window.check()?;
+        let socket = realtime_transport::connect(&Endpoint::gemini(), &key, window.until, &|| interrupted(stop));
+        window.check()?;
+        return gemini::exchange(body, window, socket.map_err(|_| UNAVAILABLE)?, budget, key.secret());
     }
     let [key_var, region_var, workspace_var] = brain::NEEDS;
     let region = lookup(region_var).as_deref().and_then(Region::parse).ok_or(CONFIGURE)?;
@@ -114,17 +152,18 @@ fn exchange(
         return Err(CAPPED);
     }
     window.check()?;
-    let Request::Json(body) = body else {
-        return Err(INVALID);
-    };
+    let (body, expect) = body.text()?;
     let messages = &body["messages"];
     let instructions = messages[0]["content"].as_str().ok_or(INVALID)?;
     let text = messages[1]["content"].as_str().ok_or(INVALID)?;
-    if body["model"] != QWEN_MODEL || instructions.contains(protected) || text.contains(protected) {
+    if body["model"] != QWEN_MODEL {
         return Err(INVALID);
     }
+    if instructions.contains(protected) || text.contains(protected) {
+        return Err(cloud::KEY_IN_TASK);
+    }
     let mut options = Options::new(Cancel::default());
-    options.limits.max_frame = super::MAX_BODY;
+    options.limits.max_frame = MAX_FRAME;
     options.limits.poll = Duration::from_millis(100);
     let mut link = BrainConnection::open(
         Bound(window, socket),
@@ -143,7 +182,7 @@ fn exchange(
     }
     // Run the exact same parser and secret checks as hosted chat. The
     // planner still verifies read-before-input and the engine gates actions.
-    cloud::protected_turn(proposal(&reply.text).ok_or(INVALID)?, protected)
+    cloud::protected_turn(&reply.text, Some(protected), &expect)
 }
 
 #[cfg(test)]
@@ -200,6 +239,7 @@ mod tests {
         let window = Window {
             stop: &stop,
             until: Instant::now() + Duration::from_secs(5),
+            late: "late",
         };
         let region = Region::ApSoutheast1;
         let socket = Fake {

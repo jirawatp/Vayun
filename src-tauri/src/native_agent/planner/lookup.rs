@@ -17,7 +17,7 @@ impl Planner {
             && self.visual
             && !self.background
             && !self.dry
-            && !self.local_guide
+            && !self.guide
             && self.batch.is_none()
             && matches!(self.destination, Destination::Local(_))
             && self.conversation.history.is_empty()

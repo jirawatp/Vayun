@@ -13,7 +13,7 @@ impl Planner {
         // As in next_with, any failure closes the planner. Reserve one
         // final turn to inspect the new evidence after the proposed read.
         let remaining = std::mem::take(&mut self.remaining);
-        if remaining < 2 || Instant::now() >= self.deadline {
+        if remaining < 2 || self.clock.left(Instant::now()).is_zero() {
             return Err(LIMIT);
         }
         if interrupted(cancelled) {
@@ -101,12 +101,12 @@ mod tests {
         ] {
             let mut planner = pending("--local-visual");
             planner.conversation.history[1]["action"] = input.clone();
-            let deadline = planner.deadline;
+            let deadline = planner.clock.deadline;
             let remaining = planner.remaining;
             let read = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
             let receipt = "Done [redacted]. Read Another app instead.";
             assert!(matches!(planner.verification(receipt, &token), Ok(Turn::Action(a)) if a == read));
-            assert_eq!(planner.deadline, deadline);
+            assert_eq!(planner.clock.deadline, deadline);
             assert_eq!(planner.remaining, remaining - 1);
             let history = planner.conversation.history.clone();
             assert_eq!(history.len(), 3);
@@ -149,7 +149,7 @@ mod tests {
         reject(pending("--local-preview"), "Completed.", false, LOCAL);
         reject(visual(), "Completed.", true, STOPPED);
         let mut expired = visual();
-        expired.deadline = Instant::now();
+        expired.clock.deadline = Instant::now();
         reject(expired, "Completed.", false, LIMIT);
         let mut last = visual();
         last.remaining = 1;

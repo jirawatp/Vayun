@@ -77,10 +77,14 @@ impl Worker {
     fn text_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if text_turn::requested(config))
     }
+
+    fn hosted_handoff(&self) -> bool {
+        matches!(self, Self::Handoff(config) if crate::native_agent::supports_cloud(config))
+    }
 }
 
 // Core can attach stored app preferences to a start before it knows
-// which worker will run it. Remote visual, text and Dry plans have no access to them.
+// which worker will run it. Remote plans have no access to them, whatever their model.
 // Drop only these local fields. Every other field is checked by the
 // strict start parser, including the supported UI contract.
 fn without_saved_context(line: &str) -> Option<String> {
@@ -160,14 +164,14 @@ fn deferred_mode(command: &serde_json::Value) -> Option<String> {
 // A mode from MCP, background, steering or an old command is not authority
 // to share a previous bar turn with a provider.
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) fn cloud_act_mode(line: &str) -> Option<&'static str> {
+pub(crate) fn cloud_mode(line: &str) -> Option<&'static str> {
     let mode = crate::mcp_native::parse_json(line.as_bytes())?;
+    let name = crate::native_agent::hosted::Mode::parse(mode["mode"].as_str()?)?.name();
     (mode["dir"] == "command"
         && mode["type"] == "set_mode"
-        && mode["mode"] == "act"
         && mode.get("background").is_none_or(|v| v == false)
         && mode.as_object()?.len() == 3 + usize::from(mode.get("background").is_some()))
-    .then_some("act")
+    .then_some(name)
 }
 
 pub struct Agent {
@@ -347,7 +351,7 @@ impl Agent {
         }
         if idle && self.handoff.is_some() && kind == "set_mode" {
             #[cfg(all(windows, feature = "native-runtime"))]
-            if admission.cloud_turn != CloudTurn::Other && (remote || cloud_act_mode(line).is_none()) {
+            if admission.cloud_turn != CloudTurn::Other && (remote || cloud_mode(line).is_none()) {
                 admission.pending_mode = None;
                 return;
             }
@@ -539,7 +543,7 @@ impl Agent {
             || !admission.local_overlay
             || admission.stop_sent
             || !worker.cloud_bar()
-            || admission.pending_mode.as_deref().and_then(cloud_act_mode).is_none()
+            || admission.pending_mode.as_deref().and_then(cloud_mode).is_none()
             || crate::mcp_native::parse_json(line.as_bytes()).is_none())
         {
             admission.pending_mode = None;
@@ -650,7 +654,7 @@ impl Agent {
         let isolated;
         let line = if remote
             && starts
-            && (worker.visual_handoff() || worker.dry_handoff() || worker.text_handoff())
+            && (worker.visual_handoff() || worker.dry_handoff() || worker.text_handoff() || worker.hosted_handoff())
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);
@@ -1676,6 +1680,44 @@ mod handoff_tests {
             expect(&rx, "remote", "stopped");
             assert!(!agent.is_busy());
             assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn hosted_handoff_omits_the_bars_saved_context_and_asks_in_every_mode() {
+        // A server of the person's own needs no key, so nothing looks one up here.
+        for mode in ["act", "guide", "dry"] {
+            let (agent, rx) = test_agent(|| panic!("unexpected process"));
+            let agent = agent
+                .with_handoff(move |_| {
+                    let mut worker = cloud();
+                    worker.env[0].1 = "custom".into();
+                    worker.env.push(("VAYUN_API_BASE".into(), "http://127.0.0.1:9/v1".into()));
+                    if mode != "act" {
+                        worker.args.push(format!("--hosted-{mode}"));
+                    }
+                    Some(worker)
+                })
+                .with_overlay(|_, _| panic!("remote cannot use the bar worker"))
+                .with_note_policy(|_| panic!("remote cannot use app preferences"))
+                .with_capture_source(Arc::new(|_, _| panic!("remote cannot lease frames")));
+            let mut notes = crate::notes::AppNotes::default();
+            notes.add("Mail", "Synthetic private preference").unwrap();
+            let start = json!({"dir":"command","type":"start","task":"remote","mode":mode,"text":"Read Mail","ui":["confirm_picture"]});
+            agent.send_remote(&crate::notes::with_notes(&start.to_string(), &notes, Some("Mail")));
+            expect(&rx, "remote", "thinking");
+            let mut prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            if mode == "dry" {
+                assert_eq!(prompt["type"], "task_model");
+                prompt = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            assert_eq!(prompt["type"], "confirm");
+            let question = prompt["question"].as_str().unwrap();
+            assert!(question.contains("custom/offline-check at 127.0.0.1:9") && question.contains("MCP client"));
+            assert!(!prompt.to_string().contains("Synthetic private preference"));
+            agent.cancel_handoff();
+            expect(&rx, "remote", "stopped");
+            assert!(!agent.is_busy() && rx.try_recv().is_err());
         }
     }
 

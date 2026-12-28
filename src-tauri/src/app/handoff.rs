@@ -122,8 +122,32 @@ fn configured() -> Routing {
             },
             std::env::var_os("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(),
         ),
-        std::env::var_os("VAYUN_NATIVE_CLOUD_HANDOFF").as_deref(),
+        cloud_flag(std::env::var_os("VAYUN_NATIVE_CLOUD_HANDOFF")).as_deref(),
     )
+}
+
+// A hosted task model serves approved MCP tasks in the final Windows build
+// without a switch. "0" turns it off there, and any other value but "1" does too.
+fn cloud_flag(value: Option<OsString>) -> Option<OsString> {
+    value.or_else(|| cfg!(all(windows, feature = "native-runtime")).then(|| "1".into()))
+}
+
+fn with_hosted(route: Routing) -> bool {
+    matches!(
+        route,
+        Routing::Cloud | Routing::LocalAndCloud | Routing::LocalPreviewAndCloud
+    )
+}
+
+/// Why an approved request for a hosted model has no worker, instead of a general refusal.
+fn hosted_off(settings: &Settings, route: Routing, command: &Value) -> Option<Invocation> {
+    (cfg!(all(windows, feature = "native-runtime"))
+        && route != Routing::Legacy
+        && !with_hosted(route)
+        && eligible(settings)
+        && hosted::chosen(settings)
+        && command["type"] == "start")
+        .then(|| crate::native_agent::hosted::refuse(crate::native_agent::hosted::Refusal::HandoffOff))
 }
 
 fn supported_profile(settings: &Settings) -> bool {
@@ -441,22 +465,6 @@ fn visual_request(command: &Value, pending_mode: Option<&str>, live_voice: bool)
     pending_mode.is_none() && !live_voice && crate::native_agent::visual_start(command)
 }
 
-// Validate Core's language marker before checking either grammar. A recap
-// requires a fresh foreground Act selection. Agent and the worker still hold
-// the identity and completion evidence, never the page or its settings.
-fn cloud_bar_request(settings: &Settings, command: &Value, pending: Option<&str>) -> bool {
-    let Some(plain) = crate::native_agent::reply::request(settings.language, command) else {
-        return false;
-    };
-    match pending {
-        None => crate::native_agent::visual_start(&plain),
-        #[cfg(all(windows, feature = "native-runtime"))]
-        Some(line) => crate::native_agent::bar_follow_up(&plain, crate::agent::cloud_act_mode(line)),
-        #[cfg(not(all(windows, feature = "native-runtime")))]
-        Some(_) => false,
-    }
-}
-
 // A follow-up has no mode field. Only the immediately preceding set_mode
 // can supply it. Agent also requires the same task and local worker.
 fn local_follow_up(
@@ -574,6 +582,9 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
     }
     let demo = fake || settings.model.is_demo();
     let preview = matches!(route, Routing::LocalPreview | Routing::LocalPreviewAndCloud);
+    if !demo && with_hosted(route) && hosted::chosen(settings) {
+        return hosted::handoff(dir, settings, command);
+    }
     if !demo && (route == Routing::Demo || (command["mode"] != "act" && !preview)) {
         return None;
     }
@@ -594,13 +605,6 @@ fn select(dir: &Path, settings: &Settings, fake: bool, route: Routing, command: 
         && crate::native_agent::supports_local(&launch)
     {
         return Some(launch);
-    }
-    if matches!(
-        route,
-        Routing::Cloud | Routing::LocalAndCloud | Routing::LocalPreviewAndCloud
-    ) {
-        launch.args.push("--cloud-handoff".into());
-        return crate::native_agent::supports_cloud(&launch).then_some(launch);
     }
     None
 }
@@ -925,19 +929,16 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             }
             if native_default {
                 let mode = requested_mode(command, pending_mode)?;
+                // A model that runs elsewhere has the same three modes, and no image route to defer to.
+                #[cfg(all(windows, feature = "native-runtime"))]
+                if settings.brain().is_some() || hosted::chosen(&settings) {
+                    let dir = bridge_dir(overlay.path().resource_dir().ok());
+                    let live = core.agent.duplex.requested_or_active();
+                    let select = if settings.brain().is_some() { realtime_bar::select } else { cloud_bar::select };
+                    return select(&dir, &settings, command, pending_mode, fake, live);
+                }
                 if native_text_mode(&mode, visual_configured) {
                     let dir = bridge_dir(overlay.path().resource_dir().ok());
-                    #[cfg(all(windows, feature = "native-runtime"))]
-                    if settings.brain().is_some() {
-                        return realtime_bar::select(
-                            &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
-                        );
-                    }
-                    if let Some(launch) = cloud_bar::select(
-                        &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
-                    ) {
-                        return Some(launch);
-                    }
                     return native_bar::select(&dir, settings, command, pending_mode, &mode,
                         fake, core.agent.duplex.requested_or_active());
                 }
@@ -1001,20 +1002,22 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                 return Some(launch);
             }
         }
-        let route = if cfg!(all(windows, feature = "native-runtime"))
-            && dry_remote && command["mode"] == "guide" && route == Routing::Local {
-            Routing::LocalPreview
-        } else {
-            route
+        let shown = cfg!(all(windows, feature = "native-runtime")) && dry_remote && command["mode"] == "guide";
+        let route = match route {
+            Routing::Local if shown => Routing::LocalPreview,
+            Routing::LocalAndCloud if shown => Routing::LocalPreviewAndCloud,
+            _ => route,
         };
-        select(&dir, &settings, fake, route, command)
+        select(&dir, &settings, fake, route, command).or_else(|| hosted_off(&settings, route, command))
     })
 }
 
 mod background_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod classic_bar;
+#[cfg(all(windows, feature = "native-runtime"))]
 mod cloud_bar;
+mod hosted;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod realtime_bar;
 mod native_bar;
@@ -1289,8 +1292,11 @@ mod tests {
             "text":"Check Mail","ui":["confirm_picture"]});
         let worker = dry_bar(&settings, &request, None, None, false).unwrap();
         request["notes"] = json!({"Mail":["Use short titles"]});
-        assert_eq!(dry_bar(&settings, &request, None, None, false), Some(worker));
+        assert_eq!(dry_bar(&settings, &request, None, None, false).as_ref(), Some(&worker));
+        // The app in front may only come with the notes. Neither reaches the worker's arguments.
         request["front_app"] = json!("Mail");
+        assert_eq!(dry_bar(&settings, &request, None, None, false), Some(worker));
+        request.as_object_mut().unwrap().remove("notes");
         assert!(dry_bar(&settings, &request, None, None, false).is_none());
     }
 
@@ -1779,9 +1785,12 @@ mod tests {
                 "text":"Read Mail","ui":["confirm_picture"],"notes":{"Mail":["Use short titles"]}});
             let launch = choose(settings.clone(), &msg).unwrap();
             msg["text"] = json!("Read Calendar");
-            assert_eq!(choose(settings.clone(), &msg), Some(launch));
+            assert_eq!(choose(settings.clone(), &msg).as_ref(), Some(&launch));
             msg["front_app"] = json!("Mail");
-            assert!(choose(settings.clone(), &msg).is_none());
+            assert_eq!(choose(settings.clone(), &msg), Some(launch));
+            let mut alone = msg.clone();
+            alone.as_object_mut().unwrap().remove("notes");
+            assert!(choose(settings.clone(), &alone).is_none());
             msg.as_object_mut().unwrap().remove("front_app");
             settings.private_mode = true;
             assert!(choose(settings, &msg).is_none());
@@ -2424,14 +2433,17 @@ mod tests {
         assert!(matches!(with_preview(routing(None), on), Routing::Demo));
         assert!(matches!(with_preview(routing(on), None), Routing::Local));
         let route = with_preview(routing(on), on);
-        for on in [route, with_cloud(route, Some("1".as_ref()))] {
+        for (on, cloud) in [(route, false), (with_cloud(route, Some("1".as_ref())), true)] {
             for mode in ["dry", "guide"] {
                 let mut local = example("ollama/example");
                 let cmd = start(mode);
                 let launch = select(dir, &local, false, on, &cmd).unwrap();
                 assert!(launch.args.iter().any(|s| s == "--local-preview"));
                 assert!(!launch.args.iter().any(|s| s == "--cloud-handoff"));
-                assert!(select(dir, &example("openai/example"), false, on, &cmd).is_none());
+                // A hosted model never gets the local preview worker. Its own needs its own consent.
+                let hosted = select(dir, &example("openai/example"), false, on, &cmd);
+                assert_eq!(hosted.is_some(), cloud);
+                assert!(hosted.is_none_or(|it| it.args[1] == "--cloud-handoff"));
                 local.private_mode = true;
                 assert!(select(dir, &local, false, on, &cmd).is_none());
             }
@@ -2492,7 +2504,14 @@ mod tests {
                 assert!(crate::native_agent::supports_cloud(&launch));
                 assert!(!crate::native_agent::supports_local(&launch));
                 for mode in ["guide", "dry"] {
-                    assert!(select(dir, &s, false, route, &start(mode)).is_none());
+                    let shown = select(dir, &s, false, route, &start(mode)).unwrap();
+                    assert_eq!(shown.args, ["--native-agent", "--cloud-handoff", &format!("--hosted-{mode}")]);
+                    assert_eq!(shown.env, s.model.env());
+                    let unguarded = Settings {
+                        pause_on_input: false,
+                        ..s.clone()
+                    };
+                    assert!(select(dir, &unguarded, false, route, &start(mode)).is_none());
                 }
                 let mut private = s.clone();
                 private.private_mode = true;
@@ -2502,8 +2521,54 @@ mod tests {
             }
         }
         let mut custom = example("custom/offline-check");
+        // A server of the person's own is asked about by its host. It never gets a provider's key.
         custom.custom_address = Some("https://api.openai.com/v1".into());
-        assert!(select(dir, &custom, false, both, &start("act")).is_none());
+        let own = select(dir, &custom, false, both, &start("act")).unwrap();
+        assert_eq!(own.args, ["--native-agent", "--cloud-handoff"]);
+        assert_eq!(own.env[0].1, "custom");
+        assert_eq!(own.env[2], ("VAYUN_API_BASE".into(), "https://api.openai.com/v1".into()));
+        assert!(select(dir, &custom, false, Routing::Local, &start("act")).is_none());
+    }
+
+    #[test]
+    fn hosted_handoff_needs_no_switch_in_the_final_build_and_zero_names_why_it_is_off() {
+        let dir = Path::new("bridge");
+        let final_build = cfg!(all(windows, feature = "native-runtime"));
+        let route = |value: Option<&str>| with_cloud(Routing::Local, cloud_flag(value.map(Into::into)).as_deref());
+        assert!(route(None) == if final_build { Routing::LocalAndCloud } else { Routing::Local });
+        assert!(route(Some("1")) == Routing::LocalAndCloud);
+        let saved = example("anthropic/offline-check");
+        for value in ["0", "", "true"] {
+            let off = route(Some(value));
+            assert!(off == Routing::Local);
+            for mode in ["act", "guide", "dry"] {
+                let request = start(mode);
+                assert!(select(dir, &saved, false, off, &request).is_none());
+                let refusal = hosted_off(&saved, off, &request);
+                assert_eq!(refusal.is_some(), final_build);
+                if let Some(refusal) = refusal {
+                    assert!(refusal.env.is_empty() && !crate::native_agent::supports_cloud(&refusal));
+                    let reason = crate::native_agent::hosted::refused(&refusal).unwrap();
+                    assert!(reason.contains("VAYUN_NATIVE_CLOUD_HANDOFF"));
+                }
+            }
+        }
+        // Another reason for a refusal keeps its own words.
+        for settings in [
+            example("ollama/offline-check"),
+            Settings {
+                private_mode: true,
+                ..saved.clone()
+            },
+            Settings {
+                mcp_enabled: false,
+                ..saved.clone()
+            },
+        ] {
+            assert!(hosted_off(&settings, Routing::Local, &start("act")).is_none());
+        }
+        assert!(hosted_off(&saved, Routing::LocalAndCloud, &start("act")).is_none());
+        assert!(hosted_off(&saved, Routing::Legacy, &start("act")).is_none());
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod desktop;
 mod drive_notice;
 #[cfg(all(windows, test))]
 mod dry_handoff_bench;
+pub(crate) mod hosted;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
@@ -57,18 +58,19 @@ pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
 // Keep hosted recap selection separate from local model privileges (steering,
 // notes, visual previews and retries). The worker verifies the prior turn.
 pub(super) fn hosted_follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
-    if !matches!(launch.args.get(1)?.as_str(), "--cloud-bar" | "--realtime-bar") || !supports_cloud(launch) {
+    if hosted::worker(launch)?.origin == hosted::Origin::Handoff || !supports_cloud(launch) {
         return None;
     }
-    let [(_, provider), (_, model)] = launch.env.as_slice() else {
+    // Checked just now: a provider, a model and, for the person's own server, its address.
+    let [(_, provider), (_, model), ..] = launch.env.as_slice() else {
         return None;
     };
     Some((provider, model))
 }
 
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) fn bar_follow_up(command: &Value, pending_mode: Option<&str>) -> bool {
-    pending_mode == Some("act") && session::valid_recap(command)
+pub(crate) fn bar_follow_up(command: &Value) -> bool {
+    session::valid_recap(command)
 }
 
 pub(crate) fn visual_start(command: &Value) -> bool {
@@ -127,7 +129,7 @@ pub(crate) fn dry_start(command: &Value) -> bool {
     overlay_start(command, "dry")
 }
 
-fn overlay_start(command: &Value, mode: &str) -> bool {
+pub(crate) fn overlay_start(command: &Value, mode: &str) -> bool {
     command["dir"] == "command"
         && command["type"] == "start"
         && command["mode"] == mode

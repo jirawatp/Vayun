@@ -71,7 +71,7 @@ fn visual_planning_names_the_destination_and_limit_before_any_request() {
         let events = Events::default();
         let mut e = engine(launch(provider), &events);
         e.begin(start(), &token());
-        let id = prompt(&events, &[provider, MODEL, "image", "16"]);
+        let id = prompt(&events, &[provider, MODEL, "image", "40"]);
         assert!(e.watching_input(true));
         e.accept(deny(&id), &token());
         assert_eq!(
@@ -88,7 +88,7 @@ fn pause_and_manual_input_invalidate_the_original_visual_question() {
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
         e.begin(start(), &token());
-        let old = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        let old = prompt(&events, &["ollama", MODEL, "image", "40"]);
         if control == "hands_off" {
             e.pause_for_input();
         } else {
@@ -97,7 +97,7 @@ fn pause_and_manual_input_invalidate_the_original_visual_question() {
         assert_eq!(events.take()[0]["type"], "paused");
         assert!(e.task.as_ref().unwrap().waiting.is_none());
         e.accept(json!({"type":"resume","task":"v"}), &token());
-        let fresh = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        let fresh = prompt(&events, &["ollama", MODEL, "image", "40"]);
         assert_ne!(fresh, old);
         // A stale refusal must not settle the new prompt either.
         e.accept(deny(&old), &token());
@@ -120,7 +120,7 @@ fn an_image_read_needs_a_separate_window_prompt_and_cannot_survive_revocation() 
         let events = Events::default();
         let mut e = engine(launch("ollama"), &events);
         e.begin(start(), &token());
-        let initial = prompt(&events, &["ollama", MODEL, "image", "16"]);
+        let initial = prompt(&events, &["ollama", MODEL, "image", "40"]);
 
         // Inject a proposed read without approving the model or running Planner::next.
         let mut task = e.task.take().unwrap();
@@ -269,7 +269,7 @@ fn completed_visual_input_requests_a_new_image_without_dispatch_or_a_model_turn(
         let mut e = engine(launch("ollama"), &events);
         let monitor = input_monitor::Monitor::new(&e.invocation);
         e.begin(start(), &token());
-        let original = prompt(&events, &[MODEL, "16"]);
+        let original = prompt(&events, &[MODEL, "40"]);
         let task = e.task.as_mut().unwrap();
         assert!(matches!(task.waiting.take().unwrap().kind, Approval::Model));
         task.route = Route::Model(Box::new(Planner::fixture_pending_input(&e.invocation)));
@@ -706,7 +706,7 @@ mod waits {
             e.accept(json!({"type":"stop"}), &new);
             assert!(e.plan_timeout().is_some());
             e.advance_plan(if expired {
-                until + Duration::from_secs(241)
+                until + super::super::super::planner::limits::TASK_TIME
             } else {
                 until
             });

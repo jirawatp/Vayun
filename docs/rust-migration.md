@@ -316,18 +316,28 @@ connecting or active sockets, including readers awaiting shutdown, can
 hold a slot. A slow synchronous Windows call may outlive cancellation.
 Each worker checks cancellation again before using a result.
 
-- A fresh typed foreground Act task can use the saved Qwen Omni task model
+- A typed foreground Act, Guide or Dry run task can use the saved Qwen Omni task model
   with pause on input enabled. Leave the visual override unset. No demo,
   voice, early start, background input, Private mode or MCP task
   can select this worker. Only after local approval does the planner resolve
   DashScope credentials and use the workspace in `DASHSCOPE_REGION` and
   `DASHSCOPE_WORKSPACE_ID`. It sends text only and starts a fresh connection
-  for each proposal so the history stays within four recent steps.
+  for each proposal so the history stays within the shared
+  [planner limits](../src-tauri/src/native_agent/planner/limits.rs).
   This uses the ordinary JSON action parser, read checks, input monitor
   and separate per-action approval. There are no provider tools.
-  The app shares one reported-usage budget across Qwen tasks until exit
+  The app shares one reported-usage budget across Qwen and Gemini Live tasks until exit
   (`VAYUN_BRAIN_CAP_USD`, default USD 3). An in-flight reply can overshoot
-  that limit, and an interrupted reply may lack a usage report.
+  that limit, and an interrupted reply may lack a usage report. A Gemini Live reply
+  without a report counts as USD 0.05.
+- **Streaming** takes the same typed requests through [Gemini Live](../src-tauri/src/native_agent/planner/realtime/gemini.rs)
+  when no voice is on. That model replies with speech only. So it returns its JSON as the argument of one declared
+  function, which runs nothing, and speech without that call is refused. This wire has run against prepared
+  messages only, never against Google.
+- `VAYUN_BRAIN=qwen4-local` (`chat_wire.py`) has no Rust route of its own. The app sets that variable itself, from
+  Settings, and never to this value, so only a bridge started by hand can use it. Its job, a model on this PC that sees
+  the window, is that of the [local visual planner](#local-visual-act-on-windows), with Ollama or
+  LM Studio. A custom server on this PC gets the text planner until custom servers can take pictures.
 
 - [Voice](../native/realtime/src/voice.rs) handles
   manual speech turns, 16 to 24 kHz conversion, one optional picture
@@ -624,7 +634,9 @@ active. The caption-only path is limited to Dry run or Guide. The
 opt-in. To submit a completed transcript there, both the selected and
 requested modes must be Act. Each route can handle a follow-up on the
 same task and worker after explicit mode selection. The saved microphone
-setting never changes. With MCP off, an eligible profile can skip the
+setting never changes. The bar's workers for a hosted or custom model take such a
+transcript in Act, Guide and Dry run under the same rules. MCP tasks still need the
+microphone off. With MCP off, an eligible profile can skip the
 Python preload for its own mode.
 
 ### Local Dry run on Windows
@@ -649,7 +661,7 @@ does not establish that the task succeeded.
 
 A correction can interrupt the request before the first step is shown.
 Resuming or revising it requires fresh consent. Only requests issued count
-toward the original limit of 16 calls. See the
+toward the original limit of 40 calls. See the
 [offline comparison](../qa/windows-runtime/dry-plan.md) for the
 isolated session and the checks still needed before installation.
 
@@ -712,10 +724,10 @@ start, Private mode or background input. Leave the Handoff rollback
 switch unset. The option does not require MCP.
 
 Read the [privacy notes](privacy.md#windows-setup-and-local-previews)
-before enabling it. Check for the named local model and the 16-request
+before enabling it. Check for the named local model and the 40-request
 limit in the first prompt. Each approved image request adds one PNG to
 one local request, up to 1,280 pixels per side and 6 MiB encoded.
-The four recent steps keep captions and action data. Immediately after
+The 12 recent steps keep captions and action data. Immediately after
 each successful input Rust proposes another read of the same app.
 The user still decides whether to share a new image. The proposal uses
 one turn of the existing budget but needs no model round trip. A refused,
@@ -731,7 +743,8 @@ direction and page count or both drag endpoints. It presents the exact
 action before dispatch. Text-only and cloud planners reject these gestures.
 The existing driver checks foreground identity, pixels and focus again
 before dispatch. An interruption revokes pending work. The planner
-allows 45 seconds per call within a four-minute budget.
+allows 90 seconds per call within 15 minutes of work. A question that waits
+for you does not use that time.
 
 For a subsequent turn see [local follow-ups](#local-overlay-follow-ups).
 Ineligible profiles and starts with extra context keep their normal
@@ -779,6 +792,21 @@ and loses its timer on interruption. The
 [synthetic comparison](../qa/windows-runtime/bar-plan.md) describes
 the additional prompts and the limits of these measurements.
 
+### First look and a restarted app
+
+The native task planners of the Windows build port `first_look.py` and part of `restart.py`.
+A [matcher](../src-tauri/src/native_agent/planner/first_look.rs) compares the request with the display
+names of running apps, from a short-lived driver session without input that has 5 seconds.
+One named app gives a proposed read before the first model request, through the ordinary approval. It counts
+as one of the task's 40 turns, and as the one read of a Guide. The driver reports other names of an app and its number
+of windows too, but this list has display names only. So a second name of an app is not matched, and an app
+without a window can be proposed. The read then fails as a model's own would. When the local
+[search of a window](#local-visual-act-on-windows) is offered, that comes first and there is no first look.
+
+A native read looks the app up again each time, so a restarted app needs no refresh. A read that finds
+its window gone, after an earlier read worked, tells the model so and lets it ask again.
+Private, Background and Guide tasks end there, as they did.
+
 ### Response language on the Windows bar
 
 Both local experiments accept Automatic or a language selected in Settings.
@@ -786,6 +814,8 @@ The [Core](../src-tauri/src/language.rs) owns the language. A matching
 local request uses a [worker bound to that choice](../src-tauri/src/native_agent/reply.rs).
 The worker checks the tag again before asking to use the model.
 It uses a fixed instruction naming the language for the final answer.
+On Automatic, and for MCP tasks, every planner reads the [script of the request](../src-tauri/src/native_agent/planner/language.rs)
+by the rules of `request_language.py` and picks from the same fixed list.
 Model identifiers, JSON keys, app names, quoted input and recap data remain
 unchanged. The model can still answer incorrectly.
 
@@ -798,21 +828,22 @@ for the isolated session comparison and limitations.
 
 ### App notes on the Windows bar
 
-The local preview and visual Act workers can now use the
+The workers of the bar, with a local, hosted or custom model, use the
 [app notes selector](../src-tauri/src/native_agent/app_notes.rs).
-Core supplies the notes from local storage. The bar cannot supply
-saved preferences or name a foreground app for this purpose. Only
-apps explicitly named in the current request qualify. A prior request,
-summary or image cannot select an app. A revision replaces the old
+Core supplies the notes from local storage and the name of the app that
+was in front. The page cannot supply either. The app in front and
+apps named in the current request qualify. A prior request, summary
+or image cannot select an app. A revision replaces the old
 selection even when the new set is empty.
 
-The Windows path accepts bounded ASCII names with punctuation and spaces,
-and names with supported uncased Unicode letters, marks and numbers
-including Thai and Chinese. It checks the immediate character on each
+The Windows path compares names in any script without regard to case. It
+checks the immediate character on each
 side of the name with Python 3.12 word boundary rules. It does not infer
-word breaks within a sentence or normalize a name. An unsupported case fold,
-foreground override or more than 4,096 bytes of selected JSON makes
-the request ineligible. A new ineligible task keeps its existing route.
+word breaks within a sentence or normalize a name. A letter that only looks
+like an ASCII one, such as a dotless i, does not match it. A damaged entry
+or more than 16 KiB of selected JSON makes the request ineligible. The app in
+front of a Store window has no name here, so its notes need the name in the request.
+A new ineligible task keeps its existing route.
 A live native worker cannot switch to Python to accept a revision.
 
 A nonempty selection requires full-panel review. Rust names the local
@@ -1431,17 +1462,22 @@ No local server or real desktop was exercised in this comparison.
 
 #### Experimental cloud Handoff
 
-An independent `VAYUN_NATIVE_CLOUD_HANDOFF=1` selects the Rust
-[cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) for
-eligible Act tasks with OpenAI, Anthropic, Google, DeepSeek or OpenRouter.
-It works with the main switch unset or set to `1`. The main rollback
+In a `native-runtime` build the Rust
+[cloud transport](../src-tauri/src/native_agent/planner/cloud.rs) serves
+eligible Act, Guide and Dry run tasks with OpenAI, Anthropic, Google, DeepSeek,
+OpenRouter or a custom server. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns it off for
+MCP, and the refusal names that switch. The compatibility build still needs
+the value `1`. It works with the main switch unset or set to `1`. The main rollback
 value `0` disables both previews. The desktop alone can select a hosted
-route. No custom address or API key can enter the invocation. The main
+route. Its address comes from the built-in list or, for a custom server, from
+Settings or `VAYUN_API_BASE`. No API key can enter the invocation. The main
 model name remains configurable and must support the provider's text
 interface and JSON output. See [destinations and data](privacy.md#optional-rust-agent-on-windows).
 
 One worker owns the request, deadline and action history. The budget is
-16 turns, 45 seconds per turn, 240 seconds per plan and 16 KiB per reply.
+40 turns, 90 seconds per turn, 15 minutes of model and driver time per plan and
+4 KiB per answer. A reply with its thinking can have 256 KiB. The numbers in the
+questions come from [one file](../src-tauri/src/native_agent/planner/limits.rs).
 The connection timeout is 3 seconds for loopback and 15 seconds for
 hosted HTTPS, within the same turn. A denial (403) and missing resource
 (404) produce separate fixed messages. Provider error bodies stay out
@@ -1488,8 +1524,8 @@ the switch to return to the standard backend. This is not enabled by an update.
   [local visual Handoff](#local-visual-handoff-on-windows), feedback
   includes only a short caption. The planner cannot infer
   visual targets from that caption alone. It requires an app read before and
-  after input and limits each task to 16 calls, 45 seconds per call and a
-  four-minute planning deadline. Private mode, task policies and voice require
+  after input and limits each task to 40 calls, 90 seconds per call and
+  15 minutes of model and driver time. Private mode, task policies and voice require
   the standard backend. See [privacy](privacy.md#optional-rust-agent-on-windows).
 - The [driver adapter](../src-tauri/src/native_agent/desktop.rs) communicates
   directly with the packaged C# driver over protocol 6. One observation can

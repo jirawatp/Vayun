@@ -169,7 +169,11 @@ mod system {
                 return Err(crate::native_agent::private_drive::REFUSAL);
             }
             check_cancel(cancelled)?;
-            super::super::Driver::application_names(&super::super::verified_driver_path(&self.bridge)?, cancelled)
+            super::super::Driver::running_applications(
+                &super::super::verified_driver_path(&self.bridge)?,
+                crate::running_apps::TIMEOUT,
+                cancelled,
+            )
         }
     }
 

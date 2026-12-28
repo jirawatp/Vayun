@@ -82,7 +82,7 @@ fn hosted_recap_requires_one_completed_turn_and_new_network_consent() {
                 name.as_str(),
                 "network",
                 "previous request and summary",
-                "16 paid requests",
+                "40 paid requests",
                 "typed text",
                 "No screenshots or OCR",
                 "separate approval",
@@ -180,4 +180,45 @@ fn hosted_recap_honours_the_saved_language_and_does_not_grant_steering() {
     let task = e.task.as_ref().unwrap();
     assert!(task.paused && task.waiting.is_none());
     assert!(matches!(&task.route, Route::PlannerConsent(goal, Some(_)) if goal == "What changed?"));
+}
+
+#[test]
+fn a_follow_up_keeps_the_mode_of_the_turn_that_ended() {
+    let token = Arc::new(AtomicBool::new(false));
+    for (name, flag) in [
+        ("guide", native_agent::hosted::GUIDE),
+        ("dry", native_agent::hosted::DRY),
+    ] {
+        for realtime in [false, true] {
+            let events = Events::default();
+            let mut e = worker(realtime, &events);
+            e.invocation.args.push(flag.into());
+            for asked in ["act", "guide", "dry"] {
+                let planner = Planner::new(&e.invocation, REQUEST).unwrap();
+                let mut task = Task::new("bar", name, Route::Model(Box::new(planner)), None);
+                e.done(&mut task, SUMMARY);
+                events.take();
+                let mut mode = mode();
+                mode["mode"] = json!(asked);
+                e.accept(mode, &token);
+                e.accept(follow(), &token);
+                let last = events.take().pop().unwrap();
+                if asked != name {
+                    assert_eq!(last["type"], "failed");
+                    assert!(e.task.is_none() && e.completed.is_none());
+                    continue;
+                }
+                assert_eq!(last["type"], "confirm");
+                let question = last["question"].as_str().unwrap();
+                assert!(question.contains("previous request and summary") && !question.contains("Ready"));
+                assert!(question.contains(if name == "dry" { "one dry run" } else { "16 steps" }));
+                e.accept(
+                    json!({"dir":"command","type":"answer","task":"bar","allow":false,"id":last["id"]}),
+                    &token,
+                );
+                events.take();
+                assert!(e.task.is_none() && e.desktop.is_none());
+            }
+        }
+    }
 }

@@ -107,15 +107,25 @@ window list or identifier goes to the model. The reply cannot trigger
 another capture or an input. A pause discards the selection.
 
 In the native development build, selecting Qwen Omni as the task model
-permits a new typed foreground Act request to use Alibaba Cloud after
-the local approval. WinHTTP connects over TLS directly to
+permits a new typed Act, Guide or Dry run request to use Alibaba Cloud
+after the local approval. WinHTTP connects over TLS directly to
 `wss://<workspace>.<region>.maas.aliyuncs.com/api-ws/v1/realtime`
 for the configured Beijing or Singapore workspace. Vayun resolves
-`DASHSCOPE_API_KEY` for this destination. Up to 16 paid requests may
-include the task, chosen reply language, four recent actions with typed
-text and short window captions. Each uses a separate connection.
-Screenshots, OCR, voice, notes and MCP are excluded. A fresh task
+`DASHSCOPE_API_KEY` for this destination. What each mode sends is the
+same as for a [hosted task model](#hosted-task-models-in-the-native-windows-build).
+Each request uses a separate connection.
+Screenshots, OCR, voice and MCP are excluded. A fresh task
 does not include earlier requests.
+
+With **Streaming** as the task model and no voice on, a typed request in Act, Guide or Dry
+run goes the same way to Google's Gemini Live, after the same approval. WinHTTP
+connects over TLS to the Gemini Live address below. `GEMINI_API_KEY`
+goes in the `x-goog-api-key` header only. Google gets the same text as a hosted task model would, and
+one function through which it returns the answer. Vayun drops what the model says aloud without playing
+or keeping it. Only `gemini-4-live` is used, because its price is known. If
+`VAYUN_LIVE_MODEL` names another model, the task stops before the key is read. Both
+realtime task models count toward one limit for as long as Vayun runs, `VAYUN_BRAIN_CAP_USD` or US$3.
+Private mode uses neither.
 Every desktop read and input still needs separate approval.
 
 On Windows x64 the native OpenAI voice worker connects to
@@ -180,7 +190,7 @@ The transport writes no recordings or task files. Reported usage can
 lag a bill, especially if the connection drops during a reply.
 
 For a fresh Private visual task the local server can receive the exact
-app name from Settings, the goal, four recent actions including typed
+app name from Settings, the goal, up to 12 recent actions including typed
 text and one approved image of that foreground app per request. A
 different app, saved notes, prior tasks, streaming and batches are
 excluded. The task and each read or input need separate approval.
@@ -188,24 +198,67 @@ A change to the sharing scope ends the task. The optional Classic
 bar also excludes saved notes and prior tasks. It uses the same local
 model endpoints and approval requirements as the ordinary bar.
 
-The isolated Windows package also supports fresh, typed foreground Act
-requests using the selected built-in OpenAI, OpenRouter, DeepSeek, Google or
-Anthropic task provider. A local approval names the model before its key is
-read for a request. Up to 16 paid requests can include the task, recent
-actions including typed content, short app captions and the selected reply
-language. These requests exclude screenshots, OCR, previous tasks and saved
-notes. A desktop read or input requires separate approval. The Decision
-Model credential is never a substitute for the task credential. The
-experimental Cloud Handoff switch is independent.
+In the native Windows build, once you approve the model for an Act or Guide
+task, Vayun compares the names of the running apps with the request on this PC.
+If the request names exactly one, Vayun asks to read that app before the first
+model request, with the usual question. The model, the MCP client, the logs and the
+disk get no list of apps. It does not look at titles, and a Dry run and a Private task make no list.
+If an app that the task has read quits or restarts before a later read, the
+model gets a fixed sentence that says so and may ask for a new read.
 
-After a successful foreground Act task in the personal bar, a separate
+### Hosted task models in the native Windows build
+
+With OpenAI, OpenRouter, DeepSeek, Google, Anthropic or a server of your own
+as the task model, a request you type in the bar and an approved MCP task can
+use it in Act, Guide and Dry run. Vayun first asks on this PC. The question
+names the provider and model, how the request travels, and what may be sent:
+
+| Mode | What the approval allows | On the desktop |
+| --- | --- | --- |
+| Act | Up to 40 requests. Each can hold the task, the last 12 actions with typed text and coordinates, and short app captions, at most 16 KiB of history. | Each read and each input has its own approval. |
+| Guide | Up to two requests with the task and one short app caption. | One read, with its own approval. No input. |
+| Dry run | One request with the text of the task. | Nothing is read and nothing is sent. |
+
+No mode sends a screenshot or OCR text. The instructions and the chosen reply
+language go with each request. `VAYUN_MAX_TOKENS` limits a reply, and on
+OpenRouter `VAYUN_REASONING` and `VAYUN_HOSTS` are sent as the effort and the
+hosts to try first. Vayun drops the model's thinking without showing or
+keeping it. It never repeats a request by itself, because the first one may
+have been billed. When a request fails, Vayun shows one of its own sentences,
+never the provider's text. The time a question waits for you does not count
+toward the task's 15 minutes.
+
+With **Dictation** as the voice, words you dictate into the bar and submit are
+the text of such a request, after the same question. This worker gets no audio.
+
+The key is read after you approve and goes only in a header to the provider's
+fixed address below. An answer that contains the key anywhere is dropped, and a
+task that contains it is not sent. A key shorter than eight characters, such as
+the word a server on this PC may want, is not looked for. The
+Decision Model key is never used for a task.
+
+**A server of your own** gets the requests at the exact address from
+**Settings → Models**, or from `VAYUN_API_BASE` in your shell. The question
+shows its name and port. `VAYUN_API_KEY` is optional and goes to that address
+only, over https or to this PC. Vayun refuses to send it over plain http to
+another computer. Without a key such a server can be used, and the question
+says that the request travels without encryption. Redirects and proxies are
+off. A new address, model or key ends a running task and its approval.
+
+An approved MCP task takes the model from your settings. The MCP client names
+no provider, model, address or key. Your saved app notes, the app in front and
+earlier turns never go with it. The client that asked gets step titles and the
+answer or summary. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns these MCP tasks off,
+and Vayun then gives that as the reason. Private mode uses no hosted model.
+
+After a finished task in the personal bar, a separate
 approval can send the latest request and its summary with a new typed
 question to the same hosted provider and model, including Qwen Omni.
 These fields can contain text from the earlier task. The worker holds
 one digest in memory to check them against its completed task. It does
 not grant access to earlier images, notes, input permissions or action
-history. The new turn has its own limit of 16 paid requests. A changed
-worker or an interrupted task requires a fresh request.
+history. The new turn keeps the mode of the finished one and has the
+limits of that mode. A changed worker or an interrupted task requires a fresh request.
 
 The [directed background option](rust-migration.md#directed-background-input-on-windows)
 can capture a covered window. A silent MCP client can receive approved images
@@ -380,8 +433,8 @@ credential or file. Use `VAYUN_NATIVE_HANDOFF=0` to keep the prior route.
 Eligible Windows [typed Act and Guide](rust-migration.md#local-text-on-windows)
 and MCP Handoff tasks can use the same local endpoints. The worker asks
 before sending the goal. Guide can make two requests with one approved
-window caption and only displays suggestions. Act can send up to 16
-requests including short captions and four recent actions with typed
+window caption and only displays suggestions. Act can send up to 40
+requests including short captions and up to 12 recent actions with typed
 text. A read can capture a foreground window locally. Neither the image
 nor OCR goes to the model. Each read and input needs its own approval.
 Local servers may retain or forward data. A bar follow-up can include
@@ -394,7 +447,7 @@ With the additional desktop opt-in `VAYUN_NATIVE_HANDOFF_VISUAL=1`,
 eligible Act tasks from an MCP client can use the same local window
 image path as the bar. The first question names Ollama or LM Studio and
 the model. After consent the local service gets the task goal, up to
-four recent steps including typed text and captions, and at most one
+12 recent steps including typed text and captions, and at most one
 approved foreground image per request. Local servers can retain or
 forward this information. Core removes the stored notes and foreground
 hint before the visual worker receives the task. The image is excluded
@@ -411,14 +464,15 @@ The user must approve all reads, including the next read proposed locally
 to verify a successful input. The check never takes a picture by itself.
 This adds no network destination, credential or persistent file.
 
-The separate Windows flag `VAYUN_NATIVE_CLOUD_HANDOFF=1` enables a text
-planner for eligible MCP Act tasks. It checks for the main provider key on
+In the native Windows build a hosted task model also serves eligible MCP
+tasks, see [above](#hosted-task-models-in-the-native-windows-build). In the
+compatibility build this needs `VAYUN_NATIVE_CLOUD_HANDOFF=1`. Vayun checks for the main provider key on
 the worker. Each task asks for sharing consent before the first request.
 The worker reads the task credential again for an approved turn and sends
 it as an HTTPS header to the chosen provider. The application never
 looks up the Decision Model key for Handoff. Changing the active task
 key in Settings cancels the cloud task. The destinations are fixed by
-the built-in provider list.
+the built-in provider list, except for the address of your own server.
 
 | Task provider | HTTPS endpoint |
 | --- | --- |
@@ -427,9 +481,10 @@ the built-in provider list.
 | Google | `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` |
 | DeepSeek | `https://api.deepseek.com/chat/completions` |
 | OpenRouter | `https://openrouter.ai/api/v1/chat/completions` |
+| Custom server | `/chat/completions` under the address you entered |
 
-Up to 16 requests may incur charges. Each includes instructions, the model,
-the goal and up to four recent actions with brief results. This can include
+In Act up to 40 requests may incur charges. Each includes instructions, the
+model, the goal and up to 12 recent actions with brief results. This can include
 typed text, keys, coordinates, app names, a window number, dimensions and
 foreground status. Captures stay local. This planner receives no image,
 OCR output or accessibility tree. It disables proxies, redirects and
@@ -664,16 +719,23 @@ voice and ineligible follow-ups retain their regular task handlers.
 A scope or model change cancels the preview. A refusal never starts a replacement
 task. This feature adds no file on disk.
 
-On Windows, local overlay planners can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar)
-when the current request names the app. Review the note count, model
-and provider before sharing. Only the selected notes go in the model's
+On Windows, a request typed in the bar can include [saved app notes](rust-migration.md#app-notes-on-the-windows-bar),
+with a local, hosted or custom task model. They are the notes of an app that the
+request names and of the app that was in front of the bar. To find the latter,
+Vayun reads the description or file name of that window's program on this PC, if
+there is a note to send. A program on a network drive gives only its file name. Vayun
+uses this only to choose the notes, and sends, logs and keeps none of it. The
+question says how many notes go with each request, and to which provider and
+model. Only the selected notes go in the model's
 user message, separate from the goal. The model may quote them in its
-response. Switching off sharing or removing a selected note drops the
+response. A selected note that may hold a key, a file path or your account name
+stays on this PC. Vayun then ends the request before its question and says why.
+Switching off sharing or removing a selected note drops the
 selection before the next model request. It cannot recall an earlier
-request. The local provider may retain data or forward it. This uses
-the existing notes file and the same local endpoints. No new file,
-credential or permission is needed. MCP, Private mode and Cloud Handoff
-do not use this selector.
+request. The provider may retain data or forward it. This uses
+the existing notes file and the endpoints of the chosen model. No new file,
+credential or permission is needed. MCP tasks, Private mode, Background tasks
+and the Classic agent get no notes, and **Never send notes** applies to every model.
 
 Some Windows Rust input questions include a warning about a possibly
 sensitive action. The check runs locally on the proposed input and
@@ -691,18 +753,21 @@ itself even when no warning appears.
 
 If you [revise an active local task](rust-migration.md#changing-a-local-instruction)
 from the Windows bar, review a fresh question before the model receives
-the updated request, any prior request and summary, and up to four recent
+the updated request, any prior request and summary, and up to 12 recent
 actions. Act history can contain typed text. A pending action is discarded
 and any new window read needs separate permission. A change cannot grant
 input permission or reuse a previous image. This adds no stored file,
 destination or device access. Private tasks and MCP do not use this route.
 
-For both local experiments, choosing **My language** adds a fixed
-instruction naming your preferred answer language to the local model
-request. Automatic adds no language instruction. The planner checks
+Choosing **My language** adds a fixed
+instruction naming your preferred answer language to the model
+request of the Windows task planners. The planner checks
 the setting on the first request and each follow-up. It cannot reuse
 the same worker across language changes. Tasks started through MCP do
-not receive the preference. This change adds no destination or permission.
+not receive the preference. On Automatic, and for a task started through MCP,
+Vayun looks on this PC at the letters of the request. The instruction then names
+Chinese, Japanese, Korean or Thai, or says that the request is in none of the first
+three. A request it cannot place adds no instruction. This adds no destination or permission.
 
 A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
@@ -710,7 +775,7 @@ When using Dictation, the local Act and Dry run planners get the submitted trans
 It does not start the microphone or receive audio. A live voice session
 or pending voice connection is ineligible.
 The first prompt names the model and asks to share the goal and up to
-four recent steps, including proposed typing and captions. Each image
+12 recent steps, including proposed typing and captions. Each image
 request asks separately to capture and send **one named foreground window**.
 A read identifies the app by name. It captures whichever window of that
 app is in front when the bar returns focus, including a different window
@@ -1094,7 +1159,7 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
 - **The setup check** (`--doctor`) sends nothing to a model unless you add `--ping`. It then sends the selected provider
   one short fixed request with your key ([setup check](setup-check.md)).
 - **Notes for one app** stay on your computer, in `app-notes.json`. An app's notes go to the model provider with a
-  request that names the app or, on macOS, when that app was in front as you last opened the bar. In Private mode the shared app's notes go
+  request that names the app or, on macOS and Windows, when that app was in front as you last opened the bar. In Private mode the shared app's notes go
   with every request, and no other notes are sent. **Settings → Notes for one app → Never send notes**
   stops all of them.
 

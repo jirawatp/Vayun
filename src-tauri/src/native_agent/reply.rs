@@ -92,7 +92,19 @@ pub(super) fn marked(launch: &Invocation) -> bool {
     launch.args.iter().any(|arg| arg.starts_with("--reply-language"))
 }
 
+// Exactly one tag of the fixed list.
+pub(super) fn tagged(marker: &str) -> Option<Language> {
+    let tag = marker.strip_prefix(PREFIX)?;
+    LANGUAGES
+        .iter()
+        .find(|(lang, _)| lang.tag() == Some(tag))
+        .map(|(lang, _)| *lang)
+}
+
 pub(super) fn language(launch: &Invocation) -> Option<Language> {
+    if let Some(worker) = super::hosted::worker(launch) {
+        return (worker.origin != super::hosted::Origin::Handoff).then_some(worker.language);
+    }
     let supported = |flag: &str| {
         matches!(
             flag,
@@ -100,9 +112,7 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
         ) || (cfg!(all(windows, feature = "native-runtime"))
             && matches!(
                 flag,
-                "--cloud-bar"
-                    | "--realtime-bar"
-                    | super::background_drive::BAR
+                super::background_drive::BAR
                     | super::background_drive::GESTURE_BAR
                     | super::background_drive::EDITOR_BAR
                     | super::background_drive::MULTI_EDITOR_BAR
@@ -134,13 +144,7 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
     };
     match tail {
         [] => Some(Language::Auto),
-        [marker] => {
-            let tag = marker.strip_prefix(PREFIX)?;
-            LANGUAGES
-                .iter()
-                .find(|(lang, _)| lang.tag() == Some(tag))
-                .map(|(lang, _)| *lang)
-        }
+        [marker] => tagged(marker),
         _ => None,
     }
 }

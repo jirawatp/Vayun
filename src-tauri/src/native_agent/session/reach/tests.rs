@@ -521,3 +521,28 @@ fn a_planner_reaches_an_app_with_one_question_for_each_step() {
     assert_eq!(events.last().unwrap()["type"], "done");
     assert_eq!(case.calls(), ["list", "open Notes", "read"]);
 }
+
+#[test]
+fn an_extra_step_names_the_same_hosted_model_and_client_as_the_first_question() {
+    let read = json!({"version":1,"kind":"read","app":"Notes"});
+    for (marker, client) in [("--cloud-handoff", true), ("--cloud-bar", false)] {
+        if !client && cfg!(not(feature = "native-runtime")) {
+            continue;
+        }
+        let mut launch = config(&[marker]);
+        launch.env = vec![
+            ("VAYUN_PROVIDER".into(), "custom".into()),
+            ("VAYUN_MODEL".into(), "chosen".into()),
+            ("VAYUN_API_BASE".into(), "https://models.example.test/v1".into()),
+        ];
+        let mut case = Case::new(launch, vec![], vec![]);
+        let mut task = Task::new("t", "act", Route::PlannerConsent("Check Notes".into(), None), None);
+        let name = "custom/chosen at models.example.test";
+        let reader = case.engine.reader(&task);
+        assert_eq!(reader, if client { format!("{name} and {CLIENT}") } else { name.into() });
+        assert!(case.engine.ask_front(&mut task, None, &read, &token()));
+        let (_, question) = asked(&case.events.take());
+        assert!(question.contains(&format!("send only a short text result to {name}?")), "{question}");
+        assert_eq!(question.contains(CLIENT), client, "{question}");
+    }
+}

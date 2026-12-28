@@ -76,6 +76,12 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
+    /// A task that an MCP client handed over gets its result back there.
+    fn for_client(&self) -> bool {
+        let hosted = self.hosted_worker();
+        self.text_handoff || self.visual_handoff || hosted.is_some_and(|w| w.origin == super::super::hosted::Origin::Handoff)
+    }
+
     /// Who receives names that the step finds.
     fn reader(&self, task: &Task) -> String {
         if task.drive() {
@@ -83,11 +89,11 @@ impl<F: Fn(String)> Engine<F> {
         }
         let local = super::super::visual_model(&self.invocation).or_else(|| planner::keyless_model(&self.invocation));
         let model = match (self.cloud, local) {
-            (Some(provider), _) => provider.to_owned(),
+            (Some(provider), _) => self.recipient().map_or_else(|| provider.to_owned(), |to| to.name),
             (None, Some((provider, model))) => format!("{provider}/{model} on this PC"),
             _ => "the local model".into(),
         };
-        if self.text_handoff || self.visual_handoff {
+        if self.for_client() {
             format!("{model} and {CLIENT}")
         } else {
             model
@@ -154,7 +160,7 @@ impl<F: Fn(String)> Engine<F> {
         let Some(share) = self.sharing(task, read) else {
             return self.refuse(task, id.as_deref(), RESTRICTED);
         };
-        let names = if task.drive() || self.text_handoff || self.visual_handoff {
+        let names = if task.drive() || self.for_client() {
             CLIENT
         } else {
             "the bar"
@@ -188,10 +194,12 @@ impl<F: Fn(String)> Engine<F> {
             let (provider, model) = planner::keyless_model(&self.invocation)?;
             format!("send only a short caption to {provider}/{model} on this PC")
         } else {
-            format!(
-                "send only a short text result to {}",
-                self.cloud.unwrap_or("the local model")
-            )
+            // The same name as in the question about the model.
+            let model = match self.cloud {
+                None => "the local model".into(),
+                Some(_) => self.recipient()?.name,
+            };
+            format!("send only a short text result to {model}")
         })
     }
 

@@ -8,8 +8,9 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub(super) const STALE: &str = "The observed foreground window is no longer valid. Read it again.";
-const TITLE: &str = "Window title lookup did not identify one unique, visible native window.";
-const CATALOGUE: &str = "The window catalogue could not confirm the same foreground window.";
+pub(super) const TITLE: &str = "Window title lookup did not identify one unique, visible native window.";
+pub(super) const NO_CAPTION: &str = "The app catalogue contained no matching window caption.";
+pub(super) const CATALOGUE: &str = "The window catalogue could not confirm the same foreground window.";
 pub(super) use super::NOT_FRONT;
 const TWINS: &str = "Two windows share this title and cannot be told apart. Give one a different title or close it, then read again. No input was sent.";
 const COORDINATES: &str = "The window image has an invalid physical coordinate mapping.";
@@ -311,9 +312,7 @@ pub(super) fn binding(
         .ok_or(INVALID)?
         .iter()
         .filter(|row| row["window"]["title"] == title);
-    let row = matching
-        .next()
-        .ok_or("The app catalogue contained no matching window caption.")?;
+    let row = matching.next().ok_or(NO_CAPTION)?;
     let w = &row["window"];
     if matching.next().is_some()
         || row["appIsForeground"] != true

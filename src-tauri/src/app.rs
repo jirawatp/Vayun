@@ -318,7 +318,7 @@ fn demo_drive_base(
 }
 
 /// WebView dictation supplies text to the bar. Only the control routes below
-/// may use this profile. It is never saved, used for cloud planning, or passed
+/// and the bar's own planners may use this profile. It is never saved or passed
 /// to an interpreter. Preserve the existing route for a live voice session.
 fn local_dictation(settings: &Settings) -> bool {
     cfg!(all(windows, feature = "native-drive"))
@@ -742,10 +742,8 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         let skip_notes = cfg!(all(windows, feature = "native-runtime"))
             && command.remote.is_none()
             && (admission.private_mode || std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"))
-                || admission.brain().is_some()
-                || key_variable(&admission.model.provider).is_some()
                 || admission.mode == crate::settings::OverlayMode::Background);
-        // Exclude saved notes and front-window context from Classic, Private, cloud and background tasks.
+        // Exclude saved notes and front-window context from Classic, Private and background tasks.
         let body = if skip_notes { command.line } else { with_app_notes(&core, command.line) };
         crate::language::with_language(body, language)
     };
@@ -1568,7 +1566,10 @@ async fn brain_status() -> BTreeMap<&'static str, crate::brain::Status> {
 #[tauri::command]
 fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key: String) -> Result<(), String> {
     // A new credential must never carry over a previous plan's consent.
-    if key_variable(&core.store.load().model.provider) == Some(variable.as_str()) && !key.trim().is_empty() {
+    let settings = core.store.load();
+    let used = key_variable(&settings.model.provider) == Some(variable.as_str())
+        || settings.brain().is_some_and(|brain| brain.needs().contains(&variable.as_str()));
+    if used && !key.trim().is_empty() {
         core.agent.cancel_cloud();
     }
     keys::store_key(&SystemVault, &variable, &key)?;

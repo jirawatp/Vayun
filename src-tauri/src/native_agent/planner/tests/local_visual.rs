@@ -67,7 +67,7 @@ fn wire(
 #[test]
 fn a_revised_goal_uses_one_fresh_frame_and_keeps_the_original_budget() {
     let mut planner = Planner::fixture_pending_input(&launch("ollama"));
-    let original_deadline = planner.deadline;
+    let original_deadline = planner.clock.deadline;
     let original_remaining = planner.remaining;
     let revised = "Draft A\n\nChanged while it ran: เปลี่ยนเป็น B";
     let (goal, previous) = planner.editable().unwrap();
@@ -104,11 +104,11 @@ fn a_revised_goal_uses_one_fresh_frame_and_keeps_the_original_budget() {
     );
     assert!(matches!(result, Ok(Turn::Action(_))));
     assert_eq!(planner.remaining, original_remaining - 1);
-    assert_eq!(planner.deadline, original_deadline);
+    assert_eq!(planner.clock.deadline, original_deadline);
     planner.remaining = 0;
     assert!(planner.editable().is_none());
     planner.remaining = original_remaining;
-    planner.deadline = Instant::now();
+    planner.clock.deadline = Instant::now();
     assert!(planner.editable().is_none());
 }
 
@@ -154,7 +154,7 @@ fn preferences_are_untrusted_user_data_in_both_local_profiles() {
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                     #[cfg(all(windows, feature = "native-runtime"))]
                     Request::Lookup(_) => panic!("unexpected lookup"),
-                    Request::LocalDry(_) | Request::LocalGuide(..) => panic!("unexpected text plan"),
+                    Request::Dry(_) | Request::Guide(..) => panic!("unexpected text plan"),
                 };
                 let system = body["messages"][0]["content"].as_str().unwrap();
                 assert!(system.contains(NOTE_RULES) && !system.contains("Synthetic demo preference"));
@@ -204,7 +204,7 @@ fn the_local_system_message_names_only_the_selected_response_language() {
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                     #[cfg(all(windows, feature = "native-runtime"))]
                     Request::Lookup(_) => panic!("unexpected lookup"),
-                    Request::LocalDry(_) | Request::LocalGuide(..) => panic!("unexpected text plan"),
+                    Request::Dry(_) | Request::Guide(..) => panic!("unexpected text plan"),
                 };
                 let rules = body["messages"][0]["content"].as_str().unwrap();
                 assert!(rules.contains(&format!("final done message in {name}.")));
@@ -244,12 +244,12 @@ fn recap_is_separate_untrusted_text_and_cannot_satisfy_the_read_before_input() {
                 Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                 #[cfg(all(windows, feature = "native-runtime"))]
                 Request::Lookup(_) => panic!("unexpected lookup"),
-                Request::LocalDry(_) | Request::LocalGuide(..) => panic!("unexpected text plan"),
+                Request::Dry(_) | Request::Guide(..) => panic!("unexpected text plan"),
             };
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 2);
             let rules = messages[0]["content"].as_str().unwrap();
-            assert!(rules.ends_with(RECAP_RULES) && !rules.contains("Approved"));
+            assert!(rules.contains(RECAP_RULES) && !rules.contains("Approved"));
             let user: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
             assert_eq!(user["goal"], GOAL);
             assert_eq!(user["recent_steps"], json!([]));
@@ -339,13 +339,13 @@ fn steering_discards_an_unexecuted_gesture_without_extending_its_budget() {
             json!({"action":action}),
         )
         .unwrap();
-        let budget = (planner.remaining, planner.deadline);
+        let budget = (planner.remaining, planner.clock.deadline);
         assert!(planner.editable().is_some());
         assert_eq!(
             planner.reobserve().unwrap(),
             json!({"version":1,"kind":"read","app":"Notes","view":"image"})
         );
-        assert_eq!((planner.remaining, planner.deadline), budget);
+        assert_eq!((planner.remaining, planner.clock.deadline), budget);
         assert!(planner
             .conversation
             .history
@@ -683,7 +683,7 @@ mod checked_batch {
     fn two_inputs_have_three_local_read_approvals_and_a_fresh_final_image() {
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let mut p = started();
-        let until = p.deadline;
+        let until = p.clock.deadline;
         for i in 0..2 {
             let ids = if i == 0 { INITIAL } else { None };
             let Turn::Action(input) = p.local_check(&frame(10 + i), ids, &cancel).unwrap() else {
@@ -699,7 +699,7 @@ mod checked_batch {
         check_read(p.local_check(&frame(12), None, &cancel).unwrap(), false);
         assert!(!p.checking_plan());
         assert_eq!(p.remaining, MAX_TURNS - 7);
-        assert_eq!(p.deadline, until);
+        assert_eq!(p.clock.deadline, until);
         let history = serde_json::to_string(&p.conversation.history).unwrap();
         for private in [
             "LocalOnly",
@@ -792,7 +792,7 @@ mod checked_batch {
         assert!(p.local_check(&frame(11), None, &c).is_err());
         assert!(!p.checking_plan());
         let mut p = waiting(&c);
-        assert!(matches!(p.finish_wait(p.deadline), Err(LIMIT)));
+        assert!(matches!(p.finish_wait(p.clock.deadline), Err(LIMIT)));
         for steps in [3, 4] {
             let mut p = prepare(true);
             let proposal = json!({"run_plan":{"app":"Notes","steps":[{"kind":"wait","title":"Wait","seconds":10,
@@ -800,7 +800,7 @@ mod checked_batch {
             check_read(wire(&mut p, Some(LABEL), Some(image("Notes")), proposal).unwrap(), true);
             p.remaining = steps;
             if steps == 4 {
-                p.deadline = Instant::now() + Duration::from_secs(8);
+                p.clock.deadline = Instant::now() + Duration::from_secs(8);
             }
             assert!(matches!(p.local_check(&frame(10), INITIAL, &c), Err(LIMIT)));
             assert!(!p.checking_plan());
@@ -818,7 +818,7 @@ mod checked_batch {
     fn interrupted_expired_or_unverified_plans_never_propose_another_input() {
         let c = std::sync::Arc::new(AtomicBool::new(false));
         let mut p = started();
-        p.deadline = Instant::now();
+        p.clock.deadline = Instant::now();
         assert!(matches!(p.local_check(&frame(10), INITIAL, &c), Err(LIMIT)));
         let mut p = started();
         assert!(matches!(

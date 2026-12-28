@@ -160,13 +160,16 @@ fn the_edit_receipt_is_private_and_its_budget_survives_history_eviction() {
         );
         assert!(matches!(after, Ok(Turn::Action(a)) if a == click()));
         planner.verification("Click dispatched", &token).unwrap();
-        wire(
-            &mut planner,
-            Some(LABEL),
-            Some(image("Notes")),
-            json!({"action":read_image()}),
-        )
-        .unwrap();
+        // Read until the edit has left the bounded history.
+        for _ in 0..HISTORY {
+            wire(
+                &mut planner,
+                Some(LABEL),
+                Some(image("Notes")),
+                json!({"action":read_image()}),
+            )
+            .unwrap();
+        }
         assert_eq!(planner.conversation.history.len(), HISTORY);
         assert!(planner.conversation.history.iter().all(|s| !visual::edit(&s["action"])));
         let replay = wire(

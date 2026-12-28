@@ -605,15 +605,14 @@ impl Driver {
         Ok(driver)
     }
 
-    /// Dedicated, short-lived read session used only for the Private mode picker.
+    /// Dedicated, short-lived read session for the Private mode picker and a task's first look.
     /// Unlike a Drive command it has no input capability, target or capture.
-    pub(super) fn running_applications(exe: &Path) -> Result<Vec<String>> {
-        Self::application_names(exe, &Arc::new(AtomicBool::new(false)))
-    }
-
-    /// The same session for an approved list request, which a stop can end.
-    pub(super) fn application_names(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
-        let until = Instant::now() + crate::running_apps::TIMEOUT;
+    pub(super) fn running_applications(
+        exe: &Path,
+        budget: Duration,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<String>> {
+        let until = Instant::now() + budget;
         let mut driver = Self::connect_until(exe, cancelled, Access::Metadata, Some(until))?;
         let target = json!({"session": driver.session, "instance":null, "rootWindow":null,
             "surface":null, "node":null, "capture":null});

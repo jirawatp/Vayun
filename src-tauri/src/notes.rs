@@ -128,12 +128,16 @@ pub fn with_notes(line: &str, notes: &AppNotes, front_app: Option<&str>) -> Stri
 }
 
 /// A command line as the bridge should get it: a request with the stored notes added. Other lines are
-/// unchanged and read neither the file nor the app in front.
+/// unchanged and read neither the file nor the app in front. With no note to send, nobody asks for that app.
 pub fn line_for_bridge(line: &str, file: &NotesFile, front_app: impl FnOnce() -> Option<String>) -> Result<String, String> {
     if !is_request(line) {
         return Ok(line.into());
     }
-    Ok(with_notes(line, &file.load()?, front_app().as_deref()))
+    let notes = file.load()?;
+    if notes.sent().is_empty() {
+        return Ok(line.into());
+    }
+    Ok(with_notes(line, &notes, front_app().as_deref()))
 }
 
 /// Whether this command line asks the model for something, so notes may go with it.
@@ -430,6 +434,16 @@ mod tests {
         fs::write(&file.path, "{ not json").unwrap();
         let stop = r#"{"dir":"command","type":"stop","task":"t1"}"#;
         assert_eq!(line_for_bridge(stop, &file, || panic!("asked for the app in front")).unwrap(), stop);
+    }
+
+    #[test]
+    fn a_request_without_notes_to_send_does_not_ask_for_the_app_in_front() {
+        let (_dir, file) = file();
+        for never_send in [false, true] {
+            let notes = AppNotes { never_send, ..if never_send { mail() } else { AppNotes::default() } };
+            file.save(&notes).unwrap();
+            assert_eq!(line_for_bridge(START, &file, || panic!("asked for the app in front")).unwrap(), START);
+        }
     }
 
     #[test]
