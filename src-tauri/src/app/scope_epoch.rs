@@ -5,7 +5,11 @@ use super::Settings;
 use std::collections::HashMap;
 
 pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
-    before.shared_app() != after.shared_app() || before.mcp_enabled != after.mcp_enabled
+    // A covered window and a foreground window grant different access.
+    // Revoke both pending questions and replies before saving either change.
+    before.shared_app() != after.shared_app()
+        || before.mcp_enabled != after.mcp_enabled
+        || (cfg!(windows) && before.background_input != after.background_input)
 }
 
 pub(super) struct Steps<T> {
@@ -127,6 +131,16 @@ pub(super) fn stopped(id: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn changing_windows_background_access_revokes_pending_steps_in_both_directions() {
+        let foreground = Settings { mcp_enabled: true, background_input: false, ..Settings::default() };
+        let background = Settings { background_input: true, ..foreground.clone() };
+        for (from, to) in [(&foreground, &background), (&background, &foreground)] {
+            assert_eq!(changed(from, to), cfg!(windows));
+            assert!(!changed(from, from));
+        }
+    }
 
     #[test]
     fn changing_only_the_selected_app_also_revokes() {

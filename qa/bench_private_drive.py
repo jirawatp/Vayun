@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from time import perf_counter_ns
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -28,7 +29,7 @@ READY = b"VAYUN_PRIVATE_READY"
 EVENT = b"VAYUN_PRIVATE_EVENT "
 CLOSED = b"VAYUN_PRIVATE_CLOSED"
 PROFILE = ("TEMP", "TMP", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "VAYUN_HOME")
-ARGS = ["--private-app", "Notes", "--confirm-all"]
+ARGS = ("--private-app", "Notes", "--confirm-all")
 WARM = 30
 REFERENCE_NOTE = (
     'Not run: Private mode shares only "Notes", and this code could reach past it. Use computer.app("Notes") and '
@@ -37,11 +38,32 @@ REFERENCE_NOTE = (
 RUST_NOTE = "Private mode requires the selected app. No action was sent."
 
 
-def commands():
+class Scenario(NamedTuple):
+    """The entry point supplies a fixed refusal trace, never an operator-provided command."""
+    script: str
+    trace: str
+    test: str
+    marker: str
+    ready: bytes
+    event: bytes
+    closed: bytes
+    args: tuple[str, ...]
+    reference_note: str
+    rust_note: str
+    title: str
+    code: str
+    background: bool = False
+
+
+PRIVATE = Scenario(__file__, "private_drive_other_app", TEST, MARKER, READY, EVENT, CLOSED, ARGS,
+                   REFERENCE_NOTE, RUST_NOTE, "Read Mail", 'computer.app("Mail").read()')
+
+
+def commands(case=PRIVATE):
     base = dict(dir="command", task="d1")
     yield dict(base, type="drive", mode="act", text="Check Notes")
     for i in range(1 + WARM):
-        yield dict(base, type="step", id=f"s{i}", title="Read Mail", code='computer.app("Mail").read()')
+        yield dict(base, type="step", id=f"s{i}", title=case.title, code=case.code)
     yield dict(base, type="finish", summary="Finished checks")
 
 
@@ -49,12 +71,13 @@ def encode(command):
     return json.dumps(command, separators=(",", ":")) + "\n"
 
 
-async def reference():
+async def reference(case=PRIVATE):
     """Use the production Drive path with no implementation of desktop or agent I/O."""
     from contextlib import nullcontext
 
     require(sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-            and os.environ.get(MARKER) == "1" and not {"PATH", "VAYUN_TASK_POLICY"} & os.environ.keys()
+            and os.environ.get("VAYUN_BACKGROUND_INPUT") == ("1" if case.background else None)
+            and os.environ.get(case.marker) == "1" and not {"PATH", "VAYUN_TASK_POLICY"} & os.environ.keys()
             and all(os.environ.get(k) == str(Path.cwd()) for k in PROFILE), "Use the isolated runner")
     # The asyncio proactor owns its wakeup socket before the worker starts.
     sys.addaudithook(offline)
@@ -74,7 +97,7 @@ async def reference():
     output = bridge.claim_stdout()
     reader = bridge.stdin_reader()
     scrub = bridge.Redactor.from_env({}).scrub
-    expected = iter(commands())
+    expected = iter(commands(case))
 
     async def checked_read():
         line = await reader()
@@ -83,30 +106,32 @@ async def reference():
         return line
 
     def emit(line):
-        print(EVENT.decode() + line, file=output, flush=True)
+        print(case.event.decode() + line, file=output, flush=True)
 
     device = NoDevice()
     driving = bridge.Driving(device, lambda reply: emit(bridge.encode_reply(reply, scrub)))
     session = bridge.Session(device, lambda event: emit(bridge.encode_event(event, scrub)),
                              scope=bridge._scope(args), confirm_all=args.confirm_all, driving=driving)
-    print(READY.decode(), file=output, flush=True)
+    print(case.ready.decode(), file=output, flush=True)
     await bridge.serve(checked_read, session)
-    print(CLOSED.decode(), file=output, flush=True)
+    print(case.closed.decode(), file=output, flush=True)
 
 
-def command(home, rust):
+def command(home, rust, case=PRIVATE):
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
     env.update(dict.fromkeys(PROFILE, str(home)))
     env.update(NoDefaultCurrentDirectoryInExePath="1", VAYUN_BRIDGE_DIR=str(home / "absent"))
-    env[MARKER] = "1"
+    env[case.marker] = "1"
     if rust is None:
+        if case.background:
+            env["VAYUN_BACKGROUND_INPUT"] = "1"
         exe = ROOT / "src-tauri/target/release/bridge/runtime/python.exe"
         require(exe.is_file(), "Expected the staged Windows interpreter")
-        return env, [str(exe), "-I", "-B", "-S", str(Path(__file__).resolve()), "--worker", *ARGS]
+        return env, [str(exe), "-I", "-B", "-S", str(Path(case.script).resolve()), "--worker", *case.args]
     exe = rust.resolve(strict=True)
     require(exe.is_file() and re.fullmatch(r"vayun_lib-[0-9a-f]+\.exe", exe.name.lower()),
             "Expected the reviewed Windows library test executable")
-    return env, [str(exe), "--ignored", "--exact", TEST, "--nocapture", "--test-threads=1", "--format=terse"]
+    return env, [str(exe), "--ignored", "--exact", case.test, "--nocapture", "--test-threads=1", "--format=terse"]
 
 
 async def line(stream):
@@ -118,28 +143,28 @@ async def line(stream):
     raise ValueError("Excessive framing")
 
 
-def verify(raw, expected):
+def verify(raw, expected, case=PRIVATE):
     def unique(pairs):
         require(len(dict(pairs)) == len(pairs), "Duplicate event field")
         return dict(pairs)
 
-    require(raw.startswith(EVENT), "Missing event")
-    message = json.loads(raw[len(EVENT):], object_pairs_hook=unique)
+    require(raw.startswith(case.event), "Missing event")
+    message = json.loads(raw[len(case.event):], object_pairs_hook=unique)
     require(message == expected and all(type(message[k]) is type(v) for k, v in expected.items()),
             "Unexpected Drive result")
 
 
-async def exercise(process, launch, rust, sample, read_job):
+async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
     from statistics import median
 
     stream = process.stdout
     first = await line(stream)
     if rust and first == b"running 1 test":
         first = await line(stream)
-    require(first == READY, "Missing worker greeting")
+    require(first == case.ready, "Missing worker greeting")
     ready = elapsed(launch)
     snapshots, roots = {}, {process.pid: None}
-    sequence = iter(commands())
+    sequence = iter(commands(case))
 
     async def exchange(expected):
         request = encode(next(sequence)).encode()
@@ -148,7 +173,7 @@ async def exercise(process, launch, rust, sample, read_job):
         await process.stdin.drain()
         raw = await line(stream)
         duration = elapsed(start)
-        verify(raw, expected)
+        verify(raw, expected, case)
         return duration
 
     async def snapshot(phase):
@@ -163,7 +188,7 @@ async def exercise(process, launch, rust, sample, read_job):
 
     async def denied(i):
         return await exchange(dict(dir="reply", type="step_result", id=f"s{i}", outcome="not_run",
-                                   content=[], note=RUST_NOTE if rust else REFERENCE_NOTE, is_error=False))
+                                   content=[], note=case.rust_note if rust else case.reference_note, is_error=False))
 
     drive = await exchange(dict(dir="event", type="thinking", task="d1"))
     cold = await denied(0)
@@ -176,7 +201,7 @@ async def exercise(process, launch, rust, sample, read_job):
     finish = await exchange(dict(dir="event", type="done", task="d1", steps=0, summary="Finished checks"))
     start = perf_counter_ns()
     process.stdin.close()
-    require(await line(stream) == CLOSED, "Missing worker shutdown")
+    require(await line(stream) == case.closed, "Missing worker shutdown")
     if rust:
         result = await line(stream)
         if result == b".":
@@ -196,17 +221,17 @@ async def exercise(process, launch, rust, sample, read_job):
     cpu = snapshots["cold"]["cpu_ms"]
     warm_cpu = snapshots["warm"]["cpu_ms"] - cpu
     require(cpu >= 0 and warm_cpu >= 0, "Invalid CPU counters")
-    return dict(trace="private_drive_other_app", denied=1 + WARM, executed=0,
+    return dict(trace=case.trace, denied=1 + WARM, executed=0,
                 ready_ms=ready, launch_through_first_denial_ms=first_denial, drive_ms=drive,
                 cold_denial_ms=cold, warm_denial_ms=dict(samples=warm, median=median(warm), p95=sorted(warm)[28]),
                 warm_batch_ms=batch, finish_ms=finish, close_ms=close_ms, snapshots=snapshots,
                 cpu_ms=dict(cold=cpu, warm=warm_cpu), leftover_processes=0)
 
 
-async def trial(rust, sample):
+async def trial(rust, sample, case=PRIVATE):
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         home = Path(tmp)
-        env, argv = command(home, rust)
+        env, argv = command(home, rust, case)
         read_job = worker_job()
         launch = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
@@ -215,7 +240,7 @@ async def trial(rust, sample):
         created = elapsed(launch)
         try:
             async with asyncio.timeout(60):
-                report = await exercise(process, launch, rust is not None, sample, read_job)
+                report = await exercise(process, launch, rust is not None, sample, read_job, case)
             require(not any(home.iterdir()), "Unexpected worker files")
             return dict(process_create_ms=created, **report)
         finally:
@@ -224,8 +249,8 @@ async def trial(rust, sample):
                 await process.wait()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def main(case=PRIVATE, description=__doc__):
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--reference", action="store_true")
     choice.add_argument("--rust", type=Path, metavar="EXE")
@@ -238,7 +263,7 @@ def main():
     require(args.out.parent.is_dir() and args.out.suffix.lower() == ".json" and not args.out.exists(),
             "Choose a new JSON path")
     variant = "reference" if args.reference else "rust"
-    data = asyncio.run(trial(args.rust, sample))
+    data = asyncio.run(trial(args.rust, sample, case))
     with args.out.open("x", encoding="utf-8") as output:
         json.dump(dict(variant=variant, **data), output, indent=2)
         output.write("\n")
@@ -246,13 +271,18 @@ def main():
           "warm median ms", data["warm_denial_ms"]["median"])
 
 
-if __name__ == "__main__":
+def run(case, description):
     try:
-        if sys.argv[1:] == ["--worker", *ARGS]:
-            asyncio.run(reference())
+        if sys.argv[1:] == ["--worker", *case.args]:
+            asyncio.run(reference(case))
         else:
-            main()
+            main(case, description)
     except JobMismatch as error:
         sys.exit("Unexpected job counters (total, active, terminated, console, finished) " + str(error.args))
     except Exception:
-        sys.exit("Offline Private Drive benchmark failed.")
+        name = "Background" if case.background else "Private"
+        sys.exit(f"Offline {name} Drive benchmark failed.")
+
+
+if __name__ == "__main__":
+    run(PRIVATE, __doc__)

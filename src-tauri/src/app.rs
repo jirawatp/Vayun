@@ -405,6 +405,26 @@ fn defer_dormant_drive(agent: &Agent, settings: &Settings, fake: bool) -> bool {
         && !agent.duplex.requested_or_active()
 }
 
+// Background input is a saved Windows preference. A background task
+// command is separate and never opts into this read-only worker.
+fn background_reads(
+    settings: &Settings,
+    demo: bool,
+    policy: bool,
+    silent_mcp: bool,
+    opt_in: Option<&std::ffi::OsStr>,
+) -> bool {
+    cfg!(all(windows, feature = "native-drive"))
+        && opt_in.is_some_and(|v| v == "1")
+        && silent_mcp
+        && defer_bridge(settings, demo)
+        && settings.background_input
+        && !settings.private_mode
+        && !policy
+        && settings.pause_on_input
+        && !settings.voice_approvals
+}
+
 fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
     let core = app.state::<Core>();
     let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
@@ -422,6 +442,12 @@ fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
     if let Some(name) = private_drive_app(&settings, demo, policy) {
         let dir = bridge_dir(app.path().resource_dir().ok());
         return Some(crate::native_agent::private_drive::launch(&dir, name));
+    }
+    if settings.background_input && background_reads(
+        &settings, demo, policy, silent_mcp, std::env::var_os("VAYUN_NATIVE_BACKGROUND_READ").as_deref(),
+    ) {
+        let dir = bridge_dir(app.path().resource_dir().ok());
+        return Some(crate::native_agent::background_drive::launch(&dir));
     }
     let silent = silent_mcp && (!settings.early_start || !core.agent.duplex.requested_or_active());
     foreground_launch(&settings, demo, policy, silent, || bridge_dir(app.path().resource_dir().ok()))
@@ -3444,6 +3470,34 @@ mod tests {
         ] {
             assert_eq!(foreground_profile(excluded.clone(), || panic!("not a candidate")), excluded);
             assert!(!foreground_drive(&excluded, false, false));
+        }
+    }
+
+    #[test]
+    fn background_observation_requires_explicit_and_silent_windows_drive() {
+        let base = Settings {
+            mcp_enabled: true, background_input: true, pause_on_input: true, voice_approvals: false,
+            ..configured_model()
+        };
+        let enabled = Some("1".as_ref());
+        assert_eq!(background_reads(&base, false, false, true, enabled), cfg!(all(windows, feature = "native-drive")));
+        for off in [None, Some("true".as_ref()), Some("0".as_ref())] {
+            assert!(!background_reads(&base, false, false, true, off));
+        }
+        assert!(!background_reads(&base, false, false, false, enabled));
+        assert!(!background_reads(&base, true, false, true, enabled));
+        assert!(!background_reads(&base, false, true, true, enabled));
+        for excluded in [
+            Settings { private_mode:true, ..base.clone() },
+            Settings { mcp_enabled:false, ..base.clone() },
+            Settings { pause_on_input:false, ..base.clone() },
+            Settings { voice_approvals:true, ..base.clone() },
+            Settings { background_input:false, ..base.clone() },
+            Settings { early_start:true, ..base.clone() },
+            Settings { mic_on:true, ..base.clone() },
+            Settings { voice_on:Some(true), ..base.clone() },
+        ] {
+            assert!(!background_reads(&excluded, false, false, true, enabled));
         }
     }
 

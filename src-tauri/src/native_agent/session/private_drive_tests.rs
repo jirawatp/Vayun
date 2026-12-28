@@ -102,6 +102,75 @@ impl Fixture {
 }
 
 #[test]
+fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_action() {
+    for mode in ["act", "dry", "guide"] {
+        let mut f = Fixture::new(background_drive::launch(std::path::Path::new("absent")));
+        assert_eq!(f.send(drive(mode))[0]["type"], "thinking");
+        for (i, code) in [
+            "computer.click(at=(10,20))",
+            "computer.read()",
+            "computer.list_apps()",
+            "computer.app('Notes').click(at=(10,20))",
+            "computer.app('Notes').element(1).click()",
+            "computer.app('Notes').read(full=False)",
+            "computer.app(' Notes').read()",
+            "computer.app('Notes').type('hello')",
+            "computer.app('Notes').press_key('a')",
+            "computer.plan_window('Notes')",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let trace = f.send(step(&format!("blocked-{i}"), code));
+            assert_eq!(trace.len(), 1);
+            assert_eq!(trace[0]["outcome"], "not_run");
+            assert_eq!(trace[0]["note"], background_drive::REFUSAL);
+        }
+        let code = "computer.app('Notes').read()";
+        let id = f.question("first", code);
+        assert_eq!(f.send(deny(&id)).last().unwrap()["outcome"], "not_run");
+        assert_eq!(f.send(step("first", code))[0]["outcome"], "not_run");
+        let next = f.question("second", code);
+        assert_ne!(next, id);
+        let mut stale = deny(&id);
+        stale["allow"] = json!(true);
+        assert!(f.send(stale).is_empty());
+        let trace = f.send(json!({"type":"input_settings","pause_on_input":false}));
+        assert_eq!(trace.last().unwrap()["type"], "failed");
+        assert!(f.engine.task.is_none());
+        assert!(f.send(deny(&next)).is_empty());
+    }
+}
+
+#[test]
+fn background_approval_describes_covered_pixels_and_revokes_on_scope_changes() {
+    let mut f = Fixture::new(background_drive::launch(std::path::Path::new("absent")));
+    f.send(drive("act"));
+    let trace = f.send(step("image", "computer.app('Notes').read(view='image')"));
+    let question = trace[0]["question"].as_str().unwrap();
+    assert!(trace[0]["id"].as_str().unwrap().starts_with("native-visual-"));
+    assert!(question.contains("another window covers it") && question.contains("MCP client"));
+    assert!(!question.contains("recognized") && !question.contains("foreground"));
+    let trace = f.send(json!({"type":"private_mode","on":true}));
+    assert_eq!(trace.last().unwrap()["type"], "failed");
+    assert!(f.engine.task.is_none());
+}
+
+#[test]
+fn background_read_worker_never_admits_a_planner_or_background_task_command() {
+    for msg in [
+        json!({"dir":"command","type":"start","task":"p","mode":"act","text":"check"}),
+        json!({"dir":"command","type":"drive","task":"p","mode":"act","background":true}),
+        json!({"dir":"command","type":"drive","task":"p","mode":"act","early":true}),
+        json!({"dir":"command","type":"drive","task":"p","mode":"act","steer":"bad"}),
+    ] {
+        let mut f = Fixture::new(background_drive::launch(std::path::Path::new("absent")));
+        assert_eq!(f.send(msg).last().unwrap()["type"], "failed");
+        assert!(f.engine.task.is_none());
+    }
+}
+
+#[test]
 fn drive_pauses_on_verification_and_only_a_new_complete_read_of_the_same_app_clears_review() {
     let mut f = Fixture::active("act");
     let mut task = f.engine.task.take().unwrap();

@@ -270,6 +270,10 @@ pub(super) fn defer_text_preview(settings: &Settings, fake: bool) -> bool {
         return defer_dictated_act(settings, fake, configured(), Some(&flag));
     }
     let flag = std::env::var_os("VAYUN_LOCAL_PREVIEW");
+    if flag.is_none() && settings.mode == crate::settings::OverlayMode::Dry {
+        let enabled = default_dry(configured(), None, |key| std::env::var_os(key));
+        return defer_dictated_dry(settings, fake, enabled);
+    }
     if flag.as_deref() != Some(OsStr::new("1")) {
         return false;
     }
@@ -540,6 +544,36 @@ struct BarOptions<'a> {
     fake: bool,
 }
 
+// Dictation is completed in the WebView. Keep the microphone setting on
+// every profile except this disposable local text-only Dry invocation.
+fn dictated_dry(settings: &Settings) -> bool {
+    settings.mode == crate::settings::OverlayMode::Dry && settings.pause_on_input && super::local_dictation(settings)
+}
+
+fn defer_dictated_dry(settings: &Settings, fake: bool, enabled: bool) -> bool {
+    enabled
+        && dictated_dry(settings)
+        && defer_dry(&super::foreground_profile(settings.clone(), || false), enabled, fake, || false)
+}
+
+fn bar_selection(
+    settings: Settings,
+    command: &Value,
+    pending: Option<&str>,
+    flags: BarOptions<'_>,
+    directory: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Option<Invocation> {
+    if flags.dry && flags.preview.is_none() && !flags.live && !flags.fake && dictated_dry(&settings) {
+        // Never reuse the transcript exception for an Act request or a
+        // pending Act follow-up, even with the visual experiment enabled.
+        // bar_worker verifies the exact Dry start/recap after stripping
+        // only Core-owned language and note fields.
+        let text = super::foreground_profile(settings, || false);
+        return bar_worker(text, command, pending, BarOptions { visual: None, ..flags }, directory);
+    }
+    bar_worker(settings, command, pending, flags, directory)
+}
+
 // Only use a completed WebView transcript for the foreground Act profile.
 // A mic-bearing invocation must still fail the ordinary visual selectors.
 fn dictated_act_profile(settings: Settings, live: bool) -> Option<Settings> {
@@ -696,7 +730,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             if !dry && preview.is_none() && visual.is_none() {
                 return None;
             }
-            bar_worker(
+            bar_selection(
                 settings,
                 command,
                 pending_mode,
@@ -737,6 +771,9 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         select(&dir, &settings, fake, route, command)
     })
 }
+
+#[cfg(all(test, windows, feature = "native-drive"))]
+mod dictated_dry_tests;
 
 #[cfg(test)]
 mod tests {

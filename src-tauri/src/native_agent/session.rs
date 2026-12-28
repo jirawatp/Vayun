@@ -12,6 +12,7 @@ mod steering;
 mod visual_tests;
 
 use super::{
+    background_drive,
     desktop::Desktop,
     input_monitor,
     planner::{Planner, Recap, Turn},
@@ -161,6 +162,7 @@ pub(super) struct Engine<F> {
     // A private Drive keeps its original one-app selection for its
     // entire lifetime. 'private' is a separate hard revocation latch.
     scoped_drive: bool,
+    background_read: bool,
     private: bool,
     task: Option<Task>,
     desktop: Option<Desktop>,
@@ -173,6 +175,7 @@ impl<F: Fn(String)> Engine<F> {
     pub(super) fn new(invocation: Invocation, emit: F) -> Self {
         let fake = invocation.args.iter().any(|v| v == "--fake");
         let scoped_drive = private_drive::requested(&invocation);
+        let background_read = background_drive::requested(&invocation);
         let private = invocation
             .args
             .iter()
@@ -193,6 +196,7 @@ impl<F: Fn(String)> Engine<F> {
             ui_demo_confirm_all,
             follow_mode: false,
             scoped_drive,
+            background_read,
             private,
             desktop: None,
             task: None,
@@ -232,7 +236,7 @@ impl<F: Fn(String)> Engine<F> {
         !self.fake
             && !self.private
             && self.task.as_ref().is_some_and(|task| {
-                (task.mode == "act" || self.preview_only() || self.scoped_drive)
+                (task.mode == "act" || self.preview_only() || self.scoped_drive || self.background_read)
                     && !task.paused
                     && (answering || task.waiting.is_none())
             })
@@ -490,7 +494,7 @@ impl<F: Fn(String)> Engine<F> {
         {
             // A revised goal has a new disclosure even without a prior recap.
             "native-recap"
-        } else if self.visual() || question.starts_with(CAUTION) {
+        } else if self.background_read || self.visual() || question.starts_with(CAUTION) {
             // For local approval, read the full action below the warning
             // before a shortcut or the panel can grant permission.
             "native-visual"
@@ -542,7 +546,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         if kind == "private_mode" {
             // Only a fresh invocation may change or release the one-app scope.
-            self.private = self.scoped_drive || msg["on"] != false;
+            self.private = self.scoped_drive || self.background_read || msg["on"] != false;
         }
         if kind == "set_mode" {
             self.mode = msg["mode"].as_str().unwrap_or("").into();
@@ -594,7 +598,8 @@ impl<F: Fn(String)> Engine<F> {
         }
         let keep = match kind {
             "input_settings"
-                if (self.visual() || self.scoped_drive || self.dry_plan()) && msg["pause_on_input"] == false =>
+                if (self.visual() || self.scoped_drive || self.background_read || self.dry_plan())
+                    && msg["pause_on_input"] == false =>
             {
                 self.end(&mut task, RESTRICTED);
                 false
@@ -788,6 +793,11 @@ impl<F: Fn(String)> Engine<F> {
             || (continuing && !follow_mode)
             || ((self.visual() || self.preview_only()) && msg.get("language").is_some())
             || (self.scoped_drive && (!drive || private_drive::scope(&self.invocation).is_none()))
+            || (self.background_read
+                && (!drive
+                    || msg["dir"] != "command"
+                    || !background_drive::valid(&self.invocation)
+                    || ["early", "background", "steer"].iter().any(|k| msg.get(*k).is_some_and(|v| v != false))))
             || (scripted_drive && (!drive || !self.fake || self.ui_demo_confirm_all.is_some()))
             || (self.visual()
                 && (mode != "act"
@@ -1078,6 +1088,12 @@ impl<F: Fn(String)> Engine<F> {
             };
             return self.offer(task, Some(id.into()), Some(msg), data, cancelled);
         }
+        if self.background_read {
+            let Some(data) = action::decode(source).filter(|a| self.within_scope(a)) else {
+                return self.refuse(task, Some(id), background_drive::REFUSAL);
+            };
+            return self.offer(task, Some(id.into()), Some(msg), data, cancelled);
+        }
         if self.scoped_drive {
             // Only the parsed, single named app grammar. Never accept
             // plan_window, list_apps, global reads or unqualified input.
@@ -1173,6 +1189,9 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn within_scope(&self, action: &Value) -> bool {
+        if self.background_read {
+            return !self.private && background_drive::valid(&self.invocation) && background_drive::allows(action);
+        }
         !self.scoped_drive
             || (!self.private
                 && private_drive::scope(&self.invocation).is_some_and(|app| private_drive::allowed(app, action)))
@@ -1240,8 +1259,13 @@ impl<F: Fn(String)> Engine<F> {
             self.preview(task, id.as_deref(), &format!("{title}{location}"));
             return true;
         }
-        let title = format!("Foreground window · {kind}");
+        let title = if self.background_read {
+            "Background window · read".into()
+        } else {
+            format!("Foreground window · {kind}")
+        };
         let stream = if kind == READ
+            && !self.background_read
             && !self.scoped_drive
             && task.drive()
             && task.mode == "act"
@@ -1277,7 +1301,9 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 _ => "the window image",
             };
-            if stream.is_some() {
+            if self.background_read {
+                format!("Capture one window of {target} even if another window covers it? Share {share} with the MCP client. No input will be sent.")
+            } else if stream.is_some() {
                 format!("Capture up to 3 local frames of {target} within 3 seconds? Share only {share} from the last frame with the MCP client.")
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
@@ -1320,6 +1346,11 @@ impl<F: Fn(String)> Engine<F> {
         let read = matches!(op.data["kind"].as_str(), Some(READ | LIST));
         let target = op.data["app"].as_str().unwrap_or("");
         let approved = Instant::now();
+        if self.background_read
+            && (!task.drive() || !input_monitor::armed() || op.stream.is_some() || !self.within_scope(&op.data))
+        {
+            return self.refuse(task, id, background_drive::REFUSAL);
+        }
         if self.scoped_drive
             && (!task.drive() || !input_monitor::armed() || op.stream.is_some() || !self.within_scope(&op.data))
         {
@@ -1394,7 +1425,10 @@ impl<F: Fn(String)> Engine<F> {
                 return self.plan(task, Some(&self.scrubber.text(&caption)), Some(image), cancelled);
             }
         }
-        let result = if self.scoped_drive {
+        let result = if self.background_read {
+            let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+            driver.read_background(&op.data, cancelled)
+        } else if self.scoped_drive {
             let Some(shared) = private_drive::scope(&self.invocation) else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
@@ -1449,7 +1483,9 @@ impl<F: Fn(String)> Engine<F> {
                     return true;
                 }
             }
-            task.observation = Some((target.into(), Instant::now()));
+            if !self.background_read {
+                task.observation = Some((target.into(), Instant::now()));
+            }
         }
         self.simple(task, "thinking");
         if task.drive() {

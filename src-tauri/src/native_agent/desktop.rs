@@ -5,6 +5,8 @@ use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc};
 
 #[cfg(windows)]
+mod background;
+#[cfg(windows)]
 mod driver;
 #[cfg(windows)]
 mod win32;
@@ -219,6 +221,11 @@ impl Desktop {
         }
     }
 
+    #[cfg(not(windows))]
+    pub(super) fn read_background(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+        Err(super::background_drive::REFUSAL)
+    }
+
     pub(super) fn retire(&mut self) {
         // Do not recycle a window id or reset the launch cooldown when the
         // driver idles out during a long-running verification prompt.
@@ -401,13 +408,21 @@ impl Desktop {
     }
 
     fn connect(&mut self, cancelled: &Arc<AtomicBool>) -> Result<&mut Driver> {
+        self.open_driver(cancelled, Driver::start)
+    }
+
+    fn open_driver(
+        &mut self,
+        cancelled: &Arc<AtomicBool>,
+        start: fn(&Path, &Arc<AtomicBool>) -> Result<Driver>,
+    ) -> Result<&mut Driver> {
         if self.driver.is_none() {
             if self.last_start.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
                 return Err("Desktop driver was stopped. Wait 30 seconds before requesting another read.");
             }
             check_cancel(cancelled)?;
             self.last_start = Some(Instant::now());
-            self.driver = Some(Driver::start(&verified_driver_path(&self.bridge)?, cancelled)?);
+            self.driver = Some(start(&verified_driver_path(&self.bridge)?, cancelled)?);
         }
         self.driver.as_mut().ok_or(STALE)
     }

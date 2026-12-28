@@ -282,8 +282,8 @@ impl Agent {
         let opening = turns_voice_on(&command);
         let replacing = idle && self.stale.swap(false, Ordering::SeqCst);
         // Replacing a stale worker clears pending voice state. It must
-        // not make a Drive that arrived during voice startup look silent.
-        let was_live = replacing && kind == "drive" && self.duplex.requested_or_active();
+        // not make a Drive or Dry request during voice startup look silent.
+        let was_live = replacing && self.duplex.requested_or_active();
         if replacing {
             self.replace(opening);
         }
@@ -325,6 +325,13 @@ impl Agent {
             _ => None,
         }
         .unwrap_or(Worker::Process);
+        // A local transcript can use the text-only planner solely while
+        // voice is idle. Recheck after selection, including the state lost
+        // to a deferred restart. The prior dry task guard below still
+        // prevents a recap from spilling into another worker.
+        if worker.local_dry() && (was_live || self.duplex.requested_or_active()) {
+            worker = Worker::Process;
+        }
         // Local recap is a continuation of an eligible overlay request.
         // A fresh worker, different model, new task or an MCP task keeps
         // its existing routing. No data crosses from such a turn to this planner.
@@ -355,13 +362,15 @@ impl Agent {
             }
             return;
         }
-        if !remote && matches!(&worker, Worker::Drive(config) if crate::native_agent::private_drive::requested(config))
+        if !remote && matches!(&worker, Worker::Drive(config)
+            if crate::native_agent::private_drive::requested(config)
+                || crate::native_agent::background_drive::requested(config))
         {
             drop(admission);
             if let Some(task) = command["task"].as_str() {
                 (self.sink)(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
-                    "reason":"Private Drive requires an admitted MCP task.","detail":"nothing changed"})
+                    "reason":"This Drive profile requires an admitted MCP task.","detail":"nothing changed"})
                     .to_string(),
                 );
             }

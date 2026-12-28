@@ -21,6 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod background;
+
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
 const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
 const BLOCKED: &str = "Window, focus or input state changed before dispatch. No input was sent.";
@@ -74,6 +76,7 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
 }
 
 struct Packet {
+    background_tick: Option<u32>,
     capture: Option<Arc<CaptureScope>>,
     line: Vec<u8>,
     guard: Option<Guard>,
@@ -93,7 +96,45 @@ enum Response {
     Names(Vec<String>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    // Neither the picker nor the connection benchmark captures pixels.
+    Metadata,
+    Background,
+    Foreground,
+}
+
+impl Access {
+    fn accepts(self, hello: &Value) -> bool {
+        let Some(capabilities) = hello["capabilities"].as_array() else {
+            return false;
+        };
+        let supports = |names: &[&str]| {
+            names
+                .iter()
+                .all(|name| capabilities.iter().any(|v| v.as_str() == Some(*name)))
+        };
+        hello["platform"] == "windows"
+            && hello["globalInputAllowed"] == (self == Self::Foreground)
+            && supports(&["cancel", "requestDedup", "nativeOperations"])
+            && (self == Self::Metadata
+                || supports(&["nativeWindowCatalogue", "nativeWindowTitleSelection", "nativeCapture"]))
+            && (self != Self::Background || supports(&["nativeDirectory", "nativeCaptureKinds"]))
+            && (self != Self::Foreground
+                || supports(&[
+                    "nativeGlobalWindowClickV1",
+                    "nativeGlobalInputIntentsV1",
+                    "nativeGlobalInput:click",
+                    "nativeGlobalInput:scroll",
+                    "nativeGlobalInput:drag",
+                    "nativeGlobalInput:insert",
+                    "nativeGlobalInput:key",
+                ]))
+    }
+}
+
 pub(super) struct Driver {
+    access: Access,
     until: Option<Instant>,
     scope: Option<Arc<CaptureScope>>,
     // Closing this job kills our driver and its private helpers, including on
@@ -120,6 +161,12 @@ fn write_loop(
             }
             if let Some(scope) = packet.capture {
                 scope.verify()?;
+            }
+            if packet
+                .background_tick
+                .is_some_and(|tick| !super::super::input_monitor::unchanged(tick))
+            {
+                return Err(BLOCKED);
             }
             if Instant::now() >= packet.deadline {
                 return Err(UNAVAILABLE);
@@ -227,15 +274,15 @@ impl Driver {
     }
 
     pub(super) fn connect(exe: &Path, cancelled: &Arc<AtomicBool>, allow_input: bool) -> Result<Self> {
-        Self::connect_until(exe, cancelled, allow_input, None)
+        let access = if allow_input {
+            Access::Foreground
+        } else {
+            Access::Metadata
+        };
+        Self::connect_until(exe, cancelled, access, None)
     }
 
-    fn connect_until(
-        exe: &Path,
-        cancelled: &Arc<AtomicBool>,
-        allow_input: bool,
-        until: Option<Instant>,
-    ) -> Result<Self> {
+    fn connect_until(exe: &Path, cancelled: &Arc<AtomicBool>, access: Access, until: Option<Instant>) -> Result<Self> {
         let dir = exe.parent().ok_or(UNAVAILABLE)?;
         if !exe.is_absolute() || !exe.is_file() || !dir.join("computer-use-capture.exe").is_file() {
             return Err("The packaged Windows driver or its window capture helper is missing.");
@@ -257,11 +304,12 @@ impl Driver {
             .map_err(|_| UNAVAILABLE)?;
         thread::Builder::new()
             .name("desktop-driver-out".into())
-            .spawn(move || read_loop(output, tx, !allow_input && until.is_some()))
+            .spawn(move || read_loop(output, tx, access == Access::Metadata && until.is_some()))
             .map_err(|_| UNAVAILABLE)?;
         // The job, not the handle in Child, now owns driver lifetime.
         drop(child);
         let mut driver = Self {
+            access,
             until,
             scope: None,
             _job: job,
@@ -272,29 +320,13 @@ impl Driver {
             id: 0,
             retired: false,
         };
-        let hello = driver.call("hello", json!({"globalInputAllowed":allow_input}), None, cancelled)?;
-        let capabilities = hello["capabilities"].as_array().ok_or(INVALID)?;
-        if hello["platform"] != "windows"
-            || hello["globalInputAllowed"] != allow_input
-            || !["cancel", "requestDedup", "nativeOperations"]
-                .iter()
-                .all(|name| capabilities.iter().any(|v| v.as_str() == Some(*name)))
-            || (allow_input
-                && ![
-                    "nativeWindowCatalogue",
-                    "nativeWindowTitleSelection",
-                    "nativeCapture",
-                    "nativeGlobalWindowClickV1",
-                    "nativeGlobalInputIntentsV1",
-                    "nativeGlobalInput:click",
-                    "nativeGlobalInput:scroll",
-                    "nativeGlobalInput:drag",
-                    "nativeGlobalInput:insert",
-                    "nativeGlobalInput:key",
-                ]
-                .iter()
-                .all(|name| capabilities.iter().any(|v| v.as_str() == Some(*name))))
-        {
+        let hello = driver.call(
+            "hello",
+            json!({"globalInputAllowed":access == Access::Foreground}),
+            None,
+            cancelled,
+        )?;
+        if !access.accepts(&hello) {
             return Err("The Windows driver did not negotiate the required protocol 6 capabilities.");
         }
         Ok(driver)
@@ -305,7 +337,7 @@ impl Driver {
     pub(super) fn running_applications(exe: &Path) -> Result<Vec<String>> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let until = Instant::now() + crate::running_apps::TIMEOUT;
-        let mut driver = Self::connect_until(exe, &cancelled, false, Some(until))?;
+        let mut driver = Self::connect_until(exe, &cancelled, Access::Metadata, Some(until))?;
         let target = json!({"session": driver.session, "instance":null, "rootWindow":null,
             "surface":null, "node":null, "capture":null});
         let operation = driver.begin(&target, None, &cancelled)?;
@@ -352,6 +384,7 @@ impl Driver {
             "inspect" if self.until.is_some() => "The driver could not read the application list.",
             "inspect" if params["query"]["kind"] == "applications" => "The driver rejected the exact title lookup.",
             "inspect" => "The driver rejected the window catalogue query.",
+            "capture" if self.access == Access::Background => "The driver could not capture the approved window.",
             "capture" => "The driver could not capture the approved foreground window.",
             "finish" => "The driver could not close the current operation.",
             _ => INVALID,
@@ -381,6 +414,9 @@ impl Driver {
     ) -> Result<Response> {
         check_cancel(cancel)?;
         let hello = method == "hello";
+        if self.access == Access::Background && !background::permits(method, &params) {
+            return Err(INVALID);
+        }
         if self.retired || hello != self.session.is_empty() || (method == "execute") != guard.is_some() {
             return Err(INVALID);
         }
@@ -394,6 +430,14 @@ impl Driver {
             "inspect" if self.until.is_some() => 20_000,
             "execute" => 2_500,
             _ => TIMEOUT_MS,
+        };
+        // Background reads have no stream lease. Pin the approved input
+        // tick across native lookup, queueing and the final pipe write.
+        let background_tick = if self.access == Access::Background {
+            super::super::input_monitor::before_dispatch()?;
+            Some(super::super::input_monitor::observed_tick().ok_or(BLOCKED)?)
+        } else {
+            None
         };
         let capture = if method == "capture" { self.scope.clone() } else { None };
         if let Some(scope) = &self.scope {
@@ -415,6 +459,7 @@ impl Driver {
         let mut motion = guard.as_ref().and_then(|g| g.motion);
         self.requests
             .try_send(Packet {
+                background_tick,
                 capture,
                 line,
                 guard,
@@ -441,6 +486,7 @@ impl Driver {
                     line.push(b'\n');
                     let grace = Duration::from_millis(900);
                     let _ = self.requests.try_send(Packet {
+                        background_tick: None,
                         capture: None,
                         line,
                         guard: None,
@@ -526,6 +572,9 @@ impl Driver {
         private: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Value> {
+        if self.access != Access::Foreground {
+            return Err(INVALID);
+        }
         let target = json!({"session": self.session, "instance":null, "rootWindow":null,
             "surface":null, "node":null, "capture":null});
         let operation = self.begin(&target, None, cancel)?;
@@ -556,6 +605,13 @@ impl Driver {
     }
 
     pub(super) fn capture(&mut self, target: &Value, cancel: &Arc<AtomicBool>) -> Result<Frame> {
+        if self.access != Access::Foreground {
+            return Err(INVALID);
+        }
+        self.capture_bound(target, cancel)
+    }
+
+    fn capture_bound(&mut self, target: &Value, cancel: &Arc<AtomicBool>) -> Result<Frame> {
         let operation = self.begin(target, None, cancel)?;
         let pixels = self.call(
             "capture",
@@ -565,10 +621,16 @@ impl Driver {
             cancel,
         )?;
         self.finish(&operation, cancel)?;
+        if self.access == Access::Background && !super::protocol::complete(&pixels) {
+            return Err(INVALID);
+        }
         Image::unpack(pixels, target)
     }
 
     pub(super) fn dispatch(&mut self, intent: Value, mut guard: Guard, cancel: &Arc<AtomicBool>) -> Result<()> {
+        if self.access != Access::Foreground {
+            return Err(INVALID);
+        }
         guard.bind_intent(&intent)?;
         guard.check()?;
         let pointer = matches!(intent["kind"].as_str(), Some("click" | "scroll" | "drag"));
@@ -629,11 +691,36 @@ mod tests {
     }
 
     #[test]
+    fn a_background_packet_expires_if_the_user_moves_before_the_pipe_write() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (failures, result) = mpsc::sync_channel(1);
+        let stale = (0..=1)
+            .find(|tick| !super::super::super::input_monitor::unchanged(*tick))
+            .unwrap();
+        assert!(tx
+            .try_send(Packet {
+                background_tick: Some(stale),
+                capture: None,
+                line: b"capture\n".to_vec(),
+                guard: None,
+                cancel: Some(Arc::new(AtomicBool::new(false))),
+                deadline: Instant::now() + Duration::from_secs(2),
+            })
+            .is_ok());
+        drop(tx);
+        let mut output = Vec::new();
+        write_loop(&mut output, rx, failures, &AtomicBool::new(false));
+        assert!(matches!(result.try_recv(), Ok(Err(BLOCKED))));
+        assert!(output.is_empty());
+    }
+
+    #[test]
     fn cancellation_after_queueing_prevents_a_pipe_write() {
         let (tx, rx) = mpsc::sync_channel(1);
         let (failures, result) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let packet = Packet {
+            background_tick: None,
             capture: None,
             line: b"unused\n".to_vec(),
             guard: None,
@@ -655,6 +742,7 @@ mod tests {
             let (tx, rx) = mpsc::sync_channel(1);
             let (failures, result) = mpsc::sync_channel(1);
             let packet = Packet {
+                background_tick: None,
                 capture: None,
                 line: b"request\n".to_vec(),
                 guard: None,

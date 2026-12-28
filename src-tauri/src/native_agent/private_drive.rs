@@ -7,7 +7,7 @@ use std::path::Path;
 const FLAG: &str = "--private-drive";
 pub(super) const REFUSAL: &str = "Private mode requires the selected app. No action was sent.";
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.trim() == name
         && !name.starts_with('-')

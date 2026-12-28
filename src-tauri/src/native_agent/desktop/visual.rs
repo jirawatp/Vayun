@@ -41,13 +41,24 @@ impl Index {
     }
 
     pub(super) fn render(&self, app: &str, window: u64, hash: &[u8; 32]) -> String {
+        self.render_lines(app, window, hash, true)
+    }
+
+    // OCR from an obscured window is for the approved client only.
+    // Do not supply status evidence to the optional decision provider.
+    #[cfg(windows)]
+    pub(super) fn render_background(&self, app: &str, window: u64, hash: &[u8; 32]) -> String {
+        self.render_lines(app, window, hash, false)
+    }
+
+    fn render_lines(&self, app: &str, window: u64, hash: &[u8; 32], status: bool) -> String {
         let mut s = format!("Window {window}, App: {}; Visual: ", Value::from(app));
         for b in hash {
             let _ = write!(s, "{b:02x}");
         }
         s.push_str("\nTree: full");
         for (i, (text, _)) in self.0.iter().enumerate() {
-            let role = if visual_status(text) { "status" } else { "visual" };
+            let role = if status && visual_status(text) { "status" } else { "visual" };
             // No OCR line may open a new driver segment or smuggle a status.
             if !text.contains('|') {
                 let _ = write!(s, "\n{} {role} {text}", i + 1);
@@ -155,6 +166,12 @@ mod tests {
                 "0b".repeat(32)
             )
         );
+        #[cfg(windows)]
+        {
+            let message = v.render_background("Demo", 7, &[11; 32]);
+            assert!(message.ends_with("3 visual Saved"));
+            assert!(!message.contains(" status "));
+        }
         assert_eq!(v.point(1), Ok([7, 5]));
         for id in [0, 2, 4, u64::MAX] {
             assert!(v.point(id).is_err());

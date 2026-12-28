@@ -1,0 +1,365 @@
+//! A dedicated read connection. Resolve the exact app and caption on both
+//! sides of a single window capture. Never activate, list apps or dispatch.
+use super::super::protocol::{complete, private_directory};
+use super::super::win32::BackgroundWindow;
+use super::{check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Path, Result, Value, MAX_DIMENSION};
+
+const UNVERIFIED: &str = "The approved app and window could not be verified. No image was returned.";
+
+fn usable(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty()
+        && value.encode_utf16().count() <= limit
+        && !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+// globalInputAllowed=false is necessary but does not disable directed
+// writes or the UIA supplement in a general applications query.
+pub(super) fn permits(method: &str, params: &Value) -> bool {
+    let target = &params["target"];
+    if target.get("global").is_some() {
+        return false;
+    }
+    let exact = |v: &Value, count: usize| v.as_object().is_some_and(|obj| obj.len() == count);
+    let bound = || {
+        exact(target, 6)
+            && ["session", "instance", "rootWindow", "surface"]
+                .iter()
+                .all(|key| token(&target[*key]).is_ok())
+            && ["node", "capture"]
+                .iter()
+                .all(|key| target.get(*key).is_some_and(Value::is_null))
+    };
+    let directory = || {
+        exact(target, 6)
+            && token(&target["session"]).is_ok()
+            && ["instance", "rootWindow", "surface", "node", "capture"]
+                .iter()
+                .all(|key| target.get(*key).is_some_and(Value::is_null))
+    };
+    match method {
+        "hello" => exact(params, 1) && params["globalInputAllowed"] == false,
+        "begin" => {
+            exact(params, 3)
+                && params["mode"] == "read"
+                && params["intent"] == json!({"kind":"read","parameters":{}})
+                && (directory() || bound())
+        }
+        "inspect" if exact(params, 3) && directory() && token(&params["operation"]).is_ok() => {
+            let query = &params["query"];
+            exact(query, 2)
+                && match query["kind"].as_str() {
+                    Some("windowCatalogue") => query["appName"].as_str().is_some_and(|s| usable(s, 256)),
+                    Some("applications") => query["windowTitle"].as_str().is_some_and(|s| usable(s, 4094)),
+                    _ => false,
+                }
+        }
+        "capture" => {
+            exact(params, 4)
+                && bound()
+                && token(&params["operation"]).is_ok()
+                && params["kind"] == "window"
+                && params["maxDimension"] == MAX_DIMENSION
+        }
+        "finish" => exact(params, 1) && token(&params["operation"]).is_ok(),
+        _ => false,
+    }
+}
+
+fn verified(reply: &Value, session: &str, kind: &str) -> bool {
+    reply["kind"] == kind
+        && reply["session"] == session
+        && reply["platform"] == "windows"
+        && reply["stopReasons"].as_array().is_some_and(Vec::is_empty)
+        && complete(reply)
+}
+
+// Opaque identifiers are tied to this driver session. Keep the catalogue's
+// application token too, since a Shell lookup can reclassify the same HWND.
+#[derive(PartialEq)]
+struct Target {
+    binding: Value,
+    application: String,
+    title: String,
+    app_foreground: bool,
+}
+
+fn catalogue_target(session: &str, app_name: &str, catalogue: &Value) -> Result<Target> {
+    if !usable(app_name, 256) || !verified(catalogue, session, "windowCatalogue") || catalogue["appName"] != app_name {
+        return Err(UNVERIFIED);
+    }
+    let Some([row]) = catalogue["windows"].as_array().map(Vec::as_slice) else {
+        return Err(UNVERIFIED);
+    };
+    let window = &row["window"];
+    let title = window["title"].as_str().filter(|s| usable(s, 4094)).ok_or(UNVERIFIED)?;
+    if !complete(row)
+        || !complete(window)
+        || window["kind"] != "window"
+        || window["nativeWindow"] != true
+        || window["accessibility"] != false
+        || !window.get("node").is_some_and(Value::is_null)
+        || !window.get("parent").is_some_and(Value::is_null)
+    {
+        return Err(UNVERIFIED);
+    }
+    Ok(Target {
+        binding: json!({"session":session, "instance":token(&window["instance"])?,
+            "rootWindow":token(&window["window"])?, "surface":token(&window["surface"])?,
+            "node":null, "capture":null}),
+        application: token(&row["selector"])?.to_owned(),
+        title: title.to_owned(),
+        // This flag describes the app, not the HWND. Never infer focus from it.
+        app_foreground: row["appIsForeground"].as_bool().ok_or(UNVERIFIED)?,
+    })
+}
+
+impl Target {
+    fn directory_process<'a>(&self, app_name: &str, directory: &'a Value) -> Result<&'a str> {
+        let app = &directory["applications"][0];
+        let Some([one]) = app["windows"].as_array().map(Vec::as_slice) else {
+            return Err(UNVERIFIED);
+        };
+        if !verified(directory, token(&self.binding["session"])?, "applications")
+            || directory["scope"] != "runningWindows"
+            || directory["windowTitle"]["title"] != self.title
+            || !private_directory(directory, Some(app_name))
+            || app["id"] != self.application
+            || !complete(one)
+            || one["selector"] != self.binding["instance"]
+            || one["window"] != self.binding["rootWindow"]
+        {
+            return Err(UNVERIFIED);
+        }
+        // NativeRead.ApplicationRows adds just the process basename when
+        // its Shell label differs. Only the exact displayName grants scope.
+        let process = match app.get("aliases") {
+            None => &app["displayName"],
+            Some(aliases) => {
+                let Some([process]) = aliases.as_array().map(Vec::as_slice) else {
+                    return Err(UNVERIFIED);
+                };
+                process
+            }
+        };
+        token(process)
+    }
+}
+
+impl Driver {
+    pub(in super::super) fn connect_background(exe: &Path, cancel: &Arc<AtomicBool>) -> Result<Self> {
+        Self::connect_until(exe, cancel, Access::Background, None)
+    }
+
+    fn resolve_background(&mut self, app_name: &str, cancel: &Arc<AtomicBool>) -> Result<(Target, String)> {
+        let root =
+            json!({"session":self.session,"instance":null,"rootWindow":null,"surface":null,"node":null,"capture":null});
+        let operation = self.begin(&root, None, cancel)?;
+        let params = |query| json!({"operation":operation,"target":root,"query":query});
+        let catalogue = self.call(
+            "inspect",
+            params(json!({"kind":"windowCatalogue","appName":app_name})),
+            None,
+            cancel,
+        )?;
+        let target = match catalogue_target(&self.session, app_name, &catalogue) {
+            Ok(target) => target,
+            Err(reason) => {
+                self.finish(&operation, cancel)?;
+                return Err(reason);
+            }
+        };
+        let directory = self.call(
+            "inspect",
+            params(json!({"kind":"applications","windowTitle":target.title})),
+            None,
+            cancel,
+        )?;
+        self.finish(&operation, cancel)?;
+        let process = target.directory_process(app_name, &directory)?;
+        Ok((target, process.to_owned()))
+    }
+
+    pub(in super::super) fn capture_background(
+        &mut self,
+        app_name: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(Frame, BackgroundWindow)> {
+        if self.access != Access::Background || self.scope.is_some() || !usable(app_name, 256) {
+            return Err(UNVERIFIED);
+        }
+        let before = self.resolve_background(app_name, cancel)?;
+        check_cancel(cancel)?;
+        let (target, process) = &before;
+        let window = BackgroundWindow::get(&target.title, process)?;
+        let frame = self.capture_bound(&target.binding, cancel)?;
+        if self.resolve_background(app_name, cancel)? != before {
+            return Err(UNVERIFIED);
+        }
+        window.check(&frame.image)?;
+        check_cancel(cancel)?;
+        Ok((frame, window))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalogue() -> Value {
+        json!({"kind":"windowCatalogue","platform":"windows","session":"session","stopReasons":[],
+            "appName":"Text Editor", "windows":[{"selector":"application", "appIsForeground":false,
+                "window":{"kind":"window","title":"Note 📖","nativeWindow":true,"accessibility":false,
+                    "node":null,"parent":null,"instance":"instance","window":"root","surface":"surface"}}]})
+    }
+
+    fn directory() -> Value {
+        json!({"kind":"applications","platform":"windows","session":"session","stopReasons":[],
+            "windowTitle":{"title":"Note 📖","complete":true},"scope":"runningWindows",
+            "applications":[{"id":"application","displayName":"Text Editor","isRunning":true,
+                "aliases":["editor"],"windows":[{"selector":"instance","window":"root"}]}]})
+    }
+
+    fn resolve(catalogue: &Value) -> Result<Target> {
+        catalogue_target("session", "Text Editor", catalogue)
+    }
+
+    #[test]
+    fn the_read_session_needs_window_capabilities_without_global_permission() {
+        let hello = json!({"platform":"windows","globalInputAllowed":false,"capabilities":[
+            "cancel","requestDedup","nativeOperations","nativeDirectory","nativeWindowTitleSelection",
+            "nativeWindowCatalogue","nativeCapture","nativeCaptureKinds"]});
+        assert!(Access::Background.accepts(&hello));
+        assert!(!Access::Foreground.accepts(&hello));
+        for i in 0..hello["capabilities"].as_array().unwrap().len() {
+            let mut reduced = hello.clone();
+            reduced["capabilities"].as_array_mut().unwrap().remove(i);
+            assert!(!Access::Background.accepts(&reduced));
+        }
+        let mut wrong = hello;
+        wrong["globalInputAllowed"] = json!(true);
+        assert!(!Access::Background.accepts(&wrong));
+        wrong["globalInputAllowed"] = json!(false);
+        wrong["platform"] = json!("other");
+        assert!(!Access::Background.accepts(&wrong));
+    }
+
+    #[test]
+    fn no_general_listing_traversal_input_or_desktop_capture() {
+        let root =
+            json!({"session":"session","instance":null,"rootWindow":null,"surface":null,"node":null,"capture":null});
+        let target = resolve(&catalogue()).unwrap().binding;
+        let inspect = |query| permits("inspect", &json!({"operation":"op","target":root,"query":query}));
+        assert!(inspect(json!({"kind":"windowCatalogue","appName":"Text Editor"})));
+        assert!(inspect(json!({"kind":"applications","windowTitle":"Note 📖"})));
+        for query in [
+            json!({"kind":"applications"}),
+            json!({"kind":"applications","windowTitle":" "}),
+            json!({"kind":"applications","windowTitle":"Note 📖","windowSummary":true}),
+            json!({"kind":"windowCatalogue","appName":"\n"}),
+            json!({"kind":"surfaces","includeAccessibility":false}),
+            json!({"kind":"inputContext","within":[]}),
+        ] {
+            assert!(!inspect(query));
+        }
+        let mut begin = json!({"target":target,"mode":"read","intent":{"kind":"read","parameters":{}}});
+        assert!(permits("begin", &begin));
+        begin["mode"] = json!("write");
+        assert!(!permits("begin", &begin));
+        assert!(!permits("execute", &json!({"target":target})));
+        assert!(!permits("hello", &json!({"globalInputAllowed":true})));
+        let mut capture = json!({"operation":"op","target":target,"kind":"window","maxDimension":MAX_DIMENSION});
+        assert!(permits("capture", &capture));
+        capture["kind"] = json!("desktop");
+        assert!(!permits("capture", &capture));
+        capture["kind"] = json!("window");
+        for invalid in [root, json!({"session":"session","global":true})] {
+            capture["target"] = invalid;
+            assert!(!permits("capture", &capture));
+        }
+    }
+
+    #[test]
+    fn process_alias_is_only_evidence_for_win32_not_an_alternate_permission() {
+        let target = resolve(&catalogue()).unwrap();
+        let mut exact = directory();
+        assert_eq!(
+            target.binding,
+            json!({"session":"session","instance":"instance",
+            "rootWindow":"root","surface":"surface","node":null,"capture":null})
+        );
+        assert_eq!(target.directory_process("Text Editor", &exact), Ok("editor"));
+        assert!(target.directory_process("editor", &exact).is_err());
+        exact["applications"][0].as_object_mut().unwrap().remove("aliases");
+        assert_eq!(target.directory_process("Text Editor", &exact), Ok("Text Editor"));
+    }
+
+    #[test]
+    fn catalogue_requires_one_complete_native_surface_and_bounded_caption() {
+        let row = catalogue()["windows"][0].clone();
+        for (path, value) in [
+            ("/windows", json!([row, row])),
+            ("/stopReasons", json!(["incomplete"])),
+            ("/appName", json!("text editor")),
+            ("/session", json!("other")),
+            ("/windows/0/appIsForeground", Value::Null),
+            ("/windows/0/window/nativeWindow", json!(false)),
+            ("/windows/0/window/accessibility", json!(true)),
+            ("/windows/0/window/title", json!(" ")),
+            ("/windows/0/window/title", json!("📖".repeat(2048))),
+            ("/windows/0/window/node", json!("node")),
+            ("/windows/0/window/parent", json!("parent")),
+            ("/windows/0/window/surface", Value::Null),
+        ] {
+            let mut invalid = catalogue();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(resolve(&invalid).is_err(), "{path}");
+        }
+        let mut incomplete = catalogue();
+        incomplete.as_object_mut().unwrap().remove("stopReasons");
+        assert!(resolve(&incomplete).is_err());
+    }
+
+    #[test]
+    fn title_lookup_must_independently_confirm_identity_and_exact_name() {
+        let target = resolve(&catalogue()).unwrap();
+        let one = directory()["applications"][0]["windows"][0].clone();
+        for (path, value) in [
+            ("/session", json!("other")),
+            ("/scope", json!("other")),
+            ("/stopReasons", json!(["stale"])),
+            ("/windowTitle/complete", json!(false)),
+            ("/windowTitle/title", json!("Note")),
+            ("/applications/0/displayName", json!("text editor")),
+            ("/applications/0/id", json!("other")),
+            ("/applications/0/isRunning", json!(false)),
+            ("/applications/0/aliases", json!(["editor", "second"])),
+            ("/applications/0/aliases", json!([null])),
+            ("/applications/0/windows", json!([one, one])),
+            ("/applications/0/windows/0/selector", json!("other")),
+            ("/applications/0/windows/0/window", json!("other")),
+        ] {
+            let mut invalid = directory();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(target.directory_process("Text Editor", &invalid).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_new_binding_or_title_cannot_validate_an_earlier_capture() {
+        let before = resolve(&catalogue()).unwrap();
+        for (path, value) in [
+            ("/windows/0/selector", json!("other")),
+            ("/windows/0/appIsForeground", json!(true)),
+            ("/windows/0/window/surface", json!("other")),
+            ("/windows/0/window/instance", json!("other")),
+            ("/windows/0/window/window", json!("other")),
+            ("/windows/0/window/title", json!("Other")),
+        ] {
+            let mut current = catalogue();
+            *current.pointer_mut(path).unwrap() = value;
+            assert!(resolve(&current).unwrap() != before, "{path}");
+        }
+    }
+}

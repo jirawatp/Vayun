@@ -1,5 +1,8 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
 pub(crate) mod app_notes;
+#[cfg(all(windows, test))]
+mod background_bench;
+pub(crate) mod background_drive;
 mod commitment;
 mod desktop;
 mod drive_notice;
@@ -153,7 +156,12 @@ impl Backend {
         let done = closed.clone();
         // Check the original invocation before stripping unused variables.
         // No matching credential or capture lease is permitted in Private mode.
-        let captures = if private_drive::requested(launch) {
+        let captures = if background_drive::requested(launch) {
+            if !background_drive::valid(launch) || local_bar.is_some() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            None
+        } else if private_drive::requested(launch) {
             if private_drive::scope(launch).is_none() {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
