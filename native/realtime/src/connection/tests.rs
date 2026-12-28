@@ -500,7 +500,7 @@ fn only_gemini_reads_out_a_text_of_this_computer_and_never_past_the_budget() {
     connection.say("Read this question").unwrap();
     let said = ["setup", "activityStart", "text", "activityEnd"];
     assert_eq!(gemini_sent(&harness), said);
-    let long = "a".repeat(MAX_NOTE + 1);
+    let long = "a".repeat(MAX_SAID + 1);
     assert_eq!(connection.say(&long), Err(ConnFault::TooLarge));
     connection.budget.charge(1.0);
     assert_eq!(connection.say("Read this"), Err(ConnFault::Capped));

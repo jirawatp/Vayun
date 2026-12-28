@@ -33,6 +33,9 @@ const MAX_TIMERS: usize = 16;
 /// Events before the setup ends, and in one reply of the task model, at most.
 const MAX_SETUP_EVENTS: usize = 256;
 const MAX_REPLY_EVENTS: usize = 65_536;
+/// A text to read out, with what the model is asked to do with it. The caller cuts what it reads to 600 characters
+/// (`live_voice.SAID_MOST`): a longer reply would be spoken, and paid for, before its cost is known.
+pub const MAX_SAID: usize = 4 * 1024;
 /// Text a context or note may carry.
 const MAX_NOTE: usize = 64 * 1024;
 
@@ -1017,12 +1020,12 @@ impl<T: Transport> VoiceConnection<T> {
         self.run(steps)
     }
 
-    /// A text of this computer to read out, on Gemini between sentences only. Elsewhere, while the person speaks or while
-    /// a reply is owed, nothing is sent and no reply comes. The text goes to the provider: only what the person agreed
-    /// to have read out, without keys.
+    /// A text of this computer to read out, at most [`MAX_SAID`], on Gemini between sentences only. Elsewhere, while the
+    /// person speaks or while a reply is owed, nothing is sent and no reply comes. The text goes to the provider: only
+    /// what the person agreed to have read out, without keys.
     pub fn say(&mut self, text: &str) -> Result<Vec<LiveEvent>, ConnFault> {
         self.gate(true)?;
-        if text.len() > MAX_NOTE {
+        if text.len() > MAX_SAID {
             return Err(ConnFault::TooLarge);
         }
         let steps = self.session.say(text);

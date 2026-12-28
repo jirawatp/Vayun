@@ -230,7 +230,7 @@ pub struct Session {
     voiced: bool,
     /// The server said that it will close the connection.
     leaving: bool,
-    /// The person spoke before a text was read out: the end the server still sends for it is not their sentence's.
+    /// The person spoke before a text was read out: what the server still sends for it is not their sentence's.
     cut_read_out: bool,
 }
 
@@ -361,23 +361,18 @@ impl Session {
         let content = &message["serverContent"];
         let mut interrupted = content["interrupted"] == true;
         let mut complete = content["turnComplete"] == true;
-        let late = self.cut_read_out
-            && (interrupted || complete)
-            && self
-                .pending
-                .front()
-                .is_none_or(|t| !t.started && t.words_bytes == 0);
-        if late {
-            self.cut_read_out = !complete;
-            (interrupted, complete) = (false, false);
-        }
         let calls = message["toolCall"]["functionCalls"].as_array();
-        let said = content["outputTranscription"]["text"]
+        let mut said = content["outputTranscription"]["text"]
             .as_str()
             .filter(|text| !text.is_empty());
-        let replies = complete
-            || content["modelTurn"].is_object()
-            || calls.is_some_and(|calls| !calls.is_empty());
+        let mut speaks =
+            content["modelTurn"].is_object() || calls.is_some_and(|calls| !calls.is_empty());
+        let late = self.is_late(interrupted || complete, speaks || said.is_some());
+        if late {
+            self.cut_read_out = !complete;
+            (interrupted, complete, speaks, said) = (false, false, false, None);
+        }
+        let replies = complete || speaks;
         // The next sentence's reply has begun: the words an ended one still waits for did not come in time.
         if replies && self.pending.len() > 1 && self.pending[0].ended {
             self.end(out)?;
@@ -385,6 +380,7 @@ impl Session {
         if replies || interrupted || said.is_some() {
             if let Some(turn) = self.pending.front_mut() {
                 turn.started = true;
+                self.cut_read_out = false; // their own reply began: nothing of the text comes after it
             }
         }
         match message["voiceActivity"]["type"].as_str() {
@@ -397,9 +393,9 @@ impl Session {
             self.words(text, out)?;
         }
         for call in calls.into_iter().flatten() {
-            self.call(call, out)?;
+            self.call(call, late, out)?;
         }
-        if let Some(turn) = self.pending.front_mut() {
+        if let Some(turn) = self.pending.front_mut().filter(|_| !late) {
             turn.interrupted |= interrupted;
             if !turn.interrupted {
                 if let Some(text) = said {
@@ -424,6 +420,16 @@ impl Session {
             emit(out, LiveEvent::GoingAway);
         }
         Ok(())
+    }
+
+    /// Whether this is what the server still sends for a text that the person cut before it was read out, and not the
+    /// reply to their own sentence: that one has begun with the first of its words, or with a reply after the server
+    /// found speech in it, which it looks for only once the text was cut.
+    fn is_late(&self, ends: bool, speaks: bool) -> bool {
+        let next = self.pending.front();
+        self.cut_read_out
+            && next.is_none_or(|t| !t.started && t.words_bytes == 0)
+            && (ends || (speaks && !next.is_some_and(|t| t.voiced)))
     }
 
     /// Speech found in an activity: the one being said, else the oldest ended one still without it.
@@ -516,7 +522,9 @@ impl Session {
         Ok(())
     }
 
-    fn call(&mut self, call: &Value, out: &mut Vec<Step>) -> Result<(), Fault> {
+    /// One call of a reply. `late`: what is left of a text that was cut. A text of this computer can ask for nothing: its
+    /// calls are answered here and never passed on.
+    fn call(&mut self, call: &Value, late: bool, out: &mut Vec<Step>) -> Result<(), Fault> {
         let call_id = match &call["id"] {
             Value::Null => String::new(),
             Value::String(id) if id.is_empty() => String::new(),
@@ -546,6 +554,10 @@ impl Session {
             name,
             args,
         };
+        if late || self.pending.front().is_some_and(|t| t.read_out) {
+            self.result(&call.call_id, ONE_CALL, SILENT, out);
+            return Ok(());
+        }
         let Some(turn) = self.pending.front_mut() else {
             emit(out, LiveEvent::Call(call)); // no sentence is owed a reply: the caller refuses it
             return Ok(());
@@ -628,6 +640,7 @@ impl Session {
             Wait::Speech => {
                 turn.unheard = true;
                 turn.gave_up = true;
+                self.cut_read_out = false;
             }
             Wait::Words => turn.gave_up = true,
             Wait::Settled if turn.fresh => {
@@ -636,7 +649,8 @@ impl Session {
             }
             Wait::Settled => {}
             Wait::Reply if turn.started => return Ok(()),
-            Wait::Reply => {}
+            // What still comes of a text to read out, later than this, is nobody's sentence's either.
+            Wait::Reply => self.cut_read_out |= turn.read_out,
         }
         if at == 0 {
             self.end(out)?;
@@ -713,7 +727,8 @@ impl Session {
             .pending
             .back()
             .is_some_and(|t| t.read_out && !t.started);
-        self.cut_read_out = unread;
+        // One cut before is still to end while no sentence was sent since.
+        self.cut_read_out = unread || (self.cut_read_out && self.pending.is_empty());
         // A reply that is owed and has not begun ends unanswered: the new activity's reply is not it.
         let owed = |t: &Turn| t.continuation && !t.started;
         if self.pending.len() == 1 && self.pending.front().is_some_and(owed) {
@@ -828,8 +843,8 @@ impl Session {
         Ok(out)
     }
 
-    /// A text of this computer that the model reads out, in a reply of its own: it is played, and the caller lets it call
-    /// nothing. Nothing is sent while the person speaks or a reply is owed.
+    /// A text of this computer that the model reads out, in a reply of its own: it is played, and can call nothing.
+    /// Nothing is sent while the person speaks or a reply is owed.
     pub fn say(&mut self, text: &str) -> Steps {
         self.ready()?;
         let mut out = Vec::new();
