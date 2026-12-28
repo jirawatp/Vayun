@@ -235,7 +235,7 @@ fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Targ
         line(
             "agent_runtime",
             Status::Ok,
-            "Native runtime: package files and Windows driver hashes checked. No desktop input was tested.".into(),
+            "Native runtime: package files checked. No desktop input was tested.".into(),
             None,
         )
     } else {
