@@ -1,5 +1,9 @@
 # Vayun (วายุน) · บันทึกส่งต่องาน 28 ธันวาคม 2026
 
+**สำหรับ Claude Cloud Agent** อ่าน [คู่มือทำต่อหลังรอบ 16](HANDOFF-NEXT.md) ก่อน
+มีตัวอย่างจากเครื่องเดิม ขอบเขตรอบ 17 และวิธีส่งกลับมาตรวจบน Windows ครบในรีโป
+ขั้นตอน Claude Code CLI และ worktree ด้านล่างใช้เฉพาะตอนทำงานบนเครื่องเดิม
+
 ทำงานบน [vayun/preview](https://github.com/jirawatp/Vayun/tree/vayun/preview) เท่านั้น
 เริ่มต่อจาก `627c3997` บนฐาน [openSkydive v0.3.0](https://github.com/ThinkFlowLab/openSkydive/tree/v0.3.0)
 (`b4c3dcc4`) ภายใต้ Apache-2.0 เก็บ [LICENSE](LICENSE) และ [NOTICE](NOTICE) ไว้
