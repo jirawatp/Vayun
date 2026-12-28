@@ -97,45 +97,18 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
     Some(Worker { origin, mode, language })
 }
 
-/// Why a selected model cannot run here. A worker with one of these only says so and ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    HandoffOff,
-    Address,
-}
+const BAD_ADDRESS: &str = "--refuse=address";
 
-const REFUSALS: [(Refusal, &str, &str); 2] = [
-    (
-        Refusal::HandoffOff,
-        "--refuse=handoff-off",
-        "MCP tasks can use only Ollama or LM Studio here, because VAYUN_NATIVE_CLOUD_HANDOFF turns other models off. No action was sent.",
-    ),
-    (
-        Refusal::Address,
-        "--refuse=address",
-        "Enter a working server address in Settings → Models, or set VAYUN_API_BASE. No action was sent.",
-    ),
-];
-
-pub(crate) fn refuse(why: Refusal) -> Invocation {
+/// A server of the person's own whose address cannot be used. This worker only says so and ends.
+pub(crate) fn bad_address() -> Invocation {
     let mut launch = super::unavailable();
-    launch.args.extend(
-        REFUSALS
-            .iter()
-            .find(|(known, ..)| *known == why)
-            .map(|(_, flag, _)| (*flag).to_owned()),
-    );
+    launch.args.push(BAD_ADDRESS.into());
     launch
 }
 
 pub(crate) fn refused(launch: &Invocation) -> Option<&'static str> {
-    let [_, restricted, why] = launch.args.as_slice() else {
-        return None;
-    };
-    REFUSALS
-        .iter()
-        .find(|(_, flag, _)| restricted == "--restricted" && why == flag)
-        .map(|(_, _, reason)| *reason)
+    (launch.args.len() == 3 && launch.args[1] == "--restricted" && launch.args[2] == BAD_ADDRESS)
+        .then_some("Enter a working server address in Settings → Models, or set VAYUN_API_BASE. No action was sent.")
 }
 
 /// Whether the worker's own arguments, not a command, make it a Dry worker.

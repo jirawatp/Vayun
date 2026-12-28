@@ -14,6 +14,7 @@ impl<F: Fn(String)> Engine<F> {
         self.local_bar.is_some()
             && !self.fake
             && !self.private
+            && self.one_app.is_none()
             && !self.classic
             && !self.dry_handoff
             && !self.policy_image()

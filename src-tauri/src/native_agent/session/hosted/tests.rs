@@ -214,26 +214,21 @@ fn a_model_name_that_holds_a_protected_word_gets_no_question() {
 }
 
 #[test]
-fn a_refusal_names_its_reason_and_starts_nothing() {
-    for (why, word) in [
-        (hosted::Refusal::HandoffOff, "VAYUN_NATIVE_CLOUD_HANDOFF"),
-        (hosted::Refusal::Address, "Settings"),
-    ] {
-        let events = Events::default();
-        let mut e = Engine::new(hosted::refuse(why), |s| {
-            events.borrow_mut().push(serde_json::from_str(&s).unwrap());
-        });
-        for mode in [Mode::Act, Mode::Guide, Mode::Dry] {
-            e.accept(start(mode), &token());
-            let trace = events.take();
-            assert_eq!(trace.len(), 1);
-            assert_eq!(trace[0]["type"], "failed");
-            let reason = trace[0]["reason"].as_str().unwrap();
-            assert!(reason.contains(word) && reason.ends_with("No action was sent."));
-            assert!(e.task.is_none() && !e.has_driver());
-        }
+fn a_bad_address_names_its_reason_and_starts_nothing() {
+    let events = Events::default();
+    let mut e = Engine::new(hosted::bad_address(), |s| {
+        events.borrow_mut().push(serde_json::from_str(&s).unwrap());
+    });
+    for mode in [Mode::Act, Mode::Guide, Mode::Dry] {
+        e.accept(start(mode), &token());
+        let trace = events.take();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace[0]["type"], "failed");
+        let reason = trace[0]["reason"].as_str().unwrap();
+        assert!(reason.contains("Settings") && reason.ends_with("No action was sent."));
+        assert!(e.task.is_none() && !e.has_driver());
     }
-    let mut odd = hosted::refuse(hosted::Refusal::Address);
+    let mut odd = hosted::bad_address();
     odd.args.push("--cloud-bar".into());
     assert!(hosted::refused(&odd).is_none());
 }

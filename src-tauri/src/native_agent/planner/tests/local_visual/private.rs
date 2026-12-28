@@ -47,11 +47,8 @@ fn private_app_is_user_data_without_recap_notes_or_plan() {
     let mut planner = Planner::new(&config, GOAL).unwrap();
     planner.enable_bar_plans();
     assert_eq!(planner.batch_capacity(16), 0);
-    let recap = Recap {
-        request: "prior task".into(),
-        summary: "prior summary".into(),
-    };
-    assert!(Planner::with_recap(&config, GOAL, Some(Box::new(recap))).is_err());
+    // A recap needs its own question, and is no part of a new request.
+    assert!(planner.conversation.previous.is_none());
     planner.set_notes(Some(Box::new(json!({"Mail":["other"]}))));
     let reply = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, request, _| {
         let Request::LocalVisual(bytes, None) = request else {
@@ -92,4 +89,78 @@ fn private_rejects_other_apps_before_history_even_with_an_approved_frame() {
         wire(&mut planner, Some(LABEL), Some(image("Mail")), action),
         Err("The approved image belongs to another app.")
     ));
+}
+
+fn asked(planner: &mut Planner, answer: Value) -> (Result<Turn, &'static str>, Value) {
+    let mut sent = Value::Null;
+    let turn = planner.next_with(None, None, &AtomicBool::new(false), async |_, _, request, _| {
+        let bytes = match request {
+            Request::LocalVisual(bytes, None) => bytes,
+            Request::Guide(body, _) | Request::Json(body) => serde_json::to_vec(&body).unwrap(),
+            _ => panic!("unexpected request"),
+        };
+        sent = serde_json::from_slice(&bytes).unwrap();
+        decode(&serde_json::to_vec(&super::answer(&answer.to_string())).unwrap()).ok_or(INVALID)
+    });
+    (turn, sent)
+}
+
+#[test]
+fn an_approved_private_recap_goes_along_with_the_one_app_and_nothing_else() {
+    let recap = || {
+        Some(Box::new(Recap {
+            request: "prior task".into(),
+            summary: "prior summary".into(),
+        }))
+    };
+    let mut planner = Planner::with_recap(&spec(), GOAL, recap()).unwrap();
+    let (turn, sent) = asked(&mut planner, json!({"done":"ok"}));
+    assert!(matches!(turn, Ok(Turn::Done(_))));
+    let data: Value = serde_json::from_str(sent["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        data,
+        json!({"goal":GOAL,"recent_steps":[],"private_app":"Notes",
+            "previous_turn":{"request":"prior task","summary":"prior summary"}})
+    );
+    assert!(sent["messages"][0]["content"].as_str().unwrap().contains("private_app"));
+    // A background task of an MCP client still keeps no earlier turn.
+    let mut background = spec();
+    background.args = vec!["--native-agent".into(), "--handoff-background".into()];
+    assert!(Planner::with_recap(&background, GOAL, recap()).is_err());
+}
+
+#[test]
+fn a_confined_text_worker_knows_one_app_and_may_name_no_other() {
+    for flag in ["--local-preview", "--local-act"] {
+        let confined = || {
+            let mut config = launch("ollama");
+            config.args[1] = flag.into();
+            let mut planner = Planner::new(&config, GOAL).unwrap();
+            planner.confine("Notes");
+            if flag == "--local-preview" {
+                planner.enable_guide();
+            }
+            planner
+        };
+        let read = |app: &str| json!({"action":{"version":1,"kind":"read","app":app}});
+        let (turn, sent) = asked(&mut confined(), read("Notes"));
+        assert!(matches!(turn, Ok(Turn::Action(_))), "{flag}");
+        assert!(sent["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Private mode."));
+        assert!(sent["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains(r#""private_app":"Notes""#));
+        for other in ["Mail", "notes"] {
+            let mut planner = confined();
+            let (turn, _) = asked(&mut planner, read(other));
+            assert!(turn.is_err());
+            assert!(planner.conversation.history.is_empty());
+        }
+        let mut planner = confined();
+        planner.set_notes(Some(Box::new(json!({"Mail":["other"]}))));
+        assert!(planner.conversation.notes.is_none());
+    }
 }

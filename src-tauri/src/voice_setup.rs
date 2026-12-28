@@ -85,7 +85,7 @@ pub(crate) fn provider_on_open(
 }
 
 /// The variables a provider needs. Qwen's say which workspace to reach as well.
-fn needs(source: VoiceSource) -> &'static [&'static str] {
+pub(crate) fn needs(source: VoiceSource) -> &'static [&'static str] {
     match source {
         VoiceSource::Dictation => &[],
         VoiceSource::Gemini => &["GEMINI_API_KEY"],

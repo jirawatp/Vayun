@@ -230,6 +230,8 @@ foreground window captions after approval. No image or OCR goes to the
 model. Guide shows suggestions without sending input. Act asks before
 each input. Start a new request for another task. Saved bar notes and
 previous turns stay out of this worker. Cloud Handoff remains experimental.
+In the isolated native build Private mode does not turn this off. Guide and Act
+then use only captions of the picked app, and every question appears in Vayun.
 
 For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
 process before launch. In Act mode the app can ask Ollama, LM Studio or an
@@ -240,7 +242,8 @@ After a pause you must review the new question. Set `VAYUN_NATIVE_HANDOFF=0`
 and relaunch to use the previous Handoff worker. Neither switch changes Drive.
 
 For the experimental [local visual Handoff](rust-migration.md#local-visual-handoff-on-windows),
-also set `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the desktop process. Choose
+also set `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the desktop process. The isolated
+native build needs no variable for a model that is known to accept images. Choose
 an image-capable Ollama or LM Studio model. Keep pause on input enabled,
 voice off and the intended app in front. Review the first question for
 the **model name and window images** before accepting. Every image needs

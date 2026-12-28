@@ -120,14 +120,15 @@ In this package the following restrictions apply.
 - A rejected request stops in Rust. The application cannot spawn a Python
   task worker, follow `VAYUN_BRIDGE_DIR` or select the checkout driver.
   Missing or modified Windows driver files fail verification.
-- The local bar can offer text-only foreground Act, Guide preview and Dry.
-  Visual Act still requires `VAYUN_LOCAL_VISUAL_AGENT=1`. Each read and
+- The local bar offers foreground Act, Guide preview and Dry. [Selection](#choosing-a-worker-in-the-isolated-build)
+  reads the saved settings and says why a task has no worker. Act gets
+  pictures when the local model is known to accept images. Each read and
   input has a separate confirmation. Local Guide can display up to 16
   suggestions after one approved caption, and circle the next control after
   a separate question. It cannot send input.
   The experimental cloud Handoff flag remains off by default.
-  The [Private visual and Classic options](#private-visual-tasks-and-classic-on-windows)
-  also require a fresh local request. Their restrictions are independent.
+  [Private tasks](#private-visual-tasks-and-classic-on-windows) follow the
+  saved Private mode. Classic still needs its own variable and a fresh request.
 - Fresh typed foreground Act requests can use the selected built-in cloud
   task provider with separate local consent. The Decision Model key is
   independent. Cloud Handoff remains experimental.
@@ -160,6 +161,49 @@ specific uses. General agent
 tools, alternate provider combinations, realtime voice and live planning,
 multi-step GUI-Actor tools, installed-client compatibility and clean-VM
 qualification remain part of the Phase 1 exit gate.
+
+### Choosing a worker in the isolated build
+
+[One module](../src-tauri/src/app/handoff/route.rs) picks the worker for each
+bar task, MCP Drive and MCP Handoff from the saved settings and the request.
+It never replaces the requested mode. A task without a worker ends as failed
+with one of [these reasons](../src-tauri/src/app/handoff/refusal.rs) and the
+note "nothing changed". The reason names the setting, model or variable in the
+way. Nothing is sent, no worker is stopped and Cloud voice stays on.
+
+- **Provider first.** The saved task model decides between a local server, a
+  hosted service, a Custom server, Qwen Omni and Streaming. A picture setting
+  cannot change that.
+- **Pictures.** A local model gets pictures for Act when its name is on a
+  [short list](../src-tauri/src/app/handoff/sight.rs) of models that accept images. For other
+  names set `VAYUN_LOCAL_VISUAL_AGENT=1`, or `0` for captions only.
+  `VAYUN_NATIVE_HANDOFF_VISUAL` does the same for MCP Handoff.
+- **Voice settings.** A saved voice, microphone, spoken approval or early start
+  has no say while no conversation is on. If one is on, a bar task or MCP Drive
+  that has a worker ends it first and then runs. An MCP Handoff to a local
+  model is refused until you turn voice off. A new key for the voice in use,
+  another voice source, another reply language and a change to Demo also end it.
+- **Saved mode.** The mode of the request counts, not the saved one.
+- **Private mode.** Act, Guide and Dry run keep to the picked app. Without
+  pictures Act and Guide share captions of that app only. The next request can
+  continue the last one after a new question. MCP Drive and MCP Handoff keep to
+  the same app. A Handoff in Act or Guide always uses captions, and its
+  questions appear only on this computer.
+- **Send input directly to controls.** With this setting an Act task always uses
+  the [background worker](#directed-background-input-on-windows), so it never
+  takes the real mouse or keyboard. A model without pictures or a hosted model
+  gets a refusal. Background mode uses this worker with or without the setting.
+- **Pause on input.** Switched off, the worker gets `--no-pause-on-input` and
+  is otherwise the same. A task policy keeps the pause on.
+- **Demo.** It plays with any other settings, and still sends nothing.
+
+These variables of the desktop process turn a route off with `0` or any other
+value than `1`: `VAYUN_PRIVATE_VISUAL_AGENT`, `VAYUN_NATIVE_BACKGROUND_INPUT`,
+`VAYUN_NATIVE_HANDOFF`, `VAYUN_NATIVE_CLOUD_HANDOFF`, `VAYUN_NATIVE_DEMO_DRIVE`
+and `VAYUN_NATIVE_DRIVE`. `VAYUN_LOCAL_PREVIEW` and
+`VAYUN_NATIVE_HANDOFF_PREVIEW` also select the single suggestion preview of a
+local model with `1`.
+The default Windows build keeps its opt-ins and the compatibility worker.
 
 ### Reading the current window
 
@@ -715,7 +759,9 @@ an active task between engines. Unset the variable to restore normal routing.
 
 ### Local visual Act on Windows
 
-Set `VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
+In the isolated build this path is the [normal one](#choosing-a-worker-in-the-isolated-build)
+for a local model that accepts images. In the default build set
+`VAYUN_LOCAL_VISUAL_AGENT=1` **on the desktop process** to opt
 into an experimental in-process Rust path. Use a vision-capable model
 from the built-in Ollama or LM Studio profile. Start a fresh **Act**
 task from the bar with pause on input enabled and voice approvals off. Leave the microphone off or
@@ -974,23 +1020,28 @@ Real window capture remains unverified. See the
 
 ### Private visual tasks and Classic on Windows
 
-In the isolated Windows build, use a fresh typed request with a saved
-Ollama or LM Studio task model, pause on input enabled, and voice,
-early start and background input off. Leave launcher policies and
-preview overrides unset.
+In the isolated Windows build, use a typed request with a saved
+Ollama or LM Studio task model.
 
-- For Private visual Act select one Private app in Settings and enable
-  both `VAYUN_LOCAL_VISUAL_AGENT=1` and `VAYUN_PRIVATE_VISUAL_AGENT=1`.
+- For a Private task turn Private mode on and pick one app in Settings.
   The local planner gets the saved name as data. Every read must match
-  that exact foreground app. The driver binds the first image to the
-  Private selection before returning it. Each gesture needs a fresh
+  that exact foreground app. The driver binds the first observation to the
+  Private selection before returning it. Each input needs a fresh
   observation, its own approval and a separately approved verification.
-  Changing the scope retires the pending request. No stream, notes,
-  earlier task, batch, cloud provider or MCP caller may enter this route.
-  The one-image launcher policy remains separate and read-only.
+  Act shares approved pictures with a model that accepts images and
+  short captions with any other. Guide shares one caption and sends no input.
+  Dry run looks at no window. Changing the scope, the mode or an input
+  setting retires the task. A change of the request in mid-task is not
+  taken. A follow-up in the same mode asks before it shares the previous
+  request and summary. No stream, notes, batch or cloud provider may enter
+  this route. An MCP `run_task` gets a worker of its own for the same app. It
+  shares captions and takes no follow-up. The one-image launcher policy remains
+  separate and read-only. `VAYUN_PRIVATE_VISUAL_AGENT=0` turns Private Act off,
+  also for MCP.
 - With Private mode off, `VAYUN_AGENT=classic` selects a single-step
   foreground bar for fresh local Act, Guide and Dry requests. Act shares
   captions unless `VAYUN_LOCAL_VISUAL_AGENT=1` explicitly enables images.
+  Background input and the other launcher variables must be off.
   Guide stops at a proposed input. Dry proposes text only. Each model
   turn has at most one desktop proposal. A correction ends the current
   task and needs a fresh request. This subset does not support automatic
@@ -1052,11 +1103,13 @@ disabled selection takes precedence.
   in the approved image and map to different pixels. Only clicks and
   scrolls can target a numbered OCR label. A text-only read grants no
   raw pixel target. Double clicks and drags each use a single dispatch.
-- For a typed task from the bar, also select Background mode and set
-  `VAYUN_LOCAL_VISUAL_AGENT=1`. Use a keyless local Ollama or LM Studio
-  task model. The model can propose an image read and a left click using
+- For a typed task from the bar, select Background mode, or Act with the
+  preference on. Use a keyless local Ollama or LM Studio task model that
+  accepts images. The model can propose an image read and a left click using
   that image. The worker pins window identity across the task. There is
-  no batch, recap, note sharing, voice, steering or remote start. The
+  no batch, note sharing, voice, steering or remote start. The next request
+  can continue the last one. It asks again, naming the previous request and
+  summary, and starts with no picture, pinned window or used edit. The
   next step after input is a separate approval to verify by image.
   The local planner can also propose a right or double click, scroll or
   drag within that image and the edits described below.
@@ -1109,8 +1162,7 @@ In the isolated `native-runtime` package, start a new authenticated MCP
 `run_task` with `mode: "act"` and a keyless visual Ollama or LM Studio
 task model. Keep voice, early start and Private mode off. Use the saved
 background input preference, pause on input and the directed background
-settings above. Enable local visual Handoff with
-`VAYUN_NATIVE_HANDOFF_VISUAL=1`. The profile is `multi-editor` unless the
+settings above, and a local model that accepts images. The profile is `multi-editor` unless the
 desktop process selects another value for `VAYUN_NATIVE_HANDOFF_BACKGROUND`.
 
 | Value | Proposals after a separately approved image |
@@ -1163,7 +1215,8 @@ After dispatch the planner must obtain a new approved image. It gets
 a generic status in the recent step history. The input value, key and
 driver receipt are removed there. Both the task and images can contain
 sensitive text. Only the selected local Ollama or LM Studio endpoint
-receives them. No previous task, notes, stream, custom endpoint,
+receives them. A follow-up from the bar can add the previous request and
+summary after its own question. No notes, stream, custom endpoint,
 remote caller, voice, Private mode or checked batch can join this
 profile. Disable the bar editor by setting its variable to `0` and
 restarting the isolated desktop.
@@ -1421,7 +1474,9 @@ On Windows builds with `native-drive`, leave `VAYUN_NATIVE_AGENT` and
 input, the microphone, cloud voice, early start and a realtime brain must
 be off for a real planner. A silent timed Demo can keep the two inactive
 preferences [described above](#windows-setup-and-scripted-tasks). Set
-`VAYUN_NATIVE_HANDOFF` on the desktop process as follows.
+`VAYUN_NATIVE_HANDOFF` on the desktop process as follows. The isolated build
+has [its own rules](#choosing-a-worker-in-the-isolated-build). There only `0` or
+an unknown value turns this off, and nothing takes the task over.
 
 | Value | Worker selected for a new eligible task |
 | --- | --- |
@@ -1458,7 +1513,8 @@ be admitted separately for that mode.
 
 #### Local visual Handoff on Windows
 
-For an experimental visual `run_task`, set both
+In the isolated build a local model that accepts images gets this route
+without a variable. In the default build, for an experimental visual `run_task`, set both
 `VAYUN_NATIVE_HANDOFF=1` and `VAYUN_NATIVE_HANDOFF_VISUAL=1` on the
 desktop process. Use an image-capable built-in Ollama or LM Studio
 profile with native Drive enabled. Choose a foreground **Act** task,

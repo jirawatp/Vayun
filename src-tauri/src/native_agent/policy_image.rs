@@ -7,7 +7,7 @@ use std::{ffi::OsStr, path::Path};
 
 const FLAG: &str = "--policy-image";
 
-pub(super) fn requested(launch: &Invocation) -> bool {
+pub(crate) fn requested(launch: &Invocation) -> bool {
     launch.args.iter().any(|v| v == FLAG)
 }
 
@@ -33,6 +33,17 @@ pub(crate) fn launch(dir: &Path, raw: &OsStr, saved: &Settings, request: &Value)
     };
     bind(&launch, raw).ok()?;
     Some(launch)
+}
+
+/// As `launch`, with what the policy itself says when it does not fit.
+pub(crate) fn choose(dir: &Path, raw: &OsStr, saved: &Settings, request: &Value) -> crate::agent::Route {
+    let launch = launch(dir, raw, saved, request);
+    launch.ok_or_else(|| {
+        let base = providers::find(&saved.model.provider).and_then(|provider| provider.address.as_deref());
+        Session::bind(raw, saved.shared_app(), base.unwrap_or_default(), false)
+            .err()
+            .unwrap_or(BLOCKED)
+    })
 }
 
 pub(super) fn from_environment(launch: &Invocation) -> Result<Session, &'static str> {

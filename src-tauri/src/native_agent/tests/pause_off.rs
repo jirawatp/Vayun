@@ -42,13 +42,18 @@ fn every_profile_starts_the_same_with_the_marker_in_its_one_place() {
         ("bar", LOCAL, &["--local-preview"]),
         ("bar", LOCAL, &["--local-dry"]),
         ("bar", LOCAL, &["--private-visual", "Notes"]),
+        ("bar", LOCAL, &["--private-guide", "Notes"]),
+        ("bar", LOCAL, &["--private-text", "Notes"]),
+        ("bar", LOCAL, &["--private-text", "Notes", "--reply-language=th"]),
         ("bar", LOCAL, &[background_drive::BAR]),
         ("bar", LOCAL, &[background_drive::GESTURE_BAR]),
         ("bar", LOCAL, &[background_drive::EDITOR_BAR]),
         ("bar", LOCAL, &[background_drive::MULTI_EDITOR_BAR]),
         ("bar", Some("openai/offline-check"), &["--cloud-bar"]),
+        ("bar", Some("openai/offline-check"), &["--cloud-bar", "--hosted-guide"]),
         ("dry", LOCAL, &["--local-dry"]),
         ("text", LOCAL, &[TEXT_HANDOFF]),
+        ("text", LOCAL, &[TEXT_HANDOFF, "Notes"]),
         ("visual", LOCAL, &["--local-visual", HANDOFF_PLAN]),
         ("visual", LOCAL, &[background_drive::HANDOFF]),
         ("visual", LOCAL, &[background_drive::HANDOFF_EDITOR]),
@@ -84,7 +89,7 @@ fn every_profile_starts_the_same_with_the_marker_in_its_one_place() {
             );
         }
     }
-    assert!(started >= 20, "only {started} profiles started");
+    assert!(started >= 25, "only {started} profiles started");
     // The marker is no permission: these need the origin that Core gives.
     for args in [&["--local-dry"][..], &[TEXT_HANDOFF], &["--local-visual", HANDOFF_PLAN]] {
         let mut marked = launch(LOCAL, args);

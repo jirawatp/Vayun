@@ -267,7 +267,9 @@ Studio, whose server may retain or forward it. The two routes have distinct
 permissions. MCP accepts left, right and double left clicks, anchored
 scrolls and drags within the named window. The local planner accepts the
 same gestures. Both follow the saved Background input preference. Each
-gesture requires a new prompt. The driver may
+gesture requires a new prompt. A follow-up from the bar can send the previous
+request and summary to the same local model. Its question says so. Saved notes
+and earlier pictures stay out. The driver may
 send a local pointer position and display a temporary takeover panel
 during a drag. Rust checks the enabled client area, process, window
 class and geometry of each recipient in memory using Win32. Two local
@@ -312,6 +314,27 @@ history sent to that server omits the proposed input value, key and
 raw delivery receipt. Vayun checks the focused control locally. The
 read, prompt and dispatch must share the same worker profile and
 window binding. No additional file or network destination is used.
+
+The isolated Windows package picks what a local model gets from your saved
+settings, [without a launcher variable](rust-migration.md#choosing-a-worker-in-the-isolated-build).
+For Act, a model whose name is known to accept images can get an approved
+window picture with each request. The first question names the model and the
+pictures, and each picture has a question of its own. Start the desktop with
+`VAYUN_LOCAL_VISUAL_AGENT=0` to share captions only. For MCP Handoff the
+variable is `VAYUN_NATIVE_HANDOFF_VISUAL`. Vayun goes by the name and does not
+ask the server what the model can do.
+
+In Private mode the local service gets the task. For Act and Guide it also
+gets the name of the picked app. Act adds approved pictures or short captions
+of that app and recent actions with typed text. Guide adds one approved
+caption. A dry run adds nothing. A follow-up can include the previous request
+and summary after a new question that names the app. An MCP `run_task` in Act
+or Guide sends the task, the app name, approved captions of that app and, for
+Act, recent actions with typed text. It sends no picture. Its questions appear
+only in Vayun, and the MCP client receives step titles and the answer or
+summary. Saved notes and other apps stay out. Hosted models and Cloud voice
+remain unavailable in Private mode. These routes add no destination, file or
+permission.
 
 In the isolated Windows package a Private request can propose an image
 read before the first model call using only the saved app name and
@@ -469,7 +492,7 @@ Local servers may retain or forward data. A bar follow-up can include
 the previous request and summary. The bar can include approved app notes.
 The MCP worker receives no previous turn, saved notes or initial app hint.
 The client can see step titles and the result. Approval forms can show
-proposed text. These workers add no destination, credential or file.
+proposed text, except in Private mode. These workers add no destination, credential or file.
 
 With the additional desktop opt-in `VAYUN_NATIVE_HANDOFF_VISUAL=1`,
 eligible Act tasks from an MCP client can use the same local window
@@ -797,7 +820,8 @@ Vayun looks on this PC at the letters of the request. The instruction then names
 Chinese, Japanese, Korean or Thai, or says that the request is in none of the first
 three. A request it cannot place adds no instruction. This adds no destination or permission.
 
-A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
+In the isolated Windows package by default for a model that accepts images, and
+elsewhere with the experiment `VAYUN_LOCAL_VISUAL_AGENT=1`, Vayun can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
 When using Dictation, the local Act and Dry run planners get the submitted transcript.
 It does not start the microphone or receive audio. A live voice session

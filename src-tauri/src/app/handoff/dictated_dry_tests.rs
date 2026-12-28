@@ -217,8 +217,18 @@ fn a_pending_voice_request_cannot_look_like_completed_dictation_after_a_worker_r
     assert_eq!(next()["type"], "stopped");
     agent.duplex.request();
     agent.send(&start);
+    let ended = next();
+    assert_eq!((&ended["type"], &ended["on"]), (&json!("live_voice"), &json!(false)));
+    assert!(!agent.duplex.requested_or_active());
+    if cfg!(feature = "native-runtime") {
+        // No bridge can take it: voice ends first, then the Dry planner asks.
+        assert_eq!(next()["type"], "thinking");
+        assert_eq!(next()["type"], "task_model");
+        assert_eq!(next()["type"], "confirm");
+        assert!(fallback.try_recv().is_err());
+        return agent.restart();
+    }
     assert!(fallback.try_recv().is_ok());
-    assert_eq!(next()["type"], "live_voice");
     // The in-process fallback simulates two reads, each of which
     // returns to thinking, and previews the two intervening writes.
     for expected in [

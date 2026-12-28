@@ -1,33 +1,9 @@
 //! The bar's Background mode is Act with an explicit background flag.
-//! Direct control input is a separate Windows preference. Require both.
-//! A launcher can take gestures, edits or repeated edits out one by one.
-use super::super::background_part;
+//! Direct control input is a separate Windows preference. The caller sets
+//! both once one of them asks for this worker.
 use super::{Invocation, Path, Settings, Value};
 use crate::native_agent::{self, background_drive, reply};
 use crate::settings::OverlayMode;
-
-pub(super) fn select(
-    dir: &Path,
-    settings: &Settings,
-    command: &Value,
-    pending: Option<&str>,
-    fake: bool,
-    live: bool,
-) -> Option<Invocation> {
-    select_with(
-        dir,
-        settings,
-        command,
-        pending,
-        fake,
-        live,
-        bar_flag(
-            background_part("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
-            background_part("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").as_deref(),
-            background_part("VAYUN_BACKGROUND_MULTI_EDIT").as_deref(),
-        ),
-    )
-}
 
 // Separate from Drive. The MCP editor flag is deliberately not read
 // here and a request cannot provide a profile or elevate its capabilities.
@@ -48,7 +24,28 @@ fn bar_flag(
     }
 }
 
-fn select_with(
+/// Gestures and up to three edits, each with a question of its own. The
+/// launcher can take one part out with a value other than 1.
+pub(super) fn profile(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> &'static str {
+    let on = |name: &str| var(name).is_none_or(|value| value == "1");
+    bar_flag(
+        on("VAYUN_NATIVE_BACKGROUND_GESTURES").then_some("1".as_ref()),
+        on("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").then_some("1".as_ref()),
+        on("VAYUN_BACKGROUND_MULTI_EDIT").then_some("1".as_ref()),
+    )
+}
+
+/// The mode chosen for the next request is Act, here or in the background.
+fn acts(line: &str) -> bool {
+    crate::mcp_native::parse_json(line.as_bytes()).is_some_and(|mode| {
+        mode["dir"] == "command"
+            && mode["type"] == "set_mode"
+            && mode["mode"] == "act"
+            && mode.get("background").is_none_or(Value::is_boolean)
+    })
+}
+
+pub(super) fn select_with(
     dir: &Path,
     settings: &Settings,
     command: &Value,
@@ -60,7 +57,6 @@ fn select_with(
     if !cfg!(all(windows, feature = "native-runtime"))
         || fake
         || live
-        || pending.is_some()
         || settings.mode != OverlayMode::Background
         || !settings.background_input
         || !settings.pause_on_input
@@ -71,18 +67,22 @@ fn select_with(
         || settings.early_start
         || settings.brain().is_some()
         || !matches!(settings.model.provider.as_str(), "ollama" | "lmstudio")
-        || command["background"] != true
-        || command["type"] != "start"
-        || command["mode"] != "act"
     {
         return None;
     }
     // Check every remaining field with the foreground grammar. Preserve
     // the original wire command for the independent worker admission.
-    let mut request = command.clone();
-    request.as_object_mut()?.remove("background")?;
-    let plain = reply::request(settings.language, &request)?;
-    if !native_agent::visual_start(&plain) {
+    let admitted = match pending {
+        None => {
+            let mut request = command.clone();
+            request["type"] == "start"
+                && request.as_object_mut()?.remove("background")? == true
+                && native_agent::visual_start(&*reply::request(settings.language, &request)?)
+        }
+        // The worker asks before it reuses the last request and answer.
+        Some(line) => acts(line) && super::plain_recap(&*reply::request(settings.language, command)?),
+    };
+    if !admitted {
         return None;
     }
     let mut launch = native_agent::invocation(dir, settings, false, false);
@@ -304,7 +304,8 @@ mod tests {
         let command = start();
         let settings = profile();
         for (pending, demo, live) in [(Some("act"), false, false), (None, true, false), (None, false, true)] {
-            assert!(select(Path::new(""), &settings, &command, pending, demo, live).is_none());
+            let flag = background_drive::BAR;
+            assert!(select_with(Path::new(""), &settings, &command, pending, demo, live, flag).is_none());
         }
         for altered in [
             Settings {

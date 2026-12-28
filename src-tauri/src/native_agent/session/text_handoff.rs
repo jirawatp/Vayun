@@ -44,6 +44,17 @@ impl<F: Fn(String)> Engine<F> {
         if self.scrubber.text(model) != model {
             return None;
         }
+        if let Some(app) = &self.one_app {
+            // Such a question stays on this PC. No client form shows it.
+            let scope: String = if task.mode == "guide" {
+                "Up to two requests may include the goal, the app name and one short caption of its window. Ask before reading. Show up to 16 suggestions without sending input.".into()
+            } else {
+                format!("Up to {MAX_TURNS} requests may include the goal, the app name, {HISTORY} recent actions with typed text and short captions of its window. Each read and input needs separate approval.")
+            };
+            return Some(format!(
+                "Send this MCP task to {provider}/{model} on this PC and keep it to the selected Private app “{app}”? {scope} No images or OCR go to the model. The server may retain or forward data. The requesting MCP client receives step titles and the answer or summary."
+            ));
+        }
         let scope = if task.mode == "guide" {
             "Up to two requests may include the goal and one short foreground window caption. Ask before reading. Show up to 16 suggestions without sending input.".into()
         } else {

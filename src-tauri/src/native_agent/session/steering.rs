@@ -64,6 +64,7 @@ fn instruction<'a>(launch: &Invocation, msg: &'a Value) -> Option<&'a str> {
 impl<F: Fn(String)> Engine<F> {
     fn amend(&self, task: &mut Task, mut msg: Value) -> Option<()> {
         if self.local_bar.is_none()
+            || self.one_app.is_some()
             || self.fake
             || self.private
             || (self.cloud.is_some() && !self.direct_hosted())

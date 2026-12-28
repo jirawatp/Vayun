@@ -2,10 +2,7 @@
 //! a server at an address of their own. Shared by the bar and by approved MCP
 //! requests, which stay separate workers with separate questions.
 use super::{Invocation, Path, Settings, Value};
-use crate::native_agent::{
-    self,
-    hosted::{Mode, Refusal},
-};
+use crate::native_agent::{self, hosted::Mode};
 
 /// Ollama and LM Studio have workers of their own. Demo has no model.
 pub(super) fn chosen(settings: &Settings) -> bool {
@@ -58,7 +55,7 @@ pub(super) fn worker(dir: &Path, settings: &Settings, marker: &str, mode: Mode) 
     if native_agent::supports_cloud(&launch) {
         return Some(launch);
     }
-    (settings.model.provider == "custom").then(|| native_agent::hosted::refuse(Refusal::Address))
+    (settings.model.provider == "custom").then(native_agent::hosted::bad_address)
 }
 
 /// An approved MCP request. Its own mode counts, not the bar's. It names no provider, model or address, and Agent

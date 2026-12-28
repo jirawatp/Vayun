@@ -32,6 +32,25 @@ pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
         || super::client_forms_enabled(before) != super::client_forms_enabled(after)
 }
 
+/// A conversation keeps the provider, language and key it began with. Voice has
+/// a worker of its own, so a restart for the next task no longer ends it. It
+/// ends here, and only the person's own switch starts another one.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn voice_changed(before: &Settings, after: &Settings) -> bool {
+    before.voice_source != after.voice_source || before.language != after.language
+        || before.private_mode != after.private_mode || before.voice_approvals != after.voice_approvals
+        || before.voice_pictures != after.voice_pictures
+        || before.model.is_demo() != after.model.is_demo()
+        || (before.voice_on != after.voice_on && after.voice_on != Some(true))
+}
+
+/// Whether the voice in use was started with this key or address.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn voice_reads(settings: &Settings, variable: &str) -> bool {
+    use crate::voice_setup::{in_use, needs};
+    needs(in_use(settings)).contains(&variable)
+}
+
 // The authenticated request may wait for both the overlay and the
 // worker queue. A request that crossed a settings change cannot switch
 // between a covered and a foreground window, even after a second toggle.
@@ -252,6 +271,64 @@ mod tests {
             starts += 1;
         }));
         assert_eq!(starts, 1);
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn a_conversation_ends_with_what_it_was_started_with_and_with_nothing_else() {
+        use crate::{language::Language, model_ref::ModelRef, settings::{VoicePictures, VoiceSource}};
+        let model = |name: &str| ModelRef::parse(name).unwrap();
+        let saved = Settings {
+            model: model("ollama/first"), voice_source: Some(VoiceSource::OpenAi), voice_on: Some(true),
+            ..Settings::default()
+        };
+        let mut pictures = saved.clone();
+        pictures.voice_pictures.insert(VoiceSource::OpenAi, VoicePictures { task: true, idle: false });
+        for other in [
+            // Demo has no voice, and a switch to it leaves no worker that would say so.
+            Settings { model: model("demo/scripted"), ..saved.clone() },
+            Settings { voice_source: Some(VoiceSource::Gemini), ..saved.clone() },
+            Settings { language: Language::Thai, ..saved.clone() },
+            Settings { private_mode: true, ..saved.clone() },
+            Settings { voice_approvals: !saved.voice_approvals, ..saved.clone() },
+            Settings { voice_on: Some(false), ..saved.clone() },
+            pictures,
+        ] {
+            assert!(voice_changed(&saved, &other));
+        }
+        // These belong to the next task. The conversation never uses them.
+        for other in [
+            saved.clone(),
+            Settings { model: model("lmstudio/second"), ..saved.clone() },
+            Settings { mcp_enabled: !saved.mcp_enabled, ..saved.clone() },
+            Settings { background_input: !saved.background_input, ..saved.clone() },
+        ] {
+            assert!(!voice_changed(&saved, &other));
+        }
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn a_new_key_ends_only_the_conversation_that_reads_it() {
+        use crate::settings::VoiceSource;
+        // The task model is local, so its own key says nothing about voice.
+        let saved = |source| Settings {
+            model: crate::model_ref::ModelRef::parse("ollama/first").unwrap(), voice_source: source, ..Settings::default()
+        };
+        for (source, variables) in [
+            (VoiceSource::OpenAi, &["OPENAI_API_KEY"][..]),
+            (VoiceSource::Gemini, &["GEMINI_API_KEY"]),
+            (VoiceSource::OpenRouter, &["OPENROUTER_API_KEY"]),
+            (VoiceSource::Qwen, &crate::brain::NEEDS),
+        ] {
+            for variable in variables {
+                assert!(voice_reads(&saved(Some(source)), variable), "{variable}");
+            }
+            assert!(!voice_reads(&saved(Some(source)), "ANTHROPIC_API_KEY"));
+        }
+        for source in [None, Some(VoiceSource::Dictation)] {
+            assert!(!voice_reads(&saved(source), "OPENAI_API_KEY"));
+        }
     }
 
     #[test]

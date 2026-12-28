@@ -22,6 +22,12 @@ pub(crate) enum Provider {
 }
 
 impl Provider {
+    /// Whether a person can pause and stop a running task by talking to it.
+    /// None can yet, so the Agent ends a conversation before each task.
+    pub(crate) fn controls_tasks(self) -> bool {
+        false
+    }
+
     pub(super) fn id(self) -> &'static str {
         match self {
             Self::OpenAi => "openai",
@@ -54,6 +60,24 @@ impl Provider {
             }
         }
     }
+}
+
+/// As `select`, with the reason when no conversation can start. Which task is
+/// running, and which agent runs tasks, is not asked here.
+pub(crate) fn choose(dir: &Path, saved: &Settings, command: &Value, demo: bool) -> crate::agent::Route {
+    use crate::app::refusal as why;
+    let source = voice_setup::in_use(saved);
+    select(dir, saved, command, demo).ok_or(if saved.private_mode {
+        why::VOICE_PRIVATE
+    } else if demo || saved.model.is_demo() {
+        why::VOICE_DEMO
+    } else if !voice_setup::cloud_available(source) {
+        why::VOICE_SOURCE
+    } else if !voice_setup::audio_only(saved, source) {
+        why::VOICE_EXTRAS
+    } else {
+        why::VOICE_REQUEST
+    })
 }
 
 pub(crate) fn select(dir: &Path, settings: &Settings, command: &Value, demo: bool) -> Option<Invocation> {
