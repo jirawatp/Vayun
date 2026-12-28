@@ -96,7 +96,10 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
         ) || (cfg!(all(windows, feature = "native-runtime"))
             && matches!(
                 flag,
-                "--cloud-bar" | super::background_drive::BAR | super::background_drive::GESTURE_BAR
+                "--cloud-bar"
+                    | super::background_drive::BAR
+                    | super::background_drive::GESTURE_BAR
+                    | super::background_drive::EDITOR_BAR
             ))
     };
     let tail = match launch.args.as_slice() {

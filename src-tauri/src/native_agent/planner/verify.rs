@@ -28,8 +28,11 @@ impl Planner {
         }
         let pending = self.conversation.history.back_mut().ok_or(READ_FIRST)?;
         let action = &pending["action"];
+        let edit = self.background && visual::edit(action);
         let supported = if local {
             pending["local_input"] == true && action.get("element").is_some()
+        } else if edit {
+            self.background_editor == visual::Editor::Spent && visual::editor_input(action)
         } else {
             valid_action(action) || visual::gesture(action)
         };
@@ -48,6 +51,13 @@ impl Planner {
             pending.as_object_mut().ok_or(INVALID)?.remove("local_input");
             pending["action"].as_object_mut().ok_or(INVALID)?.remove("element");
             pending["feedback"] = json!("Input dispatched. Check the effect locally.");
+        } else if self.background_editor != visual::Editor::Off {
+            // The editor's receipt and input value are never model context.
+            // Only the separately approved image can verify this operation.
+            if edit {
+                pending["action"].as_object_mut().ok_or(INVALID)?.remove("text");
+            }
+            pending["feedback"] = json!("Input dispatched. Verify with a newly approved image.");
         } else {
             pending["feedback"] = Value::String(feedback.to_owned());
         }

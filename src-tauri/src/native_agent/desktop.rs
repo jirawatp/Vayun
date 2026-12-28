@@ -24,6 +24,27 @@ use std::time::{Duration, Instant};
 type Result<T> = std::result::Result<T, &'static str>;
 type StreamApproval = Option<(std::time::Instant, Arc<AtomicBool>)>;
 
+/// Chosen by the session, never by an action or a driver response.
+/// A bar observation belongs to one pinned task, MCP observations do not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectedProfile {
+    Mcp,
+    McpEditor,
+    Bar,
+    BarEditor,
+}
+
+#[cfg(windows)]
+impl DirectedProfile {
+    fn pinned(self) -> bool {
+        matches!(self, Self::Bar | Self::BarEditor)
+    }
+
+    fn editor(self) -> bool {
+        matches!(self, Self::McpEditor | Self::BarEditor)
+    }
+}
+
 // No Clone, Debug or serialization. A visual observation belongs to a
 // single approved local planner turn, never to a command or a tool result.
 pub(super) struct WindowImage {
@@ -248,12 +269,17 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
-    pub(super) fn directed_target(&self, _: &Value) -> Result<(String, bool)> {
+    pub(super) fn directed_target(&self, _: &Value, _: DirectedProfile) -> Result<(String, bool)> {
         Err(super::background_drive::DIRECTED_REFUSAL)
     }
 
     #[cfg(not(windows))]
-    pub(super) fn perform_directed(&mut self, _: &Value, _: bool, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+    pub(super) fn perform_directed(
+        &mut self,
+        _: &Value,
+        _: DirectedProfile,
+        _: &Arc<AtomicBool>,
+    ) -> Result<Vec<Value>> {
         Err(super::background_drive::DIRECTED_REFUSAL)
     }
 
@@ -370,7 +396,12 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
-    pub(super) fn background_image(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
+    pub(super) fn background_image(
+        &mut self,
+        _: &Value,
+        _: DirectedProfile,
+        _: &Arc<AtomicBool>,
+    ) -> Result<(String, WindowImage)> {
         Err("Local background tasks require Windows.")
     }
 

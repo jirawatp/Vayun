@@ -20,8 +20,24 @@ pub(super) fn select(
         pending,
         fake,
         live,
-        std::env::var_os("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
+        bar_flag(
+            std::env::var_os("VAYUN_NATIVE_BACKGROUND_GESTURES").as_deref(),
+            std::env::var_os("VAYUN_NATIVE_BACKGROUND_BAR_EDITOR").as_deref(),
+        ),
     )
+}
+
+// Separate local opt-in. The MCP editor flag is deliberately not read
+// here and a request cannot provide a profile or elevate its capabilities.
+fn bar_flag(gestures: Option<&std::ffi::OsStr>, editor: Option<&std::ffi::OsStr>) -> &'static str {
+    let on = Some(std::ffi::OsStr::new("1"));
+    if gestures != on {
+        background_drive::BAR
+    } else if editor == on {
+        background_drive::EDITOR_BAR
+    } else {
+        background_drive::GESTURE_BAR
+    }
 }
 
 fn select_with(
@@ -31,7 +47,7 @@ fn select_with(
     pending: Option<&str>,
     fake: bool,
     live: bool,
-    gestures: Option<&std::ffi::OsStr>,
+    flag: &'static str,
 ) -> Option<Invocation> {
     if !cfg!(all(windows, feature = "native-runtime"))
         || fake
@@ -65,11 +81,6 @@ fn select_with(
     if !native_agent::supports_local(&launch) {
         return None;
     }
-    let flag = if gestures == Some(std::ffi::OsStr::new("1")) {
-        background_drive::GESTURE_BAR
-    } else {
-        background_drive::BAR
-    };
     launch.args.push(flag.into());
     native_agent::visual_model(&launch)?;
     reply::bind(launch, settings.language)
@@ -99,13 +110,85 @@ mod tests {
     }
 
     fn choose(settings: &Settings, command: &Value) -> Option<Invocation> {
-        select_with(Path::new(""), settings, command, None, false, false, None)
+        select_with(
+            Path::new(""),
+            settings,
+            command,
+            None,
+            false,
+            false,
+            bar_flag(None, None),
+        )
+    }
+
+    #[test]
+    fn editor_is_a_separate_opt_in_on_the_local_bar() {
+        use std::ffi::OsStr;
+        let on = Some(OsStr::new("1"));
+        for bad in [
+            None,
+            Some(OsStr::new("0")),
+            Some(OsStr::new("true")),
+            Some(OsStr::new("1 ")),
+        ] {
+            assert_eq!(bar_flag(bad, on), background_drive::BAR);
+            assert_eq!(bar_flag(on, bad), background_drive::GESTURE_BAR);
+        }
+        let flag = bar_flag(on, on);
+        assert_eq!(flag, background_drive::EDITOR_BAR);
+        let choose = |settings: &Settings, request: &Value| {
+            select_with(Path::new(""), settings, request, None, false, false, flag)
+        };
+        let settings = profile();
+        let launch = choose(&settings, &start()).unwrap();
+        assert_eq!(launch.args, ["--native-agent", "--background-visual-editor"]);
+        assert!(background_drive::bar(&launch));
+        assert!(!background_drive::requested(&launch));
+        assert!(native_agent::follow_up_model(&launch).is_none());
+        assert!(!native_agent::supports_cloud(&launch));
+        for key in ["editor", "gestures", "args", "api_key", "local_preview", "steer"] {
+            let mut forged = start();
+            forged[key] = json!(true);
+            assert!(choose(&settings, &forged).is_none());
+        }
+        for change in [
+            Settings {
+                pause_on_input: false,
+                ..profile()
+            },
+            Settings {
+                private_mode: true,
+                ..profile()
+            },
+            Settings {
+                background_input: false,
+                ..profile()
+            },
+            Settings {
+                mic_on: true,
+                ..profile()
+            },
+            Settings {
+                voice_approvals: true,
+                ..profile()
+            },
+        ] {
+            assert!(choose(&change, &start()).is_none());
+        }
     }
 
     #[test]
     fn background_gestures_require_the_explicit_setting_and_valid_direct_request() {
         let select = |s: &Settings, request: &Value, flag: &str| {
-            select_with(Path::new(""), s, request, None, false, false, Some(flag.as_ref()))
+            select_with(
+                Path::new(""),
+                s,
+                request,
+                None,
+                false,
+                false,
+                bar_flag(Some(flag.as_ref()), None),
+            )
         };
         let mut settings = profile();
         for flag in ["", "0", "true", " 1"] {

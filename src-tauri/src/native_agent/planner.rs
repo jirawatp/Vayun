@@ -66,6 +66,7 @@ pub(super) struct Planner {
     visual: bool,
     background: bool,
     background_gestures: bool,
+    background_editor: visual::Editor,
     local_guide: bool,
     allow_batch: bool,
     batch: Option<batch::Active>,
@@ -216,6 +217,14 @@ impl Planner {
         }
         let background = super::background_drive::bar(invocation);
         let background_gestures = super::background_drive::gesture_bar(invocation);
+        let background_editor = if super::background_drive::editor_bar(invocation) {
+            if !background || !background_gestures {
+                return Err(LOCAL);
+            }
+            visual::Editor::Available
+        } else {
+            visual::Editor::Off
+        };
         let private = super::private_bar::requested(invocation);
         let visual = background || private || invocation.args.iter().any(|flag| flag == "--local-visual");
         let dry = invocation.args.iter().any(|flag| flag == "--local-dry");
@@ -254,6 +263,7 @@ impl Planner {
             visual,
             background,
             background_gestures,
+            background_editor,
             local_guide: false,
             allow_batch: false,
             batch: None,
@@ -432,6 +442,25 @@ impl Planner {
                 return Ok(proposal);
             }
         }
+        // The editor has one source of visual evidence, supplied separately
+        // by the approved capture. Never add a field value from a caption or
+        // pass a pending edit straight back as though it were a new read.
+        let feedback = if self.background_editor != visual::Editor::Off {
+            if self
+                .conversation
+                .history
+                .back()
+                .is_some_and(|last| last["action"]["kind"] != "read")
+            {
+                return Err(READ_FIRST);
+            }
+            if feedback.is_some_and(|text| !plain(text, 2048)) {
+                return Err(UNSAFE_TEXT);
+            }
+            feedback.map(|_| "Approved background window image.")
+        } else {
+            feedback
+        };
         let body = self.conversation.request(&self.model, feedback)?;
         let mut approved_size = None;
         let body = if self.local_guide {
@@ -478,6 +507,7 @@ impl Planner {
                     image,
                     self.conversation.reply,
                     self.background_gestures,
+                    self.background_editor,
                 )?;
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
@@ -514,12 +544,23 @@ impl Planner {
             }
         }
         if self.background {
-            let validate = if self.background_gestures {
-                visual::background_gesture_turn
-            } else {
-                visual::background_turn
+            let valid = match &turn {
+                Turn::Action(action) if visual::edit(action) => {
+                    if self.background_editor != visual::Editor::Available
+                        || !visual::eligible_edit(action, &self.conversation.history, approved_size)
+                    {
+                        return Err(INVALID);
+                    }
+                    // Reserve at proposal time. Revoking it cannot permit a replay.
+                    self.background_editor = visual::Editor::Spent;
+                    true
+                }
+                _ if self.background_gestures => {
+                    visual::background_gesture_turn(&turn, &self.conversation.history, approved_size)
+                }
+                _ => visual::background_turn(&turn, &self.conversation.history, approved_size),
             };
-            if !validate(&turn, &self.conversation.history, approved_size) {
+            if !valid {
                 return Err(INVALID);
             }
         }

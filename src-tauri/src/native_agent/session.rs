@@ -134,6 +134,7 @@ struct Task {
     mode: String,
     steps: usize,
     guided: usize,
+    background_edit_used: bool,
     changes: steering::Changes,
     notes: Option<Box<Value>>,
     review: Option<Box<review::Review>>,
@@ -388,7 +389,11 @@ impl<F: Fn(String)> Engine<F> {
         self.invocation.args.iter().any(|flag| {
             matches!(
                 flag.as_str(),
-                "--local-visual" | "--background-visual" | "--background-visual-gestures" | "--private-visual"
+                "--local-visual"
+                    | background_drive::BAR
+                    | background_drive::GESTURE_BAR
+                    | background_drive::EDITOR_BAR
+                    | "--private-visual"
             )
         })
     }
@@ -481,6 +486,8 @@ impl<F: Fn(String)> Engine<F> {
                 format!("Let {provider}/{model} on this PC work only in the selected Private app “{app}”? Up to 16 requests can include the goal, app name, four recent actions with typed text and the latest approved foreground image. The local server may retain or forward data. If the task explicitly names this app, Vayun may propose an image read before the first model request. Each read and input needs separate approval.")
             } else if self.visual_handoff {
                 format!("Let {provider}/{model} on this PC plan the MCP task? Up to 16 requests can include the task, four recent actions with typed text, and the latest approved foreground image. The server may retain or forward them. The MCP client receives the summary. Each image, local text check and input needs separate approval in Vayun. Local checks keep recognized text and comparison pixels on this PC.")
+            } else if background_drive::editor_bar(&self.invocation) {
+                format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests may share your task, recent actions and approved images even if covered. Images can show typed text. The server may retain or forward data. Ask in Vayun before each image, click, scroll, drag and at most one edit of an already focused text box. No shortcuts or focus changes.")
             } else if background_drive::gesture_bar(&self.invocation) {
                 format!("Let {provider}/{model} on this PC work in one background window? Up to 16 requests can include your task, recent actions and the latest approved image even if covered. The server may retain or forward data. Each image, left, right or double click, scroll and drag needs a separate approval. No typing or shortcuts.")
             } else if self.background_bar() {
@@ -1026,6 +1033,7 @@ impl<F: Fn(String)> Engine<F> {
             },
             steps: 0,
             guided: 0,
+            background_edit_used: false,
             changes: Default::default(),
             notes: notes.unwrap_or_default(),
             review: None,
@@ -1574,24 +1582,22 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, id.as_deref(), EXPIRED);
         }
         let directed = self.background_bar() || (self.background_read && background_drive::directed(&self.invocation));
-        let (location, sensitive_label) = if directed && !read {
-            match self
-                .desktop
-                .as_ref()
-                .ok_or(EXPIRED)
-                .and_then(|d| d.directed_target(&data))
-            {
-                Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
-                Err(reason) => return self.refuse(task, id.as_deref(), reason),
-            }
-        } else if data.get("element").is_some() {
-            match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| d.target(&data)) {
-                Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
-                Err(reason) => return self.refuse(task, id.as_deref(), reason),
-            }
-        } else {
-            (String::new(), false)
-        };
+        let (location, sensitive_label) =
+            if directed && !read {
+                match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| {
+                    d.directed_target(&data, background_drive::profile(&self.invocation).ok_or(RESTRICTED)?)
+                }) {
+                    Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
+                    Err(reason) => return self.refuse(task, id.as_deref(), reason),
+                }
+            } else if data.get("element").is_some() {
+                match self.desktop.as_ref().ok_or(EXPIRED).and_then(|d| d.target(&data)) {
+                    Ok((location, sensitive)) => (format!(" · {location}"), sensitive),
+                    Err(reason) => return self.refuse(task, id.as_deref(), reason),
+                }
+            } else {
+                (String::new(), false)
+            };
         if interrupted(cancelled) {
             return self.refuse(task, id.as_deref(), INTERRUPTED);
         }
@@ -1663,6 +1669,9 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 format!("Capture {target} and share {share} with the MCP client?")
             }
+        } else if directed && !read && background_drive::editor_bar(&self.invocation) && Desktop::supports_editor(&data)
+        {
+            format!("{CAUTION}Let the local model make this one edit in the background window of {target}? {code}{location}. Selected text may change and an interrupted edit may be partial. Vayun will check the same focused text box locally. No focus change or clipboard. A separate approval is required to share the result by image.")
         } else if directed && !read && background_drive::editor(&self.invocation) && Desktop::supports_editor(&data) {
             format!("{CAUTION}Allow this edit in the background window of {target}? {code}{location}. Selected text may change. Check the same focused text box and window locally before and after sending. Vayun will not switch focus or use the clipboard. Report dispatch status and whether the image changed to the MCP client. An interrupted edit may be partial.")
         } else if directed && !read {
@@ -1690,7 +1699,12 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 "foreground"
             };
-            format!("Capture the {scope} window of {target} and send this one image to {provider}/{model} on this PC? The server may retain or forward it.")
+            let extra = if background_drive::editor_bar(&self.invocation) {
+                " The image can show typed text. Check locally for an already focused, unmasked text box and its position. This read cannot send input."
+            } else {
+                ""
+            };
+            format!("Capture the {scope} window of {target} and send this one image to {provider}/{model} on this PC? The server may retain or forward it.{extra}")
         } else if read {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
@@ -1756,6 +1770,14 @@ impl<F: Fn(String)> Engine<F> {
         if !self.fake && !read && (self.preview_only() || task.mode != "act" || !Self::fresh(task, target)) {
             return self.refuse(task, id, EXPIRED);
         }
+        // Enforce the local bar's one-edit promise once more at the
+        // dispatch boundary. A failed or interrupted edit may be partial.
+        if background_drive::editor_bar(&self.invocation)
+            && matches!(op.data["kind"].as_str(), Some("type" | "key"))
+            && std::mem::replace(&mut task.background_edit_used, true)
+        {
+            return self.refuse(task, id, RESTRICTED);
+        }
         task.observation = None;
         task.steps += 1;
         self.event(
@@ -1812,7 +1834,10 @@ impl<F: Fn(String)> Engine<F> {
                     };
                     desktop.private_image(app, &op.data, cancelled)
                 } else if background {
-                    desktop.background_image(&op.data, cancelled)
+                    let Some(profile) = background_drive::profile(&self.invocation) else {
+                        return self.refuse(task, id, RESTRICTED);
+                    };
+                    desktop.background_image(&op.data, profile, cancelled)
                 } else {
                     desktop.local_image(&op.data, cancelled)
                 };
@@ -1832,11 +1857,17 @@ impl<F: Fn(String)> Engine<F> {
             let Some(driver) = self.desktop.as_mut() else {
                 return self.refuse(task, id, EXPIRED);
             };
-            driver.perform_directed(&op.data, false, cancelled)
+            let Some(profile) = background_drive::profile(&self.invocation) else {
+                return self.refuse(task, id, RESTRICTED);
+            };
+            driver.perform_directed(&op.data, profile, cancelled)
         } else if self.background_read {
             let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
             if background_drive::directed(&self.invocation) {
-                driver.perform_directed(&op.data, background_drive::editor(&self.invocation), cancelled)
+                let Some(profile) = background_drive::profile(&self.invocation) else {
+                    return self.refuse(task, id, RESTRICTED);
+                };
+                driver.perform_directed(&op.data, profile, cancelled)
             } else {
                 driver.read_background(&op.data, cancelled)
             }

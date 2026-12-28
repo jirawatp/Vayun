@@ -1,7 +1,10 @@
 //! A background capture never populates the foreground observation cache.
 //! A separate approval and resolution are required even for an identical read.
 use super::super::{background_drive, input_monitor, ocr};
-use super::{check_cancel, protocol::Frame, visual, Action, Desktop, Driver, Image, Instant, Readout, Result, STALE};
+use super::{
+    check_cancel, protocol::Frame, visual, Action, Desktop, DirectedProfile, Driver, Image, Instant, Readout, Result,
+    STALE,
+};
 use serde_json::Value;
 use std::sync::{atomic::AtomicBool, Arc};
 
@@ -14,7 +17,11 @@ impl Desktop {
         let Action::Read(Some(app)) = Action::parse(action)? else {
             return Err(background_drive::REFUSAL);
         };
-        if !background_drive::allows(action) || self.shared.is_some() || !input_monitor::armed() {
+        if !background_drive::allows(action)
+            || self.shared.is_some()
+            || self.background_pin.is_some()
+            || !input_monitor::armed()
+        {
             return Err(background_drive::REFUSAL);
         }
         self.invalidate();
@@ -134,28 +141,68 @@ fn editor_request<'a>(app: &str, image_shared: bool, data: &'a Value) -> Result<
     Ok(Some(input))
 }
 
+enum Request<'a> {
+    Pointer(Pointer<'a>),
+    Editor(Input<'a>),
+}
+
+fn request<'a>(
+    profile: DirectedProfile,
+    app: &str,
+    text: Option<&visual::Index>,
+    image_shared: bool,
+    data: &'a Value,
+) -> Result<Request<'a>> {
+    // The bar receives only pixels. Never resolve a numbered MCP label
+    // or promote a text-only observation into an image for the planner.
+    if profile.pinned() && (!image_shared || text.is_some() || data.get("element").is_some()) {
+        return Err(STALE);
+    }
+    if let Some(input) = editor_request(app, image_shared, data)? {
+        return profile.editor().then_some(Request::Editor(input)).ok_or(STALE);
+    }
+    if !matches!(
+        data["kind"].as_str(),
+        Some("click" | "right_click" | "double_click" | "scroll" | "drag")
+    ) {
+        return Err(STALE);
+    }
+    resolve(app, text, image_shared, data).map(Request::Pointer)
+}
+
 impl Observed {
-    fn pointer<'a>(&self, data: &'a Value) -> Result<Pointer<'a>> {
-        let pointer = resolve(&self.app, self.text.as_ref(), self.image_shared, data)?;
-        self.proof.check()?;
-        Ok(pointer)
+    fn request<'a>(
+        &self,
+        profile: DirectedProfile,
+        pin: Option<&super::driver::Pin>,
+        data: &'a Value,
+    ) -> Result<Request<'a>> {
+        self.proof.check_origin(profile, pin)?;
+        let request = request(profile, &self.app, self.text.as_ref(), self.image_shared, data)?;
+        if matches!(request, Request::Pointer(_)) {
+            self.proof.check()?;
+        }
+        Ok(request)
     }
 }
 
 impl Desktop {
-    pub(in crate::native_agent) fn directed_target(&self, data: &Value) -> Result<(String, bool)> {
+    pub(in crate::native_agent) fn directed_target(
+        &self,
+        data: &Value,
+        profile: DirectedProfile,
+    ) -> Result<(String, bool)> {
         let observed = self.directed.as_ref().ok_or(STALE)?;
-        if editor_request(&observed.app, observed.image_shared, data)?.is_some() {
-            return Ok((observed.proof.editor_location()?, true));
+        match observed.request(profile, self.background_pin.as_deref(), data)? {
+            Request::Editor(_) => Ok((observed.proof.editor_location()?, true)),
+            Request::Pointer(pointer) => Ok((pointer.location(observed.size)?, pointer.sensitive)),
         }
-        let pointer = observed.pointer(data)?;
-        Ok((pointer.location(observed.size)?, pointer.sensitive))
     }
 
     pub(in crate::native_agent) fn perform_directed(
         &mut self,
         data: &Value,
-        editor_enabled: bool,
+        profile: DirectedProfile,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
         let previous = self.directed.take();
@@ -167,18 +214,14 @@ impl Desktop {
         input_monitor::before_dispatch()?;
         if !background_drive::allows(data) {
             let previous = previous.ok_or(STALE)?;
-            let editor = editor_request(&previous.app, previous.image_shared, data)?;
+            let pin = self.background_pin.as_deref();
+            let request = previous.request(profile, pin, data)?;
             let driver = self.driver.as_mut().ok_or(STALE)?;
-            let result = if let Some(input) = editor {
-                if !editor_enabled || self.background_pin.is_some() {
-                    return Err(STALE);
-                }
-                driver.edit_directed(previous.proof, input, cancel)
-            } else {
-                let pointer = previous.pointer(data)?;
-                let input = pointer.input(previous.size)?;
-                driver.pointer_directed(previous.proof, input, cancel)
+            let input = match request {
+                Request::Pointer(ref pointer) => pointer.input(previous.size)?,
+                Request::Editor(input) => input,
             };
+            let result = driver.dispatch_directed(previous.proof, profile, pin, input, cancel);
             let after = self.finish_request(result, cancel)?;
             check_cancel(cancel)?;
             input_monitor::before_dispatch()?;
@@ -191,17 +234,22 @@ impl Desktop {
             };
             return Ok(vec![serde_json::json!({"type":"text","text":note})]);
         }
-        let result = self.directed_read(data, false, editor_enabled, cancel)?;
+        if profile.pinned() || self.background_pin.is_some() {
+            return Err(STALE);
+        }
+        let result = self.directed_read(data, profile, cancel)?;
         Ok(result.blocks(data["view"] == "tree"))
     }
 
     pub(in crate::native_agent) fn background_image(
         &mut self,
         data: &Value,
+        profile: DirectedProfile,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(String, super::WindowImage)> {
         self.invalidate();
-        if self.shared.is_some()
+        if !profile.pinned()
+            || self.shared.is_some()
             || !input_monitor::armed()
             || data["view"] != "image"
             || !background_drive::allows(data)
@@ -211,26 +259,22 @@ impl Desktop {
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
         let app = data["app"].as_str().ok_or(STALE)?;
-        let out = self.directed_read(data, true, false, cancel)?;
-        let image = super::WindowImage::checked(app, out.png, &out.bytes)?;
+        let out = self.directed_read(data, profile, cancel)?;
+        let image = super::WindowImage::checked(app, out.png, &out.bytes).inspect_err(|_| self.invalidate())?;
         Ok((out.label, image))
     }
 
-    fn directed_read(
-        &mut self,
-        data: &Value,
-        pin: bool,
-        editor_enabled: bool,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<Readout> {
+    fn directed_read(&mut self, data: &Value, profile: DirectedProfile, cancel: &Arc<AtomicBool>) -> Result<Readout> {
         let Action::Read(Some(app)) = Action::parse(data)? else {
             return Err(STALE);
         };
+        let image_shared = data["view"] != "tree";
         self.open_driver(cancel, Driver::connect_directed)?;
         let result = self.driver.as_mut().ok_or(STALE)?.capture_directed(
             app,
+            profile,
             self.background_pin.as_deref(),
-            editor_enabled && !pin && data["view"] != "tree",
+            image_shared,
             cancel,
         );
         let (Frame { image, png, bytes }, proof) = self.finish_request(result, cancel)?;
@@ -247,7 +291,6 @@ impl Desktop {
             .as_ref()
             .map(|i| i.render_background(app, serial, image.fingerprint()))
             .unwrap_or_default();
-        let image_shared = data["view"] != "tree";
         if image_shared {
             if !label.is_empty() {
                 label.push('\n');
@@ -263,9 +306,10 @@ impl Desktop {
         proof.check()?;
         input_monitor::before_dispatch()?;
         self.serial = serial;
-        if pin && self.background_pin.is_none() {
-            self.background_pin = Some(Box::new(proof.pin()));
+        if profile.pinned() && self.background_pin.is_none() {
+            self.background_pin = Some(Box::new(proof.pin()?));
         }
+        proof.check_origin(profile, self.background_pin.as_deref())?;
         self.directed = Some(Box::new(Observed {
             app: app.to_owned(),
             proof,
@@ -298,6 +342,51 @@ mod pointer_tests {
     use serde_json::json;
 
     const SIZE: [u32; 2] = [80, 60];
+
+    #[test]
+    fn an_editor_profile_requires_an_app_image_and_a_permitted_edit() {
+        use DirectedProfile::{Bar, BarEditor, Mcp, McpEditor};
+        let edits = [
+            json!({"version":1,"kind":"type","app":"Notes","text":"สวัสดี"}),
+            json!({"version":1,"kind":"key","app":"Notes","text":"ArrowLeft"}),
+        ];
+        let enter = json!({"version":1,"kind":"key","app":"Notes","text":"Enter"});
+        for profile in [Mcp, McpEditor, Bar, BarEditor] {
+            for edit in &edits {
+                let approved = request(profile, "Notes", None, true, edit);
+                assert_eq!(
+                    matches!(approved, Ok(Request::Editor(_))),
+                    matches!(profile, McpEditor | BarEditor)
+                );
+                assert!(request(profile, "Notes", None, false, edit).is_err());
+                assert!(request(profile, "Mail", None, true, edit).is_err());
+            }
+            assert!(request(profile, "Notes", None, true, &enter).is_err());
+        }
+    }
+
+    #[test]
+    fn a_bar_gesture_cannot_address_a_numbered_mcp_label() {
+        use DirectedProfile::{Bar, BarEditor, Mcp, McpEditor};
+        let rows = visual::Index::new(vec![("Next".into(), [30, 20, 10, 10])], SIZE).unwrap();
+        let label = json!({"version":1,"kind":"click","app":"Notes","element":1});
+        let pixels = json!({"version":1,"kind":"click","app":"Notes","x":20,"y":15});
+        for profile in [Mcp, McpEditor, Bar, BarEditor] {
+            assert!(matches!(
+                request(profile, "Notes", None, true, &pixels),
+                Ok(Request::Pointer(_))
+            ));
+            assert!(request(profile, "Notes", None, false, &pixels).is_err());
+            for image in [true, false] {
+                let action = request(profile, "Notes", Some(&rows), image, &label);
+                if matches!(profile, Mcp | McpEditor) {
+                    assert!(matches!(action, Ok(Request::Pointer(_))));
+                } else {
+                    assert!(action.is_err());
+                }
+            }
+        }
+    }
 
     #[test]
     fn pointer_scope_rechecks_both_drag_endpoints_and_the_wheel_anchor() {

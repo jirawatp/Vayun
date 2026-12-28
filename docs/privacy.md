@@ -76,6 +76,16 @@ Windows messages. The client receives dispatch status and whether
 the local verification image changed. It needs separate permission
 to read the window again. These checks add no file or network destination.
 
+The optional [local Background editor](rust-migration.md#local-background-editor-on-windows)
+is separate from the MCP editor. It requires a new local task and local
+approval for model access, for each image and for the single edit.
+The model can see the request and images, including text that appears
+after an edit. The server may retain or forward them. The recent action
+history sent to that server omits the proposed input value, key and
+raw delivery receipt. Vayun checks the focused control locally. The
+read, prompt and dispatch must share the same worker profile and
+window binding. No additional file or network destination is used.
+
 In the isolated Windows package a Private request can propose an image
 read before the first model call using only the saved app name and
 request. The user must approve both model access and the read. Local

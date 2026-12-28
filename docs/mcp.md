@@ -234,6 +234,7 @@ could use this action if the indicated point is in that image.
 ```
 
 A drag uses `x`, `y`, `end_x` and `end_y` in the same window image.
+The separate Background bar editor option cannot grant MCP permission.
 A new read is required for the next gesture. Inspect the application
 result before proceeding. Never replay an uncertain dispatch. The
 read-only option, the foreground driver and the installed application

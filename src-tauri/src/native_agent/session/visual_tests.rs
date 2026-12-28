@@ -322,6 +322,8 @@ fn a_marker_alone_cannot_grant_visual_handoff_authority() {
         "--local-dry",
         "--cloud-bar",
         "--background-visual",
+        "--background-visual-gestures",
+        "--background-visual-editor",
         "--private-visual",
         "--fake",
     ] {

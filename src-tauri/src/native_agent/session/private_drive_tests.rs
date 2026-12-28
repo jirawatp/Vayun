@@ -414,13 +414,12 @@ fn background_bar_needs_typed_consent_and_cannot_become_foreground() {
 #[cfg(all(windows, feature = "native-runtime"))]
 #[test]
 fn extended_background_planning_still_requires_one_local_approval_per_action() {
-    for extended in [false, true] {
+    for (flag, extended, edits) in [
+        (background_drive::BAR, false, false),
+        (background_drive::GESTURE_BAR, true, false),
+        (background_drive::EDITOR_BAR, true, true),
+    ] {
         let mut config = launch();
-        let flag = if extended {
-            background_drive::GESTURE_BAR
-        } else {
-            background_drive::BAR
-        };
         config.args = vec!["--native-agent".into(), flag.into()];
         config.env = crate::model_ref::ModelRef::parse("ollama/offline-check")
             .unwrap()
@@ -434,7 +433,11 @@ fn extended_background_planning_still_requires_one_local_approval_per_action() {
         let event = trace.last().unwrap();
         assert_eq!(event["type"], "confirm");
         assert!(event["id"].as_str().unwrap().starts_with("native-private-"));
-        assert_eq!(event["question"].as_str().unwrap().contains("scroll"), extended);
+        let question = event["question"].as_str().unwrap();
+        assert_eq!(question.contains("scroll"), extended);
+        assert_eq!(question.contains("at most one edit"), edits);
+        assert_eq!(question.contains("show typed text"), edits);
+        assert!(!question.contains("MCP client"));
         for (action, ok) in [
             (json!({"kind":"click","x":1,"y":3}), true),
             (json!({"kind":"right_click","x":1,"y":3}), extended),
@@ -444,8 +447,11 @@ fn extended_background_planning_still_requires_one_local_approval_per_action() {
                 extended,
             ),
             (json!({"kind":"drag","x":1,"y":3,"end_x":4,"end_y":6}), extended),
-            (json!({"kind":"type","text":"abc"}), false),
-            (json!({"kind":"key","text":"Home"}), false),
+            (json!({"kind":"type","text":"abc"}), edits),
+            (json!({"kind":"key","text":"Home"}), edits),
+            (json!({"kind":"type","text":"abc","element":1}), false),
+            (json!({"kind":"key","text":"Ctrl+V"}), false),
+            (json!({"kind":"key","text":"Return"}), false),
             (json!({"kind":"click","element":3}), false),
         ] {
             let mut data = action;

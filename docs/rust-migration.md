@@ -766,7 +766,8 @@ selection takes precedence. The installer defaults have not changed.
   next step after input is a separate approval to verify by image.
   Set `VAYUN_NATIVE_BACKGROUND_GESTURES=1` to also allow the local
   planner to propose a right or double click, scroll or drag within
-  that image. The bar never issues background keyboard input.
+  that image. These settings alone cannot enable background keyboard
+  messages. The local editor requires a separate explicit selection.
 
 Each read and gesture needs separate approval. The client checks the
 window, geometry, image digest, human input and fresh capture ID. It uses
@@ -807,6 +808,31 @@ Windows cannot atomically bind these checks to the application's handling
 of a message. A change inside the same control can escape detection.
 An edit can be partial. Inspect the window with a new approval and never
 repeat a failed or uncertain edit. No real editor has qualified yet.
+
+### Local Background editor on Windows
+
+The local Agent has its own opt-in. Start the isolated desktop with
+the Background bar and gesture settings above plus
+`VAYUN_NATIVE_BACKGROUND_BAR_EDITOR=1`. No MCP editor option is needed.
+Conversely, that local setting never grants MCP access to an editor.
+The default Background bar still offers one left click at a time.
+
+The local model can propose **one edit per task** subject to the
+same bounds and Windows checks as MCP. It must request an image first.
+The read prompt explains the local focus and masking checks. The
+edit gets a separate local prompt showing the proposed action and
+field location. Dispatch must match the original profile, app, driver
+session, window and control. A pause that discards a proposed edit
+does not replenish this allowance.
+
+After dispatch the planner must obtain a new approved image. It gets
+a generic status in the recent step history. The input value, key and
+driver receipt are removed there. Both the task and images can contain
+sensitive text. Only the selected local Ollama or LM Studio endpoint
+receives them. No previous task, notes, stream, custom endpoint,
+remote caller, voice, Private mode or checked batch can join this
+profile. Disable the bar editor by removing its flag and restarting
+the isolated desktop.
 
 A separate local capture checks for a visible change after dispatch.
 The driver can acknowledge dispatch without confirming the effect of

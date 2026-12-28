@@ -101,19 +101,38 @@ pub(super) fn permits(config: &Invocation, action: &Value) -> bool {
 
 pub(crate) const BAR: &str = "--background-visual";
 pub(crate) const GESTURE_BAR: &str = "--background-visual-gestures";
+pub(crate) const EDITOR_BAR: &str = "--background-visual-editor";
 
 pub(crate) fn bar(config: &Invocation) -> bool {
     // Malformed assignments must still reach the scoped profile checks.
     config.args.iter().any(|arg| {
         matches!(
             arg.split_once('=').map_or(arg.as_str(), |(name, _)| name),
-            BAR | GESTURE_BAR
+            BAR | GESTURE_BAR | EDITOR_BAR
         )
     })
 }
 
 pub(super) fn gesture_bar(config: &Invocation) -> bool {
-    cfg!(all(windows, feature = "native-runtime")) && config.args.get(1).is_some_and(|arg| arg == GESTURE_BAR)
+    cfg!(all(windows, feature = "native-runtime"))
+        && matches!(config.args.get(1).map(String::as_str), Some(GESTURE_BAR | EDITOR_BAR))
+}
+
+pub(super) fn editor_bar(config: &Invocation) -> bool {
+    cfg!(all(windows, feature = "native-runtime"))
+        && config.args.get(1).is_some_and(|arg| arg == EDITOR_BAR)
+        && super::visual_model(config).is_some()
+}
+
+pub(super) fn profile(config: &Invocation) -> Option<super::desktop::DirectedProfile> {
+    use super::desktop::DirectedProfile::*;
+    if directed(config) {
+        return Some(if editor(config) { McpEditor } else { Mcp });
+    }
+    if bar(config) && super::visual_model(config).is_some() {
+        return Some(if editor_bar(config) { BarEditor } else { Bar });
+    }
+    None
 }
 
 // Independent validation at offer and dispatch. The planner checks image
@@ -125,6 +144,7 @@ pub(super) fn bar_input(config: &Invocation, action: &Value) -> bool {
         && action["app"].as_str().is_some_and(private_drive::valid_name)
         && action.get("element").is_none()
         && (action["kind"] == "click"
+            || (editor_bar(config) && super::desktop::Desktop::supports_editor(action))
             || (gesture_bar(config)
                 && matches!(
                     action["kind"].as_str(),
@@ -160,6 +180,44 @@ pub(super) fn allows(action: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn origin_and_permission_are_derived_only_from_the_validated_launch() {
+        use super::super::desktop::DirectedProfile;
+        let dir = Path::new("absent");
+        assert!(profile(&launch(dir)).is_none());
+        assert!(profile(&directed_launch(dir)) == Some(DirectedProfile::Mcp));
+        assert!(profile(&editor_launch(dir)) == Some(DirectedProfile::McpEditor));
+        let mut config = launch(dir);
+        config.env = crate::model_ref::ModelRef::parse("ollama/example")
+            .unwrap()
+            .env()
+            .into();
+        for (flag, expected) in [
+            (BAR, DirectedProfile::Bar),
+            (GESTURE_BAR, DirectedProfile::Bar),
+            (EDITOR_BAR, DirectedProfile::BarEditor),
+        ] {
+            config.args[1] = flag.into();
+            assert_eq!(editor_bar(&config), flag == EDITOR_BAR);
+            assert!(profile(&config) == Some(expected));
+            assert!(!editor(&config));
+            assert!(!directed(&config));
+            assert!(super::super::follow_up_model(&config).is_none());
+            for forbidden in [
+                EDITOR_BAR,
+                "--background-directed-editor",
+                "--no-pause-on-input",
+                "--local-visual",
+            ] {
+                let mut malformed = config.clone();
+                malformed.args.push(forbidden.into());
+                assert!(profile(&malformed).is_none());
+                assert!(!editor_bar(&malformed));
+            }
+        }
+    }
 
     #[test]
     fn invisible_formatting_cannot_hide_part_of_the_proposed_edit() {

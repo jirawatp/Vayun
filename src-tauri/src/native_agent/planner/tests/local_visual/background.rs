@@ -21,6 +21,189 @@ fn extended() -> Invocation {
     launch
 }
 
+fn editor() -> Invocation {
+    let mut launch = spec();
+    launch.args[1] = crate::native_agent::background_drive::EDITOR_BAR.into();
+    launch
+}
+
+fn edits() -> [Value; 2] {
+    [
+        json!({"version":1,"kind":"type","app":"Notes","text":"ข้อความทดสอบ"}),
+        json!({"version":1,"kind":"key","app":"Notes","text":"Page_Down"}),
+    ]
+}
+
+#[test]
+fn only_the_exact_editor_profile_can_propose_a_focused_edit() {
+    use crate::native_agent::{background_drive, follow_up_model};
+    let enabled = cfg!(all(windows, feature = "native-runtime"));
+    let mut config = editor();
+    assert_eq!(visual_model(&config).is_some(), enabled);
+    assert!(follow_up_model(&config).is_none());
+    assert!(overlay_model(&config, background_drive::GESTURE_BAR).is_none());
+    for action in edits() {
+        for restricted in [spec(), extended()] {
+            assert!(!background_drive::bar_input(&restricted, &action));
+        }
+        assert_eq!(background_drive::bar_input(&config, &action), enabled);
+    }
+    for action in extra_inputs() {
+        assert_eq!(background_drive::bar_input(&config, &action), enabled);
+    }
+    config.args.push("--reply-language=th".into());
+    assert_eq!(visual_model(&config).is_some(), enabled);
+    config.args.push("--local-visual".into());
+    assert!(Planner::new(&config, GOAL).is_err());
+    let mut malformed = editor();
+    malformed.args[1].push_str("=1");
+    assert!(Planner::new(&malformed, GOAL).is_err());
+    let mut remote = editor();
+    remote.env[0].1 = "openai".into();
+    assert!(Planner::new(&remote, GOAL).is_err());
+}
+
+#[test]
+fn editing_requires_a_named_image_with_feedback_and_an_exact_driver_action() {
+    let size = Some([1040, 1180]);
+    let seen = VecDeque::from([json!({"action":read_image(),"feedback":LABEL})]);
+    for action in edits() {
+        assert!(visual::eligible_edit(&action, &seen, size));
+        assert!(!visual::eligible_edit(&action, &seen, None));
+        assert!(!visual::eligible_edit(&action, &seen, Some([0, 1180])));
+        assert!(!visual::eligible_edit(&action, &VecDeque::new(), size));
+        for last in [
+            json!({"action":read_image()}),
+            json!({"action":read_image(),"feedback":" "}),
+            json!({"action":click(),"feedback":LABEL}),
+            json!({"action":{"version":1,"kind":"read","app":"Notes","view":"tree"},"feedback":LABEL}),
+        ] {
+            assert!(!visual::eligible_edit(&action, &VecDeque::from([last]), size));
+        }
+        for (field, value) in [
+            ("version", json!(2)),
+            ("app", json!("notes")),
+            ("app", json!("Other")),
+            ("app", Value::Null),
+            ("text", json!("")),
+            ("text", json!("a\nb")),
+            ("text", json!("a\u{200b}b")),
+            ("text", json!("x".repeat(201))),
+            ("element", json!(2)),
+            ("focus", json!(true)),
+            ("x", json!(0)),
+            ("steps", json!([])),
+        ] {
+            let mut bad = action.clone();
+            bad[field] = value;
+            assert!(!visual::eligible_edit(&bad, &seen, size));
+        }
+    }
+    let [_, mut key] = edits();
+    for text in ["Return", "Enter", "Tab", "F1", "Esc", "Ctrl+Left", "Shift+Delete", "a"] {
+        key["text"] = json!(text);
+        assert!(!visual::eligible_edit(&key, &seen, size));
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn the_edit_receipt_is_private_and_its_budget_survives_history_eviction() {
+    let token = AtomicBool::new(false);
+    for action in edits() {
+        let mut planner = Planner::new(&editor(), GOAL).unwrap();
+        planner.enable_bar_plans();
+        assert_eq!(planner.batch_capacity(MAX_TURNS), 0);
+        let initial = planner.next_with(None, None, &token, async |_, _, request, _| {
+            let Request::LocalVisual(bytes, None) = request else {
+                panic!()
+            };
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let rules = body["messages"][0]["content"].as_str().unwrap();
+            assert!(rules.contains("At most one edit") && rules.contains("already focused"));
+            assert!(!rules.contains("run_plan"));
+            Ok(Turn::Action(read_image()))
+        });
+        assert!(matches!(initial, Ok(Turn::Action(a)) if a == read_image()));
+        let edit = wire(
+            &mut planner,
+            Some("Private field before"),
+            Some(image("Notes")),
+            json!({"action":action}),
+        );
+        assert!(matches!(edit, Ok(Turn::Action(a)) if a == action));
+        let verify = planner.verification("Private dispatch receipt", &token).unwrap();
+        assert!(matches!(verify, Turn::Action(a) if a == read_image()));
+        let after = planner.next_with(
+            Some("Private field after"),
+            Some(image("Notes")),
+            &token,
+            async |_, _, request, _| {
+                let Request::LocalVisual(bytes, Some(frame)) = request else {
+                    panic!()
+                };
+                assert_eq!(frame.capacity, 0);
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                let user = body["messages"][1]["content"][0]["text"].as_str().unwrap();
+                assert!(!user.contains("Private field") && !user.contains("Private dispatch receipt"));
+                assert!(!user.contains(action["text"].as_str().unwrap()));
+                let history: Value = serde_json::from_str(user).unwrap();
+                let sent = &history["recent_steps"][1]["action"];
+                assert_eq!(*sent, json!({"app":"Notes","kind":action["kind"],"version":1}));
+                assert_eq!(history["recent_steps"][2]["action"], read_image());
+                assert!(!body["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("At most one edit"));
+                Ok(Turn::Action(click()))
+            },
+        );
+        assert!(matches!(after, Ok(Turn::Action(a)) if a == click()));
+        planner.verification("Click dispatched", &token).unwrap();
+        wire(
+            &mut planner,
+            Some(LABEL),
+            Some(image("Notes")),
+            json!({"action":read_image()}),
+        )
+        .unwrap();
+        assert_eq!(planner.conversation.history.len(), HISTORY);
+        assert!(planner.conversation.history.iter().all(|s| !visual::edit(&s["action"])));
+        let replay = wire(
+            &mut planner,
+            Some(LABEL),
+            Some(image("Notes")),
+            json!({"action":action}),
+        );
+        assert!(matches!(replay, Err(INVALID)));
+    }
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn an_edit_cannot_be_replayed_after_pause_or_verified_with_another_window() {
+    let [typed, key] = edits();
+    for paused in [false, true] {
+        let mut planner = Planner::new(&editor(), GOAL).unwrap();
+        wire(&mut planner, None, None, json!({"action":read_image()})).unwrap();
+        wire(&mut planner, Some(LABEL), Some(image("Notes")), json!({"action":typed})).unwrap();
+        if paused {
+            assert_eq!(planner.reobserve().unwrap(), read_image());
+            let retry = wire(&mut planner, Some(LABEL), Some(image("Notes")), json!({"action":key}));
+            assert!(matches!(retry, Err(INVALID)));
+        } else {
+            planner.verification("Dispatched", &AtomicBool::new(false)).unwrap();
+            let failed = planner.next_with(
+                Some(LABEL),
+                Some(image("Other")),
+                &AtomicBool::new(false),
+                async |_, _, _, _| panic!("wrong window reached the model"),
+            );
+            assert!(failed.is_err());
+        }
+    }
+}
+
 fn extra_inputs() -> [Value; 4] {
     let [scroll, drag] = gestures();
     let mut right = click();

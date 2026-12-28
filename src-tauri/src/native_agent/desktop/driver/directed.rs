@@ -3,6 +3,7 @@
 use super::super::{
     protocol::{complete, Input},
     win32::{BackgroundWindow, Editor, Receiver},
+    DirectedProfile,
 };
 use super::{
     background::{self, Target},
@@ -33,6 +34,7 @@ pub(super) fn contract(hello: &Value) -> Option<&'static str> {
 /// An observation is consumed by one attempted gesture. Keep the image digest,
 /// window identity and its exact application selection, never the PNG here.
 pub(in crate::native_agent::desktop) struct Directed {
+    profile: DirectedProfile,
     app: String,
     target: Target,
     window: BackgroundWindow,
@@ -43,13 +45,46 @@ pub(in crate::native_agent::desktop) struct Directed {
 
 // The local planner promises one background window for the whole task.
 // This pin cannot authorize input or keep a stale frame alive.
-pub(in crate::native_agent::desktop) struct Pin(Target, BackgroundWindow);
+pub(in crate::native_agent::desktop) struct Pin {
+    profile: DirectedProfile,
+    app: String,
+    target: Target,
+    window: BackgroundWindow,
+}
+
+// Compare the full borrowed identity, including the driver's session and
+// surface binding. Only an unpinned MCP observation can omit this proof.
+fn same_origin<T: PartialEq>(
+    requested: DirectedProfile,
+    observed: (DirectedProfile, T),
+    pin: Option<(DirectedProfile, T)>,
+) -> bool {
+    requested == observed.0
+        && if requested.pinned() {
+            pin == Some(observed)
+        } else {
+            pin.is_none()
+        }
+}
 
 impl Directed {
+    pub(in crate::native_agent::desktop) fn check_origin(
+        &self,
+        profile: DirectedProfile,
+        pin: Option<&Pin>,
+    ) -> Result<()> {
+        let observed = (self.profile, (&self.app, &self.target, &self.window));
+        let pinned = pin.map(|p| (p.profile, (&p.app, &p.target, &p.window)));
+        same_origin(profile, observed, pinned).then_some(()).ok_or(DENIED)
+    }
+
     // A user may move the cursor to answer. Bind the editor to the
     // same window and control throughout, then freeze the desktop state
     // again before sending the first character.
     fn approved_editor(&self) -> Result<Editor> {
+        if !self.profile.editor() {
+            return Err(NO_EDITOR);
+        }
         self.check()?;
         let saved = self.editor.as_deref().ok_or(NO_EDITOR)?;
         let current = self.window.editor()?;
@@ -63,8 +98,16 @@ impl Directed {
         self.approved_editor().map(|editor| editor.location())
     }
 
-    pub(in crate::native_agent::desktop) fn pin(&self) -> Pin {
-        Pin(self.target.clone(), self.window.clone())
+    pub(in crate::native_agent::desktop) fn pin(&self) -> Result<Pin> {
+        if !self.profile.pinned() {
+            return Err(DENIED);
+        }
+        Ok(Pin {
+            profile: self.profile,
+            app: self.app.clone(),
+            target: self.target.clone(),
+            window: self.window.clone(),
+        })
     }
 
     pub(in crate::native_agent::desktop) fn check(&self) -> Result<()> {
@@ -504,24 +547,30 @@ impl Driver {
     pub(in crate::native_agent::desktop) fn capture_directed(
         &mut self,
         app: &str,
+        profile: DirectedProfile,
         pin: Option<&Pin>,
-        inspect_editor: bool,
+        image_shared: bool,
         cancel: &Arc<AtomicBool>,
     ) -> Result<(Frame, Directed)> {
-        if self.access != Access::Directed {
+        if self.access != Access::Directed
+            || (profile.pinned() && !image_shared)
+            || pin.is_some_and(|p| !profile.pinned() || p.profile != profile || p.app != app)
+        {
             return Err(DENIED);
         }
         let captured = Instant::now();
-        let (frame, window, target) = self.capture_exact(app, pin.map(|p| (&p.0, &p.1)), cancel)?;
+        let prior = pin.map(|p| (&p.target, &p.window));
+        let (frame, window, target) = self.capture_exact(app, prior, cancel)?;
         Image::fresh(captured)?;
         // The caller explicitly authorized this local metadata check.
         // A read can still succeed without conferring editing authority.
-        let editor = if inspect_editor && pin.is_none() {
+        let editor = if profile.editor() && image_shared {
             window.editor().ok().map(Box::new)
         } else {
             None
         };
         let proof = Directed {
+            profile,
             editor,
             app: app.to_owned(),
             target,
@@ -532,12 +581,25 @@ impl Driver {
         Ok((frame, proof))
     }
 
-    pub(in crate::native_agent::desktop) fn edit_directed(
+    pub(in crate::native_agent::desktop) fn dispatch_directed(
         &mut self,
         approved: Directed,
+        profile: DirectedProfile,
+        pin: Option<&Pin>,
         input: Input<'_>,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Frame> {
+        approved.check_origin(profile, pin)?;
+        match input {
+            Input::Type(_) | Input::Key(_) if profile.editor() => self.edit_directed(approved, input, cancel),
+            Input::Click { .. } | Input::Scroll { .. } | Input::Drag { .. } => {
+                self.pointer_directed(approved, input, cancel)
+            }
+            _ => Err(DENIED),
+        }
+    }
+
+    fn edit_directed(&mut self, approved: Directed, input: Input<'_>, cancel: &Arc<AtomicBool>) -> Result<Frame> {
         if self.access != Access::Directed
             || approved.target.binding["session"] != self.session
             || !matches!(input, Input::Key(_) | Input::Type(_))
@@ -585,12 +647,7 @@ impl Driver {
         result
     }
 
-    pub(in crate::native_agent::desktop) fn pointer_directed(
-        &mut self,
-        approved: Directed,
-        input: Input<'_>,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<Frame> {
+    fn pointer_directed(&mut self, approved: Directed, input: Input<'_>, cancel: &Arc<AtomicBool>) -> Result<Frame> {
         if self.access != Access::Directed || approved.target.binding["session"] != self.session {
             return Err(DENIED);
         }
@@ -655,6 +712,28 @@ impl Driver {
             self.retired = true;
         }
         result.map_err(|_| UNKNOWN)
+    }
+}
+
+#[test]
+fn every_dispatch_requires_its_exact_read_origin_and_pin() {
+    use DirectedProfile::{Bar, BarEditor, Mcp, McpEditor};
+    let profiles = [Mcp, McpEditor, Bar, BarEditor];
+    let identity = ("Notes", 11, 22);
+    for issued in profiles {
+        let proof = (issued, identity);
+        for requested in profiles {
+            let valid = requested == issued;
+            let bar = matches!(issued, Bar | BarEditor);
+            assert_eq!(same_origin(requested, proof, None), valid && !bar);
+            for pinned in profiles {
+                let pin = Some((pinned, identity));
+                assert_eq!(same_origin(requested, proof, pin), valid && bar && issued == pinned);
+            }
+            for other in [("Mail", 11, 22), ("Notes", 12, 22), ("Notes", 11, 23)] {
+                assert!(!same_origin(requested, proof, Some((issued, other))));
+            }
+        }
     }
 }
 
