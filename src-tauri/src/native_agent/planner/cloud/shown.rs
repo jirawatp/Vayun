@@ -1,7 +1,7 @@
 //! One request with a window picture. A server that finds it too large gets a
 //! smaller one once, and a model that takes none gets the captions instead,
 //! once. Every other refusal ends the task with its reason.
-use super::super::pictures::{Shown, TAKES_NONE};
+use super::super::pictures::{Shown, NEEDS, TAKES_NONE};
 use super::*;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -42,7 +42,7 @@ impl Route {
     pub(super) async fn show_with(
         &self,
         client: &Client,
-        shown: Shown,
+        mut shown: Shown,
         cancelled: &AtomicBool,
         key: Option<String>,
     ) -> Result<Turn, &'static str> {
@@ -71,6 +71,9 @@ impl Route {
             return Err(failure::sentence(status, &said));
         }
         shown.refused();
+        let Some(captions) = shown.captions.take() else {
+            return Err(NEEDS);
+        };
         if !again {
             return Err(TAKES_NONE);
         }
@@ -79,7 +82,7 @@ impl Route {
             Expect::Picture(seen) => seen.captions(),
             _ => return Err(INVALID),
         };
-        self.send(client, shown.captions, &expect, cancelled, key).await
+        self.send(client, captions, &expect, cancelled, key).await
     }
 }
 

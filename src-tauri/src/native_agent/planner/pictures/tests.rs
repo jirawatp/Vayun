@@ -3,7 +3,7 @@ use crate::{
     model_ref::ModelRef,
     native_agent::{
         fake_model::{busy, window},
-        planner::RULES,
+        planner::{RULES, UNSAFE_TEXT},
     },
 };
 
@@ -172,7 +172,7 @@ fn a_realtime_picture_stays_under_the_limit_of_its_server() {
 }
 
 #[test]
-fn only_a_marked_worker_shows_pictures_and_never_in_a_private_task() {
+fn only_a_marked_worker_shows_pictures() {
     for provider in ["openai", "openrouter", "google", "deepseek", "anthropic"] {
         for marker in ["--cloud-bar", "--cloud-handoff"] {
             let mut spec = launch(marker, provider, "sees-all");
@@ -194,10 +194,241 @@ fn only_a_marked_worker_shows_pictures_and_never_in_a_private_task() {
         ..launch("--cloud-bar", "openai", "sees-all")
     };
     assert!(Planner::new(&local, "Save the note").is_err());
-    let mut planner = realtime_planner(crate::brain::Brain::QwenOmni);
-    planner.confine("Notes");
-    let body = planner.conversation.request("m", None).unwrap();
-    assert_eq!(planner.show(Request::Json(body), None, 20).err(), Some(LOCAL));
+}
+
+fn step(kind: &str, app: &str) -> Value {
+    json!({"version":1,"kind":kind,"app":app,"x":3,"y":4})
+}
+
+fn look(app: &str) -> Value {
+    json!({"version":1,"kind":"read","app":app,"view":"image"})
+}
+
+fn system(body: &Value) -> &str {
+    body["messages"][0]["content"].as_str().unwrap()
+}
+
+/// One turn of a hosted worker. The caller answers for the model, and nothing is sent.
+fn turn(
+    planner: &mut Planner,
+    app: Option<&str>,
+    answer: Value,
+    check: impl Fn(&Value, Option<&Expect>),
+) -> Result<Turn, &'static str> {
+    let image = app.map(|app| WindowImage::fixture(app, window([90, 60])).unwrap());
+    let go = AtomicBool::new(false);
+    planner.next_with(app.map(|_| "Untitled - Notes"), image, &go, async |_, _, request, _| {
+        if let Request::Picture(shown) = request {
+            check(&shown.body, Some(&shown.expect));
+            return shown.expect.read(&json!({"action":answer}).to_string()).ok_or(INVALID);
+        }
+        let (body, expect) = request.text()?;
+        check(&body, None);
+        expect.read(&json!({"action":answer}).to_string()).ok_or(INVALID)
+    })
+}
+
+#[test]
+fn a_private_task_shows_its_one_app_and_takes_no_step_in_another() {
+    let spec = launch("--cloud-bar", "openai", "sees-all");
+    let start = |goal: &str| {
+        let mut planner = Planner::new(&spec, goal).unwrap();
+        planner.confine("Notes");
+        // The session asks for no plan here. The planner does not rely on it.
+        planner.enable_bar_plans();
+        planner
+    };
+    let private = |body: &Value, _: Option<&Expect>| {
+        let rules = system(body);
+        assert!(rules.contains(PIXELS) && rules.contains(super::super::PRIVATE) && !rules.contains("run_plan"));
+        let data = &body["messages"][1]["content"];
+        let data: Value = serde_json::from_str(data.as_str().unwrap()).unwrap();
+        assert_eq!(data["private_app"], "Notes");
+    };
+    let mut planner = start("Save it");
+    assert_eq!(
+        turn(&mut planner, None, look("Notes"), private).ok().map(action),
+        Some(look("Notes"))
+    );
+    let click = turn(&mut planner, Some("Notes"), step("click", "Notes"), private);
+    assert_eq!(click.ok().map(action), Some(step("click", "Notes")));
+    for (first, bad) in [
+        (true, look("Mail")),
+        (true, json!({"version":1,"kind":"list_apps"})),
+        (true, json!({"version":1,"kind":"activate","app":"Mail"})),
+        (false, step("click", "Mail")),
+        (false, look("Mail")),
+    ] {
+        let mut planner = start("Save it");
+        if !first {
+            turn(&mut planner, None, look("Notes"), private).unwrap();
+        }
+        let answer = turn(&mut planner, (!first).then_some("Notes"), bad.clone(), private);
+        assert!(answer.is_err(), "{bad}");
+    }
+    // A request that names the app looks there first, as with a local model. The person still approves the read.
+    let mut planner = start("Read Notes");
+    let quiet = |_: &Value, _: Option<&Expect>| panic!("a request before the first look");
+    assert_eq!(
+        turn(&mut planner, None, Value::Null, quiet).ok().map(action),
+        Some(look("Notes"))
+    );
+}
+
+fn action(turn: Turn) -> Value {
+    let Turn::Action(action) = turn else {
+        panic!("expected a step")
+    };
+    action
+}
+
+#[test]
+fn a_background_task_gets_its_own_rules_in_the_points_its_model_gives() {
+    use crate::native_agent::background_drive::{
+        planner_editor, BAR, EDITOR_BAR, GESTURE_BAR, HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR, MULTI_EDITOR_BAR,
+    };
+    let brain = crate::brain::Brain::QwenOmni;
+    for (marker, provider, model, profiles) in [
+        (
+            "--cloud-bar",
+            "openai",
+            "sees-all",
+            [BAR, GESTURE_BAR, EDITOR_BAR, MULTI_EDITOR_BAR],
+        ),
+        (
+            "--cloud-handoff",
+            "openai",
+            "sees-all",
+            [HANDOFF, HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR],
+        ),
+        (
+            "--realtime-bar",
+            brain.id(),
+            hosted::brain_model(brain),
+            [BAR, GESTURE_BAR, EDITOR_BAR, MULTI_EDITOR_BAR],
+        ),
+        (
+            hosted::REALTIME_HANDOFF,
+            brain.id(),
+            hosted::brain_model(brain),
+            [HANDOFF, HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR],
+        ),
+    ] {
+        let points = brain.id() == provider;
+        for flag in profiles {
+            let mut spec = launch(marker, provider, model);
+            spec.args.push(flag.into());
+            let mut planner = Planner::new(&spec, "Save the note").unwrap();
+            planner.enable_bar_plans();
+            assert!(
+                planner.sees() && !planner.visual && planner.batch_capacity(20) == 0,
+                "{flag}"
+            );
+            planner.conversation.check(&Turn::Action(look("Notes")), 20).unwrap();
+            let body = planner.conversation.request("m", Some("Untitled")).unwrap();
+            let image = WindowImage::fixture("Notes", window([90, 60])).unwrap();
+            let Ok(Request::Picture(shown)) = planner.show(Request::Json(body), Some(image), 20) else {
+                panic!("expected a picture")
+            };
+            let rules = system(&shown.body);
+            assert!(rules.contains("background app") && !rules.contains("run_plan") && !rules.contains("Private mode"));
+            assert_eq!(rules.contains(GRID), points, "{flag}");
+            assert_eq!(
+                rules.contains("pixels inside") || rules.contains("integer window pixels"),
+                !points
+            );
+            assert_eq!(rules.contains("edit"), planner_editor(&spec), "{flag}");
+            assert!(shown.captions.is_none(), "no captions instead of a covered window");
+        }
+    }
+    for (pixels, _) in BACKGROUND {
+        let rules = [
+            visual::background_rules(false, &visual::Editor::Off),
+            visual::background_rules(true, &visual::Editor::Off),
+            visual::background_rules(true, &visual::Editor::Available),
+        ];
+        assert_eq!(
+            rules
+                .iter()
+                .filter(|rules| rules.as_ref().unwrap().contains(pixels))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_background_step_needs_the_window_just_shown_and_a_look_after_it() {
+    use crate::native_agent::background_drive::{BAR, MULTI_EDITOR_BAR};
+    let free = |_: &Value, _: Option<&Expect>| {};
+    let ready = |flag: &str| {
+        let mut spec = launch("--cloud-bar", "openai", "sees-all");
+        spec.args.push(flag.into());
+        let mut planner = Planner::new(&spec, "Type draft").unwrap();
+        turn(&mut planner, None, look("Notes"), free).unwrap();
+        planner
+    };
+    let edit = json!({"version":1,"kind":"type","app":"Notes","text":"draft"});
+    for (flag, proposal, allowed) in [
+        (BAR, step("click", "Notes"), true),
+        (BAR, step("right_click", "Notes"), false),
+        (BAR, edit.clone(), false),
+        (BAR, step("click", "Mail"), false),
+        (
+            BAR,
+            json!({"version":1,"kind":"click","app":"Notes","x":90,"y":4}),
+            false,
+        ),
+        (MULTI_EDITOR_BAR, step("right_click", "Notes"), true),
+        (MULTI_EDITOR_BAR, edit.clone(), true),
+        (
+            MULTI_EDITOR_BAR,
+            json!({"version":1,"kind":"paste","app":"Notes","text":"draft"}),
+            false,
+        ),
+        (
+            MULTI_EDITOR_BAR,
+            json!({"version":1,"kind":"activate","app":"Notes"}),
+            false,
+        ),
+        (
+            MULTI_EDITOR_BAR,
+            json!({"version":1,"kind":"key","app":"Notes","text":"ctrl+s"}),
+            false,
+        ),
+    ] {
+        let mut planner = ready(flag);
+        let answer = turn(&mut planner, Some("Notes"), proposal.clone(), free);
+        assert_eq!(answer.is_ok(), allowed, "{flag} {proposal}");
+        if !allowed {
+            continue;
+        }
+        // Without the look that the session offers next, nothing more is sent.
+        let quiet = |_: &Value, _: Option<&Expect>| panic!("sent without a new picture");
+        let mut blind = ready(flag);
+        turn(&mut blind, Some("Notes"), proposal, free).unwrap();
+        let refused = turn(&mut blind, None, look("Notes"), quiet).err();
+        assert!(matches!(refused, Some(UNSAFE_TEXT | READ_FIRST)), "{refused:?}");
+        let go = AtomicBool::new(false);
+        assert_eq!(
+            planner.verification("Untitled", &go).ok().map(action),
+            Some(look("Notes"))
+        );
+    }
+    // The editor's model hears neither the title nor what it typed.
+    let mut planner = ready(MULTI_EDITOR_BAR);
+    turn(&mut planner, Some("Notes"), edit, free).unwrap();
+    planner
+        .verification("Sent draft to Untitled", &AtomicBool::new(false))
+        .unwrap();
+    turn(&mut planner, Some("Notes"), step("click", "Notes"), |body, _| {
+        let data = body["messages"][1]["content"].as_str().unwrap();
+        assert!(!data.contains("Untitled"), "{data}");
+        let data: Value = serde_json::from_str(data).unwrap();
+        let typed = &data["recent_steps"][1]["action"];
+        assert_eq!(*typed, json!({"version":1,"kind":"type","app":"Notes"}));
+    })
+    .unwrap();
 }
 
 #[test]

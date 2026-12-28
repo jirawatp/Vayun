@@ -1,7 +1,13 @@
-//! Only an explicit choice of Qwen Omni or Streaming as the task model can start this worker.
+//! Only an explicit choice of Qwen Omni or Streaming as the task model can start these workers: one for the bar, and
+//! one for a task that another agent hands over.
 //! Never borrow a saved chat, voice or decision-model credential.
 use super::{Invocation, Path, Settings, Value};
-use crate::native_agent::{self, hosted::brain_model, reply};
+use crate::brain::Brain;
+use crate::native_agent::{
+    self,
+    hosted::{brain_model, Mode, REALTIME_HANDOFF},
+    reply,
+};
 
 pub(super) fn select(
     dir: &Path,
@@ -27,17 +33,38 @@ pub(super) fn select(
         return None;
     }
     let mode = super::hosted::bar_mode(settings, command, pending)?;
+    let launch = reply::bind(worker(dir, brain, "--realtime-bar", mode), settings.language)?;
+    native_agent::supports_cloud(&launch).then_some(launch)
+}
+
+/// The worker finds the key itself. No other setting goes along.
+fn worker(dir: &Path, brain: Brain, marker: &str, mode: Mode) -> Invocation {
     let mut launch = Invocation {
         program: Default::default(),
         cwd: dir.to_owned(),
-        args: vec!["--native-agent".into(), "--realtime-bar".into()],
+        args: vec!["--native-agent".into(), marker.into()],
         env: vec![
             ("VAYUN_PROVIDER".into(), brain.id().into()),
             ("VAYUN_MODEL".into(), brain_model(brain).into()),
         ],
     };
     launch.args.extend(mode.flag().map(str::to_owned));
-    let launch = reply::bind(launch, settings.language)?;
+    launch
+}
+
+/// An approved MCP request, in its own mode. As for a chat model it names no model and no key, and the bar's language
+/// is not its own.
+pub(super) fn handoff(dir: &Path, settings: &Settings, command: &Value) -> Option<Invocation> {
+    let brain = settings.brain()?;
+    if settings.model.is_demo()
+        || !settings.mcp_enabled
+        || command["dir"] != "command"
+        || command["type"] != "start"
+        || super::has_overrides(command)
+    {
+        return None;
+    }
+    let launch = worker(dir, brain, REALTIME_HANDOFF, Mode::parse(command["mode"].as_str()?)?);
     native_agent::supports_cloud(&launch).then_some(launch)
 }
 

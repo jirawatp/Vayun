@@ -3,7 +3,9 @@
 //! admitted separately. A task, command or model answer can neither pick the
 //! address nor supply a key: both come from the Core's own settings.
 use super::{failure, interrupted, parse_json, receive, said, Expect, Turn, INVALID, STOPPED, UNAVAILABLE};
-use crate::native_agent::hosted::{self, Origin};
+#[cfg(all(windows, feature = "native-runtime"))]
+use crate::brain::Brain;
+use crate::native_agent::hosted;
 use crate::{backend::Invocation, keys, login_env, providers};
 use reqwest::{header::HeaderValue, Client, Url};
 use serde_json::{json, Value};
@@ -40,7 +42,7 @@ pub(super) struct Route {
 /// Require exactly the fields supplied by ModelRef and the Core. In particular
 /// a restricted, scripted, local, or address-overridden invocation cannot opt in.
 pub(super) fn route(launch: &Invocation) -> Option<(Route, &str)> {
-    if hosted::worker(launch)?.origin == Origin::Realtime {
+    if hosted::worker(launch)?.origin.realtime() {
         return None;
     }
     let (id, model, address) = match launch.env.as_slice() {
@@ -119,8 +121,17 @@ fn find(provider: &str) -> Option<String> {
     keys::find_key(keys::key_variable(provider)?, &login_env::lookup, &keys::SystemVault)
 }
 
-/// Whether a task can start. The person's own server may need no key.
+/// Whether a task can start. The person's own server may need no key. What else a realtime model needs is checked as
+/// it connects.
 pub(super) fn ready(provider: &str) -> bool {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if let Some(brain) = [Brain::QwenOmni, Brain::GeminiLive]
+        .into_iter()
+        .find(|brain| brain.id() == provider)
+    {
+        let find = |name: &&str| keys::find_key(name, &login_env::lookup, &keys::SystemVault);
+        return brain.needs().first().and_then(find).is_some_and(|key| usable(&key));
+    }
     provider == "custom" || find(provider).is_some_and(|key| usable(&key))
 }
 

@@ -154,7 +154,7 @@ fn preferences_are_untrusted_user_data_in_both_local_profiles() {
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                     #[cfg(all(windows, feature = "native-runtime"))]
                     Request::Lookup(_) | Request::Picture(_) => panic!("unexpected request"),
-                    Request::Dry(_) | Request::Guide(..) => panic!("unexpected text plan"),
+                    Request::Dry(..) | Request::Guide(..) => panic!("unexpected text plan"),
                 };
                 let system = body["messages"][0]["content"].as_str().unwrap();
                 assert!(system.contains(NOTE_RULES) && !system.contains("Synthetic demo preference"));
@@ -204,7 +204,7 @@ fn the_local_system_message_names_only_the_selected_response_language() {
                     Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                     #[cfg(all(windows, feature = "native-runtime"))]
                     Request::Lookup(_) | Request::Picture(_) => panic!("unexpected request"),
-                    Request::Dry(_) | Request::Guide(..) => panic!("unexpected text plan"),
+                    Request::Dry(..) | Request::Guide(..) => panic!("unexpected text plan"),
                 };
                 let rules = body["messages"][0]["content"].as_str().unwrap();
                 assert!(rules.contains(&format!("final done message in {name}.")));
@@ -244,7 +244,7 @@ fn recap_is_separate_untrusted_text_and_cannot_satisfy_the_read_before_input() {
                 Request::LocalVisual(_, Some(_)) => panic!("unexpected image"),
                 #[cfg(all(windows, feature = "native-runtime"))]
                 Request::Lookup(_) | Request::Picture(_) => panic!("unexpected request"),
-                Request::Dry(_) | Request::Guide(..) => panic!("unexpected text plan"),
+                Request::Dry(..) | Request::Guide(..) => panic!("unexpected text plan"),
             };
             let messages = body["messages"].as_array().unwrap();
             assert_eq!(messages.len(), 2);

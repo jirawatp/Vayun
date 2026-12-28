@@ -17,6 +17,8 @@ const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 
 type Script = Vec<Result<&'static str, &'static str>>;
 
+mod scoped;
+
 struct Case {
     engine: Engine<Box<dyn Fn(String)>>,
     monitor: input_monitor::Monitor,
@@ -410,8 +412,9 @@ fn private_demo_and_drive_workers_never_count_as_ones_that_send_pictures() {
     engine.private = true;
     assert!(!engine.hosted_pictures(&shown) && !engine.bar_plans(&shown));
     engine.private = false;
+    // The app picked in Private mode gets its pictures there too, but no plan is offered and nothing is kept.
     engine.one_app = Some("Notes".into());
-    assert!(!engine.hosted_pictures(&shown));
+    assert!(engine.hosted_pictures(&shown) && !engine.bar_plans(&shown) && !engine.converses());
     engine.one_app = None;
     engine.captures = Some(Arc::new(|_, _| None));
     assert!(!engine.hosted_pictures(&shown));

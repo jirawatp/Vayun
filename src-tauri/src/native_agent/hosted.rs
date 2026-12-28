@@ -1,6 +1,7 @@
 //! The arguments of a worker whose model runs elsewhere. Only the Core writes
 //! them, before the worker starts. A page, an MCP client or a model answer
 //! can neither pick a mode here nor change one that was picked.
+use super::background_drive;
 use crate::{backend::Invocation, language::Language};
 
 /// Guide shows steps and Dry previews them. Neither can send input, and Dry cannot read.
@@ -15,8 +16,24 @@ pub(crate) enum Origin {
     Bar,
     /// The person's bar, with a realtime model.
     Realtime,
-    /// An approved MCP task.
+    /// An approved MCP task, with a chat model.
     Handoff,
+    /// An approved MCP task, with a realtime model.
+    RealtimeHandoff,
+}
+
+/// An approved MCP task for a realtime model. The bar's realtime worker never runs one.
+pub(crate) const REALTIME_HANDOFF: &str = "--realtime-handoff";
+
+impl Origin {
+    /// Another agent asked for the task. Nothing typed or saved at the bar goes with it.
+    pub(crate) fn remote(self) -> bool {
+        matches!(self, Self::Handoff | Self::RealtimeHandoff)
+    }
+
+    pub(crate) fn realtime(self) -> bool {
+        matches!(self, Self::Realtime | Self::RealtimeHandoff)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +75,8 @@ pub(crate) struct Worker {
     pub(crate) origin: Origin,
     pub(crate) mode: Mode,
     pub(crate) pictures: bool,
+    /// The planner's profile in one background window, if it works in one.
+    pub(crate) background: Option<&'static str>,
     /// The person's saved language. An MCP task never carries it.
     pub(crate) language: Language,
 }
@@ -70,7 +89,11 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
     }
     if let Some((first, tail)) = rest.split_first() {
         // Only the remote route ran without input pauses.
-        if first == "--no-pause-on-input" && tail.first().is_some_and(|flag| flag == "--cloud-handoff") {
+        if first == "--no-pause-on-input"
+            && tail
+                .first()
+                .is_some_and(|flag| flag == "--cloud-handoff" || flag == REALTIME_HANDOFF)
+        {
             rest = tail;
         }
     }
@@ -79,6 +102,7 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         "--cloud-handoff" => Origin::Handoff,
         "--cloud-bar" if cfg!(all(windows, feature = "native-runtime")) => Origin::Bar,
         "--realtime-bar" if cfg!(all(windows, feature = "native-runtime")) => Origin::Realtime,
+        REALTIME_HANDOFF if cfg!(all(windows, feature = "native-runtime")) => Origin::RealtimeHandoff,
         _ => return None,
     };
     let mode = match rest.split_first() {
@@ -100,15 +124,26 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
         }
         rest = &rest[1..];
     }
+    let background = rest
+        .first()
+        .and_then(|flag| background_drive::hosted(flag, origin.remote()));
+    if background.is_some() {
+        // A covered window has no caption that says enough. Without a picture there is nothing to act on.
+        if mode != Mode::Act || !pictures {
+            return None;
+        }
+        rest = &rest[1..];
+    }
     let language = match rest {
         [] => Language::Auto,
-        [tag] if origin != Origin::Handoff => super::reply::tagged(tag)?,
+        [tag] if !origin.remote() => super::reply::tagged(tag)?,
         _ => return None,
     };
     Some(Worker {
         origin,
         mode,
         pictures,
+        background,
         language,
     })
 }
@@ -117,7 +152,7 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
 /// launcher set can only turn them off. Any other kind of worker is left alone.
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) fn with_pictures(mut launch: Invocation, set: Option<bool>) -> Invocation {
-    let plain = super::profile(&launch);
+    let plain = super::kind_of(&launch);
     if set == Some(false) || worker(&plain).is_none_or(|worker| worker.pictures || worker.mode == Mode::Dry) {
         return launch;
     }
@@ -143,6 +178,15 @@ pub(crate) fn refused(launch: &Invocation) -> Option<&'static str> {
 /// Whether the worker's own arguments, not a command, make it a Dry worker.
 pub(crate) fn dry(launch: &Invocation) -> bool {
     worker(launch).is_some_and(|worker| worker.mode == Mode::Dry)
+}
+
+/// The same hosted worker in one background window, with pictures. None for a worker that cannot act.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn in_background(launch: Invocation, flag: &'static str) -> Option<Invocation> {
+    let mut launch = with_pictures(launch, None);
+    let at = launch.args.iter().position(|arg| arg == PICTURES)?;
+    launch.args.insert(at + 1, flag.into());
+    worker(&launch)?.background.map(|_| launch)
 }
 
 /// The one model of each realtime brain. Any other name in a worker's arguments is refused.
@@ -175,6 +219,7 @@ mod tests {
                 origin: Origin::Handoff,
                 mode,
                 pictures: false,
+                background: None,
                 language: Language::Auto,
             })
         };
@@ -219,6 +264,73 @@ mod tests {
         assert!(worker(&spawned).is_none());
         spawned.program = Default::default();
         assert!(worker(&spawned).is_some() && !dry(&spawned));
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn a_window_profile_comes_with_act_pictures_and_the_origin_it_is_for() {
+        use background_drive::{BAR, EDITOR_BAR, GESTURE_BAR, HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR};
+        let base = "--native-agent";
+        for (marker, origin, own, other) in [
+            ("--cloud-bar", Origin::Bar, [BAR, GESTURE_BAR, EDITOR_BAR], HANDOFF),
+            (
+                "--realtime-bar",
+                Origin::Realtime,
+                [BAR, GESTURE_BAR, EDITOR_BAR],
+                HANDOFF,
+            ),
+            (
+                "--cloud-handoff",
+                Origin::Handoff,
+                [HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR],
+                BAR,
+            ),
+            (
+                REALTIME_HANDOFF,
+                Origin::RealtimeHandoff,
+                [HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR],
+                BAR,
+            ),
+        ] {
+            let kept = [base, "--no-pause-on-input", marker, PICTURES];
+            assert_eq!(read(&kept).is_some(), origin.remote());
+            for flag in own {
+                let found = read(&[base, marker, PICTURES, flag]).unwrap();
+                assert_eq!(
+                    (found.origin, found.mode, found.background),
+                    (origin, Mode::Act, Some(flag))
+                );
+                let worded = read(&[base, marker, PICTURES, flag, "--reply-language=th"]);
+                assert_eq!(worded.is_some(), !origin.remote());
+                for bad in [
+                    &[base, marker, flag][..],
+                    &[base, marker, flag, PICTURES],
+                    &[base, marker, GUIDE, PICTURES, flag],
+                    &[base, marker, DRY, flag],
+                    &[base, marker, PICTURES, flag, flag],
+                    &[base, marker, PICTURES, other],
+                    &[base, marker, PICTURES, "--background-read"],
+                    &[base, flag, marker, PICTURES],
+                    &[base, marker, "--cloud-handoff", PICTURES, flag],
+                ] {
+                    assert_eq!(read(bad), None, "{bad:?}");
+                }
+                let launch = |args: &[&str]| Invocation {
+                    program: Default::default(),
+                    cwd: Default::default(),
+                    env: Vec::new(),
+                    args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                };
+                // Put there once, behind the pictures, and only for a worker that can act.
+                let picked = in_background(launch(&[base, marker]), flag).unwrap();
+                assert_eq!(picked.args, [base, marker, PICTURES, flag]);
+                assert_eq!(in_background(launch(&[base, marker]), other), None);
+                assert_eq!(in_background(picked, flag), None);
+                for mode in [GUIDE, DRY] {
+                    assert_eq!(in_background(launch(&[base, marker, mode]), flag), None);
+                }
+            }
+        }
     }
 
     #[cfg(all(windows, feature = "native-runtime"))]

@@ -1,7 +1,7 @@
 //! A single dry-run reply. Only fixed preview titles leave the plan
 //! parser. There is no executable action, observation or consent token.
 use super::{parse_json, plain, valid_action, visual, Turn, Value};
-use crate::native_agent::desktop::Desktop;
+use crate::native_agent::{desktop::Desktop, private_drive};
 
 pub(super) const RULES: &str = r#"Propose a dry run only. You cannot observe the desktop, perform actions or verify results. Never claim that a step ran, succeeded or was approved.
 Return exactly one JSON object without Markdown, code or tools.
@@ -51,7 +51,8 @@ fn title(action: &Value) -> Option<&'static str> {
     })
 }
 
-pub(super) fn decode(content: &str) -> Option<Turn> {
+/// In Private mode with its one app. A plan that names another one is not shown at all.
+pub(super) fn decode(content: &str, only: Option<&str>) -> Option<Turn> {
     if content.len() > 4096 {
         return None;
     }
@@ -71,7 +72,10 @@ pub(super) fn decode(content: &str) -> Option<Turn> {
     // Reject the entire plan before showing even the first title.
     let titles = plan
         .iter()
-        .map(|action| title(action).map(str::to_owned))
+        .map(|action| {
+            let kept = only.is_none_or(|app| private_drive::allowed(app, action));
+            title(action).filter(|_| kept).map(str::to_owned)
+        })
         .collect::<Option<Vec<_>>>()?;
     Some(Turn::DryPlan(titles))
 }
@@ -80,6 +84,10 @@ pub(super) fn decode(content: &str) -> Option<Turn> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn decode(content: &str) -> Option<Turn> {
+        super::decode(content, None)
+    }
 
     fn read() -> Value {
         json!({"version":1,"kind":"read","app":"Notes"})
@@ -193,5 +201,20 @@ mod tests {
         ] {
             rejected(bad);
         }
+    }
+
+    #[test]
+    fn a_private_plan_is_shown_only_if_every_step_is_for_the_picked_app() {
+        let decode = |steps: Value| super::decode(&json!({"plan":steps}).to_string(), Some("Notes"));
+        let click = |app: &str| json!({"version":1,"kind":"click","app":app,"x":1,"y":2});
+        assert!(matches!(decode(json!([read(), click("Notes")])), Some(Turn::DryPlan(titles)) if titles.len() == 2));
+        for other in [
+            click("Mail"),
+            json!({"version":1,"kind":"open","app":"Mail"}),
+            json!({"version":1,"kind":"list_apps"}),
+        ] {
+            assert!(decode(json!([read(), other])).is_none(), "{other}");
+        }
+        assert!(super::decode(r#"{"done":"No"}"#, Some("Notes")).is_some());
     }
 }

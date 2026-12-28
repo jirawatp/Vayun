@@ -105,7 +105,7 @@ pub(super) fn tagged(marker: &str) -> Option<Language> {
 
 pub(super) fn language(launch: &Invocation) -> Option<Language> {
     if let Some(worker) = super::hosted::worker(launch) {
-        return (worker.origin != super::hosted::Origin::Handoff).then_some(worker.language);
+        return (!worker.origin.remote()).then_some(worker.language);
     }
     let supported = |flag: &str| {
         matches!(

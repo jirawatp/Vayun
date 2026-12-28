@@ -115,7 +115,7 @@ fn guide_and_dry_answers_use_the_same_decoders_as_other_hosted_models() {
     let plan = said(r#"{"plan":[{"version":1,"kind":"read","app":"A"},{"version":1,"kind":"read","app":"B"}]}"#);
     let steps = said(r#"{"app":"A","guide":[{"kind":"click","target":"File"},{"kind":"review"}]}"#);
     let dry = with(
-        Request::Dry(body("Plan it")),
+        Request::Dry(body("Plan it"), None),
         Endpoint::gemini(),
         &[READY, &plan, DONE],
         &mut budget,
@@ -129,7 +129,7 @@ fn guide_and_dry_answers_use_the_same_decoders_as_other_hosted_models() {
         None,
     );
     let read = with(
-        Request::Dry(body("Plan it")),
+        Request::Dry(body("Plan it"), None),
         Endpoint::gemini(),
         &[
             READY,

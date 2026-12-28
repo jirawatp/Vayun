@@ -167,7 +167,7 @@ fn named(action: &Value) -> bool {
             .is_some_and(super::super::private_drive::valid_name)
 }
 
-fn named_read(action: &Value) -> bool {
+pub(super) fn named_read(action: &Value) -> bool {
     named(action) && action["kind"] == "read" && action["view"] == "image"
 }
 
@@ -193,23 +193,32 @@ pub(super) fn prepare_background(
     image: Option<WindowImage>,
     recap: bool,
     reply: Option<&'static str>,
-    gestures: bool,
-    editor: &Editor,
+    mut rules: std::borrow::Cow<'static, str>,
+    only: Option<&str>,
 ) -> Result<(Vec<u8>, Option<Frame>), &'static str> {
     // An input has one legal successor, the session's verification read.
     // Never send an input receipt directly to the planner as evidence.
-    if previous.is_some_and(|action| !named_read(action)) {
+    if previous.is_some_and(|action| !named_read(action) || only.is_some_and(|app| action["app"] != app)) {
         return Err(READ_FIRST);
     }
-    let rules = if gestures {
-        editor.rules()
-    } else if *editor == Editor::Off {
-        std::borrow::Cow::Borrowed(BACKGROUND_RULES)
-    } else {
-        return Err(LOCAL);
-    };
+    if only.is_some() {
+        rules.to_mut().push_str(super::PRIVATE);
+    }
     body["messages"][0]["content"] = super::instructions(&rules, recap, false, reply);
     prepare_image(body, previous, image, 0)
+}
+
+pub(super) fn background_rules(
+    gestures: bool,
+    editor: &Editor,
+) -> Result<std::borrow::Cow<'static, str>, &'static str> {
+    if gestures {
+        Ok(editor.rules())
+    } else if *editor == Editor::Off {
+        Ok(BACKGROUND_RULES.into())
+    } else {
+        Err(LOCAL)
+    }
 }
 
 pub(super) fn edit(action: &Value) -> bool {

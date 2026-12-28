@@ -113,6 +113,10 @@ fn tasks() -> Vec<(Settings, &'static str, bool, &'static str)> {
         background_input: true,
         ..local(SEES)
     };
+    let private_direct = Settings {
+        background_input: true,
+        ..private(SEES)
+    };
     vec![
         (local(SEES), "act", false, "window image"),
         (local(READS), "act", false, "short window captions"),
@@ -125,7 +129,98 @@ fn tasks() -> Vec<(Settings, &'static str, bool, &'static str)> {
         (local(SEES), "act", true, "one background window"),
         (direct.clone(), "act", false, "one background window"),
         (direct, "guide", false, "short app caption"),
+        (private(SEES), "act", true, "only the selected app “สมุดจด”"),
+        (private_direct, "act", false, "only the selected app “สมุดจด”"),
     ]
+}
+
+const CHAT: &str = "openai/offline-check";
+const OWN: &str = "custom/offline-check";
+
+/// The same for a model that runs elsewhere, also one of a server of the person's own, and what each question names.
+fn hosted_tasks() -> Vec<(Settings, &'static str, bool, Vec<&'static str>)> {
+    let private = |model| Settings {
+        private_mode: true,
+        private_app: Some("สมุดจด".into()),
+        ..hosted(model)
+    };
+    let live = |task_model| Settings {
+        task_model,
+        ..hosted(CHAT)
+    };
+    const APP: &str = "only the selected app “สมุดจด”";
+    const PICTURE: &str = "a picture of each window you approve";
+    const ONE: &str = "in one background window";
+    let direct = |settings| Settings {
+        background_input: true,
+        ..settings
+    };
+    let mut all = Vec::new();
+    for model in [CHAT, OWN] {
+        all.extend([
+            (private(model), "act", false, vec![model, APP, PICTURE]),
+            (
+                private(model),
+                "guide",
+                false,
+                vec![model, APP, "a picture of the window you approve"],
+            ),
+            (private(model), "dry", false, vec![model, APP, "one dry run"]),
+            (private(model), "act", true, vec![model, APP, PICTURE, ONE]),
+            (direct(private(model)), "act", false, vec![model, APP, PICTURE, ONE]),
+            (hosted(model), "act", true, vec![model, PICTURE, ONE]),
+            (direct(hosted(model)), "act", false, vec![model, PICTURE, ONE]),
+        ]);
+    }
+    for (brain, name) in [
+        (TaskModel::QwenOmni, "qwen-omni/"),
+        (TaskModel::GeminiLive, "gemini-live/"),
+    ] {
+        all.extend([
+            (live(brain), "act", true, vec![name, PICTURE, ONE]),
+            (direct(live(brain)), "act", false, vec![name, PICTURE, ONE]),
+        ]);
+    }
+    all
+}
+
+fn hosted(model: &str) -> Settings {
+    Settings {
+        // Only the server of the person's own has an address of its own, and it needs no key.
+        custom_address: Some("http://127.0.0.1:9/v1".into()),
+        ..local(model)
+    }
+}
+
+#[test]
+fn each_private_or_background_task_of_a_hosted_model_names_the_model_and_the_scope() {
+    for (settings, mode, background, says) in hosted_tasks() {
+        let app = app(settings, &[]);
+        let first = app.ask(&start(mode, background)).unwrap();
+        let question = first["question"].as_str().unwrap();
+        for part in &says {
+            assert!(question.contains(part), "{mode} {background} {part}: {question}");
+        }
+        assert!(!question.contains("previous request") && !question.contains("MCP"));
+        app.decline(&first);
+        // Nothing was done, so there is nothing to go on with.
+        assert!(app.ask(&follow_up("t")).is_err());
+
+        // Another agent's request gets the same scope, and nothing of the person's. A provider's key is looked up
+        // before its question, so only the model that needs none gets there.
+        if !background && app.saved.lock().unwrap().model.provider == "custom" {
+            let mut request = start(mode, false);
+            request["notes"] = json!({"สมุดจด":["private note"]});
+            app.agent.send_remote(&request.to_string());
+            let asked = app.answer("t").unwrap();
+            let question = asked["question"].as_str().unwrap();
+            for part in says.iter().chain(&["MCP task", "The requesting MCP client receives"]) {
+                assert!(question.contains(part), "{mode} {part}: {question}");
+            }
+            assert!(!question.contains("note") && !question.contains("previous request"));
+            app.decline(&asked);
+        }
+    }
 }
 
 #[test]
@@ -228,6 +323,11 @@ fn a_task_of_another_agent_reaches_a_question_on_this_computer_or_a_reason() {
         private_app: Some("Notes".into()),
         ..local(READS)
     };
+    let private_direct = Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..direct(SEES)
+    };
     for (settings, mode, says) in [
         (local(SEES), "act", Ok("foreground image")),
         (local(READS), "act", Ok("MCP")),
@@ -235,9 +335,10 @@ fn a_task_of_another_agent_reaches_a_question_on_this_computer_or_a_reason() {
         (local(READS), "dry", Ok("MCP")),
         (direct(SEES), "act", Ok("one background window")),
         (direct(READS), "act", Err(why::HANDOFF_NEEDS_PICTURES)),
-        (private.clone(), "dry", Ok("MCP")),
+        (private.clone(), "dry", Ok("only the selected app “Notes”")),
         (private.clone(), "act", Ok("the selected Private app “Notes”")),
         (private, "guide", Ok("the selected Private app “Notes”")),
+        (private_direct, "act", Ok("only the selected app “Notes”")),
     ] {
         let app = app(settings, &[]);
         let mut request = start(mode, false);
@@ -253,6 +354,32 @@ fn a_task_of_another_agent_reaches_a_question_on_this_computer_or_a_reason() {
             }
             (Err(reason), Err(expected)) => assert_eq!(reason, expected),
             (answer, _) => panic!("{mode}: {answer:?}"),
+        }
+    }
+}
+
+/// No key is stored where the tests run, so each of these ends with the worker's own reason and not the selector's.
+#[test]
+fn a_realtime_task_of_another_agent_reaches_a_worker_that_looks_for_the_key_first() {
+    for (task_model, name) in [
+        (TaskModel::QwenOmni, "qwen-omni/"),
+        (TaskModel::GeminiLive, "gemini-live/"),
+    ] {
+        for (mode, background_input) in [("act", false), ("act", true), ("guide", false), ("dry", false)] {
+            let settings = Settings {
+                task_model,
+                background_input,
+                ..hosted(CHAT)
+            };
+            let app = app(settings, &[]);
+            app.agent.send_remote(&start(mode, false).to_string());
+            match app.answer("t") {
+                Ok(asked) => {
+                    assert!(asked["question"].as_str().unwrap().contains(name), "{asked}");
+                    app.decline(&asked);
+                }
+                Err(reason) => assert_eq!(reason, "The selected cloud model needs an API key.", "{mode}"),
+            }
         }
     }
 }

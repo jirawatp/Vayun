@@ -46,7 +46,7 @@ pub(super) fn selected(launch: &Invocation) -> Option<Brain> {
     let [(p, provider), (m, name)] = launch.env.as_slice() else {
         return None;
     };
-    if hosted::worker(launch)?.origin != hosted::Origin::Realtime || p != "VAYUN_PROVIDER" || m != "VAYUN_MODEL" {
+    if !hosted::worker(launch)?.origin.realtime() || p != "VAYUN_PROVIDER" || m != "VAYUN_MODEL" {
         return None;
     }
     [Brain::QwenOmni, Brain::GeminiLive]

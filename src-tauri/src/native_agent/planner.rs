@@ -21,11 +21,13 @@ mod pictures;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod realtime;
 mod restart;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(super) mod scripted;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
 #[cfg(all(windows, feature = "native-runtime"))]
-pub(super) use pictures::takes as takes_pictures;
+pub(super) use pictures::{takes as takes_pictures, NEEDS as NEEDS_PICTURES};
 pub(super) use visual::keyless_model;
 pub(crate) use visual::{overlay_model, visual_model};
 
@@ -115,6 +117,9 @@ pub(super) struct Planner {
     options: options::Options,
     #[cfg(all(windows, feature = "native-runtime"))]
     sight: pictures::Sight,
+    /// Answers are written in the test, also for a realtime model.
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    scripted: bool,
     conversation: Conversation,
     clock: Clock,
     remaining: usize,
@@ -125,7 +130,8 @@ enum Request {
     #[cfg(all(windows, feature = "native-runtime"))]
     Lookup(Value),
     Json(Value),
-    Dry(Value),
+    /// With the app picked in Private mode, which every step must name.
+    Dry(Value, Option<Box<str>>),
     /// With the app of the approved read, once there is one.
     Guide(Value, Option<String>),
     LocalVisual(Vec<u8>, Option<visual::Frame>),
@@ -137,7 +143,7 @@ enum Request {
 /// What an answer may be. The request decides it, never the model.
 enum Expect {
     Step,
-    Dry,
+    Dry(Option<Box<str>>),
     Guide(Option<String>),
     #[cfg(all(windows, feature = "native-runtime"))]
     Picture(pictures::Seen),
@@ -147,7 +153,7 @@ impl Expect {
     fn read(&self, content: &str) -> Option<Turn> {
         match self {
             Self::Step => proposal(content),
-            Self::Dry => dry::decode(content),
+            Self::Dry(app) => dry::decode(content, app.as_deref()),
             Self::Guide(None) => proposal_with(content, |action| action["kind"] == "read" && valid_action(action)),
             Self::Guide(Some(app)) => guide::decode(content, app).or_else(|| proposal_with(content, |_| false)),
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -161,7 +167,7 @@ impl Request {
     fn text(self) -> Result<(Value, Expect), &'static str> {
         match self {
             Self::Json(body) => Ok((body, Expect::Step)),
-            Self::Dry(body) => Ok((body, Expect::Dry)),
+            Self::Dry(body, app) => Ok((body, Expect::Dry(app))),
             Self::Guide(body, app) => Ok((body, Expect::Guide(app))),
             Self::LocalVisual(..) => Err(LOCAL),
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -251,7 +257,12 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
     if invocation.args.iter().any(|arg| {
         matches!(
             arg.as_str(),
-            "--fake" | "--private-app" | "--cloud-handoff" | "--cloud-bar" | "--realtime-bar"
+            "--fake"
+                | "--private-app"
+                | "--cloud-handoff"
+                | "--cloud-bar"
+                | "--realtime-bar"
+                | super::hosted::REALTIME_HANDOFF
         ) || arg.starts_with("--private-app=")
     }) {
         return Err(LOCAL);
@@ -396,7 +407,14 @@ impl Planner {
             visual::Editor::Off
         };
         let private = super::private_bar::requested(invocation);
-        let visual = background || private || invocation.args.iter().any(|flag| flag == "--local-visual");
+        // A hosted model gets the same pictures in its provider's own form.
+        let hosted = super::hosted::worker(invocation);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if background && hosted.is_some() && !pictures::takes(invocation) {
+            return Err(pictures::NEEDS);
+        }
+        let visual =
+            hosted.is_none() && (background || private || invocation.args.iter().any(|flag| flag == "--local-visual"));
         let local_dry = invocation.args.iter().any(|flag| flag == "--local-dry");
         if (visual && visual_model(invocation).is_none())
             || (local_dry && overlay_model(invocation, "--local-dry").is_none())
@@ -448,8 +466,7 @@ impl Planner {
             guide: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             first_app: None,
-            remote: super::hosted::worker(invocation)
-                .is_some_and(|worker| worker.origin == super::hosted::Origin::Handoff),
+            remote: hosted.is_some_and(|worker| worker.origin.remote()),
             hosted_recap: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             lookup: false,
@@ -459,6 +476,8 @@ impl Planner {
             options: options::Options::new(provider, &model, &crate::login_env::lookup),
             #[cfg(all(windows, feature = "native-runtime"))]
             sight: pictures::Sight::new(invocation),
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            scripted: false,
             model,
             conversation,
             clock: Clock::new(),
@@ -631,10 +650,10 @@ impl Planner {
         cancelled: &AtomicBool,
     ) -> Result<Turn, &'static str> {
         self.next_with(None, None, cancelled, async |_, destination, request, _| {
-            let (Destination::Local(_), Request::Dry(body)) = (destination, request) else {
+            let (Destination::Local(_), Request::Dry(body, app)) = (destination, request) else {
                 panic!("unexpected transport");
             };
-            decode_with(&response(&body), dry::decode).ok_or(INVALID)
+            decode_with(&response(&body), |content| dry::decode(content, app.as_deref())).ok_or(INVALID)
         })
     }
 
@@ -694,12 +713,11 @@ impl Planner {
             && image.is_none()
         {
             let goal = &self.conversation.goal;
-            let private = self.conversation.private_app.as_deref().filter(|app| {
-                self.visual
-                    && !self.background
-                    && matches!(self.destination, Destination::Local(_))
-                    && first_look::matches(goal, app)
-            });
+            let private = self
+                .conversation
+                .private_app
+                .as_deref()
+                .filter(|app| self.sees() && !self.background && first_look::matches(goal, app));
             let running = running.as_deref().filter(|_| self.conversation.private_app.is_none());
             if let Some(app) = private.or(running) {
                 let read = json!({"version":1,"kind":"read","app":app,"view":"image"});
@@ -766,13 +784,17 @@ impl Planner {
                 return Err(LOCAL);
             }
             let c = &self.conversation;
+            let rules = match c.private_app {
+                Some(_) => format!("{}{PRIVATE}", dry::RULES).into(),
+                None => std::borrow::Cow::Borrowed(dry::RULES),
+            };
             body["messages"][0]["content"] =
-                instructions(dry::RULES, c.previous.is_some(), c.notes.is_some(), c.answer_in());
+                instructions(&rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
             // A user correction may interrupt the one in-flight response.
             // Keep its original deadline and charge every request, including
             // the interrupted one. Only the UI can approve a fresh request.
             self.remaining = remaining - 1;
-            Request::Dry(self.shaped(body))
+            Request::Dry(self.shaped(body), self.conversation.private_app.clone())
         } else if self.visual {
             if !matches!(self.destination, Destination::Local(_)) {
                 return Err(LOCAL);
@@ -780,7 +802,8 @@ impl Planner {
             // A read that found no window has no image either. The model starts again with a read.
             let previous = self.conversation.history.back().filter(|step| !restart::lost(step));
             let previous = previous.map(|h| &h["action"]);
-            let (wire, frame) = if let Some(app) = self.conversation.private_app.as_deref() {
+            let only = self.conversation.private_app.as_deref();
+            let (wire, frame) = if let Some(app) = only.filter(|_| !self.background) {
                 let recap = self.conversation.previous.is_some();
                 visual::prepare_private(body, app, previous, image, recap, self.conversation.answer_in())?
             } else if self.background {
@@ -790,8 +813,8 @@ impl Planner {
                     image,
                     self.conversation.previous.is_some(),
                     self.conversation.answer_in(),
-                    self.background_gestures,
-                    &self.background_editor,
+                    visual::background_rules(self.background_gestures, &self.background_editor)?,
+                    only,
                 )?;
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
@@ -816,12 +839,18 @@ impl Planner {
         let body = if lookup {
             lookup::prepare(body)?
         } else if self.sight.on() {
-            self.show(body, shown, remaining)?
+            let body = self.show(body, shown, remaining)?;
+            approved_size = self.sight.size();
+            body
         } else {
             body
         };
         self.held.sent = true;
         let turn = match &self.destination {
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            to @ Destination::Realtime(_) if self.scripted => {
+                self.runtime.block_on(send(&self.client, to, body, cancelled))
+            }
             #[cfg(all(windows, feature = "native-runtime"))]
             Destination::Realtime(brain) => realtime::ask(*brain, body, cancelled, budget, late),
             _ => self.runtime.block_on(async {
@@ -855,6 +884,8 @@ impl Planner {
                 Turn::Done(_) => {}
                 // Steps come from the caption of this app alone.
                 Turn::GuidePlan(_) if self.guide => {}
+                // Titles of kinds of steps. Each step was for this app.
+                Turn::DryPlan(_) if self.dry => {}
                 Turn::Action(action) if super::private_drive::allowed(app, action) => {}
                 _ => return Err(INVALID),
             }

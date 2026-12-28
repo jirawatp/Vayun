@@ -6,7 +6,7 @@ use super::{
     batch, failure::TOO_LARGE, guide, instructions, interrupted, parse_json, proposal_with, restart, visual,
     AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, INVALID, LOCAL, READ_FIRST, STOPPED,
 };
-use crate::native_agent::hosted::{self, Origin};
+use crate::native_agent::hosted;
 use crate::picture::{encode, Recipe, Refused, Source};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
@@ -34,6 +34,10 @@ const NO_PICTURE: &str =
     "Vayun could not make a picture of this window that is small enough to send. Nothing was sent.";
 pub(super) const TAKES_NONE: &str =
     "This model takes no pictures. Start the task again, and it gets short window captions instead.";
+
+/// A covered window has nothing else to work from.
+pub(in crate::native_agent) const NEEDS: &str =
+    "This model takes no pictures, and a task in the background needs them. Choose a model that can see images.";
 
 /// Models that refused a picture since Vayun started, so that no task pays to learn it twice.
 static BLIND: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -86,7 +90,7 @@ impl Sight {
     pub(super) fn new(launch: &Invocation) -> Self {
         Self {
             on: takes(launch),
-            grid: hosted::worker(launch).is_some_and(|worker| worker.origin == Origin::Realtime),
+            grid: hosted::worker(launch).is_some_and(|worker| worker.origin.realtime()),
             compact: false,
             name: name(launch),
             size: None,
@@ -96,6 +100,11 @@ impl Sight {
 
     pub(super) fn on(&self) -> bool {
         self.on
+    }
+
+    /// The pixels of the picture that goes with the next request.
+    pub(super) fn size(&self) -> Option<[u32; 2]> {
+        self.size
     }
 
     /// After a 413 in an earlier turn.
@@ -136,6 +145,32 @@ fn rules(guided: Option<bool>, grid: bool) -> String {
                 rules.replace(caption, picture)
             }),
     }
+}
+
+/// What each of the background rules says of points, for a model that points on a grid.
+const BACKGROUND: [(&str, &str); 3] = [
+    (
+        "Use exact integer window pixels from the top left of the latest approved image. Never guess. No element IDs, desktop or normalized coordinates,",
+        "Use the latest approved image. Never guess. No element IDs, desktop coordinates,",
+    ),
+    (
+        "Use only integer pixels inside the latest approved image of that same window. Measure both points from its top left. No guesses, normalized or desktop coordinates,",
+        "Use only the latest approved image of that same window. No guesses, desktop coordinates,",
+    ),
+    (
+        "Use only integer pixels inside the latest approved image, from its top left.",
+        "Use only the latest approved image.",
+    ),
+];
+
+fn background(pixels: &str, grid: bool) -> String {
+    if !grid {
+        return pixels.to_owned();
+    }
+    let rules = BACKGROUND
+        .iter()
+        .fold(pixels.to_owned(), |rules, (pixels, image)| rules.replace(pixels, image));
+    format!("{rules}\n{GRID}")
 }
 
 /// `_pixel` of live_brain.py, for the window's picture as the driver took it.
@@ -217,9 +252,9 @@ impl Picture<'_> {
 /// One request with one picture. No Debug or Clone.
 pub(super) struct Shown {
     /// The provider's form, still without the picture.
-    body: Value,
-    /// The same request for a model that takes no pictures.
-    pub(super) captions: Value,
+    pub(super) body: Value,
+    /// The same request for a model that takes no pictures. None if the task needs them.
+    pub(super) captions: Option<Value>,
     pub(super) expect: Expect,
     png: String,
     compact: bool,
@@ -373,8 +408,16 @@ impl Planner {
             Request::Guide(body, app) => (body, Some(app)),
             _ => return Err(LOCAL),
         };
-        if c.private_app.is_some() {
-            return Err(LOCAL);
+        // In the background, and in the app picked in Private mode, an input is followed by a read of the same
+        // window that the session asks about. The model never goes on from the input alone.
+        if c.history.back().is_some_and(|step| {
+            let action = &step["action"];
+            (self.background && !visual::named_read(action))
+                || c.private_app
+                    .as_deref()
+                    .is_some_and(|app| !super::super::private_drive::allowed(app, action))
+        }) {
+            return Err(READ_FIRST);
         }
         // A read that found no window has no picture either. The model starts again with a read.
         let last = c.history.back().filter(|step| !restart::lost(step));
@@ -386,14 +429,24 @@ impl Planner {
             (Some(app), Some(image)) => {
                 let png = image.into_png(app)?;
                 let mut frame = visual::Frame::from_png(app, &png)?;
-                if guided.is_none() {
+                if guided.is_none() && !self.background && c.private_app.is_none() {
                     frame.capacity = self.batch_capacity(remaining);
                 }
                 Some((png, frame))
             }
             _ => return Err(READ_FIRST),
         };
-        let mut rules = rules(guided.as_ref().map(Option::is_some), self.sight.grid);
+        let mut rules = if self.background {
+            background(
+                &visual::background_rules(self.background_gestures, &self.background_editor)?,
+                self.sight.grid,
+            )
+        } else {
+            rules(guided.as_ref().map(Option::is_some), self.sight.grid)
+        };
+        if c.private_app.is_some() {
+            rules.push_str(super::PRIVATE);
+        }
         if let Some((_, frame)) = shown.as_ref().filter(|(_, frame)| frame.capacity != 0) {
             rules = format!("{rules}\n{}", batch::rules(frame.capacity));
         }
@@ -417,7 +470,7 @@ impl Planner {
         };
         Ok(Request::Picture(Box::new(Shown {
             body,
-            captions,
+            captions: (!self.background).then_some(captions),
             expect: Expect::Picture(seen),
             png,
             compact: self.sight.compact,

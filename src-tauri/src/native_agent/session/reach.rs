@@ -79,9 +79,7 @@ impl<F: Fn(String)> Engine<F> {
     /// A task that an MCP client handed over gets its result back there.
     fn for_client(&self) -> bool {
         let hosted = self.hosted_worker();
-        self.text_handoff
-            || self.visual_handoff
-            || hosted.is_some_and(|w| w.origin == super::super::hosted::Origin::Handoff)
+        self.text_handoff || self.visual_handoff || hosted.is_some_and(|w| w.origin.remote())
     }
 
     /// Who receives names that the step finds.

@@ -303,6 +303,27 @@ fn a_model_that_takes_no_picture_gets_the_captions_once_and_is_not_shown_another
 }
 
 #[test]
+fn a_background_task_ends_with_its_reason_when_the_model_takes_no_pictures() {
+    use crate::native_agent::background_drive::{HANDOFF_EDITOR, MULTI_EDITOR_BAR};
+    let go = AtomicBool::new(false);
+    for (marker, flag) in [("--cloud-bar", MULTI_EDITOR_BAR), ("--cloud-handoff", HANDOFF_EDITOR)] {
+        let mut spec = launch("custom", &format!("blind{flag}"), false);
+        spec.args[1] = marker.into();
+        spec.args.push(flag.into());
+        // One request. The captions of a window that is covered say too little to go on with.
+        let (port, server) = serve(vec![("400 Bad Request", BLIND.into())]);
+        let mut planner = Planner::new(&spec, "Save the note").unwrap();
+        let look = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
+        let first = planner.next_with(None, None, &go, async |_, _, _, _| Ok(Turn::Action(look.clone())));
+        assert!(first.is_ok());
+        assert_eq!(see(&mut planner, port, &window([90, 60]), &go).err(), Some(NEEDS));
+        assert_eq!(server.join().unwrap().len(), 1);
+        assert!(!takes(&spec));
+        assert_eq!(Planner::new(&spec, "Save the note").err(), Some(NEEDS));
+    }
+}
+
+#[test]
 fn a_refusal_never_leads_to_a_third_request_and_its_text_is_not_shown() {
     let go = AtomicBool::new(false);
     let refused = || ("400 Bad Request", BLIND.to_owned());

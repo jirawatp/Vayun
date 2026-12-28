@@ -564,7 +564,9 @@ fn only_the_local_bar_can_start_a_confined_worker_with_one_usable_name() {
         args: vec!["--native-agent".into(), "--local-dry".into()],
         ..worker("--local-act")
     };
-    assert!(private_bar::confine(dry.clone(), APP).unwrap() == dry);
+    let kept = private_bar::confine(dry.clone(), APP).unwrap();
+    assert_eq!(kept.args[1..], ["--local-dry", private_bar::APP, APP]);
+    assert!(begin(&kept, notes()) && !begin(&kept, None));
     assert!(private_bar::confine(dry, "").is_none());
 }
 

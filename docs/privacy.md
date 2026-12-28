@@ -114,8 +114,9 @@ for the configured Beijing or Singapore workspace. Vayun resolves
 `DASHSCOPE_API_KEY` for this destination. What each mode sends is the
 same as for a [hosted task model](#hosted-task-models-in-the-native-windows-build).
 Each request uses a separate connection. The [window pictures](#window-pictures-for-hosted-models)
-of the reads you approve go there too. OCR text, voice and MCP are excluded. A fresh task
-does not include earlier requests.
+of the reads you approve go there too. OCR text and voice are excluded. A fresh task
+does not include earlier requests. A task that another agent hands over through MCP can use this model as well,
+after the same approval. It sends no saved notes and no language of yours, and never goes on from another task.
 
 With **Streaming** as the task model and no voice on, a typed request in Act, Guide or Dry
 run goes the same way to Google's Gemini Live, after the same approval. WinHTTP
@@ -126,7 +127,8 @@ one function through which it returns the answer. Vayun drops what the model say
 or keeping it. Only `gemini-4-live` is used, because its price is known. If
 `VAYUN_LIVE_MODEL` names another model, the task stops before the key is read. Both
 realtime task models count toward one limit for as long as Vayun runs, `VAYUN_BRAIN_CAP_USD` or US$3.
-Private mode uses neither.
+Private mode uses neither. The saved chat model then runs the task, and the question names it.
+A background window and MCP tasks work as with Qwen Omni.
 Every desktop read and input still needs separate approval.
 
 On Windows x64 the native OpenAI voice worker connects to
@@ -242,30 +244,41 @@ Decision Model key is never used for a task.
 #### Window pictures for hosted models
 
 As in the Python worker, a hosted model sees the window it works in. This is on for Act and
-Guide with every hosted model, a server of your own, Qwen Omni and Streaming, from the bar and,
-except for the last two, for an approved MCP task. The first question names the provider and model and says that
+Guide with every hosted model, a server of your own, Qwen Omni and Streaming, from the bar and for an
+approved MCP task. The first question names the provider and model and says that
 a picture of each window you approve goes there. Then each read asks again, with the name
 of the app and of the provider. Nothing is captured before that second yes.
 
 - **What goes.** One picture of the one named window in front, at most 1280 pixels a side, with the
   next request only. It shows whatever is in that window, also private text. No picture stays in
   the history of the task, in an event or in a file, and the MCP client never gets it.
+- **Background windows.** In Background mode, or with **Send input directly to controls** on, the picture is of
+  one background window. It can show what other windows cover on your screen. Both questions say so. When the
+  worker can type, the picture also shows what it typed, and the window's title does not go along.
+- **Private mode.** The provider gets the task, the exact name of the app you picked and pictures or captions of
+  that app, nothing else. The first question names the provider, the model and the app. A read or step for
+  another app is refused before anything is captured, and so is a whole plan that has one. A Dry run sends the
+  task and the name of the app. A request can go on from the task just finished in the bar, with the previous request
+  and its summary, after a new question that names the app again. The task is in no saved history, and no later
+  request outside of Private mode gets it.
 - **How large.** A picture of up to 768 KiB goes unchanged as PNG. A larger one goes as a JPEG with as
   many pixels. A request has at most 1 MiB. Qwen Omni and Gemini Live get at most 200,000
   characters of picture data, and `VAYUN_BRAIN_PICTURE_MAX` can set a smaller longest side for them.
 - **If the server refuses it.** After "request too large" (HTTP 413) Vayun sends the same request once more with a
   smaller JPEG of the same window. If the model takes no pictures, Vayun sends it
   once more without the picture, and that model gets captions only until Vayun restarts. The
-  questions say so. Vayun keeps the provider, model and address of such a model in memory only.
+  questions say so. A background task ends there instead, and the next one ends before its first question.
+  Vayun keeps the provider, model and address of such a model in memory only.
   There is one such repeat for a request at most, and it counts toward the 40.
 - **Checked plans.** The model can propose a [checked plan](rust-migration.md#checked-plans-on-the-windows-bar)
   for the window it saw. The text and pixels that Vayun reads to check it stay on this PC.
-- **When none goes.** Dry run, Private mode, background windows, task policies and MCP Drive never use
+- **When none goes.** Dry run, task policies and MCP Drive never use
   this. Pause, Stop, your own input, and a changed model, key or Private setting drop a picture
   that was not sent yet, and stop one that is on its way.
 
 `VAYUN_HOSTED_PICTURES=0` in the shell that starts Vayun turns the pictures off. The model then gets short
-captions, and the question says "No screenshots or OCR". The variable cannot turn anything on.
+captions, and the question says "No screenshots or OCR". Background work with a hosted model then does not start.
+The variable cannot turn anything on.
 This adds no destination, permission, key or file.
 
 **A server of your own** gets the requests at the exact address from
@@ -280,7 +293,7 @@ An approved MCP task takes the model from your settings. The MCP client names
 no provider, model, address or key. Your saved app notes, the app in front and
 earlier turns never go with it. The client that asked gets step titles and the
 answer or summary. `VAYUN_NATIVE_CLOUD_HANDOFF=0` turns these MCP tasks off,
-and Vayun then gives that as the reason. Private mode uses no hosted model.
+and Vayun then gives that as the reason. In Private mode the provider also gets the name of the app you picked.
 
 After a finished task in the personal bar, a separate
 approval can send the latest request and its summary with a new typed
@@ -293,13 +306,14 @@ limits of that mode. A changed worker or an interrupted task requires a fresh re
 
 The [directed background option](rust-migration.md#directed-background-input-on-windows)
 can capture a covered window. A silent MCP client can receive approved images
-or OCR. A local Background task can send an approved image to Ollama or LM
-Studio, whose server may retain or forward it. The two routes have distinct
+or OCR. A Background task from the bar can send an approved image to Ollama or LM
+Studio, whose server may retain or forward it, or to the
+[hosted model](#window-pictures-for-hosted-models) you saved. MCP Drive and the bar have distinct
 permissions. MCP accepts left, right and double left clicks, anchored
-scrolls and drags within the named window. The local planner accepts the
+scrolls and drags within the named window. The planner accepts the
 same gestures. Both follow the saved Background input preference. Each
 gesture requires a new prompt. A follow-up from the bar can send the previous
-request and summary to the same local model. Its question says so. Saved notes
+request and summary to the same model. Its question says so. Saved notes
 and earlier pictures stay out. The driver may
 send a local pointer position and display a temporary takeover panel
 during a drag. Rust checks the enabled client area, process, window
@@ -309,20 +323,21 @@ is returned from those checks. A subsequent image requires new approval.
 The process keeps window identifiers and geometry for comparison, never
 writes these images to disk, and requests no global input or focus change.
 
-The local bar and Handoff allow up to three different edits per task, each with its own approval and new images.
+The bar and Handoff allow up to three different edits per task, each with its own approval and new images.
 It keeps temporary fingerprints of proposed edits in task memory to
 prevent repeats. Images may reveal what was typed.
 
 The separate [background Handoff](rust-migration.md#background-handoff-on-windows)
-experiment lets a keyless Ollama or LM Studio model plan a new MCP task.
-The local service can receive the goal, recent actions and the latest
+experiment lets a keyless Ollama or LM Studio model, or the hosted model you saved, plan a new MCP task.
+That service can receive the goal, recent actions and the latest
 approved image, including text in a covered window. It may retain or
 forward them. The editor removes the input value, key and raw
 receipt from the recent action history. Images and the summary can still
 reveal them. The requesting MCP client receives the resulting summary.
 Model, image and input questions stay in Vayun. The client gets no image,
 local question, saved notes or form answer through this route. No new
-file or network destination is required.
+file or network destination is required. In Private mode only a window of the picked app is read or used,
+and the model gets the name of that app.
 
 The background editor for silent MCP Drive checks
 whether a standard text field already has focus during an approved
@@ -337,7 +352,7 @@ the local verification image changed. It needs separate permission
 to read the window again. These checks add no file or network destination.
 
 The [local Background editor](rust-migration.md#local-background-editor-on-windows)
-is separate from the MCP editor. It requires a new local task and local
+is separate from the MCP editor. A hosted model has the same limits here. It requires a new local task and local
 approval for model access, for each image and for each edit.
 The model can see the request and images, including text that appears
 after an edit. The server may retain or forward them. The recent action
@@ -358,13 +373,15 @@ ask the server what the model can do.
 In Private mode the local service gets the task. For Act and Guide it also
 gets the name of the picked app. Act adds approved pictures or short captions
 of that app and recent actions with typed text. Guide adds one approved
-caption. A dry run adds nothing. A follow-up can include the previous request
+caption. A dry run adds the name of the app. A follow-up can include the previous request
 and summary after a new question that names the app. An MCP `run_task` in Act
 or Guide sends the task, the app name, approved captions of that app and, for
 Act, recent actions with typed text. It sends no picture. Its questions appear
 only in Vayun, and the MCP client receives step titles and the answer or
-summary. Saved notes and other apps stay out. Hosted models and Cloud voice
-remain unavailable in Private mode. These routes add no destination, file or
+summary. Saved notes and other apps stay out. In a background window the local service gets approved
+pictures of the picked app, also for MCP. A hosted model gets what
+[the section on hosted pictures](#window-pictures-for-hosted-models) says. Cloud voice and the realtime task
+models remain unavailable in Private mode. These routes add no destination, file or
 permission.
 
 In the isolated Windows package a Private request can propose an image
@@ -673,6 +690,10 @@ After a local approval the calling MCP client can receive the selected
 window's image, text from Windows OCR, or both. Check that the intended
 document is in front. The caller can pass its result to its own model.
 Each input requires a new approval and must match the previous read.
+With **Background input** on, the build without Python reads and controls a background window of that app
+instead, with the questions and limits of
+[directed background input](rust-migration.md#directed-background-input-on-windows). The client can then get
+what other windows cover.
 The native worker cannot request model credentials or use the Decision
 Model, client approval forms or local frame bursts in Private mode.
 

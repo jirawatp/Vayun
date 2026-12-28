@@ -216,7 +216,9 @@ pub(crate) fn remembers(launch: &Invocation, command: &Value) -> bool {
 #[cfg(any(test, all(windows, feature = "native-runtime")))]
 fn can_go_on(shelf: &Shelf, launch: &Invocation, command: &Value) -> bool {
     let launch = super::profile(launch);
-    let can = super::follow_up_model(&launch).is_some() || super::hosted_follow_up_model(&launch).is_some();
+    // A background window has turns of its own, whatever model works in it.
+    let can = super::follow_up_model(&launch).is_some()
+        || (super::hosted_follow_up_model(&launch).is_some() && !super::background_drive::planner(&launch));
     can && command["steer"] != true && open(shelf).as_ref().is_some_and(|kept| kept.is(command))
 }
 

@@ -113,6 +113,9 @@ impl<F: Fn(String)> Engine<F> {
                     Route::Model(planner) => !planner.has_recap(),
                     _ => false,
                 }
+        } else if self.one_app.is_some() || self.background_planner() {
+            // A plan is checked on the front window, and no plan is offered for one picked app.
+            false
         } else if self.cloud.is_some() && self.local_bar.is_none() {
             // An MCP task with a hosted model. Its question allows no notes and no earlier request.
             #[cfg(all(windows, feature = "native-runtime"))]
