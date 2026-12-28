@@ -360,14 +360,19 @@ impl Controls {
         self.state().requests.pop_front()
     }
 
+    fn apply(&self, cut: bool, change: impl FnOnce(&mut State, String) -> Option<Request>) -> bool {
+        self.change(|state, task| change(state, task).map(|request| (cut, request)))
+    }
+
     // Change the record and wake the session in one order. A lost wake loses
     // no hold and no stop: the session follows this record after every command.
-    fn apply(&self, cut: bool, change: impl FnOnce(&mut State, String) -> Option<Request>) -> bool {
+    // The change says whether it cuts the work under way.
+    fn change(&self, change: impl FnOnce(&mut State, String) -> Option<(bool, Request)>) -> bool {
         let mailbox = self.mailbox();
         let Some(tx) = mailbox.as_ref() else { return false };
         let mut state = self.state();
         let Some(task) = state.task.clone() else { return false };
-        let Some(request) = change(&mut state, task) else {
+        let Some((cut, request)) = change(&mut state, task) else {
             return false;
         };
         let cancelled = if cut { self.revoke() } else { self.token().clone() };
@@ -394,11 +399,17 @@ pub(crate) struct TaskControl {
     controls: Arc<Controls>,
     /// The conversation it was given to. None for this process itself.
     number: Option<u64>,
+    /// The only task it may touch. None for whichever runs.
+    task: Option<String>,
 }
 
 impl TaskControl {
     pub(super) fn new(controls: Arc<Controls>) -> Self {
-        Self { controls, number: None }
+        Self {
+            controls,
+            number: None,
+            task: None,
+        }
     }
 
     /// The person began to speak: admit no new step, cut nothing under way.

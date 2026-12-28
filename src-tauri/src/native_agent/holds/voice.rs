@@ -260,6 +260,7 @@ impl TaskControl {
 
     pub(super) fn current(&self, state: &State) -> bool {
         !state.line.closed
+            && self.task.as_ref().is_none_or(|task| state.task.as_ref() == Some(task))
             && self
                 .number
                 .is_none_or(|number| state.line.feed.is_some() && state.line.number == number)
@@ -286,6 +287,7 @@ impl TaskControl {
         let control = Self {
             controls: self.controls.clone(),
             number: Some(state.line.number),
+            task: None,
         };
         if (feed.send)(TaskNote::Worker(control)) {
             state.line.feed = Some(feed);
@@ -310,31 +312,47 @@ impl TaskControl {
     }
 
     /// The conversation is over. `clean`: it said all it had to say, so a task
-    /// that waits for it goes on, and a pause stays as it is. Otherwise nobody
-    /// is left to end its hold, and the person decides with the button.
+    /// that waits for it goes on, and a pause stays as it is. Otherwise the
+    /// person decides with the button. So they do for a hold of speaking, which
+    /// nobody is left to end.
     pub(crate) fn let_go(&self, clean: bool) {
-        let feed = {
-            let mut state = self.controls.state();
-            if !self.current(&state) || state.line.feed.is_none() {
-                return;
-            }
-            state.mute();
-            state.line.feed.take()
-        };
-        drop(feed);
-        self.controls.apply(!clean, |state, task| {
+        let mut feed = None;
+        // One step: the next conversation, and its task, may come right after.
+        self.controls.change(|state, task| {
+            feed = self.leave(state);
+            feed.as_ref()?;
             let gated = state.open_gate();
             let speaking = state.arbiter.hold.is_some_and(|hold| hold.by == Holder::VoiceSoft);
-            let taken = !clean
-                && (speaking || (gated && state.arbiter.hold.is_none()))
+            let taken = (speaking || (!clean && gated && state.arbiter.hold.is_none()))
                 && state.arbiter.pause(Holder::Button, false, Instant::now());
-            (taken || gated).then_some(Request::Follow { task })
+            (taken || gated).then_some((taken, Request::Follow { task }))
         });
+        if feed.is_none() {
+            // No task runs.
+            feed = self.leave(&mut self.controls.state());
+        }
+        drop(feed); // under no lock: it may be the last of its conversation
+    }
+
+    fn leave(&self, state: &mut State) -> Option<VoiceFeed> {
+        let feed = self.current(state).then(|| state.line.feed.take()).flatten()?;
+        state.mute();
+        Some(feed)
     }
 
     /// The task of this worker. Also after `stop`, until the session let go.
     pub(crate) fn task(&self) -> Option<String> {
         self.view(|state| state.task.clone())
+    }
+
+    /// The same control for this task alone, if it is the one that runs. It
+    /// does nothing to the one that comes after it.
+    pub(crate) fn at(&self, task: &str) -> Option<Self> {
+        let only = Self {
+            task: Some(task.to_owned()),
+            ..self.clone()
+        };
+        only.task().is_some().then_some(only)
     }
 
     /// Who holds the task, and since when. A notice that must be read counts

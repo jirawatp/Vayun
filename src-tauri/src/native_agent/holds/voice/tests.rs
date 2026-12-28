@@ -342,3 +342,73 @@ fn only_a_running_planner_task_takes_a_change() {
     control.stop();
     assert!(!control.steerable());
 }
+
+#[test]
+fn a_hold_of_speaking_never_outlives_its_conversation() {
+    // Also when the conversation that lets go is not the one that held it, and has nothing to say about the task.
+    let (task, _voice, control) = talking();
+    task.begin("one", "Open Notes", true, true);
+    control.open_gate();
+    let work = task.controls.token().clone();
+    assert!(control.soft_hold());
+    control.let_go(true);
+    assert_eq!(task.controls.standing("one").holder, Some(Holder::Button));
+    assert!(work.load(Ordering::Acquire));
+    task.resume();
+    assert!(task.free());
+}
+
+/// Does something when the last conversation's feed is gone.
+struct Goodbye(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl Drop for Goodbye {
+    fn drop(&mut self) {
+        if let Some(then) = self.0.get_mut().unwrap().take() {
+            then();
+        }
+    }
+}
+
+#[test]
+fn a_conversation_that_lets_go_decides_nothing_for_the_next_one() {
+    for clean in [true, false] {
+        let (host, task) = Fixture::new();
+        let (old, new) = (voice(16), voice(16));
+        // The next conversation comes, and its task begins, as soon as the seat is free.
+        let (next, record) = (host.clone(), task.controls.clone());
+        let feed = new.feed.clone();
+        let goodbye = Goodbye(Mutex::new(Some(Box::new(move || {
+            next.attach(feed);
+            record.begin("two", "Open Mail", true, true);
+        }))));
+        let send = old.feed.send.clone();
+        host.attach(VoiceFeed {
+            send: Arc::new(move |note| {
+                let _kept = &goodbye;
+                send(note)
+            }),
+            ..old.feed.clone()
+        });
+        let control = old.worker();
+        control.let_go(clean);
+        let next = new.worker();
+        assert_eq!(new.heard(), ["begun two 9"]);
+        assert!(
+            !task.free() && next.holder().is_none(),
+            "{clean}: it waits for the new one"
+        );
+        assert!(next.open_gate() && task.free());
+    }
+}
+
+#[test]
+fn a_control_for_one_task_does_nothing_to_the_next() {
+    let (task, _voice, control) = talking();
+    task.begin("one", "Open Notes", true, true);
+    let one = control.at("one").unwrap();
+    assert!(control.at("two").is_none());
+    task.begin("two", "Open Mail", true, true);
+    assert!(!one.open_gate() && !one.stop() && !one.withdraw() && !one.running());
+    assert!(!task.free() && control.at("two").unwrap().open_gate());
+    assert!(task.free());
+}

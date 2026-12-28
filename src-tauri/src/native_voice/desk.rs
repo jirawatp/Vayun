@@ -105,7 +105,7 @@ impl Desk {
         if let Some((_, sent)) = self.asked_to_start.take().filter(|_| self.closed && request.is_empty()) {
             request = sent;
         }
-        let leaves = self.is_at(&task).is_some_and(TaskControl::may_leave);
+        let leaves = self.is_at(&task).is_some_and(|control| control.may_leave());
         self.known = Some(Known {
             task,
             request: request.clone(),
@@ -152,8 +152,13 @@ impl Desk {
 
     /// Keeps in mind whether the task's words may leave it, and one that ran before the conversation began: what was
     /// said to wait for its end must hear of it. Asked again and again, because the task is gone when its end is told.
+    /// The next one can run by then: it is taken up only after that end.
     pub(super) fn look(&mut self) {
-        let unknown = |task: &String| self.known.as_ref().is_none_or(|known| known.task != *task);
+        let unknown = |task: &String| {
+            self.known
+                .as_ref()
+                .is_none_or(|known| known.ended && known.task != *task)
+        };
         if let Some((control, task)) = self.at_work().filter(|(_, task)| unknown(task)) {
             self.known = Some(Known {
                 leaves: control.may_leave(),
@@ -166,7 +171,7 @@ impl Desk {
             .known
             .as_ref()
             .and_then(|known| self.is_at(&known.task))
-            .map(TaskControl::may_leave);
+            .map(|control| control.may_leave());
         if let (Some(known), Some(false)) = (&mut self.known, leaves) {
             known.leaves = false;
         }
@@ -227,10 +232,9 @@ impl Desk {
         }
     }
 
-    /// The worker, while its task is this one.
-    fn is_at(&self, task: &str) -> Option<&TaskControl> {
-        let control = self.control.as_ref()?;
-        (control.task().as_deref() == Some(task)).then_some(control)
+    /// The worker for this task alone, while it runs.
+    fn is_at(&self, task: &str) -> Option<TaskControl> {
+        self.control.as_ref()?.at(task)
     }
 
     /// The worker and its task, from the moment that begins until its end was told.
@@ -682,6 +686,24 @@ mod tests {
         assert_eq!(desk.ended("t1", true), over);
         desk.look();
         assert_eq!(desk.ended("t1", true), Over::Nobodys, "it is not taken up again");
+    }
+
+    #[test]
+    fn the_end_of_a_task_is_heard_also_when_the_next_one_runs_already() {
+        let (mut desk, task) = at_work(ALL);
+        task.end();
+        task.begin("t2", "close them", true, true);
+        desk.look();
+        let over = Over::Task {
+            request: "open the notes".into(),
+            leaves: true,
+        };
+        assert_eq!(desk.ended("t1", true), over);
+        desk.look();
+        assert!(
+            matches!(desk.ended("t2", true), Over::Task { .. }),
+            "nor is the next one lost"
+        );
     }
 
     #[test]
