@@ -844,8 +844,10 @@ fn what_the_user_said_is_forgotten_when_the_task_ends_or_voice_goes_off() {
     assert_eq!(v.s.lines, ["what does that say"]);
     v.finish("Done");
     assert!(v.s.lines.is_empty());
+    v.says([done()]); // the result, read aloud
     v.speak("and this one");
     v.says([done()]);
+    assert_eq!(v.s.lines, ["and this one"]);
     v.with(|s, w, _| s.turn_off(w, "", "overlay"));
     assert!(v.s.lines.is_empty());
 }
@@ -1096,13 +1098,15 @@ fn a_sentence_spoken_over_cannot_let_go_through_a_models_pause() {
 
 #[test]
 fn a_failed_recognition_decides_nothing() {
-    let mut v = Voice::running();
-    v.ear.fails = true;
-    v.utter("");
-    assert_eq!(v.app.held, Held::Voice, "it may have been stop");
-    assert_eq!(v.audio_sent(), 0, "and none of it leaves");
-    assert_eq!(v.marked("live_spotter_failed").len(), 1);
-    assert_eq!(v.last_intent().3, strings::HELD_NOT_CAUGHT);
+    for at_start in [false, true] {
+        let mut v = Voice::running();
+        (v.ear.fails, v.ear.fails_at_start) = (!at_start, at_start);
+        v.utter("please use the other file");
+        assert_eq!(v.app.held, Held::Voice, "it may have been stop");
+        assert_eq!(v.audio_sent(), 0, "and none of it leaves");
+        assert_eq!(v.marked("live_spotter_failed").len(), 1);
+        assert_eq!(v.last_intent().3, strings::HELD_NOT_CAUGHT);
+    }
 }
 
 #[test]

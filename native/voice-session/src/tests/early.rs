@@ -729,8 +729,25 @@ fn a_task_is_dropped_once_and_voice_that_is_off_asks_for_nothing() {
 fn a_pause_said_in_the_sentence_that_started_the_task_holds_it() {
     let mut a = app();
     a.say(&["Open Calculator and", "Open Calculator and wait"]);
+    assert!(a.running());
     a.finish("Open Calculator and wait stop");
-    assert!(!a.running() || a.v.app.held != Held::No, "never on past a holding word");
+    assert!(
+        !a.running() || a.v.app.held == Held::Voice,
+        "never on past a holding word"
+    );
+}
+
+#[test]
+fn a_number_that_cannot_be_shown_pauses_the_task_its_sentence_began() {
+    let mut a = app();
+    let words = "Open Calculator and add 1500\0"; // no question can be made of it
+    a.utter("Open Calculator and add");
+    assert!(a.running() && a.v.app.held == Held::No);
+    a.says([heard_once(words), start(words)]);
+    assert_eq!(a.v.app.held, Held::Voice, "before the reply is over");
+    a.says([done()]);
+    assert!(a.v.steers().is_empty());
+    assert_eq!(a.v.app.ended, [End::Withdraw], "half a request does not go on");
 }
 
 /// A request with a number heard once: it was read back, and nothing began.

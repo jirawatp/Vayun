@@ -48,6 +48,11 @@ fn a_change_taken_while_the_person_speaks_again_keeps_the_task_held_for_what_the
     v.go_on(0.6);
     takes_it(&mut v, true);
     assert_eq!(v.app.held, Held::Speaking, "never on while they speak");
+    assert_eq!(
+        v.last_intent(),
+        ("steer", v.steers()[0], true, ""),
+        "the bar shows what it became"
+    );
     v.end();
     v.says([heard("嗯"), ear("ack", "嗯"), done()]);
     assert_eq!(v.app.held, Held::No, "the newer sentence lets it go on");
@@ -109,6 +114,31 @@ fn a_yes_spoken_over_starts_its_request_only_after_the_newer_sentence() {
 }
 
 #[test]
+fn a_yes_with_a_stop_after_it_starts_nothing_and_says_so() {
+    for running in [false, true] {
+        let mut v = if running { Voice::running() } else { Voice::on() };
+        v.speak("");
+        v.says([heard_once(PAY), old_text("start_task", PAY), done(), done()]);
+        if running {
+            v.with(|s, w, _| {
+                w.hands.resume(); // the button
+                s.resumed_by_button(w);
+            });
+        }
+        v.utter("");
+        v.utter_for("停", 0.4);
+        v.says([heard("yes"), ear("ack", "yes"), done()]); // the reply to the yes came late
+        assert!(v.requests().is_empty() && v.queue().is_none(), "{running}");
+        let refused = v.events.iter().any(|e| match e {
+            Event::Intent { text, done, note, .. } => text == PAY && !done && note == strings::STOPPED_AFTER,
+            _ => false,
+        });
+        assert!(refused, "{running}");
+        assert_eq!(v.app.held == Held::Voice, running);
+    }
+}
+
+#[test]
 fn a_yes_that_the_app_said_itself_confirms_no_number() {
     let mut v = asked();
     v.says([]);
@@ -123,6 +153,74 @@ fn a_yes_that_the_app_said_itself_confirms_no_number() {
     v.speak("yes"); // the person's own still counts
     v.says([done()]);
     assert_eq!(v.steers(), [PAY]);
+}
+
+#[test]
+fn a_change_with_no_words_heard_neither_corrects_nor_drops_the_number_asked_about() {
+    let mut v = asked();
+    v.speak("");
+    v.says([old_text("steer", "transfer 1900 to Anna"), done()]);
+    assert!(v.steers().is_empty() && v.app.held == Held::Voice);
+    v.speak("yes");
+    v.says([done()]);
+    assert_eq!(v.steers(), [PAY]);
+}
+
+#[test]
+fn a_yes_to_a_new_request_lets_it_wait_behind_the_task_that_runs() {
+    let mut v = Voice::running();
+    v.speak("");
+    v.says([heard_once(PAY), old_text("start_task", PAY), done(), done()]);
+    v.speak("yes");
+    v.says([done()]);
+    assert!(v.requests().is_empty() && v.steers().is_empty());
+    assert_eq!(v.queue(), Some((PAY, 1)));
+    v.finish("Done.");
+    assert_eq!(v.request_texts(), [PAY]);
+}
+
+#[test]
+fn after_a_yes_a_later_pause_ends_with_continue() {
+    let mut v = asked();
+    v.speak("yes");
+    v.says([done()]);
+    assert_eq!((v.steers(), v.app.held), (vec![PAY], Held::No));
+    v.utter_for("停", 0.4);
+    v.speak("continue");
+    v.says([ear("resume", "continue"), done()]);
+    assert_eq!(v.app.held, Held::No, "the number was settled");
+}
+
+#[test]
+fn two_requests_spoken_over_start_one_after_the_other_in_the_order_said() {
+    let mut v = Voice::on();
+    v.utter("");
+    v.utter("");
+    v.begin();
+    for words in ["open the calculator", "write a short poem"] {
+        v.says([heard(words), ear("request", words), done()]);
+    }
+    assert!(v.requests().is_empty());
+    v.go_on(0.8);
+    v.end();
+    v.says([heard("thank you"), ear("chat", "thank you"), done()]);
+    assert_eq!(v.request_texts(), ["open the calculator"]);
+    assert_eq!(v.queue(), Some(("write a short poem", 1)));
+    v.start("open the calculator");
+    v.finish("Done.");
+    assert_eq!(v.request_texts(), ["open the calculator", "write a short poem"]);
+}
+
+#[test]
+fn a_noise_over_the_next_task_holds_it_only_until_the_old_sentence_ends() {
+    let mut v = Voice::running();
+    v.utter("");
+    v.stop();
+    v.start("Write the summary");
+    v.begin();
+    v.knock_taken_back();
+    v.says([heard("嗯"), done()]);
+    assert_eq!(v.app.held, Held::No);
 }
 
 // --- a connection that never opens, and a reply that never comes -----------------------------------------------------
@@ -148,6 +246,21 @@ fn a_connection_nobody_reports_on_is_given_up_and_the_sentence_that_waits_for_it
 }
 
 #[test]
+fn a_connection_that_breaks_while_it_opens_gives_up_what_waits_for_it() {
+    let mut v = Voice::off(Limits::default(), able());
+    v.line = Line::Hangs;
+    v.turn_on(false);
+    v.start("Export this report");
+    let first = v.conn();
+    v.utter("");
+    v.with(|s, w, _| s.link_lost(w, first));
+    assert_eq!(v.app.held, Held::Voice);
+    assert!(v.s.after_open.is_empty() && v.reasons().contains(&strings::UNREACHABLE));
+    v.wait(2.5);
+    assert_eq!(v.openings.len(), 2, "another one is tried");
+}
+
+#[test]
 fn a_command_kept_here_does_not_end_the_wait_for_the_request_before_it() {
     let mut v = Voice::on();
     v.utter("open the calculator and add three and five");
@@ -164,31 +277,48 @@ fn a_command_kept_here_does_not_end_the_wait_for_the_request_before_it() {
     );
 }
 
+#[test]
+fn after_a_change_with_no_reply_and_a_stop_continue_is_refused_and_says_why() {
+    let mut v = Voice::running();
+    v.utter("改成发给李四然后保存");
+    v.utter_for("停", 0.4);
+    v.wait(10.0);
+    assert_eq!(v.app.held, Held::Voice);
+    v.speak("继续");
+    v.says([ear("resume", "继续"), done()]);
+    assert_eq!(v.app.held, Held::Voice, "not on with the old plan");
+    assert_eq!(v.last_intent().3, strings::UNDELIVERED_ZH);
+}
+
 // --- voice goes off --------------------------------------------------------------------------------------------------
 
 #[test]
 fn voice_off_ends_a_task_begun_on_a_sentence_that_waited_for_its_connection() {
-    let mut v = Voice::off(
-        Limits {
-            early_start: true,
-            ..Limits::default()
-        },
-        able(),
-    );
-    v.app.listens = true;
-    v.line = Line::Hangs;
-    v.turn_on(false);
-    v.utter("open the calculator and add three and five");
-    assert_eq!(v.requests().len(), 1, "it began on the first words");
-    let words = v.request_texts()[0].to_owned();
-    v.start(&words);
-    v.begin(); // another sentence is the open one now
-    v.with(|s, w, _| s.turn_off(w, "", "overlay"));
-    assert_eq!(
-        v.app.ended,
-        [End::Withdraw],
-        "nobody would tell it that the sentence is over"
-    );
+    for another in [true, false] {
+        let mut v = Voice::off(
+            Limits {
+                early_start: true,
+                ..Limits::default()
+            },
+            able(),
+        );
+        v.app.listens = true;
+        v.line = Line::Hangs;
+        v.turn_on(false);
+        v.utter("open the calculator and add three and five");
+        assert_eq!(v.requests().len(), 1, "it began on the first words");
+        let words = v.request_texts()[0].to_owned();
+        v.start(&words);
+        if another {
+            v.begin(); // another sentence is the open one now
+        }
+        v.with(|s, w, _| s.turn_off(w, "", "overlay"));
+        assert_eq!(
+            v.app.ended,
+            [End::Withdraw],
+            "nobody would tell it that the sentence is over"
+        );
+    }
 }
 
 #[test]

@@ -210,6 +210,7 @@ pub struct Recognizer {
     /// Its final words, when they differ.
     pub last: Option<String>,
     pub fails: bool,
+    pub fails_at_start: bool,
     pub fails_at_end: bool,
     pub begun: usize,
 }
@@ -217,6 +218,9 @@ pub struct Recognizer {
 impl Ear for Recognizer {
     fn begin(&mut self) -> Result<(), EarFault> {
         self.begun += 1;
+        if self.fails_at_start {
+            return Err(EarFault);
+        }
         Ok(())
     }
     fn accept(&mut self, _pcm: &[u8]) -> Result<String, EarFault> {

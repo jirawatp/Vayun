@@ -84,6 +84,19 @@ fn on_its_way() -> Voice {
 }
 
 #[test]
+fn a_rest_that_went_with_its_request_is_not_asked_for_again() {
+    // Over the first half, so that it still waits, and while that request is on its way to the app.
+    let waits = v82(cut(), 170.58, REST, vec![]);
+    let mut sent = on_its_way();
+    spoken(&mut sent, 112.7, 114.0);
+    sent.says([heard(REST), done()]);
+    for (v, target) in [(waits, "deferred"), (sent, "starting")] {
+        assert_eq!(v.alerts(), Vec::<&str>::new());
+        assert_eq!(v.code("live_joined", "target"), target);
+    }
+}
+
+#[test]
 fn the_rest_said_right_after_a_request_began_goes_to_that_task_whole() {
     let mut v = on_its_way();
     v.start(FIRST);

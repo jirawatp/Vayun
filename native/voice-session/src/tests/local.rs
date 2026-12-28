@@ -86,6 +86,18 @@ impl Local {
         self.out.extend(self.voice.drain());
     }
 
+    fn fell_behind(&mut self) {
+        let mut meter = Meter::default();
+        let mut w = World {
+            now: self.now,
+            hands: &mut self.app,
+            ledger: &mut meter,
+            text: &Checks,
+        };
+        self.voice.fell_behind(&mut w);
+        self.out.extend(self.voice.drain());
+    }
+
     fn begin(&mut self, words: &str) {
         self.ear.words = words.into();
         self.mic(&[Edge::Start(&loud())], true);
@@ -198,9 +210,9 @@ fn a_noise_taken_back_offers_nothing() {
 
 #[test]
 fn a_failure_holds_the_task_and_turns_voice_off() {
-    for at_end in [false, true] {
+    for at in 0..3 {
         let mut l = Local::on(true);
-        (l.ear.fails, l.ear.fails_at_end) = (!at_end, at_end);
+        (l.ear.fails_at_start, l.ear.fails, l.ear.fails_at_end) = (at == 0, at == 1, at == 2);
         l.utter("open the calculator");
         assert!(l.app.held == Held::Voice && !l.voice.is_on());
         assert_eq!(l.events(), [&Event::Alert(INPUT_STOPPED.into())]);
@@ -215,15 +227,7 @@ fn lost_microphone_blocks_pause_the_task_and_offer_none_of_the_sentence() {
     for running in [true, false] {
         let mut l = Local::on(running);
         l.begin("Open Calculator");
-        let mut meter = Meter::default();
-        let mut w = World {
-            now: l.now,
-            hands: &mut l.app,
-            ledger: &mut meter,
-            text: &Checks,
-        };
-        l.voice.fell_behind(&mut w);
-        l.out.extend(l.voice.drain());
+        l.fell_behind();
         l.mic(&[], true);
         l.mic(&[Edge::End], false);
         let told = if running { HELD_NOT_CAUGHT } else { SAY_AGAIN };
@@ -231,6 +235,27 @@ fn lost_microphone_blocks_pause_the_task_and_offer_none_of_the_sentence() {
         assert_eq!(l.app.held, if running { Held::Voice } else { Held::No });
         assert!(l.voice.is_on());
     }
+}
+
+#[test]
+fn lost_blocks_outside_a_sentence_or_with_commands_only_are_told_to_nobody() {
+    for (dictates, speaking) in [(false, true), (true, false)] {
+        let mut l = Local::on(false);
+        l.voice.turn_on(dictates);
+        if speaking {
+            l.begin("Open Calculator");
+        }
+        l.fell_behind();
+        assert!(l.out.is_empty());
+    }
+}
+
+#[test]
+fn a_holding_word_that_only_the_whole_sentence_shows_still_pauses() {
+    let mut l = Local::on(true);
+    l.ear.last = Some("停一下".into());
+    l.utter("");
+    assert_eq!(l.app.held, Held::Voice);
 }
 
 #[test]
