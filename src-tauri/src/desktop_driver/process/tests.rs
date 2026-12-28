@@ -159,6 +159,11 @@ impl TestWindow {
         Self::start(exe, true, "open", title)
     }
 
+    /// The same from a program file that the test put somewhere itself.
+    pub(crate) fn open_from(exe: PathBuf, title: &str) -> Self {
+        Self::start(exe, false, "open", title)
+    }
+
     /// Queries need to know which program is in front. A bare test display
     /// has none, so make one there. A desktop in use is left alone.
     pub(crate) fn front() -> Option<Self> {

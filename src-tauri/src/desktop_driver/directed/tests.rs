@@ -609,6 +609,53 @@ fn a_takeover_ends_a_double_click_without_a_made_up_release() {
     }
 }
 
+/// PointReceiver: the picture chose the control once. What appears at the point
+/// later gets no part of the gesture.
+#[test]
+fn another_control_at_the_point_gets_nothing() {
+    // The control moves away or closes after its n-th message.
+    let leaving = |id: u32, nth: u32| {
+        let bench = Bench::new().with_child();
+        bench.fake.child(Hwnd(44), APP, [600, 400, 100, 100]);
+        let mut seen = 0;
+        bench.fake.app(move |fake, call| {
+            seen += u32::from(call.message.id == id);
+            if call.message.id == id && seen == nth {
+                fake.change(CHILD, |window| window.rect = area([600, 400, 100, 100]));
+                fake.change(Hwnd(44), |window| window.rect = area([110, 110, 300, 200]));
+            }
+            Some(0)
+        });
+        bench
+    };
+    let mut bench = leaving(0x201, 1);
+    let reply = bench.click("left", 1).unwrap();
+    assert_eq!(messages(&bench), ["send left 41 1 10,20", "send cancel 41 0 0,0"]);
+    assert_eq!(reply["dispatch"], "partial");
+    assert_eq!(reply["errorCode"], "input_unavailable");
+    // Between the two halves of a double click.
+    let mut bench = leaving(0x202, 1);
+    let reply = bench.click("left", 2).unwrap();
+    assert_eq!(messages(&bench), ["send left 41 1 10,20", "send left-up 41 0 10,20"]);
+    assert_eq!(
+        (&reply["dispatch"], &reply["cleanup"]),
+        (&json!("partial"), &json!("complete"))
+    );
+    // Between two pages.
+    let mut bench = leaving(0x20a, 1);
+    let reply = bench.scroll("down", 3.0).unwrap();
+    assert_eq!(messages(&bench).len(), 1, "{:?}", messages(&bench));
+    assert_eq!(reply["dispatch"], "partial");
+    // A drag without a capture stays with the control it began on.
+    let mut bench = leaving(0x201, 1);
+    bench.drag().unwrap();
+    assert!(
+        messages(&bench).iter().all(|line| line.contains(" 41 ")),
+        "{:?}",
+        messages(&bench)
+    );
+}
+
 /// UnknownRelease: never a second UP, and never a click that did not happen.
 #[test]
 fn a_release_without_an_answer_is_unknown_and_not_repeated() {
