@@ -4,25 +4,6 @@
 
 ## Try full-duplex voice (experimental)
 
-> In the isolated Windows x64 `native-runtime` development build, Gemini
-> Live, GPT Realtime, OpenRouter and Qwen support conversation only. OpenRouter
-> sends each sentence separately for transcription. Select a voice,
-> disable picture sharing and spoken approvals, then turn on Cloud voice
-> on the idle bar. Setup, Settings and the Voice list leave out what this
-> voice cannot do, unless you had turned it on: then turn it off there.
-> Starting a desktop task ends the conversation. The
-> [native package](privacy.md#native-windows-development-package) uses a
-> local speech detector and the shared hourly cost estimate. The task
-> controls below still require the compatibility worker.
->
-> `VAYUN_NATIVE_VOICE_DRAFT=1` in the environment of that build offers a
-> spoken request as text in the bar. Read it, change it and press Run
-> yourself. Voice still starts, changes and approves nothing. Gemini sends
-> its transcript in pieces, so it offers a draft less often.
->
-> A lost connection opens again with your next sentence. Vayun keeps trying,
-> at most 30 seconds apart, until you turn Cloud voice off.
-
 > **Preview.** Cloud voice and voice approval both start off. Adding a key does not turn either on.
 > A voice you explicitly left on can [start again](privacy.md#cloud-voice) when the bar opens.
 
@@ -46,7 +27,7 @@ on Windows.
 **Start**
 
 1. Install the app ([Download](../README.md#download)), or run from source ([Run from source](install.md#run-from-source)).
-   - From source, add the voice packages once:
+   - From source, add the voice packages once. A Windows build without Python needs none:
      `uv pip install --python bridge/.venv/bin/python -e "bridge[live,local-words]"`.
 2. Give the app the ear's key. For **Gemini**, **GPT Realtime** and **OpenRouter**, pick the ear under **Voice** in the panel, then
    click **Use this key** if it was found in your shell or keychain, or paste it and click **Save key**. For **Qwen**,
@@ -71,7 +52,7 @@ on Windows.
    - **Show the task's window**: while a task runs, each sentence you say goes to the ear with one small picture of
      the task's window, so you can ask about what it is doing.
    - **Show my screen when no task runs**: while no task runs, each sentence goes with one picture of your whole
-     screen, so you can ask about what you see.
+     screen (on Windows, of the main display), so you can ask about what you see.
 
    The pictures go to the ear's provider. With neither box ticked, the ear hears you but sees nothing; Cloud voice
    works either way.
@@ -89,6 +70,8 @@ on Windows.
 - Single short words like a lone "停" are sometimes not recognized; the task then stays held.
 - Other people talking nearby hold the task like you do.
 - Spending is capped at $5 in any rolling hour.
+- A lost connection opens again by itself, with waits of up to 30 seconds, until you turn Cloud voice off. A task
+  that you hold meanwhile stays held.
 - More in [Known limits](#known-limits).
 
 **If something fails**
@@ -268,7 +251,8 @@ answers without a gap can still confuse playback.
    It is separate from the ear: the ear hears you, and the desktop task model does the work. Under
    **How tasks run**, **Cloud model** (the default; **Your model** for a local or custom server) uses the model you
    entered. **Streaming** (experimental) uses one Gemini Live session to hear you and to act: it is faster, but it may
-   get steps wrong, or say that a step is done when it is not. On Windows, setup offers it too. It is not available on Linux yet. It needs a Gemini API key, and shares one session with your voice only when the ear is **Gemini**.
+   get steps wrong, or say that a step is done when it is not. On Windows, setup offers it too. It is not available on Linux yet. It needs a Gemini API key, and shares one session with your voice only when the ear is **Gemini**
+   (in the Windows build without Python, voice and tasks always have a session each).
    **Qwen Omni (realtime)**, under **Another realtime model**, needs the DashScope variables above. A change applies
    from the next task, and turns Cloud voice off: turn it on again in the panel, or close and open the bar.
 4. **Choose the mode** in the panel: **Act** (⌘1 / Ctrl+1) or **Background** (⌘2 / Ctrl+2). In Act, the app a task
@@ -312,25 +296,28 @@ models to load. Speak a task, then speak over a reply to change it. For example,
 the spreadsheet” and then “Change it to the second row.” Check the panel for whether the change was taken.
 Click **Turn off** or close the overlay to stop listening. Private mode disables it.
 
-The same AVAudioEngine captures and plays speech with system echo cancellation enabled. Local dictation
+On macOS the same AVAudioEngine captures and plays speech with system echo cancellation enabled. Windows uses
+[its own echo cancellation](#known-limits). Local dictation
 gives up the microphone while this switch is on. The native process sends 20 ms frames of 16 kHz mono PCM
-to the bridge. It plays 24 kHz mono replies and discards queued audio on interruption. Audio stays out of
+to the bridge. In the Windows build without Python, a [worker in the app](../src-tauri/src/native_voice/cloud.rs) does the
+bridge's part. It plays 24 kHz mono replies and discards queued audio on interruption. Audio stays out of
 webviews, MCP and history. The live voice stream has no capture of its own and no stream of the screen. Two
 switches on `set_live_voice`, both off unless the overlay sends them, let one small picture (JPEG, fit to 640x360 for the
 task's, 960x540 for the whole screen) go with a sentence the model hears: `voice_screen` while a task runs (the newest screenshot of the task's window
 its own model was given; no new capture) and `voice_screen_idle` while none runs (one driver read of the screen at
-speech onset). Why one picture a sentence and not a stream: the measurements in `qa/screen_probe/`. The
+speech onset; the Windows build without Python copies the main display itself). Why one picture a sentence and not a stream: the measurements in `qa/screen_probe/`. The
 desktop agent still uses its own model and sharing settings.
 
 ### Setup
 
-- Both local models below (Silero VAD and the command model, with the `local-words` extra). Without either, the
+- Both local models below (Silero VAD and the command model, from source with the `local-words` extra). Without either, the
   switch says which is missing and stays off, so speech onset is never loudness alone and a short command is never
   sent to the cloud. (The test harness may run without them; the app's bridge may not.)
 - The ear's key in the bridge's environment (see the table above): `GEMINI_API_KEY` for Gemini. Without it the switch says cloud voice is not set up.
+  The Windows build without Python reads the key itself and passes it to no other process.
   The key is read only when a connection opens, goes only into the request header, and is scrubbed from
   everything the bridge sends or logs.
-- The `live` extra: `pip install -e "bridge[live]"` (`websockets`).
+- From source, the `live` extra: `pip install -e "bridge[live]"` (`websockets`).
 - Gemini speaks when you ask it a question and no task runs, when it asks you something back (which one you meant, or, with one session for the voice and the actions, whether it heard a number right), when a step needs
   your OK, and when a task ends with a result. GPT Realtime speaks only to answer a question and to ask which one you meant. To
   small talk, and next to their calls, they say nothing you hear; the run log keeps only how long that was. The answer
@@ -391,7 +378,7 @@ desktop agent still uses its own model and sharing settings.
 - `VAYUN_LIVE_MODEL` picks the model; the default is `gemini-4-live`, and the only one with known prices: another
   model is refused, since its spend could not be held to the cap.
 - The Windows package runs [local speech processing](rust-migration.md#local-speech-on-windows)
-  in Rust using Sherpa's C API. A source checkout needs the `local-words`
+  in Rust using Sherpa's C API. In the build without Python it is part of the app. A source checkout needs the `local-words`
   extra (`sherpa-onnx`, `numpy`). Short commands use the X-ASR
   160 ms Chinese and English streaming model (open weights, Apache-2.0) in
   `~/.cache/vayun/voice/sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-int8-2026-06-05/`, or a
@@ -455,7 +442,8 @@ desktop agent still uses its own model and sharing settings.
   that dozens of times a minute. Very loud steady noise (0-5 dB) can make it miss a short sentence. Only in tests,
   without the model, loudness against the quietest tenth of the last 3 s (the app refuses cloud voice then); other people talking nearby hold the hands like you do; they go on after the reply unless it paused or stopped them. Mouse or keyboard input while you speak
   turns the hold into your hands' pause: say "继续" or press Resume.
-- **A hard pause is told on this machine** when the local recognizer passes text to `voice_decide.hold`.
+- **A hard pause is told on this machine** when the local recognizer passes text to `voice_decide.hold`
+  ([in Rust](../native/speech/src/policy.rs) in the Windows package).
   A short sentence with one of the seven holding words pauses at once, and the model hears nothing of it, unless you had
   paused the task before you said it. Everything
   else goes to the model like any sentence, with the hands still held. Audio waits on this machine until the sentence
@@ -533,6 +521,9 @@ the next one starts from a summary kept on this machine. Measured on 2026-12-18:
 
 ## Known limits
 
+- **The Windows build without Python has talked to prepared services only.** Its conversations and spoken task
+  controls are tested with scripted providers, sound and tasks. Nobody has tried it yet with a real provider, a
+  microphone and a real desktop.
 - **Windows echo cancellation is checked on real laptops only by people.** The microphone goes through the system's
   Voice Capture DSP (system mode, single-channel echo cancellation, automatic gain control), with the
   default communications speaker as its reference; replies play there through WASAPI. CI and the test VM have no

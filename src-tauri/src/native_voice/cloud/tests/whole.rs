@@ -59,10 +59,7 @@ fn voice(shares: Shares) -> Invocation {
 
 impl House {
     fn new(stage: Stage, shares: Shares, task: &'static [&'static str]) -> Self {
-        let stage = Stage {
-            controls: true,
-            ..stage
-        };
+        let stage = Stage { ..stage };
         let rooms = Arc::<Rooms>::default();
         let (tx, events) = mpsc::channel();
         let sink = move |line: String| {

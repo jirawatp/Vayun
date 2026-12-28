@@ -70,7 +70,8 @@ texts! {
     VOICE_PRIVATE = "Cloud voice is off in Private mode.";
     VOICE_DEMO = "Demo has no Cloud voice. Choose a task model in Settings → Models first.";
     VOICE_SOURCE = "Choose Gemini, OpenAI, OpenRouter or Qwen audio in the voice panel first.";
-    VOICE_EXTRAS = "This voice supports audio only. Clear both screen options and turn off “Approve confirmations by voice” in Settings.";
+    VOICE_PICTURES = "The saved picture choice differs. Tick the box again, then turn Cloud voice on.";
+    VOICE_ANSWERS = "“Approve confirmations by voice” is off in the saved settings. Turn it on there again.";
     VOICE_REQUEST = "Cloud voice could not start with these settings. Open the voice panel and turn it on again.";
 
     // The request.

@@ -17,8 +17,6 @@ pub(super) enum Control {
     Revoke(&'static str),
     /// A request that is not taken: it always gets its reason.
     Refuse(&'static str),
-    /// One complete event of this worker's own.
-    Say(String),
     /// This conversation missed something. It may hang.
     Watch(u64),
 }

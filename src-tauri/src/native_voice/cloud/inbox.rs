@@ -299,7 +299,7 @@ mod tests {
             now: 0.0,
             hands: &mut crate::native_voice::desk::Desk::empty(),
             ledger: &mut Free,
-            text: &crate::native_voice::text::Checks { drafts: false },
+            text: &crate::native_voice::text::Checks,
         };
         let start = vayun_voice_session::Start {
             ear: vayun_voice_session::EarState::Ready,

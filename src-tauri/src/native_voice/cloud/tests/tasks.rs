@@ -21,8 +21,7 @@ struct Work {
 impl Work {
     fn new(stage: Stage, shares: Shares) -> Self {
         let (view, task) = Fixture::new();
-        let controls = true;
-        let mut rig = Rig::sharing(Stage { controls, ..stage }, shares);
+        let mut rig = Rig::sharing(stage, shares);
         view.attach(rig.backend.hub.feed());
         let mut switch: Value = serde_json::from_str(rig.stage.provider().opening(true)).unwrap();
         for (field, on) in [
@@ -457,6 +456,20 @@ fn a_spoken_yes_counts_once_the_bar_and_the_task_took_it() {
 }
 
 #[test]
+fn what_the_bar_says_about_a_yes_or_a_change_counts_at_once() {
+    // Not only once the wait for the bar is over: what comes right after it is somebody else's.
+    let mut work = allowed();
+    work.rig.send(refused_answer("busy"));
+    assert!(work.task.answer("q1", true));
+    assert_eq!(work.intent("answer")["done"], false);
+
+    let mut work = changed();
+    work.rig.send(refused_change());
+    work.task.steered("make it red", true);
+    assert_eq!(work.intent("steer")["done"], false);
+}
+
+#[test]
 fn the_words_of_a_question_leave_only_by_a_switch_and_never_in_an_event() {
     // Next to a sentence only with the task's window. Read out while the sound is on, by the voice that can.
     for (provider, shares, wanted) in [
@@ -501,6 +514,10 @@ fn the_words_of_a_question_leave_only_by_a_switch_and_never_in_an_event() {
     assert!(!work.provider_was_told().contains("waits for the user's OK. Read"));
 }
 
+fn refused_change() -> Value {
+    json!({"dir": "command", "type": "voice_refused", "what": "steer", "why": "busy", "task": "t1"})
+}
+
 /// A change was said, and the bar has it.
 fn changed() -> Work {
     let mut work = Work::running(Stage::default(), Shares::default());
@@ -523,11 +540,10 @@ fn a_spoken_change_lets_the_task_go_on_only_once_it_was_taken() {
     assert_eq!(work.intent("steer")["done"], true);
     work.is_held(None);
 
-    let page = json!({"dir": "command", "type": "voice_refused", "what": "steer", "why": "busy", "task": "t1"});
     for by_page in [true, false] {
         let mut work = changed();
         if by_page {
-            work.rig.send(page.clone());
+            work.rig.send(refused_change());
         } else {
             work.note(TaskNote::NotTaken { task: "t1".into() });
         }
@@ -601,25 +617,6 @@ fn private_mode_ends_the_conversation_wherever_it_is() {
     assert!(work.task.answer("q1", false), "the screen still answers it");
     work.rig.quiet(Duration::from_millis(100));
     assert_eq!(work.provider_was_told().len(), told);
-}
-
-#[test]
-fn a_voice_that_only_talks_shares_nothing_whatever_it_was_opened_with() {
-    let stage = Stage::default();
-    let mut rig = Rig::sharing(stage.clone(), ALL);
-    for field in ["voice_answers", "voice_screen", "voice_screen_idle"] {
-        let mut switch = on();
-        switch[field] = true.into();
-        rig.send(switch);
-        assert_eq!(rig.off()["reason"], TALK_ONLY, "{field}");
-    }
-    assert_eq!(rig.connects(), 0);
-    rig.send(on());
-    rig.connected();
-    let openings = stage.openings.lock().unwrap();
-    assert_eq!(openings.len(), 1);
-    assert_eq!(openings[0].1, Shares::default());
-    assert!(openings[0].0.task.is_none() && !openings[0].0.answers);
 }
 
 /// A picture as the task's own model got it.

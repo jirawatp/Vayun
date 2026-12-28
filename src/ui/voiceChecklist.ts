@@ -1,7 +1,7 @@
 import type { VoiceProvider } from "../core/protocol";
 import { PROVIDER_LIST } from "../core/providers";
 import { el, setText } from "./dom";
-import { onlyTalks, reachOf, type VoiceReach } from "./voiceReach";
+import { reachOf, type VoiceReach } from "./voiceReach";
 
 /** Mirrors `VoiceSource` in src-tauri/src/settings.rs. */
 export type VoiceSource = "dictation" | "gemini" | "openai" | "openrouter" | "qwen";
@@ -12,8 +12,6 @@ export interface VoiceKey {
   state: "ready" | "found" | "missing";
   variables: string[];
   demo: boolean;
-  /** Present only when this build supports audio without pictures or spoken approvals (`voiceReach.ts`). */
-  audioOnlyBlocked?: boolean;
   /** Sent by a Windows build that can begin a task before the sentence ends. */
   earlyStart?: boolean;
 }
@@ -27,7 +25,7 @@ export interface VoiceModels {
 
 /** What setting up cloud voice needs from the core. Every call rejects with a message a person can read. */
 export interface VoiceSetupApi {
-  /** Set on Windows, where the voice of one build only talks: the boxes wait for its answer (`voiceReach.ts`). */
+  /** Set on Windows, where a build may have no cloud voice: the boxes wait for its answer (`voiceReach.ts`). */
   windows?: boolean;
   /** The selected voice, or dictation if none was selected. */
   chosen(): Promise<VoiceSource>;
@@ -89,7 +87,6 @@ export class VoiceChecklist {
   private source: CloudSource | null = null;
   private key: Checked<VoiceKey> = null;
   private models: Checked<VoiceModels> = null;
-  private audioConflict: boolean | null = null;
   private keyCheck = 0;
   private modelCheck = 0;
   /** How much of the download is done, from 0 to 100, or null when none goes on. */
@@ -114,7 +111,6 @@ export class VoiceChecklist {
     this.source = source !== null && keptSource(source) !== null ? source : null;
     this.key = null;
     this.models = null;
-    this.audioConflict = null;
     this.keyCheck++;
     this.modelCheck++;
     if (this.percent === null) this.modelsItem.replaceChildren();
@@ -125,27 +121,9 @@ export class VoiceChecklist {
     if (this.percent === null) void this.checkModels();
   }
 
-  /** Keep the selected provider's controls live without polling the keychain. */
-  updateAudioOptions(conflict: boolean): void {
-    // Do not clear a saved restriction on an initial draw with default controls.
-    if ((this.audioConflict ?? false) === conflict) return;
-    this.audioConflict = conflict;
-    if (known(this.key)?.audioOnlyBlocked !== undefined) this.drawTitle(false);
-  }
-
   /** What the voice shown can do, as far as the app has said. */
   get reach(): VoiceReach {
     return reachOf(known(this.key), this.api.windows === true);
-  }
-
-  /** The app said that the voice shown only talks. */
-  get onlyTalks(): boolean {
-    return onlyTalks(known(this.key));
-  }
-
-  private get blocked(): boolean {
-    const saved = known(this.key)?.audioOnlyBlocked;
-    return saved !== undefined && (this.audioConflict ?? saved);
   }
 
   /** `false` once one thing is known to be missing, `null` while a check is out or failed. */
@@ -157,7 +135,7 @@ export class VoiceChecklist {
   /** Whether the key, and whether the models, are still to be set up; `null` where that is not known. */
   private gaps(): (boolean | null)[] {
     const [key, models] = [known(this.key), known(this.models)];
-    return [key && (key.state !== "ready" || key.demo), models && (models.missingBytes !== 0 || models.problem !== null), this.blocked];
+    return [key && (key.state !== "ready" || key.demo), models && (models.missingBytes !== 0 || models.problem !== null)];
   }
 
   private async checkKey(): Promise<void> {
@@ -181,13 +159,12 @@ export class VoiceChecklist {
     this.drawModels();
   }
 
-  private drawTitle(notify = true): void {
+  private drawTitle(): void {
     const left = this.gaps().filter((gap) => gap === true).length;
-    setText(this.title, this.blocked ? "This voice supports audio only. Clear both screen options and turn off “Approve confirmations by voice” in Settings."
-      : this.key === null || this.models === null ? "Checking what cloud voice needs"
+    setText(this.title, this.key === null || this.models === null ? "Checking what cloud voice needs"
       : left > 0 ? `Cloud voice is off. ${left} ${left === 1 ? "thing" : "things"} left to set up`
       : this.ready === null ? "Couldn't check all that cloud voice needs" : "Cloud voice is ready");
-    if (notify) this.changed();
+    this.changed();
   }
 
   private drawKey(error: string): void {

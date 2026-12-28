@@ -9,7 +9,9 @@ const GATE_WAIT: Duration = Duration::from_secs(2);
 const TITLE: usize = 300;
 
 /// What a task worker tells voice. It has no Debug, which would print words.
-#[allow(dead_code)] // The conversation that reads it comes with the voice side.
+/// Notes come in order, so a conversation knows the task of a question from
+/// `Begun`: only the tests read it there.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum TaskNote {
     /// The worker that runs tasks from now on.
     Worker(TaskControl),
@@ -53,16 +55,17 @@ pub(crate) struct VoiceFeed {
 
 /// The newest approved window image that the task's own model was given.
 pub(crate) struct Shot {
+    #[cfg_attr(not(test), allow(dead_code))] // Only the tests ask which window it is.
     app: String,
     png: String,
 }
 
-#[allow(dead_code)] // As above.
 impl Shot {
     pub(crate) fn new(app: String, png: String) -> Self {
         Self { app, png }
     }
 
+    #[cfg(test)]
     pub(crate) fn app(&self) -> &str {
         &self.app
     }
@@ -247,7 +250,6 @@ impl Controls {
     }
 }
 
-#[allow(dead_code)] // No conversation holds one yet, so only the tests call it.
 impl TaskControl {
     // Changes the record only for the conversation that is attached now.
     pub(super) fn apply(&self, cut: bool, change: impl FnOnce(&mut State, String) -> Option<Request>) -> bool {

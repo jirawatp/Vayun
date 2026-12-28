@@ -567,11 +567,12 @@ describe("the voice step", () => {
   it("offers cloud voice on Windows for talking, until the app says it can do more", async () => {
     api.platform = () => "windows";
     voice.windows = true;
-    voice.keys["gemini"] = { state: "missing", variables: ["GEMINI_API_KEY"], demo: false, audioOnlyBlocked: false };
+    voice.broken = true;
     const about = (): string => root.querySelector("input[value=cloud]")?.closest("label")?.textContent ?? "";
     await start();
     await click("Not now");
     expect(about()).toBe("Cloud voice (preview)Talk with a cloud model in the bar. The provider bills you.");
+    voice.broken = false;
     voice.keys["gemini"] = { state: "missing", variables: ["GEMINI_API_KEY"], demo: false };
     const answer = voice.holdKey();
     await start();

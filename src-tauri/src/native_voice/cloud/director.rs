@@ -5,7 +5,7 @@ use super::inbox::{Control as Order, Inbox, News};
 use super::mailbox::{Control, Mailbox, Note, Out};
 use super::talk::{converse, Asked, Line, Studio};
 use super::wire::Cancels;
-use super::{state, BUSY, CONNECTING, CONVERSATIONS, CUT_OFF};
+use super::{state, BUSY, CONVERSATIONS, CUT_OFF};
 use crate::native_voice::desk::START_WAIT;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -195,7 +195,6 @@ impl<S: Studio, E: Fn(String)> Director<S, E> {
                 self.part();
                 self.tell(false, 0.0, reason);
             }
-            Note::Control(Control::Say(line)) => (self.emit)(line),
             Note::Control(Control::Watch(id)) => {
                 if let Some(current) = self.current.as_mut().filter(|c| c.line.id == id && c.watched.is_none()) {
                     current.watched = Some((current.line.pulse.beat(), Instant::now() + GRACE));
@@ -240,12 +239,7 @@ impl<S: Studio, E: Fn(String)> Director<S, E> {
             // Its queued Off or Revoke has the last word. A revoked request never starts anything.
             return finish(&*self.studio, &line);
         }
-        let loading = if self.studio.controls() {
-            strings::LOADING_SPEECH
-        } else {
-            CONNECTING
-        };
-        self.tell(true, 0.0, loading);
+        self.tell(true, 0.0, strings::LOADING_SPEECH);
         if !self.begin(&line, asked) {
             finish(&*self.studio, &line);
             self.current = None;

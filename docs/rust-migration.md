@@ -143,6 +143,8 @@ In this package the following restrictions apply.
 - Optional [local pause words](privacy.md#native-windows-development-package)
   have a separate tray gesture and physical consent prompt. The runtime checks
   its own speech models and driver files. Doctor reports unavailable features.
+- [Cloud voice](live-voice.md) runs beside a bar task and beside MCP work. By speaking you can start, change,
+  pause, resume and stop a task and, if you allow it in Settings, answer its questions.
 
 The native Agent recognizes an unset or blank `VAYUN_AGENT`, `default`
 and `jiuwen` as the usual planner. `classic` selects only the restricted
@@ -158,7 +160,7 @@ An expired Agent request ends the task. A late answer grants no permission.
 
 The image-only policy, local pause, Private visual Act and Classic bar cover
 specific uses. General agent
-tools, alternate provider combinations, realtime voice and live planning,
+tools, alternate provider combinations, live planning,
 multi-step GUI-Actor tools, installed-client compatibility and clean-VM
 qualification remain part of the Phase 1 exit gate.
 
@@ -179,11 +181,13 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
   names set `VAYUN_LOCAL_VISUAL_AGENT=1`, or `0` for captions only.
   `VAYUN_NATIVE_HANDOFF_VISUAL` does the same for MCP Handoff.
 - **Voice settings.** A saved voice, microphone, spoken approval or early start
-  has no say while no conversation is on. If one is on, a bar task or MCP Drive
-  that has a worker ends it first and then runs. An MCP Handoff to a local
-  model is refused until you turn voice off. A new key for the voice in use,
-  another voice source, another reply language and a change to Demo also end it.
-  Changing a voice setting ends no task.
+  has no say. A conversation that listens stays on while a bar task, MCP Drive
+  or MCP Handoff runs, and can hold it. The task starts once voice has
+  answered, or pauses for you after two seconds without an answer. If voice was
+  switched on a moment ago and does not listen yet, a bar task or MCP Drive ends it
+  first, and an MCP Handoff to a local model is refused. A new key for
+  the voice in use, another voice source, another reply language and a change
+  to Demo end the conversation. Changing a voice setting ends no task.
 - **Saved mode.** The mode of the request counts, not the saved one.
 - **Private mode.** Act, Guide and Dry run keep to the picked app. Without
   pictures Act and Guide share captions of that app only. The next request can
@@ -288,7 +292,7 @@ and CPU measurements regressed, so this payload remains unqualified.
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
 | [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry, Act and Guide tasks. Visual and background planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
 | [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Typed Act and Guide](#local-text-on-windows) use captions by default. [Visual Act](#local-visual-act-on-windows) has a separate opt-in. Other general agent sessions still use Python. |
-| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only Gemini, OpenAI, OpenRouter and Qwen conversations. The compatibility session still handles spoken desktop requests. |
+| [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). In the Windows native build Gemini, OpenAI, OpenRouter and Qwen also [control tasks](live-voice.md) without Python. Early start is not there yet. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
 ### What still requires Python on Windows
@@ -301,7 +305,7 @@ Track the remaining routes directly before removing the runtime.
 | Area | What keeps Python in the Windows package |
 |---|---|
 | Agent, Drive and Handoff | [Task selection](../src-tauri/src/agent.rs) can still select a process for unsupported profiles and follow-ups. [Handoff](../src-tauri/src/app/handoff.rs) enables only a subset by default. The [general worker](../bridge/openskydive_bridge/__main__.py) still runs Jiuwen or Classic, including actions beyond the native preview. |
-| Voice and live sessions | [Live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker. The [Windows adapter](../bridge/windows/speech_detect.py) passes audio to Rust and dispatches events back to the session. |
+| Voice and live sessions | [Live voice](../bridge/openskydive_bridge/live_voice.py) and [live planning](../bridge/openskydive_bridge/live_brain.py) still use the worker in the standard package. The [native build](#realtime-voice-and-task-planning-on-windows) runs voice in Rust. The [Windows adapter](../bridge/windows/speech_detect.py) passes audio to Rust and dispatches events back to the session. |
 | Diagnostics and distribution | [Voice readiness](../src-tauri/src/voice_setup/packaged.rs) and [Doctor](../src-tauri/src/doctor/native.rs) still check Python components. The [runtime build](../scripts/bundle-runtime.ps1) provides them. Remove the interpreter, extension modules and fallback paths together and verify a clean Windows installation without Python. |
 
 ### Why an MCP connection can still need the interpreter
@@ -414,16 +418,19 @@ Each worker checks cancellation again before using a result.
   links Gemini Live, OpenAI Realtime, OpenRouter and Qwen to the existing Duplex microphone and
   speaker. The [voice session core](../native/voice-session/src/lib.rs) decides what each sentence
   does, the same for every provider and without threads, a clock or a device. The worker beside it
-  owns those, one thread for each connection. The core can also hold, change, stop and answer a
-  task ([its side](../src-tauri/src/native_voice/desk.rs)), but no provider may use that yet.
+  owns those, one thread for each connection. The core holds, resumes and stops a
+  task through [its side of the task](../src-tauri/src/native_voice/desk.rs). A new request, a change
+  or a yes goes to the overlay's page, which does what its own buttons do.
   DashScope receives 16 kHz input and returns 24 kHz audio.
   Its workspace is pinned across reconnects.
-  It uses Silero for speech boundaries and the shared hourly spending
-  ledger. An idle personal bar can request audio after the user selects
-  Gemini, OpenAI, OpenRouter or Qwen. For OpenRouter, the same committed
+  It uses Silero for speech boundaries, X-ASR for short commands and the shared hourly spending
+  ledger. The worker sits in a slot of its own beside the task worker, so a
+  conversation outlives a task. Only the personal bar can turn it on, while no task runs. For OpenRouter, the same committed
   sentence goes to a second fixed endpoint for transcription. The
-  relay and transcription both select only OpenAI. The task planner,
-  screen sharing and spoken approvals remain outside this worker. See [privacy](privacy.md#native-windows-development-package)
+  relay and transcription both select only OpenAI. Pictures and spoken
+  approvals each need their own choice on the page and in the saved settings. The task planner is
+  outside this worker, and early start is not built. All of this ran against scripted services only.
+  See [privacy](privacy.md#native-windows-development-package)
   for consent, data transmission and costs.
 
 ### Local speech on Windows
@@ -436,8 +443,9 @@ onset and default 500 ms quiet interval. The recognizer keeps the
 
 The DLL opens the [Sherpa 2.0.4 C API](https://github.com/k2-fsa/sherpa-onnx/blob/v2.0.4/sherpa-onnx/c-api/c-api.h)
 and ONNX Runtime directly after checking file sizes and SHA-256. These
-are external native dependencies. The release still uses a Python
-session and four Windows adapters. Constructing an inactive voice session
+are external native dependencies. The standard package still uses a Python
+session and four Windows adapters. The native build has neither, and the
+speech library is part of the app. Constructing an inactive voice session
 does not load the speech DLL. The floor and energy detectors create
 their listeners on first feed. Model-backed detectors still check
 readiness before activation. A checkout keeps the Python package for

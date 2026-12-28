@@ -344,7 +344,7 @@ fn listen(
             now: began.elapsed().as_secs_f64(),
             hands: &mut desk,
             ledger: &mut NoMoney,
-            text: &Checks { drafts: false },
+            text: &Checks,
         };
         voice.mic(&mut world, &mut *ear, &block);
         if let Some(Found::Start(mut preroll)) = heard.found {

@@ -2,20 +2,17 @@
 // Nothing on the page promises that voice works on tasks before the app that runs can do it.
 import { beforeEach, describe, expect, it } from "vitest";
 import { initialState, reduce, type OverlayInput, type OverlayState } from "../src/core/overlayState";
-import { ONLY_TALKS, VoiceDrawer } from "../src/ui/voiceDrawer";
+import { VoiceDrawer } from "../src/ui/voiceDrawer";
 import { askReach, FULL_REACH, reachOf, TALK_ONLY } from "../src/ui/voiceReach";
 import type { VoiceKey } from "../src/ui/voiceChecklist";
-import { FakeVoiceSetup, settle, text } from "./fakeVoiceSetup";
+import { FakeVoiceSetup, settle } from "./fakeVoiceSetup";
 
 const READY: VoiceKey = { state: "ready", variables: [], demo: false };
-const TALKS: VoiceKey = { ...READY, audioOnlyBlocked: false };
 
 describe("what cloud voice can do here", () => {
   it.each<[string, VoiceKey | null, boolean, object]>([
     ["no answer, on Windows", null, true, TALK_ONLY],
     ["Demo, on Windows", { ...READY, demo: true }, true, TALK_ONLY],
-    ["a build that only talks", TALKS, true, TALK_ONLY],
-    ["a build that only talks, with choices that block it", { ...READY, audioOnlyBlocked: true, earlyStart: true }, true, TALK_ONLY],
     ["a build that works on tasks", READY, true, { tasks: true, early: false }],
     ["a build that also starts early", { ...READY, earlyStart: true }, true, FULL_REACH],
     ["no answer, elsewhere", null, false, FULL_REACH],
@@ -56,34 +53,23 @@ describe("the picture boxes in the Voice drawer", () => {
     drawer.update(opened);
   }
   const pick = (id: string): void => document.querySelector<HTMLButtonElement>(`[data-source=${id}]`)?.click();
-  beforeEach(() => build(true, TALKS));
+  beforeEach(() => build(true, READY));
 
-  it.each(["gemini", "openai", "openrouter", "qwen"])("stay away from %s where it only talks, which the panel says", async (id) => {
-    pick(id);
-    expect(shown()).toEqual([]);
-    await settle();
-    expect(shown()).toEqual([]);
-    expect(text("[data-part=voice-billing]")).toContain(ONLY_TALKS);
-  });
-
-  it("wait for the answer on Windows, and come with it", async () => {
-    build(true, READY);
+  it.each(["gemini", "openai", "openrouter", "qwen"])("wait for the answer about %s on Windows, and come with it", async (id) => {
     const answer = api.holdKey();
-    pick("gemini");
+    pick(id);
     await settle();
     expect(shown()).toEqual([]);
     answer();
     await settle();
     expect(shown()).toEqual(both);
-    expect(text("[data-part=voice-billing]")).not.toContain(ONLY_TALKS);
   });
 
-  it("stay away when the app cannot say, without a claim that voice only talks", async () => {
+  it("stay away when the app cannot say", async () => {
     api.broken = true;
     pick("gemini");
     await settle();
     expect(shown()).toEqual([]);
-    expect(text("[data-part=voice-billing]")).not.toContain(ONLY_TALKS);
   });
 
   it("show at once elsewhere", () => {
@@ -93,7 +79,7 @@ describe("the picture boxes in the Voice drawer", () => {
   });
 
   it("leave one ticked earlier in sight, to be cleared", async () => {
-    build(true, { ...READY, audioOnlyBlocked: true });
+    api.broken = true;
     const saved = { ...opened, voicePictures: { gemini: { task: false, idle: true } } };
     drawer.update(saved);
     pick("gemini");
@@ -108,6 +94,5 @@ describe("the picture boxes in the Voice drawer", () => {
     pick("gpt-live");
     await settle();
     expect(shown()).toEqual(both);
-    expect(text("[data-part=voice-billing]")).not.toContain(ONLY_TALKS);
   });
 });

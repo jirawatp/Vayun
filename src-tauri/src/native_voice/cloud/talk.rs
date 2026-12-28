@@ -8,14 +8,13 @@ use super::mailbox::{Mailbox, Out};
 use super::pictures::{Painter, Subject};
 use super::playback::{Playback, PACKET};
 use super::wire::{Cancels, Tally, Wire};
-use super::{line_of, state, Provider, ANSWER_ALOUD, CAPPED, CUT_OFF, NO_AUDIO, REFUSED};
+use super::{line_of, state, Provider, CAPPED, CUT_OFF, NO_AUDIO, REFUSED};
 use crate::native_agent::holds::TaskNote;
 use crate::native_voice::bar::Shares;
 use crate::native_voice::desk::{Desk, Over};
 use crate::native_voice::ear::{Found, Listener};
 use crate::native_voice::realtime::{
     connection::{Cancel, Transport, VoiceConnection},
-    port::Call,
     wire::Budget,
 };
 use crate::native_voice::text::{language_of, Checks};
@@ -24,8 +23,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vayun_voice_session::{
-    strings, Block, ConnId, Ear, EarFault, EarState, Edge, Event, Field, Finished, Hands as _, Ledger, Limits,
-    LiveEvent, Mark, Opening, Output, Profile, Send as Say, Session, Start, Unreached, World,
+    strings, Block, ConnId, Ear, EarState, Edge, Event, Field, Finished, Hands as _, Ledger, Limits, LiveEvent, Mark,
+    Opening, Output, Profile, Session, Start, Unreached, World,
 };
 
 /// What cloud voice may spend in any hour, in dollars, whichever voice spent it (`live_voice.CAP_USD_PER_HOUR`).
@@ -45,19 +44,11 @@ const BYTES_PER_S: f64 = 32_000.0;
 pub(super) trait Studio: std::marker::Send + Sync + 'static {
     type Socket: Transport;
     fn provider(&self) -> Provider;
-    /// Whether it may control a task. Without that it only talks.
-    fn controls(&self) -> bool {
-        self.provider().controls_tasks()
-    }
-    /// Whether a spoken request may be offered in the bar as a draft. Off, unless the person's own opt-in says so.
-    fn drafts(&self) -> bool {
-        false
-    }
     /// Whether the speech models, the key and the address are here, or what is missing. It connects to nothing.
     fn ready(&self) -> Result<(), &'static str>;
     /// The local speech detector. Without one nothing is heard, and nothing is connected.
     fn listener(&self) -> Option<Box<dyn Listener>>;
-    /// The local recognizer of short commands. Only a conversation that controls tasks asks for it.
+    /// The local recognizer of short commands. Without it nobody here would hear a "stop".
     fn ear(&self) -> Option<Box<dyn Ear>>;
     /// What all voices spent in the last hour, and the last reply's cost. None when it cannot be told.
     fn spent(&self) -> Option<(f64, f64)>;
@@ -99,23 +90,6 @@ impl<S: Studio> Ledger for Book<S> {
     fn add(&mut self, usd: f64) {
         self.spent += usd;
         self.studio.charge(usd);
-    }
-}
-
-/// The ear of a voice that only talks. No word can hold a task there, so none is listened for.
-struct NoWords;
-
-impl Ear for NoWords {
-    fn begin(&mut self) -> Result<(), EarFault> {
-        Ok(())
-    }
-
-    fn accept(&mut self, _: &[u8]) -> Result<String, EarFault> {
-        Ok(String::new())
-    }
-
-    fn finish(&mut self) -> Result<String, EarFault> {
-        Ok(String::new())
     }
 }
 
@@ -168,8 +142,6 @@ struct Talk<'a, S: Studio> {
     studio: &'a Arc<S>,
     line: &'a Line,
     shares: Shares,
-    /// It may control a task. Without that nothing it says reaches one.
-    controls: bool,
     session: Session,
     desk: Desk,
     book: Book<S>,
@@ -186,10 +158,6 @@ struct Talk<'a, S: Studio> {
     idle: bool,
     /// The replies that are due on the open connection.
     tally: Tally,
-    /// The next sentence that ends was cut off at its longest.
-    cut_off: bool,
-    /// The last sentence was whole, no other one waited with it, and nothing was said over it.
-    alone: bool,
     /// Why the last connection did not open.
     unreached: &'static str,
     /// Whether a connection is open, and the note next to it, as the page was told.
@@ -205,22 +173,14 @@ impl<'a, S: Studio> Talk<'a, S> {
     fn open(studio: &'a Arc<S>, line: &'a Line, asked: &Asked) -> Result<Self, &'static str> {
         left(&**studio).ok_or(CAPPED)?;
         studio.ready()?;
-        let controls = studio.controls();
         // Loading takes a moment, and a person who turned voice off meanwhile does not wait for the rest.
         let wanted = || if line.inbox.is_over() { Err(CUT_OFF) } else { Ok(()) };
         wanted()?;
         let listener = studio.listener().ok_or(strings::NO_VAD_MODEL)?;
         wanted()?;
-        let ear = if controls {
-            studio.ear().ok_or(strings::NO_COMMAND_MODEL)?
-        } else {
-            Box::new(NoWords)
-        };
+        let ear = studio.ear().ok_or(strings::NO_COMMAND_MODEL)?;
         wanted()?;
-        let mut profile = Profile::of(studio.provider().into());
-        if !controls {
-            (profile.pictures, profile.task, profile.context, profile.say) = (false, false, false, false);
-        }
+        let profile = Profile::of(studio.provider().into());
         let limits = Limits {
             cap_usd_per_hour: CAP_USD,
             ..Limits::default()
@@ -230,16 +190,13 @@ impl<'a, S: Studio> Talk<'a, S> {
             studio,
             line,
             shares: asked.shares,
-            controls,
             session: Session::new(limits, profile),
-            desk: Desk::new(now, asked.shares, controls),
+            desk: Desk::new(now, asked.shares, true),
             book: Book {
                 studio: studio.clone(),
                 spent: 0.0,
             },
-            checks: Checks {
-                drafts: studio.drafts(),
-            },
+            checks: Checks,
             listener,
             ear,
             playback: Playback::default(),
@@ -248,8 +205,6 @@ impl<'a, S: Studio> Talk<'a, S> {
             speaking: false,
             idle: false,
             tally: Tally::default(),
-            cut_off: false,
-            alone: false,
             unreached: "",
             told: (false, String::new()),
             unseen: false,
@@ -260,10 +215,8 @@ impl<'a, S: Studio> Talk<'a, S> {
     }
 
     fn begin(&mut self, asked: &Asked) {
-        if self.controls {
-            self.line.hub.attach(self.line.id);
-            self.line.hub.set_ready(self.line.id, true);
-        }
+        self.line.hub.attach(self.line.id);
+        self.line.hub.set_ready(self.line.id, true);
         let start = Start {
             ear: EarState::Ready,
             sound: asked.sound,
@@ -364,13 +317,7 @@ impl<'a, S: Studio> Talk<'a, S> {
                 }
             }
             Output::Send(id, what) => {
-                match what {
-                    Say::SpeechStart => self.alone = false,
-                    Say::SpeechEnd => self.alone = !self.tally.waits() && !std::mem::take(&mut self.cut_off),
-                    _ => {}
-                }
                 self.tally.sent(&what);
-                let what = if self.controls { what } else { talk_only(what) };
                 let wire = self.wires.iter().find(|wire| wire.id == id);
                 let sent = wire.is_some_and(|wire| wire.send(what));
                 return (!sent).then_some(Next::Lost(id));
@@ -379,7 +326,7 @@ impl<'a, S: Studio> Talk<'a, S> {
                 return (!self.ask_for_picture(sentence, task)).then_some(Next::NoPicture(sentence));
             }
             Output::ResetDetector => {
-                self.cut_off |= std::mem::take(&mut self.speaking);
+                self.speaking = false;
                 return (!self.listener.reset()).then_some(Next::Deaf);
             }
             Output::Mark(mark) => diagnostic!("{}", note_of(&mark)),
@@ -427,25 +374,11 @@ impl<'a, S: Studio> Talk<'a, S> {
                 return None;
             }
             Event::Cut => self.playback.clear(),
-            Event::Activity { state, text, resumes } => {
-                self.idle = *state == "listening";
-                if !self.controls {
-                    (*text, *resumes) = (String::new(), false);
-                }
-            }
+            Event::Activity { state, .. } => self.idle = *state == "listening",
             // The core has one text for both, and only this one says what the person can do.
             Event::State { reason, .. } if *reason == strings::UNREACHABLE && self.unreached == REFUSED => {
                 REFUSED.clone_into(reason);
             }
-            Event::Intent { text, heard, .. } if !self.controls => {
-                text.clear();
-                heard.clear();
-            }
-            // The note next to the request says it already.
-            Event::Alert(text) if !self.controls && *text == strings::TYPE_IT => return None,
-            // A voice that only talks hands on a draft at most, and that without a transcript next to it.
-            Event::Request { heard, submit, .. } if !self.controls && (*submit || !heard.is_empty()) => return None,
-            Event::Steer { .. } | Event::Answer { .. } | Event::Queue { .. } if !self.controls => return None,
             _ => {}
         }
         let sent = match &event {
@@ -681,10 +614,7 @@ impl<'a, S: Studio> Talk<'a, S> {
             }
             // Between sentences only, or the one being said goes with the connection. It is told again.
             News::Event(LiveEvent::GoingAway) if self.in_use(id) => {}
-            News::Event(mut event) => {
-                if let LiveEvent::Call(call) = &mut event {
-                    self.only_a_sure_draft(call);
-                }
+            News::Event(event) => {
                 let open = self.wires.last().is_some_and(|wire| wire.id == id);
                 let ended = open.then(|| self.tally.told(&event)).flatten();
                 self.tell(|session, w| session.model(w, id, event));
@@ -709,14 +639,6 @@ impl<'a, S: Studio> Talk<'a, S> {
         if let Some(next) = self.show(Event::Alert(strings::SAY_AGAIN.to_owned())) {
             self.follow(next);
             self.perform();
-        }
-    }
-
-    /// Words that may be another sentence's, or not all of this one, are no draft. The core takes four fields and no other
-    /// for one, and refuses the request aloud otherwise.
-    fn only_a_sure_draft(&self, call: &mut Call) {
-        if self.checks.drafts && !self.alone {
-            call.args.insert("unsure".into(), true.into());
         }
     }
 
@@ -767,17 +689,6 @@ impl<'a, S: Studio> Talk<'a, S> {
     }
 }
 
-/// The core tells the model to say what it cannot find out. This voice has no screen, so it must not guess at one.
-fn talk_only(what: Say) -> Say {
-    match what {
-        Say::Respond { call_id, result } if result == strings::ANSWER_ALOUD => Say::Respond {
-            call_id,
-            result: ANSWER_ALOUD.into(),
-        },
-        what => what,
-    }
-}
-
 /// A line of the log. A mark holds codes, sizes and times only.
 fn note_of(mark: &Mark) -> String {
     let mut line = format!("voice {}", mark.event);
@@ -811,15 +722,5 @@ mod tests {
             note_of(&mark),
             "voice live_intent intent=question turn=3 after_s=0.500 done=false"
         );
-    }
-
-    #[test]
-    fn only_the_answer_about_the_screen_is_worded_anew() {
-        let respond = |result: &str| Say::Respond {
-            call_id: "c".into(),
-            result: result.into(),
-        };
-        assert!(talk_only(respond(strings::ANSWER_ALOUD)) == respond(ANSWER_ALOUD));
-        assert!(talk_only(respond(strings::NOT_DONE)) == respond(strings::NOT_DONE));
     }
 }

@@ -24,8 +24,7 @@ const VOICE_OFF: &str =
 const WORDS_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Local pause listening ended."}"#;
 const BUSY: &str = "Finish or stop the current task, then turn Cloud voice on.";
 const ORIGIN: &str = "Turn Cloud voice on from the bar on this computer.";
-const NOT_VOICE: &str =
-    "Choose Gemini, OpenAI, OpenRouter or Qwen audio only outside Private mode, then turn Cloud voice on.";
+const NOT_VOICE: &str = "Choose Gemini, OpenAI, OpenRouter or Qwen outside Private mode, then turn Cloud voice on.";
 
 /// The longest that the end of the app waits for voice.
 const EXIT_WAIT: Duration = Duration::from_secs(1);
@@ -415,7 +414,7 @@ impl Agent {
             }
         };
         // Take the slot before giving up admission: a task that starts now
-        // waits here, and then ends this conversation.
+        // waits here, and then for the word of this conversation.
         let slot = self.voice.running.lock().unwrap();
         drop(admission);
         let open = |emit, exit| (self.voice.open)(provider, &config, emit, exit);

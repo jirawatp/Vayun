@@ -18,9 +18,6 @@ const ANSWERS: &str = "--voice-answers";
 const TASK_PICTURE: &str = "--voice-task-picture";
 const IDLE_PICTURE: &str = "--voice-screen";
 
-const PICTURES_DIFFER: &str = "The saved picture choice differs. Tick the box again, then turn Cloud voice on.";
-const ANSWERS_DIFFER: &str = "“Approve confirmations by voice” is off in the saved settings. Turn it on there again.";
-
 /// What the person agreed to for this conversation, beyond talking.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) struct Shares {
@@ -55,17 +52,18 @@ impl Shares {
 
     /// The page asks and the saved settings allow. The page alone grants nothing, and neither do the settings alone.
     fn agreed(settings: &Settings, source: VoiceSource, command: &Value) -> Result<Self, &'static str> {
+        use crate::app::refusal::{VOICE_ANSWERS, VOICE_PICTURES, VOICE_REQUEST};
         let one = |field: &str, saved: bool, differs| match command.get(field) {
             None | Some(Value::Bool(false)) => Ok(false),
             Some(Value::Bool(true)) if saved => Ok(true),
             Some(Value::Bool(true)) => Err(differs),
-            Some(_) => Err(crate::app::refusal::VOICE_REQUEST),
+            Some(_) => Err(VOICE_REQUEST),
         };
         let pictures = settings.voice_pictures.get(&source);
         Ok(Self {
-            answers: one("voice_answers", settings.voice_approvals, ANSWERS_DIFFER)?,
-            task: one("voice_screen", pictures.is_some_and(|p| p.task), PICTURES_DIFFER)?,
-            idle: one("voice_screen_idle", pictures.is_some_and(|p| p.idle), PICTURES_DIFFER)?,
+            answers: one("voice_answers", settings.voice_approvals, VOICE_ANSWERS)?,
+            task: one("voice_screen", pictures.is_some_and(|p| p.task), VOICE_PICTURES)?,
+            idle: one("voice_screen_idle", pictures.is_some_and(|p| p.idle), VOICE_PICTURES)?,
         })
     }
 }
@@ -98,9 +96,11 @@ pub(crate) enum Provider {
 
 impl Provider {
     /// Whether a person can pause and stop a running task by talking to it.
-    /// None can yet, so the Agent ends a conversation before each task.
+    /// The Agent would end a conversation without that before each task.
     pub(crate) fn controls_tasks(self) -> bool {
-        false
+        match self {
+            Self::OpenAi | Self::Qwen | Self::Gemini | Self::OpenRouter => true,
+        }
     }
 
     pub(super) fn id(self) -> &'static str {
@@ -149,8 +149,6 @@ pub(crate) fn choose(dir: &Path, saved: &Settings, command: &Value, demo: bool) 
         why::VOICE_DEMO
     } else if !voice_setup::cloud_available(source) {
         why::VOICE_SOURCE
-    } else if !voice_setup::audio_only(saved, source) {
-        why::VOICE_EXTRAS
     } else {
         Shares::agreed(saved, source, command)
             .err()
@@ -171,7 +169,6 @@ pub(crate) fn select(dir: &Path, settings: &Settings, command: &Value, demo: boo
         || settings.model.is_demo()
         || settings.private_mode
         || !voice_setup::cloud_available(source)
-        || !voice_setup::audio_only(settings, source)
         || command["type"] != "set_live_voice"
         || command["dir"] != "command"
         || command["on"] != true
@@ -254,7 +251,7 @@ mod tests {
 
     // Holds before and after `voice_setup::cloud_available` offers Gemini here.
     #[test]
-    fn gemini_is_a_worker_of_its_own_that_only_talks() {
+    fn gemini_is_a_worker_of_its_own() {
         let dir = Path::new("fixture");
         let mut settings = Settings::default();
         settings.model.provider = "ollama".into();
@@ -290,7 +287,7 @@ mod tests {
 
     // Holds before and after `voice_setup::cloud_available` offers OpenRouter here.
     #[test]
-    fn openrouter_is_a_worker_of_its_own_that_only_talks() {
+    fn openrouter_is_a_worker_of_its_own() {
         let dir = Path::new("fixture");
         let mut settings = Settings::default();
         settings.model.provider = "ollama".into();
@@ -349,9 +346,6 @@ mod tests {
             bad[key] = json!(true);
             assert!(select(dir, &settings, &bad, false).is_none());
         }
-        settings.voice_approvals = true;
-        assert!(select(dir, &settings, &command, false).is_none());
-        settings.voice_approvals = false;
         settings.private_mode = true;
         assert!(select(dir, &settings, &command, false).is_none());
         settings.private_mode = false;
@@ -443,6 +437,7 @@ mod tests {
 
     #[test]
     fn the_page_and_the_saved_settings_must_both_share() {
+        use crate::app::refusal::{VOICE_ANSWERS, VOICE_PICTURES};
         use crate::settings::VoicePictures;
         let source = VoiceSource::Gemini;
         let agreed = |saved: &Settings, page: &[&str]| {
@@ -455,9 +450,9 @@ mod tests {
         let nothing = Settings::default();
         assert_eq!(agreed(&nothing, &[]), Ok(Shares::default()));
         for (field, why) in [
-            ("voice_answers", ANSWERS_DIFFER),
-            ("voice_screen", PICTURES_DIFFER),
-            ("voice_screen_idle", PICTURES_DIFFER),
+            ("voice_answers", VOICE_ANSWERS),
+            ("voice_screen", VOICE_PICTURES),
+            ("voice_screen_idle", VOICE_PICTURES),
         ] {
             assert_eq!(agreed(&nothing, &[field]), Err(why), "the page alone");
         }
@@ -482,12 +477,12 @@ mod tests {
                 idle: false,
             },
         );
-        assert_eq!(agreed(&saved, &all), Err(PICTURES_DIFFER), "each box is its own");
+        assert_eq!(agreed(&saved, &all), Err(VOICE_PICTURES), "each box is its own");
         let another = saved.voice_pictures.remove(&source).unwrap();
         saved.voice_pictures.insert(VoiceSource::Qwen, another);
         assert_eq!(
             agreed(&saved, &["voice_screen"]),
-            Err(PICTURES_DIFFER),
+            Err(VOICE_PICTURES),
             "another voice's box"
         );
         let odd = json!({"voice_answers": "yes"});
@@ -495,18 +490,42 @@ mod tests {
     }
 
     #[test]
-    fn nothing_can_be_shared_while_voice_controls_no_task() {
-        let mut settings = Settings::default();
-        settings.model.provider = "ollama".into();
-        settings.voice_source = Some(VoiceSource::OpenAi);
-        settings.voice_approvals = true;
-        let mut command: Value = serde_json::from_str(Provider::OpenAi.opening(true)).unwrap();
-        command["voice_answers"] = json!(true);
-        assert!(select(Path::new("fixture"), &settings, &command, false).is_none());
-        let refused = choose(Path::new("fixture"), &settings, &command, false);
-        assert_eq!(refused.unwrap_err(), crate::app::refusal::VOICE_EXTRAS);
-        settings.voice_approvals = false;
-        let refused = choose(Path::new("fixture"), &settings, &command, false);
-        assert_eq!(refused.unwrap_err(), ANSWERS_DIFFER);
+    fn a_worker_is_told_what_the_page_and_the_saved_settings_share() {
+        use crate::app::refusal::{VOICE_ANSWERS, VOICE_PICTURES};
+        use crate::settings::VoicePictures;
+        let dir = Path::new("fixture");
+        for (source, tag) in [
+            (VoiceSource::OpenAi, Provider::OpenAi),
+            (VoiceSource::Qwen, Provider::Qwen),
+            (VoiceSource::Gemini, Provider::Gemini),
+            (VoiceSource::OpenRouter, Provider::OpenRouter),
+        ] {
+            assert!(tag.controls_tasks());
+            let mut settings = Settings {
+                voice_source: Some(source),
+                ..Settings::default()
+            };
+            settings.model.provider = "ollama".into();
+            let mut command: Value = serde_json::from_str(tag.opening(true)).unwrap();
+            command["voice_answers"] = json!(true);
+            assert_eq!(choose(dir, &settings, &command, false).unwrap_err(), VOICE_ANSWERS);
+            settings.voice_approvals = true;
+            command["voice_screen"] = json!(true);
+            assert_eq!(choose(dir, &settings, &command, false).unwrap_err(), VOICE_PICTURES);
+            let task_only = VoicePictures {
+                task: true,
+                idle: false,
+            };
+            settings.voice_pictures.insert(source, task_only);
+            let config = choose(dir, &settings, &command, false).unwrap();
+            let shared = Shares {
+                answers: true,
+                task: true,
+                idle: false,
+            };
+            assert_eq!(parse(&config), Some((tag, shared)));
+            settings.private_mode = true;
+            assert!(select(dir, &settings, &command, false).is_none());
+        }
     }
 }

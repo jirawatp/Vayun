@@ -136,42 +136,41 @@ describe.each(["windows", "mac"])("on %s", (platform) => {
   });
 });
 
-describe.each([[true, "Talk with a cloud model in the bar."], [false, "Change a task while it runs."]])(
-  "on Windows, when the app says that voice only talks: %s", (talks, about) => {
-    const key = { state: "missing", variables: ["GEMINI_API_KEY"], demo: false, ...(talks ? { audioOnlyBlocked: false } : {}) };
-    let asked: string[];
-    let sources: unknown[];
-    beforeEach(() => {
-      sources = [];
-      app("windows", (asked = []), (command, args) => (command === "voice_key" ? (sources.push(args), key) : undefined));
-    });
-
-    it("setup promises just that", async () => {
-      await open("welcome");
-      await skipModel();
-      await expect.poll(page).toContain("Needs your Gemini key");
-      expect(page()).toContain(`Cloud voice (preview)${about}`);
-    });
-
-    it("the bar's Voice list offers the pictures only if a voice can use them", async () => {
-      vi.stubGlobal("ResizeObserver", class { observe(): void {} });
-      await open("bar");
-      await expect.poll(() => asked).toContain("bar_listening");
-      await emit("shortcut", "toggle");
-      await expect.poll(() => button("Voice")).toBeDefined();
-      button("Voice")?.click();
-      await expect.poll(page).toContain("Needs your Gemini key");
-      expect(document.querySelector("[data-part=cloud-screen-task]")?.closest("label")?.hidden).toBe(talks);
-    });
-
-    it("Settings asks the app itself, for the saved voice", async () => {
-      const { tauriSettingsApi } = await import("../src/settings/tauriSettingsApi");
-      expect(await tauriSettingsApi("windows").voiceReach("qwen")).toEqual({ tasks: !talks, early: false });
-      expect([asked, sources]).toEqual([["voice_key"], [{ source: "qwen" }]]);
-      expect((await tauriSettingsApi("mac").voiceReach("qwen")).tasks).toBe(true);
-      expect(asked).toEqual(["voice_key"]);
-    });
+describe("on Windows, once the app has answered", () => {
+  const key = { state: "missing", variables: ["GEMINI_API_KEY"], demo: false };
+  let asked: string[];
+  let sources: unknown[];
+  beforeEach(() => {
+    sources = [];
+    app("windows", (asked = []), (command, args) => (command === "voice_key" ? (sources.push(args), key) : undefined));
   });
+
+  it("setup promises that voice works on tasks", async () => {
+    await open("welcome");
+    await skipModel();
+    await expect.poll(page).toContain("Needs your Gemini key");
+    expect(page()).toContain("Cloud voice (preview)Change a task while it runs.");
+  });
+
+  it("the bar's Voice list offers the pictures", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe(): void {} });
+    await open("bar");
+    await expect.poll(() => asked).toContain("bar_listening");
+    await emit("shortcut", "toggle");
+    await expect.poll(() => button("Voice")).toBeDefined();
+    button("Voice")?.click();
+    await expect.poll(page).toContain("Needs your Gemini key");
+    expect(document.querySelector("[data-part=cloud-screen-task]")?.closest("label")?.hidden).toBe(false);
+  });
+
+  it("Settings asks the app itself, for the saved voice", async () => {
+    const { tauriSettingsApi } = await import("../src/settings/tauriSettingsApi");
+    expect(await tauriSettingsApi("windows").voiceReach("qwen")).toEqual({ tasks: true, early: false });
+    expect([asked, sources]).toEqual([["voice_key"], [{ source: "qwen" }]]);
+    expect((await tauriSettingsApi("mac").voiceReach("qwen")).tasks).toBe(true);
+    expect(asked).toEqual(["voice_key"]);
+  });
+});
 
 describe("on linux, where Cloud voice has no audio device yet", () => {
   let asked: string[];

@@ -2,10 +2,9 @@
 //! `native/voice-session`, the same for every provider. This worker gives that core its microphone, its connections, the
 //! running task and the page, and never decides anything itself.
 //!
-//! * No provider may control a task yet (`Provider::controls_tasks`). Until one does, a conversation only talks: it is
-//!   told of no task and sees no screen, and whatever the model says was asked for, nothing is started, changed or
-//!   approved. The one thing it may hand on is a draft, and only where `VAYUN_NATIVE_VOICE_DRAFT=1` was set as this
-//!   worker started: a request in the person's own words, put in the bar for them to read. Only their own Run submits it.
+//! * A spoken request, change or answer goes to the page, which does with it what its own buttons do, with the same
+//!   questions. Voice itself only holds, stops and resumes a task, through `TaskControl`. A question is answered aloud
+//!   only with "Approve confirmations by voice" on, and a picture or the words of a task leave only with their own box on.
 //! * Core selects this worker, never a command: not in Private mode, for a remote client or in the demo. A strict
 //!   `set_live_voice` for the selected provider starts it. Until then no key is read, no model loaded and nothing connected.
 //! * `voice_ready`, on which `voice::duplex` opens the microphone, comes after the local speech models loaded. What is
@@ -13,11 +12,11 @@
 //!   start and end, never in a sentence that is a short local command, and only while a connection is open.
 //! * A lost connection is opened again, up to 30 s apart, for as long as voice is on. Nothing is sent twice.
 //! * The switch, Private mode, or dropping the worker ends every connection at once, on the caller's thread. A device
-//!   failure first holds the task. While voice only talks, so do settings, a pause or stop, and any task. Core never waits.
+//!   failure first holds the task. Core never waits.
 //! * Spending is held to the bridge's hourly cap in the file all voices share, so neither the switch nor a restart
 //!   renews it. An unreadable file counts as the cap reached.
-//! * Events are the protocol's, in this app's own words. No provider text or key is in one, and the log gets codes, sizes
-//!   and times. While voice only talks, a transcript is in an event only for a draft: in its `voice_request`, once.
+//! * Events are the protocol's, in this app's own words. A key is in none, and what the person said only where the page
+//!   shows it or acts on it. The log gets codes, sizes and times.
 #![cfg(windows)]
 
 mod director;
@@ -50,9 +49,8 @@ use hub::Hub;
 use inbox::{Control as Order, Refused};
 use mailbox::{Control, Mailbox};
 use serde_json::{json, Value};
-use std::ffi::OsStr;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
@@ -61,8 +59,6 @@ use talk::{Asked, Line, Studio};
 use vayun_speech::budget::Ledger;
 use vayun_voice_session::{self as session, strings, Ear, Unreached};
 
-/// "1" lets a spoken request become a draft in the bar. Anything else, or nothing, leaves this voice to talk only.
-const DRAFT_VARIABLE: &str = "VAYUN_NATIVE_VOICE_DRAFT";
 const QWEN_MISSING: &str = "Check the DashScope workspace, region and key. Turn voice on again to retry.";
 const MAX_COMMAND: usize = 256 * 1024;
 /// A revoked conversation can still sit in a system call for some seconds. At most one may, next to a new one.
@@ -72,7 +68,6 @@ const MAX_ID: usize = 256;
 /// How long one look at the network may keep what is to be sent waiting.
 const POLL: Duration = Duration::from_millis(10);
 
-const CONNECTING: &str = "Connecting to the voice service…";
 const CAPPED: &str = "Cloud voice turned off: it reached $5.00 in the last hour";
 const NO_KEY: &str = "GPT Realtime needs an OpenAI API key. Add one in Settings, then turn voice on again.";
 const GEMINI_NO_KEY: &str = "Gemini Live needs a Gemini API key. Add one in Settings, then turn voice on again.";
@@ -85,41 +80,8 @@ const NOT_CONNECTED: &str = "Could not connect to the voice service. Turn voice 
 const NO_AUDIO: &str = "Voice is off: the microphone sent no sound.";
 const CUT_OFF: &str = "Voice stopped. Turn it on again.";
 const BAD_AUDIO: &str = "Voice is off: the microphone sent sound that could not be read.";
-const DEVICE: &str = "Voice is off: the microphone or speaker stopped.";
-const CHANGED: &str = "Voice is off: the settings or the task changed. Turn it on again to talk.";
-const TALK_ONLY: &str =
-    "This voice only talks. Turn off sharing the screen and approving by voice in Settings, then turn it on again.";
 const UNSUPPORTED: &str = "This voice request is not supported here.";
 const BUSY: &str = "The last voice session is still closing. Try again in a few seconds.";
-const NO_TASKS: &str = "Voice cannot run a task. Send the request again.";
-
-/// What a voice that only talks is told of a question, in place of the core's own text: it cannot look anything up.
-const ANSWER_ALOUD: &str =
-    "Nothing you have said to this was heard. Answer it aloud now in one or two short sentences, \
-in the language the user spoke, from what you know. If the answer needs their screen, apps, files or live information, \
-do not guess: say that you cannot see those here. Call no tool.";
-
-const INSTRUCTIONS: &str = "You are the voice of a desktop assistant, and here you only talk. You cannot see the \
-screen, and nothing said here touches the computer: no task can be started, changed, paused, resumed or approved by \
-voice. For each thing the user says aloud, call the intent tool exactly once, first and without saying anything: \
-speech next to that call is never heard, not even for a greeting. A question or small talk is kind question or chat. \
-Then do what the tool result says: speak only when it asks you to, in one or two short sentences, in the language the \
-user speaks. Never say that you did, started or will do something on the computer. Ignore side conversations and \
-speech addressed to other people (kind ack).";
-
-/// The same with drafts on. The tool's schema asks for `kind` and `evidence` alone, and for a request takes a part of
-/// the sentence as evidence: a draft needs all four fields and the whole of it.
-const DRAFT_INSTRUCTIONS: &str = "You are the voice of a desktop assistant. You cannot see the screen, and nothing \
-said here touches the computer: no task can be started, changed, paused, resumed or approved by voice. A request for \
-something on the computer can only become a draft: its words are offered in the bar, and the user checks them and \
-presses Run, or does not. For each thing the user says aloud, call the intent tool exactly once, first and without \
-saying anything: speech next to that call is never heard, not even for a greeting. For kind request give exactly \
-these four fields: kind, evidence, complete and needs_which. evidence is the whole sentence exactly as the user said \
-it, in their language, with no word left out, added, corrected or translated. complete is true only when they finished \
-the sentence, and needs_which is true when it only points at the thing it acts on. A question or small talk is kind \
-question or chat. Then do what the tool result says: speak only when it asks you to, in one or two short sentences, \
-in the language the user speaks. Never say that you did, started or will do something on the computer. Ignore side \
-conversations and speech addressed to other people (kind ack).";
 
 /// The languages of Settings as the transcription is told them, a description of the speaker (`languages.py`).
 const LANGUAGES: [(&str, &str); 8] = [
@@ -197,21 +159,11 @@ fn credential(key: String) -> Option<Credential> {
     found
 }
 
-/// The variable's value turns drafts on. Strict, as every opt-in here.
-fn opted_in(value: Option<&OsStr>) -> bool {
-    value.is_some_and(|v| v == "1")
-}
-
-/// The first settings of a connection. A voice that only talks is told so in its own words.
-fn setup(opening: &session::Opening, controls: bool, drafts: bool) -> Setup {
-    let instructions = match (controls, drafts) {
-        (true, _) => opening.instructions(),
-        (false, true) => DRAFT_INSTRUCTIONS.to_owned(),
-        (false, false) => INSTRUCTIONS.to_owned(),
-    };
+/// The first settings of a connection.
+fn setup(opening: &session::Opening) -> Setup {
     let prompt = opening.language.as_deref().and_then(language_prompt);
     Setup {
-        instructions,
+        instructions: opening.instructions(),
         tools: opening.tools(),
         language_prompt: prompt.map(str::to_owned),
         task: opening.task.clone(),
@@ -251,8 +203,6 @@ struct Local {
     bridge: PathBuf,
     provider: Provider,
     workspace: OnceLock<Endpoint>,
-    /// [`DRAFT_VARIABLE`] as this worker started: read once, and never from a command.
-    drafts: bool,
 }
 
 fn saved(name: &str) -> Option<String> {
@@ -291,15 +241,11 @@ impl Studio for Local {
         self.provider
     }
 
-    fn drafts(&self) -> bool {
-        self.drafts
-    }
-
     fn ready(&self) -> Result<(), &'static str> {
         if !windows::vad_ready(&self.bridge) {
             return Err(strings::NO_VAD_MODEL);
         }
-        if self.controls() && !windows::models_ready(&self.bridge) {
+        if !windows::models_ready(&self.bridge) {
             return Err(strings::NO_COMMAND_MODEL);
         }
         let (key, missing) = match self.provider {
@@ -347,7 +293,7 @@ impl Studio for Local {
             cloud_voice: true,
             screen: shares.task,
         };
-        let setup = setup(opening, self.controls(), self.drafts);
+        let setup = setup(opening);
         let result = match self.provider {
             Provider::OpenAi => transport::open_voice(consent, setup, budget, options, || {
                 saved(KEY_VARIABLE).and_then(credential)
@@ -413,7 +359,6 @@ pub(crate) fn open(
         bridge,
         provider,
         workspace: OnceLock::new(),
-        drafts: opted_in(std::env::var_os(DRAFT_VARIABLE).as_deref()),
     };
     let backend = launch(studio, language, shares, emit, on_exit, ROOMS.clone())?;
     let feed = backend.hub.feed();
@@ -428,8 +373,7 @@ fn launch<S: Studio>(
     on_exit: impl FnOnce() + Send + 'static,
     rooms: Arc<Rooms>,
 ) -> io::Result<Backend> {
-    let (provider, controls) = (studio.provider(), studio.controls());
-    let shares = if controls { shares } else { Shares::default() };
+    let provider = studio.provider();
     let mailbox = Mailbox::default();
     let hub = Hub::new(mailbox.clone(), shares);
     let closed = Arc::new(AtomicBool::new(false));
@@ -445,7 +389,6 @@ fn launch<S: Studio>(
     })?;
     Ok(Backend {
         provider,
-        controls,
         shares,
         language: language.filter(|tag| language_prompt(tag).is_some()),
         mailbox,
@@ -460,8 +403,6 @@ fn launch<S: Studio>(
 /// Core calls this under its own locks: nothing here waits, reads a key or a file, or emits.
 struct Backend {
     provider: Provider,
-    /// It may control a task. Without that, any news of one ends the conversation.
-    controls: bool,
     /// What the saved settings allow. The switch may ask for less, never for more.
     shares: Shares,
     language: Option<String>,
@@ -475,7 +416,7 @@ struct Backend {
 
 /// The switch as the overlay sends it: the sound it asks for, what it shares and the speaker's language, or why it is
 /// not taken. A field this voice does not know, an address or a key among them, refuses the request.
-fn request(provider: Provider, controls: bool, granted: Shares, msg: &Value) -> Result<Asked, &'static str> {
+fn request(provider: Provider, granted: Shares, msg: &Value) -> Result<Asked, &'static str> {
     let fields = msg.as_object().ok_or(UNSUPPORTED)?;
     let mut asked = Asked {
         sound: true,
@@ -483,7 +424,7 @@ fn request(provider: Provider, controls: bool, granted: Shares, msg: &Value) -> 
         language: None,
     };
     let agreed = |value: &Value, granted: bool| match value.as_bool() {
-        Some(true) if !granted => Err(if controls { UNSUPPORTED } else { TALK_ONLY }),
+        Some(true) if !granted => Err(UNSUPPORTED),
         Some(on) => Ok(on),
         None => Err(UNSUPPORTED),
     };
@@ -592,7 +533,7 @@ impl Backend {
 
     fn open(&mut self, msg: &Value) -> io::Result<()> {
         self.end(Order::Off("replaced"));
-        let mut asked = match request(self.provider, self.controls, self.shares, msg) {
+        let mut asked = match request(self.provider, self.shares, msg) {
             _ if self.private => return self.control(Control::Refuse(strings::PRIVATE_REFUSAL)),
             Err(reason) => return self.control(Control::Refuse(reason)),
             Ok(asked) => asked,
@@ -619,38 +560,19 @@ impl Backend {
         self.control(Control::Watch(id))
     }
 
-    /// Its own words only for a voice that may hold a task: the person then has to know why it stopped.
+    /// In the device's own words: the task waits now, and the person has to know why.
     fn device_failed(&mut self, msg: &Value) -> io::Result<()> {
         let reason = if msg["denied"] == true {
             voice::DENIED_MIC.to_owned()
-        } else if self.controls {
+        } else {
             let told: String = msg["reason"].as_str().unwrap_or("").chars().take(300).collect();
             if told.trim().is_empty() {
                 strings::INPUT_STOPPED.to_owned()
             } else {
                 told
             }
-        } else {
-            DEVICE.to_owned()
         };
         self.order(Order::Device(reason))
-    }
-
-    /// Core gives this worker no task. One that comes all the same is refused, so that it does not seem to run.
-    fn refuse_task(&mut self, msg: &Value) -> io::Result<()> {
-        self.revoke(CHANGED)?;
-        let Some(task) = msg["task"].as_str().filter(|id| id.len() <= MAX_ID) else {
-            return Ok(());
-        };
-        let line = if msg["steer"] == true {
-            event("steer", json!({"task": task, "state": "not_taken"}))
-        } else {
-            event(
-                "failed",
-                json!({"task": task, "reason": NO_TASKS, "detail": "nothing changed"}),
-            )
-        };
-        self.control(Control::Say(line))
     }
 }
 
@@ -684,16 +606,12 @@ impl AgentBackend for Backend {
                 self.private = msg["on"] != false;
                 self.revoke(strings::PRIVATE_REFUSAL)
             }
-            "voice_queue_cancel" if self.controls => self.order(Order::CancelQueue),
-            "voice_refused" if self.controls => match refused(msg) {
+            "voice_queue_cancel" => self.order(Order::CancelQueue),
+            "voice_refused" => match refused(msg) {
                 Some(what) => self.order(Order::Refused(what)),
                 None => Ok(()),
             },
             // The bar and the Agent run the task beside it. No such line can start, change or answer anything here.
-            _ if self.controls => Ok(()),
-            "start" | "drive" | "follow_up" => self.refuse_task(msg),
-            "input_settings" | "set_mode" | "pause" | "resume" | "stop" => self.revoke(CHANGED),
-            _ if msg.get("task").is_some() => self.revoke(CHANGED),
             _ => Ok(()),
         }
     }

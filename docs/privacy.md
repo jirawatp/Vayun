@@ -142,8 +142,9 @@ header. The native voice worker checks the price table before connecting
 and accepts only the configured default `gemini-4-live` for this provider.
 Google receives the conversation instructions, audio for detected speech
 and replies from the conversation tools. The service can return
-transcriptions of both speakers. These are processed in memory and
-excluded from the app's events and logs.
+transcriptions of both speakers. These are processed in memory. Your own
+words are shown in the panel and used for the task you ask for. They are
+excluded from the app's logs.
 
 OpenRouter voice sends each committed sentence twice. It streams to
 `wss://openrouter.ai/api/alpha/realtime` and posts the sentence as
@@ -158,25 +159,21 @@ in the activity log.
 
 Choosing Gemini, GPT Realtime, OpenRouter or Qwen and turning on the bar's voice switch authorizes
 paid audio. A saved on switch can reopen the session when you open the
-bar. Turn it off to stop. Private mode, Demo, remote tasks, screen
-sharing and spoken approvals are excluded. Starting a task ends this
-conversation. A voice reply cannot press a button or approve a request.
+bar. Turn it off to stop. Voice stays on while a task runs. You can pause,
+resume, stop and change the task and start a new one by speaking. A spoken
+request opens the same questions as a typed one. Private mode and Demo
+have no Cloud voice, and only the bar on this computer can turn it on.
+With "Approve confirmations by voice" on, a spoken yes or no answers the
+open question. A question with a picture or a longer text must have been
+shown in the panel first.
 
-Setting `VAYUN_NATIVE_VOICE_DRAFT=1` before the app starts lets a spoken
-request appear in the bar as text. It is off by default, and no setting,
-command or model reply turns it on. The text is the provider's transcript
-of that one sentence. It appears only when the model quotes it exactly
-and it has no link, address, credential or hidden character. The app
-keeps it in memory until then, sends it nowhere new and does not log it.
-Nothing runs until you press Run, and text you were typing stays. With
-drafts on, the instructions and tool replies sent to the voice provider
-describe the draft. The audio sent is the same.
-
-The microphone opens once the local speech detector is ready, while Vayun
+The microphone opens once both local speech models are loaded, while Vayun
 still connects. What you say before the service accepted the session stays
 in memory and goes to it after that. If the connection is lost, Vayun opens
 it again when you speak, and tries for as long as voice is on, at most 30
-seconds apart. The new connection is not told what you said before. The
+seconds apart. The new connection is told the state of the task and up to
+eight of your earlier sentences, at most 16 KiB of text, except with Qwen.
+They are kept in memory until a task begins or ends, or voice goes off. The
 selected provider receives conversation instructions, speech
 including a short audio lead-in and voice tool replies. GPT Realtime receives a language hint at setup. OpenRouter can receive it with the transcription. Background voices can trigger the detector. Playback goes
 to the local speaker unless muted. Muting playback leaves the microphone
@@ -185,14 +182,17 @@ on. On request Windows downloads both pinned local speech models, about
 hears "stop" and "pause" on this computer without the cloud. Voice does not
 turn on without them.
 
-This build also contains the part that lets a voice pause, change and answer a
-running task. No voice may use it yet, so none of this is sent today. It will
-give the provider you talk to what [Cloud voice](#cloud-voice) lists, only with
-the same switches on, both in the panel and in the saved settings. Vayun makes
-the two pictures itself:
+The provider you talk to also gets what [Cloud voice](#cloud-voice) lists for a
+task: whether one runs, is paused or asks something, and with Gemini, while the
+speaker button is on, the text of a result or a question to read aloud (up to
+600 characters each). The rest goes only with its own switch on, both in the
+panel and in the saved settings. None of it adds a destination, file or
+permission. Vayun makes the two pictures itself:
 
 - **Show the task's window**: one JPEG, at most 640x360 and 192 KiB, of the
-  picture that the task's own model was given last. No new capture is made.
+  picture that the task's own model was given last. No new capture is made. With
+  this box ticked the titles of the task's steps go too, and with "Approve
+  confirmations by voice" on also the words of the open question.
 - **Show my screen when no task runs**: one JPEG, at most 960x540 and 192 KiB,
   of the main display. Vayun copies the display once, as you start to speak,
   and only when Windows says for certain that your desktop is unlocked and the
@@ -695,8 +695,8 @@ It detects speech and uses the existing local model directory for
 transcription. It opens no microphone or connection of its own and
 creates no audio or transcript files. Voice permissions and the cloud
 provider's existing audio and text handling still apply. This library
-does not make a Cloud voice session local. The `native-runtime` app has the
-same code inside and reads the speech models itself.
+does not make a Cloud voice session local. In the `native-runtime` app the
+same code is part of the app, which reads the speech models itself.
 
 The same Windows library checks spoken commands, recent playback text,
 numbers, confirmation answers and local pause state. These inputs and
@@ -855,8 +855,9 @@ In the isolated Windows package by default for a model that accepts images, and
 elsewhere with the experiment `VAYUN_LOCAL_VISUAL_AGENT=1`, Vayun can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
 When using Dictation, the local Act and Dry run planners get the submitted transcript.
-It does not start the microphone or receive audio. A live voice session
-or pending voice connection is ineligible.
+It does not start the microphone or receive audio. Cloud voice can stay on beside
+it and still sends what you say to its own provider. Only a voice whose switch was
+clicked a moment ago and that does not listen yet ends as the task starts.
 The first prompt names the model and asks to share the goal and up to
 12 recent steps, including proposed typing and captions. Each image
 request asks separately to capture and send **one named foreground window**.
@@ -1248,7 +1249,8 @@ change. Deny unexpected requests. Press Esc twice to stop. A stopped task cannot
   environment, login shell or keychain when **Voice** or the setup window's voice page shows that provider, and when it
   starts the bridge with that voice saved. It looks up the Gemini key also when no voice is picked, at that start and as you open the bar. It hands them to the bridge after you click **Use this key**, **Save key** or,
   in setup, **Save and continue**, and a Gemini key you gave the app also when no voice is picked, except in Private mode. Your task model's key also works for the same company's voice.
-  The bridge sees every variable the app itself was started with, whatever you pick.
+  The bridge sees every variable the app itself was started with, whatever you pick. The `native-runtime` app on Windows
+  has no bridge: it reads the key itself as voice connects and gives it to that provider only.
 - **The speech models for Cloud voice** are downloaded from `github.com` (which redirects to GitHub's file servers) when
   you click **Download**, and at no other time. The request has no key and nothing about you or your tasks. The files are
   kept in `~/.cache/vayun/voice`, with an empty `download.lock` that keeps two downloads apart.
@@ -1549,8 +1551,8 @@ output. Disabling the switch drops late replies. A request already sent cannot b
     `{workspace}.{region}.maas.aliyuncs.com` over WebSocket with `DASHSCOPE_API_KEY` in the Authorization header.
     Set `DASHSCOPE_WORKSPACE_ID` and `DASHSCOPE_REGION` (`cn-beijing` or `ap-southeast-1`) in the launch environment.
     The model is `qwen3.8-omni-flash-realtime`. DashScope transcribes speech and receives tool results.
-    If you speak over a Qwen reply, the bridge asks DashScope to cancel that reply as soon as speech is
-    detected. This signals the interruption even for a local pause. The pause words and audio stay on your Mac.
+    If you speak over a Qwen reply, Vayun asks DashScope to cancel that reply as soon as speech is
+    detected. This signals the interruption even for a local pause. The pause words and audio stay on your computer.
     Qwen receives the task state (idle or running) with each reply request. With `voice_screen` on (below), while a
     task runs, it also gets before a sentence a status line with the task's step count and the title of its last
     step (written by the task's model from what is on your screen, so it can name what is there). Prior session summaries stay local for Qwen. [Limits and pricing](qwen-omni-live.md).
@@ -1577,26 +1579,26 @@ output. Disabling the switch drops late replies. A request already sent cannot b
     (`/v1/realtime`), with your `OPENAI_API_KEY` in the Authorization header only, billed to that key. The model is
     `gpt-realtime-2.1` (GPT-Live-1.2 itself is offered only on the preview's WebRTC session API); OpenAI transcribes
     each sentence with `gpt-4o-mini-transcribe` and receives the answers to the model's own calls. Your voice goes as
-    24 kHz audio (the 16 kHz sentence, upsampled on your Mac). GPT Realtime gets what Gemini gets: the task state with the
+    24 kHz audio (the 16 kHz sentence, upsampled on your computer). GPT Realtime gets what Gemini gets: the task state with the
     rules and tools for it (`session.update`, before a sentence when it changed), with `voice_screen` on the progress
     line, with Approve confirmations by voice on the question's words and the answer kind of `intent`, the pictures below, and
     when a connection opens again the text of what you said earlier (the same as Gemini's). If you speak over a
-    reply, the bridge asks OpenAI to cancel it. The connection stays open while Cloud voice is on: with nothing said,
-    the bridge sends the current rules again every 120 s (no audio, nothing the model answers) and replaces the
+    reply, Vayun asks OpenAI to cancel it. The connection stays open while Cloud voice is on: with nothing said,
+    Vayun sends the current rules again every 120 s (no audio, nothing the model answers) and replaces the
     connection after 50 minutes (OpenAI ends one at 60).
   - *Where:* OpenRouter (`voice_provider` `openrouter`), over one WebSocket to `openrouter.ai` (`/api/alpha/realtime`)
     with your `OPENROUTER_API_KEY` in the Authorization header only, billed to that key. OpenRouter passes everything on
-    to OpenAI, the only provider the bridge lets it use, and gets what GPT Realtime gets. Each sentence goes there twice:
+    to OpenAI, the only provider Vayun lets it use, and gets what GPT Realtime gets. Each sentence goes there twice:
     in the session, and as a 16 kHz WAV file to `https://openrouter.ai/api/v1/audio/transcriptions`, because OpenRouter
     does not transcribe inside a session. OpenRouter's Realtime guide does not say how long it keeps a session's audio.
     The connection stays open as GPT Realtime's does and is replaced after 25 minutes (OpenRouter ends one at 30).
   - *What:* your voice as 16 kHz mono audio for each sentence that is not a holding word: from 300 ms before your
-    Mac hears you start (so the first syllable is whole) to about 500 ms after you stop (the quiet that ends the
+    computer hears you start (so the first syllable is whole) to about 500 ms after you stop (the quiet that ends the
     sentence), and nothing between sentences. Short status lines (a task is running, paused) and the answers to the model's own calls.
     When a connection opens again, the task's state and the text of what you said earlier while it was on (made on
-    your Mac; the server keeps no session; forgotten when the task ends or Cloud voice goes off). Holding words
-    ("停一下", "暂停", "wait") are recognised on your Mac and are not sent, unless you had already paused the task; "继续" and "cancel" are sent. When you start
-    speaking is told on your Mac by the Silero VAD model (`silero_vad.onnx`), and short commands by a local speech
+    your computer; the server keeps no session; forgotten when the task ends or Cloud voice goes off). Holding words
+    ("停一下", "暂停", "wait") are recognised on your computer and are not sent, unless you had already paused the task; "继续" and "cancel" are sent. When you start
+    speaking is told on your computer by the Silero VAD model (`silero_vad.onnx`), and short commands by a local speech
     model, both read from `~/.cache/vayun/voice/` (or `VAYUN_VAD_MODEL`, `VAYUN_VOICE_MODEL`); the
     app downloads them only when you click **Download** (see [Model providers](#model-providers)).
   - *Pictures with a sentence while a task runs* (`voice_screen` on `set_live_voice`, Qwen, Gemini, GPT Realtime and OpenRouter, off unless the
@@ -1606,13 +1608,14 @@ output. Disabling the switch drops late replies. A request already sent cannot b
     your computer. Not while the task is paused, never in Private mode or while one app is shared, never for a
     holding word kept on your computer, and nothing between sentences.
   - *Pictures with a sentence while no task runs* (`voice_screen_idle`, a switch of its own, Qwen, Gemini, GPT Realtime and OpenRouter, off unless
-    the overlay sends it): when you speak with no task running, one read of the whole screen through the computer-use driver,
-    made when your Mac hears you start, scaled down to fit 960x540 and sent as a JPEG (about 15-40 KB) with that
+    the overlay sends it): when you speak with no task running, one read of the whole screen, made when your
+    computer hears you start (on macOS through the computer-use driver; on Windows the app itself copies the main
+    display once), scaled down to fit 960x540 and sent as a JPEG (about 15-40 KB) with that
     sentence only. It
     shows whatever is on your screen, other apps included. Never in Private mode or while one app is shared (Cloud
     voice cannot be on then), never for a holding word, nothing between sentences, nothing while the microphone is
     off. Only the overlay's own switch line carries either switch; no remote action, MCP tool or voice intent can
-    turn them on, and the bridge forgets both when Cloud voice goes off. With the GPT-Live-1.2 preview they work as its preview describes. In the panel they are two
+    turn them on, and Vayun forgets both when Cloud voice goes off. With the GPT-Live-1.2 preview they work as its preview describes. In the panel they are two
     boxes under **Voice**, above the cloud voice switch, shown when every app is shared (cleared in Private mode),
     each with a line saying what goes; they are read when cloud voice starts and cannot be
     changed while it is on. What you tick is kept for each provider in `settings.json` and used each time that
@@ -1620,7 +1623,7 @@ output. Disabling the switch drops late replies. A request already sent cannot b
   - *When:* the microphone stays on while Cloud voice is enabled, including during replies. Audio leaves
     the computer only for detected speech after local command checks. The
     connection stays open while Cloud voice is on (Gemini, Qwen, GPT Realtime and OpenRouter, above) and carries nothing between sentences.
-  - *Cost cap:* $5.00 in any rolling hour. The bridge checks before sending more and turns off at the limit.
+  - *Cost cap:* $5.00 in any rolling hour. Vayun checks before sending more and turns off at the limit.
     Billing arrives after each reply, so the final reply can exceed the remaining budget. A reply whose
     cost the server does not report is counted as $0.05, several times what one costs. What it spent is kept on
     your computer, amounts and times only, in `live-voice-spend.jsonl` in Vayun's application data

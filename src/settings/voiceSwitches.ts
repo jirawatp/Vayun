@@ -12,7 +12,7 @@ interface VoiceSwitch {
 
 /**
  * Leaves out the switches of `section` that cloud voice cannot follow in this build. One that is still on stays, says
- * so and can be turned off: the core refuses cloud voice while approvals by voice are on. The page never waits here.
+ * so and can be turned off. The page never waits here.
  */
 export function withinReach(
   section: HTMLElement,
@@ -20,8 +20,8 @@ export function withinReach(
   { api, settings, t }: { api: Pick<SettingsApi, "platform" | "voiceReach">; settings: Settings; t: SettingsCopy },
 ): HTMLElement {
   const cannot = t(
-    "Cloud voice cannot do this on this computer now. If it does not start, turn this off.",
-    "ตอนนี้เสียงบนคลาวด์ยังทำแบบนี้ในเครื่องนี้ไม่ได้ หากเปิดเสียงไม่ได้ ให้ปิดสวิตช์นี้",
+    "Cloud voice cannot do this on this computer now.",
+    "ตอนนี้เสียงบนคลาวด์ยังทำแบบนี้ในเครื่องนี้ไม่ได้",
   );
   const rows = switches.map(({ row, ...rest }) => {
     const hint = row.querySelector(".hint") as HTMLElement;

@@ -227,44 +227,6 @@ fn explicit_choice_and_consent_and_all_local_checks_are_required_on_open() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn auto_start_refuses_screen_or_approval_requests_before_lookup_and_after_the_file_check() {
-    use crate::settings::VoicePictures;
-    let source = VoiceSource::OpenAi;
-    let vault = Lookup::default();
-    let mut settings = selected(source);
-    settings
-        .voice_pictures
-        .insert(VoiceSource::Gemini, VoicePictures { task: true, idle: true });
-    assert_eq!(
-        check_open(|| settings.clone(), &present, &vault, ready),
-        Ok(Some(source))
-    );
-    for (task, idle, approvals) in [(false, false, true), (true, false, false), (false, true, false)] {
-        settings.voice_pictures.insert(source, VoicePictures { task, idle });
-        settings.voice_approvals = approvals;
-        assert_eq!(
-            check_open(|| settings.clone(), &|_| panic!(), &vault, || panic!()),
-            Ok(None)
-        );
-        let changed = Cell::new(false);
-        let read = || {
-            if changed.get() {
-                settings.clone()
-            } else {
-                selected(source)
-            }
-        };
-        let mark = || {
-            changed.set(true);
-            ready()
-        };
-        assert_eq!(check_open(read, &present, &vault, mark), Ok(None));
-    }
-    assert_eq!(vault.reads.load(Ordering::Relaxed), 0);
-}
-
-#[cfg(target_arch = "x86_64")]
-#[test]
 fn the_local_detector_and_pause_word_models_must_pass_the_workers_checks() {
     use super::super::{Layout, ASR, VAD};
     use std::fs;

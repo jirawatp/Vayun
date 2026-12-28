@@ -1290,7 +1290,7 @@ describe("privacy and safety", () => {
       api.settings = { ...DEFAULTS, voiceApprovals: false, voiceSource: "qwen" };
     });
 
-    it("offers neither switch, nor their heading, where voice only talks or the app cannot say", async () => {
+    it("offers neither switch, nor their heading, where nothing is promised or the app cannot say", async () => {
       await open("privacy");
       expect(shown()).toEqual([]);
       expect(heading()).toBe(false);

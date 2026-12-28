@@ -209,7 +209,8 @@ pub(super) struct Ended {
 
 impl Tally {
     /// A sentence still waits for its reply.
-    pub(super) fn waits(&self) -> bool {
+    #[cfg(test)]
+    fn waits(&self) -> bool {
         self.owed.iter().any(|reply| reply.person)
     }
 

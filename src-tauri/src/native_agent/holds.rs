@@ -396,7 +396,6 @@ pub(crate) struct TaskControl {
     number: Option<u64>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // For the voice side.
 impl TaskControl {
     pub(super) fn new(controls: Arc<Controls>) -> Self {
         Self { controls, number: None }
@@ -473,6 +472,7 @@ impl TaskControl {
     }
 
     /// The hold while the person speaks is no pause.
+    #[cfg(test)]
     pub(crate) fn paused(&self) -> bool {
         self.holder().is_some_and(|by| by != Holder::VoiceSoft)
     }

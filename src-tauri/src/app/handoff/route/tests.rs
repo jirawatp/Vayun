@@ -1102,16 +1102,25 @@ fn cloud_voice_starts_beside_any_agent_and_says_why_it_does_not() {
             },
             why::VOICE_SOURCE,
         ),
-        (
-            Settings {
-                voice_approvals: true,
-                ..base.clone()
-            },
-            why::VOICE_EXTRAS,
-        ),
-        (pictures, why::VOICE_EXTRAS),
     ] {
         assert_eq!(pick(bar, &settings, &on, None, &[]).err(), Some(reason));
+    }
+    // What the page shares must be saved too. What is only saved is not shared.
+    let shares = Settings {
+        voice_approvals: true,
+        ..pictures
+    };
+    assert!(pick(bar, &shares, &on, None, &[]).is_ok());
+    for (field, reason) in [
+        ("voice_screen", why::VOICE_PICTURES),
+        ("voice_screen_idle", why::VOICE_PICTURES),
+        ("voice_answers", why::VOICE_ANSWERS),
+    ] {
+        let mut asks = on.clone();
+        asks[field] = json!(true);
+        assert_eq!(pick(bar, &base, &asks, None, &[]).err(), Some(reason));
+        let saved = field != "voice_screen_idle";
+        assert_eq!(pick(bar, &shares, &asks, None, &[]).is_ok(), saved, "{field}");
     }
     let mut wrong = on.clone();
     wrong["voice_provider"] = json!("qwen");

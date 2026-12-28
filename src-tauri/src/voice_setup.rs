@@ -23,7 +23,7 @@ pub const NO_ANSWER: &str = "Could not locate the local speech model folder. Che
 pub const CLOUD_UNAVAILABLE: &str = "Realtime cloud voice is not available in this build.";
 #[cfg(all(windows, feature = "native-runtime", target_arch = "x86_64"))]
 pub const CLOUD_UNAVAILABLE: &str =
-    "This build supports audio-only conversations with Gemini Live, OpenAI Realtime, OpenRouter and Qwen. Check voice setup in Settings.";
+    "This build supports Cloud voice with Gemini Live, OpenAI Realtime, OpenRouter and Qwen. Check voice setup in Settings.";
 
 /// Transport availability alone grants no permission to listen or use a key.
 pub fn cloud_available(source: VoiceSource) -> bool {
@@ -33,13 +33,6 @@ pub fn cloud_available(source: VoiceSource) -> bool {
     } else {
         source != VoiceSource::Dictation
     }
-}
-
-/// The native conversation worker cannot share a screen or answer prompts.
-/// Keep other providers' saved picture choices independent of this one.
-#[cfg(all(windows, feature = "native-runtime"))]
-pub(crate) fn audio_only(settings: &Settings, source: VoiceSource) -> bool {
-    !settings.voice_approvals && !settings.voice_pictures.get(&source).is_some_and(|p| p.task || p.idle)
 }
 
 /// The compatibility bridge can check models without selecting a provider.
@@ -166,10 +159,6 @@ pub struct VoiceKey {
     pub variables: Vec<&'static str>,
     /// Demo runs no model, so cloud voice is off in it whatever key there is.
     pub demo: bool,
-    /// Present only for audio-only providers. A valid key can still be selected
-    /// while saved screen or spoken approval options prevent starting a session.
-    #[serde(rename = "audioOnlyBlocked", skip_serializing_if = "Option::is_none")]
-    pub audio_only_blocked: Option<bool>,
 }
 
 pub fn key(
@@ -198,7 +187,6 @@ fn key_status(source: VoiceSource, settings: &Settings, missing: Vec<&'static st
         state,
         variables,
         demo: settings.model.is_demo(),
-        audio_only_blocked: None,
     }
 }
 

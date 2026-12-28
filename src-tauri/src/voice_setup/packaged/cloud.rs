@@ -61,7 +61,6 @@ pub(crate) fn key(
             state: KeyState::Missing,
             variables: setup::needs(source).to_vec(),
             demo: true,
-            audio_only_blocked: None,
         });
     }
     if !priced(source, shell) {
@@ -72,9 +71,12 @@ pub(crate) fn key(
     // Keep the existing environment/keychain lookup and Found vs Ready
     // distinction. Never borrow a separate decision provider credential.
     let selected = setup::in_use(settings) == source;
-    let mut status = setup::key_status(source, settings, missing(source, shell, vault), selected);
-    status.audio_only_blocked = Some(!setup::audio_only(settings, source));
-    Ok(status)
+    Ok(setup::key_status(
+        source,
+        settings,
+        missing(source, shell, vault),
+        selected,
+    ))
 }
 
 pub(crate) fn check_open(
@@ -91,7 +93,6 @@ pub(crate) fn check_open(
             && current.voice_on == Some(true)
             && !current.private_mode
             && !current.model.is_demo()
-            && setup::audio_only(current, source)
             && priced(source, shell)
             && missing(source, shell, vault).is_empty())
         .then_some(source)

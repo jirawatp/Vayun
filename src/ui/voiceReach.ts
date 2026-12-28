@@ -11,15 +11,11 @@ export interface VoiceReach {
 export const FULL_REACH: VoiceReach = { tasks: true, early: true };
 export const TALK_ONLY: VoiceReach = { tasks: false, early: false };
 
-/** The app said that voice only talks. It sends the field as long as that is so, and stops once voice works on tasks. */
-export const onlyTalks = (key: VoiceKey | null): boolean => key?.audioOnlyBlocked !== undefined;
-
 /**
- * What to promise after this answer to `voice_key`, or after none (`null`). Only a Windows build may be one that just
- * talks, so without an answer that settles it (it failed, Private mode, Demo) nothing more is promised there.
+ * What to promise after this answer to `voice_key`, or after none (`null`). A Windows build may have no cloud voice, so
+ * without an answer that settles it (it failed, Private mode, Demo) nothing more is promised there.
  */
 export function reachOf(key: VoiceKey | null, windows: boolean): VoiceReach {
-  if (onlyTalks(key)) return TALK_ONLY;
   if (!windows) return FULL_REACH;
   if (key === null || key.demo) return TALK_ONLY;
   return { tasks: true, early: key.earlyStart === true };
