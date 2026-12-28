@@ -44,12 +44,18 @@ def check_native():
     if (not voice_numbers.NATIVE_WINDOWS or not grounded("2", "two") or not whole("繼續", "继续")
             or not voice_numbers.is_yes("yes") or voice_numbers.is_yes("yes ไม่")
             or not voice_numbers.is_yes("ＹＥＳ") or not whole("Straße", "STRASSE")
+            or not enough_to_start("Open the calculator") or enough_to_start("stop the calculator")
             or decide(Heard("resume", "resume", "resume"), State(other_paused=True)) != (DEFAULT, CANNOT_RESUME)):
         raise OSError("Incompatible local voice policy")
 
 
 def hold(text):
     return _check(1, (text,), failed=True)
+
+
+def enough_to_start(text):
+    """A missing or incompatible policy cannot start a task early."""
+    return _check(17, (text,))
 
 
 def syllables(text):

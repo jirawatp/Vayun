@@ -41,6 +41,15 @@ fn letter(c: char) -> bool {
 // Kana, Han and Hangul count individually. Other words allow one internal
 // apostrophe. Only the immediate hold rule folds a curly apostrophe here.
 fn scan(text: &str, command: bool) -> (usize, bool) {
+    scan_tokens(text, command, |_| {}, |_| {})
+}
+
+fn scan_tokens(
+    text: &str,
+    command: bool,
+    mut on_syllable: impl FnMut(char),
+    mut on_word: impl FnMut(&str),
+) -> (usize, bool) {
     let mut chars = text.char_indices().peekable();
     let mut count = 0;
     let mut held = false;
@@ -48,6 +57,7 @@ fn scan(text: &str, command: bool) -> (usize, bool) {
     let mut last_cjk = ('\0', '\0');
     while let Some((start, c)) = chars.next() {
         if cjk(c) {
+            on_syllable(c);
             count += 1;
             held |= c == '停' || (last_cjk == ('等', '一') && c == '下');
             last_cjk = (last_cjk.1, c);
@@ -64,6 +74,7 @@ fn scan(text: &str, command: bool) -> (usize, bool) {
                 end = chars.peek().map_or(text.len(), |p| p.0);
             }
             let word = &text[start..end];
+            on_word(word);
             held |= matches!(word, "stop" | "wait" | "pause") || (after_hold && word == "on");
             after_hold = word == "hold";
         }
@@ -80,6 +91,77 @@ pub fn syllables(text: &str) -> usize {
 
 pub fn hold(text: &str) -> bool {
     scan(text, true).1
+}
+
+/// Compare a partial utterance without granting permission to start its
+/// task. The live session separately enforces timing, scope and echo rules.
+pub fn enough_to_start(text: &str) -> Option<bool> {
+    let mut shape = String::new();
+    let ascii = text.is_ascii();
+    let folded = if ascii {
+        crate::normalize::nfkc_casefold(text)?
+    } else {
+        crate::normalize::nfkc_with_observer(text, |ch| append_word_shape(&mut shape, ch))?
+    };
+    if hold(&folded) {
+        return Some(false);
+    }
+    let words = if ascii { &folded } else { &shape };
+    let mut syllables = 0;
+    let mut latin = 0;
+    scan_tokens(
+        words,
+        false,
+        |ch| {
+            if !"嗯啊呃哦唔嘛呀哈噢欸诶".contains(ch) {
+                syllables += 1;
+            }
+        },
+        |word| {
+            if !matches!(
+                word,
+                "uh" | "um"
+                    | "umm"
+                    | "er"
+                    | "erm"
+                    | "ah"
+                    | "eh"
+                    | "oh"
+                    | "hm"
+                    | "hmm"
+                    | "mm"
+                    | "mhm"
+                    | "huh"
+            ) {
+                latin += 1;
+            }
+        },
+    );
+    Some(if syllables == 0 {
+        latin >= 3
+    } else {
+        syllables + 2 * latin >= 4
+    })
+}
+
+// Counting uses Python NFKC followed by lower(), unlike the command
+// check above. Preserve only information seen by this token grammar.
+// U+0130 lowers to i then a non-word combining dot. Other non-ASCII
+// letters stay in the letter class after lowering and cannot become any
+// ASCII filler letter. Both Greek sigma variants count the same way.
+// An x is an ordinary non-filler letter. It cannot form a filler in any
+// context. This is a private counting representation, never a transcript.
+// qa/check_early_voice.py verifies these invariants for every Unicode scalar.
+fn append_word_shape(out: &mut String, ch: char) {
+    if ch.is_ascii() {
+        out.push(ch.to_ascii_lowercase());
+    } else if cjk(ch) {
+        out.push(ch);
+    } else if ch == '\u{130}' {
+        out.push_str("i ");
+    } else {
+        out.push(if letter(ch) { 'x' } else { ' ' });
+    }
 }
 
 fn plain(text: &str) -> String {
@@ -361,6 +443,49 @@ pub fn decide<'a>(
         "ack" => (idle, "not_grounded"),
         _ => (idle, kind),
     })
+}
+
+#[cfg(test)]
+mod early_tests {
+    use super::*;
+
+    #[test]
+    fn early_count_honors_controls_fillers_and_mixed_thresholds() {
+        for (text, expected) in [
+            ("", false),
+            ("uh UM oh 嗯哎", false),
+            ("Open Calculator", false),
+            ("Open Calculator and", true),
+            ("stop a b c", false),
+            ("stop a b c d", true),
+            ("hold on please", false),
+            ("Wait a moment", false),
+            ("打 Calculator", false),
+            ("打开 Calculator", true),
+            ("嗯嗯嗯嗯啊", false),
+            ("请停一下", false),
+            ("停一下再说", true),
+            ("กา ขา คา", true),
+            ("가나다라", true),
+            ("a b'c", false),
+            ("a b’c", true),
+            ("a b'c'd", true),
+            ("a ΐb", false),
+            ("a İb", true),
+            ("a \u{345}b", false),
+            ("Ａ Ｂ Ｃ", true),
+            ("a 1 b 2", false),
+        ] {
+            assert_eq!(enough_to_start(text), Some(expected), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn malformed_input_never_starts_a_task() {
+        assert_eq!(enough_to_start("open the calculator\0stop"), None);
+        assert_eq!(enough_to_start(&"a".repeat(65537)), None);
+        assert_eq!(enough_to_start(&"\u{fdfa}".repeat(4096)), None);
+    }
 }
 
 #[cfg(test)]

@@ -80,8 +80,8 @@ and verify Handoff separately.
    local and hosted Handoff, voice, and follow-ups separately.
 2. For Windows speech, compare transcripts and the timing of holds with
    the existing command and Silero models. Verify interruption and session
-   cleanup. Move the remaining turn handling, including early-start
-   normalization, and realtime provider connections off Python. Optional vision inference
+   cleanup. Move the remaining turn handling, queue ownership and
+   realtime provider connections off Python. Optional vision inference
    also needs a native route.
 3. Retire the interpreter discovery and runtime checks only after replacing
    their work. Inspect all files, loaded libraries and child processes for
@@ -162,6 +162,10 @@ The two older Python implementations stay in the development checkout.
 
 The [offline comparison](../qa/windows-runtime/voice-policy.md) checks
 the decision table and text handling independently of model accuracy.
+On Windows, [early-start decisions](../qa/windows-runtime/early-voice.md)
+also use Rust. One query checks the partial utterance for short holds
+and counts meaningful words. If the library is unavailable or text is
+invalid, the session waits. This decision grants no permission.
 Live session orchestration, transcript collection, provider events,
 hold lifetimes and executing a confirmed request still require Python.
 

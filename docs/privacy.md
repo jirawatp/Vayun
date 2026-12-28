@@ -252,7 +252,10 @@ device, network or desktop input interface. For spoken comparisons, Rust normali
 locally using Unicode 15 tables. A request can contain at most 512 fields
 and 1 MiB of unnormalized UTF-8, with at most 65,536 code points per field.
 The comparison still accepts at most 64 KiB after normalization.
-Action and answer labels stay exact. A failed comparison cannot authorize a step.
+Action and answer labels stay exact. Partial speech is checked locally
+for holding words and enough content to start early. The offline test
+artifacts in `build/early-voice` contain synthetic phrases, timings,
+code and test libraries. A failed comparison cannot authorize a step.
 The existing live voice sharing and history settings still apply.
 The local development checks use synthetic words and report timing,
 memory and fixed test fingerprints in `build/voice-policy`. They do

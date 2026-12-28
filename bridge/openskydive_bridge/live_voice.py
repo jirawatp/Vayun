@@ -77,8 +77,8 @@ import logging
 import math
 import os
 import re
+import sys
 import time
-import unicodedata
 from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Awaitable, Callable
@@ -131,10 +131,6 @@ NOT_STARTED = "not started: the task before it did not finish"
 # A request said before the sentence the user is still saying (a long one split by a breath): it starts when that
 # sentence ends, unless that sentence pauses or stops (v8.1, 2026-12-21).
 WAITS_FOR_NEXT = "waits for what you are saying now"
-# Sounds and fillers are not words of an instruction, however many: "uh uh uh", "嗯嗯嗯嗯".
-FILLERS = frozenset({"uh", "um", "umm", "er", "erm", "ah", "eh", "oh", "hm", "hmm", "mm", "mhm", "huh"})
-FILLER_CHARS = frozenset("嗯啊呃哦唔嘛呀哈噢欸诶")
-EARLY_WORDS, EARLY_HAN_CHARS = 3, 4  # how much of a sentence starts its task early (``enough_to_start``)
 NO_EPOCH = -1  # a sentence that belongs to no task any more: its reply is refused
 EARLY_WAIT_S = 2.0  # the most that a sentence waits for the task its first words asked for (``_begun``)
 START_WAIT_S = 10.0  # a request sent to start that has not begun after this is taken as not started
@@ -211,22 +207,34 @@ NO_COMMAND_MODEL = "Cloud voice needs the local command model on this computer (
 CAPPED = "Cloud voice turned off: it reached ${cap:.2f} in the last hour"
 
 _SYLLABLE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")  # kana, Han, hangul: a sound each
-_WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
+
+if sys.platform == "win32" and getattr(vd, "NATIVE_WINDOWS", False):
+    # The packaged Windows policy performs the hold and threshold checks
+    # together. Task ownership, timing and echo suppression stay here.
+    enough_to_start = vd.enough_to_start
+else:
+    import unicodedata
+
+    # Sounds and fillers are not words of an instruction, however many: "uh uh uh", "嗯嗯嗯嗯".
+    FILLERS = frozenset({"uh", "um", "umm", "er", "erm", "ah", "eh", "oh", "hm", "hmm", "mm", "mhm", "huh"})
+    FILLER_CHARS = frozenset("嗯啊呃哦唔嘛呀哈噢欸诶")
+    EARLY_WORDS, EARLY_HAN_CHARS = 3, 4  # how much of a sentence starts its task early (``enough_to_start``)
+    _WORD = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
 
 
-def _normal(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).lower()
+    def _normal(text: str) -> str:
+        return unicodedata.normalize("NFKC", text).lower()
 
 
-def enough_to_start(words: str) -> bool:
-    """Whether a task may start on these first words of a sentence (``early_start``): past a holding word and more than
-    a filler. What they ask for, if anything, is for the agent and the voice model."""
-    if vd.hold(words):
-        return False
-    text = _normal(words)
-    syllables = [ch for ch in _SYLLABLE.findall(text) if ch not in FILLER_CHARS]
-    latin = [w for w in _WORD.findall(_SYLLABLE.sub(" ", text)) if w not in FILLERS]
-    return len(syllables) + 2 * len(latin) >= EARLY_HAN_CHARS if syllables else len(latin) >= EARLY_WORDS
+    def enough_to_start(words: str) -> bool:
+        """Whether a task may start on these first words of a sentence (``early_start``): past a holding word and more than
+        a filler. What they ask for, if anything, is for the agent and the voice model."""
+        if vd.hold(words):
+            return False
+        text = _normal(words)
+        syllables = [ch for ch in _SYLLABLE.findall(text) if ch not in FILLER_CHARS]
+        latin = [w for w in _WORD.findall(_SYLLABLE.sub(" ", text)) if w not in FILLERS]
+        return len(syllables) + 2 * len(latin) >= EARLY_HAN_CHARS if syllables else len(latin) >= EARLY_WORDS
 
 
 def joined(first: str, then: str) -> str:

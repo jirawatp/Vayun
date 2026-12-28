@@ -66,13 +66,14 @@ fn fold_into(out: &mut String, ch: char) -> Option<()> {
     (out.len() <= MAX_OUTPUT_BYTES).then_some(())
 }
 
-struct Segment {
+struct Segment<F> {
+    observe: F,
     starter: Option<char>,
     marks: Vec<(u8, char)>,
     output: String,
 }
 
-impl Segment {
+impl<F: FnMut(char)> Segment<F> {
     fn accept(&mut self, ch: char) -> Option<()> {
         let class = combining_class(ch);
         if class == 0 {
@@ -130,9 +131,11 @@ impl Segment {
                 }
             }
             fold_into(&mut self.output, starter)?;
+            (self.observe)(starter);
         }
         for (_, mark) in self.marks.drain(..) {
             fold_into(&mut self.output, mark)?;
+            (self.observe)(mark);
         }
         self.starter = next;
         Some(())
@@ -142,13 +145,22 @@ impl Segment {
 /// Normalize one voice field, never truncating the result. The session
 /// allows 65,536 input scalars but limits the packed query to 65,536 bytes.
 pub fn nfkc_casefold(text: &str) -> Option<String> {
+    if text.is_ascii() {
+        return (text.len() <= MAX_OUTPUT_BYTES && !text.contains('\0'))
+            .then(|| text.to_ascii_lowercase());
+    }
+    nfkc_with_observer(text, |_| {})
+}
+
+// The early-start word count needs the original NFKC scalars before case
+// folding. Its observer is local to the call and can only be used when
+// the complete folded result also fits the voice field budget.
+pub(crate) fn nfkc_with_observer(text: &str, observe: impl FnMut(char)) -> Option<String> {
     if text.len() > MAX_INPUT_BYTES || text.contains('\0') {
         return None;
     }
-    if text.is_ascii() {
-        return (text.len() <= MAX_OUTPUT_BYTES).then(|| text.to_ascii_lowercase());
-    }
     let mut segment = Segment {
+        observe,
         starter: None,
         marks: Vec::new(),
         output: String::with_capacity(text.len().min(MAX_OUTPUT_BYTES)),

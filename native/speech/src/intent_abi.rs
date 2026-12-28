@@ -170,8 +170,17 @@ unsafe extern "C" fn vayun_voice_query_v3(
         if size > MAX_RAW || cap > MAX_REPLY || data.is_null() || (cap != 0 && out.is_null()) {
             return None;
         }
+        // Operation 17 compares one utterance in two forms. Do not pass
+        // a case-folded field to the word counter. Hold and word checks
+        // both require the complete normalized field to fit the budget.
+        if op == 17 && (flags != 0 || cap != 0 || size > 4 * LIMIT) {
+            return None;
+        }
         // SAFETY: bounded by the caller's independent buffer lengths.
         let input = std::str::from_utf8(unsafe { std::slice::from_raw_parts(data, size) }).ok()?;
+        if op == 17 {
+            return policy::enough_to_start(input).map(i32::from);
+        }
         let output = if cap == 0 {
             &mut []
         } else {
@@ -188,6 +197,28 @@ unsafe extern "C" fn vayun_voice_query_v3(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_utterances_are_one_field_and_do_not_accept_flags() {
+        let call = |text: &str, flags| {
+            // SAFETY: these calls only read the supplied text.
+            unsafe {
+                vayun_voice_query_v3(
+                    17,
+                    flags,
+                    text.as_ptr(),
+                    text.len(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            }
+        };
+        assert_eq!(call("open the calculator", 0), 1);
+        assert_eq!(call("stop the calculator", 0), 0);
+        assert_eq!(call("open the calculator", 1), -1);
+        assert_eq!(call("open the calculator\0stop", 0), -1);
+        assert_eq!(call(&"\u{fdfa}".repeat(4096), 0), -1);
+    }
 
     #[test]
     fn invalid_fields_and_flags_cannot_manufacture_an_answer() {

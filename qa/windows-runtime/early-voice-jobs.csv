@@ -1,0 +1,5 @@
+local_time,suite,state,elapsed_s,job_processes,job_cpu_s,job_peak_mib,free_mib,commit_mib,limit_mib,system_processes,system_threads,system_handles
+2026-12-28T07:33:23,early-reference,passed,2.4,1,0.92,83.4,30650,24759,58237,364,5812,185992
+2026-12-28T07:36:25,early-compare,passed,145.1,2,15.73,361.4,30298,24876,58237,378,5982,189962
+2026-12-28T07:39:23,early-verify,passed,144.0,1,19.70,331.8,31381,23786,58237,377,5852,187707
+2026-12-28T07:41:24,early-source-deps,failed,73.8,1,16.48,141.9,31269,23816,58237,387,6283,192307
