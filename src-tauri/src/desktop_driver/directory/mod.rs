@@ -115,7 +115,6 @@ impl Windows {
         self.registry.watch(window)
     }
 
-    #[allow(dead_code, reason = "used by the directed part")]
     pub(crate) fn registry(&self) -> &Arc<Registry> {
         &self.registry
     }

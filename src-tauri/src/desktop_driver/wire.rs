@@ -141,6 +141,8 @@ pub(crate) enum Method {
     Capture,
     Execute,
     Finish,
+    /// Not in the C# driver. `hello` announces it.
+    Elements,
 }
 
 impl Method {
@@ -151,6 +153,7 @@ impl Method {
             "capture" => Self::Capture,
             "execute" => Self::Execute,
             "finish" => Self::Finish,
+            "elements" => Self::Elements,
             _ => return None,
         })
     }

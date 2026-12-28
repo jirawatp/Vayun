@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 /// name the same primitive. Call this only after the window was validated,
 /// the point was resolved and nothing blocks it: the reply claims all three.
 /// The client accepts exactly this shape and no other.
-#[allow(dead_code, reason = "used by the directed part")]
 pub(crate) fn input_context(binding: &Binding, observed: &str, primitive: &str, click: bool) -> Value {
     let mut offer = json!({"id": primitive, "unit": "pointer_sequence", "channel": "pointer", "globalInput": "no",
         "supported": "yes", "readiness": "yes", "pending": [], "backgroundPreparation": "no"});

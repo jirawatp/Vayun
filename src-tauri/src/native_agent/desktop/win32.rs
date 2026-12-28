@@ -2,7 +2,9 @@
 //! owns capture, pointer gestures and foreground keyboard input. The
 //! opt-in background editor never activates a window or sends global keys.
 mod background;
-pub(super) use background::{BackgroundWindow, Editor, Receiver};
+#[cfg(test)]
+pub(super) use background::press_for_test;
+pub(super) use background::{BackgroundWindow, Editor, Live, Press, Receiver, Windows};
 
 use super::{
     check_cancel,

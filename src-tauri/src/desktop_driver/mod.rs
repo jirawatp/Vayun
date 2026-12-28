@@ -17,10 +17,11 @@
 //! | `session`   | operations: who may do what, in which order             |
 //! | `directory` | which windows exist, and proof that one is still itself |
 //! | `screen`    | the desktop: unlocked, awake, layout, right to input    |
+//! | `rights`    | whether another program has more rights than this one   |
 //! | `capture`   | pictures of one window                                  |
 //! | `input`     | the desktop's cursor and keyboard                       |
 //! | `directed`  | messages to one covered window                          |
-//! | `elements`  | reads inside a window                                   |
+//! | `elements`  | the controls in a window, and actions on one of them    |
 //! | `graphics`  | the compositor's pixels, for `capture` and `stream`     |
 //! | `stream`    | the second mode, `--desktop-stream`                     |
 //!
@@ -40,6 +41,8 @@ mod observer;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod process;
 mod request;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod rights;
 mod screen;
 mod serve;
 mod session;
@@ -63,6 +66,9 @@ pub(crate) fn input_context_for_test(target: &serde_json::Value, primitive: &str
     directory::context::input_context(&binding, "context:1", primitive, click)
 }
 
+#[cfg(test)]
+pub(crate) use directed::tests::reply as gesture_reply_for_test;
+
 /// What `hello` promises. The client refuses a driver that lacks a name it
 /// needs. A part adds its own when it can keep the promise.
 fn capabilities() -> Vec<&'static str> {
@@ -79,6 +85,7 @@ fn capabilities() -> Vec<&'static str> {
         capture::CAPABILITIES,
         input::CAPABILITIES,
         directed::CAPABILITIES,
+        elements::CAPABILITIES,
     ]
     .concat()
 }

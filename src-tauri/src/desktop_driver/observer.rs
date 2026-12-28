@@ -117,7 +117,6 @@ impl Observer {
     /// to install a hook there or to remove it. `None` after `wait`: the job
     /// may still run later. A job must return at once and must not wait for
     /// another window.
-    #[allow(dead_code, reason = "used by the directed input part")]
     pub(crate) fn run<T: Send + 'static>(&self, wait: Duration, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let (answer, result) = mpsc::channel();
         let job: Job = Box::new(move || drop(answer.send(job())));
