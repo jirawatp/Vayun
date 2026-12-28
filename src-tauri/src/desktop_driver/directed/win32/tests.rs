@@ -2,7 +2,6 @@
 //! No real input anywhere: the test program plays the target and says what
 //! it got. Every test asks again while other tests change the desktop.
 use super::*;
-use crate::desktop_driver::directed::system::{WM_CANCELMODE, WM_MOUSEHWHEEL, WM_MOUSEMOVE};
 use crate::desktop_driver::{
     capture::registry::Geometry,
     directory::{self, binding::Target},
@@ -10,207 +9,19 @@ use crate::desktop_driver::{
     screen,
     serve::Runtime,
     session::{Context, Session},
-    wire::{self, Method},
+    testbed::Program,
+    wire::Method,
 };
 use serde_json::{json, Value};
 use std::{
-    io::{BufRead, BufReader, Write},
-    os::windows::process::CommandExt,
-    process::{Child, ChildStdout, Command, Stdio},
     rc::Rc,
-    sync::{mpsc, Mutex, OnceLock},
+    sync::{Mutex, OnceLock},
     time::Instant,
 };
-use windows_sys::{
-    core::w,
-    Win32::{
-        Foundation::{LPARAM, LRESULT, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{
-            Input::KeyboardAndMouse::SetCapture,
-            WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetDesktopWindow, RegisterClassW,
-                SetForegroundWindow, ShowWindow, PM_REMOVE, SW_SHOW, SW_SHOWNOACTIVATE, WNDCLASSW, WS_CHILD,
-                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
-            },
-        },
-    },
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 
-const TARGET: &str = "--driver-test-target";
 const LONG: Duration = Duration::from_secs(20);
 const TIME: Duration = Duration::from_millis(2500);
-
-/// Runs before libtest looks at the arguments, see `process/tests.rs`.
-#[used]
-#[link_section = ".CRT$XCU"]
-static EARLY: extern "C" fn() = early;
-
-extern "C" fn early() {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if let [verb, title, role] = &arguments[..] {
-        if verb == TARGET {
-            play(title, role);
-            std::process::exit(0);
-        }
-    }
-}
-
-static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let (x, y) = (lparam as i16, (lparam >> 16) as i16);
-    // SAFETY: calls with plain values about the window that got the message.
-    unsafe {
-        if message == WM_CANCELMODE || (WM_MOUSEMOVE..=WM_MOUSEHWHEEL).contains(&message) {
-            let held = [1, 2].map(|key| GetKeyState(key) < 0);
-            let line = format!(
-                "{message:#x} {:#x} {x},{y} {}{}",
-                wparam as u32, held[0] as u8, held[1] as u8
-            );
-            SEEN.lock().unwrap().push(line);
-        }
-        match message {
-            0x201 | 0x204 => drop(SetCapture(window)),
-            0x202 | 0x205 => drop(ReleaseCapture()),
-            _ => {}
-        }
-        DefWindowProcW(window, message, wparam, lparam)
-    }
-}
-
-/// A small window that is never activated, with a control or without, or one
-/// off the screen that comes to the front. It answers `seen` with everything
-/// it got since the last time, and `capture` with who holds its mouse.
-fn play(title: &str, role: &str) {
-    let class = w!("VayunTestTarget");
-    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-    // SAFETY: static names, a title that ends with a zero and outlives the
-    // calls, a static procedure with the required signature.
-    let window = unsafe {
-        let instance = GetModuleHandleW(std::ptr::null());
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(record),
-            hInstance: instance,
-            lpszClassName: class,
-            ..Default::default()
-        });
-        let make = |extended, style, area: [i32; 4], parent| {
-            let [x, y, width, height] = area;
-            let menu = null_mut();
-            CreateWindowExW(
-                extended,
-                class,
-                title.as_ptr(),
-                style,
-                x,
-                y,
-                width,
-                height,
-                parent,
-                menu,
-                instance,
-                std::ptr::null(),
-            )
-        };
-        let (extended, area) = match role {
-            "front" => (0, [-4000, -4000, 120, 80]),
-            _ => (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, [40, 60, 120, 80]),
-        };
-        let window = make(extended, WS_POPUP, area, null_mut());
-        if role == "child" {
-            make(0, WS_CHILD | WS_VISIBLE, [10, 10, 100, 60], window);
-        }
-        if role == "front" {
-            ShowWindow(window, SW_SHOW);
-            SetForegroundWindow(window);
-        } else {
-            ShowWindow(window, SW_SHOWNOACTIVATE);
-        }
-        window
-    };
-    let (lines, commands) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(std::io::stdin()).lines().map_while(std::io::Result::ok) {
-            if lines.send(line).is_err() {
-                return;
-            }
-        }
-    });
-    println!("{}", window.addr());
-    loop {
-        match commands.recv_timeout(Duration::from_millis(2)) {
-            Ok(line) if line == "seen" => println!("{}", std::mem::take(&mut *SEEN.lock().unwrap()).join(";")),
-            // SAFETY: no arguments.
-            Ok(_) => println!("{}", unsafe { GetCapture() }.addr()),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-        }
-        let mut message = MSG::default();
-        // SAFETY: a valid, exclusive buffer, filled before it is dispatched.
-        unsafe {
-            while PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                DispatchMessageW(&message);
-            }
-        }
-    }
-}
-
-struct Program {
-    child: Child,
-    answers: BufReader<ChildStdout>,
-    hwnd: Hwnd,
-    title: String,
-}
-
-impl Program {
-    fn start(role: &str) -> Self {
-        let title = wire::token("target").unwrap();
-        let mut process = Command::new(std::env::current_exe().unwrap())
-            .args([TARGET, &title, role])
-            .creation_flags(0x0800_0000)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let answers = BufReader::new(process.stdout.take().unwrap());
-        let mut program = Self {
-            child: process,
-            answers,
-            hwnd: Hwnd(0),
-            title,
-        };
-        program.hwnd = Hwnd(program.answer().parse().unwrap());
-        program
-    }
-
-    fn answer(&mut self) -> String {
-        let mut line = String::new();
-        self.answers.read_line(&mut line).unwrap();
-        line.trim().to_owned()
-    }
-
-    fn ask(&mut self, what: &str) -> String {
-        writeln!(self.child.stdin.as_mut().unwrap(), "{what}").unwrap();
-        self.answer()
-    }
-
-    /// Without moves that the test's own display may add.
-    fn seen(&mut self) -> Vec<String> {
-        self.ask("seen")
-            .split(';')
-            .filter(|line| !line.is_empty() && !line.starts_with("0x200 0x0 "))
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-impl Drop for Program {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
 
 fn request(time: Duration) -> (Request, Cancel) {
     let cancel = Cancel::default();

@@ -41,6 +41,11 @@ pub(super) fn eyes() -> Eyes {
             surface: place.clone(),
             _apartment: apartment,
         });
+        #[cfg(test)]
+        let source: Box<dyn Source> = Box::new(super::painted::Painted {
+            real: source,
+            surface: place.clone(),
+        });
         Ok(source)
     };
     Eyes {

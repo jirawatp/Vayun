@@ -8,6 +8,7 @@ use crate::desktop_driver::{
     observer::Observer,
     request::{self, Cancel},
     screen,
+    testbed::{wine, Alone, AT, SIZE},
     wire::{token, Code, Dispatch},
     DRIVER,
 };
@@ -15,10 +16,7 @@ use serde_json::json;
 use std::{
     cell::RefCell,
     io::{BufRead, BufReader, Write},
-    os::windows::{
-        io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        process::CommandExt,
-    },
+    os::windows::process::CommandExt,
     process::{ChildStdin, ChildStdout, Command, Stdio},
     ptr::{null, null_mut},
     sync::{
@@ -31,11 +29,7 @@ use std::{
 use windows_sys::{
     core::w,
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM},
-        System::{
-            LibraryLoader::{GetModuleHandleW, GetProcAddress},
-            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
-        },
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         UI::{
             Input::KeyboardAndMouse::SetFocus,
             WindowsAndMessaging::{
@@ -53,14 +47,6 @@ const LONG: Duration = Duration::from_secs(40);
 /// Tells the window to come to the front, and to close.
 const FRONT: u32 = WM_APP;
 const CLOSE: u32 = WM_APP + 1;
-const AT: [i32; 2] = [200, 160];
-const SIZE: [i32; 2] = [400, 300];
-
-fn wine() -> bool {
-    // SAFETY: two fixed names. The library is always loaded and the function
-    // is only looked for, never called.
-    unsafe { GetProcAddress(GetModuleHandleW(w!("ntdll.dll")), c"wine_get_version".as_ptr().cast()).is_some() }
-}
 
 thread_local! {
     static SEEN: RefCell<Option<Sender<String>>> = const { RefCell::new(None) };
@@ -185,32 +171,6 @@ impl Drop for Pane {
     }
 }
 
-/// Only one run of this test at a time may use the display. The next one would
-/// open its window over ours and get our keys.
-struct Alone(OwnedHandle);
-
-impl Alone {
-    fn wait() -> Self {
-        // SAFETY: a fixed name. The new handle is owned here.
-        let mutex = unsafe { OwnedHandle::from_raw_handle(CreateMutexW(null(), 0, w!("Local\\VayunInputTest"))) };
-        // SAFETY: an owned handle.
-        let waited = unsafe { WaitForSingleObject(mutex.as_raw_handle(), 180_000) };
-        // A run that failed leaves the mutex abandoned, which is free too.
-        assert!(
-            matches!(waited, WAIT_OBJECT_0 | WAIT_ABANDONED),
-            "another run did not end"
-        );
-        Self(mutex)
-    }
-}
-
-impl Drop for Alone {
-    fn drop(&mut self) {
-        // SAFETY: an owned handle, held by this thread since `wait`.
-        unsafe { ReleaseMutex(self.0.as_raw_handle()) };
-    }
-}
-
 struct Desk {
     pane: Pane,
     cx: Context,
@@ -244,7 +204,7 @@ impl Desk {
             surface: name("surface"),
             capture: None,
         };
-        // The capture part is not there yet, so describe the picture here.
+        // Wine gives no pictures, so describe one of the whole window here.
         let [x, y] = AT;
         let [width, height] = SIZE;
         let area = screen::Rect {

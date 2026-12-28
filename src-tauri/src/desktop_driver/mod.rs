@@ -47,6 +47,8 @@ mod screen;
 mod serve;
 mod session;
 pub(crate) mod stream;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(crate) mod testbed;
 mod wire;
 
 #[cfg(all(windows, feature = "native-runtime"))]

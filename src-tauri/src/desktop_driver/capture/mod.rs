@@ -11,6 +11,8 @@
 //! session stays usable. Everything that casts doubt on the window itself, a
 //! stop and a graphics driver that hangs are errors, which end the session.
 mod image;
+#[cfg(all(test, windows, feature = "native-runtime"))]
+mod painted;
 pub(crate) mod registry;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(crate) mod win32;
