@@ -233,14 +233,18 @@ impl Helper {
 struct Joined<'a> {
     helper: &'a Helper,
     queue: &'a dyn Queue,
-    /// Our bit is set.
+    /// Our bit is set and still wanted.
     bit: bool,
+    /// Our bit was set, and nothing confirmed yet that it is cleared.
+    owed: bool,
     left: bool,
 }
 
 impl Joined<'_> {
     fn release(&mut self) -> bool {
-        !std::mem::take(&mut self.bit) || self.helper.clear(self.queue, true)
+        self.bit = false;
+        self.owed = self.owed && !self.helper.clear(self.queue, true);
+        !self.owed
     }
 
     fn leave(&mut self) -> bool {
@@ -279,31 +283,40 @@ enum Answer {
     Ended(bool),
 }
 
-fn join<'a>(helper: &'a Helper, queue: &'a dyn Queue, capture: bool) -> Option<Joined<'a>> {
+/// `Err`: not joined. `false` if it was, and nothing confirmed that it left.
+fn join<'a>(helper: &'a Helper, queue: &'a dyn Queue, capture: bool) -> std::result::Result<Joined<'a>, bool> {
     queue.open();
     quiet(&*helper.win);
     if !helper.inactive(capture) || !queue.attach(helper.loan.thread, true) {
-        return None;
+        return Err(true);
     }
-    let joined = Joined {
+    let mut joined = Joined {
         helper,
         queue,
         bit: false,
+        owed: false,
         left: false,
     };
     // Joining takes time. The person may have come here meanwhile.
-    helper.may_join(capture).then_some(joined)
+    match helper.may_join(capture) {
+        true => Ok(joined),
+        false => Err(joined.leave()),
+    }
 }
 
 fn work(helper: &Helper, queue: &dyn Queue, orders: &Receiver<Order>, answers: &Sender<Answer>) {
-    let Some(mut joined) = join(helper, queue, false) else {
-        let _ = answers.send(Answer::Ready(false));
-        let _ = answers.send(Answer::Ended(true));
-        return;
+    let mut joined = match join(helper, queue, false) {
+        Ok(joined) => joined,
+        Err(left) => {
+            let _ = answers.send(Answer::Ready(false));
+            let _ = answers.send(Answer::Ended(left));
+            return;
+        }
     };
     let applied = match helper.loan.button {
         Some(_) => {
             joined.bit = helper.press(queue);
+            joined.owed = joined.bit;
             joined.bit
         }
         None => {
@@ -477,9 +490,12 @@ pub(super) fn uncapture(win: Arc<dyn Win32>, open: OpenQueue, loan: Loan, limit:
         .name("driver-queue".into())
         .spawn(move || {
             let queue = open();
-            let Some(mut joined) = join(&helper, &*queue, true) else {
-                let _ = done.send(true);
-                return;
+            let mut joined = match join(&helper, &*queue, true) {
+                Ok(joined) => joined,
+                Err(left) => {
+                    let _ = done.send(left);
+                    return;
+                }
             };
             let (win, window) = (&*helper.win, helper.loan.window);
             let theirs = win.root(window).is_none_or(|root| pressed_on(win, root));
@@ -513,6 +529,10 @@ mod tests {
         /// Runs when the queue is joined.
         joined: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         refuses: bool,
+        /// Windows does not confirm that the queue was left.
+        stays: bool,
+        /// So many changes of the table fail, after the first one.
+        stuck: Mutex<u32>,
     }
 
     impl Linked {
@@ -524,6 +544,8 @@ mod tests {
                 copied: [0; 256],
                 joined: Mutex::default(),
                 refuses: false,
+                stays: false,
+                stuck: Mutex::default(),
             })
         }
 
@@ -552,12 +574,21 @@ mod tests {
                     run();
                 }
             }
-            !self.0.refuses || !on
+            if on {
+                !self.0.refuses
+            } else {
+                !self.0.stays
+            }
         }
         fn table(&self) -> Option<Table> {
             Some(*self.0.table.lock().unwrap())
         }
         fn set(&self, table: &Table) -> bool {
+            let mut stuck = self.0.stuck.lock().unwrap();
+            if self.0.bit(1) && *stuck > 0 {
+                *stuck -= 1;
+                return false;
+            }
             *self.0.table.lock().unwrap() = *table;
             true
         }
@@ -680,6 +711,46 @@ mod tests {
         Arc::get_mut(&mut refusing).unwrap().refuses = true;
         assert!(take(&desk(), &refusing, None).unwrap().is_none());
         assert_eq!(refusing.log(), ["join"]);
+    }
+
+    #[test]
+    fn a_queue_that_was_not_left_is_never_called_left() {
+        // Joined, but then the window is in front: nothing was lent.
+        for button in [Some(Button::Left), None] {
+            let (fake, mut queue) = (desk(), Linked::new());
+            Arc::get_mut(&mut queue).unwrap().stays = true;
+            let other = fake.clone();
+            *queue.joined.lock().unwrap() = Some(Box::new(move || other.state().front = Some(APP)));
+            let failure = take(&fake, &queue, button).err().unwrap();
+            assert_eq!(failure.code, Code::ExecutionUnknown);
+            assert_eq!(queue.log(), ["join", "leave"]);
+        }
+        // The same for the thread that takes a capture away.
+        let (fake, mut queue) = (desk(), Linked::new());
+        Arc::get_mut(&mut queue).unwrap().stays = true;
+        let other = fake.clone();
+        *queue.joined.lock().unwrap() = Some(Box::new(move || other.state().front = Some(APP)));
+        let hand = Hand(queue.clone());
+        let open: OpenQueue = Box::new(move || Box::new(hand));
+        let failure = uncapture(Arc::new(fake), open, loan(None), ms(2000)).unwrap_err();
+        assert_eq!(failure.code, Code::ExecutionUnknown);
+    }
+
+    #[test]
+    fn a_bit_that_could_not_be_cleared_is_tried_again_and_not_forgotten() {
+        for (failures, first, second, end) in [(1, false, true, true), (9, false, false, false)] {
+            let (fake, queue) = (desk(), Linked::new());
+            let mut lent = take(&fake, &queue, Some(Button::Left)).unwrap().unwrap();
+            *queue.stuck.lock().unwrap() = failures;
+            assert_eq!(lent.release(None).is_ok(), first);
+            assert!(queue.bit(1));
+            // It is given back, so nothing may show it again.
+            let (request, _) = fake.clock.request(ms(1000));
+            assert!(lent.confirm(&request).is_err());
+            assert_eq!(lent.release(None).is_ok(), second);
+            assert_eq!(lent.end(), end);
+            assert_eq!(queue.bit(1), !end);
+        }
     }
 
     #[test]

@@ -912,11 +912,38 @@ fn a_queue_that_cannot_be_shared_still_gets_the_messages() {
     bench.fake.state().lending = Lending::Refused;
     let reply = bench.click("left", 1).unwrap();
     assert_eq!(reply["dispatch"], "dispatched");
-    // But a thread of ours that is stuck there ends everything.
-    let mut bench = Bench::new().with_child().capturing();
-    bench.fake.state().lending = Lending::Stuck;
-    assert_eq!(code(bench.click("left", 1)), Code::ExecutionUnknown);
+}
+
+/// A thread of ours that may still share the window's queue ends everything:
+/// only a new process is certainly out of it.
+#[test]
+fn a_queue_that_was_not_left_is_reported_and_ends_the_driver() {
+    let click: fn(&mut Bench) -> Result<Value> = |bench| bench.click("left", 1);
+    let scroll: fn(&mut Bench) -> Result<Value> = |bench| {
+        bench.fake.state().keys.insert(0x11);
+        bench.scroll("up", 2.0)
+    };
+    for gesture in [click, scroll] {
+        let mut bench = Bench::new().with_child().capturing();
+        bench.fake.state().lending = Lending::Stuck;
+        let reply = gesture(&mut bench).unwrap();
+        assert!(messages(&bench).is_empty());
+        assert_eq!(reply["dispatch"], "notDispatched");
+        assert_eq!(reply["errorCode"], "execution_unknown");
+        assert_eq!(reply["cleanup"], "failed");
+        assert!(bench.retired());
+    }
+    // The same if the window became busy meanwhile, so that nothing is sent.
+    let mut bench = Bench::new().with_child();
+    bench.fake.later(Duration::ZERO, |fake| {
+        fake.gui(THREAD, |gui| gui.busy = true);
+        fake.state().lending = Lending::Stuck;
+    });
+    let reply = scroll(&mut bench).unwrap();
     assert!(messages(&bench).is_empty());
+    assert_eq!(bench.fake.log(), ["borrow None", "leave"]);
+    assert_eq!(reply["cleanup"], "failed");
+    assert!(bench.retired());
 }
 
 #[test]
@@ -949,6 +976,12 @@ fn a_panic_in_the_middle_of_a_press_still_cancels_it() {
     assert!(after.iter().any(|line| line == "give back"), "{after:?}");
     assert!(after.iter().any(|line| line.starts_with("send cancel 41")), "{after:?}");
     assert!(after.iter().any(|line| line == "uncover"), "{after:?}");
+    // What the loop around the session does next. Nobody saw how the cancel
+    // went, so it is not called complete.
+    bench.session.abandon();
+    let end = bench.call(Method::Finish, &json!({"operation": operation}), 1000).0;
+    assert_eq!(end.unwrap()["cleanup"], "failed");
+    assert!(bench.retired());
 }
 
 #[test]

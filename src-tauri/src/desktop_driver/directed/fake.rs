@@ -7,14 +7,14 @@ use super::{
 };
 use crate::desktop_driver::{
     directory::{events::Registry, identity::Window, system::Hwnd},
-    request::{fake::Manual, Request},
+    request::{fake::Manual, Clock, Request},
     screen::Rect,
     wire::{Code, Failure, Result},
 };
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone)]
@@ -81,11 +81,13 @@ pub(super) struct Call {
 }
 
 type App = Box<dyn FnMut(&Fake, &Call) -> Option<usize> + Send>;
+type Later = Vec<(Instant, Box<dyn FnOnce(&Fake) + Send>)>;
 
 #[derive(Clone)]
 pub(super) struct Fake {
     state: Arc<Mutex<State>>,
     app: Arc<Mutex<Option<App>>>,
+    later: Arc<Mutex<Later>>,
     events: Arc<Events>,
     pub(super) clock: Manual,
 }
@@ -130,6 +132,7 @@ impl Fake {
         Self {
             state: Arc::new(Mutex::new(state)),
             app: Arc::default(),
+            later: Arc::default(),
             events,
             clock,
         }
@@ -169,6 +172,25 @@ impl Fake {
     /// How the program reacts. `None` is no answer, or a full queue.
     pub(super) fn app(&self, app: impl FnMut(&Fake, &Call) -> Option<usize> + Send + 'static) {
         *self.app.lock().unwrap() = Some(Box::new(app));
+    }
+
+    /// What the program does with a posted message once it gets to it. A sent
+    /// message is answered before.
+    pub(super) fn later(&self, after: Duration, act: impl FnOnce(&Fake) + Send + 'static) {
+        let due = self.clock.now() + after;
+        self.later.lock().unwrap().push((due, Box::new(act)));
+    }
+
+    /// Lets time pass, also for the program.
+    pub(super) fn pass(&self, time: Duration) {
+        self.clock.advance(time);
+        let now = self.clock.now();
+        let all = std::mem::take(&mut *self.later.lock().unwrap());
+        let (due, rest): (Later, Later) = all.into_iter().partition(|(due, _)| *due <= now);
+        self.later.lock().unwrap().extend(rest);
+        for (_, act) in due {
+            act(self);
+        }
     }
 
     /// The program takes or releases the mouse, and Windows reports it.
@@ -430,6 +452,8 @@ impl Win32 for Fake {
         let mut state = self.state();
         state.pauses.push(time);
         state.tick += 1;
+        drop(state);
+        self.pass(time);
     }
 }
 
@@ -511,6 +535,7 @@ impl Helpers for Fake {
     fn borrow(&self, loan: Loan, _: &Arc<Events>, _: Duration) -> Result<Option<Box<dyn Borrowed>>> {
         let lending = self.state().lending;
         self.note(format!("borrow {:?}", loan.button));
+        self.pass(Duration::from_millis(1));
         match lending {
             Lending::Refused => Ok(None),
             Lending::Stuck => Err(Failure::new(Code::ExecutionUnknown, "stuck")),

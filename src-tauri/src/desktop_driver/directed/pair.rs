@@ -368,7 +368,11 @@ impl<'a> Pair<'a> {
         match self.world.helpers.borrow(loan.clone(), &self.world.events, limit) {
             Ok(lent) => self.loan = lent,
             Err(failure) if failure.code == Code::InputUnavailable => {}
-            Err(failure) => return Err(failure),
+            Err(failure) => {
+                // Our helper may still share the window's queue.
+                self.unknown = true;
+                return Err(failure);
+            }
         }
         if self.loan.as_ref().is_some_and(|loan| loan.applied()) {
             let_go(win, &loan, request)?;
@@ -900,7 +904,7 @@ pub(super) fn wheel(
     };
     ready()?;
     // Keys the person holds for another window would turn it into a zoom.
-    let mut loan = None;
+    let (mut loan, mut fit) = (None, Ok(()));
     if win.foreground() != Some(root.hwnd()) && modifiers(win) {
         let quiet = || match win.gui(source.thread) {
             Some(gui) if gui.capture.is_none() && !gui.busy => Ok(()),
@@ -914,17 +918,21 @@ pub(super) fn wheel(
             thread: source.thread,
             button: None,
         };
-        loan = match world
+        match world
             .helpers
             .borrow(plan, &world.events, ms(300).min(request.remaining()))
         {
-            Err(failure) if failure.code != Code::InputUnavailable => return Err(failure),
-            loan => loan.unwrap_or_default(),
-        };
-        ready()?;
-        quiet()?;
+            Ok(lent) => loan = lent,
+            Err(failure) if failure.code == Code::InputUnavailable => {}
+            Err(failure) => {
+                sent.joined = true;
+                return Err(failure);
+            }
+        }
+        // Not returned here: the loan ends below, and how it ended counts.
+        fit = ready().and_then(|()| quiet());
     }
-    let result = turn_wheel(world, root, source, sent, notch, request, &ready);
+    let result = fit.and_then(|()| turn_wheel(world, root, source, sent, notch, request, &ready));
     sent.joined = loan.is_some_and(|mut loan| !(loan.release(None).is_ok() & loan.end()));
     result
 }

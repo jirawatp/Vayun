@@ -120,6 +120,9 @@ struct Gesture {
     owner: Arc<Owner>,
     impact: Option<Impact>,
     clean: bool,
+    /// Still set after a panic: a press was cancelled then too, but nobody
+    /// can say how that went.
+    running: bool,
 }
 
 /// Prepares one approved gesture. Nothing is sent here or in `inspect`.
@@ -162,6 +165,7 @@ pub(super) fn begin(
         owner,
         impact: Some(impact),
         clean: true,
+        running: false,
     }))
 }
 
@@ -421,7 +425,9 @@ impl WriteOperation for Gesture {
         let mut impact = self.impact.take().ok_or(TAKEN_OVER)?;
         impact.before(&*self.world.win, &self.world.events, request);
         let mut sent = Sent::default();
+        self.running = true;
         let failure = self.run(request, &mut sent).err();
+        self.running = false;
         if let Some(failure) = failure.filter(|_| sent.accepted == 0 && !sent.uncertain && self.clean) {
             return Err(failure);
         }
@@ -430,6 +436,6 @@ impl WriteOperation for Gesture {
 
     fn finish(self: Box<Self>, _cx: &mut Context) -> bool {
         self.world.events.end();
-        self.clean
+        self.clean && !self.running
     }
 }
