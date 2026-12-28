@@ -1,6 +1,7 @@
 //! Real messages to a window of another process that belongs to these tests.
 //! No real input anywhere: the test program plays the target and says what
-//! it got. Every test asks again while other tests change the desktop.
+//! it got. Two gestures at once would see each other, so they take turns.
+//! Every test asks again while others change the desktop.
 use super::*;
 use crate::desktop_driver::{
     capture::registry::Geometry,
@@ -9,15 +10,11 @@ use crate::desktop_driver::{
     screen,
     serve::Runtime,
     session::{Context, Session},
-    testbed::Program,
+    testbed::{wine, Alone, Program},
     wire::Method,
 };
 use serde_json::{json, Value};
-use std::{
-    rc::Rc,
-    sync::{Mutex, OnceLock},
-    time::Instant,
-};
+use std::{rc::Rc, time::Instant};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
 
 const LONG: Duration = Duration::from_secs(20);
@@ -33,13 +30,6 @@ struct Driver {
     session: Session,
     target: Value,
     root: Window,
-}
-
-/// Two gestures at once would see each other.
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    static ONE: OnceLock<Mutex<()>> = OnceLock::new();
-    let one = ONE.get_or_init(Mutex::default);
-    one.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Driver {
@@ -135,21 +125,20 @@ impl Driver {
         }
     }
 
-    /// Another program in front, if there is none. Some other one is good
-    /// enough and is left alone.
+    /// Another program in front. A person's own is good enough and is left
+    /// alone. In Wine it is one of another test, which can end any moment.
     fn front(&self) -> Option<Program> {
         // SAFETY: no arguments.
         let desktop = Hwnd::from(unsafe { GetDesktopWindow() });
         let front = Live { observer: None }.foreground();
-        front
-            .is_none_or(|front| front == desktop || front == self.root.hwnd())
+        (wine() || front.is_none_or(|front| front == desktop || front == self.root.hwnd()))
             .then(|| Program::start("front"))
     }
 }
 
 #[test]
 fn a_click_reaches_the_window_with_its_button_held() {
-    let _alone = alone();
+    let _alone = Alone::wait();
     let mut program = Program::start("whole");
     let mut driver = Driver::connect(&program);
     let reply = driver.act("click", json!({"button": "left", "count": 1, "x": 20, "y": 30}), None);
@@ -163,7 +152,7 @@ fn a_click_reaches_the_window_with_its_button_held() {
 
 #[test]
 fn a_control_gets_its_own_coordinates_and_the_wheel_those_of_the_screen() {
-    let _alone = alone();
+    let _alone = Alone::wait();
     let mut program = Program::start("child");
     let mut driver = Driver::connect(&program);
     driver.act("click", json!({"button": "right", "count": 1, "x": 20, "y": 30}), None);
@@ -184,7 +173,7 @@ fn a_control_gets_its_own_coordinates_and_the_wheel_those_of_the_screen() {
 
 #[test]
 fn a_drag_runs_under_its_shield_and_a_stop_makes_the_window_drop_it() {
-    let _alone = alone();
+    let _alone = Alone::wait();
     let mut program = Program::start("child");
     let mut driver = Driver::connect(&program);
     let drag = json!({"fromX": 20, "fromY": 30, "toX": 44, "toY": 30});
@@ -224,7 +213,7 @@ fn a_drag_runs_under_its_shield_and_a_stop_makes_the_window_drop_it() {
 
 #[test]
 fn the_shield_lies_directly_over_its_window_and_goes_away() {
-    let _alone = alone();
+    let _alone = Alone::wait();
     let program = Program::start("whole");
     let driver = Driver::connect(&program);
     let root = driver.root.clone();
