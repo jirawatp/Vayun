@@ -147,6 +147,26 @@ class BackgroundDrive(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SystemExit):
             bench.reject_failed_report(result)
 
+    async def test_an_excess_process_that_exits_before_ready_is_still_a_failed_diagnostic(self):
+        # Reproduce the observed 06 sequence without starting a Windows binary.
+        ready = (4, 2, 0)
+        report = await measure(child(True, case=BACKGROUND), True, case=BACKGROUND, pipe_only=True,
+                               spawned=(4, 3, 0), readings=[ready, ready, ready, (4, 1, 0)])
+        self.assertEqual(report["process_check"], "failed")
+        self.assertEqual(report["job_at_ready"], ready)
+        self.assertEqual(report["denied"], 31)
+        self.assertEqual(report["executed"], 0)
+        with self.assertRaises(SystemExit):
+            bench.reject_failed_report(report)
+        for spawned, current in [
+            ((4, 3, 0), (4, 3, 0)), ((3, 3, 0), ready), ((4, 3, 1), ready),
+            ((4, 3, 0), (4, 2, 1)), ((3, 3, 0), (2, 2, 0)), ((4, 1, 0), ready),
+        ]:
+            worker = child(True, case=BACKGROUND)
+            with self.subTest(spawned=spawned, current=current), self.assertRaises(bench.JobMismatch):
+                await measure(worker, True, case=BACKGROUND, pipe_only=True, spawned=spawned, readings=[current])
+            worker.stdin.write.assert_not_called()
+
     async def test_pipe_only_retains_excess_start_diagnosis_but_never_passes_it(self):
         for case in (BACKGROUND, bench.PRIVATE):
             extra = (4, 2, 0)

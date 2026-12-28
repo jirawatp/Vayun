@@ -1,0 +1,31 @@
+{
+  "sha256": "11835cb3ea33f9b4daeb6cf76ea330d72ed47901d6322578678ecb6514241575",
+  "doctor": {
+    "model": "ok",
+    "model_key": "ok",
+    "agent_runtime": "ok",
+    "local_model": "warn",
+    "cloud_voice": "warn"
+  },
+  "files": 17,
+  "bytes": 46214088,
+  "inventory": {
+    "bridge/openskydive_bridge/providers.json": 2551,
+    "bridge/openskydive_bridge/vayun_speech.dll": 686080,
+    "bridge/openskydive_bridge/vayun_vision.dll": 243712,
+    "bridge/screen-stream-win/vayun-screen-stream.exe": 30720,
+    "bridge/windows-driver/backend.json": 631,
+    "bridge/windows-driver/manifest.json": 565,
+    "bridge/windows-driver/os_adapter/windows/.build/computer-use-capture.exe": 29184,
+    "bridge/windows-driver/os_adapter/windows/.build/computer-use-child-session.exe": 22016,
+    "bridge/windows-driver/os_adapter/windows/.build/computer-use-driver.exe": 882688,
+    "bridge/windows-driver/os_adapter/windows/.build/Interop.NativeUIA.dll": 147456,
+    "bridge/windows-speech/lib/onnxruntime.dll": 17799168,
+    "bridge/windows-speech/lib/sherpa-onnx-c-api.dll": 5864960,
+    "LICENSE": 11560,
+    "NOTICE": 935,
+    "THIRD_PARTY_LICENSES.txt": 2616918,
+    "vayun-mcp.exe": 2975744,
+    "vayun.exe": 14899200
+  }
+}

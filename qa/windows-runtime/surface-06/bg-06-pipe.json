@@ -1,0 +1,41 @@
+{
+  "variant": "rust",
+  "process_create_ms": 26092.2996,
+  "pipe_only": true,
+  "job_at_spawn": [
+    4,
+    3,
+    0
+  ],
+  "notifications": {
+    "harness_started": 1,
+    "worker_started": 1,
+    "worker_exit": 1,
+    "other_started": 2,
+    "other_exit": 2,
+    "other_abnormal": 0,
+    "other_paired": 2,
+    "active_limit": 0,
+    "other_started_before_worker": 0,
+    "other_exit_before_worker": 0,
+    "other_started_after_worker": 2,
+    "other_exit_after_worker": 2
+  },
+  "trace": "background_drive_global_click",
+  "process_check": "failed",
+  "aborted_at": "ready",
+  "unexpected_launches": {
+    "ready": {
+      "total": 4,
+      "active": 2,
+      "terminated": 0,
+      "console": 0,
+      "finished": 0
+    }
+  },
+  "job_after_stop": [
+    4,
+    1,
+    0
+  ]
+}

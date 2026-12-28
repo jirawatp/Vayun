@@ -325,7 +325,15 @@ class WorkerAudit:
             # A detached host has exactly the runner and worker. Preserve
             # excess lifetime counts for diagnostics only if already stable.
             total, active, terminated = current
-            if total < 2 or active != 2 or terminated or (spawned is not None and spawned != current):
+            # There can be one additional active process under the three
+            # process limit at spawn. It must be gone before any work. A
+            # falling active count with the same excess lifetime total is
+            # a failed diagnostic, just like an exit just before spawn was
+            # sampled. A new launch, termination or surviving extra aborts.
+            exited_before_ready = self.diagnose and total > 2 and spawned == (total, 3, 0)
+            if total < 2 or active != 2 or terminated:
+                raise JobMismatch(*current, 0, 0)
+            if spawned is not None and spawned != current and not exited_before_ready:
                 raise JobMismatch(*current, 0, 0)
             self.ready_total = total
         return current
