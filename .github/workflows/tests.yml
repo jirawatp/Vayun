@@ -118,6 +118,10 @@ jobs:
         working-directory: src-tauri
       - run: cargo clippy --quiet -- -D warnings
         working-directory: src-tauri
+      # What the native Windows app decides and says without a window or a device.
+      - run: cargo test --locked --quiet --manifest-path native/voice-session/Cargo.toml
+      - run: cargo test --locked --quiet --manifest-path native/realtime/Cargo.toml
+      - run: cargo test --locked --quiet --manifest-path native/speech/Cargo.toml
       # The licence generator's tests build tiny fake crates with cargo, so they run in this job.
       - run: python3 -m unittest discover -s scripts/tests
 

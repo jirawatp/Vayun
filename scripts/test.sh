@@ -12,6 +12,11 @@ npx vitest run
 cd "$ROOT/src-tauri"
 cargo test --lib --test mcp_mode --test update --test doctor --quiet
 cargo clippy --quiet -- -D warnings
+# What the native Windows app decides and says without a window or a device.
+cd "$ROOT/native"
+cargo test --locked --quiet --manifest-path voice-session/Cargo.toml
+cargo test --locked --quiet --manifest-path realtime/Cargo.toml
+cargo test --locked --quiet --manifest-path speech/Cargo.toml
 cd "$ROOT/bridge"
 .venv/bin/python -m pytest -q
 # The bridge's Python: the system's may be too old for the bridge code these tests import.

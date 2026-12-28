@@ -29,7 +29,7 @@ mcp-launcher = []
 # Windows build that runs foreground MCP Drive inside the app.
 native-drive = []
 # Isolated Windows candidate. Keep the normal installer until all routes qualify.
-native-runtime = ["native-drive", "dep:vayun-realtime", "windows-sys/Win32_Networking_WinHttp"]
+native-runtime = ["native-drive", "dep:vayun-realtime", "dep:vayun-speech", "dep:vayun-voice-session", "windows-sys/Win32_Networking_WinHttp", "windows-sys/Win32_System_Power", "windows-sys/Win32_System_StationsAndDesktops"]
 # Optional unit-test partitions for low-memory Windows builders. Run both.
 # Neither feature alone affects production. With neither or both set, run all tests.
 qa-agent = []
@@ -45,6 +45,8 @@ tauri-build = { version = "2", features = [] }
 png = "=0.18.1"
 vayun-vision = { path = "../native/vision" }
 vayun-realtime = { path = "../native/realtime", optional = true }
+vayun-speech = { path = "../native/speech", optional = true }
+vayun-voice-session = { path = "../native/voice-session", optional = true }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 auto-launch = "0.6"

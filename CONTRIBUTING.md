@@ -84,7 +84,7 @@ pass or be skipped before a pull request can merge:
 | CI job | What it runs | One file at a time |
 | --- | --- | --- |
 | `overlay` | `npx tsc --noEmit`, `npx vitest run` | `npx vitest run tests/voice.test.ts` |
-| `core` | `cargo test` and `cargo clippy -- -D warnings` in `src-tauri`, and the build scripts' tests in `scripts/tests` | `cargo test --lib keys` in `src-tauri` |
+| `core` | `cargo test` and `cargo clippy -- -D warnings` in `src-tauri`, `cargo test` in `native/voice-session`, `native/realtime` and `native/speech`, and the build scripts' tests in `scripts/tests` | `cargo test --lib keys` in `src-tauri` |
 | `bridge` | `pytest` in `bridge` | `bridge/.venv/bin/python -m pytest bridge/tests/test_gate.py -q` |
 | `demo-replay` | Five recorded jiuwen demos on Linux Xvfb for code changes, with no paid calls | `bridge/.venv/bin/python qa/demo/selftest_cassette.py` ([Linux replay](qa/demo/README.md#replay-on-linux-x11)) |
 | `actionlint` | the workflow files in `.github/workflows` | CI only |
