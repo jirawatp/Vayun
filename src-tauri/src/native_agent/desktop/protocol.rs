@@ -7,8 +7,10 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub(super) const STALE: &str = "The observed foreground window is no longer valid. Read it again.";
-const TITLE: &str = "Window title lookup did not identify one unique, visible native window.";
-const CATALOGUE: &str = "The window catalogue could not confirm the same foreground window.";
+pub(super) const TITLE: &str = "Window title lookup did not identify one unique, visible native window.";
+pub(super) const OTHER_APP: &str = "The requested app name did not match the foreground process or its display name.";
+pub(super) const NO_CAPTION: &str = "The app catalogue contained no matching window caption.";
+pub(super) const CATALOGUE: &str = "The window catalogue could not confirm the same foreground window.";
 const COORDINATES: &str = "The window image has an invalid physical coordinate mapping.";
 const PNG: &str = "The window capture did not return a valid, bounded PNG.";
 pub(super) const UNSUPPORTED: &str =
@@ -306,16 +308,14 @@ pub(super) fn binding(
         s.eq_ignore_ascii_case(process) || app["displayName"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(s))
     };
     if requested.is_some_and(|s| !name(s)) {
-        return Err("The requested app name did not match the foreground process or its display name.");
+        return Err(OTHER_APP);
     }
     let mut matching = catalogue["windows"]
         .as_array()
         .ok_or(INVALID)?
         .iter()
         .filter(|row| row["window"]["title"] == title);
-    let row = matching
-        .next()
-        .ok_or("The app catalogue contained no matching window caption.")?;
+    let row = matching.next().ok_or(NO_CAPTION)?;
     let w = &row["window"];
     if matching.next().is_some()
         || row["appIsForeground"] != true

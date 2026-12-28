@@ -780,6 +780,21 @@ and loses its timer on interruption. The
 [synthetic comparison](../qa/windows-runtime/bar-plan.md) describes
 the additional prompts and the limits of these measurements.
 
+### First look and a restarted app
+
+The native task planners of the Windows build port `first_look.py` and part of `restart.py`.
+A [matcher](../src-tauri/src/native_agent/planner/first_look.rs) compares the request with the display
+names of running apps, from a short-lived driver session without input that has 5 seconds.
+One named app gives a proposed read before the first model request, through the ordinary approval. It counts
+as one of the task's 40 turns, and as the one read of a Guide. The driver reports other names of an app and its number
+of windows too, but this list has display names only. So a second name of an app is not matched, and an app
+without a window can be proposed. The read then fails as a model's own would. When the local
+[search of a window](#local-visual-act-on-windows) is offered, that comes first and there is no first look.
+
+A native read looks the app up again each time, so a restarted app needs no refresh. A read that finds
+its window gone, after an earlier read worked, tells the model so and lets it ask again.
+Private, Background and Guide tasks end there, as they did.
+
 ### Response language on the Windows bar
 
 Both local experiments accept Automatic or a language selected in Settings.

@@ -3,6 +3,68 @@
 //! matcher looks up a window, title, alias or process.
 
 use super::super::private_drive;
+#[cfg(all(windows, feature = "native-runtime"))]
+use {regex::Regex, std::sync::LazyLock};
+
+/// Every place where the request has the name as it is written, with no Latin letter or digit right next to it.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn places<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
+    text.match_indices(name).filter_map(move |(at, _)| {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        (edge(before.chars().next_back()) && edge(after.chars().next())).then_some((before, after))
+    })
+}
+
+/// A Latin name that starts a sentence counts only when no lower-case word follows. "Numbers in column B look
+/// wrong" is about numbers. "Numbers: add a row" names the app.
+#[cfg(all(windows, feature = "native-runtime"))]
+fn names(request: &str, name: &str) -> bool {
+    static STARTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:^|[.!?。！？:：]\s*|\n\s*(?:[-*•]\s+)?)["“‘'(（「]?$"#).expect("the start of a sentence")
+    });
+    static GOES_ON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+(?:[a-z0-9]|I\b)").expect("a word"));
+    let latin = name.starts_with(|c: char| c.is_ascii_alphabetic());
+    places(request, name).any(|(before, after)| !(latin && STARTS.is_match(before) && GOES_ON.is_match(after)))
+}
+
+/// The starts of a name that end with a word: "Google" and "Google Chrome" for "Google Chrome for Testing".
+#[cfg(all(windows, feature = "native-runtime"))]
+fn beginnings(name: &str) -> Vec<&str> {
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+|[^\sA-Za-z0-9]+").expect("a run of letters"));
+    let mut starts: Vec<_> = WORD.find_iter(name).map(|word| name[..word.end()].trim_end()).collect();
+    starts.pop();
+    starts
+}
+
+/// The one running app that the request names, by the rules of first_look.py. The list stays on this PC.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn named<'a>(request: &str, running: &'a [String]) -> Option<&'a str> {
+    let apps: Vec<&str> = running
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            private_drive::valid_name(name)
+                && super::line(name, 256)
+                && !name.to_lowercase().starts_with("vayun")
+                && !name.starts_with("วายุน")
+        })
+        .collect();
+    let whole: Vec<&str> = apps.iter().copied().filter(|name| names(request, name)).collect();
+    // "Google Chrome for Testing" also names "Google Chrome". The longest name is the one it means.
+    let mut meant = whole.iter().copied().filter(|name| {
+        !whole
+            .iter()
+            .any(|longer| longer != name && places(longer, name).next().is_some())
+    });
+    let mut started = apps
+        .iter()
+        .copied()
+        .filter(|name| whole.is_empty() && beginnings(name).iter().any(|start| names(request, start)));
+    let found = if whole.is_empty() { started.next() } else { meant.next() };
+    found.filter(|_| meant.next().is_none() && started.next().is_none())
+}
 
 fn ambiguous(text: &str) -> bool {
     text.chars().any(|c| {
@@ -221,6 +283,59 @@ pub(in crate::native_agent) fn current_window(goal: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::matches;
+
+    // The same cases as bridge/tests/test_first_look.py.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn only_the_one_running_app_that_a_request_names_is_found() {
+        let named = |apps: &[&str], request: &str| {
+            let apps: Vec<String> = apps.iter().map(|name| (*name).into()).collect();
+            super::named(request, &apps).map(str::to_owned)
+        };
+        let desk = ["Calculator", "Google Chrome", "Notes"];
+        let chrome = ["Google Chrome", "Google Chrome for Testing"];
+        let mixed = ["Google Chrome for Testing", "Safari浏览器", "计算器", "Microsoft Word"];
+        let office = ["Microsoft Word", "Microsoft Edge"];
+        for (apps, request, app) in [
+            (&desk[..], "In Notes, add a line", "Notes"),
+            (&desk, "在Notes里加一行", "Notes"),
+            (&desk, "เปิด Notes แล้วสรุป", "Notes"),
+            (&desk, "Notes: add a line", "Notes"),
+            (&desk, "Notes, add a line", "Notes"),
+            (
+                &chrome,
+                "In the form in the Google Chrome for Testing window",
+                "Google Chrome for Testing",
+            ),
+            (&chrome, "In Google Chrome, reload", "Google Chrome"),
+            (
+                &mixed,
+                "In the form in the Google Chrome window, type Ada",
+                "Google Chrome for Testing",
+            ),
+            (&mixed, "用 Safari 打开 example.com", "Safari浏览器"),
+            (&office, "In Microsoft Word, add a line", "Microsoft Word"),
+        ] {
+            assert_eq!(named(apps, request).as_deref(), Some(app), "{request}");
+        }
+        for (apps, request) in [
+            (&desk[..], "Open the notebook"),
+            (&desk, "Write my notes in the mail"),
+            (&desk, "Copy from Notes into Calculator"),
+            (&desk, "Notes I took yesterday are wrong"),
+            (&desk, "Fix the list.\n- Notes on the left are wrong"),
+            (&desk, "Open SubNotes"),
+            (&desk, "Reply in Mail"),
+            (&mixed, "Open Chrome"),
+            (&mixed, "Testing the form"),
+            (&office, "In Microsoft, open the file"),
+            (&["Vayun", "Vayun Duplex", "วายุน"], "show Vayun, Vayun Duplex and วายุน"),
+            (&["Bad\nname", "", " "], "Read Bad\nname in the window"),
+            (&[], "In Notes, add a line"),
+        ] {
+            assert_eq!(named(apps, request), None, "{request}");
+        }
+    }
 
     #[cfg(all(windows, feature = "native-runtime"))]
     #[test]

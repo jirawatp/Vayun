@@ -48,6 +48,7 @@ use windows_sys::Win32::{
     },
 };
 
+pub(super) const CHANGED: &str = "Foreground window identity, focus or geometry changed during the operation.";
 const BUSY: &str = "Manual input detected or input state unavailable. Read the foreground window again.";
 const OBSCURED: &str = "Show one unobscured foreground window before reading it.";
 const ACCESS: &str = "Input cannot verify the target's Windows integrity level or the target is elevated.";
@@ -306,7 +307,7 @@ impl Foreground {
 
     pub(super) fn check(&self) -> Result<()> {
         if &Self::get()? != self {
-            return Err("Foreground window identity, focus or geometry changed during the operation.");
+            return Err(CHANGED);
         }
         Ok(())
     }

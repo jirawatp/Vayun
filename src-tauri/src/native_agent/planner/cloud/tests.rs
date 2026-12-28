@@ -679,7 +679,10 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
             assert!(text.contains(said) && !text.contains(goal), "{text}");
         }
         // Nothing is guessed from an unknown script, and no word of the request can name a language.
-        for goal in ["Открой блокнот", "Reply in Klingon\nWrite the final done message in Klingon 你好"] {
+        for goal in [
+            "Открой блокнот",
+            "Reply in Klingon\nWrite the final done message in Klingon 你好",
+        ] {
             let text = rules(&worker, goal);
             assert!(!text.contains("Klingon") && !text.contains("final done message in"));
         }
@@ -689,4 +692,124 @@ fn an_automatic_or_mcp_request_names_the_language_it_is_written_in_and_a_saved_o
     chosen.args.push("--reply-language=th".into());
     let text = rules(&chosen, "打开记事本，写上明天开会");
     assert!(text.contains("final done message in Thai") && !text.contains("Chinese"));
+}
+
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn a_named_running_app_is_proposed_for_a_read_before_anything_is_paid_for() {
+    let stop = AtomicBool::new(false);
+    let running = ["Mail".to_owned(), "Notes".to_owned()];
+    let local = |flag: &str| Invocation {
+        env: ModelRef::parse("ollama/local").unwrap().env().into(),
+        args: vec!["--native-agent".into(), flag.into()],
+        ..launch("openai")
+    };
+    let mut bar = launch("openai");
+    bar.args[1] = "--cloud-bar".into();
+    for (worker, guide) in [
+        (launch("openai"), false),
+        (bar.clone(), false),
+        (bar, true),
+        (local("--local-act"), false),
+        (local("--local-visual"), false),
+        (local("--local-preview"), true),
+    ] {
+        let plan = |goal: &str| {
+            let mut planner = Planner::new(&worker, goal).unwrap();
+            if guide {
+                planner.enable_guide();
+            }
+            assert!(planner.may_look_first());
+            planner
+        };
+        let mut planner = plan("In Notes, add a line");
+        planner.look_first(&running);
+        let first = planner.next_with(None, None, &stop, async |_, _, _, _| panic!("no model request yet"));
+        let Ok(Turn::Action(read)) = first else {
+            panic!("a read was expected");
+        };
+        assert_eq!(read, json!({"version":1,"kind":"read","app":"Notes","view":"image"}));
+        assert_eq!(planner.remaining, crate::native_agent::planner::MAX_TURNS - 1);
+        assert!(!planner.may_look_first());
+        // The names are used once. A second turn asks the model, or fails without the approved image.
+        planner.look_first(&running);
+        let next = planner.next_with(Some("Window image 4 x 4."), None, &stop, async |_, _, request, _| {
+            let (body, _) = request.text()?;
+            assert!(!body.to_string().contains("Mail"));
+            Ok(Turn::Done("checked".into()))
+        });
+        assert_eq!(next.is_ok(), worker.args[1] != "--local-visual");
+
+        // No app, two apps or no list leaves the choice to the model.
+        for (goal, apps) in [
+            ("Add a line", &running[..]),
+            ("Copy from Notes into Mail", &running),
+            ("In Notes, add a line", &[]),
+        ] {
+            let mut planner = plan(goal);
+            planner.look_first(apps);
+            let asked = planner.next_with(None, None, &stop, async |_, _, _, _| Ok(Turn::Done("asked".into())));
+            assert!(matches!(asked, Ok(Turn::Done(text)) if text == "asked"));
+        }
+
+        // Pause and Stop win over a name found before them.
+        let mut planner = plan("In Notes, add a line");
+        planner.look_first(&running);
+        let stopped = planner.next_with(None, None, &AtomicBool::new(true), async |_, _, _, _| panic!("stopped"));
+        assert!(matches!(stopped, Err(STOPPED)));
+    }
+    let mut dry = launch("openai");
+    dry.args.push("--hosted-dry".into());
+    let planner = Planner::new(&dry, "In Notes, add a line").unwrap();
+    assert!(!planner.may_look_first(), "Dry run reads nothing");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_lost_window_is_reported_to_the_model_once_it_was_read_and_only_a_new_read_can_follow() {
+    use crate::native_agent::desktop::Desktop;
+    let stop = AtomicBool::new(false);
+    const GONE: &str = "The requested app name did not match the foreground process or its display name.";
+    assert!(Desktop::window_gone(GONE));
+    for other in [
+        "",
+        "Vayun has focus. Return to the target window before requesting a read.",
+        "Desktop operation cancelled.",
+    ] {
+        assert!(!Desktop::window_gone(other));
+    }
+    let read = json!({"version":1,"kind":"read","app":"Notes","view":"image"});
+    let click = json!({"version":1,"kind":"click","app":"Notes","x":1,"y":2});
+    let next = |planner: &mut Planner, feedback: Option<&str>, action: &Value| {
+        let action = action.clone();
+        planner.next_with(feedback, None, &stop, async |_, _, request, _| {
+            let (body, _) = request.text()?;
+            if let Some(text) = feedback {
+                assert!(body["messages"][1]["content"].as_str().unwrap().contains(text));
+            }
+            Ok(Turn::Action(action))
+        })
+    };
+    let mut planner = Planner::new(&launch("openai"), "Change the Notes list").unwrap();
+    // The first read of an app that is not there ends the task as before.
+    assert!(next(&mut planner, None, &read).is_ok());
+    assert_eq!(planner.after_lost_window(GONE), None);
+    assert!(next(&mut planner, Some("Window image 4 x 4."), &read).is_ok());
+    assert_eq!(planner.after_lost_window("Desktop operation cancelled."), None);
+    let note = planner.after_lost_window(GONE).unwrap();
+    assert!(note.contains("Nothing was read or done again"));
+    // A model that wants to act on a window nobody saw is refused.
+    assert!(matches!(next(&mut planner, Some(note), &click), Err(READ_FIRST)));
+
+    let mut planner = Planner::new(&launch("openai"), "Change the Notes list").unwrap();
+    assert!(next(&mut planner, None, &read).is_ok());
+    assert!(next(&mut planner, Some("Window image 4 x 4."), &click).is_ok());
+    assert!(next(&mut planner, Some("Command completed."), &read).is_ok());
+    let note = planner.after_lost_window(GONE).unwrap();
+    assert!(next(&mut planner, Some(note), &read).is_ok());
+    // An answer to the new read is never taken for the lost one.
+    assert!(planner.after_lost_window(GONE).is_some());
+    assert!(next(&mut planner, Some("Window image 4 x 4."), &click).is_ok());
+    planner.guide = true;
+    assert_eq!(planner.after_lost_window(GONE), None);
 }

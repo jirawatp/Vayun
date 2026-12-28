@@ -188,6 +188,14 @@ A change to the sharing scope ends the task. The optional Classic
 bar also excludes saved notes and prior tasks. It uses the same local
 model endpoints and approval requirements as the ordinary bar.
 
+In the native Windows build, once you approve the model for an Act or Guide
+task, Vayun compares the names of the running apps with the request on this PC.
+If the request names exactly one, Vayun asks to read that app before the first
+model request, with the usual question. The model, the MCP client, the logs and the
+disk get no list of apps. It does not look at titles, and a Dry run and a Private task make no list.
+If an app that the task has read quits or restarts before a later read, the
+model gets a fixed sentence that says so and may ask for a new read.
+
 ### Hosted task models in the native Windows build
 
 With OpenAI, OpenRouter, DeepSeek, Google, Anthropic or a server of your own

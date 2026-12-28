@@ -109,7 +109,9 @@ fn of_text(text: &str) -> Option<&'static str> {
         let words = text
             .split(|c: char| {
                 !(c.is_ascii_alphabetic()
-                    || matches!(c, '\'' | '’' | '-' | '\u{c0}'..='\u{24f}' | '\u{ff21}'..='\u{ff5a}') && c != '×' && c != '÷')
+                    || matches!(c, '\'' | '’' | '-' | '\u{c0}'..='\u{24f}' | '\u{ff21}'..='\u{ff5a}')
+                        && c != '×'
+                        && c != '÷')
             })
             .filter(|word| word.contains(latin))
             .count();

@@ -375,3 +375,51 @@ fn approved_notes_name_their_number_and_recipient_and_are_checked_again_before_e
         assert!(e.task.is_none() && !e.has_driver());
     }
 }
+
+/// The app the request names is read first, after the usual question about that read, and its list stays here.
+#[cfg(all(windows, feature = "native-runtime"))]
+#[test]
+fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_consent() {
+    fn running(_: &std::path::Path, _: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
+        Ok(vec!["Secret Diary".into(), "Notes".into()])
+    }
+    fn paused(_: &std::path::Path, stop: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {
+        stop.store(true, Ordering::Release);
+        Ok(vec!["Notes".into()])
+    }
+    /// The way a command arrives, with the person's own input watched.
+    fn run(e: &mut Engine<impl Fn(String)>, command: Value) {
+        let mut monitor = input_monitor::Monitor::new(&e.invocation);
+        let cancelled = token();
+        monitor.accept(e, crate::native_agent::Message { command, cancelled });
+    }
+    // The planner's own test covers Dry run, which reads no window and lists no app.
+    for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode != Mode::Dry) {
+        let events = Events::default();
+        let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
+        e.running_apps = |_, _| panic!("nothing is listed before the model is approved");
+        e.accept(start(mode), &token());
+        let ask = asked(&events);
+        let answer = json!({"dir":"command","type":"answer","task":"t","id":ask["id"],"allow":true});
+        e.key_available = |_| true;
+        e.running_apps = running;
+        run(&mut e, answer);
+        let trace = events.take();
+        let last = trace.last().unwrap();
+        assert_eq!(last["type"], "confirm", "{trace:?}");
+        let question = last["question"].as_str().unwrap();
+        assert!(question.starts_with("Capture Notes for this step?"), "{question}");
+        assert!(trace.iter().all(|event| !event.to_string().contains("Diary")));
+        assert!(!e.has_driver(), "a proposal opens no window");
+
+        // A pause that arrives while the apps are listed leaves no question behind.
+        let events = Events::default();
+        let mut e = engine(launch(marker, mode, "openai/chosen", None), &events);
+        e.accept(start(mode), &token());
+        let answer = json!({"dir":"command","type":"answer","task":"t","id":asked(&events)["id"],"allow":true});
+        e.key_available = |_| true;
+        e.running_apps = paused;
+        run(&mut e, answer);
+        assert!(events.take().iter().all(|event| event["type"] != "confirm"));
+    }
+}

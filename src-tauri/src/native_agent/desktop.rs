@@ -152,7 +152,19 @@ pub(super) struct Desktop {
 
 #[cfg(windows)]
 pub(crate) fn running_applications(bridge: &Path) -> Result<Vec<String>> {
-    Driver::running_applications(&verified_driver_path(bridge)?)
+    let budget = crate::running_apps::TIMEOUT;
+    Driver::running_applications(
+        &verified_driver_path(bridge)?,
+        budget,
+        &Arc::new(AtomicBool::new(false)),
+    )
+}
+
+/// The same names for a task that is about to start. It waits for a short time only, and stops with the task.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn apps_at_start(bridge: &Path, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
+    check_cancel(cancelled)?;
+    Driver::running_applications(&verified_driver_path(bridge)?, Duration::from_secs(5), cancelled)
 }
 
 #[cfg(any(windows, test))]
@@ -260,6 +272,20 @@ impl Desktop {
         #[cfg(not(any(windows, test)))]
         {
             let _ = action;
+            false
+        }
+    }
+
+    /// Whether a failed read says that its window is gone, changed or not the app asked for. A read sends no input.
+    pub(super) fn window_gone(reason: &str) -> bool {
+        #[cfg(windows)]
+        {
+            use protocol::{CATALOGUE, NO_CAPTION, OTHER_APP, TITLE};
+            [CATALOGUE, NO_CAPTION, OTHER_APP, TITLE, win32::CHANGED].contains(&reason)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = reason;
             false
         }
     }

@@ -258,6 +258,8 @@ pub(super) struct Engine<F> {
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    running_apps: fn(&std::path::Path, &Arc<AtomicBool>) -> Result<Vec<String>, &'static str>,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
     demo_policy: demo_drive::Policy,
@@ -327,6 +329,8 @@ impl<F: Fn(String)> Engine<F> {
             classic: false,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            running_apps: super::desktop::apps_at_start,
             demo_policy: demo_drive::Policy::new(&invocation),
             invocation,
             fake,
@@ -1497,6 +1501,16 @@ impl<F: Fn(String)> Engine<F> {
             planner.set_notes(task.notes.clone());
         }
         planner.revalidate_notes(self.local_bar.as_ref());
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if feedback.is_none() && image.is_none() && planner.may_look_first() {
+            // The names are compared with the request here and dropped. Without them the model proposes its read.
+            if let Ok(running) = (self.running_apps)(&self.invocation.cwd, cancelled) {
+                planner.look_first(&running);
+            }
+            if interrupted(cancelled) {
+                return true;
+            }
+        }
         #[cfg(test)]
         if let Some(fixture) = self.dry_response {
             if self.text_handoff {
@@ -2094,7 +2108,7 @@ impl<F: Fn(String)> Engine<F> {
                 }
                 let (caption, image) = match observed {
                     Ok(result) => result,
-                    Err(reason) => return self.refuse(task, id, reason),
+                    Err(reason) => return self.lost_read(task, id, reason, cancelled),
                 };
                 task.observation = Some((target.to_owned(), Instant::now()));
                 self.simple(task, "thinking");
@@ -2153,6 +2167,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         let mut content = match result {
             Ok(content) => content,
+            Err(reason) if read && !task.drive() => return self.lost_read(task, id, reason, cancelled),
             Err(reason) => {
                 self.reply(id, "failed", reason, vec![]);
                 self.end(task, reason);
@@ -2201,6 +2216,20 @@ impl<F: Fn(String)> Engine<F> {
             }
             self.plan(task, Some(&feedback), None, cancelled)
         }
+    }
+
+    /// A failed read sent nothing. If the app quit or restarted, the model may ask for a new read of its own.
+    fn lost_read(&mut self, task: &mut Task, id: Option<&str>, reason: &str, cancelled: &Arc<AtomicBool>) -> bool {
+        let note = match &task.route {
+            Route::Model(planner) if id.is_none() && !task.checking_plan() => planner.after_lost_window(reason),
+            _ => None,
+        };
+        let Some(note) = note else {
+            return self.refuse(task, id, reason);
+        };
+        self.invalidate(task);
+        self.simple(task, "thinking");
+        self.plan(task, Some(note), None, cancelled)
     }
 
     fn interrupted_result(&mut self, task: &mut Task, id: Option<&str>) -> bool {

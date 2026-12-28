@@ -8,13 +8,14 @@ mod first_look;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub(super) use first_look::current_window;
 mod guide;
+mod language;
 pub(super) mod limits;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod lookup;
-mod language;
 mod options;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod realtime;
+mod restart;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
@@ -80,6 +81,9 @@ pub(super) struct Planner {
     background_gestures: bool,
     background_editor: visual::Editor,
     guide: bool,
+    /// The running app that the request names, for the first proposal. The list it came from is not kept.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    first_app: Option<Box<str>>,
     /// An MCP task with a hosted model. The person's notes never go with it.
     remote: bool,
     hosted_recap: bool,
@@ -413,6 +417,8 @@ impl Planner {
             background_gestures,
             background_editor,
             guide: false,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            first_app: None,
             remote: super::hosted::worker(invocation)
                 .is_some_and(|worker| worker.origin == super::hosted::Origin::Handoff),
             hosted_recap: false,
@@ -456,6 +462,22 @@ impl Planner {
             && !self.allow_batch
             && self.remaining == MAX_TURNS
             && self.conversation.history.is_empty();
+    }
+
+    /// Whether this task may propose a read of its own before the first model request. An offered search of a
+    /// window comes first, since only that request can ask for one. Private has its own app and matcher.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn may_look_first(&self) -> bool {
+        !self.dry
+            && !self.lookup
+            && self.remaining == MAX_TURNS
+            && self.conversation.history.is_empty()
+            && self.conversation.private_app.is_none()
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    pub(super) fn look_first(&mut self, running: &[String]) {
+        self.first_app = first_look::named(&self.conversation.goal, running).map(Box::from);
     }
 
     #[cfg(any(test, all(windows, feature = "native-runtime")))]
@@ -610,25 +632,29 @@ impl Planner {
         {
             return Err(UNSAFE_TEXT);
         }
-        // A new Private request already has a single app chosen by the
-        // person. Propose its read before paying for a model turn. This
+        // A request that names its app needs that window first. Propose its
+        // read before paying for a model turn. Private has the single app
+        // chosen by the person, and other tasks one that is running. This
         // records only a proposal. The normal offer still needs consent.
-        if self.visual
-            && !self.background
-            && !self.dry
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let running = self.first_app.take();
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let running: Option<Box<str>> = None;
+        if !self.dry
             && remaining == MAX_TURNS
             && self.conversation.history.is_empty()
             && feedback.is_none()
             && image.is_none()
-            && matches!(self.destination, Destination::Local(_))
         {
             let goal = &self.conversation.goal;
-            if let Some(app) = self
-                .conversation
-                .private_app
-                .as_deref()
-                .filter(|app| first_look::matches(goal, app))
-            {
+            let private = self.conversation.private_app.as_deref().filter(|app| {
+                self.visual
+                    && !self.background
+                    && matches!(self.destination, Destination::Local(_))
+                    && first_look::matches(goal, app)
+            });
+            let running = running.as_deref().filter(|_| self.conversation.private_app.is_none());
+            if let Some(app) = private.or(running) {
                 let read = json!({"version":1,"kind":"read","app":app,"view":"image"});
                 if !super::private_drive::allowed(app, &read) {
                     return Err(INVALID);
@@ -679,14 +705,16 @@ impl Planner {
                 _ => return Err(READ_FIRST),
             };
             let rules = if app.is_some() { guide::RULES } else { guide::START };
-            body["messages"][0]["content"] = instructions(rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
+            body["messages"][0]["content"] =
+                instructions(rules, c.previous.is_some(), c.notes.is_some(), c.answer_in());
             Request::Guide(self.shaped(body), app)
         } else if self.dry {
             if feedback.is_some() || image.is_some() {
                 return Err(LOCAL);
             }
             let c = &self.conversation;
-            body["messages"][0]["content"] = instructions(dry::RULES, c.previous.is_some(), c.notes.is_some(), c.answer_in());
+            body["messages"][0]["content"] =
+                instructions(dry::RULES, c.previous.is_some(), c.notes.is_some(), c.answer_in());
             // A user correction may interrupt the one in-flight response.
             // Keep its original deadline and charge every request, including
             // the interrupted one. Only the UI can approve a fresh request.
@@ -696,7 +724,9 @@ impl Planner {
             if !matches!(self.destination, Destination::Local(_)) {
                 return Err(LOCAL);
             }
-            let previous = self.conversation.history.back().map(|h| &h["action"]);
+            // A read that found no window has no image either. The model starts again with a read.
+            let previous = self.conversation.history.back().filter(|step| !restart::lost(step));
+            let previous = previous.map(|h| &h["action"]);
             let (wire, frame) = if let Some(app) = self.conversation.private_app.as_deref() {
                 visual::prepare_private(body, app, previous, image, self.conversation.answer_in())?
             } else if self.background {
@@ -1150,7 +1180,8 @@ impl Conversation {
     }
 
     fn check(&mut self, turn: &Turn, remaining: usize) -> Result<(), &'static str> {
-        let previous = self.history.back().map(|step| &step["action"]);
+        let previous = self.history.back().filter(|step| !restart::lost(step));
+        let previous = previous.map(|step| &step["action"]);
         let needs_read = previous.is_some_and(|p| p["kind"] != "read");
         let Turn::Action(action) = turn else {
             return if needs_read { Err(READ_FIRST) } else { Ok(()) };

@@ -599,22 +599,25 @@ impl Driver {
         Ok(driver)
     }
 
-    /// Dedicated, short-lived read session used only for the Private mode picker.
+    /// Dedicated, short-lived read session for the Private mode picker and a task's first look.
     /// Unlike a Drive command it has no input capability, target or capture.
-    pub(super) fn running_applications(exe: &Path) -> Result<Vec<String>> {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let until = Instant::now() + crate::running_apps::TIMEOUT;
-        let mut driver = Self::connect_until(exe, &cancelled, Access::Metadata, Some(until))?;
+    pub(super) fn running_applications(
+        exe: &Path,
+        budget: Duration,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<String>> {
+        let until = Instant::now() + budget;
+        let mut driver = Self::connect_until(exe, cancelled, Access::Metadata, Some(until))?;
         let target = json!({"session": driver.session, "instance":null, "rootWindow":null,
             "surface":null, "node":null, "capture":null});
-        let operation = driver.begin(&target, None, &cancelled)?;
+        let operation = driver.begin(&target, None, cancelled)?;
         let reply = driver.request(
             "inspect",
             json!({"operation":operation, "target":target, "query":{"kind":"applications"}}),
             None,
-            &cancelled,
+            cancelled,
         )?;
-        driver.finish(&operation, &cancelled)?;
+        driver.finish(&operation, cancelled)?;
         match reply {
             Response::Names(names) => Ok(names),
             Response::Result(_) => Err(INVALID),
