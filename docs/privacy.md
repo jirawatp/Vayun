@@ -318,6 +318,19 @@ audio, saved app notes, foreground hint or recap goes to this worker.
 It cannot send input. It uses existing loopback endpoints with no extra
 credential or file. Use `VAYUN_NATIVE_HANDOFF=0` to keep the prior route.
 
+Eligible Windows [typed Act and Guide](rust-migration.md#local-text-on-windows)
+and MCP Handoff tasks can use the same local endpoints. The worker asks
+before sending the goal. Guide can make two requests with one approved
+window caption and only displays suggestions. Act can send up to 16
+requests including short captions and four recent actions with typed
+text. A read can capture a foreground window locally. Neither the image
+nor OCR goes to the model. Each read and input needs its own approval.
+Local servers may retain or forward data. A bar follow-up can include
+the previous request and summary. The bar can include approved app notes.
+The MCP worker receives no previous turn, saved notes or initial app hint.
+The client can see step titles and the result. Approval forms can show
+proposed text. These workers add no destination, credential or file.
+
 With the additional desktop opt-in `VAYUN_NATIVE_HANDOFF_VISUAL=1`,
 eligible Act tasks from an MCP client can use the same local window
 image path as the bar. The first question names Ollama or LM Studio and

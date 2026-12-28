@@ -1,6 +1,6 @@
 //! Keep authenticated MCP admission separate from direct overlay requests.
 //! The caller keeps its chosen model. The local bar can plan Dry runs
-//! without an interpreter. Handoff keeps its independent opt-ins.
+//! without an interpreter. Handoff has a separate origin and model.
 use super::{bridge_dir, demo_from_env, Agent, AppHandle, Core, Invocation, Manager, Settings};
 use crate::remote::{self, RemoteAction};
 use crate::settings::SettingsStore;
@@ -509,12 +509,13 @@ fn defer_dry(settings: &Settings, enabled: bool, fake: bool, live: impl FnOnce()
 pub(super) fn defer_overlay(settings: &Settings, fake: bool, live: impl FnOnce() -> bool) -> bool {
     let route = configured();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
-    if defer_dry(
-        settings,
-        default_dry(route, preview.as_deref(), |key| std::env::var_os(key)),
-        fake,
-        live,
-    ) {
+    let default = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
+    if default && !cfg!(feature = "native-runtime")
+        && text::defer(settings, fake, std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_some())
+    {
+        return !live();
+    }
+    if defer_dry(settings, default, fake, live) {
         return true;
     }
     let visual = visual_flag();
@@ -913,6 +914,15 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
                     &dir, &settings, command, pending_mode, fake, core.agent.duplex.requested_or_active(),
                 );
             }
+            if dry && !native_default {
+                if let Some(mode) = requested_mode(command, pending_mode) {
+                    let live = core.agent.duplex.requested_or_active();
+                    if native_bar::default_mode(&settings, &mode, fake, live, visual_configured) {
+                        let dir = bridge_dir(overlay.path().resource_dir().ok());
+                        return native_bar::select(&dir, settings, command, pending_mode, &mode, fake, live);
+                    }
+                }
+            }
             if native_default {
                 let mode = requested_mode(command, pending_mode)?;
                 if native_text_mode(&mode, visual_configured) {
@@ -949,6 +959,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     });
     let handle = app.clone();
     let dry_remote = handoff_dry_enabled(route, |key| std::env::var_os(key));
+    let text_remote = dry_remote && text::default_handoff(|key| std::env::var_os(key));
     let visual_remote = std::env::var_os("VAYUN_NATIVE_HANDOFF_VISUAL").is_some_and(|v| v == "1")
         && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref());
     agent.with_handoff(move |command| {
@@ -966,6 +977,9 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         if !fake && !settings.model.is_demo() && (dry_remote || visual_remote) {
             let live = core.agent.duplex.requested_or_active();
             if let Some(launch) = dry_handoff(&dir, &settings, command, dry_remote, live) {
+                return Some(launch);
+            }
+            if let Some(launch) = text::handoff(&dir, &settings, command, text_remote, live) {
                 return Some(launch);
             }
             let background = if settings.background_input && super::directed_background_enabled() {
@@ -1004,6 +1018,7 @@ mod cloud_bar;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod realtime_bar;
 mod native_bar;
+mod text;
 mod private_bar;
 
 // An explicit visual Act setting must never disable caption-only Guide.

@@ -240,8 +240,8 @@ and CPU measurements regressed, so this payload remains unqualified.
 |---|---|
 | [MCP discovery](#native-mcp-is-the-default) | Rust by default. No Python worker needed to list tools. |
 | [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
-| [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry tasks. Other local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
-| [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
+| [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry, Act and Guide tasks. Visual and background planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
+| [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Typed Act and Guide](#local-text-on-windows) use captions by default. [Visual Act](#local-visual-act-on-windows) has a separate opt-in. Other general agent sessions still use Python. |
 | [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Windows native candidate supports audio-only OpenAI and Qwen conversations. The compatibility session still connects the other voice providers and handles spoken desktop requests. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
@@ -267,7 +267,8 @@ process worker starts the Python bridge. These are two separate checks
 when verifying a build without Python.
 
 For local foreground Act, the [bar selector](../src-tauri/src/app/handoff.rs)
-still requires the visual opt-in. The [visual planner](../src-tauri/src/native_agent/planner/visual.rs)
+can pick the text worker without a visual opt-in. Only the visual worker
+shares an approved image with the model. The [visual planner](../src-tauri/src/native_agent/planner/visual.rs)
 can request a foreground read, propose one input or submit a checked
 sequence for one window. The
 [general agent](../bridge/openskydive_bridge/jiuwen_agent.py) offers
@@ -653,6 +654,27 @@ Leave `VAYUN_LOCAL_PREVIEW` unset for this default. Set it to `0` to
 disable this planner or `1` to select the existing single suggestion
 preview for Dry run and Guide. These switches act on the desktop process.
 
+### Local text on Windows
+
+In a Windows development build with `native-drive`, the bar can skip
+Python startup for typed Act and Guide. The requested foreground mode
+must match the saved mode. Use a built-in local Ollama or LM Studio
+model with pause on input enabled. Turn off voice, microphone, voice
+approvals, early start, Private mode, background input and Realtime.
+Leave the native worker and policy switches unset. Setting
+`VAYUN_LOCAL_PREVIEW=0` opts out of the default text selection. An
+explicit `VAYUN_LOCAL_VISUAL_AGENT` keeps its own Act selection.
+
+The worker asks before sharing the task. It sends short captions to
+the model after approved reads. It cannot verify a visible button from
+its caption. Act can request individual inputs with separate approvals.
+Guide displays up to 16 suggestions without sending input. The
+[single suggestion preview](#local-preview-from-the-windows-overlay)
+is still available separately. A typed follow-up must select the same
+foreground mode again on the same task, worker and model. Changing
+the provider or revoking access requires a fresh start. Other profiles
+may still require the compatibility worker.
+
 ### Local preview from the Windows overlay
 
 Set `VAYUN_LOCAL_PREVIEW=1` on the desktop process to try the Rust
@@ -822,9 +844,10 @@ limited to local overlay tasks. It does not change Drive or Handoff.
 After a local overlay task, the next typed request can stay in Rust.
 The bar sends `set_mode` immediately before `follow_up`. It must be
 the same task ID and the same running local worker, including response
-language, model and provider. Act needs the visual opt-in. Guide and
-single-suggestion Dry run share the preview opt-in. Text-only Dry run
-uses the default above. All need the built-in local profile, pause on manual
+language, model and provider. Eligible typed Act and Guide use the
+[local text worker](#local-text-on-windows) by default. Sharing
+images in Act requires the visual opt-in. The single-suggestion
+Guide and Dry run previews share a separate opt-in. All need the built-in local profile, pause on manual
 input enabled, voice approvals off and no active voice. An earlier
 Handoff or Drive worker cannot supply the local follow-up.
 
@@ -836,14 +859,14 @@ never a successful verification. The new planner starts with empty
 action history and a fresh budget. An unsafe or malformed recap on
 this route ends the request. The program never retries it in Python.
 
-After a text-only Dry run, a worker change, a new task ID after Stop or
-a different profile blocks replay of the recap. Start a fresh request.
+After a text-only Act, Guide or Dry run, a worker change, a new task ID
+after Stop or a different profile blocks replay of the recap. Start a fresh request.
 Other profiles retain their prior handling, which can require Python. An instruction sent
 while work is in progress is distinct from a subsequent request.
 A missing or invalid mode after a local turn fails before routing.
 If a mid-task instruction arrives late, the desktop reports it as not taken
 without starting a new worker. A running voice bridge can still settle
-a pending spoken instruction. See the [offline measurements](../qa/windows-runtime/follow-up.md).
+its own pending spoken instruction. It cannot recall a text worker's turn. See the [offline measurements](../qa/windows-runtime/follow-up.md).
 
 ### Sensitive action warnings
 
@@ -1330,9 +1353,19 @@ preferences [described above](#windows-setup-and-scripted-tasks). Set
 
 | Value | Worker selected for a new eligible task |
 | --- | --- |
-| Unset | Rust runs Demo in Dry, Guide and Act and local text-only Dry Handoff for eligible profiles. |
-| `1` | Also use the bounded local planner below for Act with a supported loopback provider. |
+| Unset | Rust runs eligible Demo and local text-only Handoff in Dry, Guide and Act. |
+| `1` | Keep the explicit local planner selection for Act with a supported loopback provider. |
 | `0` or unknown | Keep the prior Handoff worker. |
+
+With no Handoff, preview, visual or background overrides, an authenticated
+`run_task` in Act or Guide can use [local text](#local-text-on-windows).
+The client's requested mode applies independently of the saved bar mode.
+Only the originating MCP request can start this worker. It receives no
+saved notes, foreground hint or recap. A change of model, microphone,
+approval route or sharing scope expires queued requests even if the
+setting is restored before admission. A new task needs fresh consent.
+The worker never accepts a follow-up. No declined step is retried in
+the compatibility worker. See the [offline checks](../qa/windows-runtime/migration-14.md).
 
 In a default build the local Dry worker can accept an authenticated
 MCP `run_task` for Ollama or LM Studio, with pause on input enabled and

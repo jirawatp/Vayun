@@ -14,6 +14,7 @@ mod realtime;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
+pub(super) use visual::keyless_model;
 pub(crate) use visual::{overlay_model, visual_model};
 
 use std::collections::VecDeque;
@@ -430,6 +431,24 @@ impl Planner {
         cancelled: &AtomicBool,
     ) -> Result<Turn, &'static str> {
         self.next_with(feedback, image, cancelled, ask)
+    }
+
+    #[cfg(test)]
+    pub(super) fn text_handoff_fixture(
+        &mut self,
+        feedback: Option<&str>,
+        response: fn(&Value) -> Vec<u8>,
+        cancelled: &AtomicBool,
+    ) -> Result<Turn, &'static str> {
+        self.next_with(feedback, None, cancelled, async |_, destination, request, _| {
+            assert!(matches!(destination, Destination::Local(_)));
+            match request {
+                Request::Json(body) => decode(&response(&body)),
+                Request::LocalGuide(body, app) => decode_guide(&response(&body), app.as_deref()),
+                _ => panic!("unexpected text Handoff transport"),
+            }
+            .ok_or(INVALID)
+        })
     }
 
     #[cfg(test)]
@@ -861,7 +880,7 @@ fn line(text: &str, units: usize) -> bool {
 
 // A strict subset of protocol/mcp-action.json. Never pass arbitrary model
 // fields, element identifiers, unscoped desktop operations or code.
-fn valid_action(action: &Value) -> bool {
+pub(super) fn valid_action(action: &Value) -> bool {
     let Some(map) = action.as_object() else { return false };
     if action["version"].as_u64() != Some(1) || !action["app"].as_str().is_some_and(|s| line(s, 256)) {
         return false;

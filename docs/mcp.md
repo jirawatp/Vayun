@@ -186,6 +186,16 @@ On Windows, `run_task` with the Demo model can run in Rust in Act, Dry and
 Guide. Demo always uses scripted steps. A dry run lists all four steps and
 counts the two simulated reads as completed. No model or real input is used.
 
+On Windows, an eligible `run_task` on a built-in local Ollama or LM Studio
+profile now uses Rust by default in Dry, Guide and Act. Leave the Handoff
+switches unset. Enable pause on input and disable voice, microphone,
+spoken approvals, early start, Private mode and background input.
+[Guide and Act](rust-migration.md#windows-mcp-handoff) can share short
+foreground window captions after approval. No image or OCR goes to the
+model. Guide shows suggestions without sending input. Act asks before
+each input. Start a new request for another task. Saved bar notes and
+previous turns stay out of this worker. Cloud Handoff remains experimental.
+
 For the optional local preview, set `VAYUN_NATIVE_HANDOFF=1` on the desktop
 process before launch. In Act mode the app can ask Ollama, LM Studio or an
 HTTP loopback model to propose a single action at a time. The planner receives

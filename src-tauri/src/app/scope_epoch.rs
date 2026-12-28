@@ -12,6 +12,24 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
         || (cfg!(windows) && before.background_input != after.background_input)
 }
 
+// The same conditions fence an unclaimed request and revoke an admitted
+// worker. A change followed by a quick switch back still expires the claim.
+pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
+    before.model != after.model || before.private_mode != after.private_mode
+        || before.shared_app() != after.shared_app()
+        || before.background_input != after.background_input || before.language != after.language
+        || before.brain() != after.brain() || before.early_start != after.early_start
+        || before.mic_on != after.mic_on || before.voice_on != after.voice_on
+        || before.voice_source != after.voice_source || before.voice_approvals != after.voice_approvals
+        || (before.pause_on_input && !after.pause_on_input)
+}
+
+pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
+    planner_changed(before, after) || before.restarts_bridge(after)
+        || before.mcp_enabled != after.mcp_enabled
+        || super::client_forms_enabled(before) != super::client_forms_enabled(after)
+}
+
 // The authenticated request may wait for both the overlay and the
 // worker queue. A request that crossed a settings change cannot switch
 // between a covered and a foreground window, even after a second toggle.
@@ -169,6 +187,33 @@ mod tests {
         for (from, to) in [(&foreground, &background), (&background, &foreground)] {
             assert_eq!(changed(from, to), cfg!(windows));
             assert!(!changed(from, from));
+        }
+    }
+
+    #[test]
+    fn queued_handoffs_cannot_move_between_models_voice_or_approval_routes() {
+        let saved = Settings {
+            model: crate::model_ref::ModelRef::parse("ollama/first").unwrap(),
+            mcp_enabled: true, pause_on_input: true, ..Settings::default()
+        };
+        assert!(!handoff_changed(&saved, &saved));
+        for other in [
+            Settings { model: crate::model_ref::ModelRef::parse("lmstudio/second").unwrap(), ..saved.clone() },
+            Settings { voice_approvals: !saved.voice_approvals, ..saved.clone() },
+            Settings { mic_on: !saved.mic_on, ..saved.clone() },
+            Settings { mcp_approvals: !saved.mcp_approvals, ..saved.clone() },
+            Settings { mcp_enabled: false, ..saved.clone() },
+            Settings { pause_on_input: false, ..saved.clone() },
+            Settings { private_mode: !saved.private_mode, ..saved.clone() },
+        ] {
+            let scope = HandoffScope::default();
+            let queued = scope.revision();
+            for (from, to) in [(&saved, &other), (&other, &saved)] {
+                assert!(handoff_changed(from, to));
+                drop(scope.change());
+            }
+            assert!(!scope.admit(queued, || panic!("stale request")));
+            assert!(scope.admit(scope.revision(), || {}));
         }
     }
 

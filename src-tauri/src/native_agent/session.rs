@@ -16,6 +16,7 @@ mod policy_read;
 mod private_drive_tests;
 mod review;
 mod steering;
+mod text_handoff;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod visual_tests;
 
@@ -248,6 +249,7 @@ pub(super) struct Engine<F> {
     policy: Option<super::policy::Session>,
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
+    pub(super) text_handoff: bool,
     pub(super) visual_handoff: bool,
     pub(super) background_handoff: bool,
     pub(super) classic: bool,
@@ -317,6 +319,7 @@ impl<F: Fn(String)> Engine<F> {
             policy: super::policy_image::from_environment(&invocation).ok(),
             local_bar: None,
             dry_handoff: false,
+            text_handoff: false,
             visual_handoff: false,
             background_handoff: false,
             classic: false,
@@ -370,7 +373,11 @@ impl<F: Fn(String)> Engine<F> {
         !self.fake
             && !self.private
             && self.task.as_ref().is_some_and(|task| {
-                (task.mode == "act" || self.preview_only() || self.scoped_drive || self.background_read)
+                (task.mode == "act"
+                    || self.text_handoff
+                    || self.preview_only()
+                    || self.scoped_drive
+                    || self.background_read)
                     && !task.paused
                     && (answering || task.waiting.is_none())
             })
@@ -433,7 +440,10 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn local_guide(&self, task: &Task) -> bool {
-        cfg!(all(windows, feature = "native-runtime"))
+        if self.text_handoff {
+            return task.mode == "guide" && self.text_task(task);
+        }
+        cfg!(all(windows, feature = "native-drive"))
             && task.mode == "guide"
             && std::env::var_os("VAYUN_LOCAL_PREVIEW").is_none()
             && task.planning()
@@ -569,7 +579,13 @@ impl<F: Fn(String)> Engine<F> {
                 "Identify the foreground window on this PC? Vayun checks its app, title and focus locally. No image or model request yet. You can review the app before sharing an image.".into(),
             );
         }
-        let question = if self.dry_plan() {
+        let question = if self.text_handoff {
+            let Some(question) = self.text_question(task) else {
+                self.end(task, RESTRICTED);
+                return false;
+            };
+            question
+        } else if self.dry_plan() {
             let Some(question) = self.dry_question(task) else {
                 self.end(task, RESTRICTED);
                 return false;
@@ -900,6 +916,9 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn accept(&mut self, msg: Value, cancelled: &Arc<AtomicBool>) {
+        if self.text_handoff && self.revoke_text_command(&msg) {
+            return;
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.completed.is_some() && !self.awaiting_hosted_follow_up(&msg) {
             self.completed = None;
@@ -1018,6 +1037,7 @@ impl<F: Fn(String)> Engine<F> {
                 if (self.visual()
                     || self.cloud_bar()
                     || self.text_act()
+                    || self.local_guide(&task)
                     || self.scoped_drive
                     || self.background_read
                     || self.dry_plan())
@@ -1182,6 +1202,13 @@ impl<F: Fn(String)> Engine<F> {
     fn begin(&mut self, mut message: Value, cancelled: &Arc<AtomicBool>) {
         // Consume the previous turn even on malformed or interrupted requests.
         let hosted = self.take_hosted_follow_up(&message);
+        if (self.text_handoff || super::text_handoff_requested(&self.invocation)) && !self.text_start(&message) {
+            if let Some(id) = field(&message, "task", 256) {
+                let mut rejected = Task::new(id, "act", Route::PlannerConsent(String::new(), None), None);
+                self.end(&mut rejected, RESTRICTED);
+            }
+            return;
+        }
         // Check the original envelope before any optional fields are removed.
         #[cfg(all(windows, feature = "native-runtime"))]
         if self.locator_click || self.locator_watch || super::locator::marked(&message) {
@@ -1316,7 +1343,7 @@ impl<F: Fn(String)> Engine<F> {
             true
         } else if self.fake {
             self.script(&mut task, cancelled)
-        } else if task.mode != "act" && !self.preview_only() {
+        } else if task.mode != "act" && !self.preview_only() && !self.local_guide(&task) {
             self.end(&mut task, RESTRICTED);
             false
         } else if let Some(goal) = msg["text"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 8192) {
@@ -1454,6 +1481,10 @@ impl<F: Fn(String)> Engine<F> {
         image: Option<super::desktop::WindowImage>,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
+        if self.text_handoff && (!self.text_task(task) || image.is_some() || !input_monitor::armed()) {
+            self.end(task, INTERRUPTED);
+            return false;
+        }
         let Route::Model(planner) = &mut task.route else {
             return false;
         };
@@ -1469,6 +1500,10 @@ impl<F: Fn(String)> Engine<F> {
         planner.revalidate_notes(self.local_bar.as_ref());
         #[cfg(test)]
         if let Some(fixture) = self.dry_response {
+            if self.text_handoff {
+                let next = planner.text_handoff_fixture(feedback, fixture, cancelled);
+                return self.planned(task, next, cancelled);
+            }
             assert!(feedback.is_none() && image.is_none());
             #[cfg(all(windows, feature = "native-runtime"))]
             if self.planner_locator && !self.dry_plan() {
@@ -1756,7 +1791,9 @@ impl<F: Fn(String)> Engine<F> {
         data: Value,
         cancelled: &Arc<AtomicBool>,
     ) -> bool {
-        if self.dry_plan() {
+        if self.dry_plan()
+            || (self.text_handoff && (id.is_some() || step.is_some() || !self.text_operation(task, &data)))
+        {
             return self.refuse(task, id.as_deref(), RESTRICTED);
         }
         if !self.within_scope(&data) {
@@ -1910,6 +1947,11 @@ impl<F: Fn(String)> Engine<F> {
                 ""
             };
             format!("Capture the {scope} window of {target} and send this one image to {provider}/{model} on this PC? The server may retain or forward it.{extra}")
+        } else if read && self.text_handoff {
+            let Some((provider, model)) = super::planner::keyless_model(&self.invocation) else {
+                return self.refuse(task, id.as_deref(), RESTRICTED);
+            };
+            format!("Capture the foreground window of {target} locally for this MCP task? Send only a short caption to {provider}/{model} on this PC. No image or OCR is shared.")
         } else if read {
             let model = self.cloud.unwrap_or("the local model");
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
@@ -1936,7 +1978,9 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn execute(&mut self, task: &mut Task, op: Operation, cancelled: &Arc<AtomicBool>) -> bool {
-        if self.dry_plan() {
+        if self.dry_plan()
+            || (self.text_handoff && (op.id.is_some() || op.stream.is_some() || !self.text_operation(task, &op.data)))
+        {
             return self.refuse(task, op.id.as_deref(), RESTRICTED);
         }
         let id = op.id.as_deref();
@@ -2004,7 +2048,7 @@ impl<F: Fn(String)> Engine<F> {
             return self.refuse(task, id, INTERRUPTED);
         }
         let guide = self.local_guide(task);
-        if guide || self.visual() || self.cloud_bar() || self.text_act() {
+        if guide || self.text_handoff || self.visual() || self.cloud_bar() || self.text_act() {
             if !input_monitor::armed()
                 || !matches!(task.route, Route::Model(_))
                 || (guide && (!read || id.is_some() || op.stream.is_some()))
@@ -2199,7 +2243,7 @@ mod preview_tests {
         json!({"dir":"command", "type":"start","task":"t","text":"check","mode":mode})
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(all(windows, feature = "native-drive"))]
     #[test]
     fn local_guidance_validates_the_whole_queue_and_never_sends_input() {
         for scenario in ["valid", "no read", "expired", "remote", "empty", "paused", "interrupt"] {

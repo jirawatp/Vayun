@@ -5,6 +5,7 @@
 pub(crate) mod demo_bench;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod local_pause;
+mod text_turn;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,6 +15,7 @@ use crate::backend::{AgentBackend, Invocation};
 #[cfg(not(all(windows, feature = "native-runtime")))]
 use crate::backend::ProcessBackend;
 use crate::tracker::TaskTracker;
+use text_turn::TextTurn;
 
 pub type Sink = Arc<dyn Fn(String) + Send + Sync>;
 const VOICE_LOST: &str = r#"{"dir":"event","type":"live_voice","on":false,"connected":false,"spent_usd":0.0,"reason":"Voice stopped with the agent. Turn Cloud voice on again."}"#;
@@ -71,10 +73,14 @@ impl Worker {
     fn dry_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if config.args.iter().any(|a| a == "--local-dry"))
     }
+
+    fn text_handoff(&self) -> bool {
+        matches!(self, Self::Handoff(config) if text_turn::requested(config))
+    }
 }
 
 // Core can attach stored app preferences to a start before it knows
-// which worker will run it. Remote visual and Dry plans have no access to them.
+// which worker will run it. Remote visual, text and Dry plans have no access to them.
 // Drop only these local fields. Every other field is checked by the
 // strict start parser, including the supported UI contract.
 fn without_saved_context(line: &str) -> Option<String> {
@@ -103,6 +109,9 @@ struct Admission {
     local_turn: u64,
     #[cfg(all(windows, feature = "native-runtime"))]
     cloud_turn: CloudTurn,
+    text_turn: TextTurn,
+    /// A text-only task was requested since the app opened, even if it was refused.
+    text_seen: bool,
     local_dry: bool,
     stop_sent: bool,
     drive: bool,
@@ -294,6 +303,24 @@ impl Agent {
                 return;
             }
         }
+        // Settle a late change to a text-only turn here. A voice bridge that
+        // started since must not read it. The bar can still steer its own run.
+        let text_follow_up = kind == "follow_up" && admission.text_follow_up(&command);
+        if text_follow_up && command["steer"] == true && (idle || remote || admission.stop_sent) {
+            if idle {
+                admission.pending_mode = None;
+            }
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
+                );
+            }
+            return;
+        }
+        if text_follow_up && !idle && command["steer"] != true {
+            return; // The run already owns this turn. A repeat must not end it.
+        }
         // A change typed during a run can arrive after its terminal event.
         // It must never select or start a worker, or consume a later set_mode.
         // Let an existing voice bridge settle its pending spoken instruction.
@@ -311,6 +338,11 @@ impl Agent {
                     serde_json::json!({"dir":"event","type":"steer","task":task,"state":"not_taken"}).to_string(),
                 );
             }
+            return;
+        }
+        if idle && kind == "set_mode" && admission.text_turn != TextTurn::Other {
+            admission.pending_mode =
+                deferred_mode(&command).filter(|_| !remote && text_turn::foreground_mode(line).is_some());
             return;
         }
         if idle && self.handoff.is_some() && kind == "set_mode" {
@@ -435,13 +467,18 @@ impl Agent {
         // The selector sees only current voice state. A deferred restart
         // can clear a pending request just before selection. Never share an
         // admitted remote request with a different backend after that race.
-        if (worker.dry_handoff() || worker.checked_handoff() || worker.background_handoff())
+        if (worker.dry_handoff() || worker.checked_handoff() || worker.background_handoff() || worker.text_handoff())
             && (was_live || self.duplex.requested_or_active())
         {
+            // The bar can still show a refused text request. Its follow-up
+            // must not give that text to the voice bridge.
+            admission.text_seen |= worker.text_handoff();
             drop(admission);
             if let Some(task) = command["task"].as_str() {
                 let reason = if worker.checked_handoff() || worker.background_handoff() {
                     "Stop voice before requesting a visual handoff."
+                } else if worker.text_handoff() {
+                    "Stop voice before requesting a text handoff."
                 } else {
                     "Stop voice before requesting a dry run."
                 };
@@ -468,6 +505,12 @@ impl Agent {
         let silent_bar = silent_bar || matches!(&worker, Worker::UiLocal(config)
             if crate::native_agent::locator::marked(&command)
                 || config.args.last().is_some_and(|a| a == crate::native_agent::locator::PLANNER));
+        // The compatibility build keeps a new request made during voice on
+        // the voice bridge. A follow-up to a text turn is refused below.
+        #[cfg(all(windows, feature = "native-drive", not(feature = "native-runtime")))]
+        let silent_bar = silent_bar
+            || (kind == "start"
+                && matches!(TextTurn::of(&worker, command["mode"].as_str().unwrap_or("")), TextTurn::Bar(_)));
         if (worker.local_dry() || silent_bar) && (was_live || self.duplex.requested_or_active()) {
             worker = Worker::Process;
         }
@@ -505,6 +548,27 @@ impl Agent {
                 (self.sink)(
                     serde_json::json!({"dir":"event","type":"failed","task":task,
                     "reason":"Start a new request without the previous cloud turn.","detail":"nothing changed"})
+                    .to_string(),
+                );
+            }
+            return;
+        }
+        // Refuse before anything can be replaced or started. A follow-up that
+        // passes goes to the worker that is up now, or fails. While a run is
+        // active, only its own steering gets here and it needs no new turn.
+        let text_follow_up = idle && text_follow_up;
+        if text_follow_up
+            && (remote
+                || was_live
+                || self.duplex.requested_or_active()
+                || !admission.continues_text(&command, line, &worker))
+        {
+            admission.pending_mode = None;
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"failed","task":task,
+                    "reason":"Start a new request without the previous text task.","detail":"nothing changed"})
                     .to_string(),
                 );
             }
@@ -564,7 +628,9 @@ impl Agent {
             // Only an identical UiLocal worker can continue a Dry request.
             // A Handoff turn has no local recap owner.
             admission.local_dry = worker.local_dry() || worker.dry_handoff();
-            admission.pending_mode.take().filter(|_| kind == "follow_up")
+            let mode = admission.pending_mode.take().filter(|_| kind == "follow_up");
+            admission.bind_text(&worker, &command, mode.as_deref());
+            mode
         } else {
             None
         };
@@ -584,7 +650,7 @@ impl Agent {
         let isolated;
         let line = if remote
             && starts
-            && (worker.visual_handoff() || worker.dry_handoff())
+            && (worker.visual_handoff() || worker.dry_handoff() || worker.text_handoff())
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);
@@ -600,7 +666,7 @@ impl Agent {
             drop(running);
             return self.withdraw();
         }
-        if idle && !cloud_follow_up && (route || self.handoff.is_none()) {
+        if idle && !cloud_follow_up && !text_follow_up && (route || self.handoff.is_none()) {
             if let Err(error) = self.ensure_running(&mut running, worker, || (self.invocation)()) {
                 drop(running);
                 if opening && self.duplex.stop() {
@@ -720,6 +786,12 @@ impl Agent {
                 admission.cloud_turn = CloudTurn::Revoked;
                 admission.pending_mode = None;
             }
+            // The same applies to a text-only bar turn, idle or running.
+            // Only a new request can bind the restored profile again.
+            if scope == Revoke::Planners && matches!(admission.text_turn, TextTurn::Bar(_)) {
+                admission.text_turn = TextTurn::Revoked;
+                admission.pending_mode = None;
+            }
             let Some(task) = admission.task.as_deref() else { return };
             if admission.stop_sent || !self.is_busy() {
                 return;
@@ -732,6 +804,7 @@ impl Agent {
                 || matches!(&active.worker, Worker::UiLocal(config) if crate::native_agent::supports_cloud(config));
             let remote = active.worker.visual_handoff()
                 || active.worker.dry_handoff()
+                || active.worker.text_handoff()
                 || matches!(&active.worker, Worker::Handoff(config)
                     if crate::native_agent::supports_local(config) || config.args.iter().any(|arg| arg=="--local-preview"));
             let revoke = match scope {
@@ -889,7 +962,19 @@ impl Agent {
             )?;
             return Ok(Running { backend, worker, alive, listens: false });
         }
-        let backend: Box<dyn AgentBackend> = if crate::native_agent::handoff_plan_requested(invocation)
+        let backend: Box<dyn AgentBackend> = if text_turn::requested(invocation) {
+            // Check the origin, profile and voice again at the last moment.
+            // No other origin can use this marker, and none falls back.
+            if !worker.text_handoff()
+                || !crate::native_agent::text_handoff_profile(invocation)
+                || self.duplex.requested_or_active()
+            {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            Box::new(crate::native_agent::Backend::start_text_handoff(
+                invocation, on_line, on_exit,
+            )?)
+        } else if crate::native_agent::handoff_plan_requested(invocation)
             || crate::native_agent::background_drive::handoff(invocation)
         {
             if !(worker.checked_handoff() || worker.background_handoff()) || self.duplex.requested_or_active() {
@@ -1095,6 +1180,9 @@ fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
 
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod handoff_tests {
+    #[cfg(all(windows, feature = "native-drive"))]
+    mod text;
+
     use super::*;
     use serde_json::{json, Value};
     use std::sync::mpsc;

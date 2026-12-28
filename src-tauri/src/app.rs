@@ -1351,7 +1351,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     {
         // Only fence the file commit. Do not hold a write lock during
         // cancellation, socket delivery, UI updates or a task callback.
-        let _scope = (cfg!(all(windows, feature = "native-runtime")) && scope_changed)
+        let _scope = (cfg!(all(windows, feature = "native-drive")) && scope_epoch::handoff_changed(&before, &settings))
             .then(|| core.handoff_scope.change());
         core.store.save(&settings).map_err(|e| e.to_string())?;
     }
@@ -1370,22 +1370,9 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     }
     // Revoke a local plan before a changed provider or scope can use
     // the previous consent. Credential revocation remains cloud-only.
-    if before.model != settings.model || before.private_mode != settings.private_mode
-        || before.shared_app() != settings.shared_app()
-        || before.background_input != settings.background_input || before.language != settings.language
-        || before.brain() != settings.brain() || before.early_start != settings.early_start
-        || before.mic_on != settings.mic_on || before.voice_on != settings.voice_on
-        || before.voice_source != settings.voice_source || before.voice_approvals != settings.voice_approvals
-        || (before.pause_on_input && !settings.pause_on_input)
-    {
+    if scope_epoch::planner_changed(&before, &settings) {
         core.agent.cancel_planner();
-    } else if before.restarts_bridge(&settings)
-        || before.mcp_enabled != settings.mcp_enabled
-        || before.private_mode != settings.private_mode
-        || before.mic_on != settings.mic_on
-        || before.voice_on != settings.voice_on
-        || client_forms_enabled(&before) != client_forms_enabled(&settings)
-    {
+    } else if scope_epoch::handoff_changed(&before, &settings) {
         core.agent.cancel_handoff();
     }
     if !same_adviser(&before, &settings) {
@@ -2724,7 +2711,7 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
     let handle = app.clone();
     let hub = RemoteHub::start(token.clone(), move |mut action, reply| {
         let core = handle.state::<Core>();
-        let scope_revision = (cfg!(all(windows, feature = "native-runtime"))
+        let scope_revision = (cfg!(all(windows, feature = "native-drive"))
             && matches!(&action, RemoteAction::RunTask { .. }))
             .then(|| core.handoff_scope.revision());
         if action.starts_task() {

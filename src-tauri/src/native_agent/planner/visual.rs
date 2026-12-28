@@ -118,15 +118,22 @@ pub(crate) fn overlay_model<'a>(launch: &'a Invocation, flag: &str) -> Option<(&
         flag,
         "--local-visual" | "--local-preview" | "--local-dry" | "--local-act"
     ) || scoped_visual(flag);
-    if !supported {
+    if !supported
+        || launch.args.get(1).map(String::as_str) != Some(flag)
+        || crate::native_agent::reply::language(launch).is_none()
+    {
         return None;
     }
+    keyless_model(launch)
+}
+
+// The local bar and the authenticated text worker share only provider
+// validation. Their command-line markers and privileges remain disjoint.
+pub(in crate::native_agent) fn keyless_model(launch: &Invocation) -> Option<(&str, &str)> {
     let [(provider_var, id), (model_var, model)] = launch.env.as_slice() else {
         return None;
     };
     if !launch.program.as_os_str().is_empty()
-        || launch.args.get(1).map(String::as_str) != Some(flag)
-        || crate::native_agent::reply::language(launch).is_none()
         || provider_var != "VAYUN_PROVIDER"
         || model_var != "VAYUN_MODEL"
         || !matches!(id.as_str(), "ollama" | "lmstudio")

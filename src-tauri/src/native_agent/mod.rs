@@ -78,6 +78,20 @@ fn dry_handoff_config(launch: &Invocation) -> bool {
     launch.args == ["--native-agent", "--local-dry"] && planner::overlay_model(launch, "--local-dry").is_some()
 }
 
+// A Core marker, never a planner capability or a flag accepted on the wire.
+pub(crate) const TEXT_HANDOFF: &str = "--handoff-text";
+
+pub(crate) fn text_handoff_requested(launch: &Invocation) -> bool {
+    launch.args.iter().any(|arg| arg.starts_with(TEXT_HANDOFF))
+}
+
+pub(crate) fn text_handoff_profile(launch: &Invocation) -> bool {
+    cfg!(all(windows, feature = "native-drive"))
+        && launch.args == ["--native-agent", TEXT_HANDOFF]
+        && planner::keyless_model(launch)
+            .is_some_and(|(id, _)| crate::providers::find(id).is_some_and(|p| p.key_variable.is_none()))
+}
+
 // The marker is internal to the selected MCP worker. It is never passed to
 // the planner, accepted from the wire or interpreted as a language option.
 pub(crate) const HANDOFF_PLAN: &str = "--handoff-plan";
@@ -207,6 +221,7 @@ struct Message {
 enum WorkerOrigin {
     Standard,
     DryHandoff,
+    TextHandoff,
     VisualHandoff,
     BackgroundHandoff,
 }
@@ -256,6 +271,14 @@ impl Backend {
         Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::DryHandoff)
     }
 
+    pub(crate) fn start_text_handoff(
+        launch: &Invocation,
+        emit: impl Fn(String) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::start_worker(launch, emit, on_exit, None, None, WorkerOrigin::TextHandoff)
+    }
+
     // Agent selects this entry point only for an authenticated visual
     // Handoff. Validate the complete environment before retaining any keys.
     pub(crate) fn start_visual_handoff(
@@ -279,6 +302,12 @@ impl Backend {
         local_bar: Option<NotePolicy>,
         origin: WorkerOrigin,
     ) -> io::Result<Self> {
+        let text_handoff = origin == WorkerOrigin::TextHandoff;
+        if text_handoff_requested(launch) != text_handoff
+            || (text_handoff && (local_bar.is_some() || captures.is_some() || !text_handoff_profile(launch)))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         let locator_watch = launch.args.last().is_some_and(|v| v == locator::WATCH);
         #[cfg(all(windows, feature = "native-runtime"))]
@@ -410,6 +439,7 @@ impl Backend {
                 // This comes from the admitted worker, never a field on the wire.
                 engine.local_bar = local_bar;
                 engine.dry_handoff = dry_handoff;
+                engine.text_handoff = text_handoff;
                 engine.visual_handoff = visual_handoff;
                 engine.background_handoff = background_handoff;
                 engine.classic = is_classic;
