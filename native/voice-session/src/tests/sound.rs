@@ -48,6 +48,20 @@ fn the_result_is_said_when_a_task_ends_and_its_reply_can_ask_for_nothing() {
 }
 
 #[test]
+fn a_result_that_is_never_read_out_is_given_up_and_the_next_sentence_is_heard() {
+    let mut v = finished(true);
+    let id = v.conn();
+    v.wait(9.0);
+    assert_eq!(v.closed, [id]);
+    assert_eq!(v.marked("live_no_reply").len(), 1);
+    assert!(v.alerts().is_empty(), "the person said nothing that is lost");
+    v.wait(2.0);
+    v.speak("open the calculator");
+    v.says([ear("request", "open the calculator"), done()]);
+    assert_eq!(v.request_texts(), ["open the calculator"]);
+}
+
+#[test]
 fn muted_the_result_is_neither_asked_for_nor_played() {
     let mut v = finished(false);
     assert!(v.said_aloud().is_empty());

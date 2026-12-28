@@ -57,6 +57,12 @@ fn a_whole_request_right_after_a_whole_request_is_its_own() {
 }
 
 #[test]
+fn the_call_of_a_rest_that_was_joined_gets_its_result() {
+    let v = v82(cut(), 170.58, REST, vec![ear("request", REST)]);
+    assert_eq!(v.results().last(), Some(&crate::strings::JOINED));
+}
+
+#[test]
 fn a_sentence_begun_after_the_gap_is_its_own_request() {
     let v = v82(cut(), 169.89 + 1.5 + 0.2, REST, vec![ear("request", REST)]);
     assert_eq!(v.request_texts(), [FIRST]);

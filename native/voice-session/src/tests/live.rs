@@ -168,6 +168,11 @@ fn the_hourly_cap_turns_voice_off_and_closes_the_connection() {
     assert!(v.s.is_on());
     v.says([cost(0.006)]);
     assert!(!v.s.is_on() && !v.s.is_connected());
+    let shown = v.events.iter().rev().find_map(|e| match e {
+        Event::State { spent_usd, .. } => Some(*spent_usd),
+        _ => None,
+    });
+    assert!(shown.is_some_and(|usd| (usd - 0.012).abs() < 1e-9), "{shown:?}");
     assert_eq!(v.closed.len(), 1);
     assert_eq!(v.state().2, "Cloud voice turned off: it reached $0.01 in the last hour");
 }

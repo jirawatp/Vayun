@@ -254,6 +254,15 @@ fn a_task_that_begins_while_the_person_speaks_is_told_before_their_sentence_ends
     assert!(at(|s| matches!(s, Send::Task(task) if task.running)) < at(|s| *s == Send::SpeechEnd));
 }
 
+#[test]
+fn a_holding_word_in_the_transcript_pauses_before_the_model_has_replied() {
+    let mut v = Voice::running();
+    v.utter("");
+    assert_eq!(v.app.held, Held::Speaking);
+    v.says([heard("等一下")]);
+    assert_eq!(v.app.held, Held::Voice);
+}
+
 // --- a connection that never opens, and a reply that never comes -----------------------------------------------------
 
 #[test]
@@ -336,9 +345,12 @@ fn blocks_lost_before_a_sentence_is_handed_over_keep_all_of_it_here() {
             (v.app.held, v.reasons().last()),
             (Held::Voice, Some(&strings::SLOW_NETWORK))
         );
-        v.line = Line::Opens;
         v.go_on(8.0);
         v.end();
+        if !connected {
+            let id = v.conn();
+            v.with(|s, w, _| s.connected(w, id, Ok(()))); // what waited for it would go now
+        }
         assert_eq!(v.audio_sent(), 0, "its pieces are never joined");
         assert_eq!(v.app.held, Held::Voice);
         // It is said again when it happens again.
