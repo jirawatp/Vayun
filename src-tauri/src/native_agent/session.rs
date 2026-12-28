@@ -151,6 +151,7 @@ pub(super) struct Engine<F> {
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
     pub(super) local_bar: Option<super::NotePolicy>,
+    pub(super) dry_handoff: bool,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -188,6 +189,7 @@ impl<F: Fn(String)> Engine<F> {
             dry_response: None,
             captures: None,
             local_bar: None,
+            dry_handoff: false,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             demo_policy: demo_drive::Policy::new(&invocation),
@@ -802,6 +804,7 @@ impl<F: Fn(String)> Engine<F> {
             || (self.visual()
                 && (mode != "act"
                     || (!continuing && (super::visual_model(&self.invocation).is_none() || !super::visual_start(msg)))))
+            || (self.dry_handoff && (!self.dry_origin() || !super::dry_start(msg)))
             || (self.dry_plan()
                 && (mode != "dry" || self.dry_model().is_none() || (!continuing && !super::dry_start(msg))))
             || (self.preview_only()

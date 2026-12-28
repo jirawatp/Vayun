@@ -29,9 +29,9 @@ a percentage of features migrated.
 | Path in the development build | Current state |
 |---|---|
 | [MCP discovery](#native-mcp-is-the-default) | Rust by default. No Python worker needed to list tools. |
-| [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. Background input and some policy and voice combinations still use Python. |
-| [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo tasks. Local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
-| [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
+| [Foreground Drive](#windows-foreground-drive) and [Private Drive](#private-drive-on-windows) | Rust by default for eligible tasks including checked plans and visual decisions on foreground Drive. [Background reads](#windows-background-reads) have a separate opt-in. Background input and some policy and voice combinations still use Python. |
+| [MCP Handoff](#windows-mcp-handoff) | Rust by default for eligible Demo and local text-only Dry tasks. Other local planners are opt-in. [Cloud Handoff](#experimental-cloud-handoff) remains experimental. |
+| [Local Dry run](#local-dry-run-on-windows) from the bar | Rust for eligible typed and dictated plans. [Guide preview](#local-preview-from-the-windows-overlay) and [visual Act](#local-visual-act-on-windows) have separate opt-ins. General agent sessions remain in Python. |
 | [Local speech](#local-speech-on-windows) | Rust handles local audio, [interruption during playback](#speaking-during-a-reply-on-windows), [intent decisions and readback](#spoken-commands-on-windows) and [hourly spending](#voice-spending-on-windows). The Python session still talks to providers and applies the decisions. |
 | [Installer and distribution](#phase-1--remove-all-python) | Blocked by the remaining routes below. A clean Windows run with no embedded interpreter, extension or fallback is required before Phase 2. |
 
@@ -345,11 +345,14 @@ Python preload for its own mode.
 
 ### Local Dry run on Windows
 
-With the default native Windows build, an eligible typed **Dry run**
+With the default native Windows build, an eligible **Dry run**
 from the bar now uses a [Rust planner](../src-tauri/src/native_agent/planner/dry.rs)
 without starting Python for that turn. Select the built-in Ollama or
-LM Studio profile with a local model, pause on input on, microphone
-and voice approvals off. Leave background input, private scope, live
+LM Studio profile with a local model, pause on input on and voice
+approvals off. Leave the microphone off or use [Dictation](#windows-dictation)
+with no pending or active live voice connection. Only the completed
+transcript can reach the planner, after approval. The saved and requested
+modes must both be Dry run for this transcript path. Leave background input, private scope, live
 voice, early start, realtime brain, external policy and worker overrides
 off. MCP can be on or off. Other profiles retain their original routing.
 
@@ -586,6 +589,29 @@ an OCR label can authorize input. The [comparison](../qa/windows-runtime/commitm
 covers synthetic text, independent of real capture and model latency.
 The interpreter's remaining input, scope and selective approval paths
 still need separate coverage.
+
+### Windows background reads
+
+The desktop environment switch `VAYUN_NATIVE_BACKGROUND_READ=1`
+selects a read-only experiment when Windows **Background input** is on.
+It requires a real model profile, MCP, pause on input and a fresh silent
+Drive. Leave Private mode, voice, voice approvals, early start, task
+policies and worker overrides off. Without the switch the existing
+background worker handles the task. This experiment is separate from
+foreground-only pixel capture.
+
+An approved `computer.app("Notes").read(view="image")` can capture one
+window even when another app covers it. Use its exact display name.
+Text reads use Windows OCR. The application must have a single visible,
+non-minimized window with a unique caption, a matching process and
+verifiable geometry. The driver must agree on the binding before and
+after capture. The worker rejects desktop reads, app enumeration,
+streaming, input and plan window guards. A denial or failure does not
+switch to a foreground or Python worker mid-task. There is no image
+reuse, decision-provider evidence or permission to act on the OCR rows.
+Changing background access in either direction revokes the active Drive.
+Real window capture remains unverified. See the
+[offline refusal measurement](../qa/windows-runtime/background-read.md).
 
 ### Windows foreground Drive
 
@@ -833,9 +859,20 @@ preferences [described above](#windows-setup-and-scripted-tasks). Set
 
 | Value | Worker selected for a new eligible task |
 | --- | --- |
-| Unset | Rust runs Demo in Dry, Guide and Act without preloading Python. |
+| Unset | Rust runs Demo in Dry, Guide and Act and local text-only Dry Handoff for eligible profiles. |
 | `1` | Also use the bounded local planner below for Act with a supported loopback provider. |
 | `0` or unknown | Keep the prior Handoff worker. |
+
+In a default build the local Dry worker can accept an authenticated
+MCP `run_task` for Ollama or LM Studio, with pause on input enabled and
+spoken approvals disabled. Keep the preview and agent overrides unset.
+The worker asks before sending one request to the local model. It can
+return an answer or preview 1 to 16 proposed steps. It has no capture
+source, no input and no access to the bar's notes, previous requests
+or foreground hint. Start a new task for another request. A refusal,
+scope change or stop never sends the same request to a second planner.
+The [offline measurements](../qa/windows-runtime/dry-handoff.md)
+time a fixed proposal and cancellation without a real model.
 
 With `VAYUN_NATIVE_HANDOFF=1`, setting `VAYUN_NATIVE_HANDOFF_PREVIEW=1`
 also enables a single suggestion in Dry run and Guide with a loopback model.

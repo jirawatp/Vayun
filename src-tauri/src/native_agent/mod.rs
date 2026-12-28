@@ -6,6 +6,8 @@ pub(crate) mod background_drive;
 mod commitment;
 mod desktop;
 mod drive_notice;
+#[cfg(all(windows, test))]
+mod dry_handoff_bench;
 #[cfg(windows)]
 pub(crate) use desktop::running_applications;
 #[cfg(all(windows, test))]
@@ -42,6 +44,11 @@ pub(crate) fn follow_up_model(launch: &Invocation) -> Option<(&str, &str)> {
 
 pub(crate) fn visual_start(command: &Value) -> bool {
     overlay_start(command, "act")
+}
+
+fn dry_handoff_config(launch: &Invocation) -> bool {
+    launch.args == ["--native-agent", "--local-dry"]
+        && planner::overlay_model(launch, "--local-dry").is_some()
 }
 
 pub(crate) fn dry_start(command: &Value) -> bool {
@@ -151,6 +158,30 @@ impl Backend {
         captures: Option<CaptureSource>,
         local_bar: Option<NotePolicy>,
     ) -> io::Result<Self> {
+        Self::start_worker(launch, emit, on_exit, captures, local_bar, false)
+    }
+
+    // Only Agent can choose this constructor after claiming an MCP
+    // request. The wire format cannot grant the caller a Dry planner.
+    pub(crate) fn start_dry_handoff(
+        launch: &Invocation,
+        emit: impl Fn(String) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+    ) -> io::Result<Self> {
+        if !dry_handoff_config(launch) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Self::start_worker(launch, emit, on_exit, None, None, true)
+    }
+
+    fn start_worker(
+        launch: &Invocation,
+        emit: impl Fn(String) + Send + 'static,
+        on_exit: impl FnOnce() + Send + 'static,
+        captures: Option<CaptureSource>,
+        local_bar: Option<NotePolicy>,
+        dry_handoff: bool,
+    ) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Message>(16);
         let closed = Arc::new(AtomicBool::new(false));
         let done = closed.clone();
@@ -170,9 +201,9 @@ impl Backend {
             captures
         };
         // Check the original environment before stripping unrelated keys.
-        // A dry plan belongs exclusively to an admitted local overlay.
+        // The bar and the MCP origin have disjoint permissions.
         if launch.args.iter().any(|a| a == "--local-dry")
-            && (local_bar.is_none() || planner::overlay_model(launch, "--local-dry").is_none())
+            && (local_bar.is_some() == dry_handoff || planner::overlay_model(launch, "--local-dry").is_none())
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -187,6 +218,7 @@ impl Backend {
                 engine.captures = captures;
                 // This comes from the admitted worker, never a field on the wire.
                 engine.local_bar = local_bar;
+                engine.dry_handoff = dry_handoff;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {

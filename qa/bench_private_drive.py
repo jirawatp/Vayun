@@ -154,9 +154,63 @@ def verify(raw, expected, case=PRIVATE):
             "Unexpected Drive result")
 
 
+class LaunchAudit:
+    """Keep failed diagnostics only for extra starts that ended before the cold sample.
+
+    An unexpected active process, forced termination, process replacement,
+    late launch or incomplete cleanup still aborts the trace. Never promote
+    these diagnostics to a passing report.
+    """
+
+    def __init__(self, read):
+        self.read = read
+        self.extra = None
+        self.observed = {}
+
+    async def check(self, phase, console):
+        finished = phase == "closed"
+        try:
+            await check_job(self.read, console, finished=finished)
+        except JobMismatch as error:
+            total, active, terminated, consoles, _ = error.args
+            expected = 2 + console
+            if consoles not in (0, 1) or terminated or total <= expected:
+                raise
+            if phase == "cold":
+                self.extra = (total, console)
+            if self.extra != (total, console):
+                raise
+            if finished and active == 2 and console == 1:
+                # Like check_job, allow 500 ms for the observed console to exit.
+                for _ in range(25):
+                    await asyncio.sleep(.02)
+                    current, active, killed = self.read()
+                    if current != total or killed:
+                        raise
+                    if active == 1:
+                        break
+            if active != (1 if finished else expected):
+                raise
+            self.observed[phase] = dict(total=total, active=active, expected=expected, terminated=terminated)
+        else:
+            require(self.extra is None, "Job counters changed")
+
+    def report(self):
+        if not self.extra:
+            return {}
+        require(set(self.observed) == {"cold", "warm", "closed"}, "Incomplete process audit")
+        return dict(process_check="failed", unexpected_launches=self.observed)
+
+
+def reject_failed_report(data):
+    if "unexpected_launches" in data:
+        sys.exit("Failed process count. Saved diagnostic only: " + str(data["unexpected_launches"]))
+
+
 async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
     from statistics import median
 
+    audit = LaunchAudit(read_job)
     stream = process.stdout
     first = await line(stream)
     if rust and first == b"running 1 test":
@@ -182,7 +236,7 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
                 and not any(totals[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
                 "Unexpected worker tree")
         require(phase == "cold" or roots == ids, "Worker changed")
-        await check_job(read_job, totals["console"])
+        await audit.check(phase, totals["console"])
         roots.update(ids)
         snapshots[phase] = totals
 
@@ -215,7 +269,7 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
     else:
         raise ValueError("Excessive output")
     require(await process.wait() == 0, "Unexpected worker exit")
-    await check_job(read_job, snapshots["warm"]["console"], finished=True)
+    await audit.check("closed", snapshots["warm"]["console"])
     close_ms = elapsed(start)
     require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
     cpu = snapshots["cold"]["cpu_ms"]
@@ -225,7 +279,7 @@ async def exercise(process, launch, rust, sample, read_job, case=PRIVATE):
                 ready_ms=ready, launch_through_first_denial_ms=first_denial, drive_ms=drive,
                 cold_denial_ms=cold, warm_denial_ms=dict(samples=warm, median=median(warm), p95=sorted(warm)[28]),
                 warm_batch_ms=batch, finish_ms=finish, close_ms=close_ms, snapshots=snapshots,
-                cpu_ms=dict(cold=cpu, warm=warm_cpu), leftover_processes=0)
+                cpu_ms=dict(cold=cpu, warm=warm_cpu), leftover_processes=0, **audit.report())
 
 
 async def trial(rust, sample, case=PRIVATE):
@@ -267,6 +321,7 @@ def main(case=PRIVATE, description=__doc__):
     with args.out.open("x", encoding="utf-8") as output:
         json.dump(dict(variant=variant, **data), output, indent=2)
         output.write("\n")
+    reject_failed_report(data)
     print(variant, "first denial ms", data["launch_through_first_denial_ms"],
           "warm median ms", data["warm_denial_ms"]["median"])
 

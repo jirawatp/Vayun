@@ -7,8 +7,16 @@ impl<F: Fn(String)> Engine<F> {
         self.invocation.args.iter().any(|flag| flag == "--local-dry")
     }
 
+    pub(super) fn dry_origin(&self) -> bool {
+        if self.dry_handoff {
+            self.local_bar.is_none() && self.captures.is_none() && super::super::dry_handoff_config(&self.invocation)
+        } else {
+            self.local_bar.is_some()
+        }
+    }
+
     pub(super) fn dry_model(&self) -> Option<String> {
-        self.local_bar.as_ref()?;
+        self.dry_origin().then_some(())?;
         let (provider, model) = super::super::planner::overlay_model(&self.invocation, "--local-dry")?;
         let label = format!("{provider}/{model}");
         (self.scrubber.text(&label) == label).then_some(label)
@@ -21,6 +29,14 @@ impl<F: Fn(String)> Engine<F> {
             Route::Model(planner) => planner.has_recap(),
             _ => return None,
         };
+        if self.dry_handoff {
+            if recap || task.notes.is_some() || task.changes.needs_consent() {
+                return None;
+            }
+            return Some(format!(
+                "Send this MCP request to {model} on this PC for one dry run? The service may retain or forward the text. MCP can see the step titles and the requesting client receives the answer or summary. No desktop access or input."
+            ));
+        }
         let request = if task.changes.needs_consent() {
             "updated request"
         } else {
@@ -40,7 +56,7 @@ impl<F: Fn(String)> Engine<F> {
         if !self.dry_plan()
             || task.mode != "dry"
             || task.drive()
-            || self.local_bar.is_none()
+            || !self.dry_origin()
             || task.steps != 0
             || !(1..=16).contains(&steps.len())
         {

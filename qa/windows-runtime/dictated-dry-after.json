@@ -1,0 +1,207 @@
+{
+  "variant": "rust",
+  "process_create_ms": 26399.9394,
+  "trace": "local_dry_plan",
+  "ready_ms": 26430.1234,
+  "launch_through_first_trial_ms": 26436.9728,
+  "phases": {
+    "cold": {
+      "wall_ms": 6.8451,
+      "cpu_ms": 46.875,
+      "start_ns": {
+        "samples": [
+          6391700
+        ],
+        "median": 6391700,
+        "p95": 6391700
+      },
+      "follow_ns": {
+        "samples": [
+          133000
+        ],
+        "median": 133000,
+        "p95": 133000
+      },
+      "stop_ns": {
+        "samples": [
+          2000
+        ],
+        "median": 2000,
+        "p95": 2000
+      }
+    },
+    "warm": {
+      "wall_ms": 7.2408,
+      "cpu_ms": 15.625,
+      "start_ns": {
+        "samples": [
+          262200,
+          83500,
+          78400,
+          75700,
+          74000,
+          75200,
+          83000,
+          73800,
+          72700,
+          72100,
+          72900,
+          87700,
+          73200,
+          72200,
+          72100,
+          72100,
+          73100,
+          72200,
+          72300,
+          72100,
+          85800,
+          71700,
+          71900,
+          72100,
+          71300,
+          72000,
+          71600,
+          72100,
+          74500,
+          96000
+        ],
+        "median": 72800.0,
+        "p95": 96000
+      },
+      "follow_ns": {
+        "samples": [
+          119300,
+          90800,
+          107300,
+          86300,
+          120900,
+          85300,
+          88100,
+          82000,
+          81300,
+          82000,
+          81400,
+          92800,
+          82900,
+          82300,
+          81300,
+          83100,
+          82700,
+          81400,
+          82100,
+          81400,
+          86000,
+          82900,
+          81200,
+          80900,
+          80600,
+          81400,
+          82600,
+          132300,
+          83900,
+          82000
+        ],
+        "median": 82650.0,
+        "p95": 120900
+      },
+      "stop_ns": {
+        "samples": [
+          2000,
+          1900,
+          1900,
+          1800,
+          1900,
+          1800,
+          1800,
+          1700,
+          1700,
+          1900,
+          1700,
+          1800,
+          1700,
+          1800,
+          1800,
+          1800,
+          1800,
+          1700,
+          1700,
+          1900,
+          1800,
+          1700,
+          1800,
+          1700,
+          1700,
+          1700,
+          1700,
+          1800,
+          1700,
+          1700
+        ],
+        "median": 1800.0,
+        "p95": 1900
+      }
+    }
+  },
+  "snapshots": {
+    "cold": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 46.875,
+      "private": 5242880,
+      "ws": 22331392,
+      "peak_ws_sum": 22712320,
+      "peak_commit_sum": 7155712,
+      "read_bytes": 959,
+      "write_bytes": 126,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    },
+    "warm": {
+      "processes": 2,
+      "threads": 8,
+      "handles": 232,
+      "cpu_ms": 62.5,
+      "private": 5529600,
+      "ws": 22413312,
+      "peak_ws_sum": 22712320,
+      "peak_commit_sum": 7155712,
+      "read_bytes": 964,
+      "write_bytes": 714,
+      "driver": 0,
+      "capture_helper": 0,
+      "session_helper": 0,
+      "native_adapter": 0,
+      "python": 0,
+      "console": 1
+    }
+  },
+  "close_ms": 27.8794,
+  "leftover_processes": 0,
+  "process_check": "failed",
+  "unexpected_launches": {
+    "cold": {
+      "total": 5,
+      "active": 3,
+      "expected": 3,
+      "terminated": 0
+    },
+    "warm": {
+      "total": 5,
+      "active": 3,
+      "expected": 3,
+      "terminated": 0
+    },
+    "closed": {
+      "total": 5,
+      "active": 1,
+      "expected": 3,
+      "terminated": 0
+    }
+  }
+}

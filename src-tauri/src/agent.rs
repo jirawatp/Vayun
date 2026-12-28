@@ -44,12 +44,16 @@ impl Worker {
     fn visual_handoff(&self) -> bool {
         matches!(self, Self::Handoff(config) if crate::native_agent::visual_model(config).is_some())
     }
+
+    fn dry_handoff(&self) -> bool {
+        matches!(self, Self::Handoff(config) if config.args.iter().any(|a| a == "--local-dry"))
+    }
 }
 
 // Core can attach stored app preferences to a start before it knows
-// which worker will run it. A remote visual plan has no access to them.
+// which worker will run it. Remote visual and Dry plans have no access to them.
 // Drop only these local fields. Every other field is checked by the
-// strict visual start parser, including the supported UI contract.
+// strict start parser, including the supported UI contract.
 fn without_saved_context(line: &str) -> Option<String> {
     let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
     let fields = command.as_object_mut()?;
@@ -325,6 +329,20 @@ impl Agent {
             _ => None,
         }
         .unwrap_or(Worker::Process);
+        // The selector sees only current voice state. A deferred restart
+        // can clear a pending request just before selection. Never share an
+        // admitted Dry request with a different backend after that race.
+        if worker.dry_handoff() && (was_live || self.duplex.requested_or_active()) {
+            drop(admission);
+            if let Some(task) = command["task"].as_str() {
+                (self.sink)(
+                    serde_json::json!({"dir":"event","type":"failed","task":task,
+                    "reason":"Stop voice before requesting a dry run.","detail":"nothing changed"})
+                    .to_string(),
+                );
+            }
+            return;
+        }
         // A local transcript can use the text-only planner solely while
         // voice is idle. Recheck after selection, including the state lost
         // to a deferred restart. The prior dry task guard below still
@@ -391,7 +409,9 @@ impl Agent {
             admission.stop_sent = false;
             admission.drive = kind == "drive";
             admission.local_overlay = matches!(&worker, Worker::UiLocal(_));
-            admission.local_dry = worker.local_dry();
+            // Only an identical UiLocal worker can continue a Dry request.
+            // A Handoff turn has no local recap owner.
+            admission.local_dry = worker.local_dry() || worker.dry_handoff();
             admission.pending_mode.take().filter(|_| kind == "follow_up")
         } else {
             None
@@ -412,7 +432,7 @@ impl Agent {
         let isolated;
         let line = if remote
             && starts
-            && worker.visual_handoff()
+            && (worker.visual_handoff() || worker.dry_handoff())
             && (command.get("notes").is_some() || command.get("front_app").is_some())
         {
             isolated = without_saved_context(line);
@@ -531,6 +551,7 @@ impl Agent {
             let cloud =
                 matches!(&active.worker, Worker::Handoff(config) if crate::native_agent::supports_cloud(config));
             let remote = active.worker.visual_handoff()
+                || active.worker.dry_handoff()
                 || matches!(&active.worker, Worker::Handoff(config)
                     if crate::native_agent::supports_local(config) || config.args.iter().any(|arg| arg=="--local-preview"));
             let revoke = match scope {
@@ -678,7 +699,9 @@ impl Agent {
                 hook();
             }
         };
-        let backend: Box<dyn AgentBackend> = if crate::native_agent::selected(invocation) {
+        let backend: Box<dyn AgentBackend> = if worker.dry_handoff() {
+            Box::new(crate::native_agent::Backend::start_dry_handoff(invocation, on_line, on_exit)?)
+        } else if crate::native_agent::selected(invocation) {
             let captures = if matches!(worker, Worker::Drive(_))
                 && !invocation
                     .args

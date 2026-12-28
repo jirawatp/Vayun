@@ -364,3 +364,83 @@ fn settings_and_rejections_revoke_the_pending_prompt() {
         assert!(drain(&events).is_empty() && !engine.has_driver());
     }
 }
+
+#[test]
+fn mcp_dry_requires_an_admitted_origin_with_no_saved_context_and_no_recap() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let events = RefCell::new(Vec::new());
+    for bad in [
+        "language",
+        "notes",
+        "front_app",
+        "previous_request",
+        "previous_summary",
+        "steer",
+        "early",
+    ] {
+        let mut engine = worker(config(), &events);
+        engine.local_bar = None;
+        engine.captures = None;
+        engine.dry_handoff = true;
+        let mut message = start("invalid");
+        message[bad] = json!("untrusted");
+        engine.accept(message, &cancel);
+        let result = drain(&events);
+        assert!(matches!(result.as_slice(), [event] if event["type"]=="failed"));
+    }
+    for (bar, captures, handoff) in [(true, false, true), (false, true, true), (false, false, false)] {
+        let mut engine = worker(config(), &events);
+        if !bar {
+            engine.local_bar = None;
+        }
+        if !captures {
+            engine.captures = None;
+        }
+        engine.dry_handoff = handoff;
+        engine.accept(start("bad-origin"), &cancel);
+        let result = drain(&events);
+        assert!(matches!(result.as_slice(), [event] if event["type"]=="failed"));
+    }
+    let mut engine = worker(config(), &events);
+    engine.local_bar = None;
+    engine.captures = None;
+    engine.dry_handoff = true;
+    engine.accept(start("mcptest"), &cancel);
+    let mut pending = drain(&events);
+    let prompt = pending.pop().unwrap();
+    let question = prompt["question"].as_str().unwrap();
+    assert!(question.contains("MCP") && question.contains("dry run"));
+    assert!(!question.contains(GOAL) && !question.contains("previous"));
+    engine.accept(answer(&prompt), &cancel);
+    let result = drain(&events);
+    assert_eq!(
+        result
+            .iter()
+            .filter(|e| e["type"] == "step" && e["dry"] == true)
+            .count(),
+        3
+    );
+    assert_eq!(result.last().unwrap()["summary"], SUMMARY);
+    assert!(!engine.has_driver());
+    engine.accept(json!({"dir":"command","type":"set_mode","mode":"dry"}), &cancel);
+    engine.accept(
+        json!({"dir":"command","type":"follow_up","task":"fresh","text":FOLLOW,
+        "ui":["confirm_picture"],"previous_request":GOAL,"previous_summary":SUMMARY}),
+        &cancel,
+    );
+    let result = drain(&events);
+    assert!(matches!(result.as_slice(), [event] if event["type"]=="failed"));
+}
+
+#[test]
+fn mcp_dry_does_not_accept_a_language_override_extra_env_or_an_unadmitted_backend() {
+    assert!(super::super::Backend::start(&config(), |_| panic!(), || {}).is_err());
+    for (i, mut launch) in [config(), config(), config()].into_iter().enumerate() {
+        match i {
+            0 => launch.args.push("--reply-language=th".into()),
+            1 => launch.env.push(("UNRELATED".into(), "other".into())),
+            _ => launch.args[1] = "--local-visual".into(),
+        }
+        assert!(super::super::Backend::start_dry_handoff(&launch, |_| panic!(), || {}).is_err());
+    }
+}

@@ -1,10 +1,15 @@
-"""One isolated Windows host per variant for the local Dry plan.
+"""One isolated Windows host per variant for the local Dry plan or MCP Handoff.
 
 One cold and 30 warm trials each parse a start, a fresh follow-up with
 recap, and a Stop after the synthetic planner has entered its pending state.
 The first two operations each preview click, key and type. No transport,
 model, desktop or credentials. Operation timers exclude validation and
 pipe traffic. Launch through the first trial includes all three operations.
+
+Add --handoff on both sides to omit the local follow-up. Each trial
+previews three steps and stops a separate pending task. The Rust host
+checks the MCP disclosure and supplies a synthetic response to the
+offline consent prompt. Neither host connects an MCP client.
 
 Run --reference and --rust EXE separately with new --out JSON paths.
 Space the launches externally. This measures session work, not Tauri
@@ -26,12 +31,14 @@ from time import perf_counter_ns
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from qa.bench_local_visual import JobMismatch, check_job, elapsed, offline, require, worker_job
-from qa.bench_private_drive import PROFILE, line
+from qa.bench_local_visual import JobMismatch, elapsed, offline, require, worker_job
+from qa.bench_private_drive import LaunchAudit, PROFILE, line, reject_failed_report
 
 BUILD = ROOT / "build"
 TEST = "native_agent::tests::dry_plan_benchmark"
 MARKER = "VAYUN_BENCH_DRY_PLAN"
+HANDOFF_TEST = "native_agent::dry_handoff_bench::dry_handoff_benchmark"
+HANDOFF_MARKER = "VAYUN_BENCH_DRY_HANDOFF"
 READY = b"VAYUN_DRY_READY"
 RESULT = b"VAYUN_DRY_RESULT "
 CLOSED = b"VAYUN_DRY_CLOSED"
@@ -46,17 +53,21 @@ STEPS = (
     ("Preview typing in the focused field", f"app.type_text('{PAYLOAD}')"),
 )
 TIMERS = ("start_ns", "follow_ns", "stop_ns")
+HANDOFF_TIMERS = ("start_ns", "stop_ns")
 
 
-def commands(i):
-    messages = (
-        dict(type="start", task=f"dry-{i}", mode="dry", text=GOAL, ui=["confirm_picture"]),
-        dict(type="set_mode", mode="dry"),
-        dict(type="follow_up", task=f"follow-{i}", text=FOLLOW, ui=["confirm_picture"],
-             previous_request=GOAL, previous_summary=SUMMARY),
+def commands(i, *, handoff=False):
+    messages = [dict(type="start", task=f"dry-{i}", mode="dry", text=GOAL, ui=["confirm_picture"])]
+    if not handoff:
+        messages.extend((
+            dict(type="set_mode", mode="dry"),
+            dict(type="follow_up", task=f"follow-{i}", text=FOLLOW, ui=["confirm_picture"],
+                 previous_request=GOAL, previous_summary=SUMMARY),
+        ))
+    messages.extend((
         dict(type="start", task=f"cancel-{i}", mode="dry", text=GOAL, ui=["confirm_picture"]),
         dict(type="stop", task=f"cancel-{i}"),
-    )
+    ))
     return tuple(json.dumps(dict(dir="command", **msg), separators=(",", ":")) for msg in messages)
 
 
@@ -98,11 +109,14 @@ def verify(events, task, *, preview=False, stopped=False):
     require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), "Unexpected dry trace")
 
 
-async def measure(session, agent, events, finished, i, parse, request_in):
-    start, select, follow, pending, stop = commands(i)
+async def measure(session, agent, events, finished, i, parse, request_in, *, handoff=False):
+    start, *continuation, pending, stop = commands(i, handoff=handoff)
     samples = []
-    recap = f'Earlier in this task you were asked: "{GOAL}". It ended with: "{SUMMARY}". Carry on from there.\n\n{FOLLOW}'
-    for task, messages, expected in ((f"dry-{i}", (start,), GOAL), (f"follow-{i}", (select, follow), recap)):
+    previews = [(f"dry-{i}", (start,), GOAL)]
+    if not handoff:
+        recap = f'Earlier in this task you were asked: "{GOAL}". It ended with: "{SUMMARY}". Carry on from there.\n\n{FOLLOW}'
+        previews.append((f"follow-{i}", continuation, recap))
+    for task, messages, expected in previews:
         began = perf_counter_ns()
         for message in messages:
             await session.handle(parse(message))
@@ -130,9 +144,10 @@ async def measure(session, agent, events, finished, i, parse, request_in):
     return samples
 
 
-async def reference():
+async def reference(*, handoff=False):
+    marker = HANDOFF_MARKER if handoff else MARKER
     require(sys.platform == "win32" and sys.flags.isolated and sys.flags.no_site and sys.flags.dont_write_bytecode
-            and os.environ.get(MARKER) == "1" and not {"PATH", "VAYUN_TASK_POLICY"} & os.environ.keys()
+            and os.environ.get(marker) == "1" and not {"PATH", "VAYUN_TASK_POLICY"} & os.environ.keys()
             and all(os.environ.get(k) == str(Path.cwd()) for k in PROFILE), "Use the isolated runner")
     # Install after asyncio creates its private wakeup socket. Deny networking and children.
     sys.addaudithook(offline)
@@ -162,8 +177,9 @@ async def reference():
     try:
         for phase, trials in (("cold", range(1)), ("warm", range(1, WARM + 1))):
             expect(phase)
-            rows = [await measure(session, agent, events, finished, i, parse_command, request_in) for i in trials]
-            report = dict(zip(TIMERS, zip(*rows), strict=True), phase=phase)
+            rows = [await measure(session, agent, events, finished, i, parse_command, request_in, handoff=handoff)
+                    for i in trials]
+            report = dict(zip(HANDOFF_TIMERS if handoff else TIMERS, zip(*rows), strict=True), phase=phase)
             print(RESULT.decode() + json.dumps(report, separators=(",", ":")), flush=True)
     finally:
         await session.close()
@@ -173,32 +189,35 @@ async def reference():
     print(CLOSED.decode(), flush=True)
 
 
-def command(home, rust):
+def command(home, rust, *, handoff=False):
     env = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
     env.update(dict.fromkeys(PROFILE, str(home)))
     env.update(NoDefaultCurrentDirectoryInExePath="1", VAYUN_BRIDGE_DIR=str(home / "absent"))
-    env[MARKER] = "1"
+    env[HANDOFF_MARKER if handoff else MARKER] = "1"
     if rust is None:
         exe = ROOT / "src-tauri/target/release/bridge/runtime/python.exe"
         require(exe.is_file() and not exe.is_symlink(), "Expected the staged Windows interpreter")
-        return env, [str(exe), "-I", "-B", "-S", str(Path(__file__).resolve()), "--worker"]
+        worker = "--handoff-worker" if handoff else "--worker"
+        return env, [str(exe), "-I", "-B", "-S", str(Path(__file__).resolve()), worker]
     exe = rust.resolve(strict=True)
     require(exe.is_file() and re.fullmatch(r"vayun_lib-[0-9a-f]+\.exe", exe.name.lower()),
             "Expected the reviewed Windows library test executable")
-    return env, [str(exe), "--ignored", "--exact", TEST, "--nocapture", "--test-threads=1", "--format=terse"]
+    test = HANDOFF_TEST if handoff else TEST
+    return env, [str(exe), "--ignored", "--exact", test, "--nocapture", "--test-threads=1", "--format=terse"]
 
 
-def timings(raw, phase, count):
+def timings(raw, phase, count, *, handoff=False):
     def unique(pairs):
         require(len(dict(pairs)) == len(pairs), "Duplicate report field")
         return dict(pairs)
 
     require(raw.startswith(RESULT) and len(raw) <= 2048, "Missing or oversized result")
     data = json.loads(raw[len(RESULT):], object_pairs_hook=unique)
-    require(type(data) is dict and data.keys() == {"phase", *TIMERS}
+    timers = HANDOFF_TIMERS if handoff else TIMERS
+    require(type(data) is dict and data.keys() == {"phase", *timers}
             and data["phase"] == phase, "Unexpected benchmark report")
     result = {}
-    for key in TIMERS:
+    for key in timers:
         values = data[key]
         require(type(values) is list and len(values) == count
                 and all(type(t) is int and 0 < t < 60_000_000_000 for t in values), "Unexpected timing")
@@ -206,7 +225,8 @@ def timings(raw, phase, count):
     return result
 
 
-async def exercise(process, launch, rust, sample, read_job):
+async def exercise(process, launch, rust, sample, read_job, *, handoff=False):
+    audit = LaunchAudit(read_job)
     stream = process.stdout
     first = await line(stream)
     if rust and first == b"running 1 test":
@@ -229,10 +249,11 @@ async def exercise(process, launch, rust, sample, read_job):
                 and not any(stats[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
                 "Unexpected process tree")
         require(not phases or roots == ids, "Worker changed")
-        await check_job(read_job, stats["console"])
+        await audit.check(phase, stats["console"])
         roots.update(ids)
         require(stats["cpu_ms"] >= previous, "Invalid CPU counter")
-        phases[phase] = dict(wall_ms=wall, cpu_ms=stats["cpu_ms"] - previous, **timings(raw, phase, count))
+        phases[phase] = dict(wall_ms=wall, cpu_ms=stats["cpu_ms"] - previous,
+                             **timings(raw, phase, count, handoff=handoff))
         snapshots[phase] = stats
         previous = stats["cpu_ms"]
 
@@ -254,17 +275,18 @@ async def exercise(process, launch, rust, sample, read_job):
     else:
         raise ValueError("Excessive output")
     require(await process.wait() == 0, "Unexpected worker exit")
-    await check_job(read_job, snapshots["warm"]["console"], finished=True)
+    await audit.check("closed", snapshots["warm"]["console"])
     close_ms = elapsed(start)
     require(not sample(roots)[0]["processes"], "Worker or child survived shutdown")
-    return dict(trace="local_dry_plan", ready_ms=ready, launch_through_first_trial_ms=first_trial,
-                phases=phases, snapshots=snapshots, close_ms=close_ms, leftover_processes=0)
+    trace = "mcp_dry_handoff" if handoff else "local_dry_plan"
+    return dict(trace=trace, ready_ms=ready, launch_through_first_trial_ms=first_trial,
+                phases=phases, snapshots=snapshots, close_ms=close_ms, leftover_processes=0, **audit.report())
 
 
-async def trial(rust, sample):
+async def trial(rust, sample, *, handoff=False):
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         home = Path(tmp)
-        env, argv = command(home, rust)
+        env, argv = command(home, rust, handoff=handoff)
         read_job = worker_job()
         start = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
@@ -273,7 +295,7 @@ async def trial(rust, sample):
         created = elapsed(start)
         try:
             async with asyncio.timeout(60):
-                report = await exercise(process, start, rust is not None, sample, read_job)
+                report = await exercise(process, start, rust is not None, sample, read_job, handoff=handoff)
             require(not any(home.iterdir()), "Unexpected worker files")
             return dict(process_create_ms=created, **report)
         finally:
@@ -287,6 +309,7 @@ def main():
     choice = parser.add_mutually_exclusive_group(required=True)
     choice.add_argument("--reference", action="store_true")
     choice.add_argument("--rust", type=Path, metavar="EXE")
+    parser.add_argument("--handoff", action="store_true", help="MCP Dry Handoff without local context")
     parser.add_argument("--out", type=Path, required=True, help="New JSON report")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
@@ -296,18 +319,22 @@ def main():
     require(args.out.parent.is_dir() and args.out.suffix.lower() == ".json" and not args.out.exists(),
             "Choose a new JSON path")
     variant = "reference" if args.reference else "rust"
-    data = asyncio.run(trial(args.rust, sample))
+    data = asyncio.run(trial(args.rust, sample, handoff=args.handoff))
     with args.out.open("x", encoding="utf-8") as output:
         json.dump(dict(variant=variant, **data), output, indent=2)
         output.write("\n")
+    reject_failed_report(data)
     warm = data["phases"]["warm"]
-    print(variant, "warm median ns", {timer: warm[timer]["median"] for timer in TIMERS})
+    timers = HANDOFF_TIMERS if args.handoff else TIMERS
+    print(variant, "warm median ns", {timer: warm[timer]["median"] for timer in timers})
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--worker"]:
             asyncio.run(reference())
+        elif sys.argv[1:] == ["--handoff-worker"]:
+            asyncio.run(reference(handoff=True))
         else:
             main()
     except JobMismatch as error:

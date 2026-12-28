@@ -24,7 +24,13 @@ Foreground MCP Drive uses Rust by default on Windows builds with the
 `native-drive` feature. The desktop process can opt out with
 `VAYUN_NATIVE_DRIVE=0`. Windows one-app Drive has additional restrictions
 [in Private mode](#private-drive-on-windows). Background input and voice
-keep their existing routes. The Drive worker receives no model key.
+keep their existing routes. The Drive worker receives no model key. A separate
+[experimental option](rust-migration.md#windows-background-reads) allows
+a single window read while another app may cover it. Each prompt names
+the app and the image or locally recognized text to be shared with the MCP
+client. No stream or input is allowed in this worker. Turning Windows
+background input on or off ends the current Drive and revokes pending
+replies. The temporary window title stays on the machine.
 The optional `VAYUN_FOREGROUND_PID` constraint further restricts this worker
 to one process. It cannot grant permission.
 
@@ -62,6 +68,14 @@ model, real capture or input. The optional desktop flag
 eligible Act tasks. Model sharing, reads and inputs each require consent.
 The flag introduces no additional network destination or stored preference.
 Cloud tasks use the existing worker by default.
+
+On Windows, an eligible [MCP Dry Handoff](rust-migration.md#windows-mcp-handoff)
+asks before sending the client's goal to Ollama or LM Studio on this PC.
+The service may retain or forward it. MCP listeners can see fixed preview
+titles. The requester receives the answer or summary. No screen capture,
+audio, saved app notes, foreground hint or recap goes to this worker.
+It cannot send input. It uses existing loopback endpoints with no extra
+credential or file. Use `VAYUN_NATIVE_HANDOFF=0` to keep the prior route.
 
 With the additional desktop opt-in `VAYUN_NATIVE_HANDOFF_VISUAL=1`,
 eligible Act tasks from an MCP client can use the same local window
@@ -361,7 +375,7 @@ not receive the preference. This change adds no destination or permission.
 
 A separate Windows experiment, `VAYUN_LOCAL_VISUAL_AGENT=1`, can use a
 [local visual model for a new Act task](rust-migration.md#local-visual-act-on-windows).
-When using Dictation, the local Act planner gets the submitted transcript.
+When using Dictation, the local Act and Dry run planners get the submitted transcript.
 It does not start the microphone or receive audio. A live voice session
 or pending voice connection is ineligible.
 The first prompt names the model and asks to share the goal and up to

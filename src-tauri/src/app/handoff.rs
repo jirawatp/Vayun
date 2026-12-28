@@ -347,6 +347,37 @@ fn visual_launch(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsSt
     crate::native_agent::visual_model(&launch).is_some().then_some(launch)
 }
 
+// The local bar has its own preview switch. An explicit Handoff preview
+// setting (including an opt-out) keeps the existing route for this mode.
+fn handoff_dry_enabled(route: Routing, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    !matches!(route, Routing::LocalPreview | Routing::LocalPreviewAndCloud)
+        && default_dry(route, var("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(), var)
+}
+
+// Called only after an authenticated remote start. Validate the profile
+// here. The dedicated worker checks the entire start after removal of
+// Core's note fields. No fallback on malformed context or after denial.
+fn dry_handoff(
+    dir: &Path,
+    settings: &Settings,
+    command: &Value,
+    enabled: bool,
+    live: bool,
+) -> Option<Invocation> {
+    if !enabled
+        || live
+        || !settings.mcp_enabled
+        || command["dir"] != "command"
+        || command["type"] != "start"
+        || command["mode"] != "dry"
+        || has_overrides(command)
+    {
+        return None;
+    }
+    // Unlike a local bar request this never binds a reply language.
+    dry_launch(dir, settings)
+}
+
 // Only an authenticated MCP start may use this selector. The standalone
 // bar flag, client payload and provider name cannot enable image Handoff.
 // The engine checks the exact wire fields and asks before contacting the
@@ -746,6 +777,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
         })
     });
     let handle = app.clone();
+    let dry_remote = handoff_dry_enabled(route, |key| std::env::var_os(key));
     let visual_remote = std::env::var_os("VAYUN_NATIVE_HANDOFF_VISUAL").is_some_and(|v| v == "1")
         && super::native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref());
     agent.with_handoff(move |command| {
@@ -756,15 +788,11 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
             return timed_handoff(&profile, fake, command);
         }
         let dir = bridge_dir(handle.path().resource_dir().ok());
-        if visual_remote && !fake && !settings.model.is_demo() {
-            if let Some(launch) = visual_handoff(
-                &dir,
-                &settings,
-                route,
-                command,
-                visual_remote,
-                core.agent.duplex.requested_or_active(),
-            ) {
+        if !fake && !settings.model.is_demo() && (dry_remote || visual_remote) {
+            let live = core.agent.duplex.requested_or_active();
+            if let Some(launch) = dry_handoff(&dir, &settings, command, dry_remote, live)
+                .or_else(|| visual_handoff(&dir, &settings, route, command, visual_remote, live))
+            {
                 return Some(launch);
             }
         }
@@ -774,6 +802,8 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
 
 #[cfg(all(test, windows, feature = "native-drive"))]
 mod dictated_dry_tests;
+#[cfg(all(test, windows, feature = "native-drive"))]
+mod dry_handoff_tests;
 
 #[cfg(test)]
 mod tests {
