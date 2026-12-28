@@ -684,6 +684,61 @@ fn a_text_the_server_never_answered_does_not_silence_the_next_one() {
     }
 }
 
+#[test]
+fn an_end_that_never_comes_for_a_cut_text_is_not_looked_for_in_later_sentences() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    say(&mut session, true);
+    session.receive(&words("thanks")).unwrap();
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "the end of what was just heard");
+    say(&mut session, true);
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "and of the one after it");
+
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    say(&mut session, true);
+    session.speech_start().unwrap();
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "spoken over in its turn");
+
+    let (mut session, id) = owed();
+    session.words_timed_out(id).unwrap();
+    say(&mut session, true);
+    let silent = told(&session.receive(&done()).unwrap());
+    assert_eq!(silent, ["usage", "done"], "no text was read out at all");
+}
+
+#[test]
+fn a_text_read_out_too_late_is_not_the_answer_to_a_question_either() {
+    let mut session = ready();
+    say(&mut session, true);
+    session.receive(&words("why")).unwrap();
+    session.receive(&call("c1", "question")).unwrap();
+    session.receive(&done()).unwrap();
+    let (id, _) = wait(&session.say("Read this result").unwrap());
+    session.words_timed_out(id).unwrap();
+    session.respond("c1", "answer it").unwrap();
+    assert!(session.receive(&speaks()).unwrap().is_empty());
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    assert_eq!(told(&session.receive(&speaks()).unwrap()), ["audio"]);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage", "done"]);
+}
+
+#[test]
+fn the_cost_of_a_cut_text_does_not_pay_for_the_persons_reply() {
+    let mut session = ready();
+    session.say("Read this question").unwrap();
+    say(&mut session, true);
+    assert_eq!(told(&session.receive(&done()).unwrap()), ["usage"]);
+    session.receive(&words("thanks")).unwrap();
+    let unpriced = json!({"serverContent": {"turnComplete": true}});
+    let steps = session.receive(&unpriced).unwrap();
+    let cost = LiveEvent::Usage(uncounted(UNREPORTED_REPLY_USD));
+    assert_eq!(steps, [Step::Emit(cost), Step::Emit(LiveEvent::TurnDone)]);
+}
+
 fn heard(steps: &[Step]) -> Vec<&str> {
     let events = steps.iter().filter_map(|step| match step {
         Step::Emit(LiveEvent::Heard { text, .. }) => Some(text.as_str()),

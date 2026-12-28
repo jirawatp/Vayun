@@ -150,6 +150,8 @@ fn the_table_says_what_each_service_does() {
         let (harness, mut connection) = open(service, SHARED, Some(idle()));
         connection.share_idle_screen(true);
         went(&harness);
+        connection.context("").unwrap();
+        assert!(went(&harness).is_empty(), "nothing was said before");
         connection.context("said earlier").unwrap();
         connection.note("a line of status").unwrap();
         let notes = notes(&went(&harness)).len();
@@ -269,6 +271,56 @@ fn the_question_words_are_told_once_as_status_before_a_sentence() {
                     assert!(question < start, "and then the sentence");
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_status_is_told_only_while_it_applies_and_again_once_it_is_back() {
+    let both = |view: TaskView| TaskView {
+        progress: Some(PROGRESS.into()),
+        question: Some(QUESTION.into()),
+        ..view
+    };
+    let busy = |view: TaskView| TaskView {
+        progress: Some(PROGRESS.into()),
+        ..view
+    };
+    let which = TaskView {
+        asked: true,
+        ..running()
+    };
+    let card = TaskView {
+        card: true,
+        ..running()
+    };
+    let progress = format!("{}{PROGRESS}", voice::PROGRESS_NOTE);
+    let question = format!("{}{QUESTION}", voice::QUESTION_NOTE);
+    let steps = [
+        (Some(both(idle())), None, "left over from a task that ended"),
+        (
+            Some(busy(which)),
+            None,
+            "beside a question of the voice's own",
+        ),
+        (Some(busy(card)), None, "beside a card"),
+        (Some(both(running())), Some(&question), "the question alone"),
+        (Some(busy(paused())), Some(&progress), "it was answered"),
+        (Some(asking()), Some(&question), "the same one, asked again"),
+        (None, None, "no task"),
+        (Some(asking()), Some(&question), "another task's"),
+        (None, None, "no task"),
+        (Some(working()), Some(&progress), "another task's"),
+    ];
+    for service in SERVICES {
+        let (harness, mut connection) = open(service, SHARED, Some(idle()));
+        for (view, expected, why) in steps.clone() {
+            connection.set_task(view);
+            went(&harness);
+            connection.speech_start().unwrap();
+            let told = notes(&went(&harness));
+            let expected: Vec<_> = expected.into_iter().cloned().collect();
+            assert_eq!(told, expected, "{service:?}: {why}");
         }
     }
 }
