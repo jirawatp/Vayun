@@ -16,7 +16,7 @@ fn text_and_messages_are_scrubbed_as_in_python() {
     let cases: Cases = serde_json::from_str(CASES).unwrap();
     assert!(cases.text.len() > 50 && cases.tree.len() > 10);
     // Python has every key in its environment. Here some were looked up later.
-    let environment: Vec<_> = cases.secrets.iter().filter_map(|value| usable(value)).collect();
+    let environment: Vec<_> = cases.secrets.iter().flat_map(|key| known::spellings(key)).collect();
     assert_eq!(environment.len(), 3);
     for looked_up in [vec![], environment.clone()] {
         let own = Scrubber::from_parts(

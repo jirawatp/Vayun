@@ -4,26 +4,66 @@
 
 use super::HIDDEN;
 use std::borrow::Cow;
+use std::fmt::Write;
 use std::sync::RwLock;
 
 // MIN_SECRET_LENGTH in redact.py: a one-letter key must not blank every such letter.
-pub(super) const SHORTEST: usize = 8;
+const SHORTEST: usize = 8;
 // No caller sends a longer key, and every text is searched for each one.
 const LONGEST: usize = 4096;
 // A replaced key stays hidden. Far more keys than one run of the app meets.
 const MOST: usize = 64;
 
-struct Key {
+struct Text {
     text: String,
+    /// The key as set, and not another spelling of it.
+    key: bool,
+    /// When its key was last looked up, the same for all its spellings.
     looked_up: u64,
 }
 
-pub(super) struct Known(RwLock<(u64, Vec<Key>)>);
+pub(super) struct Known(RwLock<(u64, Vec<Text>)>);
 
 fn overwrite(key: String) {
     let mut bytes = key.into_bytes();
     bytes.fill(0);
     std::hint::black_box(&bytes);
+}
+
+/// A key as set, and as an address or a JSON text writes it if that differs. None for one
+/// too short to look for.
+pub(super) fn spellings(key: &str) -> Vec<String> {
+    let key = key.trim();
+    if key.chars().count() < SHORTEST {
+        return Vec::new();
+    }
+    let mut forms = vec![key.to_owned()];
+    let mut add = |form: String| {
+        if forms.contains(&form) {
+            overwrite(form);
+        } else {
+            forms.push(form);
+        }
+    };
+    for upper in [true, false] {
+        // Room for all of it: a string that grows leaves its old copy in memory.
+        let mut form = String::with_capacity(key.len() * 3);
+        for b in key.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                form.push(b.into());
+            } else {
+                let _ = if upper {
+                    write!(form, "%{b:02X}")
+                } else {
+                    write!(form, "%{b:02x}")
+                };
+            }
+        }
+        add(form);
+    }
+    let json = serde_json::Value::from(key).to_string();
+    add(json[1..json.len() - 1].to_owned());
+    forms
 }
 
 impl Known {
@@ -32,31 +72,39 @@ impl Known {
     }
 
     fn add(&self, key: &str) {
-        let key = key.trim();
-        if key.len() > LONGEST || key.chars().count() < SHORTEST {
+        if key.trim().len() > LONGEST {
             return;
         }
+        let forms = spellings(key);
+        let Some(key) = forms.first() else { return };
         let mut known = self.0.write().unwrap_or_else(|e| e.into_inner());
-        let (clock, keys) = &mut *known;
+        let (clock, texts) = &mut *known;
         *clock += 1;
-        if let Some(known) = keys.iter_mut().find(|k| k.text == key) {
-            known.looked_up = *clock;
+        if let Some(at) = texts.iter().position(|t| t.key && t.text == *key) {
+            let before = texts[at].looked_up;
+            for text in texts.iter_mut().filter(|t| t.looked_up == before) {
+                text.looked_up = *clock;
+            }
+            forms.into_iter().for_each(overwrite);
             return;
         }
-        if keys.len() == MOST {
-            // The one looked up longest ago.
-            let oldest = (0..keys.len()).min_by_key(|&i| keys[i].looked_up).unwrap_or(0);
-            overwrite(keys.remove(oldest).text);
+        if texts.iter().filter(|t| t.key).count() == MOST {
+            // The one looked up longest ago goes, with its spellings.
+            let oldest = texts.iter().map(|t| t.looked_up).min();
+            texts.retain_mut(|t| {
+                let keep = Some(t.looked_up) != oldest;
+                if !keep {
+                    overwrite(std::mem::take(&mut t.text));
+                }
+                keep
+            });
         }
-        // Longest first, so that a key which starts with another goes whole.
-        let at = keys.partition_point(|k| k.text.len() >= key.len());
-        keys.insert(
-            at,
-            Key {
-                text: key.to_owned(),
-                looked_up: *clock,
-            },
-        );
+        for (n, text) in forms.into_iter().enumerate() {
+            // Longest first, so that a key which starts with another goes whole.
+            let at = texts.partition_point(|t| t.text.len() >= text.len());
+            let (key, looked_up) = (n == 0, *clock);
+            texts.insert(at, Text { text, key, looked_up });
+        }
     }
 
     /// Replaces these keys and `own`, itself longest first, as one list.
@@ -165,6 +213,25 @@ mod tests {
     }
 
     #[test]
+    fn a_key_is_hidden_as_an_address_or_a_json_text_writes_it() {
+        let known = Known::new();
+        known.add(r#"made+up/"key"="#);
+        for text in [
+            r#"made+up/"key"="#,
+            r#"made+up/\"key\"="#,
+            "made%2Bup%2F%22key%22%3D",
+            "made%2bup%2f%22key%22%3d",
+        ] {
+            assert_eq!(hidden(&known, &[], &format!("a={text}&b=1")), "a=[redacted]&b=1");
+        }
+        assert_eq!(hidden(&known, &[], "made up key"), "made up key");
+        // A key of plain letters and digits is kept once.
+        let known = Known::new();
+        known.add("made-up-key.1_2~3");
+        assert_eq!(known.0.read().unwrap().1.len(), 1);
+    }
+
+    #[test]
     fn short_and_oversized_values_are_left_out() {
         let known = Known::new();
         for value in ["", " ", "seven77", " seven77 ", "เจ็ดตัว", &"y".repeat(LONGEST + 1)] {
@@ -185,9 +252,18 @@ mod tests {
         }
         known.add(&key(0));
         known.add(&key(MOST));
-        assert_eq!(known.0.read().unwrap().1.len(), MOST);
+        assert_eq!(known.0.read().unwrap().1.iter().filter(|t| t.key).count(), MOST);
         assert_eq!(hidden(&known, &[], &key(0)), HIDDEN);
         assert_eq!(hidden(&known, &[], &key(1)), key(1));
+        // Its spellings go with it, and those of the others take no place of a key.
+        let address = |n: usize| key(n).replace(' ', "%20");
+        assert_eq!(hidden(&known, &[], &address(1)), address(1));
+        for n in 2..MOST {
+            assert_eq!(
+                hidden(&known, &[], &format!("{} {}", key(n), address(n))),
+                "[redacted] [redacted]"
+            );
+        }
         assert_eq!(hidden(&known, &[], &key(MOST)), HIDDEN);
     }
 
@@ -200,7 +276,7 @@ mod tests {
         impl<T> Unprintable<()> for T {}
         impl<T: std::fmt::Debug> Unprintable<u8> for T {}
         <Known as Unprintable<_>>::check();
-        <Key as Unprintable<_>>::check();
+        <Text as Unprintable<_>>::check();
         <Scrubber as Unprintable<_>>::check();
     }
 }

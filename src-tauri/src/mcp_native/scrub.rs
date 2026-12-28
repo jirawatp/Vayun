@@ -67,7 +67,9 @@ const HIDDEN: &str = "[redacted]";
 
 // The first group is the sensitive portion. A long shortcut or a setting name
 // without digits isn't a credential. A proxy password may be any length.
-static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bbearer[ \t]+([a-z0-9._~+/=-]{16,})").unwrap());
+// No \b here: it takes a mark for part of a word, so a Thai tone mark before the label hid it.
+static BEARER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(?:^|[^\p{L}\p{N}_])bearer[ \t]+([a-z0-9._~+/=-]{16,})").unwrap());
 static PREFIXED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^\p{L}\p{N}_-])(sk-[A-Za-z0-9_-]{16,})").unwrap());
 static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
@@ -95,14 +97,28 @@ pub(crate) struct Scrubber {
 }
 
 fn redact_matches(clean: &mut Cow<'_, str>, shape: &Regex) {
-    if let Cow::Owned(replaced) = shape.replace_all(clean, |m: &Captures<'_>| {
-        if m[1].bytes().any(|b| b.is_ascii_digit()) {
-            format!("{}{HIDDEN}", &m[0][..m[0].len() - m[1].len()])
+    // Longer than any label with the character before it.
+    const LABEL: usize = 32;
+    let mut out = String::new();
+    let (mut kept, mut from) = (0, 0);
+    while let Some(value) = shape.captures_at(clean, from).and_then(|m| m.get(1)) {
+        if value.as_str().bytes().any(|b| b.is_ascii_digit()) {
+            out.push_str(&clean[kept..value.start()]);
+            out.push_str(HIDDEN);
+            (kept, from) = (value.end(), value.end());
         } else {
-            m[0].to_owned()
+            // Not a key, but its last word can be the label of one: "key=the-user-token: ...".
+            // Only the end is read again, so a long text still takes time in proportion, and
+            // never the first character, so that the same words cannot match again.
+            from = value.end().saturating_sub(LABEL).max(value.start() + 1);
+            while !clean.is_char_boundary(from) {
+                from += 1;
+            }
         }
-    }) {
-        *clean = Cow::Owned(replaced);
+    }
+    if kept > 0 {
+        out.push_str(&clean[kept..]);
+        *clean = Cow::Owned(out);
     }
 }
 
@@ -137,13 +153,9 @@ fn configured() -> Vec<String> {
         .iter()
         .copied()
         .chain(["DASHSCOPE_API_KEY"])
-        .filter_map(|var| usable(&std::env::var(var).ok()?))
+        .filter_map(|var| std::env::var(var).ok())
+        .flat_map(|value| known::spellings(&value))
         .collect()
-}
-
-fn usable(value: &str) -> Option<String> {
-    let value = value.trim();
-    (value.chars().count() >= known::SHORTEST).then(|| value.to_owned())
 }
 
 impl Scrubber {
@@ -443,6 +455,27 @@ mod tests {
         }
         check(&format!("Bearer sk-{count}, sk-{count}, key={count}, token={count}"));
         check(&format!("{}secret={count}", "ordinary text 7 ".repeat(1024)));
+    }
+
+    #[test]
+    fn a_long_text_with_labels_and_no_key_ends_and_stays() {
+        for unit in [
+            "a-",
+            "key=",
+            "Bearer ",
+            "bearer-",
+            "sk-",
+            "sk-long-word-",
+            "://u:",
+            "to\u{212a}en=",
+        ] {
+            let text = unit.repeat(200_000 / unit.len());
+            let mut clean = Cow::Borrowed(text.as_str());
+            for pattern in [&*BEARER, &*PREFIXED, &*ASSIGNED] {
+                redact_matches(&mut clean, pattern);
+            }
+            assert!(clean == text, "{unit}");
+        }
     }
 
     #[test]
