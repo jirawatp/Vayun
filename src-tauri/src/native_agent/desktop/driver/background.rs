@@ -2,7 +2,9 @@
 //! reuses these reads without extending the read-only connection's permissions.
 use super::super::protocol::{complete, private_directory};
 use super::super::win32::BackgroundWindow;
-use super::{check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Path, Result, Value, MAX_DIMENSION};
+use super::{
+    check_cancel, greeting, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Path, Result, Value, MAX_DIMENSION,
+};
 
 const UNVERIFIED: &str = "The approved app and window could not be verified. No image was returned.";
 
@@ -39,7 +41,7 @@ pub(super) fn permits(method: &str, params: &Value) -> bool {
                 .all(|key| target.get(*key).is_some_and(Value::is_null))
     };
     match method {
-        "hello" => exact(params, 1) && params["globalInputAllowed"] == false,
+        "hello" => [Door::Open, Door::Closed].iter().any(|door| *params == greeting(false, *door)),
         "begin" => {
             exact(params, 3)
                 && params["mode"] == "read"
@@ -149,8 +151,8 @@ impl Target {
 }
 
 impl Driver {
-    pub(in super::super) fn connect_background(exe: &Path, cancel: &Arc<AtomicBool>) -> Result<Self> {
-        Self::connect_until(exe, cancel, Access::Background, None)
+    pub(in super::super) fn connect_background(exe: &Path, cancel: &Arc<AtomicBool>, door: Door) -> Result<Self> {
+        Self::connect_behind(exe, cancel, Access::Background, None, door)
     }
 
     fn resolve_background(&mut self, app_name: &str, cancel: &Arc<AtomicBool>) -> Result<(Target, String)> {

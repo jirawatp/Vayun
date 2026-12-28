@@ -377,6 +377,70 @@ fn desktop_input_needs_the_permission_of_hello() {
     assert!(desk.log().is_empty());
 }
 
+/// Not by accident of a missing window or list: the same requests reach the
+/// next check in a session of the other kind.
+#[test]
+fn a_session_for_pixels_refuses_every_way_past_the_picture() {
+    let element = |target: &Value| {
+        json!({"mode": "write", "target": target, "intent": {"kind": "element", "parameters": {
+            "snapshot": "elements:1", "element": 1, "action": "invoke"}}})
+    };
+    let gesture = |target: &Value| {
+        let mut target = target.clone();
+        target["capture"] = "capture:1".into();
+        json!({"mode": "write", "target": target, "clickContract": "v3", "dispatchEvidence": "v1",
+            "intent": {"kind": "click", "parameters": {"button": "left", "count": 1, "x": 5, "y": 5}}})
+    };
+    let mut codes = Vec::new();
+    for door in [Door::Open, Door::Closed] {
+        let mut desk = Desk::new(true);
+        desk.session.cx.door = door;
+        let window = desk.window();
+        let operation = desk.read(&window);
+        let list = json!({"operation": operation, "target": window,
+            "read": {"maxElements": 5, "maxDepth": 5, "maxText": 5, "offscreen": false}});
+        codes.push([
+            desk.code(Method::Elements, list),
+            {
+                desk.call(Method::Finish, json!({"operation": operation})).unwrap();
+                desk.code(Method::Begin, element(&window))
+            },
+            desk.code(Method::Begin, gesture(&window)),
+        ]);
+        // Neither the lease nor the operation of the desktop is left behind.
+        assert!(desk.session.open.is_none() && !desk.session.retired);
+        assert_ne!(
+            desk.call(Method::Begin, global_key()).err().map(|failure| failure.code),
+            Some(Code::PermissionRequired),
+            "input in front stays possible"
+        );
+    }
+    assert_eq!(codes[1], [Code::PermissionRequired; 3]);
+    assert!(!codes[0].contains(&Code::PermissionRequired), "{:?}", codes[0]);
+}
+
+#[test]
+fn a_session_for_pixels_does_not_offer_the_methods_at_all() {
+    let offered = |pixels_only| {
+        crate::desktop_driver::capabilities(wire::Permits {
+            global_input: true,
+            pixels_only,
+        })
+    };
+    let (all, few) = (offered(false), offered(true));
+    let gone: Vec<_> = all.iter().filter(|name| !few.contains(name)).collect();
+    assert_eq!(
+        gone,
+        [
+            &"nativeDirectedFallbackV1",
+            &"nativeDispatchEvidenceV1",
+            &"nativeClickPipelineV3",
+            &"nativeElementsV1"
+        ]
+    );
+    assert!(few.iter().all(|name| all.contains(name)) && few.contains(&"nativeGlobalWindowClickV1"));
+}
+
 #[test]
 fn a_refused_preparation_gives_the_desktop_back() {
     let mut desk = Desk::new(true);

@@ -53,6 +53,7 @@ mod session;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;
 
+use crate::accessibility::Door;
 use crate::backend::{AgentBackend, Invocation};
 use crate::mcp_native::parse_json;
 use serde_json::Value;
@@ -247,16 +248,23 @@ pub(crate) const KEEP_ON: &str = "--no-pause-on-input";
 /// the person's switch. A hosted worker has `hosted::CONTROLS` instead.
 pub(crate) const LISTS: &str = "--window-controls";
 
-/// Where the kind of worker stands, behind the two switches.
+/// **Visible pixels only**: this worker never asks a program for its controls
+/// and never works in a covered window. Core adds it last, to whatever worker
+/// a route chose, and it can only take something away.
+pub(crate) const PIXELS: &str = "--visible-pixels-only";
+
+const SWITCHES: [&str; 3] = [KEEP_ON, LISTS, PIXELS];
+
+/// Where the kind of worker stands, behind the switches.
 fn kind_at(launch: &Invocation) -> usize {
-    [KEEP_ON, LISTS].into_iter().fold(1, |at, switch| {
+    SWITCHES.into_iter().fold(1, |at, switch| {
         at + usize::from(launch.args.get(at).is_some_and(|arg| arg == switch))
     })
 }
 
 pub(crate) fn profile(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
     let kind = kind_at(launch);
-    if kind == 1 || launch.args[kind..].iter().any(|arg| arg == KEEP_ON || arg == LISTS) {
+    if kind == 1 || launch.args[kind..].iter().any(|arg| SWITCHES.contains(&arg.as_str())) {
         return std::borrow::Cow::Borrowed(launch);
     }
     let mut plain = launch.clone();
@@ -274,6 +282,16 @@ pub(crate) fn with_lists(mut launch: Invocation) -> Invocation {
     launch
 }
 
+/// The same worker, for pixels only. A conversation is no worker, and has no
+/// desktop.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_pixels(mut launch: Invocation) -> Invocation {
+    if selected(&launch) && !launch.args.iter().any(|arg| arg == PIXELS) {
+        launch.args.insert(kind_at(&launch), PIXELS.into());
+    }
+    launch
+}
+
 /// What kind of worker this is, without the switches and the app picked in Private mode. To look at only: a
 /// worker that started from it could use every app.
 pub(crate) fn kind_of(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
@@ -287,7 +305,8 @@ pub(crate) fn kind_of(launch: &Invocation) -> std::borrow::Cow<'_, Invocation> {
 /// Only select an in-process local task if the planner would accept this
 /// exact destination. No client, credential lookup or network probe here.
 pub(crate) fn supports_local(launch: &Invocation) -> bool {
-    selected(launch) && launch.args.iter().skip(1).all(|arg| arg == KEEP_ON) && planner::endpoint(launch).is_ok()
+    let switches = || launch.args.iter().skip(1).all(|arg| arg == KEEP_ON || arg == PIXELS);
+    selected(launch) && switches() && planner::endpoint(launch).is_ok()
 }
 
 pub(crate) fn supports_cloud(launch: &Invocation) -> bool {
@@ -388,6 +407,7 @@ impl Backend {
     ) -> io::Result<Self> {
         let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
         let lists = launch.args.iter().any(|arg| arg == LISTS);
+        let door = Door::new(launch.args.iter().any(|arg| arg == PIXELS));
         let plain = profile(launch);
         // From here on the picked app is no argument. The session holds it, and only a new worker changes it.
         let picked = private_bar::picked(&plain);
@@ -400,6 +420,14 @@ impl Backend {
         };
         let launch = launch.as_ref();
         if lists && (launch.args.iter().any(|arg| arg == LISTS) || !planner::works_with_lists(launch)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        // Core refuses such a request with a reason before it gets here.
+        if door.closed()
+            && (launch.args.iter().any(|arg| arg == PIXELS)
+                || background_drive::requested(launch)
+                || background_drive::planner(launch))
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let text_handoff = origin == WorkerOrigin::TextHandoff;
@@ -563,6 +591,7 @@ impl Backend {
                 engine.classic = is_classic;
                 engine.one_app = one_app;
                 engine.lists = lists;
+                engine.door = door;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {
                         match rx.recv_timeout(timeout) {

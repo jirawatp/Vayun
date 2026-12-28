@@ -13,8 +13,9 @@ use super::{
     serve,
     session::{Context, Session},
     stream,
-    wire::{Code, Failure, Result},
+    wire::{Code, Failure, Permits, Result},
 };
+use crate::accessibility::Door;
 use std::{
     ffi::OsString,
     fs::File,
@@ -77,20 +78,20 @@ fn drive() -> i32 {
     let Ok(parent) = Parent::find() else {
         return REFUSED;
     };
-    let start = move |id: String, global_input: bool| {
+    let start = move |id: String, permits: Permits| {
         if !aware {
             return Err(Failure::new(
                 Code::DesktopUnavailable,
                 "Windows did not give this process physical pixels",
             ));
         }
-        session(id, global_input)
+        session(id, permits)
     };
     let served = serve::run(
         input,
         output,
         Arc::new(request::System),
-        &capabilities(),
+        capabilities,
         Box::new(start),
         |stop| {
             let Some(parent) = parent else { return };
@@ -111,13 +112,14 @@ fn drive() -> i32 {
     }
 }
 
-fn session(id: String, global_input: bool) -> Result<Session> {
+fn session(id: String, permits: Permits) -> Result<Session> {
     let observer = Arc::new(Observer::start()?);
     let windows = Windows::new(id.clone(), Arc::new(directory::Live), observer.registry().clone());
     let desktop = Rc::new(screen::Live::new(observer.power().clone()));
     let mut cx = Context::new(windows, desktop);
     cx.observer = Some(observer);
-    Ok(Session::new(id, global_input, cx))
+    cx.door = Door::new(permits.pixels_only);
+    Ok(Session::new(id, permits.global_input, cx))
 }
 
 /// Nobody is left to read a reply. A call that hangs in another program must
@@ -231,6 +233,17 @@ impl Parent {
         while unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) } != WAIT_OBJECT_0 {
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+}
+
+/// The process id of the app, for a counter that both can find.
+#[cfg(test)]
+pub(crate) fn parent_for_test() -> Option<u32> {
+    let parent = Parent::find().ok()??;
+    // SAFETY: an owned handle.
+    match unsafe { windows_sys::Win32::System::Threading::GetProcessId(parent.0.as_raw_handle()) } {
+        0 => None,
+        id => Some(id),
     }
 }
 

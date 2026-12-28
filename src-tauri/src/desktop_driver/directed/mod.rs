@@ -181,6 +181,7 @@ fn world(cx: &mut Context, request: &Request) -> Result<World> {
                 events,
                 desktop: cx.desktop.clone(),
                 last_input: cx.last_input.clone(),
+                door: cx.door,
             });
         }
     }

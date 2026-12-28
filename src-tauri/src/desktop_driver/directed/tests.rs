@@ -75,6 +75,7 @@ impl Bench {
                 events: fake.events().clone(),
                 desktop: Rc::new(screen.clone()),
                 last_input: cx.last_input.clone(),
+                door: cx.door,
             }),
         };
         Self {

@@ -74,6 +74,7 @@ use super::{
     planner::{Planner, Recap, Turn},
     private_drive,
 };
+use crate::accessibility::Door;
 use crate::backend::Invocation;
 use crate::mcp_native::{
     action,
@@ -333,6 +334,8 @@ pub(super) struct Engine<F> {
     pub(super) one_app: Option<String>,
     /// The local model gets lists of controls. A hosted worker's arguments say it themselves.
     pub(super) lists: bool,
+    /// Closed with **Visible pixels only**, for as long as this worker lives.
+    pub(super) door: Door,
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
@@ -416,6 +419,7 @@ impl<F: Fn(String)> Engine<F> {
             classic: false,
             one_app: None,
             lists: false,
+            door: Door::Open,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -2483,7 +2487,7 @@ impl<F: Fn(String)> Engine<F> {
             if read {
                 let private = self.private_bar();
                 let background = self.background_planner();
-                let desktop = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+                let desktop = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
                 let observed = if private {
                     let Some(app) = super::private_bar::scope(&self.invocation) else {
                         return self.refuse(task, id, private_drive::REFUSAL);
@@ -2538,7 +2542,7 @@ impl<F: Fn(String)> Engine<F> {
             };
             driver.perform_directed(&op.data, profile, cancelled)
         } else if self.background_read {
-            let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             if background_drive::directed(&self.invocation) {
                 let Some(profile) = background_drive::profile(&self.invocation) else {
                     return self.refuse(task, id, RESTRICTED);
@@ -2556,14 +2560,14 @@ impl<F: Fn(String)> Engine<F> {
             let Some(shared) = scope.map(str::to_owned) else {
                 return self.refuse(task, id, private_drive::REFUSAL);
             };
-            let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             driver.perform_private(&shared, &op.data, cancelled)
         } else if self.fake {
             Ok(vec![
                 json!({"type":"text","text":format!("Demo: nothing was clicked. Would have run:\n{}",op.code)}),
             ])
         } else {
-            let driver = self.desktop.get_or_insert_with(|| Desktop::new(&self.invocation.cwd));
+            let driver = self.desktop.get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
             driver.perform(
                 &op.data,
                 op.stream.as_ref().map(|flag| (approved, flag.clone())),

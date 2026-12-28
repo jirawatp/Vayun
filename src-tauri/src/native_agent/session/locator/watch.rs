@@ -69,9 +69,13 @@ impl<F: Fn(String)> Engine<F> {
         if self.locator_fixture.is_some() {
             return Ok(Watch::fixture(&request.app));
         }
-        Desktop::new(&self.invocation.cwd).watch_candidate(&request.app, limits.region, cancel, until, |image| {
-            search.position(request, image, cancel, until)
-        })
+        Desktop::with_door(&self.invocation.cwd, Door::Closed).watch_candidate(
+            &request.app,
+            limits.region,
+            cancel,
+            until,
+            |image| search.position(request, image, cancel, until),
+        )
     }
 
     pub(super) fn watch_command(

@@ -3,6 +3,7 @@
 //! not answer in time it is left behind, with everything it knew, and never
 //! gets another job.
 use super::reader::Inside;
+use crate::accessibility::Pass;
 use crate::desktop_driver::{
     request::Request,
     wire::{Code, Failure, Result},
@@ -115,9 +116,11 @@ impl Worker {
     }
 
     /// Waits for the answer, but not longer than the request. The job must
-    /// pass the gate before it changes anything.
+    /// pass the gate before it changes anything. This is the only way to the
+    /// thread that calls other programs, so it takes the permission to.
     pub(super) fn ask<R: Send + 'static>(
         &mut self,
+        _: Pass,
         request: &Request,
         job: impl FnOnce(&mut dyn Inside, &Request, &Gate) -> Result<R> + Send + 'static,
     ) -> std::result::Result<Result<R>, Lost> {

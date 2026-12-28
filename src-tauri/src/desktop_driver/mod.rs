@@ -52,6 +52,8 @@ pub(crate) mod stream;
 pub(crate) mod testbed;
 mod wire;
 
+#[cfg(all(test, windows, feature = "native-runtime"))]
+pub(crate) use process::parent_for_test;
 #[cfg(all(windows, feature = "native-runtime"))]
 pub use process::run;
 #[cfg(all(test, windows, feature = "native-runtime"))]
@@ -74,7 +76,7 @@ pub(crate) use directed::tests::reply as gesture_reply_for_test;
 
 /// What `hello` promises. The client refuses a driver that lacks a name it
 /// needs. A part adds its own when it can keep the promise.
-fn capabilities() -> Vec<&'static str> {
+fn capabilities(permits: wire::Permits) -> Vec<&'static str> {
     const FRAME: &[&str] = &[
         "cancel",
         "requestDedup",
@@ -83,12 +85,9 @@ fn capabilities() -> Vec<&'static str> {
         "nativeWindowCatalogue",
         "nativeWindowTitleSelection",
     ];
-    [
-        FRAME,
-        capture::CAPABILITIES,
-        input::CAPABILITIES,
-        directed::CAPABILITIES,
-        elements::CAPABILITIES,
-    ]
-    .concat()
+    let mut names = [FRAME, capture::CAPABILITIES, input::CAPABILITIES].concat();
+    if !permits.pixels_only {
+        names.extend([directed::CAPABILITIES, elements::CAPABILITIES].concat());
+    }
+    names
 }

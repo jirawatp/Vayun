@@ -11,6 +11,7 @@ use super::{
     protocol::{normalized_pointer, Image, STALE},
     Result,
 };
+use crate::accessibility::Pass;
 use std::{
     mem::size_of,
     os::windows::io::{FromRawHandle, OwnedHandle},
@@ -463,7 +464,7 @@ fn check_control(focus: HWND, root: usize, [x, y]: [i32; 2], typing: bool) -> Re
 /// Whether the focused control hides its text. None when Windows does not say.
 /// `ask` is false once accessibility gave no answer for this field. A program
 /// that hangs would otherwise cost a thread and the full wait at every part.
-pub(super) fn password(window: &Foreground, ask: bool) -> Option<bool> {
+pub(super) fn password(window: &Foreground, ask: Option<Pass>) -> Option<bool> {
     let focus = window.focus as HWND;
     let mut name = [0u16; 64];
     // SAFETY: reads only the class and style of the focused control. Windows
@@ -478,19 +479,29 @@ pub(super) fn password(window: &Foreground, ask: bool) -> Option<bool> {
         .ok()
         .and_then(|len| name.get(..len))
         .map(String::from_utf16_lossy);
-    if class.is_some_and(|class| hides_text(&class.to_ascii_lowercase(), style)) {
+    let class = class.unwrap_or_default().to_ascii_lowercase();
+    if hides_text(&class, style) {
         return Some(true);
     }
-    ask.then(accessible_password).flatten()
+    match ask {
+        Some(pass) => accessible_password(pass),
+        // Nobody may be asked, but a text box of Windows itself has the answer
+        // in its style.
+        None => text_box(&class).then_some(false),
+    }
+}
+
+fn text_box(class: &str) -> bool {
+    class == "edit" || class.starts_with("richedit")
 }
 
 fn hides_text(class: &str, style: i32) -> bool {
-    (class == "edit" || class.starts_with("richedit")) && style & ES_PASSWORD != 0
+    text_box(class) && style & ES_PASSWORD != 0
 }
 
 // Browsers and most new apps draw their own fields. Only accessibility knows
 // about those. Another program answers this call, so it has a time limit.
-fn accessible_password() -> Option<bool> {
+fn accessible_password(_: Pass) -> Option<bool> {
     use windows::Win32::{
         System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
         UI::Accessibility::{CUIAutomation, IUIAutomation},

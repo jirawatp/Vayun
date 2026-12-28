@@ -1,6 +1,7 @@
 //! Approved, one-shot actions against an observed foreground window. No
 //! whole-desktop capture. Opening an app, bringing a window forward and
 //! waiting are separate steps in reach.rs and send no input.
+use crate::accessibility::Door;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc};
@@ -38,6 +39,8 @@ pub(super) use reach::Reach;
 #[cfg(test)]
 pub(super) use reach::Script;
 
+#[cfg(windows)]
+use crate::accessibility::Call;
 #[cfg(windows)]
 use driver::Driver;
 #[cfg(all(windows, feature = "native-runtime"))]
@@ -216,6 +219,8 @@ pub(super) struct Desktop {
     /// The next read recognizes text, also in a window with a list.
     #[cfg(windows)]
     lines_only: bool,
+    #[cfg(windows)]
+    door: Door,
     #[cfg(test)]
     pub(super) script: Option<reach::Script>,
 }
@@ -289,9 +294,10 @@ fn verified_driver_path(bridge: &Path) -> Result<std::path::PathBuf> {
 }
 
 impl Desktop {
-    pub(super) fn new(bridge: &Path) -> Self {
+    /// Every worker says here whether it may ask programs for their controls.
+    pub(super) fn with_door(bridge: &Path, door: Door) -> Self {
         #[cfg(not(windows))]
-        let _ = bridge;
+        let _ = (bridge, door);
         Self {
             #[cfg(windows)]
             bridge: bridge.to_path_buf(),
@@ -313,9 +319,17 @@ impl Desktop {
             serial: 0,
             #[cfg(windows)]
             lines_only: false,
+            #[cfg(windows)]
+            door,
             #[cfg(test)]
             script: None,
         }
+    }
+
+    /// Only for tests: the setting is off.
+    #[cfg(test)]
+    pub(super) fn new(bridge: &Path) -> Self {
+        Self::with_door(bridge, Door::Open)
     }
 
     /// Time the actual protocol without inspecting a window. No target,
@@ -327,7 +341,7 @@ impl Desktop {
         let exe = std::env::current_exe().map_err(|_| FAILED)?;
         let root = exe.parent().ok_or(FAILED)?.join("bridge");
         let cancelled = Arc::new(AtomicBool::new(false));
-        let mut driver = Driver::connect(&driver_program(&root)?, &cancelled, false)?;
+        let mut driver = Driver::connect(&driver_program(&root)?, &cancelled)?;
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
         let mut send = |data: &[u8]| output.write_all(data).and_then(|_| output.flush()).map_err(|_| FAILED);
@@ -507,7 +521,8 @@ impl Desktop {
         if data["kind"] != "read" || data["view"] != "image" || !super::private_drive::allowed(app, data) {
             return Err(super::private_drive::REFUSAL);
         }
-        let mut desktop = Desktop::new(bridge);
+        // One picture never needs a control.
+        let mut desktop = Desktop::with_door(bridge, Door::Closed);
         desktop.private_image(app, data, cancelled).map(|(_, image)| image)
     }
 
@@ -823,13 +838,13 @@ impl Desktop {
     }
 
     fn connect(&mut self, cancelled: &Arc<AtomicBool>) -> Result<&mut Driver> {
-        self.open_driver(cancelled, Driver::start)
+        self.open_driver(cancelled, Driver::start_behind)
     }
 
     fn open_driver(
         &mut self,
         cancelled: &Arc<AtomicBool>,
-        start: fn(&Path, &Arc<AtomicBool>) -> Result<Driver>,
+        start: fn(&Path, &Arc<AtomicBool>, Door) -> Result<Driver>,
     ) -> Result<&mut Driver> {
         if self.driver.is_none() {
             if self.last_start.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
@@ -837,7 +852,7 @@ impl Desktop {
             }
             check_cancel(cancelled)?;
             self.last_start = Some(Instant::now());
-            self.driver = Some(start(&driver_program(&self.bridge)?, cancelled)?);
+            self.driver = Some(start(&driver_program(&self.bridge)?, cancelled, self.door)?);
         }
         self.driver.as_mut().ok_or(STALE)
     }
@@ -1150,7 +1165,7 @@ impl Desktop {
             _ => None,
         };
         if let Input::Paste(_) = input {
-            reach::not_password(&guard.window, true, true)?;
+            reach::not_password(&guard.window, true, self.door.pass(Call::Focus))?;
         }
         if let Input::Type(text) = input {
             let mut ask = true;
@@ -1166,7 +1181,8 @@ impl Desktop {
                     Some(tick) => guard.again(tick, cancel)?,
                 };
                 control::holds(driver, &target, place, cancel)?;
-                ask = reach::not_password(&guard.window, false, ask)?;
+                let pass = ask.then(|| self.door.pass(Call::Focus)).flatten();
+                ask &= reach::not_password(&guard.window, false, pass)?;
                 super::input_monitor::before_dispatch()?;
                 let result = driver.dispatch(intent, guard.with_focus_target(focus), cancel);
                 super::input_monitor::after_dispatch(result.is_ok());

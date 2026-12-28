@@ -126,7 +126,7 @@ impl Driver {
         target: &Value,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Option<Value>> {
-        if !self.elements || !matches!(self.access, Access::Foreground | Access::Directed | Access::Background) {
+        if !self.elements || !self.access.may_list() {
             return Ok(None);
         }
         let operation = self.begin(target, None, cancel)?;

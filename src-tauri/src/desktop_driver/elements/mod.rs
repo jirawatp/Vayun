@@ -24,8 +24,9 @@ use super::{
     request::Request,
     screen::{require_awake, require_interactive},
     session::{Context, WriteOperation},
-    wire::{fields, flag, integer, text, Dispatch, Effect, Failure, Receipt, Result},
+    wire::{fields, flag, integer, text, Code, Dispatch, Effect, Failure, Receipt, Result},
 };
+use crate::accessibility::{Call, Pass};
 use reader::{Limits, Wanted};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -63,6 +64,13 @@ impl Default for State {
     }
 }
 
+fn pass(cx: &Context) -> Result<Pass> {
+    cx.door.pass(Call::Tree).ok_or(Failure::new(
+        Code::PermissionRequired,
+        "this session does not ask programs for their controls",
+    ))
+}
+
 /// Older queries of the protocol. The client asks none of them.
 pub(super) fn query(_kind: &str) -> Result<Value> {
     Err(Failure::unsupported("this driver answers no element queries"))
@@ -82,10 +90,13 @@ pub(super) fn read(cx: &mut Context, binding: &Binding, query: &Value, request: 
     // Right after an input the window would still show its old state.
     cx.last_input.settle(request)?;
     let own = window.clone();
+    let pass = pass(cx)?;
     let reply = cx
         .elements
         .0
-        .ask(request, move |inside, request, _| inside.read(&own, &limits, request))
+        .ask(pass, request, move |inside, request, _| {
+            inside.read(&own, &limits, request)
+        })
         .unwrap_or_else(|lost| Err(lost.failure))?;
     require_interactive(&*cx.desktop, request)?;
     window.validate()?;
@@ -165,9 +176,12 @@ pub(super) fn begin(
     require_interactive(&*cx.desktop, request)?;
     require_awake(&*cx.desktop)?;
     let own = wanted.clone();
+    let pass = pass(cx)?;
     cx.elements
         .0
-        .ask(request, move |inside, request, _| inside.check(&window, &own, request))
+        .ask(pass, request, move |inside, request, _| {
+            inside.check(&window, &own, request)
+        })
         .unwrap_or_else(|lost| Err(lost.failure))?;
     Ok(Box::new(Step {
         binding: binding.clone(),
@@ -182,7 +196,8 @@ impl WriteOperation for Step {
         require_interactive(&*cx.desktop, request)?;
         require_awake(&*cx.desktop)?;
         let wanted = self.wanted.clone();
-        let answer = cx.elements.0.ask(request, move |inside, request, gate| {
+        let pass = pass(cx)?;
+        let answer = cx.elements.0.ask(pass, request, move |inside, request, gate| {
             inside.act(&window, &wanted, request, gate)
         });
         // It could still happen later. Only the end of this process is an end.

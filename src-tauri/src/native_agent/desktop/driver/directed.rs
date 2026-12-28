@@ -7,8 +7,8 @@ use super::super::{
 };
 use super::{
     background::{self, Target},
-    check_cancel, json, token, Access, Arc, AtomicBool, Driver, Frame, Image, Instant, Path, Result, Value, WriteGuard,
-    MAX_DIMENSION, UNKNOWN,
+    check_cancel, json, token, Access, Arc, AtomicBool, Door, Driver, Frame, Image, Instant, Path, Result, Value,
+    WriteGuard, MAX_DIMENSION, UNKNOWN,
 };
 
 pub(super) mod control;
@@ -561,8 +561,12 @@ fn undisturbed(impact: &Value, handoff: bool) -> bool {
 }
 
 impl Driver {
-    pub(in crate::native_agent::desktop) fn connect_directed(exe: &Path, cancel: &Arc<AtomicBool>) -> Result<Self> {
-        Self::connect_until(exe, cancel, Access::Directed, None)
+    pub(in crate::native_agent::desktop) fn connect_directed(
+        exe: &Path,
+        cancel: &Arc<AtomicBool>,
+        door: Door,
+    ) -> Result<Self> {
+        Self::connect_behind(exe, cancel, Access::Directed, None, door)
     }
 
     pub(in crate::native_agent::desktop) fn capture_directed(

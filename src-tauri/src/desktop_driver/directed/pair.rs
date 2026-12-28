@@ -17,6 +17,7 @@ use super::{
         WM_CANCELMODE, WM_GETOBJECT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_MOUSEMOVE, WM_NULL,
     },
 };
+use crate::accessibility::{Call, Door};
 use crate::desktop_driver::{
     directory::{identity::Window, system::Hwnd},
     request::{LastInput, Request},
@@ -45,6 +46,7 @@ pub(super) struct World {
     pub(super) events: Arc<Events>,
     pub(super) desktop: Rc<dyn Desktop>,
     pub(super) last_input: LastInput,
+    pub(super) door: Door,
 }
 
 /// What reached the target, for the reply.
@@ -353,7 +355,8 @@ impl<'a> Pair<'a> {
         let base = win.base_class(window).unwrap_or_default().to_ascii_lowercase();
         let known = ["edit", "richedit20w", "richedit50w", "richeditd2dpt", "richeditd2d"].contains(&base.as_str());
         // The control itself says which system class it behaves like.
-        let edit = known || win.unicode(window) && matches!(ask(WM_GETOBJECT, -12, 80), Some(65_540 | 65_566));
+        let object = |_| matches!(ask(WM_GETOBJECT, -12, 80), Some(65_540 | 65_566));
+        let edit = known || win.unicode(window) && self.world.door.pass(Call::Object).is_some_and(object);
         if !edit {
             return false;
         }

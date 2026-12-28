@@ -123,6 +123,7 @@ mod system {
         win32::{password, Foreground},
     };
     use super::*;
+    use crate::accessibility::Pass;
     use crate::native_agent::input_monitor;
     use std::time::Instant;
 
@@ -213,9 +214,14 @@ mod system {
     }
 
     /// Text never goes into a field that hides it. Windows can fail to say
-    /// what has the focus. A paste then stops, because its text would be on
-    /// the clipboard for nothing. The result says whether Windows answered.
-    pub(in crate::native_agent::desktop) fn not_password(window: &Foreground, paste: bool, ask: bool) -> Result<bool> {
+    /// what has the focus, and nobody may be asked without a `Pass`. A paste
+    /// then stops, because its text would be on the clipboard for nothing. The
+    /// result says whether it is known.
+    pub(in crate::native_agent::desktop) fn not_password(
+        window: &Foreground,
+        paste: bool,
+        ask: Option<Pass>,
+    ) -> Result<bool> {
         match password(window, ask) {
             Some(true) => Err("Vayun does not type into a password field. Fill it in yourself. No input was sent."),
             None if paste => Err(

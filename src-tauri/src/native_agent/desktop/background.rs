@@ -16,6 +16,9 @@ impl Desktop {
         action: &Value,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Vec<Value>> {
+        if self.door.closed() {
+            return Err(PIXELS);
+        }
         let Action::Read(Some(app)) = Action::parse(action)? else {
             return Err(background_drive::REFUSAL);
         };
@@ -55,6 +58,10 @@ impl Desktop {
         Ok(readout.blocks(action["view"] == "tree"))
     }
 }
+
+/// No request gets this far. The route refuses it, and so does the worker.
+pub(super) const PIXELS: &str =
+    "Visible pixels only is on, so no window in the background is read or used. No input was sent.";
 
 const NO_TEXT_BOX: &str = "The app reports no text box here, so nothing can be typed into one. No input was sent.";
 
@@ -480,6 +487,9 @@ impl Desktop {
     }
 
     fn directed_read(&mut self, data: &Value, profile: DirectedProfile, cancel: &Arc<AtomicBool>) -> Result<Readout> {
+        if self.door.closed() {
+            return Err(PIXELS);
+        }
         let Action::Read(Some(app)) = Action::parse(data)? else {
             return Err(STALE);
         };
