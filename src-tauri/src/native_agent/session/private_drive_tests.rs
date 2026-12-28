@@ -109,7 +109,6 @@ fn background_reads_are_named_single_use_and_never_fall_through_to_a_foreground_
         for (i, code) in [
             "computer.click(at=(10,20))",
             "computer.read()",
-            "computer.list_apps()",
             "computer.app('Notes').click(at=(10,20))",
             "computer.app('Notes').element(1).click()",
             "computer.app('Notes').read(full=False)",

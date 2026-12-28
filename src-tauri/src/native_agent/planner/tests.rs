@@ -268,6 +268,106 @@ fn read(app: &str) -> Turn {
     Turn::Action(json!({"version":1,"kind":"read","app":app}))
 }
 
+fn step(kind: &str, app: &str) -> Turn {
+    Turn::Action(match kind {
+        "list_apps" => json!({"version":1,"kind":kind}),
+        "wait" => json!({"version":1,"kind":kind,"app":app,"seconds":1.5}),
+        "type" | "paste" => json!({"version":1,"kind":kind,"app":app,"text":"x"}),
+        "alt+Tab" | "Return" => json!({"version":1,"kind":"key","app":app,"text":kind}),
+        _ => json!({"version":1,"kind":kind,"app":app}),
+    })
+}
+
+#[test]
+fn steps_that_reach_an_app_have_one_exact_form() {
+    for action in [
+        json!({"version":1,"kind":"list_apps"}),
+        json!({"version":1,"kind":"open","app":"Paint"}),
+        json!({"version":1,"kind":"activate","app":"Paint"}),
+        json!({"version":1,"kind":"wait","app":"Paint","seconds":10}),
+        json!({"version":1,"kind":"paste","app":"Paint","text":"one\ntwo"}),
+        json!({"version":1,"kind":"type","app":"Paint","text":"ก".repeat(1000)}),
+    ] {
+        assert!(valid_action(&action), "{action}");
+        for extra in ["args", "path", "then", "x"] {
+            let mut more = action.clone();
+            more[extra] = json!("C:\\a.exe");
+            assert!(!valid_action(&more), "{more}");
+        }
+    }
+    for action in [
+        json!({"version":2,"kind":"list_apps"}),
+        json!({"version":1,"kind":"list_apps","app":"Paint"}),
+        json!({"version":1,"kind":"open"}),
+        json!({"version":1,"kind":"open","app":"a\nb"}),
+        json!({"version":1,"kind":"wait","app":"Paint"}),
+        json!({"version":1,"kind":"wait","app":"Paint","seconds":0}),
+        json!({"version":1,"kind":"wait","app":"Paint","seconds":11}),
+        json!({"version":1,"kind":"paste","app":"Paint","text":""}),
+        json!({"version":1,"kind":"paste","app":"Paint","text":"a\tb"}),
+        json!({"version":1,"kind":"key","app":"Paint","text":"a\nb"}),
+    ] {
+        assert!(!valid_action(&action), "{action}");
+    }
+}
+
+#[test]
+fn an_input_still_needs_a_read_of_its_app_just_before_it() {
+    // Each row is a sequence. Only its last step is refused, or none is.
+    for (steps, allowed) in [
+        (
+            &[("list_apps", ""), ("open", "A"), ("read", "A"), ("type", "A")][..],
+            true,
+        ),
+        (&[("activate", "A"), ("activate", "B"), ("read", "B")], true),
+        (&[("open", "A"), ("wait", "A"), ("read", "A")], true),
+        (&[("read", "A"), ("type", "A"), ("wait", "A"), ("read", "A")], true),
+        (&[("read", "A"), ("open", "B"), ("read", "B")], true),
+        (&[("read", "A"), ("alt+Tab", "A"), ("read", "B")], true),
+        (&[("read", "A"), ("Return", "A"), ("read", "B")], false),
+        (&[("open", "A"), ("type", "A")], false),
+        (&[("activate", "A"), ("paste", "A")], false),
+        (&[("read", "A"), ("list_apps", ""), ("type", "A")], false),
+        (&[("read", "A"), ("activate", "A"), ("type", "A")], false),
+        (&[("read", "A"), ("wait", "A"), ("type", "A")], false),
+        (&[("read", "A"), ("paste", "B")], false),
+        (&[("read", "A"), ("type", "A"), ("open", "B")], false),
+        (&[("read", "A"), ("type", "A"), ("list_apps", "")], false),
+        (&[("read", "A"), ("alt+Tab", "A"), ("type", "A")], false),
+        (&[("wait", "A")], false),
+        (&[("read", "A"), ("wait", "B")], false),
+        (&[("read", "A"), ("wait", "A"), ("wait", "A")], false),
+    ] {
+        let mut chat = Conversation::new("inspect").unwrap();
+        let last = steps.len() - 1;
+        for (at, (kind, app)) in steps.iter().enumerate() {
+            let result = chat.check(&step(kind, app), 10);
+            assert_eq!(result.is_ok(), allowed || at < last, "{steps:?}");
+        }
+    }
+    let mut chat = Conversation::new("inspect").unwrap();
+    chat.check(&step("read", "A"), 10).unwrap();
+    chat.check(&step("wait", "A"), 10).unwrap();
+    assert_eq!(chat.check(&Turn::Done("ok".into()), 10), Err(READ_FIRST));
+    // No step may use the last turn that a summary needs.
+    let mut chat = Conversation::new("inspect").unwrap();
+    assert_eq!(chat.check(&step("open", "A"), 2), Err(LIMIT));
+}
+
+#[test]
+fn a_pause_during_a_list_goes_back_to_the_last_app_or_ends() {
+    let mut chat = Conversation::new("inspect").unwrap();
+    chat.check(&step("list_apps", ""), 10).unwrap();
+    assert_eq!(chat.reobserve(), Err(READ_FIRST));
+    let mut chat = Conversation::new("inspect").unwrap();
+    chat.check(&read("A"), 10).unwrap();
+    chat.request("local", Some("caption")).unwrap();
+    chat.check(&step("list_apps", ""), 9).unwrap();
+    let expected = json!({"version":1,"kind":"read","app":"A","view":"image"});
+    assert_eq!(chat.reobserve().unwrap(), expected);
+    assert_eq!(chat.history.back().unwrap()["action"], expected);
+}
+
 #[test]
 fn resume_replaces_the_unexecuted_input_with_a_fresh_named_read() {
     let mut chat = Conversation::new("inspect A").unwrap();

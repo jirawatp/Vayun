@@ -305,6 +305,34 @@ replies. The temporary window title stays on the machine.
 The optional `VAYUN_FOREGROUND_PID` constraint further restricts this worker
 to one process. It cannot grant permission.
 
+### App names, opening apps and the clipboard
+
+These steps exist in the Rust Agent on Windows. Each has its own question that
+says who receives what.
+
+- **Running apps.** After you agree, the MCP client or the model you chose gets the
+  names of all running apps. No window titles, paths or process numbers are in the
+  list. A name can still tell something about you. Known key formats are removed.
+  Private mode refuses the request.
+- **Bringing a window forward or opening an app.** Vayun compares the name with the
+  titles, program names and Start menu entries on this PC. These stay here. If
+  several apps match, their program names go to the same reader. If an installed app
+  only has a similar name, up to 8 Start menu names do. The question says this first.
+  In Private mode no other name is returned. The Windows desktop opens the app
+  without arguments. The app then does whatever it does when you open it yourself,
+  which can include going online.
+- **Typing.** Before text goes into a field, Vayun asks Windows and its accessibility
+  service whether that field hides what is typed. If it does, nothing is typed. Only
+  that yes or no is read. Where Windows cannot tell, typing goes on and a paste is refused.
+- **Pasting.** A local or cloud planner can propose to paste its text. Vayun copies the
+  current clipboard into memory, puts the text there for about a second and then
+  returns the earlier content. The text is marked so that Windows clipboard history,
+  cloud clipboard and monitors that respect the marks skip it. Another program can
+  still read it in that time. If the clipboard holds something that could not be
+  returned, it stays there and the paste is refused. Nothing is written to disk and
+  the earlier content is not sent anywhere. If Vayun is ended by force during the
+  paste, the earlier content is lost.
+
 A named observation may include the approved window image and numbered
 text lines from the installed Windows OCR engine. A plan's full text read
 returns the lines and a digest to the requesting MCP process. An image read
@@ -405,7 +433,8 @@ typed text, keys, coordinates, app names, a window number, dimensions and
 foreground status. Captures stay local. This planner receives no image,
 OCR output or accessibility tree. It disables proxies, redirects and
 automatic retries. OpenAI requests set `store` to false. Provider policies
-still apply. Stopping cancels local work and cannot recall a request that
+still apply. A list of running app names goes to the provider only after
+its own question. Stopping cancels local work and cannot recall a request that
 has already reached a provider. Only the originating MCP connection gets
 the task summary. Other connections can still observe completion.
 
@@ -497,8 +526,9 @@ app, other apps, and names with different capitalization. The name has to
 match the Windows display name. A process nickname is insufficient.
 The worker checks the current foreground window and driver binding
 before capturing. These local checks can inspect the active window
-title and process identity. No window titles or other apps' directory
-data are returned to the caller. The setting identifies an app by name,
+title and process identity. After a further question they can look for the
+app's window or Start menu entry to bring it forward or open it. No window
+titles or other apps' names are returned to the caller. The setting identifies an app by name,
 not a particular document, publisher or process ID.
 
 After a local approval the calling MCP client can receive the selected

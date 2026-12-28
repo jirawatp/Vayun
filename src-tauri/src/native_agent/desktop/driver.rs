@@ -2,7 +2,7 @@
 //! raw MCP payloads, retry on timeout, or desktop-wide screenshot method.
 use super::{
     check_cancel,
-    protocol::{binding, confirmed, token, Frame, Image, INVALID, MAX_DIMENSION},
+    protocol::{binding, confirmed, token, twin_binding, Frame, Image, INVALID, MAX_DIMENSION, NOT_FRONT},
     win32::{Foreground, Guard},
     Result,
 };
@@ -28,6 +28,8 @@ pub(super) use directed::{Directed, Pin};
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
 const UNKNOWN: &str = "Input may have been sent. Do not replay it. Inspect the window before continuing.";
 const BLOCKED: &str = "Window, focus or input state changed before dispatch. No input was sent.";
+// Windows remembered per driver session.
+const KNOWN: usize = 32;
 const MAX_LINE: usize = 12 * 1024 * 1024;
 const TIMEOUT_MS: u64 = 6_000;
 
@@ -318,6 +320,9 @@ pub(super) struct Driver {
     session: String,
     id: u64,
     pub(super) retired: bool,
+    // What this session bound while a window's title was its own. The driver
+    // keeps the tokens of a handle, so they tell equal titles apart later.
+    known: Vec<((usize, u32), Value)>,
 }
 
 fn write_loop(
@@ -583,6 +588,7 @@ impl Driver {
             session: String::new(),
             id: 0,
             retired: false,
+            known: Vec::new(),
         };
         let hello = driver.call(
             "hello",
@@ -602,23 +608,47 @@ impl Driver {
     /// Dedicated, short-lived read session used only for the Private mode picker.
     /// Unlike a Drive command it has no input capability, target or capture.
     pub(super) fn running_applications(exe: &Path) -> Result<Vec<String>> {
-        let cancelled = Arc::new(AtomicBool::new(false));
+        Self::application_names(exe, &Arc::new(AtomicBool::new(false)))
+    }
+
+    /// The same session for an approved list request, which a stop can end.
+    pub(super) fn application_names(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
         let until = Instant::now() + crate::running_apps::TIMEOUT;
-        let mut driver = Self::connect_until(exe, &cancelled, Access::Metadata, Some(until))?;
+        let mut driver = Self::connect_until(exe, cancelled, Access::Metadata, Some(until))?;
         let target = json!({"session": driver.session, "instance":null, "rootWindow":null,
             "surface":null, "node":null, "capture":null});
-        let operation = driver.begin(&target, None, &cancelled)?;
+        let operation = driver.begin(&target, None, cancelled)?;
         let reply = driver.request(
             "inspect",
             json!({"operation":operation, "target":target, "query":{"kind":"applications"}}),
             None,
-            &cancelled,
+            cancelled,
         )?;
-        driver.finish(&operation, &cancelled)?;
+        driver.finish(&operation, cancelled)?;
         match reply {
             Response::Names(names) => Ok(names),
             Response::Result(_) => Err(INVALID),
         }
+    }
+
+    /// The titles of one app's windows, to find them in the list that Windows
+    /// gives. They stay on this PC and never go into a result.
+    pub(super) fn captions(&mut self, app: &str, cancel: &Arc<AtomicBool>) -> Result<Vec<String>> {
+        if self.access != Access::Foreground || !super::activate::app_name(app) {
+            return Err(INVALID);
+        }
+        let target = json!({"session": self.session, "instance":null, "rootWindow":null,
+            "surface":null, "node":null, "capture":null});
+        let operation = self.begin(&target, None, cancel)?;
+        let reply = self.call(
+            "inspect",
+            json!({"operation":operation, "target":target,
+                "query":{"kind":"windowCatalogue", "appName":app}}),
+            None,
+            cancel,
+        )?;
+        self.finish(&operation, cancel)?;
+        super::protocol::captions(&self.session, app, &reply)
     }
 
     pub(super) fn empty_read(&mut self, cancel: &Arc<AtomicBool>) -> Result<()> {
@@ -925,6 +955,11 @@ impl Driver {
         )?;
         if private && !name.accepts(&exact, app, &window.app) {
             self.finish(&operation, cancel)?;
+            // Tells only that the selected app is not in front, so that the
+            // session can ask to bring it forward. Nothing else was read.
+            if self.access == Access::Foreground && super::protocol::other_app(&exact, app) {
+                return Err(NOT_FRONT);
+            }
             return Err(super::super::private_drive::REFUSAL);
         }
         let catalogue = self.call(
@@ -940,7 +975,27 @@ impl Driver {
         if self.access.pinned_foreground() && !native_foreground_rows(&exact, &catalogue, &window.title) {
             return Err(INVALID);
         }
-        binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)
+        let identity = window.identity();
+        let known = self.known.iter().position(|(id, _)| *id == identity);
+        if !private && self.access == Access::Foreground && exact["windowTitle"]["complete"] == false {
+            return twin_binding(
+                &self.session,
+                &window.title,
+                &window.app,
+                app,
+                &exact,
+                &catalogue,
+                known.map(|at| &self.known[at].1),
+            );
+        }
+        let bound = binding(&self.session, &window.title, &window.app, app, &exact, &catalogue)?;
+        if let Some(at) = known {
+            self.known.remove(at);
+        } else if self.known.len() >= KNOWN {
+            self.known.remove(0);
+        }
+        self.known.push((identity, bound.clone()));
+        Ok(bound)
     }
 
     pub(super) fn capture(&mut self, target: &Value, cancel: &Arc<AtomicBool>) -> Result<Frame> {

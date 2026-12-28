@@ -1,5 +1,6 @@
 //! In-process task backend. The stdio adapter only runs synthetic tasks.
 pub(crate) mod app_notes;
+mod aside;
 #[cfg(all(windows, test))]
 mod background_bench;
 pub(crate) mod background_drive;
@@ -237,6 +238,7 @@ pub(crate) struct Backend {
     planner_locator: bool,
     token: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
+    aside: aside::Signal,
 }
 
 impl Backend {
@@ -424,10 +426,15 @@ impl Backend {
         config
             .env
             .retain(|(key, _)| matches!(key.as_str(), "VAYUN_MODEL" | "VAYUN_PROVIDER" | "VAYUN_API_BASE"));
+        let aside = aside::Signal::default();
+        let signal = aside.clone();
         std::thread::Builder::new().name("vayun-agent".into()).spawn(move || {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut monitor = input_monitor::Monitor::new(&config);
-                let mut engine = session::Engine::with_sink(config, emit);
+                let emit: std::rc::Rc<dyn Fn(String)> = std::rc::Rc::new(emit);
+                let lines = emit.clone();
+                let mut engine = session::Engine::with_sink(config, move |line| lines(line));
+                engine.aside = Some(aside::Aside::new(signal, emit));
                 #[cfg(all(windows, feature = "native-runtime"))]
                 {
                     engine.voice = session;
@@ -482,6 +489,7 @@ impl Backend {
             planner_locator,
             token: Arc::new(AtomicBool::new(false)),
             closed,
+            aside,
         })
     }
 
@@ -512,6 +520,10 @@ impl AgentBackend for Backend {
                 "Invalid native task command",
             ));
         };
+        // The worker waits for this answer inside a step, not at its mailbox.
+        if self.aside.take(&command) {
+            return Ok(());
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         if self
             .voice
@@ -616,6 +628,7 @@ fn steering_interrupts_only_the_owning_planner_before_its_next_io() {
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
+        aside: Default::default(),
     };
     for kind in ["start", "drive"] {
         backend
@@ -650,6 +663,7 @@ fn stale_controls_cannot_cancel_another_planner_without_delivering_its_stop() {
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
+        aside: Default::default(),
     };
     for kind in ["pause", "stop"] {
         backend
@@ -679,6 +693,7 @@ fn replacing_an_inflight_locator_revokes_only_its_original_token() {
         planner_locator: false,
         token: Arc::default(),
         closed: Arc::default(),
+        aside: Default::default(),
     };
     backend
         .send(r#"{"dir":"command","type":"start","task":"a","text":"/locate Notes | Save"}"#)
@@ -695,6 +710,36 @@ fn replacing_an_inflight_locator_revokes_only_its_original_token() {
         .unwrap();
     assert!(accepted.cancelled.load(Ordering::Acquire));
     assert!(!rx.recv().unwrap().cancelled.load(Ordering::Acquire));
+}
+
+#[cfg(test)]
+#[test]
+fn an_answer_about_esc_or_the_bar_reaches_a_waiting_step_and_not_its_mailbox() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut backend = Backend {
+        #[cfg(all(windows, feature = "native-runtime"))]
+        voice: Default::default(),
+        tx: Some(tx),
+        planning_task: None,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        locating: false,
+        #[cfg(all(windows, feature = "native-runtime"))]
+        planner_locator: false,
+        token: Arc::default(),
+        closed: Arc::default(),
+        aside: Default::default(),
+    };
+    // More answers than the mailbox can hold, and none cancels the step.
+    for _ in 0..4 {
+        for kind in ["keys_ready", "pointer_ready"] {
+            backend
+                .send(&serde_json::json!({"dir":"command","type":kind,"task":"t"}).to_string())
+                .unwrap();
+        }
+    }
+    assert!(rx.try_recv().is_err() && !backend.token.load(Ordering::Acquire));
+    backend.send(r#"{"dir":"command","type":"stop","task":"t"}"#).unwrap();
+    assert_eq!(rx.recv().unwrap().command["type"], "stop");
 }
 
 /// Only synthetic tasks and an input-disabled, empty driver transaction.

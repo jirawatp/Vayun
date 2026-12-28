@@ -89,6 +89,13 @@ impl<F: Fn(String)> Engine<F> {
     // image-only capture locally to establish a target, with no OCR. Only
     // its short scrubbed caption enters the conversation.
     pub(super) fn text_operation(&self, task: &Task, data: &Value) -> bool {
+        // Only the session can put a read behind a step that gets to its app.
+        if let Some(read) = data.get("then") {
+            return data["kind"].as_str().is_some_and(reach::free)
+                && data["app"] == read["app"]
+                && read["kind"] == READ
+                && self.text_operation(task, read);
+        }
         self.text_task(task)
             && matches!(task.route, Route::Model(_))
             && !task.paused

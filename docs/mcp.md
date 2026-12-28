@@ -131,12 +131,41 @@ The supported actions are `read`, `list_apps`, `click`, `double_click`, `right_c
 or an `x`, `y` pair. With `app`, coordinates are pixels in the latest app image. Without
 `app`, they are desktop coordinates.
 
+On Windows `type` accepts up to 2000 UTF-16 units and `\n` for a line break. Vayun types longer
+text in parts of up to 200 units, checks the window and field before each part and stops at the
+first doubt. The question says that a line break can act like Return. It must show the whole text,
+so text that needs more than 4096 bytes there has to be split into several actions. macOS and Linux
+keep one line of up to 200 units. `key` takes one key or one chord with `ctrl`, `alt`, `shift` or `win`,
+including `Escape` and `F1` to `F24`. The question names a shortcut that closes, sends, deletes or leaves
+the window, and any other shortcut that is not known to be harmless. Ctrl+Alt+Delete is always refused.
+Escape goes to the app for that one approved step, and your Esc Esc stop works again right after it.
+No text goes into a field that hides it, such as a password.
+
 Existing clients can still send a single supported SDK call with literal arguments in `code`,
 such as `computer.app("Notes").element(7).click()`. Rust validates both formats before
 passing an operation to the desktop app. Aliases, computed arguments, imports, loops and
 multiple statements are rejected. For several steps, use `run_plan` or call `act` separately
 and check each result. The usual permissions and [retry rules](#moving-clicking-and-typing-with-drive)
 apply to both formats.
+
+### Getting to an app on Windows
+
+A named `observe` reads the window in front. If the app is behind other windows, Vayun asks a
+second question in Act mode. After you agree it brings that app's window forward and then takes
+the one read you approved. If the app has no window, a third question offers to open it from the
+Start menu. There is no separate tool or action for this, so the client sends the same `observe`.
+
+- The name has to match exactly, apart from capital letters. It can be the app's display name or
+  its program file name. A path, address, command or argument is refused.
+- If several apps match, or an installed app only has a similar name, nothing opens or moves. The
+  result lists those names and the client can ask again with one of them.
+- With several windows of one app, the one you used last comes forward.
+- Each question names everything it covers. A stop, a pause or your own mouse and keyboard cancels it.
+- Dry, Guide and Background input never bring a window forward or open an app. In Private mode
+  only the selected app can be reached, capital letters count and no other name is returned.
+
+`{"version":1,"kind":"list_apps"}` returns the names of all running apps after its own question.
+It returns no window titles. Private mode refuses it.
 
 ## Starting with MCP enabled
 
@@ -151,7 +180,8 @@ Drive steps. Begin a new task after changing scope.
 
 Select an app in Settings and pass its exact display name on each
 `observe` and `act`. The [native one-app worker](rust-migration.md#private-drive-on-windows)
-asks locally before each read and input. It rejects unnamed reads,
+asks locally before each read and input. If the app is not in front it asks
+before it [brings it forward or opens it](#getting-to-an-app-on-windows). It rejects unnamed reads,
 app listings, global pointer commands and actions on other apps.
 A plan that needs to list windows is refused, even for the selected
 app. The local frame stream and Decision Model are unavailable here.
@@ -290,7 +320,9 @@ such as `7 visual Open` identifies locally recognized window text. Use
 check. Likewise, `2 status Ready` has the label `Ready`. Check that the
 center of the text is an appropriate target in the image. Each read and
 input has its own approval. Overlapping or repeated labels can block a
-target. A key or typed text aimed at an element also requires a supported
+target. Two windows with the same title are told apart once Vayun has read each of them under its own
+title. Otherwise it asks for a different title. The bar may lie over the target. It lets the clicks
+of an approved step through and takes yours again right after it. A key or typed text aimed at an element also requires a supported
 native child control at that point to already have keyboard focus. The
 worker never clicks to acquire focus. Use a fresh approved image and
 `act` for a precise coordinate when a label is unavailable.

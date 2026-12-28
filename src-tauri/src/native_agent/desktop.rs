@@ -1,19 +1,34 @@
-//! Approved, one-shot actions against an observed foreground window. No app
-//! launch, activation, clipboard, accessibility lookup or whole-desktop capture.
+//! Approved, one-shot actions against an observed foreground window. No
+//! whole-desktop capture. Opening an app, bringing a window forward and
+//! waiting are separate steps in reach.rs and send no input.
 use serde_json::Value;
 use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc};
 
+#[cfg(any(windows, test))]
+mod activate;
+#[cfg(any(windows, test))]
+mod apps;
 #[cfg(windows)]
 mod background;
+#[cfg(any(windows, test))]
+mod clipboard;
 #[cfg(windows)]
 mod driver;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod first;
+pub(super) mod keys;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod locator;
+mod reach;
+#[cfg(any(windows, test))]
+mod text;
 #[cfg(windows)]
 mod win32;
+
+pub(super) use reach::Reach;
+#[cfg(test)]
+pub(super) use reach::Script;
 
 #[cfg(windows)]
 use driver::Driver;
@@ -30,6 +45,40 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+// No input was sent and nothing was captured in any of these. The session can
+// then ask to bring the named window forward.
+const NOT_FRONT: &str = "The named app is not the window in front.";
+#[cfg(windows)]
+const NO_FRONT: &str = "Show one unobscured foreground window before reading it.";
+#[cfg(windows)]
+const NO_TITLE: &str = "The foreground window has no usable native title.";
+#[cfg(windows)]
+const OURS: &str = "Vayun has focus. Return to the target window before requesting a read.";
+
+/// A read by name failed only because another window, or none, is in front.
+pub(super) fn behind(reason: &str) -> bool {
+    #[cfg(windows)]
+    if matches!(reason, NO_FRONT | NO_TITLE | OURS) {
+        return true;
+    }
+    reason == NOT_FRONT
+}
+
+/// Why a request of the client grammar cannot run here, with what to send
+/// instead. None when it can, or when there is nothing more to say.
+pub(super) fn refusal(action: &Value) -> Option<&'static str> {
+    #[cfg(any(windows, test))]
+    {
+        protocol::refusal(action)
+    }
+    #[cfg(not(any(windows, test)))]
+    {
+        let _ = action;
+        None
+    }
+}
+
 type StreamApproval = Option<(std::time::Instant, Arc<AtomicBool>)>;
 #[cfg(all(windows, feature = "native-runtime"))]
 type ReadFrame = fn(&Path, &Foreground, &str, &Arc<AtomicBool>) -> Result<protocol::Frame>;
@@ -148,6 +197,8 @@ pub(super) struct Desktop {
     document: Option<Foreground>,
     #[cfg(windows)]
     serial: u64,
+    #[cfg(test)]
+    pub(super) script: Option<reach::Script>,
 }
 
 #[cfg(windows)]
@@ -215,6 +266,8 @@ impl Desktop {
             document: None,
             #[cfg(windows)]
             serial: 0,
+            #[cfg(test)]
+            script: None,
         }
     }
 
@@ -421,7 +474,7 @@ impl Desktop {
         Ok(image)
     }
 
-    fn bind_private(&mut self, shared: &str, action: &Value) -> Result<()> {
+    pub(super) fn bind_private(&mut self, shared: &str, action: &Value) -> Result<()> {
         if !super::private_drive::allowed(shared, action) || !super::input_monitor::armed() {
             return Err(super::private_drive::REFUSAL);
         }
@@ -473,13 +526,36 @@ impl Desktop {
     }
 
     #[cfg(not(windows))]
-    pub(super) fn local_image(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
+    fn capture_image(&mut self, _: &Value, _: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
         Err("Local visual tasks require Windows.")
     }
 
     #[cfg(not(windows))]
-    pub(super) fn perform(&mut self, _: &Value, _: StreamApproval, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
+    fn run(&mut self, _: &Value, _: StreamApproval, _: &Arc<AtomicBool>) -> Result<Vec<Value>> {
         Err("This native desktop adapter requires Windows.")
+    }
+
+    // Capture from the same approved, named foreground window as Drive.
+    // Never accept encoded pixels supplied by the model, client or overlay.
+    pub(super) fn local_image(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            return script.image(action);
+        }
+        self.capture_image(action, cancelled)
+    }
+
+    pub(super) fn perform(
+        &mut self,
+        action: &Value,
+        stream: StreamApproval,
+        cancelled: &Arc<AtomicBool>,
+    ) -> Result<Vec<Value>> {
+        #[cfg(test)]
+        if let Some(script) = &mut self.script {
+            return script.act(action);
+        }
+        self.run(action, stream, cancelled)
     }
 }
 
@@ -497,6 +573,9 @@ mod stream;
 mod visual;
 #[cfg(windows)]
 use protocol::{Action, Dispatch, Image, Input, STALE};
+
+#[cfg(windows)]
+const SENT: &str = "Input dispatched. Read the window again to verify its effect.";
 
 #[cfg(windows)]
 struct Observation {
@@ -636,12 +715,7 @@ impl Desktop {
         self.driver.as_mut().ok_or(STALE)
     }
 
-    pub(super) fn perform(
-        &mut self,
-        action: &Value,
-        stream: StreamApproval,
-        cancelled: &Arc<AtomicBool>,
-    ) -> Result<Vec<Value>> {
+    fn run(&mut self, action: &Value, stream: StreamApproval, cancelled: &Arc<AtomicBool>) -> Result<Vec<Value>> {
         // No retry on partial/unknown dispatch. Each input consumes a read,
         // even on validation failure or cancellation.
         let seen = self.seen.take();
@@ -668,9 +742,8 @@ impl Desktop {
             return Err(STALE);
         }
         let result = match parsed {
-            Action::List => Ok(vec![json!({"type":"text", "text":format!(
-                "Only the foreground application is available: {}", Foreground::get()?.app
-            )})]),
+            // The session runs these with their own questions.
+            Action::List | Action::Reach => return Err(STALE),
             Action::Read(app) => self
                 .read(Foreground::get()?, app, action, seen, stream, cancelled)
                 .map(|result| result.blocks(action["view"] == "tree")),
@@ -693,16 +766,15 @@ impl Desktop {
             if !Foreground::overlay_active() {
                 return Ok(());
             }
-            if start.elapsed() >= Duration::from_millis(250) {
-                return Err(STALE);
+            // Windows can take a while to give the focus back after an answer.
+            if start.elapsed() >= Duration::from_secs(1) {
+                return Err(OURS);
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
-    // Capture from the same approved, named foreground window as Drive.
-    // Never accept encoded pixels supplied by the model, client or overlay.
-    pub(super) fn local_image(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
+    fn capture_image(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
         self.seen = None;
         check_cancel(cancelled)?;
         let Action::Read(Some(app)) = Action::parse(action)? else {
@@ -866,6 +938,30 @@ impl Desktop {
             return Err("Window pixels or geometry changed since the approved read. Read it again.");
         }
         let focus = focus.map(|xy| image.physical(xy, true)).transpose()?;
+        if let Input::Type(_) | Input::Paste(_) = input {
+            reach::not_password(&guard.window, matches!(input, Input::Paste(_)))?;
+        }
+        if let Input::Type(text) = input {
+            text::send(text, |part, text| {
+                let Dispatch::Driver(intent, None) = image.intent(target.clone(), Input::Type(text), app.is_some())?
+                else {
+                    return Err(STALE);
+                };
+                let guard = if part == 0 { guard.clone() } else { guard.again(cancel)? };
+                super::input_monitor::before_dispatch()?;
+                let result = driver.dispatch(intent, guard.with_focus_target(focus), cancel);
+                super::input_monitor::after_dispatch(result.is_ok());
+                result
+            })?;
+            return Ok(vec![json!({"type":"text","text":SENT})]);
+        }
+        let loan = match input {
+            Input::Paste(text) => Some(clipboard::Loan::take(text, || {
+                cancel.load(std::sync::atomic::Ordering::Acquire) || super::input_monitor::interrupted()
+            })?),
+            _ => None,
+        };
+        let window = guard.window.clone();
         let dispatch = image.intent(target, input, app.is_some())?;
         super::input_monitor::before_dispatch()?;
         let result = match dispatch {
@@ -878,10 +974,19 @@ impl Desktop {
             }
         };
         super::input_monitor::after_dispatch(result.is_ok());
+        let returned = loan.map(|loan| {
+            if result.is_ok() {
+                // Windows gives no receipt for a paste. The app needs a moment
+                // to read the text before the earlier content returns.
+                std::thread::sleep(Duration::from_millis(350));
+                win32::responsive(&window);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            loan.give_back()
+        });
         result?;
-        Ok(vec![
-            json!({"type":"text","text":"Input dispatched. Read the window again to verify its effect."}),
-        ])
+        let text = returned.map_or_else(|| SENT.to_owned(), |r| format!("{SENT} {}", r.note()));
+        Ok(vec![json!({"type":"text","text":text})])
     }
 }
 

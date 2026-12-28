@@ -183,6 +183,9 @@ impl Step {
                 "click" | "double_click" => {}
                 "key" | "type" => {
                     fields.push("text");
+                    if !action::one_line(&item["text"]) {
+                        return None;
+                    }
                     // Ask on every accepted shortcut, even when a caller omits risky.
                     risky |= kind == "key" && item["text"].as_str()?.contains('+');
                     action["text"] = item["text"].clone();

@@ -595,7 +595,8 @@ no provider settings or child interpreter. Handoff and the overlay have
 separate routing. The global `VAYUN_NATIVE_DRIVE=0` rollback still applies.
 
 Only a named, parsed operation on the exact selected app can reach a
-local approval. A read must pass a unique, complete title query and
+local approval. If the app is behind other windows or closed, further
+questions can bring it forward or open it. No other app is named. A read must pass a unique, complete title query and
 exact running display-name check in addition to the normal foreground
 and surface checks. A write must match the previous read and pass the
 existing focus, geometry and pixel checks. Unscoped operations and the
@@ -910,8 +911,9 @@ window even when another app covers it. Use its exact display name.
 Text reads use Windows OCR. The application must have a single visible,
 non-minimized window with a unique caption, a matching process and
 verifiable geometry. The driver must agree on the binding before and
-after capture. The worker rejects desktop reads, app enumeration,
-streaming, input and plan window guards. A denial or failure does not
+after capture. The worker rejects desktop reads, streaming,
+input and plan window guards. It can list the names of running apps after
+a question of its own. A denial or failure does not
 switch to a foreground or Python worker mid-task. There is no image
 reuse, decision-provider evidence or permission to act on the OCR rows.
 Changing background access in either direction revokes the active Drive.
