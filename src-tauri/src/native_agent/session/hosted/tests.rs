@@ -408,7 +408,10 @@ fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_cons
         let last = trace.last().unwrap();
         assert_eq!(last["type"], "confirm", "{trace:?}");
         let question = last["question"].as_str().unwrap();
-        assert!(question.starts_with("Capture Notes for this step?"), "{question}");
+        assert_eq!(
+            question,
+            "Capture Notes for this step? Only a short text result goes to openai/chosen."
+        );
         assert!(trace.iter().all(|event| !event.to_string().contains("Diary")));
         assert!(!e.has_driver(), "a proposal opens no window");
 

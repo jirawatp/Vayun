@@ -153,8 +153,14 @@ pub(super) fn exchange(
             json!({"text":text}),
             json!({"activityEnd":{}}),
         ] {
-            window.check()?;
-            send(&mut link, &json!({"realtimeInput":input}).to_string())?;
+            let sent = window
+                .check()
+                .and_then(|()| send(&mut link, &json!({"realtimeInput":input}).to_string()));
+            if sent.is_err() && input.get("activityStart").is_none() {
+                // The text went out, or may have, and nobody will read its bill.
+                budget.charge(UNREPORTED_USD);
+            }
+            sent?;
         }
         reply(&mut link, window, budget)
     })();

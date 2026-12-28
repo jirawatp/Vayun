@@ -1966,7 +1966,12 @@ impl<F: Fn(String)> Engine<F> {
             };
             format!("Capture the foreground window of {target} locally for this MCP task? Send only a short caption to {provider}/{model} on this PC. No image or OCR is shared.")
         } else if read {
-            let model = self.cloud.unwrap_or("the local model");
+            // The same name as in the question about the model, with the address of a server of the person's own.
+            let model = match (self.cloud, self.recipient()) {
+                (None, _) => "the local model".into(),
+                (_, Some(to)) => to.name,
+                _ => return self.refuse(task, id.as_deref(), RESTRICTED),
+            };
             format!("Capture {target} for this step? Only a short text result goes to {model}.")
         } else {
             let warning = caution(step, &code, sensitive_label);

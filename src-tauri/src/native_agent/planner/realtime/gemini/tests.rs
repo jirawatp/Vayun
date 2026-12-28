@@ -7,6 +7,8 @@ struct Fake<'a> {
     endpoint: Endpoint,
     received: VecDeque<String>,
     sent: &'a RefCell<Vec<String>>,
+    /// Sends that still work.
+    sends: usize,
     /// The task stops as this many messages are left.
     stop_at: Option<(usize, &'a AtomicBool)>,
 }
@@ -17,6 +19,9 @@ impl Transport for Fake<'_> {
     }
 
     fn send(&mut self, text: &str, _: Instant) -> Result<(), TransportFault> {
+        if self.sent.borrow().len() == self.sends {
+            return Err(TransportFault::Closed);
+        }
         self.sent.borrow_mut().push(text.into());
         Ok(())
     }
@@ -66,6 +71,7 @@ fn with(body: Request, endpoint: Endpoint, messages: &[&str], budget: &mut Budge
         endpoint,
         received: messages.iter().map(|text| (*text).into()).collect(),
         sent: &sent,
+        sends: usize::MAX,
         stop_at: stop_at.map(|left| (left, &stop)),
     };
     let result = exchange(body, window, socket, budget, "protected phrase");
@@ -212,5 +218,28 @@ fn a_refused_setup_or_a_stop_before_it_discloses_nothing_and_costs_nothing() {
     ] {
         let refused = with(body, endpoint, &[READY, &good, DONE], &mut Budget::new(1.0), None);
         assert!(matches!(refused.result, Err(INVALID)) && refused.sent.is_empty());
+    }
+}
+
+#[test]
+fn a_connection_lost_while_the_task_goes_out_is_not_repeated_and_counts_once_the_text_could_have_left() {
+    let stop = AtomicBool::new(false);
+    for (sends, cost) in [(0, 0.0), (1, 0.0), (2, UNREPORTED_USD), (3, UNREPORTED_USD)] {
+        let (sent, mut budget) = (RefCell::default(), Budget::new(1.0));
+        let body = Conversation::new("inspect A").unwrap().request(MODEL, None).unwrap();
+        let window = Window {
+            stop: &stop,
+            until: Instant::now() + Duration::from_secs(5),
+        };
+        let socket = Fake {
+            endpoint: Endpoint::gemini(),
+            received: [READY.into()].into(),
+            sent: &sent,
+            sends,
+            stop_at: None,
+        };
+        let result = exchange(Request::Json(body), window, socket, &mut budget, "protected phrase");
+        assert!(matches!(result, Err(UNAVAILABLE)), "{sends}");
+        assert_eq!((sent.borrow().len(), budget.spent()), (sends, cost), "{sends}");
     }
 }
