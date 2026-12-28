@@ -48,34 +48,32 @@ $Bridge = Join-Path $Package 'bridge'
 $Old = Join-Path $TestBuild 'native-deps-02'
 $Junction = Join-Path $TestBuild 'native-runtime-03'
 $Dirs = @($TestScripts, $TestBuild, $Package, $Bridge, $Old)
-foreach ($Folder in 'windows-driver', 'windows-driver/os_adapter', 'windows-driver/os_adapter/windows',
-    'windows-driver/os_adapter/windows/.build', 'windows-speech', 'windows-speech/lib') {
+# The copy leaves a C# driver of an older package behind without reading it.
+foreach ($Folder in 'windows-driver', 'windows-speech', 'windows-speech/lib') {
     $Dirs += Join-Path $Bridge $Folder
 }
 $Tool = Join-Path $TestScripts $ToolName
-$Ref = Join-Path $TestScripts 'computer-use.ref'
-$Header = Join-Path $Bridge 'windows-driver/backend.json'
+$Driver = Join-Path $Bridge 'windows-driver/backend.json'
+$Library = Join-Path $Bridge 'windows-speech/lib/onnxruntime.dll'
 $Other = Join-Path $Bridge 'windows-speech/lib/extra.txt'
 $Marker = Join-Path $Old 'untouched.txt'
 $Stage = @{ SourceName = 'native-runtime'; Name = 'native-deps-01' }
 try {
     foreach ($Dir in $Dirs) { New-Item -ItemType Directory -Path $Dir | Out-Null }
     [IO.File]::Copy((Join-Path $Scripts $ToolName), $Tool)
-    [IO.File]::WriteAllText($Ref, 'ref=unreviewed')
-    Assert-VayunStageFailure $Stage 'Review the updated computer-use revision before staging native dependencies.'
-    [IO.File]::WriteAllText($Ref, 'ref=a42ba925ad758566959737faf4af3d5f4f3e957c')
+    [IO.File]::WriteAllText($Driver, 'unread')
     [IO.File]::WriteAllText($Marker, 'keep')
     Assert-VayunStageFailure @{ SourceName = 'native-runtime'; Name = 'native-deps-02' } 'Choose a fresh dependency name.'
     Assert-VayunStageFailure @{ Name = 'native-deps-02'; AuditOnly = $true } 'Unexpected native dependency entry.'
     [IO.File]::WriteAllText($Other, 'extra')
     Assert-VayunStageFailure $Stage 'Unexpected native dependency entry.'
     Remove-Item -LiteralPath $Other
-    [IO.File]::WriteAllText($Header, '{}')
+    [IO.File]::WriteAllText($Library, '{}')
     Assert-VayunStageFailure $Stage 'Unexpected native dependency size.'
-    [IO.File]::WriteAllBytes($Header, [byte[]]::new(631))
+    [IO.File]::WriteAllBytes($Library, [byte[]]::new(17799168))
     Assert-VayunStageFailure $Stage 'Unrecognized native dependency hash.'
-    Remove-Item -LiteralPath $Header
-    New-Item -ItemType HardLink -Path $Header -Target $Marker | Out-Null
+    Remove-Item -LiteralPath $Library
+    New-Item -ItemType HardLink -Path $Library -Target $Marker | Out-Null
     Assert-VayunStageFailure $Stage 'Linked dependency file.'
     New-Item -ItemType Junction -Path $Junction -Target $Package | Out-Null
     Assert-VayunStageFailure @{ SourceName = 'native-runtime-03'; AuditOnly = $true } 'Redirected or offline dependency entry.'
@@ -84,7 +82,7 @@ try {
 } finally {
     # Remove only these generated entries, never traverse links or delete a tree.
     if ([IO.Directory]::Exists($Junction)) { [IO.Directory]::Delete($Junction, $false) }
-    foreach ($File in $Header, $Marker, $Other, $Ref, $Tool) { [IO.File]::Delete($File) }
+    foreach ($File in $Library, $Driver, $Marker, $Other, $Tool) { [IO.File]::Delete($File) }
     [array]::Reverse($Dirs)
     foreach ($Dir in $Dirs) {
         if ([IO.Directory]::Exists($Dir)) { [IO.Directory]::Delete($Dir, $false) }

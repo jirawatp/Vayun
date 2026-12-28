@@ -25,7 +25,8 @@ round trip to the X server that brought no Damage event since the newest frame, 
 other X clients' windows). Screen points there are X pixels on the root window, and window numbers X window
 ids.
 
-**Windows** (``bridge/native/screen-stream-win``, built by ``scripts/build-screen-stream-win.ps1``): the same
+**Windows**: the Windows app reads the screen in Rust and ships no helper for this module, and this checkout no
+longer builds one. The reader stays for a helper named with ``VAYUN_SCREEN_STREAM``, from an older package: the same
 arguments, handshake and shared-memory layout (version 1), with three differences the reader handles here. The
 shared memory is a named file mapping in the session's namespace (``Local\\``), made by the helper with the
 user's default security and opened read-only here. ``select`` cannot wait on a pipe there, so a thread reads the
@@ -132,8 +133,8 @@ _REPO = Path(__file__).resolve().parents[2]
 DEFAULT_HELPER = _REPO / "build" / "native" / APP / "Contents" / "MacOS" / EXE  # a checkout's build-screen-stream.sh
 DEFAULT_HELPER_LINUX = _REPO / "build" / "native" / "linux" / EXE
 DEFAULT_HELPER_WINDOWS = _REPO / "build" / "native" / "screen-stream-win" / EXE_WINDOWS
-_BUILD = {"darwin": "scripts/build-screen-stream.sh", "linux": "scripts/build-screen-stream.sh",
-          "win32": "scripts/build-screen-stream-win.ps1"}
+_BUILD = {"darwin": "run scripts/build-screen-stream.sh", "linux": "run scripts/build-screen-stream.sh",
+          "win32": f"name one from an older package with {ENV}"}
 
 # Windows: a thread reads the helper's pipe (``select`` takes sockets only there). A switch so tests run it elsewhere.
 _PIPE_THREAD = sys.platform == "win32"
@@ -167,8 +168,7 @@ def support_helper(support: Path | None = None) -> Path:
 
 
 def windows_app_helper(module_file: Path | str = __file__) -> Path:
-    """Where the installed Windows app keeps the helper: beside its bridge, ``<app>/bridge/screen-stream-win``
-    (build-exe.ps1 puts it there; the bridge is ``<app>/bridge/openskydive_bridge``)."""
+    """Where the Windows app kept the helper while it shipped this bridge: beside it, ``<app>/bridge/screen-stream-win``."""
     return Path(module_file).resolve().parents[1] / "screen-stream-win" / EXE_WINDOWS
 
 
@@ -335,7 +335,7 @@ def offered(system: str | None = None, helper: Path | None = None, env=None) -> 
         if why:
             return why
     if not os.access(path, os.X_OK):
-        return f"the screen stream helper is not built ({path}); run {_BUILD[system]}"
+        return f"the screen stream helper is not built ({path}); {_BUILD[system]}"
     return None
 
 

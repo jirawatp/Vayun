@@ -4,6 +4,7 @@ import importlib.util
 from hashlib import sha256
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -758,6 +759,96 @@ class CompareWindowsRuntime(unittest.TestCase):
                     self.compare()
         put(self.runtime.parent, STANDALONE / "manifest.json", 23)
         with self.assertRaisesRegex(ValueError, "differs from package input"):
+            self.compare()
+
+    def native(self, root, *, driver=False):
+        shutil.rmtree(root)
+        for name in ("vayun.exe", "vayun-mcp.exe", "THIRD_PARTY_LICENSES.txt", "LICENSE", "NOTICE"):
+            put(root, name, 2)
+        for size, name in enumerate(("providers.json", "vayun_speech.dll", "vayun_vision.dll"), 3):
+            put(root, MODULES / name, size)
+        for name, size in (("onnxruntime.dll", 7), ("sherpa-onnx-c-api.dll", 11)):
+            put(root, Path("bridge/windows-speech/lib") / name, size)
+        if driver:
+            put(root, "bridge/screen-stream-win/vayun-screen-stream.exe", 5)
+            for name in DRIVER_FILES:
+                put(root, Path("bridge/windows-driver") / name, 5)
+
+    def test_a_native_package_is_measured_against_both_older_shapes(self):
+        self.native(self.after)
+        self.native(self.before)
+        shutil.rmtree(self.runtime)  # two native packages have no runtime input
+        same = self.compare()
+        self.assertEqual((same["counts"], same["change_bytes"], same["after_sum"]),
+                         ({"retained": 10, "removed": 0, "added": 0}, 0, 40))
+        self.native(self.before, driver=True)
+        result = self.compare()
+        self.assertEqual(result["counts"], {"retained": 10, "removed": 7, "added": 0})
+        self.assertEqual((result["before_sum"], result["after_sum"], result["change_bytes"]), (75, 40, -35))
+        self.assertEqual(result["before_bytes"]["windows-driver"], 30)
+        self.assertNotIn("windows-driver", result["after_bytes"])
+
+    def test_a_native_package_is_measured_against_a_package_with_an_interpreter(self):
+        for detached in (False, True):
+            with self.subTest(detached=detached):
+                self.setUp()
+                put(self.before, MODULES / "providers.json", 4)
+                put(self.before, MODULES / "vayun_speech.dll", 4)
+                put(self.before, MODULES / "vayun_vision.dll", 4)
+                put(self.before, "bridge/screen-stream-win/vayun-screen-stream.exe", 5)
+                driver = STANDALONE if detached else WHEEL
+                for name in DRIVER_FILES:
+                    put(self.before / "bridge" / driver, name, 5)
+                    if not detached:
+                        put(self.runtime.parent / WHEEL, name, 5)
+                for name, size in SPEECH_KEPT.items():
+                    if detached and name.suffix == ".dll":
+                        put(self.before / "bridge/windows-speech/lib", name.name, size)
+                        continue
+                    put(self.before / "bridge/runtime", name, size)
+                    put(self.runtime, name, size)
+                # What a person added is not part of any package.
+                put(self.before / "bridge/runtime", SITE / "torch/__init__.py", 1000)
+                put(self.before, MODULES / "my_notes.py", 1000)
+                self.native(self.after)
+                result = self.compare()
+                # Removed: five modules, the stream helper, the driver, and runtime/core with two metadata files.
+                self.assertEqual(result["counts"], {"retained": 10, "removed": 15, "added": 0})
+                self.assertEqual((result["before_sum"], result["after_sum"]), (5 + 12 + 11 + 5 + 30 + 1 + 48, 40))
+                speech = result["before_bytes"]["windows-speech"]
+                self.assertEqual(speech, 18 if detached else 0)
+                (self.before / "bridge/runtime/core").unlink()
+                with self.assertRaisesRegex(ValueError, "not the input of the previous package"):
+                    self.compare()
+
+    def test_a_native_package_with_a_driver_a_module_or_a_gap_is_refused(self):
+        self.native(self.before, driver=True)
+        for extra in ("bridge/windows-driver/backend.json", "bridge/runtime/python.exe", "bridge/screen-stream-win/helper",
+                      "bridge/openskydive_bridge/vayun_speech.pyd"):
+            with self.subTest(extra=extra):
+                self.native(self.after)
+                put(self.after, extra)
+                with self.assertRaisesRegex(ValueError, "unexpected native package"):
+                    self.compare()
+        self.native(self.after)
+        (self.after / MODULES / "providers.json").unlink()
+        with self.assertRaisesRegex(ValueError, "unexpected native package"):
+            self.compare()
+        self.native(self.after)
+        put(self.after, MODULES / "vayun_vision.dll", 0)
+        with self.assertRaisesRegex(ValueError, "Empty native"):
+            self.compare()
+        self.native(self.after)
+        put(self.after, "bridge/windows-speech/lib/onnxruntime.dll", 8)
+        with self.assertRaisesRegex(ValueError, "speech content differs"):
+            self.compare()
+        self.native(self.after)
+        put(self.after, MODULES / "session.py")  # a module makes it a package with an interpreter
+        with self.assertRaisesRegex(ValueError, "exactly one of doctor.py or runtime_probe.py"):
+            self.compare()
+        self.native(self.after)
+        (self.before / "bridge/windows-driver/manifest.json").unlink()
+        with self.assertRaisesRegex(ValueError, "native baseline"):
             self.compare()
 
     def test_pre_split_comparisons_keep_both_previous_baselines(self):

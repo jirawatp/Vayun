@@ -16,6 +16,7 @@ use std::io::Read;
 use std::path::Path;
 
 const BAD_RUNTIME: &str = "Missing or unreadable packaged agent files.";
+#[cfg(any(test, not(feature = "native-runtime")))]
 const BAD_DRIVER: &str = "The Windows driver package is incomplete or does not match its manifest.";
 const BAD_CATALOG: &str = "The packaged provider catalogue does not match this release.";
 const PROVIDERS: &[u8] = include_bytes!("../../../../bridge/openskydive_bridge/providers.json");

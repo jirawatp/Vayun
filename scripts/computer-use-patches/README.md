@@ -1,7 +1,7 @@
 # Patches to the computer-use driver
 
 Run `python3 scripts/computer_use_patches.py ref` from the repository root to see the computer-use
-commit for this platform. Windows and macOS use `ref` in `scripts/computer-use.ref`. Linux setup, builds
+commit for this platform. macOS uses `ref` in `scripts/computer-use.ref`. Linux setup, builds
 and CI use `linux_ref` until the [desktop demos](../../qa/demo/README.md) have been recorded with the new
 prompts and tool descriptions. Keep each patch compatible with both commits and list both in its note.
 
@@ -9,8 +9,8 @@ When a pinned commit needs a
 change that upstream does not have yet, the change lives here as a patch, and is offered upstream too.
 
 Every setup and runtime build applies the `*.patch` files here in name order, with `git apply`, through
-`scripts/computer_use_patches.py`: `setup-agent.sh` and `bundle-runtime.sh` (macOS, Linux), `setup-agent.ps1` and
-`bundle-runtime.ps1` (Windows). A patch that does not apply stops the setup or build with its name and git's
+`scripts/computer_use_patches.py`: `setup-agent.sh` and `bundle-runtime.sh` (macOS, Linux). The Windows app does not
+build this driver. Its desktop control is Rust code in the app. A patch that does not apply stops the setup or build with its name and git's
 reason. A checkout already patched is found so and left as it is. git apply needs neither sed nor bash, and reads
 and writes files through git's own line-ending conversion, so a Windows checkout with CRLF line ends is patched
 like any other.
@@ -53,7 +53,7 @@ Each patch's note says what it does in full. In short:
    ```
    What: what it fixes or adds, and for whom.
    Default behaviour changed: no (or what changes, and why that is safe).
-   Systems: which systems use the files it changes; it is applied on all three.
+   Systems: which systems use the files it changes; it is applied on macOS and Linux.
    Driver commit: <the full commit in scripts/computer-use.ref>
    Upstream: the issue or pull request that carries it (TODO until there is one).
    Remove when: the pinned commit has it upstream (or what else makes it unneeded).
@@ -63,7 +63,7 @@ Each patch's note says what it does in full. In short:
    `scripts/setup-agent.sh` again, which also rebuilds the native helper: say so in the pull request, since on macOS
    the rebuilt helper may need Accessibility and Screen Recording granted again.
 5. `python3 -m unittest discover -s scripts/tests -p 'test_computer_use_*.py'`. CI's `driver-patches` job fetches
-   the pinned commit and checks that every patch applies to it, on Ubuntu and Windows.
+   the pinned commit and checks that every patch applies to it, on Ubuntu.
 
 Patches should not change the same lines as each other: each is checked on its own on a checkout that has edits of
 its own.

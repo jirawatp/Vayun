@@ -10,6 +10,10 @@ Count the complete retired OpenCC wheel only on a transition to native conversio
 Count the optional Milvus stack only when all three packaged wheels retire.
 Match the two speech libraries by content across runtime and standalone layouts.
 Reject partial or mixed file sets.
+A staging folder with no Python module is a native package. It must hold exactly the
+ten shipped files. Its baseline can be another native package, the 17-file native
+package that still had the C# driver, or a package with an interpreter. For the last
+one, --runtime names the runtime folder that package was built from.
 Only enumerate package inputs and staged source modules. Ignore personal additions
 in the installed profile. Do not execute the application or a helper.
 """
@@ -297,12 +301,132 @@ def speech_transition(before, after, runtime):
     return native and not had_native, SPEECH_OVERLAP in previous and SPEECH_OVERLAP not in staged, moved
 
 
+ROOT_FILES = ("vayun.exe", "vayun-mcp.exe", "THIRD_PARTY_LICENSES.txt", "LICENSE", "NOTICE")
+MODULES = Path("bridge/openskydive_bridge")
+NATIVE = {MODULES / name for name in ("providers.json", "vayun_speech.dll", "vayun_vision.dll")} | {
+    Path("bridge") / SPEECH / name for name in RETAINED}
+STREAM = Path("bridge/screen-stream-win/vayun-screen-stream.exe")
+# Every Python module a Windows package has had, by name.
+PYTHON_MODULES = {
+    Path(name).name for name in
+    json.loads((ROOT / "qa/windows-python-modules.json").read_text("utf-8"))["bundle"]["resources"].values() if name
+} | {f"{name}.py" for name in (
+    "appearance", "color_block", "doctor", "gui_actor_mlx", "region_guard", "running_apps", "screen_text", "shell_ui",
+    "textedit_save", "voice_ledger", "voice_models", "voice_overlap", "x11", "app_link", "remote_control",
+    "remote_state", "mcp_forms", "mcp_plan", "mcp_server", "decision_model")}
+
+
+def has_modules(root):
+    return any(entry.name.endswith(".py") for entry in parent_dir(root, MODULES).iterdir())
+
+
+def native_files(root):
+    """List the bridge folder of a native package, which has no personal additions to ignore."""
+    files = {}
+    pending = [checked(root / "bridge")]
+    while pending:
+        for entry in pending.pop().iterdir():
+            if stat.S_ISDIR(checked(entry).lstat().st_mode):
+                pending.append(entry)
+            else:
+                rel = entry.relative_to(root)
+                files[rel] = length(root, rel)
+                if not files[rel]:
+                    raise ValueError("Empty native package file")
+    return files
+
+
+def interpreter_files(before, runtime):
+    """The shipped files of a package with an interpreter, as (area, size) by their place in that package."""
+    files = {}
+    for entry in parent_dir(before, MODULES).iterdir():
+        rel = MODULES / entry.name
+        if entry.name in PYTHON_MODULES or rel in NATIVE:
+            files[rel] = "openskydive_bridge", length(before, rel)
+    if os.path.lexists(before / STREAM):
+        files[STREAM] = "screen-stream-win", length(before, STREAM)
+    installed = before / "bridge/runtime"
+    area, sizes = driver_files(installed, installed=True)
+    folder = Path("bridge") / (DRIVER if area == DRIVER else Path("runtime") / SDK_ASSETS)
+    files.update({folder / rel: (area, size) for rel, size in sizes.items()})
+    if os.path.lexists(before / "bridge" / SPEECH):
+        speech_payload(installed)  # refuses an incomplete or mixed pair
+        for name in RETAINED:
+            rel = Path("bridge") / SPEECH / name
+            files[rel] = SPEECH, length(before, rel)
+    # The build input names the runtime files, so packages a person added are never counted.
+    if (milvus_files(installed) and not milvus_files(runtime)) or (opencc_files(installed) and not opencc_files(runtime)):
+        raise ValueError("The runtime folder is not the input of the previous package")
+
+    def fail(error):
+        raise error
+
+    for directory, children, names in os.walk(checked(runtime), onerror=fail, followlinks=False):
+        parent = Path(directory)
+        for name in children:
+            checked(parent / name)
+        for name in names:
+            rel = (parent / name).relative_to(runtime)
+            length(runtime, rel)
+            try:
+                size = length(before, Path("bridge/runtime") / rel)
+            except FileNotFoundError:
+                raise ValueError("The runtime folder is not the input of the previous package") from None
+            files.setdefault(Path("bridge/runtime") / rel, ("runtime", size))
+    return files
+
+
+def compare_native(before, after, runtime):
+    """Measure a native package. Everything else the previous package shipped counts as removed."""
+    new_files = native_files(after)
+    if new_files.keys() != NATIVE:
+        raise ValueError("Incomplete or unexpected native package files")
+    if has_modules(before):
+        if not runtime.is_absolute() or not runtime.is_dir():
+            raise ValueError("Supply the runtime folder the previous package was built from")
+        old_files = interpreter_files(before, runtime)
+    else:
+        sizes = native_files(before)
+        driver = {Path("bridge") / DRIVER / rel / name for rel, names in DRIVER_TREE.items() for name in names
+                  if Path("bridge") / DRIVER / rel / name in sizes}
+        if sizes.keys() - driver not in (NATIVE, NATIVE | {STREAM}) or len(driver) != (6 if STREAM in sizes else 0):
+            raise ValueError("Incomplete or unexpected files in the native baseline")
+        old_files = {rel: (rel.parts[1], size) for rel, size in sizes.items()}
+    for name in RETAINED:
+        # The two speech libraries are pinned, wherever the previous package kept them.
+        for place in (Path("bridge") / SPEECH / name, Path("bridge/runtime") / SHERPA / name):
+            if place in old_files:
+                pair = [(root / rel).read_bytes() for root, rel in ((before, place), (after, Path("bridge") / SPEECH / name))]
+                if pair[0] != pair[1]:
+                    raise ValueError("Retained speech content differs from baseline")
+    old, new, counts = Counter(), Counter(), Counter()
+    for name in ROOT_FILES:
+        old[name] += length(before, Path(name))
+        new[name] += length(after, Path(name))
+        counts["retained"] += 1
+    moved = {Path("bridge/runtime") / SHERPA / name: Path("bridge") / SPEECH / name for name in RETAINED}
+    kept = {moved.get(rel, rel) for rel in old_files} & NATIVE
+    for area, size in old_files.values():
+        old[area] += size
+    for rel, size in new_files.items():
+        new[rel.parts[1]] += size
+    counts["retained"] += len(kept)
+    counts["removed"] += len(old_files) - len(kept)
+    counts["added"] += len(NATIVE) - len(kept)
+    return dict(before_bytes=old, after_bytes=new, counts=counts, before_sum=sum(old.values()),
+                after_sum=sum(new.values()), change_bytes=sum(new.values()) - sum(old.values()))
+
+
 def compare(before, after, runtime, *, before_pruned=False):
-    if os.name != "nt" or not all(p.is_absolute() and p.is_dir() for p in (before, after, runtime)):
+    if os.name != "nt" or not all(p.is_absolute() and p.is_dir() for p in (before, after)):
         raise ValueError("Supply absolute Windows application and staging folders")
     parent_dir.cache_clear()
+    if not has_modules(after):
+        return compare_native(before, after, runtime)
+    if not runtime.is_absolute() or not runtime.is_dir():
+        raise ValueError("Supply absolute Windows application and staging folders")
     old, new, counts = Counter(), Counter(), Counter()
-    modules = Path("bridge/openskydive_bridge")
+    modules = MODULES
     doctor, probe = modules / "doctor.py", modules / "runtime_probe.py"
     parent_dir(before, modules)
     parent_dir(after, modules)
@@ -422,7 +546,7 @@ def compare(before, after, runtime, *, before_pruned=False):
         old[key] += length(before, rel)
         counts["removed"] += 1
 
-    for filename in ("vayun.exe", "vayun-mcp.exe", "THIRD_PARTY_LICENSES.txt", "LICENSE", "NOTICE"):
+    for filename in ROOT_FILES:
         measure(filename, Path(filename))
     bridge = checked(after / "bridge")
 
@@ -476,6 +600,7 @@ if __name__ == "__main__":
     parser.add_argument("--before-pruned", action="store_true",
                         help="The baseline already omits the two setup modules and 13 runtime build/test files.")
     parser.add_argument("--after", type=Path, required=True)
-    parser.add_argument("--runtime", type=Path, default=ROOT / "build/runtime")
+    parser.add_argument("--runtime", type=Path, default=ROOT / "build/runtime",
+                        help="The runtime build input. Not used when both packages are native.")
     args = parser.parse_args()
     print(json.dumps(compare(args.before, args.after, args.runtime, before_pruned=args.before_pruned), indent=2))

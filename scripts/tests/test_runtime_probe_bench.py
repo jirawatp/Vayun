@@ -53,7 +53,7 @@ class ProbeContract(unittest.TestCase):
             source.mkdir(parents=True)
             for name in ("__init__.py", "runtime_probe.py", "doctor.py", "providers.json"):
                 (source / name).touch()
-            manifest = root / "src-tauri/tauri.windows.conf.json"
+            manifest = root / "qa/windows-python-modules.json"
             manifest.parent.mkdir()
             files = ["bridge/openskydive_bridge/" + name for name in ("__init__.py", "runtime_probe.py")]
             with patch.object(bench, "ROOT", root):

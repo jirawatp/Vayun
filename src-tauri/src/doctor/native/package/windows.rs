@@ -1,20 +1,22 @@
 //! Native Windows runtime. Inspect a bounded PE header without loading a DLL,
 //! starting a helper, opening a device or scanning the user's model cache.
-use super::{catalogue, linked, standalone, DriverCheck, ASSET_LIMIT, BAD_CATALOG, BAD_DRIVER, BAD_RUNTIME};
+//! The desktop driver is part of vayun.exe, so it has no files here. What an
+//! update left of an earlier runtime or driver is never read and never used.
+use super::{catalogue, linked, ASSET_LIMIT, BAD_CATALOG, BAD_RUNTIME};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
 
 const SPEECH: &str = "openskydive_bridge/vayun_speech.dll";
 const VISION: &str = "openskydive_bridge/vayun_vision.dll";
-const STREAM: &str = "screen-stream-win/vayun-screen-stream.exe";
 
 fn directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !linked(&m))
 }
 
-// The release binaries are x64 PE32+ images. A header check distinguishes
-// obvious corruption, the wrong architecture and an executable in a DLL slot.
+// The release binaries are native x64 PE32+ images. A header check distinguishes
+// obvious corruption, the wrong architecture, an executable in a DLL slot and
+// a managed (.NET) image, which has a CLR header in data directory 14.
 // The speech loader separately verifies its pinned libraries before use.
 fn image(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
@@ -32,14 +34,16 @@ fn image(path: &Path) -> bool {
         return false;
     }
     let offset = u32::from_le_bytes(header[60..64].try_into().unwrap()) as usize;
-    let Some(pe) = header.get(offset..).filter(|bytes| bytes.len() >= 26) else {
+    let Some(pe) = header.get(offset..).filter(|bytes| bytes.len() >= 256) else {
         return false;
     };
     let flags = u16::from_le_bytes([pe[22], pe[23]]);
+    let native = u32::from_le_bytes(pe[132..136].try_into().unwrap()) <= 14 || pe[248..256] == [0; 8];
     let dll = path.extension().is_some_and(|ext| ext == "dll");
     offset >= 64
         && &pe[..6] == b"PE\0\0\x64\x86"
         && pe[24..26] == [0x0b, 0x02]
+        && native
         && flags & 2 != 0
         && (flags & 0x2000 != 0) == dll
 }
@@ -56,24 +60,19 @@ pub(crate) fn speech_installed(dir: &Path) -> bool {
 }
 
 pub(in crate::doctor::native) fn inspect(dir: &Path) -> Result<(), &'static str> {
-    if !speech_installed(dir)
-        || !image(&dir.join(VISION))
-        || !directory(&dir.join("screen-stream-win"))
-        || !image(&dir.join(STREAM))
-    {
+    if !speech_installed(dir) || !image(&dir.join(VISION)) {
         return Err(BAD_RUNTIME);
     }
     if !fs::symlink_metadata(dir.join("openskydive_bridge/providers.json")).is_ok_and(|m| m.is_file() && !linked(&m)) {
         return Err(BAD_CATALOG);
     }
-    catalogue(dir)?;
-    standalone(dir, DriverCheck::Contents).ok_or(BAD_DRIVER)
+    catalogue(dir)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doctor::{self, native::put_driver, Status};
+    use crate::doctor::{self, Status};
     use crate::model_ref::ModelRef;
 
     fn marker(path: &Path, size: u64) {
@@ -85,6 +84,7 @@ mod tests {
         bytes[150] = 2;
         bytes[151] = if path.extension().unwrap() == "dll" { 0x20 } else { 0 };
         bytes[152..154].copy_from_slice(&[0x0b, 2]);
+        bytes[260] = 16;
         fs::write(path, bytes).unwrap();
         File::options().write(true).open(path).unwrap().set_len(size).unwrap();
     }
@@ -92,8 +92,7 @@ mod tests {
     fn fixture() -> tempfile::TempDir {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
-        put_driver(dir);
-        for name in [SPEECH, VISION, STREAM] {
+        for name in [SPEECH, VISION] {
             marker(&dir.join(name), 4096);
         }
         for &(name, size) in crate::speech_resources::DLLS {
@@ -127,8 +126,6 @@ mod tests {
         let (report, healthy) = doctor::json_report(&rows);
         assert!(healthy && !report.contains("Python") && !report.contains("imports"));
         assert!(!doctor::report(&rows, false).0.contains("Everything Vayun needs"));
-        fs::write(dir.join("windows-driver/manifest.json"), b"{}").unwrap();
-        assert_eq!(inspect(dir), Err(BAD_DRIVER));
         fs::write(dir.join("openskydive_bridge/providers.json"), b"[]").unwrap();
         assert_eq!(inspect(dir), Err(BAD_CATALOG));
     }
@@ -137,14 +134,14 @@ mod tests {
     fn missing_or_invalid_native_images_fail_without_loading_code() {
         let temp = fixture();
         let dir = temp.path();
-        for (name, size) in [(SPEECH, 4096), (VISION, 4096), (STREAM, 4096)]
+        for (name, size) in [(SPEECH, 4096), (VISION, 4096)]
             .into_iter()
             .chain(crate::speech_resources::DLLS.iter().copied())
         {
             let file = dir.join(name);
             fs::remove_file(&file).unwrap();
             assert_eq!(inspect(dir), Err(BAD_RUNTIME));
-            assert_eq!(speech_installed(dir), matches!(name, VISION | STREAM));
+            assert_eq!(speech_installed(dir), name == VISION);
             File::create(&file).unwrap().set_len(size).unwrap();
             assert_eq!(inspect(dir), Err(BAD_RUNTIME));
             marker(&file, size);
@@ -152,11 +149,40 @@ mod tests {
         assert_eq!(inspect(dir), Ok(()));
         let file = dir.join(VISION);
         let original = fs::read(&file).unwrap();
-        for (offset, value) in [(60, 0), (63, 255), (132, 0), (151, 0), (152, 0)] {
+        for (offset, value) in [(60, 0), (63, 255), (132, 0), (151, 0), (152, 0), (376, 1), (380, 72)] {
             let mut changed = original.clone();
             changed[offset] = value;
             fs::write(&file, changed).unwrap();
             assert_eq!(inspect(dir), Err(BAD_RUNTIME));
         }
+    }
+
+    #[test]
+    fn what_an_update_leaves_of_the_interpreter_and_the_old_driver_changes_nothing() {
+        let temp = fixture();
+        let dir = temp.path();
+        // Empty folders, packages a person installed, and files that a
+        // running program kept in place during the update.
+        for folder in [
+            "windows-driver/os_adapter/windows/.build/%SystemDrive%",
+            "screen-stream-win",
+        ] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        for file in [
+            "runtime/python.exe",
+            "runtime/Lib/site-packages/torch/__init__.py",
+            "openskydive_bridge/session.py",
+            "windows-driver/manifest.json",
+        ] {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"left over").unwrap();
+        }
+        assert_eq!(inspect(dir), Ok(()));
+        assert!(speech_installed(dir));
+        // They cannot stand in for a missing file of this version either.
+        fs::remove_file(dir.join(VISION)).unwrap();
+        assert_eq!(inspect(dir), Err(BAD_RUNTIME));
     }
 }

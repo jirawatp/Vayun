@@ -12,12 +12,13 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ci_jobs.py"
 EVERY_JOB = {"actionlint", "overlay", "overlay-macos", "overlay-windows", "core", "core-windows", "bridge",
-             "bridge-jiuwen", "bridge-macos", "bridge-linux-stream", "bridge-windows", "linux-remote-start", "qa-demo",
-             "ui-linux-smoke", "driver-patches", "demo-replay"}
+             "bridge-jiuwen", "bridge-macos", "bridge-linux-stream", "package-windows", "linux-remote-start",
+             "qa-demo", "ui-linux-smoke", "driver-patches", "demo-replay"}
 OVERLAY = {"overlay", "overlay-macos", "overlay-windows"}
 APP = {"linux-remote-start", "ui-linux-smoke"}
-BRIDGE = {"bridge", "bridge-jiuwen", "bridge-macos", "bridge-linux-stream", "bridge-windows"}
+BRIDGE = {"bridge", "bridge-jiuwen", "bridge-macos", "bridge-linux-stream"}
 CORE = {"core", "core-windows"}
+PACKAGE = {"package-windows"}
 
 
 class CiJobsTest(unittest.TestCase):
@@ -61,7 +62,7 @@ class CiJobsTest(unittest.TestCase):
         return self.run_jobs("pull_request", self.pull_request(len(paths), False, self.base))
 
     def test_a_change_runs_the_jobs_that_read_it(self) -> None:
-        bridge_code = BRIDGE | APP | {"core", "driver-patches", "demo-replay"}
+        bridge_code = BRIDGE | APP | {"core", "demo-replay"}
         cases = {
             "docs/using.md": set(),
             "bridge/tests/fixtures/driver/README.md": set(),
@@ -72,17 +73,17 @@ class CiJobsTest(unittest.TestCase):
             ".github/workflows/bridge-jiuwen.yml": {"actionlint", "bridge-jiuwen"},
             "src/ui/view.ts": OVERLAY | APP,
             "tests/view.test.ts": OVERLAY,
-            "src-tauri/src/ring.rs": CORE | APP,
-            "src-tauri/src/app.rs": CORE | APP | {"bridge"},
+            "src-tauri/src/ring.rs": CORE | APP | PACKAGE,
+            "src-tauri/src/app.rs": CORE | APP | PACKAGE | {"bridge"},
             "bridge/openskydive_bridge/gate.py": bridge_code,
-            "bridge/openskydive_bridge/providers.json": bridge_code | OVERLAY | CORE,
+            "bridge/openskydive_bridge/providers.json": bridge_code | OVERLAY | CORE | PACKAGE,
             "bridge/openskydive_bridge/languages.py": bridge_code | CORE,
             "bridge/tests/test_gate.py": BRIDGE,
             "bridge/tests/fake_app.py": BRIDGE | {"core"},
             "qa/phase_rules.py": {"core"},
             "bridge/tests/mcp_reference/remote_control.py": BRIDGE | APP,
             "bridge/tests/jiuwen_stand_ins.py": BRIDGE | {"linux-remote-start"},
-            "bridge/tests/test_background_input.py": BRIDGE | {"driver-patches"},
+            "bridge/tests/test_background_input.py": BRIDGE,
             "bridge/openskydive_bridge/watch_area.py": bridge_code | {"qa-demo"},
             "bridge/openskydive_bridge/agent_choice.py": bridge_code | {"qa-demo"},
             "protocol/fixtures.jsonl": OVERLAY | CORE | BRIDGE,
@@ -93,8 +94,10 @@ class CiJobsTest(unittest.TestCase):
             "qa/bench_ui_demo.py": CORE,
             "qa/handoff/70aabdfa.json": {"core"},
             "qa/compare_mcp_handoff.py": {"core"},
-            "scripts/run-times.py": {"core"},
-            "scripts/computer-use.ref": {"core", "bridge-jiuwen", "driver-patches", "linux-remote-start", "demo-replay"},
+            "scripts/run-times.py": {"core"} | PACKAGE,
+            "scripts/build-exe.ps1": {"core"} | PACKAGE,
+            "native/phase-check/src/main.rs": PACKAGE,
+            "scripts/computer-use.ref": PACKAGE | {"core", "bridge-jiuwen", "driver-patches", "linux-remote-start", "demo-replay"},
         }
         for path, jobs in cases.items():
             with self.subTest(path):
@@ -102,7 +105,7 @@ class CiJobsTest(unittest.TestCase):
 
     def test_several_files_run_the_jobs_of_each(self) -> None:
         self.assertEqual(self.jobs_for("docs/using.md", "tests/view.test.ts", "scripts/run-times.py"),
-                         OVERLAY | {"core"})
+                         OVERLAY | {"core"} | PACKAGE)
 
     def test_a_file_no_rule_names_or_the_workflow_itself_runs_every_job(self) -> None:
         for path in ("new-folder/tool.py", "docs2/a.txt", "qa/new/check.py", ".github/workflows/tests.yml",

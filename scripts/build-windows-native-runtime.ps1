@@ -1,5 +1,5 @@
 # Offline Windows development package. Run inside the Windows resource guard.
-# Use the reviewed dist, staged launcher, speech, vision and driver inputs.
+# Use the reviewed dist, staged launcher, speech and vision inputs.
 # -BuildInputs refreshes the first-party build outputs with local tools.
 # No installer. The optional release cache is exclusive for the duration.
 [CmdletBinding()]
@@ -34,8 +34,8 @@ $Overlay = Join-Path $Root 'src-tauri/tauri.native-runtime.conf.json'
 . "$PSScriptRoot\windows-native-notices.ps1"
 . "$PSScriptRoot\windows-native-entry.ps1"
 
-# Keep destinations and inputs literal. Never copy a release directory, a
-# wildcard or an entry from a generated driver manifest.
+# Keep destinations and inputs literal. Never copy a release directory or a
+# wildcard. The desktop driver is a mode of vayun.exe and adds no file.
 $Resources = [ordered]@{
     'LICENSE' = 'LICENSE'
     'NOTICE' = 'NOTICE'
@@ -46,13 +46,6 @@ $Resources = [ordered]@{
     'bridge/openskydive_bridge/vayun_vision.dll' = 'build/vision/release/vayun_vision.dll'
     'bridge/windows-speech/lib/onnxruntime.dll' = 'build/windows-speech/lib/onnxruntime.dll'
     'bridge/windows-speech/lib/sherpa-onnx-c-api.dll' = 'build/windows-speech/lib/sherpa-onnx-c-api.dll'
-    'bridge/screen-stream-win/vayun-screen-stream.exe' = 'build/native/screen-stream-win/vayun-screen-stream.exe'
-    'bridge/windows-driver/backend.json' = 'build/windows-driver/backend.json'
-    'bridge/windows-driver/manifest.json' = 'build/windows-driver/manifest.json'
-    'bridge/windows-driver/os_adapter/windows/.build/Interop.NativeUIA.dll' = 'build/windows-driver/os_adapter/windows/.build/Interop.NativeUIA.dll'
-    'bridge/windows-driver/os_adapter/windows/.build/computer-use-capture.exe' = 'build/windows-driver/os_adapter/windows/.build/computer-use-capture.exe'
-    'bridge/windows-driver/os_adapter/windows/.build/computer-use-child-session.exe' = 'build/windows-driver/os_adapter/windows/.build/computer-use-child-session.exe'
-    'bridge/windows-driver/os_adapter/windows/.build/computer-use-driver.exe' = 'build/windows-driver/os_adapter/windows/.build/computer-use-driver.exe'
 }
 
 function Assert-VayunPlainPath([string]$Path, [switch]$Directory, [switch]$CargoFile) {
@@ -82,24 +75,6 @@ function Assert-VayunLibraries($Hashes) {
         $Hashes['bridge/windows-speech/lib/sherpa-onnx-c-api.dll'] -ne 'ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a') {
         throw 'The pinned native speech libraries changed.'
     }
-    if ($Hashes['bridge/windows-driver/manifest.json'] -ne '8bbd582b1c9f7fac3af8e4daa5f7b75c3b3786060c23fa48a80d8c09a80b7211') {
-        throw 'The driver manifest differs from the reviewed native dependency set.'
-    }
-    $Driver = Join-Path $Deps 'windows-driver'
-    $Backend = Get-Content -LiteralPath (Join-Path $Driver 'backend.json') -Raw | ConvertFrom-Json
-    $Manifest = Get-Content -LiteralPath (Join-Path $Driver 'manifest.json') -Raw | ConvertFrom-Json
-    if ($Backend.format -ne 1 -or $Backend.protocol -ne 6 -or $Backend.target -cne 'windows-x86_64' -or
-        @($Backend.files.PSObject.Properties).Count -ne 4 -or @($Manifest.PSObject.Properties).Count -ne 5) {
-        throw 'Unexpected Windows driver protocol or inventory.'
-    }
-    $Prefix = 'bridge/windows-driver/'
-    foreach ($File in $Resources.Keys) {
-        if (!$File.StartsWith($Prefix) -or $File -eq 'bridge/windows-driver/manifest.json') { continue }
-        $Key = $File.Substring($Prefix.Length)
-        if ($Manifest.$Key -ne $Hashes[$File] -or ($Key -ne 'backend.json' -and $Backend.files.$Key.sha256 -ne $Hashes[$File])) {
-            throw 'Windows driver fingerprint mismatch.'
-        }
-    }
 }
 
 function Assert-VayunInventory([string]$Folder, $Hashes) {
@@ -107,9 +82,11 @@ function Assert-VayunInventory([string]$Folder, $Hashes) {
     $Directories = @{}
     $Files = @()
     foreach ($Key in $Hashes.Keys) {
+        if (Test-VayunRetiredName $Key) { throw "Retired file in native package $Key" }
         $File = [IO.Path]::GetFullPath((Join-Path $Folder $Key))
         if (!$File.StartsWith("$Folder\", [StringComparison]::Ordinal)) { throw 'Invalid package destination.' }
         if ((Get-VayunDigest $File) -cne $Hashes[$Key]) { throw "Stale or altered native asset $Key" }
+        if ($Key -match '\.(exe|dll)$') { Assert-VayunNativeImage ([IO.File]::ReadAllBytes($File)) }
         $Files += $File
         $Dir = [IO.Path]::GetDirectoryName($File)
         while ($Dir -ne $Folder) {
@@ -146,6 +123,7 @@ function Invoke-VayunNativeCargo {
     $ConfigText = Get-VayunIsolatedConfig $Overlay
     $FlagsBefore = $env:CARGO_ENCODED_RUSTFLAGS
     $ConfigBefore = $env:TAURI_CONFIG
+    $EncodingBefore = Set-VayunOutputEncoding
     Push-Location -LiteralPath $Root
     try {
         . "$PSScriptRoot\windows-rustflags.ps1"
@@ -173,6 +151,7 @@ function Invoke-VayunNativeCargo {
         }
         if ($LASTEXITCODE -or $Found -ne 1 -or !$Embedded) { throw 'No validated native runtime desktop build.' }
     } finally {
+        [void](Set-VayunOutputEncoding $EncodingBefore)
         $env:TAURI_CONFIG = $ConfigBefore
         $env:CARGO_ENCODED_RUSTFLAGS = $FlagsBefore
         Pop-Location
@@ -254,9 +233,9 @@ foreach ($Key in $Resources.Keys) {
         $Sources[$Key] = $Notices
         continue
     }
-    # The optional dependency set provides only the eight pinned files.
+    # The optional dependency set provides only the two pinned files.
     $Relative = $Resources[$Key]
-    $Source = if ($Relative.StartsWith('build/windows-driver/') -or $Relative.StartsWith('build/windows-speech/')) {
+    $Source = if ($Relative.StartsWith('build/windows-speech/')) {
         Join-Path $Deps $Relative.Substring('build/'.Length)
     } else {
         Join-Path $Root $Relative

@@ -185,4 +185,4 @@ is checked in the milestone named.
 - Whether the OS "exclude from capture" flag hides the overlay from
   computer-use's screenshots (10).
 - Windows cannot be tested from the Mac this was planned on. It needs a
-  Windows machine or VM with .NET Framework 4.8.
+  Windows machine or VM.

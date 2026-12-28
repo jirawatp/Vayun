@@ -1,6 +1,6 @@
 """Checks the bridge's Windows screen stream (openskydive_bridge.screen_stream) on a Windows machine.
 
-Needs the helper built by ``scripts\\build-screen-stream-win.ps1``. None of the parts moves the mouse or presses a key.
+Needs a helper of an older package, named with ``VAYUN_SCREEN_STREAM``: this checkout no longer builds one. None of the parts moves the mouse or presses a key.
 Window titles other than the target's are never printed or written (only counts).
 
 * ``--part selftest`` (no desktop needed, works over SSH): the helper's display and window listings (counts), then a

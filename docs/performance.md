@@ -14,7 +14,7 @@ decision.
 | Phase | Original version | End version |
 |---|---|---|
 | 1 · Python | [`70aabdfa`](https://github.com/jirawatp/Vayun/commit/70aabdfafb1513f54b5112568661c4c000f26b0c), immediately before the first Rust Handoff port | Fully functional build with no Python runtime, extensions or fallback. Pending. |
-| 2 · C# | Version immediately before the first C# removal | Fully functional build with the Windows helpers migrated to Rust |
+| 2 · C# | Version immediately before the first C# removal. Its commit and executable hash are not recorded here yet. | Fully functional build with the Windows helpers migrated to Rust. Pending. |
 | 3 · TypeScript and WebView | Version immediately before replacing the UI | Fully functional native Rust UI and runtime |
 
 Freeze the actual source revision, executable and dependency identities,
@@ -367,7 +367,7 @@ See the [compact build](#compact-windows-release) and the newer combined build b
 ## Rust Drive experiment
 
 The original comparison built the Python release and then the `-NativeDrive` preview
-with the same staged assets as the handoff test. The [current Windows runner](#rust-mcp-in-the-desktop-app)
+(a build switch that no longer exists) with the same staged assets as the handoff test. The [current Windows runner](#rust-mcp-in-the-desktop-app)
 builds only Rust MCP. The [Drive contract checks](../qa/check_mcp_drive.py)
 exercise both filters together, invalid arguments, action translation, cancellation,
 stale replies, reservations, forms, pause/resume, skip, disconnection and a synthetic

@@ -1,5 +1,5 @@
 # Exercise argument binding and dispatch with inert child scripts. The fixture
-# contains neither compatibility build code nor any compiler, CLI or installer.
+# contains neither standard build code nor any compiler, CLI or installer.
 $ErrorActionPreference = 'Stop'
 $Scripts = Split-Path -Parent $PSScriptRoot
 $Root = Split-Path -Parent $Scripts
@@ -31,13 +31,13 @@ New-Item -ItemType Directory -Path $Fixture | Out-Null
 try {
     foreach ($File in 'build-windows-app.ps1', 'build-exe.ps1') {
         $Source = Read-VayunBuildSource $File
-        $End = $Source.IndexOf('# Compatibility build.', [StringComparison]::Ordinal)
-        if ($End -lt 0) { throw 'Missing compatibility boundary.' }
+        $End = $Source.IndexOf('# Standard build.', [StringComparison]::Ordinal)
+        if ($End -lt 0) { throw 'Missing standard build boundary.' }
         $Route = $Source.Substring(0, $End)
-        if ($Route -match '(?im)^\s*(Start-Process|Set-Location|Invoke-Expression|node|cargo|npm|npx|python|uv)\b|bundle-runtime\.ps1|\.py\b') {
-            throw 'A native route reached the compatibility build.'
+        if ($Route -match '(?im)^\s*(Start-Process|Set-Location|Invoke-Expression|node|cargo|npm|npx|python|uv)\b|\.py\b') {
+            throw 'A native route reached the standard build.'
         }
-        [IO.File]::WriteAllText((Join-Path $Fixture $File), $Route + "Write-Output 'compatibility'")
+        [IO.File]::WriteAllText((Join-Path $Fixture $File), $Route + "Write-Output 'standard'")
     }
     [IO.File]::WriteAllText((Join-Path $Fixture 'windows-native-entry.ps1'), (Read-VayunBuildSource 'windows-native-entry.ps1'))
     [IO.File]::WriteAllText((Join-Path $Fixture 'build-windows-native-runtime.ps1'), @'
@@ -58,10 +58,10 @@ $Calls.Installer++
     $Reuse = $Request + @{ FromStage = $true }
     $Stage = 'app/native-runtime-12/native-deps-01'
     $Bundle = 'setup/native-runtime-12/native-deps-01/True'
-    Assert-VayunRoute $App @{} 'compatibility'
-    Assert-VayunRoute $App @{ WithRuntime = $true; NativeDrive = $true } 'compatibility'
-    Assert-VayunRoute $Setup @{} 'compatibility'
-    Assert-VayunRoute $Setup @{ Install = $true } 'compatibility'
+    Assert-VayunRoute $App @{} 'standard'
+    Assert-VayunRoute $App @{ Package = $true } 'standard'
+    Assert-VayunRoute $Setup @{} 'standard'
+    Assert-VayunRoute $Setup @{ Install = $true } 'standard'
     Assert-VayunRoute $App $Request "$Stage/False"
     Assert-VayunRoute $App $Fresh "$Stage/True"
     Assert-VayunRoute $Setup $Request "$Stage/False,$Bundle"
@@ -77,8 +77,10 @@ $Calls.Installer++
         Assert-VayunRejected { & $File -NativeRuntime -Name native-runtime-01 -DepsName ../other }
         Assert-VayunRejected { & $File @Request -UseReleaseCache }
     }
-    Assert-VayunRejected { & $App @Request -NativeDrive }
-    Assert-VayunRejected { & $App @Request -WithRuntime }
+    Assert-VayunRejected { & $App @Request -Package }
+    # The switches of the build that carried an interpreter are gone.
+    Assert-VayunRejected { & $App -WithRuntime }
+    Assert-VayunRejected { & $App -NativeDrive }
     Assert-VayunRejected { & $Setup @Request -Install }
     Assert-VayunRejected { & $Setup @Reuse -Install }
     Assert-VayunRejected { & $Setup @Reuse -BuildInputs }
@@ -121,11 +123,11 @@ if ($Runtime.IndexOf('stage-windows-native-deps.ps1') -lt 0 -or
     throw 'Missing isolated build, dependency or version check.'
 }
 foreach ($File in 'build-windows-native-runtime.ps1', 'build-windows-native-installer.ps1', 'build-windows-mcp.ps1',
-        'build-screen-stream-win.ps1', 'windows-native-inputs.ps1', 'windows-native-entry.ps1', 'windows-rustflags.ps1',
+        'build-windows-app.ps1', 'windows-native-inputs.ps1', 'windows-native-entry.ps1', 'windows-rustflags.ps1',
         'windows-artifact.ps1', 'stage-windows-native-deps.ps1', 'windows-native-bundle.ps1', 'windows-native-notices.ps1',
-        'windows-native-library-notices.ps1') {
+        'windows-native-library-notices.ps1', 'provision-windows-native-deps.ps1', 'windows-speech-wheel.ps1') {
     $Source = Read-VayunBuildSource $File
-    if ($Source -match '(?im)^\s*(?:&\s*)?(?:Start-Process|Invoke-Expression|npm|npx|uv|python|py|\$Python)\b|bundle-runtime\.ps1') {
+    if ($Source -match '(?im)^\s*(?:&\s*)?(?:Start-Process|Invoke-Expression|npm|npx|uv|python|py|\$Python)\b') {
         throw "Unexpected process in $File."
     }
 }
