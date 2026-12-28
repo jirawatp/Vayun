@@ -206,18 +206,24 @@ impl Seat {
 }
 
 /// Whether a new worker with this launch can go on from the bar's last turn.
-/// Core asks this instead of refusing a follow-up on a changed model or mode.
+/// Core asks this before it refuses a follow-up on a changed model or mode.
 /// The worker checks it again and asks the person first.
-// The router does not ask yet.
-#[allow(dead_code)]
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
 pub(crate) fn remembers(launch: &Invocation, command: &Value) -> bool {
     can_go_on(&SHARED, launch, command)
 }
 
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
 fn can_go_on(shelf: &Shelf, launch: &Invocation, command: &Value) -> bool {
     let launch = super::profile(launch);
     let can = super::follow_up_model(&launch).is_some() || super::hosted_follow_up_model(&launch).is_some();
     can && command["steer"] != true && open(shelf).as_ref().is_some_and(|kept| kept.is(command))
+}
+
+/// As if a worker with this launch had finished the turn.
+#[cfg(test)]
+pub(crate) fn finished(launch: &Invocation, task: &str, mode: &str, request: &str, summary: &str) {
+    Seat::shared().keep(launch, task, Vec::new(), Exchange::new(mode, request, summary, &[]));
 }
 
 /// For a switch to Private mode, also while no worker runs to hear of it.

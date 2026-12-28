@@ -256,3 +256,53 @@ fn a_task_of_another_agent_reaches_a_question_on_this_computer_or_a_reason() {
         }
     }
 }
+
+#[test]
+fn a_new_model_or_mode_takes_the_conversation_over_after_its_own_question() {
+    let hosted = "openai/offline-check";
+    for (before, mode, after, next) in [
+        (READS, "dry", READS, "guide"),
+        (READS, "guide", READS, "act"),
+        (READS, "act", SEES, "act"),
+        (SEES, "act", hosted, "act"),
+        (hosted, "act", hosted, "guide"),
+        (hosted, "act", READS, "dry"),
+    ] {
+        // `extra` is a word that the page adds to the turn it goes on from.
+        let go_on = |extra: &str| {
+            let app = app(local(before), &[]);
+            let first = app.ask(&start(mode, false)).unwrap();
+            let launch = pick_worker(&app, mode);
+            app.decline(&first);
+            app.saved.lock().unwrap().model = ModelRef::parse(after).unwrap();
+            native_agent::conversation::finished(&launch, "t", mode, "What is open?", "A list.");
+            app.agent
+                .send(&json!({"dir":"command","type":"set_mode","mode":next}).to_string());
+            let mut command = follow_up("t");
+            command["previous_summary"] = json!(format!("A list.{extra}"));
+            let answer = app.ask(&command);
+            if let Ok(question) = &answer {
+                app.decline(question);
+            }
+            answer
+        };
+        // Any other test that starts a worker takes what this process keeps.
+        let asked = (0..50).find_map(|_| go_on("").ok()).expect("a question");
+        let question = asked["question"].as_str().unwrap();
+        assert!(question.contains("previous request"), "{before} {next}: {question}");
+        assert_eq!(question.contains(&format!("went to {before}")), before != after, "{question}");
+        assert!(go_on(" Allowed.").is_err());
+    }
+}
+
+fn pick_worker(app: &App, mode: &str) -> Invocation {
+    bar(&Ask {
+        dir: Path::new("absent-test-runtime"),
+        saved: &app.saved.lock().unwrap(),
+        command: &start(mode, false),
+        pending: None,
+        fake: false,
+        var: &|_| None,
+    })
+    .unwrap()
+}

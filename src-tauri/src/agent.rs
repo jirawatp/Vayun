@@ -608,7 +608,12 @@ impl Agent {
         // prevents a recap from spilling into another worker. A build without
         // the bridge ends the conversation further down instead.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let cloud_follow_up = idle && kind == "follow_up" && (admission.cloud_turn != CloudTurn::Other || worker.cloud_bar());
+        let carried = idle && kind == "follow_up" && !remote && other.is_none() && self.carries(&worker, line);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let carried = false;
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let cloud_follow_up =
+            idle && !carried && kind == "follow_up" && (admission.cloud_turn != CloudTurn::Other || worker.cloud_bar());
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let cloud_follow_up = false;
         #[cfg(not(all(windows, feature = "native-runtime")))]
@@ -630,6 +635,7 @@ impl Agent {
         // A fresh worker, different model, new task or an MCP task keeps
         // its existing routing. No data crosses from such a turn to this planner.
         if kind == "follow_up"
+            && !carried
             && matches!(worker, Worker::UiLocal(_))
             && (command["task"].as_str().is_none()
                 || other.is_some()
@@ -668,7 +674,7 @@ impl Agent {
         // Refuse before anything can be replaced or started. A follow-up that
         // passes goes to the worker that is up now, or fails. While a run is
         // active, only its own steering gets here and it needs no new turn.
-        let text_follow_up = idle && text_follow_up;
+        let text_follow_up = idle && text_follow_up && !carried;
         let live = cfg!(not(all(windows, feature = "native-runtime")))
             && (was_live || self.duplex.requested_or_active());
         if text_follow_up
@@ -689,7 +695,7 @@ impl Agent {
         }
         // A stopped overlay can reappear under a new task id. A declined
         // request must never be handed to a process as follow-up context.
-        if idle && kind == "follow_up" && admission.local_dry && !worker.local_dry() {
+        if idle && kind == "follow_up" && admission.local_dry && !worker.local_dry() && !carried {
             admission.pending_mode = None;
             drop(admission);
             if let Some(task) = command["task"].as_str() {
@@ -850,6 +856,20 @@ impl Agent {
         if let Err(error) = self.ensure_running(&mut running, Worker::Process, || invocation) {
             diagnostic!("Vayun: couldn't start the agent early: {error}");
         }
+    }
+
+    /// Whether a new worker, for another model or mode, can take over the
+    /// bar's last conversation. The app kept it, the command only names it,
+    /// and that worker asks before anything of it goes to its model. The
+    /// worker that is up now has its own proof of the turn.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    fn carries(&self, worker: &Worker, line: &str) -> bool {
+        let running = self.running.lock().unwrap();
+        let same = running.as_ref().is_some_and(|active| active.is_up() && active.worker == *worker);
+        !same
+            && matches!(worker, Worker::UiLocal(config)
+                if crate::mcp_native::parse_json(line.as_bytes())
+                    .is_some_and(|command| crate::native_agent::conversation::remembers(config, &command)))
     }
 
     fn ensure_running(
