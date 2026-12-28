@@ -24,7 +24,7 @@ use std::{
 mod background;
 mod directed;
 #[cfg(all(test, feature = "native-runtime"))]
-mod joined;
+pub(super) mod joined;
 pub(super) use directed::{Directed, Pin};
 
 const UNAVAILABLE: &str = "The bundled Windows desktop driver is unavailable.";
@@ -427,10 +427,18 @@ fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, picker: b
 }
 
 fn driver_command(exe: &Path, dir: &Path) -> Command {
-    let mut command = Command::new(exe);
     // The same program, but only its driver mode.
     #[cfg(feature = "native-runtime")]
-    command.arg(crate::desktop_driver::DRIVER);
+    let modes = [crate::desktop_driver::DRIVER];
+    #[cfg(not(feature = "native-runtime"))]
+    let modes: [&str; 0] = [];
+    helper_command(exe, dir, &modes)
+}
+
+/// A second process of ours that only talks over its pipes.
+pub(super) fn helper_command(exe: &Path, dir: &Path, arguments: &[impl AsRef<std::ffi::OsStr>]) -> Command {
+    let mut command = Command::new(exe);
+    command.args(arguments);
     // No inherited provider secrets or Python search paths. The driver
     // in C# resolves its helpers relative to its own assembly.
     command
@@ -481,6 +489,14 @@ impl Driver {
     #[cfg(feature = "native-runtime")]
     pub(super) fn start_locator(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
         Self::connect_until(exe, cancelled, Access::LocatorClick, None)
+    }
+
+    /// Puts another process of ours under the driver's own lifetime. It ends
+    /// with the driver, and at the latest with the app.
+    #[cfg(feature = "native-runtime")]
+    pub(super) fn adopt(&self, child: &mut Child) -> Result<()> {
+        let job = self.job.as_ref().ok_or(UNAVAILABLE)?;
+        crate::bridge_job::join_or_stop(job, child).map_err(|_| UNAVAILABLE)
     }
 
     #[cfg(feature = "native-runtime")]

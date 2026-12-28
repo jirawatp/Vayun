@@ -19,12 +19,13 @@ use std::{
 use windows_sys::{
     core::{w, PCWSTR},
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM},
         Graphics::{
             Dwm::DwmFlush,
             Gdi::{
-                BeginPaint, EndPaint, GetDC, GetPixel, InvalidateRect, ReleaseDC, SetDIBitsToDevice, UpdateWindow,
-                BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, PAINTSTRUCT,
+                BeginPaint, EndPaint, FillRect, GetDC, GetPixel, GetStockObject, InvalidateRect, ReleaseDC,
+                SetDCBrushColor, SetDIBitsToDevice, UpdateWindow, BITMAPINFO, BITMAPINFOHEADER, DC_BRUSH,
+                DIB_RGB_COLORS, PAINTSTRUCT,
             },
         },
         System::{
@@ -130,13 +131,37 @@ impl Drop for Alone {
     }
 }
 
-/// In Wine a window with this property gets a painted picture, see
-/// `capture/painted.rs`. The window itself shows the same one.
+/// A stream of painted pictures, as the first argument of this program.
+pub(crate) use super::stream::win32::tests::PAINTED as STREAM;
+
+/// The number of the picture that a window shows. In Wine the picture of the
+/// window is painted from it, see `capture/painted.rs`.
 pub(super) const PICTURE: PCWSTR = w!("VayunTestPicture");
 
+/// From here on the number is a turn in a game: a flat picture with one block.
+/// A press on the block moves it to the next of its places.
+const GAME: u32 = 1000;
+/// A picture of the game without its block.
+pub(crate) const OVER: u32 = 9999;
+const PLACES: [[u32; 2]; 3] = [[110, 80], [260, 110], [160, 210]];
+pub(crate) const BLOCK: u32 = 40;
+const LIT: [u8; 3] = [47, 107, 255];
+
+/// The colour of one pixel in the game, if this is one.
+pub(super) fn game(turn: u32, x: u32, y: u32) -> Option<[u8; 3]> {
+    let [left, top] = place_of(turn.checked_sub(GAME)?);
+    let on = turn != OVER && (left..left + BLOCK).contains(&x) && (top..top + BLOCK).contains(&y);
+    Some(if on { LIT } else { [200; 3] })
+}
+
+/// Where the block lies in this turn, counted from zero.
+pub(crate) fn place_of(turn: u32) -> [u32; 2] {
+    PLACES[turn as usize % PLACES.len()]
+}
+
 /// What the picture with this number shows at a place, in red, green, blue.
-pub(crate) const fn pixel(x: u32, y: u32, number: u32) -> [u8; 3] {
-    [x as u8, y as u8, number as u8]
+pub(crate) fn pixel(x: u32, y: u32, number: u32) -> [u8; 3] {
+    game(number, x, y).unwrap_or([x as u8, y as u8, number as u8])
 }
 
 /// Where the window of the role `app` is, and how large.
@@ -171,9 +196,43 @@ static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
 /// Tells the window's thread that a command is waiting.
 const COMMAND: u32 = WM_APP;
 
+/// Shows the picture with this number, on the window and in its name.
+fn show(window: HWND, number: u32) -> i32 {
+    SHOWS.store(number, Ordering::Relaxed);
+    // SAFETY: a window of this thread, a static name and a number in place of a pointer.
+    unsafe {
+        InvalidateRect(window, null(), 0);
+        UpdateWindow(window);
+        SetPropW(window, PICTURE, std::ptr::without_provenance_mut(number as usize))
+    }
+}
+
+/// A turn of the game. Two areas, because a window that paints for long takes
+/// the next press late.
+fn paint_game(window: HWND, turn: u32) {
+    let [left, top] = place_of(turn.wrapping_sub(GAME)).map(|side| side as i32);
+    let whole = [0, 0, SIZE[0], SIZE[1]];
+    let block = [left, top, left + BLOCK as i32, top + BLOCK as i32];
+    let mut place = PAINTSTRUCT::default();
+    // SAFETY: a window of this thread, complete records and a stock brush.
+    unsafe {
+        let device = BeginPaint(window, &mut place);
+        for [left, top, right, bottom] in [whole, block] {
+            let [red, green, blue] = game(turn, left as u32, top as u32).unwrap_or_default();
+            SetDCBrushColor(device, u32::from_le_bytes([red, green, blue, 0]));
+            let area = RECT { left, top, right, bottom };
+            FillRect(device, &area, GetStockObject(DC_BRUSH));
+        }
+        EndPaint(window, &place);
+    }
+}
+
 /// The picture for a real compositor.
 fn paint(window: HWND) {
     let (number, [width, height]) = (SHOWS.load(Ordering::Relaxed), SIZE);
+    if game(number, 0, 0).is_some() {
+        return paint_game(window, number);
+    }
     let row = |y| (0..width as u32).flat_map(move |x| pixel(x, y, number).into_iter().rev().chain([0]));
     let pixels: Vec<u8> = (0..height as u32).flat_map(row).collect();
     let format = BITMAPINFO {
@@ -238,6 +297,13 @@ unsafe extern "system" fn record(window: HWND, message: u32, wparam: WPARAM, lpa
                 .then(|| format!("{message:#x} {wparam:#x}"))
         };
         SEEN.lock().unwrap().extend(line);
+        if message == WM_LBUTTONDOWN {
+            let turn = SHOWS.load(Ordering::Relaxed);
+            let [x, y] = [x, y].map(|side| u32::try_from(side).unwrap_or(u32::MAX));
+            if game(turn, x, y) == Some(LIT) {
+                show(window, turn + 1);
+            }
+        }
         match message {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN if HOLDS.load(Ordering::Relaxed) => drop(SetCapture(window)),
             WM_LBUTTONUP | WM_RBUTTONUP if HOLDS.load(Ordering::Relaxed) => drop(ReleaseCapture()),
@@ -331,12 +397,9 @@ fn obey(window: HWND, line: &str) -> String {
             "hold" => i32::from(HOLDS.swap(true, Ordering::Relaxed)),
             "title" => SetWindowTextW(window, wide(rest).as_ptr()),
             "picture" => {
-                let number = numbers.first().map_or(0, |number| *number as u32);
-                SHOWS.store(number, Ordering::Relaxed);
-                InvalidateRect(window, null(), 0);
-                UpdateWindow(window);
+                let named = show(window, numbers.first().map_or(0, |number| *number as u32));
                 if wine() {
-                    SetPropW(window, PICTURE, std::ptr::without_provenance_mut(number as usize))
+                    named
                 } else {
                     // The next picture of the screen already has it.
                     i32::from(DwmFlush() == 0)

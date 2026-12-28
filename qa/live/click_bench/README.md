@@ -12,6 +12,32 @@ under test only sees screen pixels and sends OS mouse clicks.
   `http://127.0.0.1:8765/click_benchmark.html?...`.
 - Keep the browser zoom at 100% so `size` is the on-screen CSS size.
 
+## In the Windows app
+
+[`rerun.py`](rerun.py) runs the Python bridge, which the Windows app does not have. There the page is clicked from the
+bar, by the [area mode in Rust](../../../docs/local-model.md#repeated-clicks-in-the-native-windows-build). **This takes
+your mouse.** Nobody has run it on a real Windows machine yet, so there are no numbers.
+
+1. Put the pinned model files in place and start Vayun from a shell with `VAYUN_NATIVE_LOCATOR=1` and
+   `VAYUN_NATIVE_WATCH_AND_CLICK=1`. Pick a local model in **Settings → Models**.
+2. Open the page with `?duration=60&seed=1` in a browser window of about 900x880 px. The area may take at most 60% of
+   the window.
+3. Press Alt+Print Screen, paste into Paint and note the grid's left, top, right and bottom edge in pixels.
+4. With the browser in front, type into the bar, with its name and your four numbers:
+
+   ```text
+   /watch_and_click {"app":"Google Chrome","target":"the blue square","region":[130,150,770,790],"max_seconds":90}
+   ```
+
+5. Answer the three questions. The last one shows the grid outlined and the blue square ringed.
+
+The first click starts the page's clock. At the end the page writes its result into the window's title. Vayun sees a
+changed window and ends the run, which is right. The page's result counts, not the task's own number.
+
+[`screen_stream_win_check.py`](screen_stream_win_check.py) reads the C# helper of an older package. It
+cannot read the stream of today's `vayun.exe`, whose tests are in
+[`desktop_driver/stream`](../../../src-tauri/src/desktop_driver/stream/).
+
 ## URL parameters
 
 | Parameter  | Default            | Meaning |

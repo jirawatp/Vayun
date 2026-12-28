@@ -1,13 +1,18 @@
 //! Local image searches. Single and repeated clicks have independent
-//! opt-ins and their own approval states. Neither returns to the planner.
+//! opt-ins and their own approval states. Typed ones have no planner. Those
+//! of `tool` were proposed by one, which gets the answer.
+mod area;
 mod click;
 mod continuation;
+mod tool;
 mod watch;
 use super::*;
 use crate::native_agent::{
     holds::QuestionKind,
     locator::{self as local, Request},
 };
+#[cfg(test)]
+pub(super) use {area::Agreement, tool::Fixture as ToolFixture};
 
 pub(super) enum Stage {
     Continue(Box<continuation::Step>),
@@ -15,6 +20,7 @@ pub(super) enum Stage {
     Capture(Request),
     Single(click::Step),
     Watch(Box<watch::Step>),
+    Tool(Box<tool::Step>),
 }
 
 impl Stage {
@@ -25,6 +31,21 @@ impl Stage {
             Self::Single(step) => matches!(step, click::Step::Process(_) | click::Step::Capture(_)),
             Self::Watch(step) => matches!(**step, watch::Step::Process(_) | watch::Step::Capture(_)),
             Self::Continue(step) => step.untouched(),
+            // Its task is paused and resumed as any other with a planner.
+            Self::Tool(_) => false,
+        }
+    }
+
+    /// What the question about an area has besides its words.
+    pub(super) fn show(&self, fields: &mut Value) {
+        match self {
+            Self::Watch(step) => {
+                if let watch::Step::Area(_, agreement) = &**step {
+                    agreement.show(fields);
+                }
+            }
+            Self::Tool(step) => step.show(fields),
+            _ => {}
         }
     }
 
@@ -32,6 +53,7 @@ impl Stage {
         match self {
             Self::Process(_) => QuestionKind::Share,
             Self::Capture(_) => QuestionKind::Read,
+            Self::Tool(step) => step.about(),
             _ => QuestionKind::Input,
         }
     }
@@ -249,6 +271,8 @@ impl<F: Fn(String)> Engine<F> {
         match stage {
             Stage::Continue(step) => self.continue_search(task, *step, issued, deadline, cancelled),
             Stage::Watch(step) => self.watch_command(task, *step, issued, deadline, cancelled),
+            // Never asked by a task without a planner.
+            Stage::Tool(_) => self.end(&mut task, INTERRUPTED),
             Stage::Single(step) => self.click_command(task, step, issued, deadline, cancelled),
             Stage::Process(request) => {
                 let question = format!(

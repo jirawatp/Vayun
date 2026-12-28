@@ -1,6 +1,9 @@
 //! A locator position is never an ordinary Drive observation. Each transition
 //! consumes its predecessor. Repetition requires a distinct Watch driver.
+mod area;
+mod frames;
 mod watch;
+pub(in crate::native_agent) use area::{AreaTerms, Refused};
 pub(in crate::native_agent) use watch::Watch;
 
 use super::{

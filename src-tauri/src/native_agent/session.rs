@@ -296,6 +296,8 @@ pub(super) struct Engine<F> {
     locator_fixture: Option<locator::Fixture>,
     #[cfg(all(test, windows, feature = "native-runtime"))]
     position_fixture: Option<locator::PositionFixture>,
+    #[cfg(all(test, windows, feature = "native-runtime"))]
+    tool_fixture: Option<locator::ToolFixture>,
     #[cfg(all(windows, feature = "native-runtime"))]
     pub(super) planner_locator: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
@@ -379,6 +381,8 @@ impl<F: Fn(String)> Engine<F> {
             locator_fixture: None,
             #[cfg(all(test, windows, feature = "native-runtime"))]
             position_fixture: None,
+            #[cfg(all(test, windows, feature = "native-runtime"))]
+            tool_fixture: None,
             #[cfg(all(windows, feature = "native-runtime"))]
             planner_locator: false,
             #[cfg(all(windows, feature = "native-runtime"))]
@@ -941,7 +945,7 @@ impl<F: Fn(String)> Engine<F> {
         }
         // A presentation hint for the bar. The random id is still single-use.
         #[cfg(all(windows, feature = "native-runtime"))]
-        let current = matches!(kind, Approval::Current(_));
+        let current = matches!(kind, Approval::Current(_) | Approval::Locator(_));
         #[cfg(not(all(windows, feature = "native-runtime")))]
         let current = false;
         let prefix = if current
@@ -997,6 +1001,10 @@ impl<F: Fn(String)> Engine<F> {
             if let Some(step) = &op.id {
                 fields["step_id"] = json!(step);
             }
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Approval::Locator(stage) = &prompt.kind {
+            stage.show(&mut fields);
         }
         task.waiting = Some(prompt);
         task.hold();
@@ -1254,6 +1262,8 @@ impl<F: Fn(String)> Engine<F> {
                                 if self.can_offer_lookup(&task) {
                                     planner.offer_lookup();
                                 }
+                                #[cfg(all(windows, feature = "native-runtime"))]
+                                planner.offer_tools(self.offered_tools(&task));
                                 if !self.dry_plan() {
                                     planner.set_notes(task.notes.take());
                                 }
@@ -1269,6 +1279,10 @@ impl<F: Fn(String)> Engine<F> {
                     #[cfg(all(windows, feature = "native-runtime"))]
                     Approval::Current(pin) if allow => {
                         self.current_approved(&mut task, &msg, pin, prompt.issued, cancelled)
+                    }
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    Approval::Locator(locator::Stage::Tool(step)) if allow => {
+                        self.tool_step(&mut task, *step, prompt.issued, cancelled)
                     }
                     Approval::Walk if allow => self.begin_walk(&mut task, cancelled),
                     Approval::Walk => self.end_walk(&mut task),
@@ -1749,6 +1763,8 @@ impl<F: Fn(String)> Engine<F> {
             Ok(Turn::Locate(query)) => self.propose_lookup(task, query, false),
             #[cfg(all(windows, feature = "native-runtime"))]
             Ok(Turn::LocateForPlan(query)) => self.propose_lookup(task, query, true),
+            #[cfg(all(windows, feature = "native-runtime"))]
+            Ok(Turn::Tool(tool)) => self.begin_tool(task, tool, cancelled),
             Ok(Turn::Batch(_)) => self.refuse(task, None, INVALID),
             Ok(Turn::Waiting) => {
                 if !self.bar_plans(task)

@@ -73,6 +73,10 @@ is the thinnest loop on the same parts. No cloud model is called.
    stops with `too_slow`.
 3. The driver installed and given Accessibility and Screen Recording, as for the app.
 
+In the Windows app, which has no Python, the same page is clicked from the bar:
+[steps](../qa/live/click_bench/README.md#in-the-windows-app). The Windows numbers below are from an earlier app with
+Python and an NVIDIA card.
+
 **How to run it.**
 
 ```sh

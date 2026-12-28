@@ -23,6 +23,7 @@ const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 type Script = Vec<Result<&'static str, &'static str>>;
 
 mod scoped;
+mod tools;
 
 struct Case {
     engine: Engine<Box<dyn Fn(String)>>,

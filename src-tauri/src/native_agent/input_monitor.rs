@@ -222,6 +222,15 @@ pub(super) fn after_dispatch(success: bool) {
     }
 }
 
+/// The counter moved once more with our own click, which the caller has
+/// checked. Only for the counter that this click left, never after an interruption.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) fn echo(left: u32, now: u32) {
+    if matches!(PHASE.get(), Phase::Armed(tick) if tick == left) {
+        PHASE.set(Phase::Armed(now));
+    }
+}
+
 /// What the person did since the last look at their hands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Act {
@@ -434,6 +443,22 @@ mod tests {
         INPUT.set(Some(u32::MAX));
         POSITION.set(Some([1, 2]));
         arm(true);
+    }
+
+    #[cfg(all(windows, feature = "native-runtime"))]
+    #[test]
+    fn an_echo_moves_only_the_counter_it_was_checked_against() {
+        reset();
+        let left = observed_tick().unwrap();
+        INPUT.set(Some(7));
+        echo(left.wrapping_sub(1), 7);
+        assert_eq!(observed_tick(), Some(left));
+        echo(left, 7);
+        assert!(observed_tick() == Some(7) && !interrupted());
+        INPUT.set(Some(8));
+        assert!(interrupted());
+        echo(7, 8);
+        assert!(interrupted(), "a touch that was seen stays one");
     }
 
     #[test]

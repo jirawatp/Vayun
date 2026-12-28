@@ -14,7 +14,6 @@ pub(super) struct Options {
 /// Everything the app puts behind the program's own name. `name` is a
 /// `LocalName`. `region` is the whole window as the compositor draws it. Its
 /// `helper_pid` is not known before the start and is not used here.
-#[allow(dead_code, reason = "for the area mode of watch_and_click")]
 pub(crate) fn arguments(name: &str, region: &Target, fps: u32) -> [String; 11] {
     let Target {
         x, y, width, height, ..

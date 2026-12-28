@@ -79,7 +79,7 @@ pub(crate) struct Reader<'a> {
     view: View,
     length: usize,
     target: Target,
-    active: &'a dyn Fn() -> bool,
+    active: Box<dyn Fn() -> bool + 'a>,
 }
 
 impl<'a> Reader<'a> {
@@ -91,7 +91,7 @@ impl<'a> Reader<'a> {
         name: &LocalName,
         fps: u32,
         line: &[u8],
-        active: &'a dyn Fn() -> bool,
+        active: impl Fn() -> bool + 'a,
     ) -> Result<Self, Error> {
         let (_, _, length) = target.bounds()?;
         if !active() {
@@ -140,7 +140,7 @@ impl<'a> Reader<'a> {
             view: View(mapped),
             length,
             target,
-            active,
+            active: Box::new(active),
         };
         target.layout(&mut reader)?;
         Ok(reader)
@@ -290,7 +290,7 @@ mod tests {
         let name = LocalName::new().unwrap();
         let owner = publish(&name, &data);
         let message = line(&ready(&name, target, data.len()));
-        let mut reader = Reader::open(target, &name, 4, &message, &|| true).unwrap();
+        let mut reader = Reader::open(target, &name, 4, &message, || true).unwrap();
         drop(owner);
         assert_eq!(reader.counter(96), Some(5));
         assert_eq!(reader.counter(97), None);
@@ -303,7 +303,7 @@ mod tests {
         assert!(frame.bgra.iter().all(|v| *v == 17));
         drop(reader);
         assert_eq!(
-            Reader::open(target, &name, 4, &message, &|| true).err(),
+            Reader::open(target, &name, 4, &message, || true).err(),
             Some(Error::Unavailable)
         );
     }
@@ -313,7 +313,7 @@ mod tests {
         let (target, _, _, data) = windows_fixture();
         let name = LocalName::new().unwrap();
         let good = ready(&name, target, data.len());
-        let open = |line: &[u8]| Reader::open(target, &name, 4, line, &|| true).err();
+        let open = |line: &[u8]| Reader::open(target, &name, 4, line, || true).err();
         for (field, wrong) in [
             ("ready", json!(false)),
             ("shm", json!("other")),
@@ -347,7 +347,7 @@ mod tests {
             let name = LocalName::new().unwrap();
             let message = line(&ready(&name, target, data.len()));
             let _owner = publish(&name, if short { &data[..4096] } else { &data });
-            let error = Reader::open(target, &name, 4, &message, &|| true).err();
+            let error = Reader::open(target, &name, 4, &message, || true).err();
             assert_eq!(
                 error,
                 Some(if short {
@@ -372,11 +372,11 @@ mod tests {
             remaining != 0
         };
         assert_eq!(
-            Reader::open(target, &name, 4, &message, &active).err(),
+            Reader::open(target, &name, 4, &message, active).err(),
             Some(Error::Unavailable)
         );
         calls.set(100);
-        let mut reader = Reader::open(target, &name, 4, &message, &active).unwrap();
+        let mut reader = Reader::open(target, &name, 4, &message, active).unwrap();
         let mut out = Vec::with_capacity(18_564);
         calls.set(2);
         assert!(reader.pixels(49_152, 18_564, &mut out).is_none());

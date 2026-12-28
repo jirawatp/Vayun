@@ -32,7 +32,7 @@ use std::{rc::Rc, sync::Arc};
 use writer::{Look, Memory, State, Writer};
 
 /// The first argument of this mode.
-pub(super) const MODE: &str = "--desktop-stream";
+pub(crate) const MODE: &str = "--desktop-stream";
 
 /// Exit codes of the C# program.
 const DONE: i32 = 0;

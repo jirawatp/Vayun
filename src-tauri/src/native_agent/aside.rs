@@ -1,6 +1,7 @@
 //! Two things belong to the person while a task runs: Esc stops it and the
 //! bar takes their clicks. An approved step can borrow one of them. The app
-//! answers before the step runs and takes it back on every way out.
+//! answers before the step runs and takes it back on every way out. A run of
+//! agreed clicks gets more: the whole overlay steps aside for its time.
 use super::input_monitor;
 use serde_json::{json, Value};
 use std::rc::Rc;
@@ -12,6 +13,10 @@ const WAIT: Duration = Duration::from_secs(1);
 const TURN: Duration = Duration::from_millis(15);
 const CANCELLED: &str = "Interrupted before the step. No input was sent.";
 const HELD: &str = "Vayun could not let go of Esc, its stop key. No input was sent.";
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+const STAYED: &str = "a question is open, another program started the task, or Esc could not be held";
+#[cfg(any(test, all(windows, feature = "native-runtime")))]
+const SILENT: &str = "it did not answer in 1 s";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -26,12 +31,17 @@ impl Kind {
             Self::Pointer => "pointer",
         }
     }
+
+    fn line(self, task: &str, active: bool) -> String {
+        json!({"dir":"event","type":self.event(),"task":task,"active":active}).to_string()
+    }
 }
 
 #[derive(Default)]
 struct State {
-    asked: Option<(Kind, String)>,
-    ready: bool,
+    /// The fields that the one right answer has.
+    asked: Option<Value>,
+    answer: Option<bool>,
 }
 
 /// The worker blocks during a step, so the app's answer cannot go through its
@@ -43,46 +53,46 @@ pub(super) struct Signal(Arc<(Mutex<State>, Condvar)>);
 impl Signal {
     /// True for a command that only answers a request. It is never queued.
     pub(super) fn take(&self, command: &Value) -> bool {
-        let kind = match command["type"].as_str() {
-            Some("keys_ready") => Kind::Keys,
-            Some("pointer_ready") => Kind::Pointer,
-            _ => return false,
-        };
+        if !matches!(
+            command["type"].as_str(),
+            Some("keys_ready" | "pointer_ready" | "hands_ready")
+        ) {
+            return false;
+        }
         let (state, wake) = &*self.0;
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state
-            .asked
-            .as_ref()
-            .is_some_and(|(asked, task)| *asked == kind && command["task"].as_str() == Some(task))
-        {
-            state.ready = true;
+        let same = |asked: &Value| {
+            ["type", "task", "agreement"]
+                .iter()
+                .all(|key| asked[key] == command[key])
+        };
+        if state.asked.as_ref().is_some_and(same) {
+            // Only an agreement can be refused, and only a plain yes counts.
+            state.answer = Some(command["type"] != "hands_ready" || command["ok"] == true);
             wake.notify_all();
         }
         true
     }
 
-    fn open(&self, request: Option<(Kind, String)>) {
+    fn open(&self, asked: Option<Value>) {
         let mut state = self.0 .0.lock().unwrap_or_else(PoisonError::into_inner);
-        *state = State {
-            asked: request,
-            ready: false,
-        };
+        *state = State { asked, answer: None };
     }
 
-    fn wait(&self, cancelled: &AtomicBool) -> bool {
+    fn wait(&self, cancelled: &AtomicBool) -> Option<bool> {
         let until = Instant::now() + WAIT;
         let (state, wake) = &*self.0;
         let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if cancelled.load(Ordering::Acquire) || input_monitor::interrupted() {
-                return false;
+                return None;
             }
-            if state.ready {
-                return true;
+            if state.answer.is_some() {
+                return state.answer;
             }
             let left = until.saturating_duration_since(Instant::now()).min(TURN);
             if left.is_zero() {
-                return false;
+                return None;
             }
             state = wake.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -103,16 +113,9 @@ impl Aside {
     /// it would stop Vayun. A click may go on: Windows is asked what is under
     /// it, and our own bar there refuses it.
     pub(super) fn ask(&self, kind: Kind, task: &str, cancelled: &AtomicBool) -> Result<Held, &'static str> {
-        self.signal.open(Some((kind, task.to_owned())));
-        // From here on a drop gives it back, even if the wait below fails.
-        let held = Held {
-            signal: self.signal.clone(),
-            emit: self.emit.clone(),
-            task: task.to_owned(),
-            kind,
-        };
-        held.tell(true);
-        let ready = self.signal.wait(cancelled);
+        let expect = json!({"type":format!("{}_ready", kind.event()), "task":task});
+        let held = self.borrow(expect, kind.line(task, true), kind.line(task, false));
+        let ready = self.signal.wait(cancelled) == Some(true);
         if cancelled.load(Ordering::Acquire) || input_monitor::interrupted() {
             Err(CANCELLED)
         } else if ready || kind == Kind::Pointer {
@@ -121,25 +124,57 @@ impl Aside {
             Err(HELD)
         }
     }
+
+    /// The overlay shrinks, lets every click through and holds Esc as the stop
+    /// key, for one agreement of at most this many seconds. Without its yes
+    /// nothing may be clicked.
+    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    pub(super) fn agree(&self, task: &str, seconds: u32, cancelled: &AtomicBool) -> Result<Held, &'static str> {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|_| "it could not be asked")?;
+        let id = format!("area-{:032x}", u128::from_le_bytes(random));
+        let end = std::time::SystemTime::now() + Duration::from_secs(seconds.into());
+        let until = end
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "it could not be asked")?;
+        let mut busy = json!({"dir":"event","type":"hands","task":task,"state":"busy","agreement":id});
+        let free = json!({"dir":"event","type":"hands","task":task,"state":"free","agreement":id});
+        busy["until_ms"] = json!(u64::try_from(until.as_millis()).unwrap_or(u64::MAX));
+        let expect = json!({"type":"hands_ready", "task":task, "agreement":id});
+        let held = self.borrow(expect, busy.to_string(), free.to_string());
+        let answer = self.signal.wait(cancelled);
+        if cancelled.load(Ordering::Acquire) || input_monitor::interrupted() {
+            return Err("the task was interrupted");
+        }
+        match answer {
+            Some(true) => Ok(held),
+            Some(false) => Err(STAYED),
+            None => Err(SILENT),
+        }
+    }
+
+    /// From here on a drop gives it back, even if the wait for it fails.
+    fn borrow(&self, expect: Value, line: String, back: String) -> Held {
+        self.signal.open(Some(expect));
+        (self.emit)(line);
+        Held {
+            signal: self.signal.clone(),
+            emit: self.emit.clone(),
+            back,
+        }
+    }
 }
 
 pub(super) struct Held {
     signal: Signal,
     emit: Rc<dyn Fn(String)>,
-    task: String,
-    kind: Kind,
-}
-
-impl Held {
-    fn tell(&self, active: bool) {
-        (self.emit)(json!({"dir":"event","type":self.kind.event(),"task":self.task,"active":active}).to_string());
-    }
+    back: String,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         self.signal.open(None);
-        self.tell(false);
+        (self.emit)(std::mem::take(&mut self.back));
     }
 }
 
@@ -237,6 +272,47 @@ mod tests {
         assert_eq!(aside.ask(Kind::Pointer, "t1", &cancelled).err(), Some(CANCELLED));
         assert!(start.elapsed() < WAIT);
         assert_eq!(lines.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_run_of_clicks_needs_the_overlays_own_yes_to_this_agreement() {
+        let yes = |signal: &Signal, line: &Value| {
+            if line["state"] == "busy" {
+                let mut answer = json!({"dir":"command","type":"hands_ready","task":"t1",
+                    "agreement":line["agreement"],"ok":true});
+                for (key, wrong) in [("agreement", json!("other")), ("task", json!("t2"))] {
+                    let right = std::mem::replace(&mut answer[key], wrong);
+                    assert!(signal.take(&answer));
+                    assert_eq!(signal.0 .0.lock().unwrap().answer, None);
+                    answer[key] = right;
+                }
+                assert!(signal.take(&answer));
+            }
+        };
+        let (aside, lines) = app(yes);
+        let held = aside.agree("t1", 30, &AtomicBool::new(false)).ok().unwrap();
+        let busy = lines.borrow()[0].clone();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+        assert!((now + 28_000..=now + 30_000).contains(&busy["until_ms"].as_u64().unwrap()));
+        assert_eq!(lines.borrow().len(), 1);
+        drop(held);
+        let free = json!({"dir":"event","type":"hands","task":"t1","state":"free","agreement":busy["agreement"]});
+        assert_eq!(lines.borrow()[1..], [free]);
+        // A second one never has the same name.
+        drop(aside.agree("t1", 30, &AtomicBool::new(false)));
+        assert_ne!(lines.borrow()[2]["agreement"], busy["agreement"]);
+
+        // A no, or nothing at all, and the overlay is always told that it is over.
+        for (ok, why) in [(json!(false), STAYED), (json!("true"), STAYED), (Value::Null, SILENT)] {
+            let (aside, lines) = app(move |signal, line| {
+                if line["state"] == "busy" && !ok.is_null() {
+                    signal.take(&json!({"dir":"command","type":"hands_ready","task":"t1",
+                        "agreement":line["agreement"],"ok":ok}));
+                }
+            });
+            assert_eq!(aside.agree("t1", 30, &AtomicBool::new(false)).err(), Some(why));
+            assert_eq!(lines.borrow().last().unwrap()["state"], "free");
+        }
     }
 
     #[test]

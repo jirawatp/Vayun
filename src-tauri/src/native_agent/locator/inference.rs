@@ -128,21 +128,26 @@ impl Search {
         png: &str,
         description: &str,
         threshold: f64,
-        region: Option<[i32; 4]>,
         stop: &dyn Fn() -> bool,
     ) -> Option<Located> {
         if stop() || png.len() > 6 * 1024 * 1024 || !(locator::MIN_SCORE..=1.).contains(&threshold) {
             return None;
         }
         let (pixels, size) = decode(&STANDARD.decode(png).ok()?)?;
-        let bounds = region.map(|[l, t, r, b]| {
-            [
-                f64::from(l) - 40.,
-                f64::from(t) - 40.,
-                f64::from(r) + 40.,
-                f64::from(b) + 40.,
-            ]
-        });
+        locator::locate(size, size, None, threshold, |crop| {
+            self.look(&pixels, size, description, crop, stop)
+        })
+    }
+
+    /// One pass over one part of a picture. The point is relative to `crop`.
+    pub(super) fn look(
+        &mut self,
+        pixels: &[u8],
+        size: [u32; 2],
+        description: &str,
+        crop: [u32; 4],
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Located> {
         if self.0.is_none() {
             let (json, weights) = weights::model(stop)?;
             let tokenizer = Tokenizer::from_json(&json)?;
@@ -152,21 +157,19 @@ impl Search {
             self.0 = Some((tokenizer, Checkpoint::new(weights)?));
         }
         let (tokenizer, store) = self.0.as_mut()?;
-        locator::locate(size, size, bounds, threshold, |crop| {
-            if stop() {
-                return None;
-            }
-            let input = preprocess::prepare(&pixels, size[0], size[1], crop)?;
-            let (rows, columns) = (input.rows(), input.columns());
-            let prompt = tokenizer.prompt(description, rows, columns)?;
-            let features = visual::encode(store, &input.pixels, input.grid_thw, stop)?;
-            let pad = language::pointer(store, &prompt, &features, stop)?;
-            let logits = scores(store, &features, &pad, stop)?;
-            if stop() {
-                return None;
-            }
-            locator::point_from_logits(&logits, rows, columns, crop[2] - crop[0], crop[3] - crop[1])
-        })
+        if stop() {
+            return None;
+        }
+        let input = preprocess::prepare(pixels, size[0], size[1], crop)?;
+        let (rows, columns) = (input.rows(), input.columns());
+        let prompt = tokenizer.prompt(description, rows, columns)?;
+        let features = visual::encode(store, &input.pixels, input.grid_thw, stop)?;
+        let pad = language::pointer(store, &prompt, &features, stop)?;
+        let logits = scores(store, &features, &pad, stop)?;
+        if stop() {
+            return None;
+        }
+        locator::point_from_logits(&logits, rows, columns, crop[2] - crop[0], crop[3] - crop[1])
     }
 }
 
@@ -193,7 +196,7 @@ mod tests {
         assert!(decode(&make(0)).is_none());
         assert!(decode(&opaque[..30]).is_none());
         assert!(Search::default()
-            .infer(&STANDARD.encode(opaque), "test", 0.1, None, &|| true)
+            .infer(&STANDARD.encode(opaque), "test", 0.1, &|| true)
             .is_none());
     }
 

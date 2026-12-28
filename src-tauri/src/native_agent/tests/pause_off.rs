@@ -51,6 +51,11 @@ fn every_profile_starts_the_same_with_the_marker_in_its_one_place() {
         ("bar", LOCAL, &[background_drive::MULTI_EDITOR_BAR]),
         ("bar", Some("openai/offline-check"), &["--cloud-bar"]),
         ("bar", Some("openai/offline-check"), &["--cloud-bar", "--hosted-guide"]),
+        (
+            "bar",
+            Some("openai/offline-check"),
+            &["--cloud-bar", "--hosted-pictures", locator::PLANNER],
+        ),
         ("dry", LOCAL, &["--local-dry"]),
         ("text", LOCAL, &[TEXT_HANDOFF]),
         ("text", LOCAL, &[TEXT_HANDOFF, "Notes"]),

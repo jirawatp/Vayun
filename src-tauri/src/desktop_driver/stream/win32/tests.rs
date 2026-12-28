@@ -7,7 +7,7 @@ use crate::{
         process::tests::TestWindow,
         screen::fake::Fake,
         stream::options::arguments,
-        testbed::{pixel, real_input, wine, Alone, Program, AT, SIZE},
+        testbed::{game, pixel, real_input, wine, Alone, Program, AT, PICTURE, SIZE},
     },
     native_agent::region::{
         windows::{LocalName, Reader},
@@ -19,9 +19,10 @@ use std::{
     os::windows::process::CommandExt,
     process::{Child, ChildStdout, Command, Stdio},
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::GetPropW;
 
 /// The mode of the test program that paints instead of reading the screen.
-pub(in crate::desktop_driver) const PAINTED: &str = "--driver-test-stream";
+pub(crate) const PAINTED: &str = "--driver-test-stream";
 const LONG: Duration = Duration::from_secs(20);
 
 pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
@@ -40,6 +41,7 @@ pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
             Ok(Box::new(Paint {
                 row: vec![0; width * 4],
                 height,
+                window: Hwnd(options.target.hwnd as isize),
             }))
         },
     )
@@ -48,6 +50,7 @@ pub(in crate::desktop_driver) fn painted(arguments: &[OsString]) -> i32 {
 struct Paint {
     row: Vec<u8>,
     height: usize,
+    window: Hwnd,
 }
 
 impl Camera for Paint {
@@ -55,8 +58,21 @@ impl Camera for Paint {
         Ok(Some(now_ns()))
     }
 
-    /// One colour for each picture, never black.
+    /// One colour for each picture, never black. A window with the game of
+    /// `testbed.rs` gets a picture of that.
     fn copy(&mut self, row: &mut dyn FnMut(&[u8])) -> Result<()> {
+        // SAFETY: a static name. The value is a number, nothing is behind it.
+        let turn = unsafe { GetPropW(self.window.raw(), PICTURE) }.addr() as u32;
+        if game(turn, 0, 0).is_some() {
+            for y in 0..self.height {
+                for (x, pixel) in self.row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let [red, green, blue] = game(turn, x as u32, y as u32).unwrap_or_default();
+                    *pixel = [blue, green, red, 255];
+                }
+                row(&self.row);
+            }
+            return Ok(());
+        }
         let colour = self.row[0] % 250 + 1;
         self.row.fill(colour);
         (0..self.height).for_each(|_| row(&self.row));
@@ -177,7 +193,7 @@ fn the_app_reads_the_pictures_of_the_stream_until_the_window_leaves() {
         let mut window = TestWindow::open("Strom 1");
         let mut stream = Stream::start(PAINTED, &window);
         let line = stream.ready();
-        let mut reader = Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap();
+        let mut reader = Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap();
         assert_eq!(stream.number(), Some(1));
         let mut after = After {
             sequence: 0,
@@ -217,14 +233,14 @@ fn the_stream_ends_with_the_app_and_takes_its_memory_along() {
         let window = TestWindow::open("Strom 2");
         let mut stream = Stream::start(PAINTED, &window);
         let line = stream.ready();
-        drop(Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap());
+        drop(Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap());
         if lost == "stdin" {
             drop(stream.child.stdin.take());
         } else {
             stream.output = None;
         }
         assert_eq!(stream.code(), Some(DONE), "{lost}");
-        let again = Reader::open(stream.target, &stream.name, 100, &line, &|| true);
+        let again = Reader::open(stream.target, &stream.name, 100, &line, || true);
         assert_eq!(again.err(), Some(Error::Unavailable));
     }
 }
@@ -234,7 +250,7 @@ fn a_reader_that_never_listens_does_not_stop_the_pictures() {
     let window = TestWindow::open("Strom 3");
     let mut stream = Stream::start(PAINTED, &window);
     let line = stream.ready();
-    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap();
+    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap();
     // More numbers than a small pipe holds would block a writer that waits.
     let mut after = After {
         sequence: 150,
@@ -286,7 +302,7 @@ fn the_real_display_gives_pictures_of_the_right_size() {
     window.tell("top", "8,8");
     let mut stream = Stream::start(super::super::MODE, &window);
     let line = stream.ready();
-    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap();
+    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap();
     let after = After {
         sequence: 0,
         time_ns: 1,
@@ -315,7 +331,7 @@ fn the_stream_shows_the_window_as_it_is_until_it_moves() {
     assert_eq!(app.ask("front"), "1", "the window did not come to the front");
     let mut stream = Stream::start_at(super::super::MODE, app.hwnd.0 as u32, |_| {});
     let line = stream.ready();
-    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, &|| true).unwrap();
+    let mut reader = Reader::open(stream.target, &stream.name, 100, &line, || true).unwrap();
     let [width, height] = SIZE.map(|side| side as u32);
     let mut after = After {
         sequence: 0,

@@ -23,6 +23,7 @@ $Modules = @(
     'desktop_driver::process::tests::'
     'native_agent::desktop::driver::background::tests::'
     'native_agent::desktop::driver::joined::'
+    'native_agent::desktop::locator::area::tests::'
 )
 # Ignored everywhere else, because they need a real compositor. Other ignored tests need more than this and stay out.
 $Pictures = @(

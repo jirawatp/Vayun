@@ -23,6 +23,8 @@ mod realtime;
 mod restart;
 #[cfg(all(test, windows, feature = "native-runtime"))]
 pub(super) mod scripted;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) mod tools;
 mod verify;
 mod visual;
 use super::desktop::WindowImage;
@@ -84,6 +86,9 @@ pub(super) enum Turn {
     Locate(super::locator::Request),
     #[cfg(all(windows, feature = "native-runtime"))]
     LocateForPlan(super::locator::Request),
+    /// In the middle of a task, for the window in the picture.
+    #[cfg(all(windows, feature = "native-runtime"))]
+    Tool(tools::Proposal),
     Action(Value),
     DryPlan(Vec<String>),
     GuidePlan(Vec<String>),
@@ -110,6 +115,8 @@ pub(super) struct Planner {
     hosted_recap: bool,
     #[cfg(all(windows, feature = "native-runtime"))]
     lookup: bool,
+    #[cfg(all(windows, feature = "native-runtime"))]
+    tools: tools::Offer,
     allow_batch: bool,
     batch: Option<batch::Active>,
     dry: bool,
@@ -470,6 +477,8 @@ impl Planner {
             hosted_recap: false,
             #[cfg(all(windows, feature = "native-runtime"))]
             lookup: false,
+            #[cfg(all(windows, feature = "native-runtime"))]
+            tools: Default::default(),
             allow_batch: false,
             batch: None,
             dry,
@@ -826,7 +835,11 @@ impl Planner {
                     self.conversation.previous.is_some(),
                     self.conversation.notes.is_some(),
                     self.conversation.answer_in(),
-                    self.batch_capacity(remaining),
+                    visual::Extra {
+                        capacity: self.batch_capacity(remaining),
+                        #[cfg(all(windows, feature = "native-runtime"))]
+                        tools: self.tools,
+                    },
                 )?
             };
             Request::LocalVisual(wire, frame)
@@ -877,6 +890,14 @@ impl Planner {
                 }
                 self.remaining = remaining - 1;
             }
+            return Ok(turn);
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Turn::Tool(tool) = &turn {
+            if !self.tools.any() || interrupted(cancelled) {
+                return Err(INVALID);
+            }
+            self.propose_tool(tool, remaining)?;
             return Ok(turn);
         }
         if let Some(app) = self.conversation.private_app.as_deref() {
@@ -1067,6 +1088,10 @@ fn decode_local(bytes: &[u8], frame: Option<visual::Frame>) -> Option<Turn> {
 
 /// One answer to the picture of this frame: a step, an outcome, or a queue of steps if the frame allows one.
 fn framed(mut root: Value, len: usize, frame: &visual::Frame) -> Option<Turn> {
+    #[cfg(all(windows, feature = "native-runtime"))]
+    if let Some(tool) = frame.tools.read(&root, &frame.app, |at, axis| frame.there(at, axis)) {
+        return Some(Turn::Tool(tool));
+    }
     if frame.capacity != 0 {
         if let Some(plan) = root.as_object_mut()?.remove("run_plan") {
             if !root.as_object()?.is_empty() {
@@ -1179,6 +1204,8 @@ fn unexecuted(step: &Value) -> bool {
     // interruption replace it with an ordinary image approval, never
     // offer the original plan again. Model proposals cannot use this view.
     let local_check = action["kind"] == "read" && action["view"] == "tree" && action["full"] == true;
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let local_check = local_check || tools::is(action);
     step.get("feedback").is_none()
         && (valid_action(action) || visual::gesture(action) || step["local_input"] == true || local_check)
 }

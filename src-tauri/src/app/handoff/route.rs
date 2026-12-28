@@ -230,12 +230,18 @@ pub(crate) fn bar(ask: &Ask<'_>) -> Route {
         return in_background(ask, background);
     }
     if ask.saved.brain().is_some() {
-        return realtime(ask, mode);
+        return realtime(ask, mode).map(|launch| searching(ask, launch));
     }
     if local(ask.saved) {
         return on_this_pc(ask, mode);
     }
-    hosted_bar(ask, mode)
+    hosted_bar(ask, mode).map(|launch| searching(ask, launch))
+}
+
+/// Its model may propose a search on this computer in the picture it just got.
+/// As for a local model, words that may have been dictated do not lead there.
+fn searching(ask: &Ask<'_>, launch: Invocation) -> Invocation {
+    locator::bind(launch, !ask.saved.mic_on, locator::switched_on(ask.var))
 }
 
 fn hosted_bar(ask: &Ask<'_>, mode: OverlayMode) -> Route {
