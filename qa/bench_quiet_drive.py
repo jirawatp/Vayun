@@ -1,7 +1,6 @@
 """One isolated Windows Agent host per invocation with saved early start and no microphone.
 
-Run --reference EXE on the previous release test host and --rust EXE on the
-updated host. After bridge preparation, each Drive task rejects a competing Drive
+Run --rust EXE on a release test host. Each Drive task rejects a competing Drive
 while busy, then stops. Space launches externally.
 """
 
@@ -67,7 +66,7 @@ async def finish(process):
     require(await process.wait() == 0, "Host failed")
 
 
-async def exercise(process, launch, variant, sample):
+async def exercise(process, launch, sample):
     roots = {process.pid: None}
     snapshots, cpu_ms = {}, {}
     previous = 0
@@ -75,8 +74,8 @@ async def exercise(process, launch, variant, sample):
     def snapshot(stage):
         nonlocal previous
         stats, ids = sample(roots, driver_counts=True)
-        require(process.pid in ids and stats["python"] == int(variant == "reference")
-                and len(ids) == 1 + stats["python"] + stats["console"]
+        require(process.pid in ids and not stats["python"]
+                and len(ids) == 1 + stats["console"]
                 and not any(stats[k] for k in ("driver", "capture_helper", "session_helper", "native_adapter")),
                 "Unexpected process tree at " + stage)
         require(stage == "ready" or ids == roots, "Worker changed")
@@ -125,7 +124,7 @@ async def exercise(process, launch, variant, sample):
                 launch_exit_code=process.returncode, leftover_processes=0)
 
 
-async def trial(host, variant):
+async def trial(host):
     from qa.bench_mcp_handoff import sample
     from qa.bench_remote_demo import guard, headroom
 
@@ -134,7 +133,7 @@ async def trial(host, variant):
         home = Path(tmp)
         env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR")}
         env.update(dict.fromkeys(PROFILE, str(home)))
-        env.update(NoDefaultCurrentDirectoryInExePath="1", VAYUN_BENCH_QUIET_DRIVE=variant)
+        env.update(NoDefaultCurrentDirectoryInExePath="1", VAYUN_BENCH_QUIET_DRIVE="rust")
         headroom()
         launch = perf_counter_ns()
         process = await asyncio.create_subprocess_exec(
@@ -144,7 +143,7 @@ async def trial(host, variant):
         created = elapsed(launch)
         try:
             async with asyncio.timeout(60):
-                report = await exercise(process, launch, variant, sample)
+                report = await exercise(process, launch, sample)
             require(not any(home.iterdir()), "Unexpected worker files")
             return dict(process_create_ms=created, **report)
         finally:
@@ -155,24 +154,21 @@ async def trial(host, variant):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    choice = parser.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--reference", type=Path, metavar="EXE")
-    choice.add_argument("--rust", type=Path, metavar="EXE")
+    parser.add_argument("--rust", type=Path, metavar="EXE", required=True)
     parser.add_argument("--out", type=Path, required=True, help="New JSON report")
     args = parser.parse_args()
     require(sys.platform == "win32", "Requires Windows counters")
-    host = (args.reference or args.rust).resolve(strict=True)
+    host = args.rust.resolve(strict=True)
     require(host.is_file() and re.fullmatch(r"vayun_lib-[0-9a-f]+\.exe", host.name.lower()),
             "Expected a vayun_lib Windows test host")
     BUILD.mkdir(exist_ok=True)
     require(args.out.parent.is_dir() and args.out.suffix.lower() == ".json" and not os.path.lexists(args.out),
             "Choose a new JSON report")
-    variant = "reference" if args.reference else "rust"
-    data = asyncio.run(trial(host, variant))
+    data = asyncio.run(trial(host))
     with args.out.open("x", encoding="utf-8") as output:
-        json.dump(dict(variant=variant, **data), output, indent=2)
+        json.dump(dict(variant="rust", **data), output, indent=2)
         output.write("\n")
-    print(variant, "ready ms", data["ready_ms"], "cold ms", data["cold_ms"],
+    print("ready ms", data["ready_ms"], "cold ms", data["cold_ms"],
           "warm median ms", data["warm_ms"]["median"], "close ms", data["close_ms"])
 
 
