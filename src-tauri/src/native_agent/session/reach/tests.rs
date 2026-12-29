@@ -53,6 +53,7 @@ impl Case {
             calls: Vec::new(),
             control: None,
             listed: "",
+            ..Default::default()
         });
         engine.desktop = Some(desktop);
         Self {
@@ -462,7 +463,10 @@ fn a_client_can_wait_for_the_driver_to_start_again() {
     let mut case = Case::drive("act", vec![], vec![Err(restarting), Ok("Notes text")]);
     let (first, _) = asked(&case.step("a", READ_NOTES));
     let reply = case.answer(&first, true).pop().unwrap();
-    assert_eq!((&reply["outcome"], &reply["note"]), (&json!("not_run"), &json!(restarting)));
+    assert_eq!(
+        (&reply["outcome"], &reply["note"]),
+        (&json!("not_run"), &json!(restarting))
+    );
     let (again, _) = asked(&case.step("b", READ_NOTES));
     assert_eq!(case.answer(&again, true).last().unwrap()["outcome"], "ran");
 }
@@ -543,10 +547,20 @@ fn an_extra_step_names_the_same_hosted_model_and_client_as_the_first_question() 
         let mut task = Task::new("t", "act", Route::PlannerConsent("Check Notes".into(), None), None);
         let name = "custom/chosen at models.example.test";
         let reader = case.engine.reader(&task);
-        assert_eq!(reader, if client { format!("{name} and {CLIENT}") } else { name.into() });
+        assert_eq!(
+            reader,
+            if client {
+                format!("{name} and {CLIENT}")
+            } else {
+                name.into()
+            }
+        );
         assert!(case.engine.ask_front(&mut task, None, &read, &token()));
         let (_, question) = asked(&case.events.take());
-        assert!(question.contains(&format!("send only a short text result to {name}?")), "{question}");
+        assert!(
+            question.contains(&format!("send only a short text result to {name}?")),
+            "{question}"
+        );
         assert_eq!(question.contains(CLIENT), client, "{question}");
     }
 }

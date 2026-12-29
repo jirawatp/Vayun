@@ -166,7 +166,7 @@ impl Ask<'_> {
             return if blind && self.lists(HOSTED) {
                 native_agent::hosted::with_controls(launch)
             } else {
-                native_agent::hosted::with_pictures(launch, self.switch(HOSTED))
+                self.numbered(native_agent::hosted::with_pictures(launch, self.switch(HOSTED)))
             };
         }
         let pictures = if native_agent::text_handoff_requested(&kind) {
@@ -176,10 +176,20 @@ impl Ask<'_> {
         };
         // The older worker of the launcher shows one step, from captions only.
         let single = self.switch("VAYUN_LOCAL_PREVIEW") == Some(true) && kind.args.iter().any(|arg| arg == PREVIEW);
-        if native_agent::visual_model(&kind).is_none() && !single && self.lists(pictures) {
+        if !native_agent::gets_pictures(&kind) && !single && self.lists(pictures) {
             native_agent::with_lists(launch)
         } else {
+            self.numbered(launch)
+        }
+    }
+
+    /// A worker with pictures gets the controls of each window with them, as in the bridge. Never with
+    /// **Visible pixels only**, and the variable for the lists turns this off too.
+    fn numbered(&self, launch: Invocation) -> Invocation {
+        if self.saved.sees_pixels_only() || self.switch("VAYUN_WINDOW_CONTROLS") == Some(false) {
             launch
+        } else {
+            native_agent::with_numbers(launch)
         }
     }
 

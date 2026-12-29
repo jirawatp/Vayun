@@ -257,9 +257,25 @@ Guide reads one list and shows up to 16 suggestions. Notes, checked plans and dr
 - `VAYUN_LOCAL_VISUAL_AGENT=0`, `VAYUN_NATIVE_HANDOFF_VISUAL=0` and `VAYUN_HOSTED_PICTURES=0` keep the model to short
   captions, as before. In the background, where a caption is not enough, such a task does not start.
 - `VAYUN_WINDOW_CONTROLS=1` gives the controls to such a model after all. It never replaces the pictures of a
-  model that gets some. Any other value turns the lists off for every model.
+  model that gets some. Any other value turns the lists off for every model, also the ones beside a picture.
 - A hosted model that refuses a picture gets the controls from its next task on, until Vayun restarts. The first
   question of that task says so.
+
+### Controls beside a picture
+
+A model that takes pictures gets the same list with each picture, up to 6,000 characters, as one read of the bridge
+gave both. [`planner/numbered.rs`](../src-tauri/src/native_agent/planner/numbered.rs) puts it into the request that has
+the picture, with the places counted as that model counts points. `--picture-controls` in front of the kind of worker
+turns it on, and Core sets it for every worker with pictures.
+
+- The question of each read names the picture and the controls. One yes covers that read and nothing else.
+- An input names a point of the picture or a number of its list. All rules for a number in the table above hold, also
+  the warning by the control's name.
+- In a covered window a number stands for a click or a scroll. Text still goes only into the box that has the focus.
+- If the app reports no controls, or the read of them fails, the picture goes alone. Recognized text does not
+  take their place.
+- **Visible pixels only** and `VAYUN_WINDOW_CONTROLS=0` turn it off. A Guide reads the list but names no number.
+  A Dry run reads nothing.
 
 Wine has no UI Automation, so the tests run the real client and driver with a
 [planted list](../src-tauri/src/desktop_driver/elements/planted.rs). No test types into a background window.

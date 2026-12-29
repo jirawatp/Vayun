@@ -17,6 +17,9 @@ pub(in crate::native_agent) const UNREADABLE: &str = "This background window rep
 /// Characters of one text. A small model on this PC has no room for more.
 #[cfg(any(windows, test))]
 const TEXT: usize = 12_000;
+/// The same beside the picture of the window, which takes room too.
+#[cfg(any(windows, test))]
+const BESIDE: usize = 6_000;
 #[cfg(any(windows, test))]
 const HEAD: usize = 1_000;
 #[cfg(any(windows, test))]
@@ -31,6 +34,8 @@ pub(in crate::native_agent) struct WindowList {
     app: String,
     text: String,
     rows: Vec<(u64, String)>,
+    /// Pixels of the picture that the places count in.
+    size: [u32; 2],
 }
 
 impl WindowList {
@@ -51,6 +56,42 @@ impl WindowList {
         let number = number.as_u64()?;
         let row = self.rows.iter().find(|(known, _)| *known == number);
         row.map(|(_, what)| what.as_str())
+    }
+
+    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    pub(in crate::native_agent) fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// The same list with every place as `there` counts it, for a model that got the picture in another size or
+    /// points on a grid. To be called before `scrubbed`, while text and rows still say the same.
+    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    pub(in crate::native_agent) fn placed(
+        mut self,
+        unit: &str,
+        there: impl Fn([i32; 2]) -> Option<[i32; 2]>,
+    ) -> Option<Self> {
+        let [width, height] = self.size;
+        let mut lines = self.text.lines();
+        let head = lines.next()?;
+        let named = format!("Window of {}, ", cut(&self.app, NAME));
+        let counted = head
+            .strip_prefix(&named)
+            .and_then(|rest| rest.strip_prefix(&format!("{width}x{height} pixels.")));
+        let mut text = counted.map_or_else(|| head.to_owned(), |rest| format!("{named}{unit}.{rest}"));
+        for (number, what) in &mut self.rows {
+            let state = lines.next()?.strip_prefix(&format!("{number} {what}"))?;
+            let (name, place) = what.strip_suffix(']')?.rsplit_once('[')?;
+            let mut sides = place.split(',').map(|side| side.parse::<i32>().ok());
+            let [x, y, w, h] = [sides.next()??, sides.next()??, sides.next()??, sides.next()??];
+            let ([left, top], [right, bottom]) = (there([x, y])?, there([x + w - 1, y + h - 1])?);
+            let sides = [left, top, (right - left).max(1), (bottom - top).max(1)].map(|side| side.to_string());
+            let moved = format!("{name}[{}]", sides.join(","));
+            text.push_str(&format!("\n{number} {moved}{state}"));
+            *what = moved;
+        }
+        self.text = text;
+        Some(self)
     }
 
     /// Nothing in it can be named.
@@ -80,7 +121,14 @@ impl WindowList {
             app: app.into(),
             text: rows.into(),
             rows: rows.lines().filter_map(split).collect(),
+            size: [800, 600],
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::native_agent) fn sized(mut self, size: [u32; 2]) -> Self {
+        self.size = size;
+        self
     }
 }
 
@@ -121,8 +169,8 @@ pub(super) fn value(text: &str) -> String {
 
 /// All lines that fit, in their own order. What does something goes first.
 #[cfg(any(windows, test))]
-fn fitting(lines: &[Line]) -> Vec<bool> {
-    let mut room = TEXT - HEAD;
+fn fitting(lines: &[Line], most: usize) -> Vec<bool> {
+    let mut room = most - HEAD;
     let mut kept = vec![false; lines.len()];
     for active in [true, false] {
         for (at, line) in lines.iter().enumerate().filter(|(_, line)| line.active == active) {
@@ -135,8 +183,16 @@ fn fitting(lines: &[Line]) -> Vec<bool> {
 }
 
 #[cfg(any(windows, test))]
-fn compose(app: &str, image: &Image, source: &str, notes: &str, whole: bool, lines: Vec<Line>) -> WindowList {
-    let kept = fitting(&lines);
+fn compose(
+    app: &str,
+    image: &Image,
+    source: &str,
+    notes: &str,
+    whole: bool,
+    lines: Vec<Line>,
+    most: usize,
+) -> WindowList {
+    let kept = fitting(&lines, most);
     let mut text = format!(
         "Window of {}, {}x{} pixels. {source}",
         cut(app, NAME),
@@ -157,6 +213,7 @@ fn compose(app: &str, image: &Image, source: &str, notes: &str, whole: bool, lin
         app: app.to_owned(),
         text,
         rows,
+        size: [image.width, image.height],
     }
 }
 
@@ -179,12 +236,22 @@ pub(super) fn place([x, y, w, h]: [i32; 4], image: &Image) -> Option<[i32; 4]> {
 #[cfg(any(windows, test))]
 impl List {
     pub(super) fn brief(&self, app: &str, image: &Image) -> WindowList {
+        self.within(app, image, TEXT)
+    }
+
+    /// For a model that gets the picture as well.
+    #[cfg(any(test, feature = "native-runtime"))]
+    pub(super) fn beside(&self, app: &str, image: &Image) -> WindowList {
+        self.within(app, image, BESIDE)
+    }
+
+    fn within(&self, app: &str, image: &Image, most: usize) -> WindowList {
         let mut notes = String::from(" A menu or list in a window of its own is not included.");
         if self.out_of_view() > 0 {
             notes.push_str(&format!(" {} more are scrolled out of view.", self.out_of_view()));
         }
         let source = "The app reports these controls.";
-        compose(app, image, source, &notes, self.complete(), self.lines(image))
+        compose(app, image, source, &notes, self.complete(), self.lines(image), most)
     }
 }
 
@@ -217,6 +284,7 @@ impl Index {
             "",
             true,
             self.0.iter().enumerate().map(line).collect(),
+            TEXT,
         )
     }
 }
@@ -226,7 +294,7 @@ impl Index {
 #[cfg(any(windows, test))]
 pub(super) fn nothing(app: &str, image: &Image, door: Door) -> WindowList {
     let source = without(door, "No text was recognized in its picture either.");
-    compose(app, image, &source, "", true, Vec::new())
+    compose(app, image, &source, "", true, Vec::new(), TEXT)
 }
 
 #[cfg(test)]

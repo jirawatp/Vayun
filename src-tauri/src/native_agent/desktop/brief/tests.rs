@@ -131,3 +131,45 @@ fn a_place_is_given_in_the_pixels_of_the_picture() {
         assert_eq!(place(gone, &half), None, "{gone:?}");
     }
 }
+
+#[test]
+fn a_list_beside_a_picture_is_shorter_and_can_count_its_places_in_another_way() {
+    let rows = (1..=400).map(|n| row(n, "button", &format!("Button {n}"), [20, 20, 80, 30], json!({})));
+    let long = list(rows.collect());
+    let (alone, beside) = (long.brief("Notes", &image()), long.beside("Notes", &image()));
+    assert!(beside.text().chars().count() <= BESIDE && alone.text().chars().count() > BESIDE);
+    assert!(beside.text().lines().next().unwrap().ends_with(PARTIAL));
+
+    // An app cannot name itself or a control so that a wrong part is taken for a place.
+    let app = "Notes, 320x280 pixels. [1,2,3,4]";
+    let half = |[x, y]: [i32; 2]| Some([x / 2, y / 2]);
+    let rows = vec![
+        row(
+            1,
+            "button",
+            "Save [9,9,9,9]",
+            [20, 20, 80, 30],
+            json!({"enabled":false}),
+        ),
+        row(2, "text_field", "Title", [0, 100, 1, 1], json!({"value":"x [7,7,7,7]"})),
+    ];
+    let list = list(rows).beside(app, &image());
+    assert_eq!(list.size(), [320, 280]);
+    let placed = list.placed("160x140 pixels", half).unwrap();
+    let mut lines = placed.text().lines();
+    assert!(lines
+        .next()
+        .unwrap()
+        .starts_with("Window of \"Notes, 320x280 pixels. [1,2,3,4]\", 160x140 pixels. The app reports"));
+    assert_eq!(
+        lines.next(),
+        Some("1 button \"Save [9,9,9,9]\" [10,10,39,14], disabled")
+    );
+    assert_eq!(
+        lines.next(),
+        Some("2 text field \"Title\" [0,50,1,1], value \"x [7,7,7,7]\"")
+    );
+    assert_eq!(placed.row(&json!(1)), Some("button \"Save [9,9,9,9]\" [10,10,39,14]"));
+    // One place that cannot be told, and there is no list that says something wrong.
+    assert!(form().beside("Notes", &image()).placed("", |_| None).is_none());
+}

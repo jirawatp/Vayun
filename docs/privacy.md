@@ -250,11 +250,11 @@ names the provider and model, how the request travels, and what may be sent:
 
 | Mode | What the approval allows | On the desktop |
 | --- | --- | --- |
-| Act | Up to 40 requests. Each can hold the task, the last 12 actions with typed text and coordinates, and short app captions, at most 16 KiB of history, and one picture of the window you approved last, or [its text](#text-of-a-window-for-models-without-pictures). | Each read and each input has its own approval. |
-| Guide | Up to three requests with the task, one short app caption and one picture of the window you approved, or its text. | One read, with its own approval. No input. |
+| Act | Up to 40 requests. Each can hold the task, the last 12 actions with typed text and coordinates, and short app captions, at most 16 KiB of history, and one picture of the window you approved last with [its controls](#controls-that-go-with-a-picture), or [its text](#text-of-a-window-for-models-without-pictures). | Each read and each input has its own approval. |
+| Guide | Up to three requests with the task, one short app caption and one picture of the window you approved with its controls, or its text. | One read, with its own approval. No input. |
 | Dry run | One request with the text of the task. | Nothing is read and nothing is sent. |
 
-No mode sends the whole screen. Text of a window goes only to a model that gets no pictures. The instructions and the chosen reply
+No mode sends the whole screen. The instructions and the chosen reply
 language go with each request. `VAYUN_MAX_TOKENS` limits a reply, and on
 OpenRouter `VAYUN_REASONING` and `VAYUN_HOSTS` are sent as the effort and the
 hosts to try first. Vayun drops the model's thinking without showing or
@@ -282,7 +282,8 @@ a picture of each window you approve goes there. Then each read asks again, with
 of the app and of the provider. Nothing is captured before that second yes.
 
 - **What goes.** One picture of the one named window in front, at most 1280 pixels a side, with the
-  next request only. It shows whatever is in that window, also private text. No picture stays in
+  next request only. It shows whatever is in that window, also private text. In the build without Python the window's
+  [controls](#controls-that-go-with-a-picture) go with it. No picture stays in
   the history of the task, in an event or in a file, and the MCP client never gets it.
 - **Background windows.** In Background mode, or with **Send input directly to controls** on, the picture is of
   one background window. It can show what other windows cover on your screen. Both questions say so. When the
@@ -320,6 +321,27 @@ of the app and of the provider. Nothing is captured before that second yes.
 captions, and the question says "No screenshots or OCR". Background work with a hosted model then does not start.
 The variable cannot turn anything on.
 This adds no destination, permission, key or file.
+
+#### Controls that go with a picture
+
+As in the Python worker, a task model that sees a window also gets what its app reports to Windows (UI Automation): a
+local model that accepts images, and every hosted one. Both belong to one read, with one question.
+
+- **What goes.** The app's name, the size of the window, and for each control in view its number, kind, name, state,
+  place and the text in fields and lists. That can be a document, a message or a file name, also where the picture cuts
+  it off. At most 6,000 characters go with one picture. The model can then name a control by its number.
+- **What does not.** The value of a password field and its length are never read. Your saved keys and known key formats
+  are taken out first. That is so for this text only: the picture shows what the window shows.
+- **Where it goes.** To the same model as the picture, with the same request. If the server refuses the picture, the
+  request that follows has neither. The MCP client that started a task does not get it.
+- **What you are asked.** The first question and that of each read say that names, values and places are shared.
+- **What stays.** The list is dropped after one request. The last 12 actions keep the name and place of the control
+  that each input was for. Neither goes into a file or a log.
+- **When none goes.** If the app reports no controls, the picture goes alone. With **Visible pixels only** no app is
+  asked for its controls. A checked look after a plan and the local tools read none.
+
+`VAYUN_WINDOW_CONTROLS=0` in the shell that starts Vayun turns this off too. This adds no destination, permission,
+key or file.
 
 #### Text of a window for models without pictures
 
@@ -428,7 +450,7 @@ window binding. No additional file or network destination is used.
 The isolated Windows package picks what a local model gets from your saved
 settings, [without a launcher variable](rust-migration.md#choosing-a-worker-in-the-isolated-build).
 For Act, a model whose name is known to accept images can get an approved
-window picture with each request. The first question names the model and the
+window picture with each request, and the [controls](#controls-that-go-with-a-picture) of that window with it. The first question names the model and the
 pictures, and each picture has a question of its own. Any other local model, and every one in Guide, gets
 [the window as text](#text-of-a-window-for-models-without-pictures). Start the desktop with
 `VAYUN_LOCAL_VISUAL_AGENT=0` to share captions only. For MCP Handoff the
@@ -436,7 +458,8 @@ variable is `VAYUN_NATIVE_HANDOFF_VISUAL`. Vayun goes by the name and does not
 ask the server what the model can do.
 
 In Private mode the local service gets the task. For Act and Guide it also
-gets the name of the picked app. Act adds approved pictures or the
+gets the name of the picked app. Act adds approved pictures with their
+[controls](#controls-that-go-with-a-picture) or the
 [text](#text-of-a-window-for-models-without-pictures) of windows of that app and recent actions with typed text. Guide
 adds one such text. A dry run adds the name of the app. A follow-up can include the previous request
 and summary after a new question that names the app. An MCP `run_task` in Act

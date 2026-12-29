@@ -17,6 +17,10 @@ mod listed;
 pub(super) use listed::{valid as listed_action, works_with as works_with_lists, READ as LISTED};
 #[cfg(all(windows, feature = "native-runtime"))]
 mod lookup;
+#[cfg(all(windows, feature = "native-runtime"))]
+mod numbered;
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(super) use numbered::works_with as works_with_numbers;
 mod options;
 #[cfg(all(windows, feature = "native-runtime"))]
 mod pictures;
@@ -781,10 +785,20 @@ impl Planner {
         } else {
             feedback
         };
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let beside = self.conversation.pair_numbers(feedback).filter(|_| image.is_some());
         self.conversation.pair_list(feedback)?;
         let mut body = self.conversation.request(&self.model, feedback)?;
         let list = self.conversation.list.take();
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let list = list.or(beside);
         self.options.apply(&mut body);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let numbered = list.as_ref().filter(|_| self.conversation.numbers);
+        #[cfg(all(windows, feature = "native-runtime"))]
+        if let Some(list) = numbered.filter(|_| self.visual) {
+            numbered::attach(&mut body, list)?;
+        }
         #[cfg(all(windows, feature = "native-runtime"))]
         let lookup = std::mem::take(&mut self.lookup)
             && self.lookup_eligible(remaining)
@@ -848,18 +862,28 @@ impl Planner {
                     capacity: 0,
                     #[cfg(all(windows, feature = "native-runtime"))]
                     tools: self.tools,
+                    #[cfg(all(windows, feature = "native-runtime"))]
+                    numbered: numbered.is_some(),
                 };
                 visual::prepare_private(body, app, previous, image, recap, self.conversation.answer_in(), extra)?
             } else if self.background {
-                let (wire, frame) = visual::prepare_background(
+                let rules = visual::background_rules(self.background_gestures, &self.background_editor)?;
+                #[cfg(all(windows, feature = "native-runtime"))]
+                let rules = numbered::covered(rules, numbered);
+                #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(unused_mut))]
+                let (wire, mut frame) = visual::prepare_background(
                     body,
                     previous,
                     image,
                     self.conversation.previous.is_some(),
                     self.conversation.answer_in(),
-                    visual::background_rules(self.background_gestures, &self.background_editor)?,
+                    rules,
                     only,
                 )?;
+                #[cfg(all(windows, feature = "native-runtime"))]
+                if let Some(frame) = &mut frame {
+                    frame.numbered = numbered.is_some();
+                }
                 approved_size = frame.as_ref().map(visual::Frame::size);
                 (wire, frame)
             } else {
@@ -874,6 +898,8 @@ impl Planner {
                         capacity: self.batch_capacity(remaining),
                         #[cfg(all(windows, feature = "native-runtime"))]
                         tools: self.tools,
+                        #[cfg(all(windows, feature = "native-runtime"))]
+                        numbered: numbered.is_some(),
                     },
                 )?
             };
@@ -890,7 +916,7 @@ impl Planner {
         let body = if lookup {
             lookup::prepare(body)?
         } else if self.sight.on() {
-            let body = self.show(body, shown, remaining)?;
+            let body = self.show(body, shown, remaining, numbered)?;
             approved_size = self.sight.size();
             body
         } else {
@@ -955,6 +981,8 @@ impl Planner {
             }
         } else if self.background {
             let valid = match &turn {
+                #[cfg(all(windows, feature = "native-runtime"))]
+                Turn::Action(action) if action.get("element").is_some() => self.covered_number(&turn, list.as_ref()),
                 Turn::Action(action) if visual::edit(action) => self.background_editor.reserve(
                     action,
                     &self.conversation.history,
@@ -1146,7 +1174,13 @@ fn framed(mut root: Value, len: usize, frame: &visual::Frame) -> Option<Turn> {
             return Some(Turn::Batch(batch));
         }
     }
-    proposal_value(root, len, |action| valid_action(action) || frame.allows_gesture(action))
+    #[cfg(all(windows, feature = "native-runtime"))]
+    let numbered = |action: &Value| frame.allows_number(action);
+    #[cfg(not(all(windows, feature = "native-runtime")))]
+    let numbered = |_: &Value| false;
+    proposal_value(root, len, |action| {
+        valid_action(action) || frame.allows_gesture(action) || numbered(action)
+    })
 }
 
 fn decode_with(bytes: &[u8], parse: impl FnOnce(&str) -> Option<Turn>) -> Option<Turn> {
@@ -1302,6 +1336,8 @@ struct Conversation {
     history: VecDeque<Value>,
     /// The model gets lists of controls. The next request takes this one along.
     lists: bool,
+    /// They go with each picture instead, if the app names any.
+    numbers: bool,
     list: Option<WindowList>,
 }
 
@@ -1323,6 +1359,7 @@ impl Conversation {
             goal: goal.to_owned(),
             history: VecDeque::new(),
             lists: false,
+            numbers: false,
             list: None,
         })
     }

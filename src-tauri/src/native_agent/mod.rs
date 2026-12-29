@@ -256,12 +256,17 @@ pub(crate) const KEEP_ON: &str = "--no-pause-on-input";
 /// the person's switch. A hosted worker has `hosted::CONTROLS` instead.
 pub(crate) const LISTS: &str = "--window-controls";
 
+/// A model that gets a picture of each approved window also gets the window's
+/// controls, each with a number. The questions of this worker say so. Core
+/// puts it where the one for lists stands in a worker without pictures.
+pub(crate) const NUMBERS: &str = "--picture-controls";
+
 /// **Visible pixels only**: this worker never asks a program for its controls
 /// and never works in a covered window. Core adds it last, to whatever worker
 /// a route chose, and it can only take something away.
 pub(crate) const PIXELS: &str = "--visible-pixels-only";
 
-const SWITCHES: [&str; 3] = [KEEP_ON, LISTS, PIXELS];
+const SWITCHES: [&str; 4] = [KEEP_ON, LISTS, NUMBERS, PIXELS];
 
 /// Where the kind of worker stands, behind the switches.
 fn kind_at(launch: &Invocation) -> usize {
@@ -295,6 +300,21 @@ pub(crate) fn without_tools(launch: &Invocation) -> std::borrow::Cow<'_, Invocat
 pub(crate) fn with_lists(mut launch: Invocation) -> Invocation {
     if !launch.args.iter().any(|arg| arg == LISTS) && planner::works_with_lists(&kind_of(&launch)) {
         launch.args.insert(kind_at(&launch), LISTS.into());
+    }
+    launch
+}
+
+/// Whether this kind of worker gets the pictures of windows, with the mark of local tools or without.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn gets_pictures(kind: &Invocation) -> bool {
+    planner::works_with_numbers(kind)
+}
+
+/// The same worker with numbered controls beside its pictures, if it gets any.
+#[cfg(all(windows, feature = "native-runtime"))]
+pub(crate) fn with_numbers(mut launch: Invocation) -> Invocation {
+    if !launch.args.iter().any(|arg| arg == NUMBERS) && gets_pictures(&kind_of(&launch)) {
+        launch.args.insert(kind_at(&launch), NUMBERS.into());
     }
     launch
 }
@@ -422,6 +442,7 @@ impl Backend {
     ) -> io::Result<Self> {
         let pausing = !launch.args.iter().any(|arg| arg == KEEP_ON);
         let lists = launch.args.iter().any(|arg| arg == LISTS);
+        let numbers = launch.args.iter().any(|arg| arg == NUMBERS);
         let door = Door::new(launch.args.iter().any(|arg| arg == PIXELS));
         let plain = profile(launch);
         // From here on the picked app is no argument. The session holds it, and only a new worker changes it.
@@ -435,6 +456,13 @@ impl Backend {
         };
         let launch = launch.as_ref();
         if lists && (launch.args.iter().any(|arg| arg == LISTS) || !planner::works_with_lists(launch)) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(all(windows, feature = "native-runtime"))]
+        let numbered = planner::works_with_numbers(launch);
+        #[cfg(not(all(windows, feature = "native-runtime")))]
+        let numbered = false;
+        if numbers && (launch.args.iter().any(|arg| arg == NUMBERS) || !numbered) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         // Core refuses such a request with a reason before it gets here.
@@ -588,6 +616,7 @@ impl Backend {
                 engine.classic = is_classic;
                 engine.one_app = one_app;
                 engine.lists = lists;
+                engine.numbers = numbers;
                 engine.door = door;
                 loop {
                     let message = if let Some(timeout) = monitor.timeout(&engine) {

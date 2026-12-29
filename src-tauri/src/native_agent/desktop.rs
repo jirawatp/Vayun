@@ -12,6 +12,7 @@ mod activate;
 mod apps;
 #[cfg(windows)]
 mod background;
+mod beside;
 mod brief;
 mod caution;
 #[cfg(any(windows, test))]
@@ -224,6 +225,9 @@ pub(super) struct Desktop {
     /// The next read recognizes text, also in a window with a list.
     #[cfg(windows)]
     lines_only: bool,
+    /// The next picture brings the window's controls.
+    #[cfg(windows)]
+    beside: bool,
     #[cfg(windows)]
     door: Door,
     #[cfg(test)]
@@ -324,6 +328,8 @@ impl Desktop {
             serial: 0,
             #[cfg(windows)]
             lines_only: false,
+            #[cfg(windows)]
+            beside: false,
             #[cfg(windows)]
             door,
             #[cfg(test)]
@@ -1040,7 +1046,7 @@ impl Desktop {
         let (width, height) = (image.width, image.height);
         let mut lines = None;
         let only_text = data["view"] == "tree";
-        let listed = app.is_some() && data["view"] != "image" && !self.lines_only;
+        let listed = app.is_some() && (data["view"] != "image" || self.beside) && !self.lines_only;
         let list = if listed { self.list(&binding, cancel)? } else { None };
         // A plan has to see all of the window, so half a list is no answer to
         // it as long as the text can be recognized.

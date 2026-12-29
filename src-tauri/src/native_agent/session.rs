@@ -1,6 +1,7 @@
 //! One owner for the task, outstanding approval and last observation.
 //! A refusal, cancellation or driver error never retries input.
 mod batch;
+mod beside;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod cautions;
 pub(super) mod cloud_bar;
@@ -331,6 +332,8 @@ pub(super) struct Engine<F> {
     pub(super) one_app: Option<String>,
     /// The local model gets lists of controls. A hosted worker's arguments say it themselves.
     pub(super) lists: bool,
+    /// Numbered controls go with each picture.
+    pub(super) numbers: bool,
     /// Closed with **Visible pixels only**, for as long as this worker lives.
     pub(super) door: Door,
     invocation: Invocation,
@@ -416,6 +419,7 @@ impl<F: Fn(String)> Engine<F> {
             classic: false,
             one_app: None,
             lists: false,
+            numbers: false,
             door: Door::Open,
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
@@ -853,6 +857,7 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             format!("{question}{}", self.only_app())
         };
+        let question = self.with_controls(task, question);
         let question = if self.classic {
             format!("Classic mode. {question}")
         } else if let Some(notice) = task.changes.notice() {
@@ -1286,6 +1291,7 @@ impl<F: Fn(String)> Engine<F> {
                                         return;
                                     }
                                 }
+                                self.number_planner(&mut planner);
                                 if let Some(earlier) = &task.earlier {
                                     planner.remember(earlier.turns.clone());
                                 }
@@ -2054,9 +2060,10 @@ impl<F: Fn(String)> Engine<F> {
             && if self.gives_lists() {
                 (background_drive::allows(action) || action["kind"] != READ) && self.listed_scope(action)
             } else {
-                action.get("element").is_none()
-                    && ((background_drive::allows(action) && action["view"] == "image")
-                        || background_drive::planner_input(&self.invocation, action))
+                self.numbered_input(action)
+                    || (action.get("element").is_none()
+                        && ((background_drive::allows(action) && action["view"] == "image")
+                            || background_drive::planner_input(&self.invocation, action)))
             }
     }
 
@@ -2084,7 +2091,8 @@ impl<F: Fn(String)> Engine<F> {
                 self.listed_scope(action)
             } else {
                 action.get("view").map(Value::as_str) == view.map(Some)
-                    && ["element", "full"].iter().all(|key| action.get(*key).is_none())
+                    && action.get("full").is_none()
+                    && (action.get("element").is_none() || self.numbered_input(action))
             };
             return !self.private
                 && self.confined_origin()
@@ -2097,7 +2105,7 @@ impl<F: Fn(String)> Engine<F> {
             return !self.private
                 && self.local_bar.is_some()
                 && self.captures.is_none()
-                && super::private_bar::allowed(&self.invocation, action);
+                && super::private_bar::allowed(&self.invocation, action, self.numbered());
         }
         if self.background_planner() {
             return self.background_scope(action);
@@ -2305,7 +2313,8 @@ impl<F: Fn(String)> Engine<F> {
             } else {
                 ""
             };
-            format!("Capture the {scope} window of {target} and send this one image to {provider}/{model} on this PC? The server may retain or forward it.{extra}")
+            let (controls, kept) = self.beside();
+            format!("Capture the {scope} window of {target} and send this one image{controls} to {provider}/{model} on this PC?{kept} The server may retain or forward it.{extra}")
         } else if read && self.text_handoff {
             let Some((provider, model)) = super::planner::keyless_model(&self.invocation) else {
                 return self.refuse(task, id.as_deref(), RESTRICTED);
@@ -2465,9 +2474,11 @@ impl<F: Fn(String)> Engine<F> {
             if read {
                 let private = self.private_bar();
                 let background = self.background_planner();
+                let numbered = self.numbered();
                 let desktop = self
                     .desktop
                     .get_or_insert_with(|| Desktop::with_door(&self.invocation.cwd, self.door));
+                desktop.number_controls(numbered);
                 let observed = if private {
                     let Some(app) = super::private_bar::scope(&self.invocation) else {
                         return self.refuse(task, id, private_drive::REFUSAL);
@@ -2493,6 +2504,7 @@ impl<F: Fn(String)> Engine<F> {
                     }
                     Err(reason) => return self.lost_read(task, id, reason, cancelled),
                 };
+                self.keep_numbers(task);
                 task.observation = Some((target.to_owned(), Instant::now()));
                 self.did(task, &op.title, target);
                 self.simple(task, "thinking");

@@ -19,9 +19,12 @@ each after its own question:
   on this PC if your server runs here. `VAYUN_HOSTED_PICTURES=0` keeps it to short captions.
   See [what goes there](privacy.md#window-pictures-for-hosted-models).
 
+With each picture goes a list of the [controls in that window](privacy.md#controls-that-go-with-a-picture), and the
+model can name one by its number.
+
 Both work in one background window and with the one app of [Private mode](private-mode.md) as well, with pictures
-or with that text. With `VAYUN_WINDOW_CONTROLS=0` a model gets no such text. Then background work needs one that
-accepts images.
+or with that text. With `VAYUN_WINDOW_CONTROLS=0` a model gets neither that text nor the controls beside a picture.
+Then background work needs one that accepts images.
 
 The search below is another thing. Its model runs inside Vayun and sends no picture anywhere.
 

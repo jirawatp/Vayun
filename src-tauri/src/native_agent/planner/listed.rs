@@ -116,7 +116,7 @@ impl Conversation {
 
     /// Whether this very input went to the same thing before. Its number may
     /// have been another one then.
-    fn repeats(&self, action: &Value, on: &str) -> bool {
+    pub(super) fn repeats(&self, action: &Value, on: &str) -> bool {
         self.history.iter().any(|step| {
             let mut before = step["action"].clone();
             before["element"] = action["element"].clone();

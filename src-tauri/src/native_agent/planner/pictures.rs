@@ -3,8 +3,9 @@
 //! newest one along and drops it, and the history never gets it. A model that
 //! takes none goes on with short captions. The session asks before all of it.
 use super::{
-    batch, failure::TOO_LARGE, guide, instructions, interrupted, parse_json, proposal_with, restart, visual,
-    AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, INVALID, LOCAL, READ_FIRST, STOPPED,
+    batch, failure::TOO_LARGE, guide, instructions, interrupted, numbered, parse_json, proposal_with, restart, visual,
+    AtomicBool, Expect, Invocation, Planner, Request, Turn, Value, WindowImage, WindowList, INVALID, LOCAL, READ_FIRST,
+    STOPPED,
 };
 use crate::native_agent::hosted;
 use crate::picture::{encode, Fit, Map, Recipe, Refused, Source};
@@ -125,7 +126,7 @@ impl Points {
     }
 
     /// The point that `there` brings to this pixel.
-    fn back(self, at: u64, axis: usize) -> Option<u64> {
+    pub(super) fn back(self, at: u64, axis: usize) -> Option<u64> {
         match self {
             Self::Pixels => Some(at),
             Self::Grid(size) => Some(grid(at, size[axis])),
@@ -181,7 +182,7 @@ impl Sight {
     }
 
     /// How this model counts the points of a window's picture, and the size it gets it in.
-    fn points(&self, source: [u32; 2]) -> (Points, [u32; 2]) {
+    pub(super) fn points(&self, source: [u32; 2]) -> (Points, [u32; 2]) {
         let sent = if self.anthropic { unscaled(source) } else { source };
         if self.grid {
             (Points::Grid(source), sent)
@@ -507,7 +508,9 @@ impl Planner {
         request: Request,
         image: Option<WindowImage>,
         remaining: usize,
+        list: Option<&WindowList>,
     ) -> Result<Request, &'static str> {
+        let list = list.filter(|_| image.is_some());
         let c = &self.conversation;
         let (captions, guided) = match request {
             Request::Json(body) => (body, None),
@@ -545,10 +548,11 @@ impl Planner {
             _ => return Err(READ_FIRST),
         };
         let mut rules = if self.background {
-            background(
+            let rules = background(
                 &visual::background_rules(self.background_gestures, &self.background_editor)?,
                 self.sight.grid,
-            )
+            );
+            numbered::covered(rules.into(), list).into_owned()
         } else {
             rules(guided.as_ref().map(Option::is_some), self.sight.grid)
         };
@@ -576,8 +580,17 @@ impl Planner {
         if let Some((_, frame)) = &mut shown {
             frame.points = points;
             rules.push_str(&frame.tools.rules());
+            frame.numbered = list.is_some() && guided.is_none();
         }
         let mut body = captions.clone();
+        if let Some(list) = list {
+            if guided.is_some() {
+                rules.push_str(numbered::guide());
+            } else if !self.background {
+                rules.push_str(&numbered::front());
+            }
+            numbered::attach(&mut body, list)?;
+        }
         let system = match body.get_mut("system") {
             Some(system) => system,
             None => &mut body["messages"][0]["content"],

@@ -3,7 +3,7 @@
 //! anything was asked.
 use super::*;
 use crate::model_ref::ModelRef;
-use crate::native_agent::PIXELS;
+use crate::native_agent::{NUMBERS, PIXELS};
 use serde_json::json;
 
 type Pick = fn(&Ask<'_>) -> Route;
@@ -102,9 +102,13 @@ fn every_worker_in_front_is_the_same_one_and_knows_the_setting() {
                     native_agent::supports_local(&with),
                     native_agent::supports_local(&without)
                 );
+                // Its pictures bring no controls, and nothing else is different.
+                assert!(!with.args.iter().any(|arg| arg == NUMBERS), "{:?}", with.args);
                 let mut rest = with.clone();
                 rest.args.retain(|arg| arg != PIXELS);
-                assert_eq!(rest, without);
+                let mut same = without.clone();
+                same.args.retain(|arg| arg != NUMBERS);
+                assert_eq!(rest, same);
                 chosen += 1;
             }
         }

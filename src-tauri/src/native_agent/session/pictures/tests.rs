@@ -23,6 +23,7 @@ const NONE: &str = r#"{"error":{"message":"image input is not supported"}}"#;
 type Script = Vec<Result<&'static str, &'static str>>;
 
 mod lists;
+mod numbers;
 mod scoped;
 mod tools;
 
@@ -81,6 +82,7 @@ impl Case {
             calls: Vec::new(),
             control: None,
             listed: "",
+            ..Default::default()
         });
         engine.desktop = Some(desktop);
         Self {

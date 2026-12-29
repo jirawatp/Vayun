@@ -33,7 +33,15 @@ fn set_mode(mode: &str, background: bool) -> String {
     json!({"dir":"command","type":"set_mode","mode":mode,"background":background}).to_string()
 }
 
+/// The worker without the argument for numbers beside pictures, which has a test of its own.
 fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, vars: Vars<'_>) -> Route {
+    whole(route, saved, command, pending, vars).map(|mut launch| {
+        launch.args.retain(|arg| arg != NUMBERS);
+        launch
+    })
+}
+
+fn whole(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, vars: Vars<'_>) -> Route {
     route(&Ask {
         dir: Path::new("app"),
         saved,
@@ -64,6 +72,7 @@ fn args(route: Route) -> Vec<String> {
 }
 
 const LISTS: &str = "--window-controls";
+const NUMBERS: &str = "--picture-controls";
 
 fn steps(ask: &Ask<'_>) -> Route {
     drive(
@@ -342,7 +351,7 @@ fn a_model_that_sees_pictures_hears_of_the_local_tools_unless_the_launcher_turns
                 mic_on: true,
                 ..settings.clone()
             };
-            let with = args(pick(bar, &settings, &command, pending, &[ON]));
+            let with = args(whole(bar, &settings, &command, pending, &[ON]));
             assert_eq!(ask(&settings, false), with);
             if pending.is_none() {
                 assert_eq!(ask(&settings, true), with);
@@ -1606,4 +1615,68 @@ fn a_model_without_pictures_gets_the_controls_of_a_window_and_the_launcher_can_s
     }
     // The steps of another agent have lists of their own.
     assert_eq!(given(steps, &blind(), &Value::Null, &[(ALL, "1")]), 0);
+}
+
+/// The bridge's reads gave both, so a picture brings the controls of its window. Never instead of the list, for a
+/// dry run, or when somebody turned the controls off.
+#[test]
+fn a_model_with_pictures_gets_the_controls_of_each_window_too() {
+    let sees = || saved("ollama/qwen3-vl:4b");
+    let hosted = || saved("openai/offline-check");
+    let live = || Settings {
+        task_model: TaskModel::QwenOmni,
+        ..hosted()
+    };
+    let private = |settings| Settings {
+        private_mode: true,
+        private_app: Some("Notes".into()),
+        ..settings
+    };
+    let direct = |settings| Settings {
+        background_input: true,
+        ..settings
+    };
+    let numbers = |route: Pick, settings: &Settings, command: &Value, vars: Vars<'_>| {
+        let launch = whole(route, settings, command, None, vars).unwrap();
+        let has = |name: &str| launch.args.iter().filter(|arg| *arg == name).count();
+        assert!(has(LISTS) == 0 && has("--hosted-controls") == 0, "{:?}", launch.args);
+        // The worker knows its own kind, whatever stands in front of it.
+        assert!(!native_agent::kind_of(&launch).args.iter().any(|arg| arg == NUMBERS));
+        has(NUMBERS)
+    };
+    for (route, settings, command) in [
+        (bar as Pick, sees(), start("act")),
+        (bar, private(sees()), start("act")),
+        (bar, sees(), covered()),
+        (bar, private(sees()), covered()),
+        (bar, direct(sees()), start("act")),
+        (handoff, sees(), start("act")),
+        (handoff, direct(sees()), start("act")),
+        (bar, hosted(), start("act")),
+        (bar, hosted(), start("guide")),
+        (bar, private(hosted()), start("act")),
+        (bar, hosted(), covered()),
+        (bar, live(), start("act")),
+        (bar, live(), covered()),
+        (handoff, hosted(), start("act")),
+        (handoff, hosted(), start("guide")),
+        (handoff, private(hosted()), start("act")),
+        (handoff, direct(hosted()), start("act")),
+        (handoff, live(), start("act")),
+    ] {
+        assert_eq!(numbers(route, &settings, &command, &[]), 1, "{settings:?} {command}");
+        for off in ["0", "", "yes"] {
+            let vars = [("VAYUN_WINDOW_CONTROLS", off)];
+            assert_eq!(numbers(route, &settings, &command, &vars), 0, "{command}");
+        }
+        let private = settings.private_mode;
+        let keep_on = Settings {
+            pause_on_input: false,
+            ..settings
+        };
+        assert_eq!(numbers(route, &keep_on, &command, &[]), 1, "{private}");
+    }
+    for (route, command) in [(bar as Pick, start("dry")), (handoff, start("dry"))] {
+        assert_eq!(numbers(route, &hosted(), &command, &[]), 0, "{command}");
+    }
 }

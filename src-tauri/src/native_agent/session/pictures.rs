@@ -52,8 +52,9 @@ impl<F: Fn(String)> Engine<F> {
         } else {
             (" and its title", "")
         };
+        let (controls, kept) = self.beside();
         Some(format!(
-            "Capture the {window} and send this one picture{title} to {}{}? The provider may keep it.{extra}",
+            "Capture the {window} and send this one picture{title}{controls} to {}{}?{kept} The provider may keep it.{extra}",
             to.name,
             to.link()
         ))

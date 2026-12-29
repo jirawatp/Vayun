@@ -26,6 +26,11 @@ pub(in crate::native_agent) struct Script {
     pub(in crate::native_agent) control: Option<&'static str>,
     /// The rows of the last list. Numbers count in it alone.
     pub(in crate::native_agent) listed: &'static str,
+    /// The rows that go with each picture, if the read asked for them.
+    pub(in crate::native_agent) beside: std::collections::VecDeque<&'static str>,
+    pub(in crate::native_agent) numbered: bool,
+    /// Whose window the last picture was.
+    pub(in crate::native_agent) pictured: String,
 }
 
 #[cfg(test)]
@@ -50,6 +55,11 @@ impl Script {
         const PNG: &str =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
         let text = self.next(action)?;
+        self.listed = match self.numbered {
+            true => self.beside.pop_front().unwrap_or_default(),
+            false => "",
+        };
+        self.pictured = action["app"].as_str().unwrap().into();
         let image = super::WindowImage::fixture(action["app"].as_str().unwrap(), PNG.into())?;
         Ok((text.into(), image))
     }
@@ -61,6 +71,11 @@ impl Script {
         let rows = self.next(action)?;
         self.listed = rows;
         Ok(super::WindowList::fixture(action["app"].as_str().unwrap(), rows))
+    }
+
+    pub(super) fn beside(&self) -> Option<super::WindowList> {
+        let list = super::WindowList::fixture(&self.pictured, self.listed);
+        (self.numbered && !list.empty()).then_some(list)
     }
 
     /// What the desktop says of a number: the control, and whether its label
