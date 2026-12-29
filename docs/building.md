@@ -60,7 +60,8 @@ driver, when `vayun.exe` or `vayun-mcp.exe` still names a file of the Python wor
 not x64 machine code (a managed .NET image, for example). Files that an earlier version of the build left in
 `src-tauri\target\release\bridge` are moved to `build\retired`. The installer removes the files of earlier versions from
 an installation that it updates.
-`scripts\build-windows-app.ps1 -Package` builds only `vayun.exe` with its files beside it, without an installer.
+Once that has run, `scripts\build-windows-app.ps1 -Package` builds `vayun.exe` again with its files beside it, without
+an installer. It uses the notices, `vayun-mcp.exe` and the speech libraries that are already in `build\`.
 
 `scripts\build-exe.ps1 -NativeRuntime` builds a separate test installer for an empty virtual machine. It is
 described in [Moving Vayun to Rust](rust-migration.md#isolated-native-windows-development-package).

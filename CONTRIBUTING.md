@@ -149,10 +149,11 @@ request. The guides are in English only.
 | Private mode: which apps the agent may use | `bridge/openskydive_bridge/scope.py` |
 | Models and providers | `bridge/openskydive_bridge/providers.json`, `model_config.py` |
 | The agents | `jiuwen_agent.py` (default), `real_agent.py` (classic, `VAYUN_AGENT=classic`), `fake_agent.py` (`--demo` and tests) |
+| The Windows app's agent, desktop driver and voice, with its own copy of the rows above on asking, pausing and Private mode | `src-tauri/src/native_agent/`, `src-tauri/src/desktop_driver/`, `src-tauri/src/native_voice/` |
 | The MCP server and command line | `src-tauri/src/mcp_native/`, `src-tauri/src/mcp_mode.rs` |
 | Keys kept out of text and logs | `bridge/openskydive_bridge/redact.py` |
 | The contract every part tests against | `protocol/fixtures.jsonl` |
-| Installers | `scripts/build-dmg.sh`, `scripts/build-exe.ps1`, `scripts/build-linux.sh`, `scripts/bundle-runtime.*` |
+| Installers | `scripts/build-dmg.sh`, `scripts/build-exe.ps1`, `scripts/build-linux.sh`, `scripts/bundle-runtime.sh` |
 | Logo and icons | `brand/`, then `scripts/export-icons.sh` |
 
 ## Rules
@@ -189,6 +190,8 @@ deleting, paying, buying, publishing.
    German *zahlen* and Russian *перевести*.
 3. Add cases to `bridge/tests/test_risky_elsewhere.py`: titles and labels that must ask, and harmless ones that
    must not.
+4. Do the same for the Windows app, which has its own lists: `src-tauri/src/native_agent/commitment.rs`, and
+   `commitment/label.rs` for the words in a button's label. Their tests are in the same files.
 
 [#41](https://github.com/jirawatp/Vayun/pull/41) added Russian this way. Say on
 [#83](https://github.com/jirawatp/Vayun/issues/83) which language you are taking.
