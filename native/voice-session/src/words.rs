@@ -1,5 +1,5 @@
 //! The local rules on words, from `vayun-speech`, each with the answer that keeps the person in control when it cannot
-//! be had (`bridge/windows/voice_decide.py`, `voice_numbers.py`).
+//! be had (`voice_decide.py` and `voice_numbers.py` of the bridge).
 //!
 //! The rules read text as compared (NFKC, case folded). A text past the bound, or one that cannot be folded, has no
 //! answer: it may be a hold, may be the app's echo, may differ in a number, and never starts, resumes or allows anything.
