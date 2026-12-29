@@ -972,13 +972,7 @@ impl Desktop {
     }
 
     /// What the running apps are called, from the driver that this task keeps. `soon`: the task is about to start.
-    fn names(
-        &mut self,
-        side: Side,
-        soon: bool,
-        budget: Duration,
-        cancelled: &Arc<AtomicBool>,
-    ) -> Result<Vec<String>> {
+    fn names(&mut self, side: Side, soon: bool, budget: Duration, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
         if self.shared.is_some() {
             return Err(super::private_drive::REFUSAL);
         }

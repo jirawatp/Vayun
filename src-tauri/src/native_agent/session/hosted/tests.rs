@@ -524,8 +524,7 @@ fn a_name_that_comes_late_does_not_turn_the_request_to_another_app() {
         };
         let command = json!({"dir":"command","type":"answer","task":"t","id":asked(&events)["id"],"allow":true});
         let cancelled = token();
-        input_monitor::Monitor::new(&e.invocation)
-            .accept(&mut e, crate::native_agent::Message { command, cancelled });
+        input_monitor::Monitor::new(&e.invocation).accept(&mut e, crate::native_agent::Message { command, cancelled });
         let last = events.take().pop().unwrap();
         let question = last["question"].as_str().unwrap();
         assert!(question.starts_with("Capture Notes Pro for this step?"), "{question}");
