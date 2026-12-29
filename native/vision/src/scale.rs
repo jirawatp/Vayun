@@ -361,6 +361,51 @@ mod tests {
     }
 
     #[test]
+    fn the_same_bytes_as_the_plain_filter_over_sizes_by_chance() {
+        let mut state = 0x2545_f491_u32;
+        let mut side = |limit: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            ((state >> 8) % limit + 1) as usize
+        };
+        // One row or column as long as the largest texture of a graphics card.
+        let mut sizes = vec![
+            ([16_384, 1], [1_280, 1]),
+            ([1, 16_384], [1, 1_279]),
+            ([16_384, 2], [1, 1]),
+            ([2, 16_384], [1, 1]),
+            ([1, 1], [2_000, 1]),
+            ([16_383, 1], [16_384, 2]),
+        ];
+        sizes.extend((0..600).map(|_| ([side(70), side(70)], [side(70), side(70)])));
+        for (from, to) in sizes {
+            let pixels = noise(from[0] * from[1]);
+            let expected = plain(&pixels, from, to);
+            let rows: Vec<_> = pixels
+                .chunks(from[0])
+                .map(|row| row.as_flattened().to_vec())
+                .collect();
+            assert!(
+                scaled(&rows, from, to, Order::Rgb) == expected,
+                "{from:?} {to:?}"
+            );
+            let rows: Vec<_> = pixels
+                .chunks(from[0])
+                .map(|row| {
+                    row.iter()
+                        .flat_map(|[r, g, b]| [*b, *g, *r, r ^ g])
+                        .collect()
+                })
+                .collect();
+            assert!(
+                scaled(&rows, from, to, Order::Bgra) == expected,
+                "{from:?} {to:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_a_few_rows_of_a_large_picture_are_kept() {
         // Three times smaller: six rows and the two at the ends.
         for (from, to) in [([3840, 2160], [1280, 720]), ([1000, 3000], [900, 1000])] {
