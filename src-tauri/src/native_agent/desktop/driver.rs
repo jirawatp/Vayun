@@ -25,9 +25,9 @@ use std::{
 mod background;
 mod directed;
 mod elements;
-#[cfg(all(test, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(super) mod joined;
-#[cfg(feature = "native-runtime")]
+#[cfg(windows)]
 mod screen;
 pub(super) use directed::{Directed, Pin};
 
@@ -107,7 +107,7 @@ fn request_budget(start: Instant, max_ms: u64, until: Option<Instant>) -> Result
 
 enum WriteGuard {
     Foreground(Box<Guard>),
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     Over(super::win32::OverGuard),
     Directed(directed::Submission),
     Control(directed::control::Submission),
@@ -215,7 +215,7 @@ impl Access {
 /// needs it cannot be turned on there.
 fn greeting(input: bool, door: Door) -> Value {
     let mut params = json!({"globalInputAllowed": input});
-    if cfg!(feature = "native-runtime") && door.closed() {
+    if cfg!(windows) && door.closed() {
         params["pixelsOnly"] = true.into();
     }
     params
@@ -224,7 +224,7 @@ fn greeting(input: bool, door: Door) -> Value {
 /// A driver that was started for pixels only has to say that it is, and must
 /// not offer the controls of a window at all.
 fn keeps(hello: &Value, door: Door) -> bool {
-    match cfg!(feature = "native-runtime") && door.closed() {
+    match cfg!(windows) && door.closed() {
         true => hello["pixelsOnly"] == true && !elements::offered(hello) && directed::contract(hello).is_none(),
         false => hello.get("pixelsOnly").is_none(),
     }
@@ -340,7 +340,7 @@ fn native_foreground_rows(directory: &Value, catalogue: &Value, title: &str) -> 
 #[derive(Clone, Copy)]
 enum ReadName {
     Display,
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     PinnedProcess,
 }
 
@@ -348,7 +348,7 @@ impl ReadName {
     fn accepts(self, directory: &Value, requested: Option<&str>, _process: &str) -> bool {
         match self {
             Self::Display => super::protocol::private_directory(directory, requested),
-            #[cfg(feature = "native-runtime")]
+            #[cfg(windows)]
             Self::PinnedProcess => {
                 requested == Some(_process) && super::protocol::current_directory(directory, _process)
             }
@@ -393,7 +393,7 @@ fn write_loop(
             if let Some(guard) = packet.guard {
                 match guard {
                     WriteGuard::Foreground(g) => g.check(),
-                    #[cfg(feature = "native-runtime")]
+                    #[cfg(windows)]
                     WriteGuard::Over(g) => g.check(),
                     WriteGuard::Directed(g) => g.check(),
                     WriteGuard::Control(g) => g.check(),
@@ -469,9 +469,9 @@ fn read_loop(output: impl Read, replies: SyncSender<Result<Incoming>>, picker: b
 
 fn driver_command(exe: &Path, dir: &Path) -> Command {
     // The same program, but only its driver mode.
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     let modes = [crate::desktop_driver::DRIVER];
-    #[cfg(not(feature = "native-runtime"))]
+    #[cfg(not(windows))]
     let modes: [&str; 0] = [];
     helper_command(exe, dir, &modes)
 }
@@ -493,7 +493,7 @@ pub(super) fn helper_command(exe: &Path, dir: &Path, arguments: &[impl AsRef<std
     // Keep the real pointer and Vayun task UI visible. Never exempt any
     // overlay from the foreground validator, including our own driver. The
     // Rust driver draws none and reads no setting.
-    #[cfg(not(feature = "native-runtime"))]
+    #[cfg(not(windows))]
     command.env("COMPUTER_USE_POINTER", "0");
     for key in [
         "SystemRoot",
@@ -528,30 +528,30 @@ impl Driver {
     }
 
     /// For tests that also read the controls of a window.
-    #[cfg(all(test, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     pub(super) fn start(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
         Self::start_behind(exe, cancelled, Door::Open)
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn start_locator(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
         Self::connect_until(exe, cancelled, Access::LocatorClick, None)
     }
 
     /// Puts another process of ours under the driver's own lifetime. It ends
     /// with the driver, and at the latest with the app.
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn adopt(&self, child: &mut Child) -> Result<()> {
         let job = self.job.as_ref().ok_or(UNAVAILABLE)?;
         crate::bridge_job::join_or_stop(job, child).map_err(|_| UNAVAILABLE)
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn start_watch(exe: &Path, cancelled: &Arc<AtomicBool>) -> Result<Self> {
         Self::connect_until(exe, cancelled, Access::Watch, None)
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn locator_sample(
         &mut self,
         window: &Foreground,
@@ -581,7 +581,7 @@ impl Driver {
 
     // Keep the connection local to this call. There is exactly one pull,
     // no stream or input lease, and no retry via a normal foreground driver.
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn locator_frame(
         exe: &Path,
         window: &Foreground,
@@ -591,7 +591,7 @@ impl Driver {
         Self::read_frame(exe, window, app, ReadName::Display, cancelled)
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn current_frame(
         exe: &Path,
         window: &Foreground,
@@ -604,7 +604,7 @@ impl Driver {
         Self::read_frame(exe, window, app, ReadName::PinnedProcess, cancelled)
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     fn read_frame(
         exe: &Path,
         window: &Foreground,
@@ -649,7 +649,7 @@ impl Driver {
         if !exe.is_absolute() || !exe.is_file() {
             return Err("The Windows driver program is missing.");
         }
-        #[cfg(not(feature = "native-runtime"))]
+        #[cfg(not(windows))]
         if !dir.join("computer-use-capture.exe").is_file() {
             return Err("The packaged Windows driver or its window capture helper is missing.");
         }
@@ -843,9 +843,9 @@ impl Driver {
             return Err(INVALID);
         }
         // Only the window named in a question about the whole screen.
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         let over = self.access == Access::Foreground && matches!(guard, Some(WriteGuard::Over(_)));
-        #[cfg(not(feature = "native-runtime"))]
+        #[cfg(not(windows))]
         let over = false;
         if !matches!(
             (self.access, &guard),
@@ -1074,7 +1074,7 @@ impl Driver {
         name: ReadName,
         cancel: &Arc<AtomicBool>,
     ) -> Result<Value> {
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         if matches!(name, ReadName::PinnedProcess)
             && (self.access != Access::ForegroundRead || app != Some(window.app.as_str()))
         {
@@ -1173,7 +1173,7 @@ impl Driver {
         Image::unpack(pixels, target)
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn click_once(
         mut self,
         intent: Value,
@@ -1187,7 +1187,7 @@ impl Driver {
         self.single_click(intent, guard, cancel, deadline)
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     pub(super) fn watch_click(
         &mut self,
         intent: Value,
@@ -1206,7 +1206,7 @@ impl Driver {
         result
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     fn single_click(&mut self, intent: Value, guard: Guard, cancel: &Arc<AtomicBool>, deadline: Instant) -> Result<()> {
         if !self.access.locator()
             || self.scope.is_some()
@@ -1439,7 +1439,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     #[test]
     fn only_a_pinned_current_window_can_use_the_exact_process_in_place_of_its_shell_label() {
         let directory = json!({"platform":"windows","session":"s","kind":"applications",
@@ -1497,7 +1497,7 @@ mod tests {
     fn the_drivers_extra_cursor_cannot_cover_the_observed_window() {
         let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
         let setting = cmd.get_envs().find(|(key, _)| *key == "COMPUTER_USE_POINTER");
-        let wanted = (!cfg!(feature = "native-runtime")).then_some(std::ffi::OsStr::new("0"));
+        let wanted = (!cfg!(windows)).then_some(std::ffi::OsStr::new("0"));
         assert_eq!(setting.and_then(|(_, v)| v), wanted);
     }
 
@@ -1505,7 +1505,7 @@ mod tests {
     fn only_the_rust_driver_needs_an_argument_and_neither_inherits_the_environment() {
         let cmd = driver_command(Path::new("driver.exe"), Path::new("."));
         let arguments: Vec<_> = cmd.get_args().collect();
-        if cfg!(feature = "native-runtime") {
+        if cfg!(windows) {
             assert_eq!(arguments, ["--desktop-driver"]);
         } else {
             assert!(arguments.is_empty());

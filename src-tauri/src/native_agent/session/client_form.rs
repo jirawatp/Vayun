@@ -43,7 +43,7 @@ impl<F: Fn(String)> Engine<F> {
                 Approval::Operation(op) => {
                     wordless(&op.data) && names_no_new_app(task, &op.data) && !self.local_guide(task)
                 }
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 Approval::Locator(_) | Approval::Current(_) | Approval::Policy { .. } => false,
             }
     }
@@ -91,5 +91,5 @@ fn wordless(data: &Value) -> bool {
         )
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests;

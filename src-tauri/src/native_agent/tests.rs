@@ -6,9 +6,9 @@ type Events = Arc<Mutex<Vec<Value>>>;
 
 #[cfg(windows)]
 mod dry;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod pause_off;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod voice_start;
 
 #[cfg(windows)]

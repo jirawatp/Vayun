@@ -67,7 +67,7 @@ impl Invocation {
 
     /// The packaged Windows helper can inspect the remaining interpreter
     /// dependencies only. It never receives provider settings or --ping.
-    #[cfg(all(any(test, windows), not(all(windows, feature = "native-runtime"))))]
+    #[cfg(all(test, not(windows)))]
     pub(crate) fn runtime_probe(bridge_dir: &Path, local_only: bool) -> Self {
         Self::python_module(
             bridge_dir,

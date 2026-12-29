@@ -7,7 +7,7 @@ mod cautions;
 mod client_form;
 pub(super) mod cloud_bar;
 mod controls;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod current;
 mod demo_drive;
 mod dry;
@@ -17,25 +17,20 @@ mod hold;
 mod hosted;
 mod label;
 mod lists;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod locator;
 mod mode;
 mod pictures;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod policy_read;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_drive_tests;
-#[cfg(all(
-    test,
-    windows,
-    feature = "native-runtime",
-    any(feature = "qa-agent", not(feature = "qa-shell"))
-))]
+#[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod private_plain_tests;
 mod reach;
 mod recall;
 mod review;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod screen;
 #[cfg(all(test, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod scrubbed;
@@ -131,7 +126,7 @@ const EXPIRED: &str = "The observation expired. Read the foreground window again
 const INVALID: &str = "Unsupported native action. No input was sent.";
 const LONG: &str =
     "This text is too long to show in full in one question. Send it in shorter parts. No input was sent.";
-const RESTRICTED: &str = if cfg!(all(windows, feature = "native-runtime")) {
+const RESTRICTED: &str = if cfg!(windows) {
     "This task or setting is unavailable in the native Windows build. No action was sent."
 } else {
     "This mode requires the standard agent. No action was sent."
@@ -152,11 +147,11 @@ struct Operation {
 }
 
 enum Approval {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Locator(locator::Stage),
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Current(Option<Box<super::desktop::FirstWindow>>),
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Policy {
         read: bool,
     },
@@ -172,7 +167,7 @@ struct Prompt {
 }
 
 enum Route {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Locator(Option<Instant>),
     Drive,
     DemoDrive(Box<demo_drive::Demo>),
@@ -184,7 +179,7 @@ enum Route {
     PlannerConsent(String, Option<Box<Recap>>),
     Model(Box<Planner>),
     /// `Reads` has the conversation of a task under `VAYUN_TASK_POLICY`.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Policy,
 }
 
@@ -263,11 +258,11 @@ impl Task {
     }
 
     fn locating(&self) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         {
             matches!(self.route, Route::Locator(_))
         }
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         {
             false
         }
@@ -290,7 +285,7 @@ impl Task {
     }
 
     fn planning(&self) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if matches!(self.route, Route::Policy) {
             return true;
         }
@@ -304,7 +299,7 @@ fn field<'a>(command: &'a Value, key: &str, max: usize) -> Option<&'a str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control))
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn valid_recap(command: &Value) -> bool {
     follow_up::fields(command).is_some()
 }
@@ -330,23 +325,23 @@ pub(super) fn interrupted(cancelled: &AtomicBool) -> bool {
 }
 
 pub(super) struct Engine<F> {
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     current_fixture: Option<current::Fixture>,
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     locator_fixture: Option<locator::Fixture>,
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     position_fixture: Option<locator::PositionFixture>,
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     tool_fixture: Option<locator::ToolFixture>,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) planner_locator: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) locator_click: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) locator_watch: bool,
     #[cfg(test)]
     pub(super) dry_response: Option<fn(&Value) -> Vec<u8>>,
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     pub(super) scripted: Option<super::planner::scripted::Scripted>,
     // Only the worker of the app has someone to ask about Esc and the bar.
     pub(super) aside: Option<super::aside::Aside>,
@@ -356,7 +351,7 @@ pub(super) struct Engine<F> {
     eyes: Option<walk::Eyes>,
     pub(super) captures: Option<super::CaptureSource>,
     // Only a Core-admitted local bar worker can revalidate saved notes.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     policy: Option<Box<policy_read::Reads>>,
     pub(super) local_bar: Option<super::NotePolicy>,
     pub(super) dry_handoff: bool,
@@ -378,7 +373,7 @@ pub(super) struct Engine<F> {
     invocation: Invocation,
     cloud: Option<&'static str>,
     pub(super) key_available: fn(&str) -> bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     running_apps: fn(&std::path::Path, &Arc<AtomicBool>) -> Result<Vec<String>, &'static str>,
     fake: bool,
     ui_demo_confirm_all: Option<bool>,
@@ -387,7 +382,7 @@ pub(super) struct Engine<F> {
     follow_mode: bool,
     // That mode was Background mode. A follow-up does not say it itself.
     follow_apart: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     completed: Option<cloud_bar::Completion>,
     // A private Drive keeps its original one-app selection for its
     // entire lifetime. 'private' is a separate hard revocation latch.
@@ -429,23 +424,23 @@ impl<F: Fn(String)> Engine<F> {
         let ui_demo_confirm_all = (fake && invocation.args.iter().any(|v| v == "--ui-demo"))
             .then(|| invocation.args.iter().any(|v| v == "--confirm-all"));
         Self {
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             current_fixture: None,
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             locator_fixture: None,
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             position_fixture: None,
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             tool_fixture: None,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             planner_locator: false,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             locator_click: false,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             locator_watch: false,
             #[cfg(test)]
             dry_response: None,
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             scripted: None,
             aside: None,
             #[cfg(test)]
@@ -453,7 +448,7 @@ impl<F: Fn(String)> Engine<F> {
             #[cfg(test)]
             eyes: None,
             captures: None,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             policy: super::policy_worker::from_environment(&invocation)
                 .ok()
                 .map(policy_read::Reads::new),
@@ -470,7 +465,7 @@ impl<F: Fn(String)> Engine<F> {
             takeover: Default::default(),
             cloud: super::planner::cloud_provider(&invocation),
             key_available: super::planner::cloud_ready,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             running_apps: super::desktop::apps_at_start,
             demo_policy: demo_drive::Policy::new(&invocation),
             // No test writes to the folder of whoever runs it.
@@ -480,7 +475,7 @@ impl<F: Fn(String)> Engine<F> {
             ui_demo_confirm_all,
             follow_mode: false,
             follow_apart: false,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             completed: None,
             scoped_drive,
             background_read,
@@ -565,7 +560,7 @@ impl<F: Fn(String)> Engine<F> {
         if self.hosted_guide(task) {
             return true;
         }
-        cfg!(all(windows, feature = "native-drive"))
+        cfg!(windows)
             && task.mode == "guide"
             && std::env::var_os("VAYUN_LOCAL_PREVIEW").is_none()
             && task.planning()
@@ -714,7 +709,7 @@ impl<F: Fn(String)> Engine<F> {
         Ok(selected.map(Box::new))
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn local_visual_bar(&self) -> bool {
         self.local_bar.is_some()
             && self.invocation.args.get(1).is_some_and(|s| s == "--local-visual")
@@ -732,7 +727,7 @@ impl<F: Fn(String)> Engine<F> {
             && self.policy.is_none()
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn initial_visual_task(&self, task: &Task) -> bool {
         self.local_visual_bar()
             && task.mode == "act"
@@ -745,11 +740,11 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     fn consent(&mut self, task: &mut Task) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if matches!(task.route, Route::Policy) {
             return self.policy_question(task);
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.current_request(task) {
             return self.confirmation(
                 task,
@@ -983,7 +978,7 @@ impl<F: Fn(String)> Engine<F> {
 
     fn clear(&mut self, task: &mut Task, outcome: &str, note: &str) {
         self.controls.drop_question();
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Some(reads) = &mut self.policy {
             reads.rest();
         }
@@ -1050,9 +1045,9 @@ impl<F: Fn(String)> Engine<F> {
             return false;
         }
         // A presentation hint for the bar. The random id is still single-use.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let current = matches!(kind, Approval::Current(_) | Approval::Locator(_));
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let current = false;
         let sees = self.model_sees(task);
         let prefix = if current
@@ -1124,7 +1119,7 @@ impl<F: Fn(String)> Engine<F> {
                 fields["allow"] = json!(button);
             }
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Approval::Locator(stage) = &prompt.kind {
             stage.show(&mut fields);
         }
@@ -1151,11 +1146,11 @@ impl<F: Fn(String)> Engine<F> {
         if self.text_handoff && self.revoke_text_command(&msg) {
             return;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.completed.is_some() && !self.awaiting_hosted_follow_up(&msg) {
             self.completed = None;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.task.as_ref().is_some_and(Task::locating) {
             self.locator_command(&msg, cancelled);
             return;
@@ -1254,7 +1249,7 @@ impl<F: Fn(String)> Engine<F> {
             self.task = Some(task);
             return;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.by_policy() {
             let keep = self.policy_command(&mut task, &msg, cancelled);
             if keep {
@@ -1274,7 +1269,7 @@ impl<F: Fn(String)> Engine<F> {
             self.task = Some(task);
             return;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if kind == "follow_up" && super::locator::marked(&msg) {
             if msg["steer"] == true {
                 self.steered(&task, &msg["text"], false);
@@ -1398,11 +1393,11 @@ impl<F: Fn(String)> Engine<F> {
                                 } else if self.bar_plans(&task) {
                                     planner.enable_bar_plans();
                                 }
-                                #[cfg(all(windows, feature = "native-runtime"))]
+                                #[cfg(windows)]
                                 if self.searches_first(&task) {
                                     planner.offer_lookup();
                                 }
-                                #[cfg(all(windows, feature = "native-runtime"))]
+                                #[cfg(windows)]
                                 planner.offer_tools(self.offered_tools(&task));
                                 if !self.dry_plan() {
                                     planner.set_notes(task.notes.take());
@@ -1416,11 +1411,11 @@ impl<F: Fn(String)> Engine<F> {
                             }
                         }
                     }
-                    #[cfg(all(windows, feature = "native-runtime"))]
+                    #[cfg(windows)]
                     Approval::Current(pin) if allow => {
                         self.current_approved(&mut task, &msg, pin, prompt.issued, cancelled)
                     }
-                    #[cfg(all(windows, feature = "native-runtime"))]
+                    #[cfg(windows)]
                     Approval::Locator(locator::Stage::Tool(step)) if allow => {
                         self.tool_step(&mut task, *step, prompt.issued, cancelled)
                     }
@@ -1487,7 +1482,7 @@ impl<F: Fn(String)> Engine<F> {
             return;
         }
         // Check the original envelope before any optional fields are removed.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.locator_click || self.locator_watch || super::locator::marked(&message) {
             self.begin_locator(&message, cancelled);
             return;
@@ -1552,7 +1547,7 @@ impl<F: Fn(String)> Engine<F> {
         };
         let mut task = Task::new(id, mode, route, notes.unwrap_or_default());
         task.apart = apart;
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.by_policy() {
             task.route = Route::Policy;
             let refused = kept.or((!language_ok).then_some(RESTRICTED));
@@ -1641,7 +1636,7 @@ impl<F: Fn(String)> Engine<F> {
             self.end(&mut task, reason);
             return;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.background_planner()
             && self.cloud.is_some()
             && !self.gives_lists()
@@ -1817,7 +1812,7 @@ impl<F: Fn(String)> Engine<F> {
             // Not sent, so not counted. The control that cut it comes next.
             return true;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if matches!(task.route, Route::Policy) {
             return self.policy_turn(task, cancelled);
         }
@@ -1848,7 +1843,7 @@ impl<F: Fn(String)> Engine<F> {
             planner.set_notes(task.notes.clone());
         }
         planner.revalidate_notes(self.local_bar.as_ref());
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if feedback.is_none() && image.is_none() && planner.may_look_first() {
             // The names are compared with the request here and dropped. Without them the model proposes its read.
             if let Ok(running) = (self.running_apps)(&self.invocation.cwd, cancelled) {
@@ -1865,7 +1860,7 @@ impl<F: Fn(String)> Engine<F> {
                 return self.planned(task, next, cancelled);
             }
             assert!((feedback.is_none() || self.dry_plan()) && image.is_none());
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             if self.planner_locator && !self.dry_plan() {
                 let next = planner.lookup_fixture(fixture, cancelled);
                 return self.planned(task, next, cancelled);
@@ -1880,7 +1875,7 @@ impl<F: Fn(String)> Engine<F> {
         {
             self.controls.show(image.for_voice());
         }
-        #[cfg(all(test, windows, feature = "native-runtime"))]
+        #[cfg(all(test, windows))]
         if let Some(model) = &mut self.scripted {
             let next = planner.next_scripted(feedback, image, model, cancelled);
             return self.planned(task, next, cancelled);
@@ -1930,11 +1925,11 @@ impl<F: Fn(String)> Engine<F> {
             self.read_changes(task);
         }
         match next {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Ok(Turn::Locate(query)) => self.propose_lookup(task, query, false),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Ok(Turn::LocateForPlan(query)) => self.propose_lookup(task, query, true),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Ok(Turn::Tool(tool)) => self.begin_tool(task, tool, cancelled),
             Ok(Turn::Batch(_) | Turn::Titled(..) | Turn::Garbled) => self.refuse(task, None, INVALID),
             Ok(Turn::Waiting) => {
@@ -2309,12 +2304,12 @@ impl<F: Fn(String)> Engine<F> {
             };
             return self.execute(task, op, cancelled);
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let screen = match self.screen_question(task, step, &data) {
             Some(Err(reason)) => return self.not_sent(task, id.as_deref(), reason, cancelled),
             question => question.and_then(Result::ok),
         };
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let screen: Option<String> = None;
         let title = match forward {
             Some(title) => self.scrubber.text(&words::beside(title, words.as_deref())),
@@ -2839,7 +2834,7 @@ mod preview_tests {
         json!({"dir":"command", "type":"start","task":"t","text":"check","mode":mode})
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn a_step_of_a_guide_needs_an_approved_look_and_is_only_shown() {
         for scenario in ["valid", "no look", "remote", "paused", "cut", "question"] {

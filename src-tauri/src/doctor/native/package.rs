@@ -1,16 +1,16 @@
 //! Inspect only known relative paths. Manifest entries are data, never
 //! filenames to open. This checks package consistency, not authenticity.
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 use super::super::packaged::{FILES, PACKAGES};
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod windows;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) use self::windows::inspect as native_files;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use self::windows::speech_installed;
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 use crate::native_agent::WINDOWS_DRIVER_BUILD;
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 use ring::digest::{digest, Context, SHA256};
 use serde_json::Value;
 use std::fs::{self, File};
@@ -18,25 +18,25 @@ use std::io::Read;
 use std::path::Path;
 
 const BAD_RUNTIME: &str = "Missing or unreadable packaged agent files.";
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 const BAD_DRIVER: &str = "The Windows driver package is incomplete or does not match its manifest.";
 const BAD_CATALOG: &str = "The packaged provider catalogue does not match this release.";
 const PROVIDERS: &[u8] = include_bytes!("../../../../bridge/openskydive_bridge/providers.json");
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 const DRIVER: &[&str] = &[
     "computer-use-driver.exe",
     "computer-use-capture.exe",
     "computer-use-child-session.exe",
     "Interop.NativeUIA.dll",
 ];
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 const SITE: &str = "runtime/Lib/site-packages";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const ASSET_LIMIT: u64 = 32 * 1024 * 1024;
 
 // Entry points exercised by the doctor and bundle checks. The regular
 // doctor additionally resolves imports, symbols and platform dependencies.
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 const BRIDGE: &[&str] = &[
     "openskydive_bridge/__main__.py",
     "openskydive_bridge/jiuwen_agent.py",
@@ -54,7 +54,7 @@ const BRIDGE: &[&str] = &[
     "openskydive_bridge/same_control.py",
     "openskydive_bridge/vayun_vision.dll",
 ];
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 const EXTRA: &[&str] = &[
     "openjiuwen/core/context_engine/schema/config.py",
     "openjiuwen/core/single_agent/__init__.py",
@@ -68,7 +68,7 @@ const EXTRA: &[&str] = &[
     "win32/lib/pywintypes.py",
     "certifi/__init__.py",
 ];
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 const VOICE_PACKAGES: &[&str] = &["numpy/__init__.py", "websockets/__init__.py"];
 
 fn metadata(path: &Path) -> Option<Vec<u8>> {
@@ -84,7 +84,7 @@ fn metadata(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= METADATA_LIMIT as usize).then_some(bytes)
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 fn sha256(hash: ring::digest::Digest) -> String {
     use std::fmt::Write;
     let mut hex = String::with_capacity(64);
@@ -94,7 +94,7 @@ fn sha256(hash: ring::digest::Digest) -> String {
     hex
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 fn asset_hash(path: &Path) -> Option<String> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || !(1..=ASSET_LIMIT).contains(&metadata.len()) {
@@ -124,7 +124,7 @@ fn linked(meta: &fs::Metadata) -> bool {
     meta.is_symlink()
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 // Only one named subdirectory can continue the chain. Return whether it
 // exists, rejecting unexpected files (including backend-status.json),
 // junctions and links before descending or opening any of the assets.
@@ -155,7 +155,7 @@ fn folder(path: &Path, files: &[&str], child: Option<&str>) -> Option<bool> {
     (count == files.len()).then_some(found)
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 // Upgrades remove just the old files. Empty prefixes of the former wheel
 // hierarchy may remain, but no second backend can coexist with this one.
 fn layout(root: &Path, chain: &str, retired: bool) -> Option<()> {
@@ -181,17 +181,17 @@ fn layout(root: &Path, chain: &str, retired: bool) -> Option<()> {
     Some(())
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::doctor) enum DriverCheck {
     // Settings answers only a model availability question. Check the
     // manifest pair without reading every executable on a status refresh.
-    #[cfg(any(test, not(feature = "native-runtime")))]
+    #[cfg(any(test, not(windows)))]
     Manifest,
     Contents,
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 pub(in crate::doctor) fn driver(dir: &Path, check: DriverCheck) -> Option<()> {
     if !dir.is_absolute() {
         return None;
@@ -201,7 +201,7 @@ pub(in crate::doctor) fn driver(dir: &Path, check: DriverCheck) -> Option<()> {
     standalone(dir, check)
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 pub(super) fn standalone(dir: &Path, check: DriverCheck) -> Option<()> {
     if !dir.is_absolute() {
         return None;
@@ -238,7 +238,7 @@ pub(super) fn standalone(dir: &Path, check: DriverCheck) -> Option<()> {
     Some(())
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 fn present(root: &Path, files: &[&str]) -> bool {
     files.iter().all(|name| {
         fs::symlink_metadata(root.join(name))
@@ -246,7 +246,7 @@ fn present(root: &Path, files: &[&str]) -> bool {
     })
 }
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 pub(super) fn inspect(dir: &Path) -> Result<(), &'static str> {
     bridge(dir)?;
     let site = dir.join(SITE);
@@ -259,7 +259,7 @@ pub(super) fn inspect(dir: &Path) -> Result<(), &'static str> {
 
 // Import discovery skips __main__ and cannot catch a well-formed but
 // mismatched provider list. Compare it to the list used for native pings.
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 pub(super) fn bridge(dir: &Path) -> Result<(), &'static str> {
     if !dir.is_absolute() || !present(dir, FILES) || !present(dir, BRIDGE) {
         return Err(BAD_RUNTIME);
@@ -432,7 +432,7 @@ pub(in crate::doctor) mod tests {
         assert!(verify_driver(dir));
         put(&old.join("backend.json"), b"{}");
         assert_eq!(driver(dir, DriverCheck::Contents), None);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         assert!(!verify_driver(dir));
     }
 

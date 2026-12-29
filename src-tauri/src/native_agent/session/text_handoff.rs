@@ -125,10 +125,5 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(
-    test,
-    windows,
-    feature = "native-drive",
-    any(feature = "qa-agent", not(feature = "qa-shell"))
-))]
+#[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;

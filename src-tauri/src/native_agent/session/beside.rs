@@ -53,17 +53,17 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn number_planner(&self, planner: &mut Planner) {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.numbered() {
             planner.enable_numbers();
         }
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let _ = planner;
     }
 
     /// The controls of the picture that was just taken go to the planner, without any secret in them.
     pub(super) fn keep_numbers(&self, task: &mut Task) {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Route::Model(planner) = &mut task.route {
             let list = self.desktop.as_ref().filter(|_| self.numbered());
             let list = list.and_then(Desktop::numbered_controls);
@@ -71,7 +71,7 @@ impl<F: Fn(String)> Engine<F> {
                 planner.show_list(list.scrubbed(|text| self.scrubber.text(text)));
             }
         }
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let _ = task;
     }
 }

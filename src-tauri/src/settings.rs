@@ -202,7 +202,7 @@ pub struct LookChange {
 
 /// Only the workers and the driver in this program can keep to pixels. The Python bridge and the driver in C# read the
 /// controls of a window.
-pub const KEEPS_TO_PIXELS: bool = cfg!(all(windows, feature = "native-runtime"));
+pub const KEEPS_TO_PIXELS: bool = cfg!(windows);
 
 impl Default for Settings {
     fn default() -> Self {

@@ -24,7 +24,7 @@ pub(super) enum Evidence {
     Caption,
     List,
     /// With the sentence on how this model counts points.
-    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+    #[cfg_attr(not(windows), allow(dead_code))]
     Picture(&'static str),
 }
 

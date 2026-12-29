@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 type Events = RefCell<Vec<Value>>;
 
-const FINAL: bool = cfg!(all(windows, feature = "native-runtime"));
+const FINAL: bool = cfg!(windows);
 
 fn launch(marker: &str, mode: Mode, model: &str, address: Option<&str>) -> Invocation {
     let mut env: Vec<(String, String)> = ModelRef::parse(model).unwrap().env().into();
@@ -294,7 +294,7 @@ fn a_dry_run_shows_its_plan_and_asks_before_its_one_look() {
     }
 }
 
-#[cfg(all(windows, feature = "native-drive"))]
+#[cfg(windows)]
 #[test]
 fn a_guide_asks_before_its_read_and_shows_a_step_only_after_one() {
     for (marker, mode) in workers().into_iter().filter(|(_, mode)| *mode == Mode::Guide) {
@@ -346,7 +346,7 @@ fn a_guide_asks_before_its_read_and_shows_a_step_only_after_one() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn approved_notes_name_their_number_and_recipient_and_are_checked_again_before_each_request() {
     for (mode, realtime) in [Mode::Act, Mode::Guide, Mode::Dry]
@@ -410,7 +410,7 @@ fn approved_notes_name_their_number_and_recipient_and_are_checked_again_before_e
 }
 
 /// Core sends notes for the app in front too, so the person must learn that a note is the reason.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn a_note_that_must_stay_here_is_named_as_the_reason_and_nothing_is_asked() {
     for (note, reason) in [
@@ -456,7 +456,7 @@ fn every_worker_that_uses_the_window_in_front_waits_for_the_overlay() {
 }
 
 /// The app the request names is read first, after the usual question about that read, and its list stays here.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn a_running_app_named_in_the_request_is_offered_for_a_read_after_the_model_consent() {
     fn running(_: &std::path::Path, _: &Arc<AtomicBool>) -> Result<Vec<String>, &'static str> {

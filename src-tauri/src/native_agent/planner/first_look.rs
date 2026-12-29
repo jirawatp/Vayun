@@ -3,11 +3,11 @@
 //! matcher looks up a window, title, alias or process.
 
 use super::super::private_drive;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 use {regex::Regex, std::sync::LazyLock};
 
 /// Every place where the request has the name as it is written, with no Latin letter or digit right next to it.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn places<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
     let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
     text.match_indices(name).filter_map(move |(at, _)| {
@@ -18,7 +18,7 @@ fn places<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = (&'a str, &'
 
 /// A Latin name that starts a sentence counts only when no lower-case word follows. "Numbers in column B look
 /// wrong" is about numbers. "Numbers: add a row" names the app.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn names(request: &str, name: &str) -> bool {
     static STARTS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?:^|[.!?。！？:：]\s*|\n\s*(?:[-*•]\s+)?)["“‘'(（「]?$"#).expect("the start of a sentence")
@@ -29,7 +29,7 @@ fn names(request: &str, name: &str) -> bool {
 }
 
 /// The starts of a name that end with a word: "Google" and "Google Chrome" for "Google Chrome for Testing".
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn beginnings(name: &str) -> Vec<&str> {
     static WORD: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+|[^\sA-Za-z0-9]+").expect("a run of letters"));
@@ -39,7 +39,7 @@ fn beginnings(name: &str) -> Vec<&str> {
 }
 
 /// The one running app that the request names, by the rules of first_look.py. The list stays on this PC.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn named<'a>(request: &str, running: &'a [String]) -> Option<&'a str> {
     let apps: Vec<&str> = running
         .iter()
@@ -198,7 +198,7 @@ pub(super) fn matches(goal: &str, selected_app: &str) -> bool {
 /// A direct request can propose asking for the foreground app name.
 /// Match the entire sentence. Never extract a command from quoted text,
 /// accept a second task or infer the target from a bare "this".
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(in crate::native_agent) fn current_window(goal: &str) -> bool {
     if goal.len() > 256 || !super::preview_goal(goal) || ambiguous(goal) {
         return false;
@@ -287,7 +287,7 @@ mod tests {
     use super::matches;
 
     // The same cases as bridge/tests/test_first_look.py.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn only_the_one_running_app_that_a_request_names_is_found() {
         let named = |apps: &[&str], request: &str| {
@@ -339,7 +339,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn direct_observation_can_propose_identifying_the_current_window() {
         for request in [
@@ -362,7 +362,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn other_targets_quotations_negations_and_transfers_are_not_current_window_requests() {
         for request in [

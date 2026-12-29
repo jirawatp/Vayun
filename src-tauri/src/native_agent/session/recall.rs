@@ -54,7 +54,7 @@ impl<F: Fn(String)> Engine<F> {
     /// Called with the summary as the overlay shows it, however the task ended.
     pub(super) fn remember(&mut self, task: &mut Task, summary: &str) {
         let summary = scrub::credentials(summary);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.cloud_bar() {
             self.completed = self.completed_turn(task, &summary);
         }
@@ -96,14 +96,14 @@ impl<F: Fn(String)> Engine<F> {
     /// A hosted worker takes over what another worker held on the same terms
     /// as its own last turn: this mode, then this request, and nothing between.
     pub(super) fn moved_here(&self, command: &Value, earlier: Option<&Earlier>) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         {
             earlier.is_some_and(|earlier| earlier.moved)
                 && self.follow_mode
                 && self.direct_hosted()
                 && self.awaiting_hosted_follow_up(command)
         }
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         {
             let _ = (command, earlier);
             false
@@ -112,11 +112,11 @@ impl<F: Fn(String)> Engine<F> {
 
     /// A hosted worker reads the whole command, not only the mode in it.
     pub(super) fn exact_mode(&self, command: &Value) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         {
             !self.cloud_bar() || self.awaiting_hosted_follow_up(command)
         }
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         {
             let _ = command;
             true
@@ -124,5 +124,5 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests;

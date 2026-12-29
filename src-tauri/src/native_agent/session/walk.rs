@@ -401,5 +401,5 @@ impl<F: Fn(String)> Engine<F> {
 }
 
 // Only the Windows build has a local guide.
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests;

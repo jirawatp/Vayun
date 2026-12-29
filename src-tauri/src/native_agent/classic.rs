@@ -43,12 +43,7 @@ pub(super) fn unpack(
     if !requested(launch) {
         return Ok(None);
     }
-    if cfg!(all(windows, feature = "native-runtime"))
-        && bar
-        && !remote_dry
-        && !captures
-        && launch.args.last().is_some_and(|v| v == FLAG)
-    {
+    if cfg!(windows) && bar && !remote_dry && !captures && launch.args.last().is_some_and(|v| v == FLAG) {
         let mut local = launch.clone();
         local.args.pop();
         if follow_up_model(&local).is_some() {
@@ -89,10 +84,7 @@ mod tests {
                 .env()
                 .into(),
         };
-        assert_eq!(
-            unpack(&launch, true, false, false).is_ok(),
-            cfg!(all(windows, feature = "native-runtime"))
-        );
+        assert_eq!(unpack(&launch, true, false, false).is_ok(), cfg!(windows));
         assert!(unpack(&launch, false, false, false).is_err());
         assert!(unpack(&launch, true, true, false).is_err());
         assert!(unpack(&launch, true, false, true).is_err());

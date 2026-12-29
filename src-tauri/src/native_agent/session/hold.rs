@@ -48,7 +48,7 @@ impl Task {
             _ => None,
         };
         match self.waiting.as_ref().or(deferred).map(|prompt| &prompt.kind) {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Some(Approval::Locator(stage)) => stage.untouched(),
             _ => false,
         }
@@ -88,7 +88,7 @@ impl Task {
     }
 
     /// A question asked for an earlier approval ends with that approval.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn keep_deadline(&mut self, issued: Instant) {
         let deferred = self.deferred.as_deref_mut().and_then(|deferred| match deferred {
             Deferred::Ask(prompt) => Some(prompt),
@@ -103,13 +103,13 @@ impl Task {
 impl Approval {
     pub(super) fn about(&self) -> QuestionKind {
         match self {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Self::Locator(stage) => stage.about(),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Self::Current(_) => QuestionKind::Read,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Self::Policy { read: true } => QuestionKind::Read,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Self::Policy { read: false } => QuestionKind::Share,
             Self::Model => QuestionKind::Share,
             Self::Operation(op) if matches!(op.data["kind"].as_str(), Some(READ | LIST)) => QuestionKind::Read,
@@ -353,7 +353,7 @@ impl<F: Fn(String)> Engine<F> {
 
     /// A search or a single look that asked nothing but its first questions can
     /// wait like any other task. `None` leaves the command to its own rules.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn once_waits(&mut self, task: &mut Task, msg: &Value, cancelled: &Arc<AtomicBool>) -> Option<bool> {
         let kind = msg["type"].as_str()?;
         if kind != "input_settings" && msg["task"] != task.id {
@@ -638,7 +638,7 @@ impl<F: Fn(String)> Engine<F> {
             Some(Deferred::Ask(prompt)) => {
                 let issued = prompt.issued;
                 let keep = self.ask(task, prompt.kind, prompt.question);
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 if keep && task.locating() {
                     task.keep_deadline(issued);
                 }

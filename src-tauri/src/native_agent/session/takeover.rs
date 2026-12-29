@@ -336,5 +336,5 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests;

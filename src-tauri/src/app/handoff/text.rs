@@ -15,9 +15,9 @@ pub(super) fn defer(settings: &Settings, fake: bool, visual_configured: bool) ->
     native_bar::default_mode(settings, mode, fake, false, visual_configured)
 }
 
-#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+#[cfg(any(test, not(windows)))]
 pub(super) fn default_handoff(var: impl Fn(&str) -> Option<OsString>) -> bool {
-    cfg!(all(windows, feature = "native-drive"))
+    cfg!(windows)
         && [
             "VAYUN_NATIVE_HANDOFF",
             "VAYUN_NATIVE_HANDOFF_VISUAL",
@@ -57,13 +57,13 @@ pub(super) fn handoff(
 }
 
 /// Keep such a worker to the app picked for Private mode, or give none.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn confine(mut launch: Invocation, app: &str) -> Option<Invocation> {
     launch.args.push(app.to_owned());
     native_agent::text_handoff_profile(&launch).then_some(launch)
 }
 
-#[cfg(all(test, windows, feature = "native-drive"))]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::model_ref::ModelRef;

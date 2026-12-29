@@ -479,18 +479,13 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(
-    test,
-    windows,
-    feature = "native-drive",
-    any(feature = "qa-agent", not(feature = "qa-shell"))
-))]
+#[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
 mod tests;
 
 /// The parts of a read that a client receives.
 pub(super) fn shared(read: &Value, door: Door) -> &'static str {
     // Only the driver in this program can list the controls of a window, and only where it may ask for them.
-    if cfg!(all(windows, feature = "native-runtime")) && !door.closed() && read.get("app").is_some() {
+    if cfg!(windows) && !door.closed() && read.get("app").is_some() {
         return match read["view"].as_str() {
             Some("tree") => {
                 "the names, states and text of its controls, or else text recognized locally from the window image,"

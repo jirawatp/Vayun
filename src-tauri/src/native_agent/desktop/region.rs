@@ -6,7 +6,7 @@
 
 // The standalone replay benchmark has no Cargo dependencies. Only 64-bit
 // Windows supports the adapter's aligned, read-only sequence loads.
-#[cfg(all(windows, feature = "native-drive", target_pointer_width = "64"))]
+#[cfg(all(windows, target_pointer_width = "64"))]
 #[path = "region/windows.rs"]
 pub(crate) mod windows;
 
@@ -255,7 +255,7 @@ mod tests {
     const PIXELS: usize = 49_152;
     const BYTES: usize = 18_564;
 
-    #[cfg(all(windows, feature = "native-drive", target_pointer_width = "64"))]
+    #[cfg(all(windows, target_pointer_width = "64"))]
     pub(super) fn windows_fixture() -> (Target, After, u64, Vec<u8>) {
         let mut fixture = Fixture::new();
         let target = Target {

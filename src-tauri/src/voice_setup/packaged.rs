@@ -1,10 +1,10 @@
 //! The Windows speech worker and this setup code share model paths and a
 //! cross-process cache lock. Status only reads metadata. The explicit Download
 //! command fetches missing files and never writes to a configured override.
-#[cfg(feature = "native-runtime")]
+#[cfg(windows)]
 pub(crate) mod cloud;
 mod download;
-#[cfg(feature = "native-runtime")]
+#[cfg(windows)]
 mod local;
 
 use super::{Models, Progress, NO_ANSWER};
@@ -22,7 +22,7 @@ const BROKEN_SPEECH: &str = "The installed speech runtime is incomplete. Reinsta
 // The package uses the Rust adapters and the two x64 DLLs pinned in
 // native/speech/src/loader.rs. The loader verifies their digests on use.
 // A status refresh only reads metadata. Release-built files vary in size.
-#[cfg(not(feature = "native-runtime"))]
+#[cfg(not(windows))]
 const SPEECH_FILES: &[&str] = &[
     "openskydive_bridge/local_words.py",
     "openskydive_bridge/speech_detect.py",
@@ -31,7 +31,7 @@ const SPEECH_FILES: &[&str] = &[
     "openskydive_bridge/vayun_speech.dll",
 ];
 
-#[cfg(not(feature = "native-runtime"))]
+#[cfg(not(windows))]
 fn speech_installed(dir: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
@@ -51,13 +51,13 @@ struct Layout {
 }
 
 impl Layout {
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     fn new(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
         let problem = (!crate::doctor::speech_installed(dir)).then(|| BROKEN_SPEECH.into());
         Self::paths(dir, var, problem)
     }
 
-    #[cfg(not(feature = "native-runtime"))]
+    #[cfg(not(windows))]
     fn new(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
         // Mirror backend::python. A broken checkout cannot borrow a working
         // bundle's packages or report a model download as sufficient.
@@ -123,9 +123,9 @@ impl Layout {
         // This also runs under the cache lock just before publication.
         let vad = self.overrides[1].clone().unwrap_or_else(|| self.folder().join(VAD));
         let model = self.overrides[0].clone().unwrap_or_else(|| self.folder().join(ASR));
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         let missing = [!local::transducer(&model), !local::nonempty(&vad)];
-        #[cfg(not(feature = "native-runtime"))]
+        #[cfg(not(windows))]
         let missing = [!model.join("tokens.txt").is_file(), !vad.is_file()];
         missing
     }
@@ -136,7 +136,7 @@ impl Layout {
             .find(|&i| self.overrides[i].is_some() && missing[i])
             .map(|i| format!("{} is set, but there is no speech model at its path.", VARIABLES[i]))
             .or_else(|| self.packages.clone());
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         let problem = problem.or_else(|| local::incomplete(&self.folder(), missing));
         Models {
             missing_bytes: u64::from(missing[0]) * ASR_BYTES + u64::from(missing[1]) * VAD_BYTES,
@@ -146,7 +146,7 @@ impl Layout {
 
     // Only the worker knows whether all candidate files can be pinned and
     // fit its limits. Preserve useful download and override diagnostics first.
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     fn session_status(&self, ready: impl FnOnce() -> bool) -> Models {
         let mut status = self.status();
         if status.problem.is_none() && status.missing_bytes == 0 && !ready() {
@@ -158,9 +158,9 @@ impl Layout {
 
 pub(super) fn inspect(dir: &Path, var: impl Fn(&str) -> Option<OsString>) -> Option<Models> {
     let layout = Layout::new(dir, var)?;
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     let status = layout.session_status(|| crate::native_voice::models_ready(dir));
-    #[cfg(not(feature = "native-runtime"))]
+    #[cfg(not(windows))]
     let status = layout.status();
     Some(status)
 }
@@ -170,7 +170,7 @@ pub(super) fn download(dir: &Path, progress: impl Fn(Progress)) -> Result<(), St
     download::run(&layout, progress)
 }
 
-#[cfg(all(test, not(feature = "native-runtime")))]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     use std::fs;

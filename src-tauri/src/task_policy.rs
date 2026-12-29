@@ -29,7 +29,7 @@ impl TryFrom<String> for ReadView {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 impl ReadView {
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -110,7 +110,7 @@ impl TaskPolicy {
 }
 
 // A bound policy or a prompt is never permission to capture.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 pub(crate) mod restricted {
     use super::*;
 

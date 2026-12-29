@@ -107,12 +107,7 @@ impl Duplex {
     }
 
     /// Every later request gets a device that hears and plays nothing.
-    #[cfg(all(
-        test,
-        windows,
-        feature = "native-runtime",
-        any(feature = "qa-agent", not(feature = "qa-shell"))
-    ))]
+    #[cfg(all(test, windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
     pub(crate) fn be_silent(&self) {
         let silent: Device = |_, _, _, stopped, _| {
             while !stopped.load(Ordering::Acquire) {

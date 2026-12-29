@@ -2,14 +2,14 @@
 //! from a field on a command. A follow-up must match this worker's last
 //! completed turn. The proof carries no prior permission or observation.
 use super::{Engine, Invocation, Value};
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 use crate::native_agent::conversation::STOPPED;
 use crate::native_agent::{self, hosted};
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) struct Completion([u8; 32]);
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 impl Completion {
     // Retain a single digest rather than a second copy of the conversation.
     // Lengths make boundaries unambiguous, even for multiline summaries.
@@ -122,7 +122,7 @@ impl<F: Fn(String)> Engine<F> {
             && (native_agent::overlay_start(command, mode) || (hosted && super::follow_up::fields(command).is_some()))
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn completed_turn(&self, task: &super::Task, summary: &str) -> Option<Completion> {
         let request = task.asked()?;
         let same = self
@@ -135,7 +135,7 @@ impl<F: Fn(String)> Engine<F> {
         Completion::new(&self.invocation, task, request, summary)
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn awaiting_hosted_follow_up(&self, msg: &Value) -> bool {
         // The only allowed sequence is the end -> set_mode(this worker's) -> follow_up.
         // Settings, a stop, another mode or an intervening command revoke it.
@@ -161,7 +161,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 
     pub(super) fn take_hosted_follow_up(&mut self, command: &Value) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         {
             self.completed.take().is_some_and(|proof| {
                 self.follow_mode
@@ -169,7 +169,7 @@ impl<F: Fn(String)> Engine<F> {
                     && proof.matches(&self.invocation, command) == Some(true)
             })
         }
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         {
             let _ = command;
             false
@@ -177,7 +177,7 @@ impl<F: Fn(String)> Engine<F> {
     }
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod recap;
 
 #[cfg(test)]
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn cloud_bar_origin_is_disjoint_from_handoff_drive_and_dry() {
         let mut worker = launch();
-        let enabled = cfg!(all(windows, feature = "native-runtime"));
+        let enabled = cfg!(windows);
         assert_eq!(admitted(&worker, true, false, false), enabled);
         assert!(!admitted(&worker, false, false, false));
         assert!(!admitted(&worker, true, true, false));
@@ -210,13 +210,13 @@ mod tests {
         assert!(!admitted(&worker, true, false, false));
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn cloud_bar_decline_or_revocation_cannot_reuse_consent_or_read_a_key() {
         refusal(launch(), "openai/chosen-model");
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn realtime_bar_rechecks_approval_and_rejects_every_nonlocal_origin() {
         use crate::brain::Brain;
@@ -244,7 +244,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn refusal(worker: Invocation, model_name: &str) {
         use crate::mcp_native::scrub::Scrubber;
         use serde_json::json;

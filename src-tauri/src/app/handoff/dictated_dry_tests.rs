@@ -220,7 +220,7 @@ fn a_pending_voice_request_cannot_look_like_completed_dictation_after_a_worker_r
     let ended = next();
     assert_eq!((&ended["type"], &ended["on"]), (&json!("live_voice"), &json!(false)));
     assert!(!agent.duplex.requested_or_active());
-    if cfg!(feature = "native-runtime") {
+    if cfg!(windows) {
         // No bridge can take it: voice ends first, then the Dry planner asks.
         assert_eq!(next()["type"], "thinking");
         assert_eq!(next()["type"], "task_model");

@@ -10,7 +10,7 @@ use super::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod win32;
 
 /// Physical pixels. `right` and `bottom` are outside.

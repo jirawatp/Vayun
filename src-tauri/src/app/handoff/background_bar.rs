@@ -54,7 +54,7 @@ pub(super) fn select_with(
     live: bool,
     flag: &'static str,
 ) -> Option<Invocation> {
-    if !cfg!(all(windows, feature = "native-runtime"))
+    if !cfg!(windows)
         || fake
         || live
         || settings.mode != OverlayMode::Background
@@ -94,7 +94,7 @@ pub(super) fn select_with(
     reply::bind(launch, settings.language)
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::{language::Language, model_ref::ModelRef};

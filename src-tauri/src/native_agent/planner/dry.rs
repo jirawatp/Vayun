@@ -47,7 +47,7 @@ pub(super) fn rules(look: Look, seen: &str) -> String {
 
 pub(super) const CAPTION: &str = "Its short caption and the app name";
 pub(super) const LIST: &str = "The field window, which lists the controls that the app reports as number role \"name\" [left,top,width,height] or the text recognized in it, and the app name";
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) const PICTURE: &str = "The picture of its window, the short caption and the app name";
 
 /// One planned step, to read and for nothing else.

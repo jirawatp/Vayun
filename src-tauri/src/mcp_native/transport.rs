@@ -225,7 +225,7 @@ pub(super) fn connector(tx: Sender, drive: bool, requests: Receiver<u64>) -> io:
 
 impl Link {
     /// A connection that is already open and logged in.
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     pub(super) fn over(socket: TcpStream) -> Self {
         Self {
             socket: Arc::new(socket),

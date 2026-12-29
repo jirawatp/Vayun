@@ -12,10 +12,10 @@
 //! stop and a graphics driver that hangs are errors, which end the session.
 pub(super) mod display;
 mod image;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod painted;
 pub(crate) mod registry;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod win32;
 mod worker;
 
@@ -86,7 +86,7 @@ struct Eyes {
 
 impl State {
     fn eyes(&mut self) -> Result<&mut Eyes> {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.0.is_none() {
             self.0 = Some(win32::eyes());
         }

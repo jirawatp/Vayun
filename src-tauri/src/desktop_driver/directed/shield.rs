@@ -75,10 +75,10 @@ fn repair(pixels: &mut [u8], width: usize) {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) use window::show;
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod window {
     use super::{paint, repair, reply, BAND_SIZE};
     use crate::desktop_driver::{

@@ -13,7 +13,7 @@ pub(super) fn default_mode(settings: &Settings, mode: &str, fake: bool, live: bo
         (OverlayMode::Guide, "guide") => "--local-preview",
         _ => return false,
     };
-    if !cfg!(all(windows, feature = "native-drive"))
+    if !cfg!(windows)
         || fake
         || live
         || !settings.pause_on_input
@@ -135,7 +135,6 @@ mod tests {
         )
     }
 
-    #[cfg(feature = "native-drive")]
     #[test]
     fn defaults_require_exact_saved_foreground_mode_and_a_quiet_loopback_model() {
         use crate::settings::TaskModel;
@@ -203,7 +202,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "native-drive")]
     #[test]
     fn local_defaults_validate_language_and_notes_separately_without_passing_them_as_model_settings() {
         for (saved, mode, flag) in [

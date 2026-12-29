@@ -20,7 +20,7 @@ pub(crate) fn launch(dir: &Path) -> Invocation {
     }
 }
 
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 pub(crate) fn directed_launch(dir: &Path) -> Invocation {
     let mut config = launch(dir);
     config.args[1] = DIRECTED.into();
@@ -29,7 +29,7 @@ pub(crate) fn directed_launch(dir: &Path) -> Invocation {
 
 // The desktop selector checks the saved background settings
 // and explicit launcher opt-ins before choosing this distinct profile.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 pub(crate) fn editor_launch(dir: &Path) -> Invocation {
     let mut config = launch(dir);
     config.args[1] = EDITOR.into();
@@ -77,7 +77,7 @@ pub(in crate::native_agent) fn editor_input(kind: &str, text: &str) -> bool {
 }
 
 pub(super) fn directed(config: &Invocation) -> bool {
-    cfg!(all(windows, feature = "native-runtime"))
+    cfg!(windows)
         && config.program.as_os_str().is_empty()
         && config.env.is_empty()
         && (config.args == ["--native-agent", DIRECTED] || config.args == ["--native-agent", EDITOR])
@@ -176,12 +176,12 @@ pub(crate) fn bar(config: &Invocation) -> bool {
 /// Only the bar has such a turn. A task of an MCP client is never continued.
 pub(super) fn recap_model(config: &Invocation) -> Option<(&str, &str)> {
     use super::desktop::DirectedProfile::{Bar, BarEditor};
-    (cfg!(all(windows, feature = "native-runtime")) && !handoff(config) && matches!(profile(config)?, Bar | BarEditor))
+    (cfg!(windows) && !handoff(config) && matches!(profile(config)?, Bar | BarEditor))
         .then(|| super::visual_model(config))?
 }
 
 pub(super) fn gestures(config: &Invocation) -> bool {
-    cfg!(all(windows, feature = "native-runtime"))
+    cfg!(windows)
         && matches!(
             named(config),
             Some(GESTURE_BAR | EDITOR_BAR | MULTI_EDITOR_BAR | HANDOFF | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR)
@@ -189,7 +189,7 @@ pub(super) fn gestures(config: &Invocation) -> bool {
 }
 
 pub(super) fn planner_editor(config: &Invocation) -> bool {
-    cfg!(all(windows, feature = "native-runtime"))
+    cfg!(windows)
         && matches!(
             named(config),
             Some(EDITOR_BAR | MULTI_EDITOR_BAR | HANDOFF_EDITOR | HANDOFF_MULTI_EDITOR)
@@ -297,7 +297,7 @@ pub(super) fn allows(action: &Value) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn origin_and_permission_are_derived_only_from_the_validated_launch() {
         use super::super::desktop::DirectedProfile;
@@ -347,7 +347,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_hosted_worker_gets_the_same_input_as_a_local_one_with_its_profile() {
         use super::super::{desktop::DirectedProfile, hosted};

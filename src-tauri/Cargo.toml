@@ -24,45 +24,8 @@ required-features = ["portable-demo"]
 
 [features]
 portable-demo = []
-default = ["native-drive"]
+default = []
 mcp-launcher = []
-# Windows build that runs foreground MCP Drive inside the app.
-native-drive = []
-# The Windows app that ships: no interpreter and no second desktop program.
-# scripts/build-windows-app.ps1 names it. Plain Cargo builds keep the default.
-native-runtime = [
-    "native-drive",
-    "dep:vayun-realtime",
-    "dep:vayun-speech",
-    "dep:vayun-voice-session",
-    "windows-sys/Win32_Networking_WinHttp",
-    # The computer-use driver (src/desktop_driver). Bindings only, no new crate.
-    "windows-sys/Win32_Globalization",
-    "windows-sys/Win32_Graphics_Dwm",
-    "windows-sys/Win32_Graphics_Gdi",
-    "windows-sys/Win32_Security_Authorization",
-    "windows-sys/Win32_System_Console",
-    "windows-sys/Win32_System_DataExchange",
-    "windows-sys/Win32_System_Diagnostics_ToolHelp",
-    "windows-sys/Win32_System_Memory",
-    "windows-sys/Win32_System_Power",
-    "windows-sys/Win32_System_RemoteDesktop",
-    "windows-sys/Win32_System_StationsAndDesktops",
-    "windows-sys/Win32_UI_Accessibility",
-    "windows-sys/Win32_UI_HiDpi",
-    # Window pictures, region stream and UI Automation: COM and Windows Runtime interfaces.
-    "windows/Foundation_Metadata",
-    "windows/Graphics_Capture",
-    "windows/Graphics_DirectX_Direct3D11",
-    "windows/Win32_Graphics_Direct3D",
-    "windows/Win32_Graphics_Direct3D11",
-    "windows/Win32_Graphics_Dxgi_Common",
-    "windows/Win32_Graphics_Gdi",
-    "windows/Win32_System_Ole",
-    "windows/Win32_System_WinRT_Direct3D11",
-    "windows/Win32_System_WinRT_Graphics_Capture",
-    "windows/Win32_UI_Accessibility",
-]
 # Optional unit-test partitions for low-memory Windows builders. Run both.
 # Neither feature alone affects production. With neither or both set, run all tests.
 qa-agent = []
@@ -77,9 +40,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 png = "=0.18.1"
 vayun-vision = { path = "../native/vision" }
-vayun-realtime = { path = "../native/realtime", optional = true }
-vayun-speech = { path = "../native/speech", optional = true }
-vayun-voice-session = { path = "../native/voice-session", optional = true }
 tauri = { version = "2", features = ["macos-private-api", "tray-icon", "unstable"] }
 tauri-plugin-global-shortcut = "2"
 auto-launch = "0.6"
@@ -120,22 +80,22 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 
-[target.'cfg(windows)'.dev-dependencies]
-# The region reader and its synthetic mapping. The native runtime has this feature anyway.
-windows-sys = { version = "0.101", features = ["Win32_System_Memory"] }
-
 [target.'cfg(windows)'.dependencies]
+# The Windows app has no interpreter: its worker, voice and desktop driver are in this program.
+vayun-realtime = { path = "../native/realtime" }
+vayun-speech = { path = "../native/speech" }
+vayun-voice-session = { path = "../native/voice-session" }
 # Native Windows speech setup verifies the exact release before extracting it.
 # bzip2's default backend is Rust. Only decode archive members, never restore archive metadata.
 bzip2 = "=0.6.1"
 tar = { version = "=0.4.47", default-features = false }
 tempfile = "=3.27.0"
-windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_Networking_WinHttp", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Security_Authorization", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_UI_Accessibility", "Win32_UI_HiDpi"] }
 # Cloud voice audio (src/voice/windows.rs): WASAPI and the Voice Capture DSP are COM interfaces, which windows-sys lacks.
 # The same version tauri already builds.
 # The bar's glass (src/glass.rs) uses its compositor bindings. The Start menu
 # list and the password check (src/native_agent/desktop) use Shell and UI Automation.
-windows = { version = "0.62", features = ["Foundation", "System", "UI", "UI_Composition", "UI_Composition_Desktop", "UI_ViewManagement", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Imaging", "Win32_Media_Audio", "Win32_Media_DxMediaObjects", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Performance", "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_System_Ole", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "System", "UI", "UI_Composition", "UI_Composition_Desktop", "UI_ViewManagement", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Imaging", "Win32_Media_Audio", "Win32_Media_DxMediaObjects", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Performance", "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_System_Ole", "Win32_UI_Accessibility", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Foundation_Metadata", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture"] }
 # Keep the small Windows OCR bindings separate from the full Tauri/voice Win32 build.
 windows-ocr = { package = "windows", version = "=0.61.3", features = ["Foundation", "Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT"] }
 windows-future-ocr = { package = "windows-future", version = "=0.2.1", default-features = false }

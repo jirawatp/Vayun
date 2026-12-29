@@ -30,7 +30,7 @@ impl TextTurn {
         if requested(config) {
             return Self::Handoff;
         }
-        if !cfg!(all(windows, feature = "native-drive")) || !matches!(worker, Worker::UiLocal(_)) {
+        if !cfg!(windows) || !matches!(worker, Worker::UiLocal(_)) {
             return Self::Other;
         }
         match super::profile(config).args.get(1).map(String::as_str) {

@@ -24,7 +24,7 @@ pub(super) fn fields(command: &Value) -> Option<[&str; 3]> {
         return None;
     }
     // Short strings only. Fail before copying them into model history.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if crate::native_agent::locator::marked(command) {
         return None;
     }

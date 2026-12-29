@@ -324,10 +324,7 @@ fn a_marker_alone_cannot_grant_visual_handoff_authority() {
     config.args.push(HANDOFF_PLAN.into());
     assert!(handoff_plan_requested(&config));
     assert!(Backend::start(&config, |_| panic!(), || {}).is_err());
-    assert_eq!(
-        unpack_visual_handoff(&config).is_ok(),
-        cfg!(all(windows, feature = "native-runtime"))
-    );
+    assert_eq!(unpack_visual_handoff(&config).is_ok(), cfg!(windows));
     assert_eq!(config.args.len(), 3);
     for flag in [
         "--local-dry",
@@ -362,7 +359,7 @@ fn a_marker_alone_cannot_grant_visual_handoff_authority() {
     assert!(unpack_visual_handoff(&config).is_err());
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn repeated_edit_consent_is_origin_specific_and_denial_stops_before_capture() {
     for flag in [
@@ -410,7 +407,7 @@ fn repeated_edit_consent_is_origin_specific_and_denial_stops_before_capture() {
     }
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn checked_handoff_uses_local_prompts_and_throws_away_the_plan_on_interrupt() {
     for change in ["pause", "stop", "private_mode", "input_settings"] {

@@ -3,7 +3,7 @@
 //! supply the expected target, the mapping name and the liveness check.
 
 use super::{latest, After, Error, Frame, Mapping, Target};
-#[cfg(feature = "native-runtime")]
+#[cfg(windows)]
 use ::windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use serde::Deserialize;
 use std::{
@@ -17,7 +17,7 @@ use windows_sys::Win32::System::Memory::{
 
 /// The clock of every time in the mapping: `QueryPerformanceCounter` in
 /// nanoseconds, the same for all processes. Both sides use this function.
-#[cfg(feature = "native-runtime")]
+#[cfg(windows)]
 pub(crate) fn now_ns() -> u64 {
     let (mut count, mut frequency) = (0i64, 0i64);
     // SAFETY: two exclusive, valid integers. Neither call can fail.

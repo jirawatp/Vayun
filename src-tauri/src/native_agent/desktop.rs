@@ -24,13 +24,13 @@ mod control;
 mod driver;
 #[cfg(any(windows, test))]
 mod elements;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod first;
 pub(super) mod keys;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod locator;
 mod reach;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod screen;
 mod spot;
 mod takeover;
@@ -43,7 +43,7 @@ pub(super) use brief::{WindowList, UNREADABLE};
 pub(super) use reach::Reach;
 #[cfg(test)]
 pub(super) use reach::Script;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) use screen::{whole, WHOLE};
 pub(super) use takeover::Front;
 
@@ -51,12 +51,12 @@ pub(super) use takeover::Front;
 use crate::accessibility::Call;
 #[cfg(windows)]
 use driver::Driver;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(in crate::native_agent) use first::FirstWindow;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(in crate::native_agent) use locator::{AreaTerms, Candidate, Refused, Verified, Watch};
 pub(in crate::native_agent) use spot::Spot;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use win32::{check_integrity, process_name};
 #[cfg(windows)]
 use win32::{Foreground, Guard};
@@ -112,7 +112,7 @@ pub(super) fn refusal(action: &Value) -> Option<&'static str> {
 }
 
 type StreamApproval = Option<(std::time::Instant, Arc<AtomicBool>)>;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 type ReadFrame = fn(&Path, &Foreground, &str, &Arc<AtomicBool>) -> Result<protocol::Frame>;
 
 /// Chosen by the session, never by an action or a driver response.
@@ -166,9 +166,9 @@ impl WindowImage {
 
     /// It shows a whole screen and not one window.
     pub(super) fn whole(&self) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         return self.app == WHOLE;
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         false
     }
 
@@ -234,7 +234,7 @@ pub(super) struct Desktop {
     last_start: Option<Instant>,
     #[cfg(windows)]
     seen: Option<Observation>,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     screen: screen::Screen,
     #[cfg(windows)]
     directed: Option<Box<background::Observed>>,
@@ -265,13 +265,13 @@ pub(crate) fn running_applications(bridge: &Path) -> Result<Vec<String>> {
 }
 
 /// The same names for a task that is about to start. It waits for a short time only, and stops with the task.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn apps_at_start(bridge: &Path, cancelled: &Arc<AtomicBool>) -> Result<Vec<String>> {
     check_cancel(cancelled)?;
     Driver::running_applications(&driver_program(bridge)?, Duration::from_secs(5), cancelled)
 }
 
-#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
+#[cfg(test)]
 pub(crate) const WINDOWS_DRIVER_BUILD: &str = "windows-driver/os_adapter/windows/.build";
 
 /// The program to start as the computer-use driver.
@@ -279,22 +279,22 @@ pub(crate) const WINDOWS_DRIVER_BUILD: &str = "windows-driver/os_adapter/windows
 fn driver_program(bridge: &Path) -> Result<std::path::PathBuf> {
     // This very program has the driver as a second mode. There is no other
     // file to look for, to verify or to be replaced.
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     {
         let _ = bridge;
         std::env::current_exe().map_err(|_| "Vayun could not find its own program to start the Windows driver.")
     }
-    #[cfg(not(feature = "native-runtime"))]
+    #[cfg(not(windows))]
     verified_driver_path(bridge)
 }
 
-#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
+#[cfg(test)]
 fn driver_path(bridge: &Path) -> std::path::PathBuf {
     const DRIVER: &str = "computer-use-driver.exe";
     // A checkout may use the SDK's development build. An incomplete
     // package, broken link or failed metadata check is never a checkout.
     // Releases and native-only builds always use the verified standalone package.
-    #[cfg(all(debug_assertions, not(all(windows, feature = "native-runtime"))))]
+    #[cfg(all(debug_assertions, not(windows)))]
     {
         let absent = |name: &str| matches!(bridge.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
         if absent("windows-driver") && absent("runtime") && bridge.join(".venv").is_dir() {
@@ -309,10 +309,10 @@ fn driver_path(bridge: &Path) -> std::path::PathBuf {
 // Verify the four binaries once per launch, never per request. The debug
 // checkout has no package manifest of its own. Its SDK path is selected
 // only if neither deployment directory is present.
-#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
+#[cfg(test)]
 fn verified_driver_path(bridge: &Path) -> Result<std::path::PathBuf> {
     let exe = driver_path(bridge);
-    #[cfg(all(debug_assertions, not(all(windows, feature = "native-runtime"))))]
+    #[cfg(all(debug_assertions, not(windows)))]
     if exe.starts_with(bridge.join(".venv")) {
         return Ok(exe);
     }
@@ -338,7 +338,7 @@ impl Desktop {
             last_start: None,
             #[cfg(windows)]
             seen: None,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             screen: Default::default(),
             #[cfg(windows)]
             directed: None,
@@ -524,7 +524,7 @@ impl Desktop {
 
     /// Ends a driver that works, because another one gets the window. The
     /// wait before the next start is for a driver that failed.
-    #[cfg(all(windows, any(test, feature = "native-runtime")))]
+    #[cfg(windows)]
     pub(super) fn step_aside(&mut self) {
         if self.driver.as_ref().is_some_and(|driver| !driver.retired) {
             self.last_start = None;
@@ -544,7 +544,7 @@ impl Desktop {
         #[cfg(windows)]
         {
             self.seen = None;
-            #[cfg(feature = "native-runtime")]
+            #[cfg(windows)]
             self.screen.forget();
             self.directed = None;
             self.document = None;
@@ -578,7 +578,7 @@ impl Desktop {
 
     /// The controls that the approved window itself reports. None if it reports none: text recognized in its picture is
     /// something else, and this read is not for it.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn controls_only(
         &mut self,
         app: &str,
@@ -594,7 +594,7 @@ impl Desktop {
 
     // One fresh Desktop per approved lookup. Never borrow a worker with
     // input privileges, or leave an observation that could authorize input.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn fresh_locator(&self, app: &str) -> bool {
         super::private_drive::valid_name(app)
             && self.driver.is_none()
@@ -607,12 +607,12 @@ impl Desktop {
             && self.serial == 0
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn locator_image(&mut self, app: &str, cancelled: &Arc<AtomicBool>) -> Result<WindowImage> {
         self.one_image(app, cancelled, Foreground::get, Driver::locator_frame)
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn one_image(
         &mut self,
         app: &str,
@@ -757,7 +757,7 @@ mod protocol;
 pub(crate) use protocol::read_capture;
 // Both sides of the region stream use it. The driver's stream mode writes what
 // the area mode of `watch_and_click` reads.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 pub(crate) mod region;
 #[cfg(any(windows, test))]
 mod stream;
@@ -925,10 +925,10 @@ impl Desktop {
         // No retry on partial/unknown dispatch. Each input consumes a read,
         // even on validation failure or cancellation.
         let seen = self.seen.take();
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         let screen = std::mem::take(&mut self.screen);
         check_cancel(cancelled)?;
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         if whole(action) && self.shared.is_none() {
             let result = match Action::parse(action)? {
                 _ if stream.is_some() => return Err(STALE),
@@ -1006,7 +1006,7 @@ impl Desktop {
 
     fn capture_image(&mut self, action: &Value, cancelled: &Arc<AtomicBool>) -> Result<(String, WindowImage)> {
         self.seen = None;
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         let screen = std::mem::take(&mut self.screen);
         check_cancel(cancelled)?;
         let Action::Read(Some(app)) = Action::parse(action)? else {
@@ -1016,7 +1016,7 @@ impl Desktop {
             return Err(STALE);
         }
         super::input_monitor::before_dispatch()?;
-        #[cfg(feature = "native-runtime")]
+        #[cfg(windows)]
         if whole(action) {
             let result = self.read_screen(screen, action, cancelled).and_then(|read| {
                 super::input_monitor::before_dispatch()?;
@@ -1360,7 +1360,7 @@ mod driver_paths {
     use super::*;
     use std::fs;
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_locator_never_borrows_a_previous_session_or_opens_after_cancellation() {
         let cancelled = Arc::new(AtomicBool::new(true));
@@ -1395,7 +1395,7 @@ mod driver_paths {
         assert_eq!(driver_path(&Desktop::new(root).bridge), expected);
     }
 
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     #[test]
     fn checkout_uses_the_driver_in_the_venv_without_starting_an_interpreter() {
         let base = tempfile::tempdir().unwrap();
@@ -1410,7 +1410,7 @@ mod driver_paths {
         selected(root, &packaged);
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn native_runtime_refuses_an_sdk_driver_even_when_no_package_markers_exist() {
         let base = tempfile::tempdir().unwrap();

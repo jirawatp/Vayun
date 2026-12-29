@@ -189,7 +189,7 @@ fn a_text_turn_refuses_other_modes_senders_models_tasks_and_malformed_lines() {
         half["early"] = json!(true);
         agent.send(&valid);
         agent.send(&half.to_string());
-        if cfg!(all(windows, feature = "native-runtime")) {
+        if cfg!(windows) {
             let event = events.try_recv().unwrap();
             assert_eq!((&event["type"], &event["withdrawn"]), (&json!("stopped"), &json!(true)));
             assert!(events.try_recv().is_err() && !agent.is_busy());
@@ -296,7 +296,7 @@ fn a_voice_bridge_never_recalls_a_text_turn_but_keeps_its_own() {
     let mut spoken = request("spoken", "act");
     spoken["text"] = json!("unsupported");
     agent.send(&spoken.to_string());
-    if cfg!(feature = "native-runtime") {
+    if cfg!(windows) {
         // Voice has its own worker there and no task goes to another one.
         refused(&agent, &events, "spoken");
         agent.send(&set_mode("act").to_string());
@@ -333,7 +333,7 @@ fn a_pending_voice_request_refuses_a_follow_up_on_the_same_text_worker() {
     agent.duplex.request();
     agent.send(&set_mode("guide").to_string());
     agent.send(&recap("current").to_string());
-    if cfg!(feature = "native-runtime") {
+    if cfg!(windows) {
         // Voice is a worker of its own there. It ends before the text goes on.
         let ended = events.try_recv().unwrap();
         assert_eq!((&ended["type"], &ended["on"]), (&json!("live_voice"), &json!(false)));
@@ -352,7 +352,7 @@ fn a_pending_voice_request_refuses_a_follow_up_on_the_same_text_worker() {
     assert!(commands.try_recv().is_err());
 }
 
-#[cfg(not(feature = "native-runtime"))]
+#[cfg(not(windows))]
 #[test]
 fn a_new_text_request_during_voice_startup_keeps_the_compatibility_worker() {
     // The fallback is the scripted in-process worker, not a child process.
@@ -457,7 +457,7 @@ fn a_text_handoff_waits_for_silence_and_its_refusal_is_not_recalled() {
         agent.duplex.request();
         agent.send_remote(&remote("current", "act"));
         // With a worker of its own, voice does not end with a deferred restart.
-        if stale && cfg!(not(feature = "native-runtime")) {
+        if stale && cfg!(not(windows)) {
             assert_eq!(events.try_recv().unwrap()["type"], "live_voice");
         } else {
             assert!(agent.duplex.requested_or_active());

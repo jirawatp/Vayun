@@ -16,7 +16,7 @@ pub(super) fn changed(before: &Settings, after: &Settings) -> bool {
 
 // Without the bridge a conversation has a worker of its own. No task is chosen
 // by these settings, so a change of them ends the conversation and no task.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn apart_from_voice(before: &Settings, after: &Settings) -> Settings {
     Settings {
         voice_on: before.voice_on, voice_source: before.voice_source,
@@ -28,7 +28,7 @@ fn apart_from_voice(before: &Settings, after: &Settings) -> Settings {
 // The same conditions fence an unclaimed request and revoke an admitted
 // worker. A change followed by a quick switch back still expires the claim.
 pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let after = &apart_from_voice(before, after);
     before.model != after.model || before.private_mode != after.private_mode
         // The consent named this server. A new address is a new recipient, and gets no key by an old approval.
@@ -43,7 +43,7 @@ pub(super) fn planner_changed(before: &Settings, after: &Settings) -> bool {
 }
 
 pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let after = &apart_from_voice(before, after);
     planner_changed(before, after) || before.restarts_bridge(after)
         || before.mcp_enabled != after.mcp_enabled
@@ -53,7 +53,7 @@ pub(super) fn handoff_changed(before: &Settings, after: &Settings) -> bool {
 /// A conversation keeps the provider, language and key it began with. Voice has
 /// a worker of its own, so a restart for the next task no longer ends it. It
 /// ends here, and only the person's own switch starts another one.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn voice_changed(before: &Settings, after: &Settings) -> bool {
     before.voice_source != after.voice_source || before.language != after.language
         || before.private_mode != after.private_mode || before.voice_approvals != after.voice_approvals
@@ -63,7 +63,7 @@ pub(super) fn voice_changed(before: &Settings, after: &Settings) -> bool {
 }
 
 /// Whether the voice in use was started with this key or address.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn voice_reads(settings: &Settings, variable: &str) -> bool {
     use crate::voice_setup::{in_use, needs};
     needs(in_use(settings)).contains(&variable)
@@ -238,7 +238,7 @@ mod tests {
         for (from, to) in [(&off, &on), (&on, &off)] {
             // Nothing changes in a build that cannot keep to pixels.
             let kept = crate::settings::KEEPS_TO_PIXELS;
-            assert_eq!(kept, cfg!(all(windows, feature = "native-runtime")));
+            assert_eq!(kept, cfg!(windows));
             assert_eq!(changed(from, to), kept);
             assert_eq!(planner_changed(from, to), kept);
             assert_eq!(handoff_changed(from, to), kept);
@@ -256,7 +256,7 @@ mod tests {
         assert!(!handoff_changed(&saved, &saved));
         for other in [
             Settings { model: crate::model_ref::ModelRef::parse("lmstudio/second").unwrap(), ..saved.clone() },
-            #[cfg(not(all(windows, feature = "native-runtime")))]
+            #[cfg(not(windows))]
             Settings { voice_approvals: !saved.voice_approvals, ..saved.clone() },
             Settings { mic_on: !saved.mic_on, ..saved.clone() },
             Settings { mcp_approvals: !saved.mcp_approvals, ..saved.clone() },
@@ -276,7 +276,7 @@ mod tests {
     }
 
     // The conversation ends with them, see `voice_changed`. The task goes on.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn voice_settings_end_no_task_and_everything_else_still_does() {
         use crate::settings::{TaskModel, VoiceSource};
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(starts, 1);
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_conversation_ends_with_what_it_was_started_with_and_with_nothing_else() {
         use crate::{language::Language, model_ref::ModelRef, settings::{VoicePictures, VoiceSource}};
@@ -373,7 +373,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_new_key_ends_only_the_conversation_that_reads_it() {
         use crate::settings::VoiceSource;

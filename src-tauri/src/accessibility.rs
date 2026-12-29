@@ -7,7 +7,7 @@
 //! gives one. A test records and refuses the calls here (`record`), and
 //! another one looks for calls in the source that do not come through the
 //! door.
-#![cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#![cfg_attr(not(windows), allow(dead_code))]
 
 /// Set once, when a session starts. Nothing opens a closed door again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

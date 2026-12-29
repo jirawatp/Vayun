@@ -12,7 +12,7 @@ pub(crate) mod identity;
 mod names;
 pub(crate) mod system;
 pub(crate) mod whole;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod win32;
 
 use super::{

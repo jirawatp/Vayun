@@ -109,9 +109,9 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
     let (marker, mut rest) = rest.split_first()?;
     let origin = match marker.as_str() {
         "--cloud-handoff" => Origin::Handoff,
-        "--cloud-bar" if cfg!(all(windows, feature = "native-runtime")) => Origin::Bar,
-        "--realtime-bar" if cfg!(all(windows, feature = "native-runtime")) => Origin::Realtime,
-        REALTIME_HANDOFF if cfg!(all(windows, feature = "native-runtime")) => Origin::RealtimeHandoff,
+        "--cloud-bar" if cfg!(windows) => Origin::Bar,
+        "--realtime-bar" if cfg!(windows) => Origin::Realtime,
+        REALTIME_HANDOFF if cfg!(windows) => Origin::RealtimeHandoff,
         _ => return None,
     };
     let mode = match rest.split_first() {
@@ -129,7 +129,7 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
     let controls = rest.first().is_some_and(|flag| flag == CONTROLS);
     if pictures || controls {
         // Only the final build can make the pictures and the lists.
-        if !cfg!(all(windows, feature = "native-runtime")) {
+        if !cfg!(windows) {
             return None;
         }
         rest = &rest[1..];
@@ -168,7 +168,7 @@ pub(crate) fn worker(launch: &Invocation) -> Option<Worker> {
 }
 
 /// Marks a worker that may use them, and leaves every other one alone.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn with_tools(mut launch: Invocation) -> Invocation {
     launch.args.push(TOOLS.into());
     // In Private mode the picked app is still among the arguments, and that is no such worker.
@@ -180,7 +180,7 @@ pub(crate) fn with_tools(mut launch: Invocation) -> Invocation {
 
 /// The worker that Core picked, with pictures as in the bridge, where every task model gets them. What the
 /// launcher set can only turn them off. Any other kind of worker is left alone.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn with_pictures(launch: Invocation, set: Option<bool>) -> Invocation {
     if set == Some(false) {
         return launch;
@@ -189,13 +189,13 @@ pub(crate) fn with_pictures(launch: Invocation, set: Option<bool>) -> Invocation
 }
 
 /// The same worker with the window's controls as text, for a model that gets no pictures.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn with_controls(launch: Invocation) -> Invocation {
     with(launch, CONTROLS)
 }
 
 /// The first of the two counts.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn with(mut launch: Invocation, flag: &str) -> Invocation {
     let plain = super::kind_of(&launch);
     if worker(&plain).is_none_or(|worker| worker.pictures || worker.controls) {
@@ -227,7 +227,7 @@ pub(crate) fn dry(launch: &Invocation) -> bool {
 
 /// The same hosted worker in one background window, with pictures unless it already has the controls. None for a
 /// worker that cannot act.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn in_background(launch: Invocation, flag: &'static str) -> Option<Invocation> {
     let mut launch = with_pictures(launch, None);
     let at = launch.args.iter().position(|arg| arg == PICTURES || arg == CONTROLS)?;
@@ -237,7 +237,7 @@ pub(crate) fn in_background(launch: Invocation, flag: &'static str) -> Option<In
 }
 
 /// The one model of each realtime brain. Any other name in a worker's arguments is refused.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn brain_model(brain: crate::brain::Brain) -> &'static str {
     match brain {
         crate::brain::Brain::QwenOmni => crate::realtime::brain::QWEN_MODEL,
@@ -279,7 +279,7 @@ mod tests {
             remote(Mode::Dry)
         );
         let bar = read(&[base, "--cloud-bar", DRY, "--reply-language=th"]);
-        assert_eq!(bar.is_some(), cfg!(all(windows, feature = "native-runtime")));
+        assert_eq!(bar.is_some(), cfg!(windows));
         assert!(bar.is_none_or(|w| w.mode == Mode::Dry && w.language == Language::Thai));
         for bad in [
             &[][..],
@@ -330,7 +330,7 @@ mod tests {
         assert!(worker(&spawned).is_some() && !dry(&spawned));
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_window_profile_comes_with_act_pictures_and_the_origin_it_is_for() {
         use background_drive::{BAR, EDITOR_BAR, GESTURE_BAR, HANDOFF, HANDOFF_EDITOR, HANDOFF_MULTI_EDITOR};
@@ -402,7 +402,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn only_the_persons_own_task_in_front_gets_the_local_tools() {
         let base = "--native-agent";
@@ -443,7 +443,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn pictures_are_on_for_a_worker_that_reads_and_the_launcher_can_only_turn_them_off() {
         let launch = |args: &[&str]| Invocation {

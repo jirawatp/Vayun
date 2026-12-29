@@ -152,7 +152,7 @@ fn a_read_of_a_window_behind_asks_once_more_and_then_reads_it() {
 }
 
 /// What the person still types would land in the window that comes forward.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn an_app_comes_forward_only_once_the_hand_rests() {
     let read = vec!["read"];
@@ -592,7 +592,7 @@ fn a_planner_reaches_an_app_with_one_question_for_each_step() {
 fn an_extra_step_names_the_same_hosted_model_and_client_as_the_first_question() {
     let read = json!({"version":1,"kind":"read","app":"Notes"});
     for (marker, client) in [("--cloud-handoff", true), ("--cloud-bar", false)] {
-        if !client && cfg!(not(feature = "native-runtime")) {
+        if !client && cfg!(not(windows)) {
             continue;
         }
         let mut launch = config(&[marker]);

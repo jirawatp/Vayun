@@ -13,7 +13,7 @@ pub(super) fn chosen(settings: &Settings) -> bool {
 
 /// The mode of a request typed in the bar, after a check of the whole command. A recap takes its mode from the
 /// `set_mode` just before it. Agent and the worker still hold the proof that the earlier turn was theirs.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn bar_mode(settings: &Settings, command: &Value, pending: Option<&str>) -> Option<Mode> {
     use crate::settings::OverlayMode;
     // The worker selects and checks the notes again. Here they only must not hide an unknown field.

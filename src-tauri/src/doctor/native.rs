@@ -3,11 +3,11 @@
 mod package;
 mod ping;
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use package::speech_installed;
 #[cfg(test)]
 pub(super) use package::tests::put_driver;
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 pub(super) use package::{driver, DriverCheck};
 
 use super::{
@@ -15,7 +15,7 @@ use super::{
     Status,
 };
 use crate::providers;
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 use std::ffi::OsStr;
 use std::path::Path;
 
@@ -26,7 +26,7 @@ const NO_ADDRESS: &str = "Enter the server's address in Settings → Models, or 
 const BAD_ADDRESS: &str =
     "Check the custom model server address. It starts with http:// or https:// and has no user name, password, ? or #.";
 
-#[cfg(any(test, not(feature = "native-runtime")))]
+#[cfg(any(test, not(windows)))]
 pub(super) fn selected(dir: &Path, value: Option<&OsStr>) -> bool {
     value == Some(OsStr::new("1")) && !dir.join(".venv").is_dir()
 }
@@ -41,29 +41,29 @@ pub(super) struct Inputs<'a> {
     pub ping: bool,
 }
 
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 pub(super) fn checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let files = package::inspect(dir).map(|()| super::packaged::inspect(dir, |name| std::env::var_os(name)));
     evaluate(input, Evidence::Files(files), ping::send)
 }
 
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 pub(super) fn full_checks(dir: &Path, background: bool, input: Inputs<'_>) -> Vec<Line> {
     let report =
         package::bridge(dir).and_then(|()| super::runtime::inspect(dir, background, super::runtime::Scope::Imports));
     evaluate(input, Evidence::Imports(report), ping::send)
 }
 
-#[cfg(any(test, all(windows, not(feature = "native-runtime"))))]
+#[cfg(test)]
 pub(super) fn verify_driver(dir: &Path) -> bool {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let result = package::standalone(dir, package::DriverCheck::Contents);
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     let result = driver(dir, DriverCheck::Contents);
     result.is_some()
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
     let problem = profile_problem(&input, |key| std::env::var_os(key));
     let proxy = proxy_line(&input);
@@ -82,7 +82,7 @@ pub(super) fn windows_checks(dir: &Path, input: Inputs<'_>) -> Vec<Line> {
 }
 
 /// The person's own model server is on another computer and gets everything unencrypted. Its address is not told.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn open_line(input: &Inputs<'_>) -> Option<Line> {
     use crate::decision::{task_server, Reach};
     let address = input.address.filter(|_| input.model.provider == "custom")?;
@@ -97,7 +97,7 @@ fn open_line(input: &Inputs<'_>) -> Option<Line> {
 }
 
 /// A proxy that hosted traffic passes, if one is set. Only where it is set is told, never its address or login.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn proxy_line(input: &Inputs<'_>) -> Option<Line> {
     use crate::proxy::{report, trouble, Report, UNUSABLE};
     let row = |status, text: String, fix: &str| line("proxy", status, text, (!fix.is_empty()).then(|| fix.into()));
@@ -133,7 +133,7 @@ fn proxy_line(input: &Inputs<'_>) -> Option<Line> {
 
 // Check static prerequisites only. Matching a Private window and approving
 // each read remain the worker's job. Never print a launcher-supplied value.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<Line> {
     if input.model.is_demo() {
         return None;
@@ -151,7 +151,7 @@ fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::Os
         let selected = choice(Some(&agent));
         if selected != Choice::Standard {
             let why = if selected == Choice::Classic {
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 if input.policy.is_none() && crate::app::classic_bar::available(input.model, &var) {
                     return Some(line(
                         "agent_choice",
@@ -194,9 +194,9 @@ fn profile_problem(input: &Inputs<'_>, var: impl Fn(&str) -> Option<std::ffi::Os
 }
 
 pub(super) fn local_capability() -> Line {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let on = crate::native_agent::locator::switches();
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     let on = [false; 3];
     capability(on)
 }
@@ -220,11 +220,11 @@ fn capability([search, click, repeat]: [bool; 3]) -> Line {
 }
 
 enum Evidence {
-    #[cfg(any(test, not(feature = "native-runtime")))]
+    #[cfg(any(test, not(windows)))]
     Files(Result<Option<super::LocalModel>, &'static str>),
-    #[cfg(any(test, not(feature = "native-runtime")))]
+    #[cfg(any(test, not(windows)))]
     Imports(Result<Option<super::LocalModel>, &'static str>),
-    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    #[cfg(any(test, windows))]
     Native(Result<(), &'static str>, Option<Line>),
 }
 
@@ -260,11 +260,11 @@ fn task_model_id(model: &str) -> Option<&str> {
 
 fn evaluate(input: Inputs<'_>, evidence: Evidence, send: impl FnOnce(&ping::Target<'_>) -> Ping) -> Vec<Line> {
     let (native, imports, files, problem): (_, _, _, Option<Line>) = match evidence {
-        #[cfg(any(test, not(feature = "native-runtime")))]
+        #[cfg(any(test, not(windows)))]
         Evidence::Files(result) => (false, false, result, None),
-        #[cfg(any(test, not(feature = "native-runtime")))]
+        #[cfg(any(test, not(windows)))]
         Evidence::Imports(result) => (false, true, result, None),
-        #[cfg(any(test, all(windows, feature = "native-runtime")))]
+        #[cfg(any(test, windows))]
         Evidence::Native(result, problem) => (true, false, result.map(|()| None), problem),
     };
     let key = input.key.and_then(|(secret, source)| {
@@ -471,80 +471,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, target_arch = "x86_64", not(feature = "native-runtime")))]
-    #[test]
-    #[ignore = "offline staged Windows package, under the job guard"]
-    fn measure_package_doctor() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/bridge");
-        let model = ModelRef::parse("ollama/offline-check").unwrap();
-        let inspect = || {
-            checks(
-                &dir,
-                Inputs {
-                    model: &model,
-                    address: None,
-                    key: None,
-                    policy: None,
-                    ping: false,
-                },
-            )
-        };
-        let mut samples = Vec::new();
-        for _ in 0..12 {
-            let start = std::time::Instant::now();
-            let result = inspect();
-            samples.push(start.elapsed().as_micros());
-            assert_eq!(result.len(), 4);
-            assert_eq!(result[2].name, "agent_runtime");
-            assert_eq!(
-                result[2].status,
-                Status::Warn,
-                "stock package must match both driver manifests"
-            );
-            assert!(result[2].text.contains("imports were not tested"));
-        }
-        let cold = samples.remove(0);
-        samples.sort_unstable();
-        println!(
-            "package metadata and hashes first_us={cold} warm_median_us={} worst_us={}",
-            samples[5], samples[10]
-        );
-    }
-
-    #[cfg(all(windows, not(feature = "native-runtime")))]
-    #[test]
-    #[ignore = "run once with an isolated Windows bridge and VAYUN_LOCATE=off under the job guard"]
-    fn offline_packaged_imports() {
-        let dir = std::path::PathBuf::from(std::env::var_os("VAYUN_TEST_BRIDGE").expect("staged bridge"));
-        assert!(dir.is_absolute() && dir.join("runtime/python.exe").is_file());
-        assert!(!dir.join(".venv").exists());
-        assert!(!dir.join("openskydive_bridge/doctor.py").exists());
-        assert_eq!(std::env::var("VAYUN_LOCATE").as_deref(), Ok("off"));
-        let model = ModelRef::parse("ollama/offline-check").unwrap();
-        let start = std::time::Instant::now();
-        let rows = full_checks(
-            &dir,
-            false,
-            Inputs {
-                model: &model,
-                address: None,
-                key: None,
-                policy: None,
-                ping: false,
-            },
-        );
-        assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0].status, Status::Ok);
-        assert_eq!(rows[1].status, Status::Ok);
-        assert_eq!(rows[2].name, "agent_runtime");
-        assert_eq!(rows[2].status, Status::Ok);
-        assert_eq!(rows[3].name, "local_model");
-        assert_eq!(rows[3].status, Status::Warn);
-        assert!(rows[3].text.contains("turned off with VAYUN_LOCATE"));
-        assert!(super::super::json_report(&rows).1);
-        println!("full import check elapsed_ms={}", start.elapsed().as_millis());
-    }
-
     fn run(model: &str, installed: bool, asked: bool) -> (Vec<Line>, usize) {
         let model = ModelRef::parse(model).unwrap();
         let input = Inputs {
@@ -642,7 +568,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn classic_warns_only_for_a_local_model_without_policy_or_conflicting_flags() {
         for model in ["ollama/local", "lmstudio/local"] {

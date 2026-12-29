@@ -18,7 +18,7 @@ pub fn attach_or_stop(child: &mut Child) -> io::Result<OwnedHandle> {
 }
 
 /// For a second helper of the same owner: it ends with the first one.
-#[cfg(feature = "native-runtime")]
+#[cfg(windows)]
 pub fn join_or_stop(job: &OwnedHandle, child: &mut Child) -> io::Result<()> {
     // SAFETY: both handles are borrowed and alive for the call.
     if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } != 0 {

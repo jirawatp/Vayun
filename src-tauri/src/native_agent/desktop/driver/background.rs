@@ -404,7 +404,7 @@ mod tests {
 
 /// A real driver process, started the way the app does it. The test program
 /// takes both parts: `current_exe` is the driver here as well.
-#[cfg(all(test, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod with_a_driver_process {
     use super::*;
     use crate::desktop_driver::TestWindow;

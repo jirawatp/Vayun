@@ -17,7 +17,7 @@ mod keys;
 mod pointer;
 mod send;
 mod system;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod win32;
 
 use super::{
@@ -57,10 +57,10 @@ impl State {
 
 impl Default for State {
     fn default() -> Self {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         return Self::new(Rc::new(win32::Live));
         // Only tests get here. Their desktop has no window in front.
-        #[cfg(all(test, not(all(windows, feature = "native-runtime"))))]
+        #[cfg(all(test, not(windows)))]
         Self::new(Rc::new(fake::Fake::new(super::request::fake::Manual::new())))
     }
 }
@@ -139,5 +139,5 @@ pub(super) fn begin(
 
 #[cfg(test)]
 mod tests;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod wine;

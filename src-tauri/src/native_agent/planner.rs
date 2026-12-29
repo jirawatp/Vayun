@@ -8,7 +8,7 @@ pub(super) use dry::written as dry_plan;
 pub(super) use dry::Step as Planned;
 mod failure;
 mod first_look;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) use first_look::current_window;
 mod guide;
 pub(super) use guide::{Place, Step as GuideStep};
@@ -18,35 +18,35 @@ pub(crate) mod language;
 pub(super) mod limits;
 mod listed;
 pub(super) use listed::{valid as listed_action, works_with as works_with_lists, READ as LISTED};
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod lookup;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod numbered;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) use numbered::works_with as works_with_numbers;
 mod options;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod pictures;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) mod policy;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod realtime;
 mod restart;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod screen;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(super) mod scripted;
 mod takeover;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) mod tools;
 mod verify;
 mod visual;
 use super::desktop::{WindowImage, WindowList};
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use pictures::takes_none as takes_no_pictures;
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(super) use pictures::REFUSED as TAKES_NO_PICTURES;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) use pictures::{takes as takes_pictures, NEEDS as NEEDS_PICTURES};
 pub(super) use visual::keyless_model;
 pub(crate) use visual::{overlay_model, visual_model};
@@ -106,12 +106,12 @@ When finished or blocked, return {"done":"brief, accurate outcome in the user's 
 Do not claim success without confirming evidence."#;
 
 pub(super) enum Turn {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Locate(super::locator::Request),
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     LocateForPlan(super::locator::Request),
     /// In the middle of a task, for the window in the picture.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Tool(tools::Proposal),
     Action(Value),
     /// An input with the model's title for it. `next_with` keeps the title apart, so nothing that checks, records or
@@ -138,14 +138,14 @@ pub(super) struct Planner {
     takeover: takeover::Takeover,
     guide: bool,
     /// The running app that the request names, for the first proposal. The list it came from is not kept.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     first_app: Option<Box<str>>,
     /// An MCP task with a hosted model or in a background window. The person's notes never go with it.
     remote: bool,
     hosted_recap: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     lookup: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     tools: tools::Offer,
     allow_batch: bool,
     batch: Option<batch::Active>,
@@ -156,10 +156,10 @@ pub(super) struct Planner {
     titled: Option<(Value, Box<str>)>,
     model: String,
     options: options::Options,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     sight: pictures::Sight,
     /// Answers are written in the test, also for a realtime model.
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     scripted: bool,
     conversation: Conversation,
     clock: Clock,
@@ -168,7 +168,7 @@ pub(super) struct Planner {
 }
 
 enum Request {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Lookup(Value),
     Json(Value),
     /// With the controls of the window that was just read, or the rules for them.
@@ -178,7 +178,7 @@ enum Request {
     Guide(Value, Option<String>),
     LocalVisual(Vec<u8>, Option<visual::Frame>),
     /// The one kind of picture that may go to another computer.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Picture(Box<pictures::Shown>),
 }
 
@@ -188,7 +188,7 @@ enum Expect {
     Listed,
     Dry(dry::Ask),
     Guide(Option<String>),
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Picture(pictures::Seen),
 }
 
@@ -202,7 +202,7 @@ impl Expect {
             Self::Guide(Some(app)) => {
                 guide::decode(content, app, guide::no_point).or_else(|| proposal_with(content, |_| false))
             }
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Self::Picture(seen) => seen.read(content),
         }
     }
@@ -225,7 +225,7 @@ impl Request {
             Self::Dry(body, ask) => Ok((body, Expect::Dry(ask))),
             Self::Guide(body, app) => Ok((body, Expect::Guide(app))),
             Self::LocalVisual(..) => Err(LOCAL),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Self::Lookup(_) | Self::Picture(_) => Err(LOCAL),
         }
     }
@@ -234,13 +234,13 @@ impl Request {
 enum Destination {
     Local(Url),
     Cloud(cloud::Route),
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     Realtime(crate::brain::Brain),
 }
 
 /// Only a marked, in-process invocation from the Core can use a cloud credential.
 pub(super) fn cloud_provider(launch: &Invocation) -> Option<&'static str> {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if let Some(brain) = realtime::selected(launch) {
         return Some(brain.id());
     }
@@ -278,7 +278,7 @@ impl Recipient {
 }
 
 pub(super) fn recipient(launch: &Invocation) -> Option<Recipient> {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if let Some(brain) = realtime::selected(launch) {
         return Some(Recipient {
             name: realtime::name(brain),
@@ -344,14 +344,14 @@ pub(super) fn endpoint(invocation: &Invocation) -> Result<(Url, String), &'stati
         return Err(LOCAL);
     }
     url.set_path(&format!("{}/chat/completions", url.path().trim_end_matches('/')));
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     if let Some(port) = super::fake_model::PORT.get().filter(|_| provider == "ollama") {
         url.set_port(Some(port)).map_err(|()| LOCAL)?;
     }
     Ok((url, model.to_owned()))
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn read_current(
     invocation: &Invocation,
     goal: &str,
@@ -367,7 +367,7 @@ pub(super) fn read_current(
 
 // No planning loop and no app name, caption, policy or history in the request.
 // The name is used locally to verify the image's origin before consuming it.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn answer_from_image(
     invocation: &Invocation,
     goal: &str,
@@ -411,7 +411,7 @@ fn connection_budget(destination: &Destination) -> Duration {
         // Allow a cold DNS lookup and certificate validation inside the same
         // turn. Cancellation and the task deadline take precedence.
         Destination::Cloud(_) => Duration::from_secs(15),
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         Destination::Realtime(_) => Duration::from_secs(15),
     }
 }
@@ -457,7 +457,7 @@ impl Planner {
         let private = super::private_bar::requested(invocation);
         // A hosted model gets the same pictures in its provider's own form.
         let hosted = super::hosted::worker(invocation);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if background && hosted.is_some_and(|worker| !worker.controls) && !pictures::takes(invocation) {
             return Err(pictures::NEEDS);
         }
@@ -472,7 +472,7 @@ impl Planner {
         let dry = local_dry || super::hosted::dry(invocation);
         let (destination, model) = match cloud::route(invocation) {
             Some((route, model)) => (Destination::Cloud(route), model.to_owned()),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             None if realtime::selected(invocation).is_some() => {
                 let brain = realtime::selected(invocation).ok_or(LOCAL)?;
                 (Destination::Realtime(brain), super::hosted::brain_model(brain).into())
@@ -514,14 +514,14 @@ impl Planner {
             background_editor,
             takeover: Default::default(),
             guide: false,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             first_app: None,
             remote: super::background_drive::valid_handoff(invocation)
                 || hosted.is_some_and(|worker| worker.origin.remote()),
             hosted_recap: false,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             lookup: false,
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             tools: Default::default(),
             allow_batch: false,
             batch: None,
@@ -529,9 +529,9 @@ impl Planner {
             unseen: false,
             titled: None,
             options: options::Options::new(provider, &model, &crate::login_env::lookup),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             sight: pictures::Sight::new(invocation),
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             scripted: false,
             model,
             conversation,
@@ -581,7 +581,7 @@ impl Planner {
 
     /// Whether the picture of an approved window goes to the model with the next request.
     pub(super) fn sees(&self) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.sight.on() {
             return true;
         }
@@ -590,9 +590,9 @@ impl Planner {
 
     /// The task began with pictures for a hosted model. That model may have read some before it refused one.
     pub(super) fn began_with_pictures(&self) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         return self.sight.began_on();
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         false
     }
 
@@ -603,7 +603,7 @@ impl Planner {
 
     /// Whether this task may propose a read of its own before the first model request. An offered search of a
     /// window comes first, since only that request can ask for one. Private has its own app and matcher.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn may_look_first(&self) -> bool {
         !self.lookup
             && self.remaining == MAX_TURNS
@@ -611,12 +611,12 @@ impl Planner {
             && self.conversation.private_app.is_none()
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn look_first(&mut self, running: &[String]) {
         self.first_app = first_look::named(&self.conversation.goal, running).map(Box::from);
     }
 
-    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    #[cfg(any(test, windows))]
     pub(super) fn deadline(&self) -> Instant {
         self.clock.deadline
     }
@@ -663,7 +663,7 @@ impl Planner {
         }
     }
 
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     pub(super) fn has_notes(&self) -> bool {
         self.conversation.notes.is_some()
     }
@@ -764,9 +764,9 @@ impl Planner {
         // read before paying for a model turn. Private has the single app
         // chosen by the person, and other tasks one that is running. This
         // records only a proposal. The normal offer still needs consent.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let running = self.first_app.take();
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let running: Option<Box<str>> = None;
         if remaining == MAX_TURNS && self.conversation.history.is_empty() && feedback.is_none() && image.is_none() {
             let goal = &self.conversation.goal;
@@ -813,26 +813,26 @@ impl Planner {
         } else {
             feedback
         };
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let beside = self.conversation.pair_numbers(feedback).filter(|_| image.is_some());
         self.conversation.pair_list(feedback)?;
         let mut body = self.conversation.request(&self.model, feedback)?;
         let list = self.conversation.list.take();
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let list = list.or(beside);
         self.options.apply(&mut body);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let numbered = list.as_ref().filter(|_| self.conversation.numbers);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Some(list) = numbered.filter(|_| self.visual) {
             numbered::attach(&mut body, list)?;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let lookup = std::mem::take(&mut self.lookup)
             && self.lookup_eligible(remaining)
             && feedback.is_none()
             && image.is_none();
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let (image, shown) = if self.sight.on() { (None, image) } else { (image, None) };
         let mut approved_size = None;
         let body = if self.guide {
@@ -890,9 +890,9 @@ impl Planner {
                 let extra = visual::Extra {
                     // One step at a time there.
                     capacity: 0,
-                    #[cfg(all(windows, feature = "native-runtime"))]
+                    #[cfg(windows)]
                     tools: self.tools,
-                    #[cfg(all(windows, feature = "native-runtime"))]
+                    #[cfg(windows)]
                     numbered: numbered.is_some(),
                 };
                 visual::prepare_private(body, app, previous, image, &self.conversation, extra)?
@@ -902,12 +902,12 @@ impl Planner {
                 } else {
                     visual::RULES.into()
                 };
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 let rules = match self.background {
                     true => numbered::covered(rules, numbered),
                     false => numbered::ahead(rules, numbered),
                 };
-                #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(unused_mut))]
+                #[cfg_attr(not(windows), allow(unused_mut))]
                 let (wire, mut frame) = visual::prepare_background(
                     body,
                     previous,
@@ -916,7 +916,7 @@ impl Planner {
                     rules + self.takeover.rules(),
                     only,
                 )?;
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 if let Some(frame) = &mut frame {
                     frame.numbered = numbered.is_some();
                 }
@@ -932,9 +932,9 @@ impl Planner {
                     self.conversation.answer_in(),
                     visual::Extra {
                         capacity: self.batch_capacity(remaining),
-                        #[cfg(all(windows, feature = "native-runtime"))]
+                        #[cfg(windows)]
                         tools: self.tools,
-                        #[cfg(all(windows, feature = "native-runtime"))]
+                        #[cfg(windows)]
                         numbered: numbered.is_some(),
                     },
                 )?
@@ -948,7 +948,7 @@ impl Planner {
         } else {
             Request::Json(self.shaped(body))
         };
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let body = if lookup {
             lookup::prepare(body)?
         } else if self.sight.on() {
@@ -961,11 +961,11 @@ impl Planner {
         self.held.sent = true;
         let sent = Instant::now();
         let turn = match &self.destination {
-            #[cfg(all(test, windows, feature = "native-runtime"))]
+            #[cfg(all(test, windows))]
             to @ Destination::Realtime(_) if self.scripted => {
                 self.runtime.block_on(send(&self.client, to, body, cancelled))
             }
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             Destination::Realtime(brain) => realtime::ask(*brain, body, cancelled, budget, late),
             _ => self.runtime.block_on(async {
                 let request = send(&self.client, &self.destination, body, cancelled);
@@ -976,7 +976,7 @@ impl Planner {
         };
         self.held.call = Some((sent, sent.elapsed()));
         // A second request for the same turn counts too, whatever came of it.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let remaining = self.settle(remaining);
         let mut turn = match turn? {
             Turn::Garbled => {
@@ -989,7 +989,7 @@ impl Planner {
             }
             turn => turn,
         };
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Turn::Locate(query) | Turn::LocateForPlan(query) = &turn {
             if !lookup || !lookup::bound(&self.conversation.goal, query) || interrupted(cancelled) {
                 return Err(INVALID);
@@ -1004,7 +1004,7 @@ impl Planner {
             }
             return Ok(turn);
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Turn::Tool(tool) = &turn {
             if !self.tools.any() || interrupted(cancelled) {
                 return Err(INVALID);
@@ -1033,7 +1033,7 @@ impl Planner {
             }
         } else if self.background {
             let valid = match &turn {
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 Turn::Action(action) if action.get("element").is_some() => self.covered_number(&turn, list.as_ref()),
                 Turn::Action(action) if visual::edit(action) => self.background_editor.reserve(
                     action,
@@ -1090,7 +1090,7 @@ impl Planner {
         self.conversation.check(&turn, remaining)?;
         if matches!(turn, Turn::Action(_)) {
             self.conversation.note_place(list.as_ref());
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             self.keep_grid();
             self.remaining = remaining - 1;
         }
@@ -1121,10 +1121,10 @@ async fn ask(
 ) -> Result<Turn, &'static str> {
     let url = match destination {
         Destination::Local(url) => url,
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         Destination::Realtime(_) => return Err(INVALID), // never an HTTP fallback
         Destination::Cloud(route) => {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             if let Request::Picture(shown) = request {
                 return route.show(client, *shown, cancelled).await;
             }
@@ -1136,7 +1136,7 @@ async fn ask(
     let mut frame = None;
     let mut expect = None;
     let post = match request {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         Request::Lookup(body) => {
             let bytes = local(post.json(&body), cancelled).await?;
             return lookup::decode(&bytes).ok_or(INVALID);
@@ -1254,7 +1254,7 @@ fn decode_local(bytes: &[u8], frame: Option<visual::Frame>) -> Option<Turn> {
 
 /// One answer to the picture of this frame: a step, an outcome, or a queue of steps if the frame allows one.
 fn framed(mut root: Value, len: usize, frame: &visual::Frame) -> Option<Turn> {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if let Some(tool) = frame.tools.read(&root, &frame.app, |at, axis| frame.there(at, axis)) {
         return Some(Turn::Tool(tool));
     }
@@ -1268,9 +1268,9 @@ fn framed(mut root: Value, len: usize, frame: &visual::Frame) -> Option<Turn> {
             return Some(Turn::Batch(batch));
         }
     }
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let numbered = |action: &Value| frame.allows_number(action);
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     let numbered = |_: &Value| false;
     proposal_value(root, len, |action| {
         valid_action(action) || frame.allows_gesture(action) || numbered(action) || takeover::explained(action)
@@ -1402,7 +1402,7 @@ fn unexecuted(step: &Value) -> bool {
     // interruption replace it with an ordinary image approval, never
     // offer the original plan again. Model proposals cannot use this view.
     let local_check = action["kind"] == "read" && action["view"] == "tree" && action["full"] == true;
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let local_check = local_check || tools::is(action);
     step.get("feedback").is_none()
         && (listed::valid(action) || visual::gesture(action) || step["local_input"] == true || local_check)

@@ -13,7 +13,7 @@ pub(super) fn select(
     fake: bool,
     live: bool,
 ) -> Option<Invocation> {
-    if !cfg!(all(windows, feature = "native-runtime"))
+    if !cfg!(windows)
         || fake
         || live
         || settings.mode != OverlayMode::Act
@@ -59,7 +59,7 @@ fn acts(line: &str) -> bool {
     })
 }
 
-#[cfg(all(test, windows, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::{language::Language, model_ref::ModelRef};

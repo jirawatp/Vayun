@@ -123,12 +123,12 @@ fn measure_offline_picker() {
     let mut data = String::new();
     input.read_line(&mut data).unwrap();
     assert!(data.len() < 128 * 1024);
-    #[cfg(feature = "native-runtime")]
+    #[cfg(windows)]
     assert!(
         std::env::var("VAYUN_PICKER_REFERENCE").as_deref() != Ok("1"),
         "The reference benchmark needs the standard build"
     );
-    #[cfg(not(feature = "native-runtime"))]
+    #[cfg(not(windows))]
     if std::env::var("VAYUN_PICKER_REFERENCE").as_deref() == Ok("1") {
         // Same loaded Rust host, plus the old per-request child. The Python
         // script uses the checkout name filter only. It never loads the driver.

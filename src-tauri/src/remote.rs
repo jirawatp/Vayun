@@ -314,7 +314,7 @@ fn task_request(value: &Value) -> Option<(String, String)> {
     let text = filled(value, "text")?;
     // Reject local-only searches before a remote task can reach the bar,
     // appear in the retry UI or be retained in a task history.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if crate::native_agent::locator::reserved(&text) {
         return None;
     }
@@ -1308,7 +1308,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn local_image_queries_never_reach_the_remote_retry_ui() {
         for kind in ["run_task", "begin"] {

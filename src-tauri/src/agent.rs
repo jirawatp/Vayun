@@ -4,10 +4,10 @@
 #[cfg(all(test, windows))]
 pub(crate) mod demo_bench;
 mod go_on;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod local_pause;
 mod text_turn;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod voice_slot;
 
 use crate::native_agent::{kind_of, profile};
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::backend::{AgentBackend, Invocation};
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 use crate::backend::ProcessBackend;
 use crate::tracker::TaskTracker;
 use text_turn::TextTurn;
@@ -30,10 +30,10 @@ pub(crate) type Route = Result<Invocation, &'static str>;
 type DriveRoute = dyn Fn(DriveCall) -> Route + Send + Sync;
 type Handoff = dyn Fn(&serde_json::Value) -> Route + Send + Sync;
 type OverlayRoute = dyn Fn(&serde_json::Value, Option<&str>) -> Route + Send + Sync;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 const NOT_CONTINUED: &str =
     "This task cannot go on: the model, the mode or a setting changed since. Dismiss it, then send a new request.";
-#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+#[cfg(any(test, not(windows)))]
 const NO_WORKER: &str =
     "No worker in this Windows build takes this request. Check the model and mode in Settings, then send it again.";
 
@@ -44,7 +44,7 @@ pub(crate) struct DriveCall {
     pub(crate) plain: bool,
     /// Cloud voice is on or starting. Without the bridge it ends before the
     /// task, so there it chooses nothing.
-    #[cfg_attr(all(windows, feature = "native-runtime"), allow(dead_code))]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) live: bool,
 }
 
@@ -80,7 +80,7 @@ fn silent_handoff(worker: &Worker) -> Option<&'static str> {
 }
 
 impl Worker {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn cloud_bar(&self) -> bool {
         matches!(self, Self::UiLocal(config) if {
             let config = kind_of(config);
@@ -99,7 +99,7 @@ impl Worker {
     }
 
     fn checked_handoff(&self) -> bool {
-        cfg!(all(windows, feature = "native-runtime"))
+        cfg!(windows)
             && matches!(self, Self::Handoff(config)
                 if config.program.as_os_str().is_empty()
                     && profile(config).args == ["--native-agent", "--local-visual", crate::native_agent::HANDOFF_PLAN])
@@ -110,7 +110,7 @@ impl Worker {
             if crate::native_agent::background_drive::valid_handoff(&kind_of(config)))
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn background_bar(&self) -> bool {
         matches!(self, Self::UiLocal(config)
             if crate::native_agent::background_drive::bar(&kind_of(config)))
@@ -145,7 +145,7 @@ impl Worker {
 }
 
 /// The command without a background flag, if it has one.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn without_background(line: &str) -> Option<String> {
     let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
     command.as_object_mut()?.remove("background")?;
@@ -168,7 +168,7 @@ fn without_saved_context(line: &str) -> Option<String> {
 /// A request without its `early`, and whether it is one: the first words of a
 /// sentence. The worker is chosen for it as for any other. A request that is
 /// not early may say so, and the workers here take no key they do not know.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn without_early(line: &str) -> Option<(String, bool)> {
     if !line.contains("early") {
         return None;
@@ -184,14 +184,14 @@ fn without_early(line: &str) -> Option<(String, bool)> {
 }
 
 /// The same request again as its worker gets it.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 fn with_early(line: &str) -> Option<String> {
     let mut command = crate::mcp_native::parse_json(line.as_bytes())?;
     command.as_object_mut()?.insert("early".into(), true.into());
     Some(command.to_string())
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum CloudTurn {
     #[default]
@@ -205,9 +205,9 @@ struct Admission {
     task: Option<String>,
     pending_mode: Option<String>,
     local_overlay: bool,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     local_turn: u64,
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     cloud_turn: CloudTurn,
     text_turn: TextTurn,
     /// A text-only task was requested since the app opened, even if it was refused.
@@ -260,7 +260,7 @@ fn deferred_mode(command: &serde_json::Value) -> Option<String> {
 // A mode from MCP, steering or an old command is not authority to share a
 // previous bar turn with a provider. The second value is the bar's switch for
 // the background, which only Act has.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) fn cloud_mode(line: &str) -> Option<(&'static str, bool)> {
     let mode = crate::mcp_native::parse_json(line.as_bytes())?;
     let name = crate::native_agent::hosted::Mode::parse(mode["mode"].as_str()?)?.name();
@@ -288,7 +288,7 @@ pub struct Agent {
     pub(crate) duplex: Arc<crate::voice::duplex::Duplex>,
     /// Cloud voice, or pause words without it. A task worker has nothing to
     /// do with the microphone.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     voice: voice_slot::Slot,
     /// Which bridge process is the current one; lines and exits from a replaced one are ignored.
     generation: Arc<AtomicU64>,
@@ -312,7 +312,7 @@ impl Agent {
             tracker: Arc::new(Mutex::new(TaskTracker::default())),
             running: Arc::default(),
             duplex: Arc::default(),
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             voice: voice_slot::Slot::default(),
             generation: Arc::new(AtomicU64::new(0)),
             stale: AtomicBool::new(false),
@@ -326,7 +326,7 @@ impl Agent {
 
     /// The selector may treat saved early speech as idle only for an admitted,
     /// ordinary MCP request. This fact cannot be supplied by a command field.
-    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+    #[cfg(any(test, not(windows)))]
     pub(crate) fn with_drive(self, route: impl Fn(bool) -> Option<Invocation> + Send + Sync + 'static) -> Self {
         self.with_drive_route(move |call| route(call.plain && !call.live).ok_or(NO_WORKER))
     }
@@ -351,7 +351,7 @@ impl Agent {
         self
     }
 
-    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+    #[cfg(any(test, not(windows)))]
     pub(crate) fn with_overlay(
         self,
         route: impl Fn(&serde_json::Value, Option<&str>) -> Option<Invocation> + Send + Sync + 'static,
@@ -367,7 +367,7 @@ impl Agent {
         self
     }
 
-    #[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+    #[cfg(any(test, not(windows)))]
     pub(crate) fn with_handoff(
         self,
         route: impl Fn(&serde_json::Value) -> Option<Invocation> + Send + Sync + 'static,
@@ -399,9 +399,9 @@ impl Agent {
     }
 
     fn dispatch(&self, line: &str, remote: bool) {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let plain = without_early(line);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let (line, early) = plain.as_ref().map_or((line, false), |(plain, early)| (plain.as_str(), *early));
         let named = go_on::named(line);
         let line = named.as_ref().map_or(line, |(_, plain)| plain);
@@ -409,7 +409,7 @@ impl Agent {
         let kind = command["type"].as_str().unwrap_or("");
         let mut admission = self.admission.lock().unwrap();
         let idle = !self.is_busy();
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if let Some((before, _)) = named.as_ref().filter(|_| idle && !remote) {
             go_on::rename(&mut admission, before, &command);
         }
@@ -431,7 +431,7 @@ impl Agent {
             return;
         }
         // Only the person at this computer changes a task that runs.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if remote && kind == "follow_up" && command["steer"] == true {
             drop(admission);
             if let Some(task) = command["task"].as_str() {
@@ -442,7 +442,7 @@ impl Agent {
             }
             return;
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if admission.cloud_turn != CloudTurn::Other && kind == "follow_up" {
             let steer = command["steer"] == true;
             // The bar may change its own running turn. Its worker asks again
@@ -508,7 +508,7 @@ impl Agent {
             return;
         }
         if idle && self.handoff.is_some() && kind == "set_mode" {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             if admission.cloud_turn != CloudTurn::Other && (remote || cloud_mode(line).is_none()) {
                 admission.pending_mode = None;
                 return;
@@ -533,17 +533,17 @@ impl Agent {
                 return;
             }
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if kind == "set_live_voice" || kind.starts_with("voice_") {
             return self.voice_command(admission, &command, line, remote, idle);
         }
         // Only a conversation can say how the sentence ends. Without one its
         // first words are not run.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if (starts && command["early"] == true) || (early && idle && (remote || !self.voice.hears_sentences())) {
             return self.take_back(admission, line);
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if early && !idle {
             return; // The task that runs is no part of it, so it must not end with it.
         }
@@ -617,7 +617,7 @@ impl Agent {
                 .map(|select| select(&command).map(Worker::Handoff)),
             _ => None,
         };
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let unavailable = match &picked {
             // Nothing else runs a new task here. No worker or conversation is
             // touched, and the request goes nowhere.
@@ -631,14 +631,14 @@ impl Agent {
         // The selector sees only current voice state. A deferred restart
         // can clear a pending request just before selection. Never share an
         // admitted remote request with a different backend after that race.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let floor = if route { self.floor(&worker) } else { voice_slot::Floor::Free };
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let talking = match &floor {
             voice_slot::Floor::Refuse(reason) => Some(*reason),
             _ => None,
         };
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let talking = silent_handoff(&worker).filter(|_| was_live || self.duplex.requested_or_active());
         if let Some(reason) = talking {
             // The bar can still show a refused text request. Its follow-up
@@ -659,23 +659,23 @@ impl Agent {
         // to a deferred restart. The prior dry task guard below still
         // prevents a recap from spilling into another worker. A build without
         // the bridge ends the conversation further down instead.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let carried = idle && kind == "follow_up" && !remote && self.carries(&worker, line, other.is_none());
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let carried = false;
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let cloud_follow_up =
             idle && !carried && kind == "follow_up" && (admission.cloud_turn != CloudTurn::Other || worker.cloud_bar());
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let cloud_follow_up = false;
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         {
             let silent_bar = matches!(&worker, Worker::UiLocal(config)
                 if crate::native_agent::supports_cloud(config) || crate::native_agent::background_drive::bar(config)
                     || crate::native_agent::private_bar::requested(config) || crate::native_agent::classic::requested(config));
             // The compatibility build keeps a new request made during voice on
             // the voice bridge. A follow-up to a text turn is refused below.
-            #[cfg(all(windows, feature = "native-drive"))]
+            #[cfg(windows)]
             let silent_bar = silent_bar
                 || (kind == "start"
                     && matches!(TextTurn::of(&worker, command["mode"].as_str().unwrap_or("")), TextTurn::Bar(_)));
@@ -703,7 +703,7 @@ impl Agent {
         // A recap can only return to the exact live local worker that owns
         // the prior turn. Its session independently verifies the done event
         // and both recap fields. Never fall through to a replacement worker.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if cloud_follow_up && (remote
             || admission.cloud_turn != CloudTurn::Bar
             || !admission.local_overlay
@@ -728,7 +728,7 @@ impl Agent {
         // passes goes to the worker that is up now, or fails. While a run is
         // active, only its own steering gets here and it needs no new turn.
         let text_follow_up = idle && text_follow_up && !carried;
-        let live = cfg!(not(all(windows, feature = "native-runtime")))
+        let live = cfg!(not(windows))
             && (was_live || self.duplex.requested_or_active());
         if text_follow_up
             && (remote
@@ -777,7 +777,7 @@ impl Agent {
         }
         // With a selector for its sender, a task never goes to a worker that
         // the selector did not name.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if route && worker == Worker::Process {
             let selects = match kind {
                 "drive" => self.drive.is_some(),
@@ -792,11 +792,11 @@ impl Agent {
             }
         }
         // A script has nothing to get ready.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if early && !matches!(worker, Worker::UiLocal(_)) {
             return self.take_back(admission, line);
         }
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if matches!(floor, voice_slot::Floor::End) {
             self.end_voice_for_task();
         }
@@ -811,7 +811,7 @@ impl Agent {
             self.replace(opening);
         }
         let mode = if idle && (starts || kind == "follow_up") {
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             {
                 admission.local_turn = admission.local_turn.wrapping_add(1);
                 admission.cloud_turn = if !remote && worker.cloud_bar() { CloudTurn::Bar } else { CloudTurn::Other };
@@ -844,13 +844,13 @@ impl Agent {
         }
         // A script does the same in the background, and its session takes no
         // such flag, neither on a request nor on the mode before a follow-up.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let (shown, mode) = if matches!(worker, Worker::UiDemo(_)) {
             (without_background(line), mode.map(|mode| without_background(&mode).unwrap_or(mode)))
         } else {
             (None, mode)
         };
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let line = shown.as_deref().unwrap_or(line);
         let isolated;
         let line = if remote
@@ -870,9 +870,9 @@ impl Agent {
         } else {
             line
         };
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let first;
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let line = if early {
             first = with_early(line);
             // Never half a sentence as a whole request.
@@ -939,7 +939,7 @@ impl Agent {
     /// bar's last conversation. The app kept it, the command only names it,
     /// and that worker asks before anything of it goes to its model. The
     /// worker that is up now has its own proof of the turn, if it had it.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn carries(&self, worker: &Worker, line: &str, admitted: bool) -> bool {
         let running = self.running.lock().unwrap();
         let same = running.as_ref().is_some_and(|active| active.is_up() && active.worker == *worker);
@@ -965,7 +965,7 @@ impl Agent {
     /// Gives a line to the bridge that runs now, if one does; starts none. For news the core alone has, such as
     /// Private mode being chosen while a task keeps the old bridge.
     pub fn tell_if_running(&self, line: &str) -> std::io::Result<()> {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         self.tell_voice(line);
         let mut running = self.running.lock().unwrap();
         if let Some(started) = running.as_mut().filter(|r| r.is_up()) {
@@ -986,7 +986,7 @@ impl Agent {
     /// Revoke a native cloud task without dispatching a new command to a
     /// replacement worker. Take the same locks in the same order as dispatch.
     pub(crate) fn cancel_cloud(&self) {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         self.cancel_realtime_voice();
         self.cancel_worker(Revoke::Cloud)
     }
@@ -1009,7 +1009,7 @@ impl Agent {
         let drive = scope == Revoke::Drive;
         let failure = {
             let mut admission = self.admission.lock().unwrap();
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             if admission.cloud_turn == CloudTurn::Bar && matches!(scope, Revoke::Cloud | Revoke::Planners) {
                 // This also covers changes while idle, including a quick
                 // switch back to an identical profile before the next turn.
@@ -1088,37 +1088,37 @@ impl Agent {
     fn replace(&self, opening: bool) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         // Keep a pending click for the new process. Never re-arm a request revoked by close or Private.
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let lost = if opening {
             self.duplex.stop_device()
         } else {
             self.duplex.stop()
         };
         // A conversation has its own slot and goes on with the next worker.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let (_, lost) = (opening, false);
         if lost {
             (self.sink)(VOICE_LOST.to_owned());
         }
         self.stale.store(false, Ordering::SeqCst);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         self.voice.seat.lock().unwrap().no_worker();
         *self.running.lock().unwrap() = None;
     }
 
     /// What the Agent itself says of a task goes where the worker's lines go.
     fn report(&self, event: String) {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         {
             crate::native_agent::conversation::lost(&event);
             self.voice.tee(true, self.sink.clone())(event);
         }
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         (self.sink)(event);
     }
 
     /// Ends a request that no worker took. Nothing was started or sent.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn refuse(&self, mut admission: std::sync::MutexGuard<'_, Admission>, command: &serde_json::Value, reason: &str) {
         admission.pending_mode = None;
         drop(admission);
@@ -1133,7 +1133,7 @@ impl Agent {
 
     /// Ends a request on the first words of a sentence, which nobody took. The
     /// overlay goes back to its prompt, and voice sends the whole of it later.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn take_back(&self, mut admission: std::sync::MutexGuard<'_, Admission>, line: &str) {
         admission.pending_mode = None;
         self.tracker.lock().unwrap().sent(line);
@@ -1157,7 +1157,7 @@ impl Agent {
 
     /// Voice that is on or starting and cannot hear "stop" for a task.
     fn deaf_voice(&self) -> bool {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if self.voice.controls_tasks() {
             return false;
         }
@@ -1167,7 +1167,7 @@ impl Agent {
     /// The conversation gets the worker before the worker gets its first line,
     /// so no task can begin unseen.
     fn seated(&self, backend: crate::native_agent::Backend) -> Box<dyn AgentBackend> {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         self.voice.seat.lock().unwrap().worker(backend.control());
         Box::new(backend)
     }
@@ -1189,11 +1189,11 @@ impl Agent {
         let (sink, tracker) = (self.sink.clone(), self.tracker.clone());
         // The microphone writes to the bridge that opened it. Without the
         // bridge only the voice slot has one.
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let running = Arc::downgrade(&self.running);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let generation = current.clone();
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let write: crate::voice::duplex::SendLine = Arc::new(move |line| {
             if let Some(running) = running.upgrade() {
                 let mut slot = running.lock().unwrap();
@@ -1204,17 +1204,17 @@ impl Agent {
                 }
             }
         });
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let duplex = self.duplex.clone();
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let sink = self.voice.tee(false, sink);
         let on_line = move |line: String| {
             if current.load(Ordering::SeqCst) == mine {
-                #[cfg(not(all(windows, feature = "native-runtime")))]
+                #[cfg(not(windows))]
                 if duplex.receive_current(&line, write.clone(), &|| current.load(Ordering::SeqCst) == mine) {
                     return;
                 }
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 if voice_slot::is_audio(&line) {
                     return; // Neither the conversation's microphone nor its speaker.
                 }
@@ -1231,16 +1231,16 @@ impl Agent {
         let (sink, tracker, flag) = (self.sink.clone(), self.tracker.clone(), alive.clone());
         let current = self.generation.clone();
         let hook = self.exit_hook.clone();
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         let duplex = self.duplex.clone();
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let sink = self.voice.tee(false, sink);
         let on_exit = move || {
             flag.store(false, Ordering::SeqCst);
             if current.load(Ordering::SeqCst) != mine {
                 return;
             }
-            #[cfg(not(all(windows, feature = "native-runtime")))]
+            #[cfg(not(windows))]
             if duplex.stop() {
                 sink(VOICE_LOST.to_owned());
             }
@@ -1252,7 +1252,7 @@ impl Agent {
                 tracker.failure("The agent stopped unexpectedly")
             };
             if let Some(event) = failure {
-                #[cfg(all(windows, feature = "native-runtime"))]
+                #[cfg(windows)]
                 crate::native_agent::conversation::lost(&event);
                 sink(event);
             }
@@ -1262,7 +1262,7 @@ impl Agent {
             }
         };
         // A conversation has its own slot and never runs as a task's worker.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         if crate::native_voice::bar::selected(invocation) {
             return Err(std::io::ErrorKind::PermissionDenied.into());
         }
@@ -1311,11 +1311,11 @@ impl Agent {
                 matches!(worker, Worker::UiLocal(_)).then(|| self.note_policy.clone()),
             )?)
         } else {
-            #[cfg(not(all(windows, feature = "native-runtime")))]
+            #[cfg(not(windows))]
             {
                 Box::new(ProcessBackend::spawn(invocation, on_line, on_exit)?)
             }
-            #[cfg(all(windows, feature = "native-runtime"))]
+            #[cfg(windows)]
             {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::Unsupported,
@@ -1336,19 +1336,19 @@ impl Agent {
 /// A missing installation should point to the missing runtime, not a different interpreter.
 pub fn bridge_dir(resources: Option<PathBuf>) -> PathBuf {
     // A packaged native worker loads code only from the packaged directory.
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     if let Ok(dir) = std::env::var("VAYUN_BRIDGE_DIR") {
         return PathBuf::from(dir);
     }
     let bundled = resources.map(|dir| without_verbatim_prefix(dir).join("bridge"));
-    #[cfg(all(windows, any(not(debug_assertions), feature = "native-runtime")))]
+    #[cfg(windows)]
     {
         bundled.unwrap_or_else(|| {
             let exe = std::env::current_exe().expect("the path of the running Windows application");
             without_verbatim_prefix(exe).with_file_name("bridge")
         })
     }
-    #[cfg(any(not(windows), all(debug_assertions, not(feature = "native-runtime"))))]
+    #[cfg(not(windows))]
     match bundled {
         Some(dir) if dir.join("runtime").is_dir() => dir,
         _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("bridge"),
@@ -1383,7 +1383,7 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 mod bridge_dir_tests {
     use super::*;
 
-    #[cfg(any(not(windows), all(debug_assertions, not(feature = "native-runtime"))))]
+    #[cfg(not(windows))]
     fn checkout_bridge() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("bridge")
     }
@@ -1431,7 +1431,7 @@ mod bridge_dir_tests {
         assert!(!bridge_dir(Some(canonical)).to_str().unwrap().starts_with(r"\\?\"));
     }
 
-    #[cfg(any(not(windows), all(debug_assertions, not(feature = "native-runtime"))))]
+    #[cfg(not(windows))]
     #[test]
     fn an_app_without_a_bundled_runtime_uses_the_checkout() {
         let resources = tempfile::tempdir().unwrap();
@@ -1439,7 +1439,7 @@ mod bridge_dir_tests {
         assert_eq!(bridge_dir(None), checkout_bridge());
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn native_runtime_never_selects_the_checkout_when_resources_are_missing_or_incomplete() {
         let resources = tempfile::tempdir().unwrap();
@@ -1485,9 +1485,9 @@ fn a_live_update_never_starts_a_bridge_or_succeeds_for_an_unreachable_task() {
 
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
 mod handoff_tests {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     mod changes;
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     mod text;
 
     use super::*;
@@ -1567,7 +1567,7 @@ mod handoff_tests {
         rx
     }
 
-    #[cfg(all(windows, feature = "native-runtime", target_arch = "x86_64"))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn voice_needs_a_local_pending_switch_and_never_accepts_remote_or_task_input() {
         use crate::native_voice::bar;
@@ -1638,7 +1638,7 @@ mod handoff_tests {
         assert!(events.try_recv().is_err());
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn cloud_recap_stays_on_the_admitted_bar_mailbox_and_never_restarts_it() {
         const ACT: &str = r#"{"dir":"command","type":"set_mode","mode":"act"}"#;
@@ -1729,7 +1729,7 @@ mod handoff_tests {
         assert!(agent.running.lock().unwrap().is_none());
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn cloud_bar_owns_only_its_own_revocation() {
         let (agent, _) = test_agent(|| panic!("unexpected worker launch"));
@@ -1744,7 +1744,7 @@ mod handoff_tests {
         assert_eq!(commands.try_recv(), Err(mpsc::TryRecvError::Empty));
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn a_picked_app_or_a_window_profile_does_not_hide_what_kind_of_worker_it_is() {
         use crate::native_agent::{background_drive, hosted, private_bar};
@@ -1795,7 +1795,7 @@ mod handoff_tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn only_the_bars_own_act_mode_can_name_the_background() {
         let read = |fields: &str| cloud_mode(&format!(r#"{{"dir":"command","type":"set_mode",{fields}}}"#));
@@ -1958,7 +1958,7 @@ mod handoff_tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn checked_visual_handoff_rejects_voice_and_keeps_its_own_local_approval() {
         let mut launch = handoff_visual();
@@ -1969,7 +1969,7 @@ mod handoff_tests {
         check_visual_worker(launch, false);
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     #[test]
     fn background_handoff_is_silent_and_revoked_on_either_settings_change() {
         use crate::native_agent::background_drive::{HANDOFF, HANDOFF_EDITOR};
@@ -1983,7 +1983,7 @@ mod handoff_tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     fn check_visual_worker(launch: Invocation, cancel_planner: bool) {
         let background = crate::native_agent::background_drive::handoff(&launch);
         let (agent, rx) = test_agent(|| panic!("unexpected process"));
@@ -2143,7 +2143,7 @@ mod handoff_tests {
         let local = agent.generation.load(Ordering::SeqCst);
         assert_ne!(generation, local);
         agent.send_remote(&start("other_provider"));
-        if cfg!(all(windows, feature = "native-runtime")) {
+        if cfg!(windows) {
             // Nothing else runs it there, and the worker that is up stays.
             let refused = rx.recv_timeout(Duration::from_secs(3)).unwrap();
             assert_eq!(refused["type"], "failed");

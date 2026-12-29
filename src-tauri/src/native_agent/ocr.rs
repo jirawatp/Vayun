@@ -169,7 +169,7 @@ fn label(text: &[u16], remaining: &mut usize) -> Result<String> {
 /// Text and [left, top, width, height] in source image pixels. Do not
 /// silently truncate a frame. An incomplete set could hide a duplicate.
 pub(super) fn lines(png: &[u8], size: [u32; 2]) -> Result<Vec<Line>> {
-    #[cfg(all(test, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     if let Some(lines) = painted::lines(png) {
         return Ok(lines);
     }
@@ -237,7 +237,7 @@ fn scan(png: &[u8], size: [u32; 2], split: bool) -> Result<Vec<Vec<Line>>> {
 /// Wine recognizes no text. Some painted pictures of a test window
 /// (`desktop_driver/capture/painted.rs`) stand for a form, and their lines
 /// come from the pixels and from nothing else.
-#[cfg(all(test, feature = "native-runtime"))]
+#[cfg(all(test, windows))]
 pub(crate) mod painted {
     use super::Line;
 

@@ -18,7 +18,7 @@ pub(in crate::native_agent) const UNREADABLE: &str = "This background window rep
 #[cfg(any(windows, test))]
 const TEXT: usize = 12_000;
 /// The same beside the picture of the window, which takes room too.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 const BESIDE: usize = 6_000;
 #[cfg(any(windows, test))]
 const HEAD: usize = 1_000;
@@ -35,7 +35,7 @@ pub(in crate::native_agent) struct WindowList {
     text: String,
     rows: Vec<(u64, String)>,
     /// Pixels of the picture that the places count in. Only the build without Python sends both.
-    #[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+    #[cfg_attr(not(windows), allow(dead_code))]
     size: [u32; 2],
 }
 
@@ -59,14 +59,14 @@ impl WindowList {
         row.map(|(_, what)| what.as_str())
     }
 
-    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    #[cfg(any(test, windows))]
     pub(in crate::native_agent) fn size(&self) -> [u32; 2] {
         self.size
     }
 
     /// The same list with every place as `there` counts it, for a model that got the picture in another size or
     /// points on a grid. To be called before `scrubbed`, while text and rows still say the same.
-    #[cfg(any(test, all(windows, feature = "native-runtime")))]
+    #[cfg(any(test, windows))]
     pub(in crate::native_agent) fn placed(
         mut self,
         unit: &str,
@@ -126,7 +126,7 @@ impl WindowList {
         }
     }
 
-    #[cfg(all(test, windows, feature = "native-runtime"))]
+    #[cfg(all(test, windows))]
     pub(in crate::native_agent) fn sized(mut self, size: [u32; 2]) -> Self {
         self.size = size;
         self
@@ -241,7 +241,7 @@ impl List {
     }
 
     /// For a model that gets the picture as well.
-    #[cfg(any(test, feature = "native-runtime"))]
+    #[cfg(any(test, windows))]
     pub(super) fn beside(&self, app: &str, image: &Image) -> WindowList {
         self.within(app, image, BESIDE)
     }

@@ -50,14 +50,14 @@ const HIDE_MASCOT: &str = "hide-mascot";
 const WELCOME: &str = "welcome";
 const ESCAPE: &str = "Escape";
 
-#[cfg(all(test, windows, feature = "native-drive"))]
+#[cfg(all(test, windows))]
 mod drive_bench;
-#[cfg(all(test, windows, feature = "native-drive"))]
+#[cfg(all(test, windows))]
 mod quiet_drive_tests;
 mod handoff;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use handoff::classic_bar;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod local_pause;
 mod scope_epoch;
 #[cfg(all(windows, feature = "portable-demo"))]
@@ -88,7 +88,7 @@ impl SettingsStore for AppSettings {
 
 #[cfg(all(test, windows))]
 pub(crate) use handoff::{timed_handoff, ui_demo};
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) use handoff::refusal;
 
 // The remote marker comes from a pending request claimed by the core. It is
@@ -296,7 +296,7 @@ fn demo_drive_base(
     policy: bool,
     enabled: Option<&std::ffi::OsStr>,
 ) -> Option<Invocation> {
-    if !cfg!(all(windows, feature = "native-drive"))
+    if !cfg!(windows)
         || !native_drive_enabled(enabled)
         || !settings.mcp_enabled
         || !(fake || settings.model.is_demo())
@@ -323,7 +323,7 @@ fn demo_drive_base(
 /// and the bar's own planners may use this profile. It is never saved or passed
 /// to an interpreter. Preserve the existing route for a live voice session.
 fn local_dictation(settings: &Settings) -> bool {
-    cfg!(all(windows, feature = "native-drive"))
+    cfg!(windows)
         && settings.mic_on
         && settings.voice_source == Some(VoiceSource::Dictation)
         && settings.voice_on != Some(true)
@@ -360,7 +360,7 @@ fn defer_dictation(agent: &Agent, settings: &Settings, fake: bool) -> bool {
     }
 }
 
-#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+#[cfg(any(test, not(windows)))]
 fn private_drive_app(settings: &Settings, demo: bool, policy: bool) -> Option<&str> {
     if !defer_bridge(settings, demo) || settings.background_input || policy
         || !settings.pause_on_input || settings.voice_approvals
@@ -380,7 +380,7 @@ pub(crate) fn inactive_demo_profile(
     policy: bool,
     live: impl FnOnce() -> bool,
 ) -> Option<Settings> {
-    if !cfg!(all(windows, feature = "native-drive"))
+    if !cfg!(windows)
         || policy
         || !(fake || settings.model.is_demo())
         || !(settings.background_input || settings.early_start)
@@ -400,7 +400,7 @@ pub(crate) fn inactive_demo_profile(
 // drive a foreground task submitted over MCP while voice is entirely off.
 // This does not change the profile used by Handoff, Private mode or the bar.
 fn dormant_early_start(settings: &Settings, demo: bool, policy: bool) -> bool {
-    cfg!(all(windows, feature = "native-drive"))
+    cfg!(windows)
         && settings.early_start
         && !settings.voice_approvals
         && !settings.private_mode
@@ -420,7 +420,7 @@ fn defer_dormant_drive(agent: &Agent, settings: &Settings, fake: bool) -> bool {
 
 // Background input is a saved Windows preference. A background task
 // command is separate and never opts into these MCP workers.
-#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+#[cfg(any(test, not(windows)))]
 fn background_reads(
     settings: &Settings,
     demo: bool,
@@ -428,7 +428,7 @@ fn background_reads(
     silent_mcp: bool,
     opt_in: Option<&std::ffi::OsStr>,
 ) -> bool {
-    cfg!(all(windows, feature = "native-drive"))
+    cfg!(windows)
         && opt_in.is_some_and(|v| v == "1")
         && silent_mcp
         && defer_bridge(settings, demo)
@@ -439,7 +439,7 @@ fn background_reads(
         && !settings.voice_approvals
 }
 
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
     let core = app.state::<Core>();
     let settings = foreground_profile(core.store.load(), || core.agent.duplex.requested_or_active());
@@ -467,7 +467,7 @@ fn drive_invocation(app: &AppHandle, silent_mcp: bool) -> Option<Invocation> {
     foreground_launch(&settings, demo, policy, silent, || bridge_dir(app.path().resource_dir().ok()))
 }
 
-#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+#[cfg(any(test, not(windows)))]
 fn foreground_launch(
     settings: &Settings,
     demo: bool,
@@ -489,7 +489,7 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
     // Only an admitted task can choose a worker in this build. In
     // particular, a declined selector must never look up provider keys
     // or launch the developers' Python checkout.
-    if cfg!(all(windows, feature = "native-runtime")) {
+    if cfg!(windows) {
         return crate::native_agent::unavailable();
     }
     let settings = app.state::<Core>().store.load();
@@ -524,7 +524,7 @@ fn bridge_invocation(app: &AppHandle) -> Invocation {
 /// Prepare a bridge off the main thread when the current mode needs a warm start.
 /// If a task is active, Agent::restart postpones bridge replacement until the next task.
 fn start_bridge(app: &AppHandle) {
-    if cfg!(all(windows, feature = "native-runtime")) {
+    if cfg!(windows) {
         return;
     }
     let app = app.clone();
@@ -657,7 +657,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
     };
     // A local image query is a separate read-only request. Never enrich a
     // rejected query with notes, previous window metadata or a provider.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let locator_query = if let Some(value) = serde_json::from_str::<serde_json::Value>(&command.line)
         .ok().filter(crate::native_agent::locator::marked)
     {
@@ -685,7 +685,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
         true
     } else { false };
-    #[cfg(not(all(windows, feature = "native-runtime")))]
+    #[cfg(not(windows))]
     let locator_query = false;
     // A task another agent started is followed in full by remote clients; one the person started or continued
     // here is theirs, and remote clients learn only where it stands.
@@ -720,7 +720,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         }
     }
     let language = crate::language::for_request(command.remote.is_some(), core.store.load().language);
-    let policy = cfg!(all(windows, feature = "native-runtime")) && std::env::var_os("VAYUN_TASK_POLICY").is_some();
+    let policy = cfg!(windows) && std::env::var_os("VAYUN_TASK_POLICY").is_some();
     let picked = admission.private_app.as_deref().filter(|_| policy);
     let line = if locator_query {
         // A search cannot acquire saved window context.
@@ -729,7 +729,7 @@ fn send_command(app: AppHandle, window: WebviewWindow, core: tauri::State<'_, Co
         // A task policy reads one app, so only that app's notes belong to it.
         crate::language::with_language(with_notes_of(&core, command.line, app), language)
     } else {
-        let skip_notes = cfg!(all(windows, feature = "native-runtime"))
+        let skip_notes = cfg!(windows)
             && command.remote.is_none()
             && std::env::var("VAYUN_AGENT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("classic"));
         // The worker leaves out what is not for the apps of the request or, in Private mode, for the picked app.
@@ -1361,7 +1361,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
     {
         // Only fence the file commit. Do not hold a write lock during
         // cancellation, socket delivery, UI updates or a task callback.
-        let _scope = (cfg!(all(windows, feature = "native-drive")) && scope_epoch::handoff_changed(&before, &settings))
+        let _scope = (cfg!(windows) && scope_epoch::handoff_changed(&before, &settings))
             .then(|| core.handoff_scope.change());
         core.store.save(&settings).map_err(|e| e.to_string())?;
     }
@@ -1372,7 +1372,7 @@ fn keep_settings(app: AppHandle, core: tauri::State<'_, Core>, settings: Setting
         // A running worker is told below. This also holds without one.
         crate::native_agent::conversation::forget();
     }
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if scope_epoch::voice_changed(&before, &settings) {
         core.agent.cancel_realtime_voice();
     }
@@ -1577,7 +1577,7 @@ fn store_key(app: AppHandle, core: tauri::State<'_, Core>, variable: String, key
         core.agent.cancel_cloud();
     }
     keys::store_key(&SystemVault, &variable, &key)?;
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if scope_epoch::voice_reads(&core.store.load(), &variable) {
         core.agent.cancel_realtime_voice();
     }
@@ -1638,7 +1638,7 @@ async fn store_decision_key(
 /// Whether cloud voice can use this provider's key. Async, so a slow login shell never holds up the main thread.
 #[tauri::command]
 async fn voice_key(app: AppHandle, source: VoiceSource) -> Result<voice_setup::VoiceKey, String> {
-    if cfg!(all(windows, feature = "native-runtime")) && demo_from_env() {
+    if cfg!(windows) && demo_from_env() {
         return Err("Cloud voice is off in Demo mode.".into());
     }
     let settings = app.state::<Core>().store.load();
@@ -1654,7 +1654,7 @@ async fn voice_in_use(app: AppHandle) -> VoiceSource {
 /// The cloud voice to turn on as the person opens the bar, if any. Check local speech model status outside the async runtime.
 #[tauri::command]
 async fn voice_on_open(app: AppHandle) -> Result<Option<VoiceSource>, String> {
-    if cfg!(all(windows, feature = "native-runtime")) && demo_from_env() {
+    if cfg!(windows) && demo_from_env() {
         return Ok(None);
     }
     let dir = bridge_dir(app.path().resource_dir().ok());
@@ -1900,7 +1900,7 @@ async fn open_settings(app: AppHandle, pane: Option<String>) {
 
 /// The address of a page that has to know whether the agent is part of this program (`isNative` in native.ts).
 fn page_url(view: &str) -> String {
-    let native = cfg!(all(windows, feature = "native-runtime"));
+    let native = cfg!(windows);
     format!("index.html?view={view}{}", if native { "&native=1" } else { "" })
 }
 
@@ -2461,7 +2461,7 @@ fn tray_menu(app: &AppHandle, update: Option<&Update>) -> tauri::Result<Menu<tau
         Some(update) => menu.text("update", format!("Update available: {}", update.version)),
         None => menu,
     };
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     let menu = if local_pause::enabled() {
         menu.text("local-pause", "Local pause words…")
     } else {
@@ -2502,7 +2502,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         }
     })
     .on_menu_event(|app, event| match event.id.as_ref() {
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         "local-pause" => local_pause::choose(app),
         "open" | "about" => shortcut_fired(app, "toggle"),
         "history" => show_settings(app, "history"),
@@ -2523,7 +2523,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 /// Voice and the task end first, so that what a conversation cost is booked. Not on this thread: whatever hangs there,
 /// the app is gone a moment later.
 fn quit(app: &AppHandle) {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     {
         let (ended, end) = std::sync::mpsc::sync_channel::<()>(1);
         let handle = app.clone();
@@ -2752,7 +2752,7 @@ fn set_remote(app: &AppHandle, settings: &Settings) {
     let handle = app.clone();
     let hub = RemoteHub::start(token.clone(), move |mut action, reply| {
         let core = handle.state::<Core>();
-        let scope_revision = (cfg!(all(windows, feature = "native-drive"))
+        let scope_revision = (cfg!(windows)
             && matches!(&action, RemoteAction::RunTask { .. }))
             .then(|| core.handoff_scope.revision());
         if action.starts_task() {
@@ -3129,14 +3129,14 @@ pub fn run() {
             let invocation_handle = handle.clone();
             let invocation = move || bridge_invocation(&invocation_handle);
             let agent = hands::new_agent(invocation, sink, hands_on_main(&handle));
-            let agent = if cfg!(all(windows, feature = "native-drive"))
+            let agent = if cfg!(windows)
                 && std::env::var_os("VAYUN_NATIVE_AGENT").is_none()
                 && native_drive_enabled(std::env::var_os("VAYUN_NATIVE_DRIVE").as_deref())
             {
                 // The build without the bridge gets its selectors from attach.
-                #[cfg(not(all(windows, feature = "native-runtime")))]
+                #[cfg(not(windows))]
                 let drive_handle = handle.clone();
-                #[cfg(not(all(windows, feature = "native-runtime")))]
+                #[cfg(not(windows))]
                 let agent = agent.with_drive(move |silent_mcp| drive_invocation(&drive_handle, silent_mcp));
                 if std::env::var_os("VAYUN_LOCAL_FRAME_STREAM").is_some_and(|v| v == "1") {
                     let owner = handle.clone();
@@ -3409,7 +3409,7 @@ mod tests {
         assert!(!off.pixels_only && !serde_json::from_str::<Settings>(r#"{"pixelsOnly":"yes"}"#).unwrap().pixels_only);
         let on: Settings = serde_json::from_value(serde_json::json!({"pixelsOnly":true})).unwrap();
         assert_eq!(serde_json::to_value(&on).unwrap()["pixelsOnly"], true);
-        let holds = cfg!(all(windows, feature = "native-runtime"));
+        let holds = cfg!(windows);
         assert_eq!(on.sees_pixels_only(), holds);
         assert_eq!(settings_from_page(SETTINGS, on.clone(), &off).is_ok(), holds);
         // A file from another build may have it, and it can always be turned off.
@@ -3509,7 +3509,7 @@ mod tests {
             }
             assert!(demo_drive_profile(&profile, false, true, None).is_none());
             let launch = select(None);
-            assert_eq!(launch.is_some(), cfg!(all(windows, feature = "native-drive")));
+            assert_eq!(launch.is_some(), cfg!(windows));
             if let Some(launch) = launch {
                 assert!(crate::native_agent::selected(&launch));
                 assert!(launch.env.is_empty() && launch.cwd.as_os_str().is_empty());
@@ -3536,7 +3536,7 @@ mod tests {
         assert!(scripted_drive(&selective, false, false, None).is_none());
         assert_eq!(
             scripted_drive(&selective, false, false, enabled).is_some(),
-            cfg!(all(windows, feature = "native-drive"))
+            cfg!(windows)
         );
         for flag in ["0", "", "true", "unknown"] {
             assert!(scripted_drive(&demo, false, false, Some(flag.as_ref())).is_none());
@@ -3558,7 +3558,7 @@ mod tests {
         for (settings, forced) in [(demo, false), (real, true)] {
             let selected = scripted_drive(&settings, forced, false, None);
             assert_eq!(selected, scripted_drive(&settings, forced, false, enabled));
-            if !cfg!(all(windows, feature = "native-drive")) {
+            if !cfg!(windows) {
                 assert!(selected.is_none());
                 continue;
             }
@@ -3571,7 +3571,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn scripted_drive_mcp_admission_cannot_start_a_process_or_lease_a_frame() {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3599,7 +3599,7 @@ mod tests {
         assert!(!agent.is_busy());
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn only_local_dictation_can_supply_text_without_worker_audio() {
         let mic = Settings {
@@ -3657,7 +3657,7 @@ mod tests {
             ..configured_model()
         };
         let enabled = Some("1".as_ref());
-        assert_eq!(background_reads(&base, false, false, true, enabled), cfg!(all(windows, feature = "native-drive")));
+        assert_eq!(background_reads(&base, false, false, true, enabled), cfg!(windows));
         for off in [None, Some("true".as_ref()), Some("0".as_ref())] {
             assert!(!background_reads(&base, false, false, true, off));
         }

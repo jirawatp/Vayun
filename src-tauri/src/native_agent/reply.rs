@@ -76,7 +76,7 @@ pub(crate) fn bind(mut launch: Invocation, selected: Language) -> Option<Invocat
 // A saved language can accompany either approved bar route. The cloud
 // transport gets no local follow-up privileges, even with this marker.
 pub(super) fn accepts_marker(launch: &Invocation) -> Option<()> {
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     if super::policy_worker::requested(launch) {
         return super::policy_worker::app(launch).map(|_| ());
     }
@@ -118,7 +118,7 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
         matches!(
             flag,
             "--local-visual" | "--local-preview" | "--local-dry" | "--local-act"
-        ) || (cfg!(all(windows, feature = "native-runtime"))
+        ) || (cfg!(windows)
             && matches!(
                 flag,
                 super::background_drive::BAR
@@ -129,7 +129,7 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
     };
     let tail = match launch.args.as_slice() {
         [base, flag]
-            if cfg!(all(windows, feature = "native-runtime"))
+            if cfg!(windows)
                 && base == "--native-agent"
                 && matches!(
                     flag.as_str(),
@@ -141,7 +141,7 @@ pub(super) fn language(launch: &Invocation) -> Option<Language> {
             return Some(Language::Auto);
         }
         [base, flag, app, tail @ ..]
-            if cfg!(all(windows, feature = "native-runtime"))
+            if cfg!(windows)
                 && base == "--native-agent"
                 && matches!(flag.as_str(), "--private-visual" | "--task-policy")
                 && super::private_drive::valid_name(app) =>

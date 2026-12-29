@@ -941,9 +941,7 @@ mod tests {
         // spawn failed, the bridge never ran, and the test waited for an exit that could not come.
         #[cfg(unix)]
         let (program, args): (&str, Vec<String>) = ("/bin/sh", vec!["-c".into(), "read line; exit 0".into()]);
-        #[cfg(all(windows, not(feature = "native-runtime")))]
-        let (program, args): (&str, Vec<String>) = ("cmd", vec!["/C".into(), "set /p line= & exit 0".into()]);
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         let (program, args): (&str, Vec<String>) = ("", vec!["--native-agent".into(), "--restricted".into()]);
         let invocation = move || Invocation {
             program: program.into(),
@@ -955,7 +953,7 @@ mod tests {
         agent.send(r#"{"dir":"command","type":"set_mode","mode":"act"}"#);
         // Native workers exit on an invalid wire frame. Exercise the real
         // threaded exit hook without a shell or a subprocess.
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         assert_eq!(agent.tell_if_running("{").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
         exits.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);

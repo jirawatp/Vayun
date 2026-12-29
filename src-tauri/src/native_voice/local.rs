@@ -554,7 +554,7 @@ mod tests {
     }
 
     /// The tray's switch, the word and the button, with the real worker of a local task beside it.
-    #[cfg(all(feature = "native-runtime", any(feature = "qa-agent", not(feature = "qa-shell"))))]
+    #[cfg(all(windows, any(feature = "qa-agent", not(feature = "qa-shell"))))]
     #[test]
     fn a_pause_word_pauses_a_real_task_until_the_person_resumes_it() {
         use crate::{agent::Agent, backend::Invocation};

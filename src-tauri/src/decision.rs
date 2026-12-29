@@ -214,7 +214,7 @@ fn client() -> Option<&'static Client> {
             rustls::crypto::CryptoProvider::get_default()?;
             // Never send a localhost request through DNS, a proxy, a redirect or a retry.
             // Only the Windows build has one rule for the proxy of all its connections.
-            let builder = if cfg!(all(windows, feature = "native-runtime")) {
+            let builder = if cfg!(windows) {
                 crate::proxy::honour(Client::builder())
             } else {
                 Client::builder().no_proxy()

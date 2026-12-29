@@ -108,7 +108,7 @@ fn with_preview(route: Routing, flag: Option<&OsStr>) -> Routing {
 }
 
 fn configured() -> Routing {
-    if !cfg!(all(windows, feature = "native-drive"))
+    if !cfg!(windows)
         || std::env::var_os("VAYUN_NATIVE_AGENT").is_some()
         || std::env::var_os("VAYUN_TASK_POLICY").is_some()
     {
@@ -117,7 +117,7 @@ fn configured() -> Routing {
     with_cloud(
         with_preview(
             match std::env::var_os("VAYUN_NATIVE_HANDOFF") {
-                None if cfg!(all(windows, feature = "native-runtime")) => Routing::Local,
+                None if cfg!(windows) => Routing::Local,
                 value => routing(value.as_deref()),
             },
             std::env::var_os("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(),
@@ -356,7 +356,7 @@ fn visual_launch(dir: &Path, settings: &Settings, fake: bool, flag: Option<&OsSt
 
 // The local bar has its own preview switch. An explicit Handoff preview
 // setting (including an opt-out) keeps the existing route for this mode.
-#[cfg(any(test, not(all(windows, feature = "native-runtime"))))]
+#[cfg(any(test, not(windows)))]
 fn handoff_dry_enabled(route: Routing, var: impl Fn(&str) -> Option<OsString>) -> bool {
     !matches!(route, Routing::LocalPreview | Routing::LocalPreviewAndCloud)
         && default_dry(route, var("VAYUN_NATIVE_HANDOFF_PREVIEW").as_deref(), var)
@@ -417,7 +417,7 @@ fn visual_handoff(
         // The configured launcher, never the MCP task or the bar's editor
         // preference, selects the permitted operations on a covered window.
         use crate::native_agent::{self, background_drive};
-        if !cfg!(all(windows, feature = "native-runtime"))
+        if !cfg!(windows)
             || settings.private_mode
             || !settings.pause_on_input
             || settings.early_start
@@ -502,7 +502,7 @@ pub(super) fn defer_overlay(settings: &Settings, fake: bool, live: impl FnOnce()
     let route = configured();
     let preview = std::env::var_os("VAYUN_LOCAL_PREVIEW");
     let default = default_dry(route, preview.as_deref(), |key| std::env::var_os(key));
-    if default && !cfg!(feature = "native-runtime")
+    if default && !cfg!(windows)
         && text::defer(settings, fake, std::env::var_os("VAYUN_LOCAL_VISUAL_AGENT").is_some())
     {
         return !live();
@@ -738,7 +738,7 @@ fn bar_worker(
 }
 
 // Only Demo shares microphone normalization with authenticated Handoff.
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 fn overlay_settings(core: &Core, fake: bool) -> Settings {
     let settings = core.store.load();
     if fake || settings.model.is_demo() {
@@ -751,7 +751,7 @@ fn overlay_settings(core: &Core, fake: bool) -> Settings {
 // The previously deferred profiles ran the same timed Python script on
 // either side of the bar. Keep its prompts and hold times for both routes.
 // The ordinary native Handoff still uses its own immediate script.
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 fn saved_demo(settings: &Settings, fake: bool, core: &Core) -> Option<Settings> {
     super::inactive_demo_profile(settings, fake, std::env::var_os("VAYUN_TASK_POLICY").is_some(), || {
         core.agent.duplex.requested_or_active()
@@ -769,7 +769,7 @@ fn standard_agent(value: Option<&OsStr>) -> bool {
     crate::native_agent::classic::choice(value) == crate::native_agent::classic::Choice::Standard
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn an_unrecognized_agent_cannot_claim_default_or_classic_tasks() {
     use std::os::windows::ffi::OsStringExt;
@@ -786,7 +786,7 @@ fn an_unrecognized_agent_cannot_claim_default_or_classic_tasks() {
 
 /// Without the bridge nothing takes over a request that a selector turns down,
 /// so each one gets a worker of this process or the reason why there is none.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     fn choose(
         app: &AppHandle,
@@ -830,7 +830,7 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
 }
 
 /// Why a picture search cannot run, before the request gets anything else.
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) fn locator_refusal(dir: &Path, saved: &Settings, voiced: bool, command: &Value) -> Option<&'static str> {
     route::locate(&route::Ask {
         dir,
@@ -844,7 +844,7 @@ pub(super) fn locator_refusal(dir: &Path, saved: &Settings, voiced: bool, comman
     .err()
 }
 
-#[cfg(not(all(windows, feature = "native-runtime")))]
+#[cfg(not(windows))]
 pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     let route = configured();
     if route == Routing::Legacy {
@@ -925,28 +925,28 @@ pub(super) fn attach(agent: Agent, app: &AppHandle) -> Agent {
     })
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod background_bar;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod classic_bar;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod cloud_bar;
 mod hosted;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod realtime_bar;
 mod native_bar;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(crate) mod refusal;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod route;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod sight;
 mod text;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod private_bar;
 
 // A model that gets pictures for Act must never lose caption-only Guide.
-#[cfg(any(test, all(windows, feature = "native-runtime")))]
+#[cfg(any(test, windows))]
 fn native_text_mode(mode: &str, pictures: bool) -> bool {
     mode == "guide" || (mode == "act" && !pictures)
 }
@@ -965,9 +965,9 @@ fn requested_mode(command: &Value, pending: Option<&str>) -> Option<String> {
     }
 }
 
-#[cfg(all(test, windows, feature = "native-drive"))]
+#[cfg(all(test, windows))]
 mod dictated_dry_tests;
-#[cfg(all(test, windows, feature = "native-drive"))]
+#[cfg(all(test, windows))]
 mod dry_handoff_tests;
 
 #[cfg(all(test, any(feature = "qa-shell", not(feature = "qa-agent"))))]
@@ -1384,7 +1384,7 @@ mod tests {
         assert!(ui_demo(&settings, false, &command, Some(r#"{"mode":"guide"}"#)).is_some());
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn dictated_text_can_only_preview_on_the_local_bar_without_a_voice_session() {
         use crate::settings::{OverlayMode, VoiceSource};
@@ -1478,7 +1478,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn visual_dictation_selects_the_same_local_worker_only_for_completed_bar_text() {
         use crate::language::Language;
@@ -1566,7 +1566,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn visual_dictation_requires_foreground_with_pause_and_no_audio_worker() {
         use crate::settings::{OverlayMode, TaskModel, VoiceSource};
@@ -2022,7 +2022,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn inactive_demo_preferences_are_local_to_the_script_and_preserve_task_admission() {
         let mut command = start("act");
@@ -2074,7 +2074,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn timed_demo_handoff_stops_during_the_first_held_step_without_booting_a_process() {
         use crate::remote::{Asker, Waiting};
@@ -2130,7 +2130,7 @@ mod tests {
         assert!(!agent.is_busy());
     }
 
-    #[cfg(all(windows, feature = "native-drive"))]
+    #[cfg(windows)]
     #[test]
     fn saved_preferences_do_not_opt_in_other_profiles() {
         use super::super::inactive_demo_profile;
@@ -2296,7 +2296,7 @@ mod tests {
             ("multi-editor", background_drive::HANDOFF_MULTI_EDITOR),
         ] {
             let launch = choose(&settings, &command, name, true, false);
-            if cfg!(all(windows, feature = "native-runtime")) {
+            if cfg!(windows) {
                 let launch = launch.unwrap();
                 assert_eq!(launch.args, ["--native-agent", expected]);
                 assert!(background_drive::valid_handoff(&launch));

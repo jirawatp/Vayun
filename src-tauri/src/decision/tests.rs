@@ -406,7 +406,7 @@ fn only_four_exact_status_words_can_cross_back() {
     assert!(status(b"{}").is_none());
 }
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 #[test]
 fn a_hosted_decision_goes_through_the_proxy_unread_and_a_local_one_never() {
     use crate::proxy::tests::{pretend, Fake};

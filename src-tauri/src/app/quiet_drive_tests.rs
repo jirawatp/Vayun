@@ -183,7 +183,7 @@ fn voice_changes_are_rechecked_between_tasks_without_a_settings_restart() {
         settings.lock().unwrap().mic_on = mic;
         agent.send_remote(&start(task));
         // A build without the bridge has no other worker for the second one.
-        if cfg!(feature = "native-runtime") {
+        if cfg!(windows) {
             if mic {
                 let refused = next();
                 assert_eq!((&refused["type"], &refused["task"]), (&json!("failed"), &json!(task)));

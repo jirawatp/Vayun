@@ -153,7 +153,7 @@ impl RunLog {
     }
 
     /// The step under way turned out to be this one.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(super) fn step_is(&self, kind: &'static str) {
         self.with(|run| {
             if let Some(step) = &mut run.step {

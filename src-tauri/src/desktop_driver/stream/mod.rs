@@ -16,11 +16,11 @@
 //!   when the window or the display is gone (4) and when Windows cannot
 //!   capture (5). It says nothing else, not even on stderr.
 pub(crate) mod options;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) mod win32;
 mod writer;
 
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 pub(super) use win32::run;
 
 use super::{

@@ -14,7 +14,7 @@ use std::net::{IpAddr, SocketAddr};
 
 #[cfg(test)]
 pub(crate) mod tests;
-#[cfg(all(windows, feature = "native-runtime"))]
+#[cfg(windows)]
 mod windows;
 
 /// No real address of a proxy is longer.
@@ -67,7 +67,7 @@ pub(crate) struct Proxy {
 
 impl Proxy {
     /// A listener of this process.
-    #[cfg(all(windows, feature = "native-runtime"))]
+    #[cfg(windows)]
     pub(crate) fn here(port: u16) -> Self {
         Self {
             tls: false,
@@ -146,9 +146,9 @@ impl Settings {
     #[cfg(not(test))]
     fn now() -> Self {
         let var = |name: &str| Some(std::env::var_os(name)?.to_string_lossy().into_owned());
-        #[cfg(all(windows, feature = "native-runtime"))]
+        #[cfg(windows)]
         return Self::read(var, windows::manual);
-        #[cfg(not(all(windows, feature = "native-runtime")))]
+        #[cfg(not(windows))]
         return Self::read(var, Manual::default);
     }
 
@@ -208,7 +208,7 @@ impl Settings {
 }
 
 /// How to reach `host` with TLS, now. A change counts from the next connection.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn way(host: &str, port: u16) -> Way {
     Settings::now().way(host, port)
 }
@@ -223,7 +223,7 @@ pub(crate) fn trouble(url: &Url) -> Option<&'static str> {
 }
 
 /// The same for a realtime socket, which cannot speak TLS to a proxy.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn socket_trouble(host: &str) -> Option<&'static str> {
     match way(host, 443) {
         Way::Direct => None,
@@ -235,7 +235,7 @@ pub(crate) fn socket_trouble(host: &str) -> Option<&'static str> {
 
 /// What the setup check tells. Its report is often pasted into an issue, so it says where the address is set and not
 /// what it is.
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum Report {
     Through {
         from: &'static str,
@@ -246,7 +246,7 @@ pub(crate) enum Report {
     Script,
 }
 
-#[cfg_attr(not(all(windows, feature = "native-runtime")), allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn report() -> Option<Report> {
     let now = Settings::now();
     // A name that no list can hold but `*`.
