@@ -83,6 +83,8 @@ pub(super) struct Slot {
     /// Lines and exits from an earlier conversation are ignored.
     generation: Arc<AtomicU64>,
     pub(super) seat: Arc<Mutex<Seat>>,
+    /// Held until both the conversation and the page know that a task ended.
+    ends: Arc<Mutex<()>>,
     pub(super) open: Box<Open>,
     pub(super) words: Box<Words>,
 }
@@ -93,6 +95,7 @@ impl Default for Slot {
             running: Arc::default(),
             generation: Arc::default(),
             seat: Arc::default(),
+            ends: Arc::default(),
             open: Box::new(cloud),
             words: Box::new(words),
         }
@@ -160,18 +163,20 @@ impl Slot {
         running.take().is_some_and(|c| c.on.load(Ordering::SeqCst))
     }
 
-    /// Gives a line to the page, then tells the conversation how a task ended, from the line that says so. In this
-    /// order: what was said to wait for that end starts at once, and the page starts nothing while a task runs there.
+    /// Gives a line to the page. One that says how a task ended goes to the conversation as well, and first: what the
+    /// person says next is said after that end. What the conversation makes of it, such as the start of a request that
+    /// waited, comes to the page after the line, because the page starts nothing while a task runs there.
     /// `own`: Agent wrote the line, so no worker told voice of the change.
     pub(super) fn tee(&self, own: bool, page: Sink) -> impl Fn(String) + Send + Sync + 'static {
-        let seat = self.seat.clone();
+        let (seat, ends) = (self.seat.clone(), self.ends.clone());
         move |line| {
-            let note = ending(&line, own);
+            let Some(note) = ending(&line, own) else {
+                return page(line);
+            };
+            let _both = ends.lock().unwrap();
+            // Under the lock, so that nothing arrives after `retire`.
+            seat.lock().unwrap().tell(note);
             page(line);
-            if let Some(note) = note {
-                // Under the lock, so that nothing arrives after `retire`.
-                seat.lock().unwrap().tell(note);
-            }
         }
     }
 }
@@ -503,10 +508,14 @@ impl Agent {
         let (alive, on) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
         let write = self.voice_microphone(current.clone());
         let (sink, duplex, said, mic) = (self.sink.clone(), self.duplex.clone(), on.clone(), current.clone());
+        let ends = self.voice.ends.clone();
         let emit = Box::new(move |line: String| {
             if !mic() || duplex.receive_current(&line, write.clone(), &mic) {
                 return;
             }
+            // The line can come from a task's end that the page is about to hear of, see `tee`. The conversation's
+            // thread holds nothing here that the page or the task could wait for.
+            drop(ends.lock().unwrap());
             let state = live_voice(&line);
             if let Some(state) = state {
                 said.store(state, Ordering::SeqCst);

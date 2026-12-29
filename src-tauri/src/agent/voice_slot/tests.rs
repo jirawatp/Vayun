@@ -316,37 +316,44 @@ fn a_voice_that_controls_tasks_stays_on_and_hears_the_task() {
     assert!(bench.heard.try_recv().is_err());
 }
 
-/// What was said to wait for the end starts as soon as voice hears of it, and the page takes no start for a task that it
+/// What was said to wait for an end starts as soon as voice hears of it, and the page takes no start for a task that it
 /// still shows as running.
 #[test]
-fn the_page_learns_of_an_end_before_voice_does() {
-    let mut bench = bench(true);
-    let _talk = bench.talk();
-    let (tx, order) = mpsc::channel();
-    let page = tx.clone();
-    bench.agent.sink = Arc::new(move |line: String| {
-        let event: Value = serde_json::from_str(&line).unwrap();
-        if matches!(event["type"].as_str(), Some("stopped" | "failed")) {
-            let _ = page.send(format!("page {}", event["task"].as_str().unwrap()));
-        }
-    });
+fn what_voice_makes_of_an_end_comes_to_the_page_after_that_end() {
+    let bench = bench(true);
+    let talk = bench.talk();
+    let (ended, ends) = mpsc::channel::<String>();
+    let (said, done) = mpsc::channel();
+    let done = Mutex::new(done);
     if let Some(feed) = &mut bench.agent.voice.seat.lock().unwrap().feed {
         feed.send = Arc::new(move |note| {
             if let TaskNote::Ended { task, .. } = note {
-                let _ = tx.send(format!("voice {task}"));
+                let _ = ended.send(task);
+                // The conversation's own thread gets the time to be too early.
+                let _ = done.lock().unwrap().recv_timeout(Duration::from_millis(200));
             }
             true
         });
     }
-    let next = || order.recv_timeout(Duration::from_secs(3)).unwrap();
+    let emit = talk.emit;
+    std::thread::spawn(move || {
+        for task in ends {
+            emit(json!({"dir":"event","type":"voice_request","text":task}).to_string());
+            let _ = said.send(());
+        }
+    });
+    let next = || {
+        let event = bench.next();
+        let of = if event["type"] == "voice_request" { &event["text"] } else { &event["task"] };
+        format!("{} {}", event["type"].as_str().unwrap(), of.as_str().unwrap())
+    };
     // Said by the worker.
-    let drive = json!({"dir":"command","type":"drive","task":"one","mode":"act","text":"Test"});
-    bench.agent.send_remote(&drive.to_string());
+    bench.drive("one");
     bench.agent.send(r#"{"dir":"command","type":"stop","task":"one"}"#);
-    assert_eq!([next(), next()], ["page one", "voice one"]);
+    assert_eq!([next(), next()], ["stopped one", "voice_request one"]);
     // Said by the Agent, because no worker took it.
     bench.agent.send(&start("two", "refused"));
-    assert_eq!([next(), next()], ["page two", "voice two"]);
+    assert_eq!([next(), next()], ["failed two", "voice_request two"]);
 }
 
 #[test]
