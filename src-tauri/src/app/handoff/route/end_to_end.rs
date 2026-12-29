@@ -321,9 +321,8 @@ fn a_background_follow_up_needs_the_same_worker_its_mode_and_no_other_context() 
             _ => app.saved.lock().unwrap().background_input = true,
         }
         app.agent.send(&choose);
-        let answer = app.ask(&next);
-        // Direct input is the same worker with the same question.
-        assert_eq!(answer.is_ok(), change == "direct", "{change}");
+        // With direct input on it must be a worker that may not take over.
+        assert!(app.ask(&next).is_err(), "{change}");
     }
     // Saved notes come with the line before the worker is known. They stop here.
     let app = covered();

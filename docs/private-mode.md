@@ -41,7 +41,8 @@ can save, on this PC or elsewhere, for tasks from the bar and from another agent
   a background window. Any other model gets the controls of that window
   [as text](privacy.md#text-of-a-window-for-models-without-pictures). A Dry run looks at nothing.
 - **A step for another app is refused**, and it is not shown. A plan with one such step is refused whole.
-- **Background input and Background mode work here too.** They use only a window of the picked app.
+- **Background input and Background mode work here too.** They use only a window of the picked app. In Background
+  mode a step may ask to take over your mouse and keyboard, and brings only that window forward.
 - **No realtime task model runs.** Qwen Omni and Streaming are set aside, and the chat model saved in
   Settings → Models takes the task. The first question names it.
 - **Turning Private mode on, or picking another app, ends the running task.**

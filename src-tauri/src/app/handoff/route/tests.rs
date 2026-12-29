@@ -49,17 +49,19 @@ fn pick(route: Pick, saved: &Settings, command: &Value, pending: Option<&str>, v
     })
 }
 
-/// The arguments without the one for lists, which has a test of its own.
+/// The arguments without the ones for lists and for taking over, which have tests of their own.
 fn args(route: Route) -> Vec<String> {
     let launch = route.expect("a worker");
     assert!(launch.program.as_os_str().is_empty(), "never a process");
     assert_eq!(launch.args[0], "--native-agent");
     let lists = launch.args.iter().filter(|arg| *arg == LISTS).count();
     assert!(lists <= 1 && !launch.args.iter().any(|arg| arg == "--hosted-pictures" && lists > 0));
-    launch.args[1..].iter().filter(|arg| *arg != LISTS).cloned().collect()
+    let apart = |arg: &&String| *arg != LISTS && *arg != TAKE_OVER;
+    launch.args[1..].iter().filter(apart).cloned().collect()
 }
 
 const LISTS: &str = "--window-controls";
+const TAKE_OVER: &str = "--may-take-over";
 
 fn steps(ask: &Ask<'_>) -> Route {
     drive(
@@ -286,6 +288,61 @@ fn a_task_that_does_not_pause_on_input_only_gains_a_marker() {
         let chosen = args(pick(route, &off, &command, None, &[]));
         assert_eq!(chosen[0], FREE);
         assert_eq!(chosen[1..], expected);
+    }
+}
+
+/// The rule of `Gate.check`: never while input goes directly to controls. And
+/// only for Background mode of the bar, whichever model runs it.
+#[test]
+fn only_background_mode_of_the_bar_may_ask_to_take_over() {
+    let live = Settings {
+        task_model: TaskModel::QwenOmni,
+        ..saved("openai/offline-check")
+    };
+    let everyone = [saved("ollama/qwen3-vl:4b"), saved("ollama/llama3.2"), live]
+        .into_iter()
+        .chain(elsewhere());
+    let act = set_mode("act", false);
+    let behind = set_mode("act", true);
+    for on in everyone {
+        for (private_mode, pause_on_input) in [(false, true), (false, false), (true, true)] {
+            let beside = Settings {
+                private_mode,
+                private_app: private_mode.then(|| "Notes".into()),
+                pause_on_input,
+                ..on.clone()
+            };
+            let direct = Settings {
+                background_input: true,
+                ..beside.clone()
+            };
+            for (route, settings, command, pending, may) in [
+                (bar as Pick, &beside, covered(), None, true),
+                (bar, &beside, follow_up(), Some(behind.as_str()), true),
+                (bar, &beside, start("act"), None, false),
+                (bar, &beside, follow_up(), Some(act.as_str()), false),
+                (bar, &beside, start("guide"), None, false),
+                (bar, &direct, covered(), None, false),
+                (bar, &direct, start("act"), None, false),
+                (handoff, &beside, start("act"), None, false),
+                (handoff, &direct, start("act"), None, false),
+            ] {
+                let Ok(launch) = pick(route, settings, &command, pending, &[]) else {
+                    // Some models take no follow-up in Private mode. The others must be there.
+                    assert!(
+                        command["type"] == "follow_up" || private_mode,
+                        "{command} {}",
+                        settings.model.model
+                    );
+                    continue;
+                };
+                let found = launch.args.iter().filter(|arg| *arg == TAKE_OVER).count();
+                assert_eq!(found, usize::from(may), "{command} {:?}", launch.args);
+                let kind = native_agent::kind_of(&launch);
+                assert!(!kind.args.iter().any(|arg| arg == TAKE_OVER), "{:?}", launch.args);
+                assert_eq!(launch.args.contains(&"--no-pause-on-input".to_owned()), !pause_on_input);
+            }
+        }
     }
 }
 
@@ -605,8 +662,10 @@ fn models_that_run_elsewhere_work_in_a_background_window_with_pictures() {
         ] {
             for (settings, command) in [(&settings, covered()), (&direct, covered()), (&direct, start("act"))] {
                 let launch = pick(bar, settings, &command, None, vars).unwrap();
-                assert_eq!(launch.args[1..], shown(bar_worker, flag));
-                assert!(background_drive::bar(&launch) && native_agent::supports_cloud(&launch));
+                assert_eq!(args(Ok(launch.clone())), shown(bar_worker, flag));
+                assert!(
+                    background_drive::bar(&launch) && native_agent::supports_cloud(&native_agent::kind_of(&launch))
+                );
                 let pending = set_mode("act", command.get("background").is_some());
                 let mut next = follow_up();
                 next["notes"] = json!({"Mail":["a"]});

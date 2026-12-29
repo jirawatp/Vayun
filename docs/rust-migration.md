@@ -205,7 +205,8 @@ way. Nothing is sent, no worker is stopped and Cloud voice stays on.
   the [background worker](#directed-background-input-on-windows), so it never
   takes the real mouse or keyboard. Local, hosted and realtime task models can plan it, also
   [without pictures](#work-without-pictures).
-  Background mode uses this worker with or without the setting.
+  Background mode uses this worker with or without the setting. Without it, a step there may ask to
+  [take over the mouse and keyboard](#a-step-that-takes-over).
 - **Pause on input.** Switched off, the worker gets `--no-pause-on-input` and
   is otherwise the same. A task policy keeps the pause on.
 - **Demo.** It plays with any other settings, and still sends nothing.
@@ -245,7 +246,7 @@ that Windows recognizes in the picture, and the list says so.
 | A bounded list | Number, role, name, state, place and value, at most 12,000 characters. It says when something was left out. A menu or list that opens as a window of its own is not included. |
 | Password fields | Only that there is one. Neither its value nor its length is read. |
 | Numbers | They count for the read that gave them. Right before the input the driver finds the control again. If its name, role, state or place changed, or it is there twice, nothing goes out. |
-| Input in the background | Only by a number of the read just before. A click presses the control through UI Automation or goes to its place in that window. Text goes only into a numbered text box that already has the focus. The real mouse and keyboard are not used. |
+| Input in the background | Only by a number of the read just before. A click presses the control through UI Automation or goes to its place in that window. Text goes only into a numbered text box that already has the focus. The real mouse and keyboard are not used, except in Background mode after a [question of its own](#a-step-that-takes-over). |
 | Input in front | By number, or by keys for what has the focus. |
 | The warning | The name of the control decides about it besides the title of the step. The question shows the name and the place. |
 | The questions | The first one and that of each read say that names, values and places go to the model. See [what is sent](privacy.md#text-of-a-window-for-models-without-pictures). |
@@ -1050,6 +1051,28 @@ end of the step still end the task.
 Guide and Dry run send no input, so hands never pause them either, whoever
 started them. A look at a window still needs that window in its place.
 
+### A step that takes over
+
+Some steps do not work in a covered window: a shortcut, Enter or Tab, a longer
+text, a field without the focus. In Background mode the model may then ask to
+take over the mouse and keyboard, right after a read of that window. The
+question has the button **Take over**, as in Python, and says what a yes means.
+The model's reason stands at its end, marked as its own words.
+
+| Rule | How it is kept |
+| --- | --- |
+| Who may ask | A task that started in Background mode from the bar, or a follow-up in it. Core gives that worker `--may-take-over`. Never with **Send input directly to controls** or **Visible pixels only** on, in Act, for MCP or for a second app. In Private mode only for the picked app. |
+| What the yes covers | The task's own window comes forward. Nothing is clicked or typed. |
+| What follows | The window is read again, with a question. Each input has one too, also with the button **Take over**, and the checks of a window in front. |
+| The person's hands | They pause the task as in Act during such a step and 1.5 seconds after it. Someone who uses the mouse or keyboard when it would begin goes first. |
+| Another window in front | The yes for the window in front is void and nothing is sent. The task goes on in the background and reads the window again. |
+| Giving the front back | At the end of the task, and at a pause by the button or by voice. Vayun asks Windows once and never forces it. It does nothing if the person went to another window, or if theirs is closed, minimized or hangs. |
+| Left as it is | After a pause by the person's own hands, and after a stop in the middle of a step, whose input may still arrive. |
+
+Between such steps the window stays in front, so that keys go where the last
+click went. A follow-up after **Send input directly to controls** was switched
+on needs a new task: the worker that finished the last one could take over.
+
 ### Local overlay follow-ups
 
 After a local overlay task, the next typed request can stay in Rust.
@@ -1309,7 +1332,8 @@ fresh question inside Vayun. The local verification and profile limits
 described below apply. Only the approved model receives
 the task and approved images for planning. A new task cannot reuse the
 window binding or capture from another task. There is no stream, batch,
-voice, note or prior task on this route. Only you can
+voice, note or prior task on this route, and no step that
+[takes over](#a-step-that-takes-over) the mouse and keyboard. Only you can
 [change it](#changing-a-local-instruction) while it runs. Changing the
 background preference or disabling MCP cancels the active Handoff.
 Handoff also checks the original scope while the request is waiting
