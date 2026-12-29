@@ -2,7 +2,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -138,8 +138,10 @@ fn an_end_that_the_service_never_answers_keeps_nothing_open() {
     drop(socket);
     assert_eq!(frame(&mut service).0, 8, "the service is told");
     if wine() {
-        // Its close does not cancel a receive as Windows documents, so there the service answers after all.
+        // Its close does not cancel a receive as Windows documents, so there the service answers after all. The reader
+        // and the close both wait for that answer there, and only one gets it. The other ends as the service hangs up.
         service.write_all(&[0x88, 0]).unwrap();
+        service.shutdown(Shutdown::Write).unwrap();
         eprintln!("Not checked: a service that never answers. Wine cancels no receive.");
     }
     while kept.upgrade().is_some() {
