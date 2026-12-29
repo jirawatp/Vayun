@@ -827,13 +827,21 @@ provider as described below.
 The Windows driver is a second process of `vayun.exe`. It starts together with a task, while you read the first
 question. Until you agree it is asked only what it can do: no list of apps, no window title and no picture. When it
 starts it also looks up one made-up app name in Windows' own list of apps, so that Windows has that list ready. It
-learns nothing about your apps from that. The same process then does every list, picture and input of that task. It ends when the task does, also with **Stop** or a
-no, and after a minute without commands. A local search or a run of clicks has a driver of its own. After that, and
+learns nothing about your apps from that. The same process then does every list, picture and input of that task. It ends
+when the task does, also with **Stop** or a no, and after a minute without commands. Only after a task of a connected
+agent it waits up to 10 seconds for the next one. Nothing is asked of it in that time, and the next task finds and
+checks its windows anew. It does not wait after an error or in Private mode. A local search or a run of clicks has a
+driver of its own. After that, and
 after such a minute, the task gets a new one while you read the question about its next picture. The adapter checks
 foreground window identity, geometry, focus and recent input through Win32.
 It uses the driver for window capture and approved foreground input. It keeps
-a digest and target metadata for revalidation in memory. The last picture of a window can stay in the memory of the
-graphics card and the driver for up to 10 seconds after it was taken. It is not written to disk. If
+digests and target metadata for revalidation in memory. Before and after an input the driver takes a new picture only to
+compare it. For a window the app then gets a SHA-256 digest of its pixels and not the picture. It gets the picture itself
+before a click on a whole screen, in area mode, and if the approved picture came without a digest. The digest does not
+show the window, but whoever guesses what was in it could check the guess. It stays in the memory of the two processes
+and in the pipe between them. It is in no log, event, error, result or request to a model. The last picture of a window
+can stay in the memory of the graphics card and the driver for up to 10 seconds after it was taken. It is not written to
+disk. If
 `VAYUN_NATIVE_AGENT` is set, all tasks are off.
 
 The [optional local frame stream](mcp.md#local-frame-streaming-on-windows)
@@ -853,8 +861,8 @@ driver refuses a window whose program keeps it out of captures.
 The driver is a second process of
 `vayun.exe` and starts no other program. It gets no key and no setting,
 only the paths of the Windows, temporary and user profile folders. It
-writes no file and no log and uses no network. It drops each picture after it handed it
-to the app, and keeps only the place and size of the last 64. It ends with
+writes no file and no log and uses no network. It drops each picture after it handed it,
+or a digest of its pixels, to the app, and keeps only the place and size of the last 64. It ends with
 the app. While it drags in a covered window, a blue cover lies over that
 window. If the driver ends in the middle of such a drag, the app asks that
 one window once to drop the press.

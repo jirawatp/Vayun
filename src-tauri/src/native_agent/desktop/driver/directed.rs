@@ -656,7 +656,7 @@ impl Driver {
         pin: Option<&Pin>,
         input: Input<'_>,
         cancel: &Arc<AtomicBool>,
-    ) -> Result<Frame> {
+    ) -> Result<Image> {
         approved.check_origin(profile, pin)?;
         approved.beside = input_monitor::lenient();
         match input {
@@ -668,7 +668,7 @@ impl Driver {
         }
     }
 
-    fn edit_directed(&mut self, approved: Directed, input: Input<'_>, cancel: &Arc<AtomicBool>) -> Result<Frame> {
+    fn edit_directed(&mut self, approved: Directed, input: Input<'_>, cancel: &Arc<AtomicBool>) -> Result<Image> {
         if self.access != Access::Directed
             || approved.target.binding["session"] != self.session
             || !matches!(input, Input::Key(_) | Input::Type(_))
@@ -679,8 +679,8 @@ impl Driver {
         check_cancel(cancel)?;
         input_monitor::before_dispatch()?;
         let editor = approved.approved_editor().map_err(|reason| approved.changed(reason))?;
-        let scope = Some((&approved.target, &approved.window));
-        let image = self.capture_exact(&approved.app, scope, cancel)?.0.image;
+        let scope = (&approved.target, &approved.window);
+        let image = self.exact_again(&approved.app, scope, &approved.image, cancel)?;
         verified_capture(&approved.image, &image).map_err(|reason| approved.changed(reason))?;
         approved.check()?;
         // Addressed editor messages do not create system input. In Act any
@@ -710,12 +710,12 @@ impl Driver {
             let after = (|| {
                 recheck()?;
                 approved.check()?;
-                let frame = self.capture_exact(&approved.app, scope, cancel)?.0;
-                if !frame.image.successor_of(&image) || !frame.image.successor_of(&approved.image) {
+                let after = self.exact_again(&approved.app, scope, &approved.image, cancel)?;
+                if !after.successor_of(&image) || !after.successor_of(&approved.image) {
                     return Err(UNKNOWN);
                 }
                 recheck()?;
-                Ok(frame)
+                Ok(after)
             })();
             after.map_err(|_| UNKNOWN)
         })();
@@ -725,7 +725,7 @@ impl Driver {
         result
     }
 
-    fn pointer_directed(&mut self, approved: Directed, input: Input<'_>, cancel: &Arc<AtomicBool>) -> Result<Frame> {
+    fn pointer_directed(&mut self, approved: Directed, input: Input<'_>, cancel: &Arc<AtomicBool>) -> Result<Image> {
         if self.access != Access::Directed || approved.target.binding["session"] != self.session {
             return Err(DENIED);
         }
@@ -734,8 +734,8 @@ impl Driver {
         approved.untouched()?;
         let gesture = Gesture::checked(input, &approved.image)?;
         let recipients = Box::new(Recipients::capture(&approved, gesture)?);
-        let prior = Some((&approved.target, &approved.window));
-        let image = self.capture_exact(&approved.app, prior, cancel)?.0.image;
+        let prior = (&approved.target, &approved.window);
+        let image = self.exact_again(&approved.app, prior, &approved.image, cancel)?;
         verified_capture(&approved.image, &image).map_err(|reason| approved.changed(reason))?;
         approved.check()?;
         let mut target = approved.target.binding.clone();
@@ -796,13 +796,13 @@ impl Driver {
             }
             observed.check()?;
             let start = Instant::now();
-            let scope = Some((&observed.target, &observed.window));
-            let frame = self.capture_exact(&observed.app, scope, cancel)?.0;
-            if !frame.image.successor_of(&image) || !frame.image.successor_of(&observed.image) {
+            let scope = (&observed.target, &observed.window);
+            let after = self.exact_again(&observed.app, scope, &observed.image, cancel)?;
+            if !after.successor_of(&image) || !after.successor_of(&observed.image) {
                 return Err(UNKNOWN);
             }
             Image::fresh(start)?;
-            Ok(frame)
+            Ok(after)
         })();
         if result.is_err() {
             self.retired = true;

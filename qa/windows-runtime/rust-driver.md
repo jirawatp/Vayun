@@ -22,7 +22,7 @@ with [Vayun's patch 0002](../../scripts/computer-use-patches/). It is
 Apache-2.0. Every ported file says so at the top and is listed in
 [`adapted-code.json`](../../scripts/adapted-code.json). The region stream
 is ported from Vayun's own `ScreenStream.cs`. The [code](../../src-tauri/src/desktop_driver/)
-has about 17,600 lines without its tests. The C# folder has 41,335.
+has about 15,000 lines without its tests. The C# folder has 41,335.
 
 There is one Windows app, and it holds no code for the C# driver.
 
@@ -41,11 +41,15 @@ There is one Windows app, and it holds no code for the C# driver.
 - One driver serves one task. It starts when the app asks its first question,
   and until the answer it is only asked what it can do. It then lists the names,
   takes the pictures and does the inputs, and ends with the task, on a No, on a
-  Stop, and after a minute without a command. The local search and a run of
-  clicks have one of their own.
+  Stop, and after a minute without a command. Only after a task of a connected
+  agent it stays up to 10 seconds for the next one, and forgets the windows it
+  was asked about. It does not stay after an error or in Private mode. The local
+  search and a run of clicks have a driver of their own.
 - When it starts, it asks the shell for the name of a program that does not
   exist, so that the shell is ready for the real names. The list before a task
   waits 180 ms for such names, the one of the picker in Settings 2.5 seconds.
+  If the request names an app of the short list, the app asks for the long one
+  too: the app that is meant can be the one without a name.
 - Between two pictures it keeps the graphics device and the memory for the
   pixels. After 10 seconds without a picture it gives both back. A failure that
   can be the device's own ends them at once.
@@ -63,7 +67,7 @@ There is one Windows app, and it holds no code for the C# driver.
 |---|---|
 | `hello`, `begin`, `finish`, cancel | As in C#. With `"pixelsOnly":true` in `hello` the session offers and takes no `elements` and no input in a covered window, see [Visible pixels only](visible-pixels.md) |
 | `inspect` | Running apps, windows with one exact title, the windows of one app, a point in a covered window |
-| `capture` | One window, or one [whole display](#one-whole-display), as a PNG |
+| `capture` | One window, or one [whole display](#one-whole-display), as a PNG. Of a window also [a digest](#a-look-right-before-an-input), with the PNG or alone |
 | `execute`, window in front | Click, double click, right click, scroll, drag, text, keys |
 | `execute`, a point of a display | Click, double click and right click on the one window that the app names |
 | `execute`, covered window | Click, double click, right click, scroll and drag, by messages to that window only |
@@ -226,9 +230,9 @@ python -m unittest discover -s scripts/tests
 |---|---|
 | Clippy, Windows GNU target, the app | Passed |
 | Clippy, Windows GNU target with the MCP launcher and the demo, and Linux | Passed |
-| Application library under Wine | 2,545 passed, 24 ignored |
-| Application library on Linux | 1,545 passed, 7 ignored |
-| Script tests | 397 run, 7 skipped, none failed |
+| Application library under Wine | 2,581 passed, 24 ignored |
+| Application library on Linux | 1,565 passed, 7 ignored |
+| Script tests | 401 run, 7 skipped, none failed |
 
 The numbers are of the build that has the driver, the lists of controls, the
 local tools, visible pixels only, the whole screen, store apps, work beside
@@ -273,6 +277,62 @@ mouse. The window need not be in front and is not brought there. Before that
 the app compares the pixels around the point with those of a new picture. See
 [`capture/display.rs`](../../src-tauri/src/desktop_driver/capture/display.rs) and
 [`input/pointer.rs`](../../src-tauri/src/desktop_driver/input/pointer.rs).
+
+## A look right before an input
+
+Before an input the app takes a new picture and compares it with the one that was approved. In a covered window it does
+that after the input too. Nobody looks at these pictures, so the driver no longer packs them. It sends a digest of the
+pixels ([`capture/digest.rs`](../../src-tauri/src/desktop_driver/capture/digest.rs)).
+
+- The picture is still taken, at the same moment and with the same checks before and after it. Only the packing is left
+  out. The app still compares the window, the size and the place itself, and asks for a new capture each time. An answer
+  with the id of the approved picture is refused, also before a click on a whole display.
+- `"digest":"beside"` in a `capture` gives the PNG and the digest, for a read that an input can follow. `"digest":"only"`
+  gives the digest and no PNG. `hello` offers both as `nativeCaptureDigestV1`.
+- The digest is SHA-256 over the name of its rule, both sides, the number of bytes and the rows of the scaled picture. A
+  row like the one above it counts as one byte. It is made from the very pixels that would be packed, so two digests are
+  the same exactly when the PNG files would be. There is no tolerance.
+- If the driver does not offer it, or the approved picture came without a good digest, the PNG files are compared as
+  before. An answer to `only` without a good digest, or with a PNG, is refused and nothing is sent.
+- A click on a whole display still compares two pictures: it looks at the pixels around the point and not at all of them.
+
+What is packed for one step, counted in the tests with a real driver process:
+
+| Step | Pictures taken | Packed before | Packed now |
+|---|---:|---:|---:|
+| Read and click, window in front | 2 | 2 | 1 |
+| Read and click, covered window | 3 | 3 | 1 |
+| Task with two inputs in front (Act, Drive, Private) | 5 | 5 | 3 |
+| Background task with two inputs | 7 | 7 | 3 |
+
+One comparison at 1280x720 in a small program, from the scaled pixels to the answer in the app through a pipe. Both ways
+in turn, 41 times, median in ms (`x86_64-pc-windows-gnu` under Wine, app code at level `z`, 4 processors shared with other
+work). These are not Windows numbers:
+
+| Picture | With a PNG | With a digest | Bytes, PNG | Bytes, digest |
+|---|---:|---:|---:|---:|
+| Almost empty | 5.8 | 1.1 | 5,951 | 206 |
+| Window with some text | 11.3 | 2.1 | 109,135 | 206 |
+| Page of text | 19.0 | 2.1 | 194,923 | 206 |
+| Photograph | 40.2 | 2.5 | 686,331 | 206 |
+
+The digest beside a read costs 0.1 to 1.5 ms there.
+
+The same comparison through the real app code and a real driver process, with everything around the picture (`begin`,
+the checks of the window, `finish`). The test driver paints the picture, so the time that Windows needs to deliver one is
+missing. Three runs of 41, lowest and highest median in ms, built with `native-release.toml` but without LTO. These are
+not Windows numbers either:
+
+| Picture | With a PNG | With a digest | Read without a digest | Read with one beside |
+|---|---:|---:|---:|---:|
+| Almost empty | 10.2-11.3 | 5.8-6.5 | 10.3-11.2 | 10.6-11.4 |
+| Window with some text | 15.9-16.2 | 7.1-7.4 | 15.8-16.3 | 17.1-17.4 |
+| Page of text | 23.0-24.7 | 7.0-7.6 | 23.0-24.6 | 23.9-26.0 |
+| Photograph | 43.4-44.9 | 7.7-8.1 | 42.9-44.8 | 44.8-46.8 |
+
+So a comparison saves 4.5 to 37 ms, and a read that an input can follow takes 0.2 to 2.0 ms longer. A processor without
+instructions for SHA-256 takes about four times as long for the digest (5.8 and not 1.5 ms for all 2,764,800 bytes, with the code
+that the same library has for them).
 
 ## What needs real Windows
 

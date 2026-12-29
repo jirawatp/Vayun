@@ -11,6 +11,7 @@
 //! session stays usable. Everything that casts doubt on the window itself, a
 //! stop and a graphics driver that hangs are errors, which end the session.
 mod compositor;
+pub(crate) mod digest;
 pub(super) mod display;
 #[cfg(windows)]
 mod gpu;
@@ -33,13 +34,14 @@ use super::{
     session::Context,
     wire::{Code, Failure, Result},
 };
+pub(super) use image::Want;
 use registry::Geometry;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use worker::{Job, Subject, Worker};
 
 /// Names the client looks for in `hello`.
-pub(super) const CAPABILITIES: &[&str] = &["nativeCapture", "nativeCaptureKinds"];
+pub(super) const CAPABILITIES: &[&str] = &["nativeCapture", "nativeCaptureKinds", digest::CAPABILITY];
 
 /// What Windows says about a window's place and its pictures. Every call only
 /// reads. Rectangles are physical screen pixels.
@@ -103,8 +105,8 @@ impl State {
 /// The whole `result` of a `capture` of kind `window`. The session has checked
 /// the request, its operation and the 1..=4096 limit of `max`. The request
 /// already ends with the operation.
-pub(super) fn window(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> Result<Value> {
-    let taken = picture(cx, binding, max, request);
+pub(super) fn window(cx: &mut Context, binding: &Binding, max: u32, want: Want, request: &Request) -> Result<Value> {
+    let taken = picture(cx, binding, max, want, request);
     if let (Err(_), Some(eyes)) = (&taken, &mut cx.capture.0) {
         eyes.worker.forget();
     }
@@ -139,7 +141,7 @@ fn settled(cx: &mut Context, binding: &Binding, request: &Request) -> Result<boo
     Ok(true)
 }
 
-fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> Result<Value> {
+fn picture(cx: &mut Context, binding: &Binding, max: u32, want: Want, request: &Request) -> Result<Value> {
     let desktop = cx.desktop.clone();
     require_interactive(&*desktop, request)?;
     let settle = settled(cx, binding, request)?;
@@ -163,6 +165,7 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
             of: Subject::Window(window),
             settle,
             max,
+            want,
         },
         request,
     )?;
@@ -189,8 +192,13 @@ fn picture(cx: &mut Context, binding: &Binding, max: u32, request: &Request) -> 
     let mut reply = json!({"kind": "capture", "binding": binding.value(),
         "image": {"id": id, "kind": "window", "scope": binding.surface, "width": width, "height": height},
         "coordinates": taken.geometry.coordinates()});
-    // Moved, not copied: this is the large part.
-    reply["image"]["png"] = Value::String(taken.png);
+    if let Some(digest) = taken.made.digest {
+        reply["image"]["digest"] = digest.text().into();
+    }
+    if let Some(png) = taken.made.png {
+        // Moved, not copied: this is the large part.
+        reply["image"]["png"] = png.into();
+    }
     Ok(reply)
 }
 

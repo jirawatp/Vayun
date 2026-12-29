@@ -132,8 +132,12 @@ impl Scene {
     }
 
     pub(super) fn take_with(&mut self, max: u32, request: &Request) -> Result<Value> {
+        self.take_as(max, Want::Picture, request)
+    }
+
+    fn take_as(&mut self, max: u32, want: Want, request: &Request) -> Result<Value> {
         let before = request.effect();
-        let reply = window(&mut self.cx, &self.binding.clone(), max, request);
+        let reply = window(&mut self.cx, &self.binding.clone(), max, want, request);
         assert_eq!((before, request.effect()), (Effect::None, Effect::None));
         reply
     }
@@ -580,6 +584,160 @@ fn the_client_reads_both_replies() {
     let miss = scene.take(1280).unwrap();
     let refusal = "The driver could not confirm a complete compositor window capture.";
     assert_eq!(read_capture(miss, &target), Err(refusal));
+}
+
+fn small(area: Rect, change: Option<(usize, usize)>) -> Pixels {
+    let [width, height] = area.size().unwrap();
+    let mut rgb: Vec<_> = (0..width * height).map(|n| [n as u8, 7, (n / 90) as u8 * 40]).collect();
+    if let Some((at, colour)) = change {
+        rgb[at][colour] ^= 0x40;
+    }
+    Pixels { area, rgb }
+}
+
+/// Reads a window, lets something happen and looks again: in the way without
+/// digests, in the way with them, and with an approved picture that has none.
+fn looked_again(scene: &mut Scene, max: u32, mut happens: impl FnMut(&mut Scene, bool)) -> [bool; 3] {
+    use crate::native_agent::still_shows;
+    let target = scene.binding.value();
+    let ways = [
+        (Want::Picture, Want::Picture),
+        (Want::Both, Want::Digest),
+        (Want::Picture, Want::Both),
+    ];
+    ways.map(|(first, second)| {
+        let mut take = |want| {
+            let request = scene.clock.request(Duration::from_secs(6)).0;
+            scene.take_as(max, want, &request).unwrap()
+        };
+        let seen = take(first);
+        happens(scene, true);
+        let request = scene.clock.request(Duration::from_secs(6)).0;
+        let now = scene.take_as(max, second, &request).unwrap();
+        happens(scene, false);
+        still_shows(seen, now, &target).unwrap()
+    })
+}
+
+#[test]
+fn a_digest_and_a_picture_give_the_same_answer_for_every_pixel() {
+    let area = Rect {
+        right: 124,
+        bottom: 68,
+        ..AREA
+    };
+    let (mut kept, mut lost) = (0, 0);
+    // As large as the window, and made smaller for the client.
+    for max in [1280, 15] {
+        let mut scene = Scene::new();
+        scene.glass.facts().bounds = Some(area);
+        scene.on_grab(move |_, _| Ok(small(area, None)));
+        assert_eq!(looked_again(&mut scene, max, |_, _| {}), [true; 3]);
+        for at in 0..24 * 18 {
+            let change = Some((at, at % 3));
+            let [old, new, mixed] = looked_again(&mut scene, max, |scene, on| {
+                scene.on_grab(move |_, _| Ok(small(area, change.filter(|_| on))));
+            });
+            assert!(old == new && old == mixed, "{at} {max}: {old} {new} {mixed}");
+            // A picture as large as the window shows every pixel.
+            assert!(max == 15 || !new, "{at}");
+            *if new { &mut kept } else { &mut lost } += 1;
+        }
+    }
+    assert!(lost >= 24 * 18 && kept + lost == 2 * 24 * 18);
+}
+
+#[test]
+fn a_digest_and_a_picture_give_the_same_answer_for_another_size_or_place() {
+    let visible = Rect { left: 107, ..AREA };
+    for (now, expected) in [
+        (AREA, true),
+        // Another part of the window is visible now.
+        (visible, false),
+        // One row less.
+        (Rect { bottom: 249, ..AREA }, false),
+        // As many pixels, but in another shape.
+        (
+            Rect {
+                right: 300,
+                bottom: 350,
+                ..AREA
+            },
+            false,
+        ),
+        // The same pixels somewhere else.
+        (
+            Rect {
+                left: 101,
+                right: 401,
+                ..AREA
+            },
+            false,
+        ),
+    ] {
+        let plain = |area: Rect| {
+            let [width, height] = area.size().unwrap();
+            Pixels {
+                area,
+                rgb: vec![[9; 3]; (width * height) as usize],
+            }
+        };
+        let mut scene = Scene::new();
+        scene.on_grab(move |_, _| Ok(plain(AREA)));
+        let answers = looked_again(&mut scene, 1280, |scene, on| {
+            let area = if on { now } else { AREA };
+            scene.glass.facts().bounds = Some(area);
+            scene.on_grab(move |_, _| Ok(plain(area)));
+        });
+        assert_eq!(answers, [expected; 3], "{now:?}");
+    }
+}
+
+#[test]
+fn a_digest_comes_from_a_new_picture_taken_like_any_other() {
+    let mut scene = Scene::new();
+    let mut take = |want| {
+        let request = scene.clock.request(Duration::from_secs(6)).0;
+        scene.cx.last_input.note(&request);
+        let reply = scene.take_as(1280, want, &request).unwrap();
+        let log = std::mem::take(&mut scene.glass.facts().log);
+        (reply, log, scene.clock.waits().len())
+    };
+    take(Want::Picture);
+    let (mut both, first, waits) = take(Want::Both);
+    let (mut alone, second, more) = take(Want::Digest);
+    // It waits for the effect of our input, then asks for the pixels.
+    assert_eq!(first, ["composed", "grab"]);
+    assert_eq!((second, more - waits), (first, waits / 2));
+    assert_eq!(alone["image"]["digest"], both["image"]["digest"]);
+    assert_eq!(alone["image"].get("png"), None);
+    // The rest of the reply is the same, but for the id.
+    let ids = [&mut both, &mut alone].map(|reply| reply["image"]["id"].take());
+    assert_ne!(ids[0], ids[1]);
+    both["image"].as_object_mut().unwrap().remove("png").unwrap();
+    assert_eq!(alone, both);
+    // A click may name either.
+    for id in ids {
+        let binding = scene.binding.with_capture(id.as_str().unwrap());
+        assert!(scene.cx.captures.find(&binding).is_ok());
+    }
+}
+
+#[test]
+fn without_a_picture_there_is_no_digest() {
+    let mut scene = Scene::new();
+    scene.glass.facts().protected = Some(true);
+    for want in [Want::Both, Want::Digest] {
+        let request = scene.clock.request(Duration::from_secs(6)).0;
+        let reply = scene.take_as(1280, want, &request).unwrap();
+        missed(&reply, &scene.binding);
+        let target = scene.binding.value();
+        let refusal = "The driver could not confirm a complete compositor window capture.";
+        assert_eq!(
+            crate::native_agent::still_shows(reply.clone(), reply, &target),
+            Err(refusal)
+        );
+    }
 }
 
 /// Two displays, and the pixels of the second one.

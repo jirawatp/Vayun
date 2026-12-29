@@ -51,7 +51,8 @@ const IDLE: Duration = Duration::from_secs(10);
 struct Worker {
     ask: Sender<String>,
     answers: Receiver<(String, Option<String>)>,
-    busy: bool,
+    /// What it did not answer yet.
+    asked: Option<String>,
     thread: JoinHandle<()>,
 }
 
@@ -102,8 +103,9 @@ impl Labels {
         self.known.get(id)?.as_deref()
     }
 
-    /// Best effort. Only a stopped request is an error: a missing name leaves
-    /// the application id, which can only lead to a refusal.
+    /// Best effort. Only a stopped request is an error. A missing name leaves
+    /// the application id, which nobody can tell from a program that is not
+    /// there: see `running_at_start`.
     pub(super) fn resolve(&mut self, ids: &[String], budget: Budget, request: &Request) -> Result<()> {
         let begun = Instant::now();
         // An answer that came since the last query. Nobody waits for it here.
@@ -132,59 +134,69 @@ impl Labels {
         Ok(())
     }
 
+    /// `false` if nobody is there to be asked.
     fn ask(&mut self, id: &str) -> bool {
-        // One that ended because nobody asked is replaced. After one that
-        // broke no other is started.
-        if self.worker.as_ref().is_some_and(|worker| worker.thread.is_finished()) {
-            if let Some(Worker { thread, .. }) = self.worker.take() {
-                self.broken |= thread.join().is_err();
+        if let Some(worker) = &mut self.worker {
+            if worker.ask.send(id.to_owned()).is_ok() {
+                worker.asked = Some(id.to_owned());
+                return true;
             }
         }
+        // One that ended because nobody asked is replaced. After one that
+        // broke no other is started.
+        self.part();
         if self.broken {
             return false;
         }
-        if self.worker.is_none() {
-            let (ask, questions) = mpsc::channel::<String>();
-            let (reply, answers) = mpsc::channel();
-            let (system, idle) = (self.system.clone(), self.idle);
-            let thread = std::thread::Builder::new().name("driver-names".into()).spawn(move || {
-                while let Ok(id) = questions.recv_timeout(idle) {
-                    let label = system.label(&id);
-                    if reply.send((id, label)).is_err() {
-                        break;
-                    }
+        let (ask, questions) = mpsc::channel::<String>();
+        let (reply, answers) = mpsc::channel();
+        // Before it starts, so that it hears this one in any case.
+        let sent = ask.send(id.to_owned());
+        let (system, idle) = (self.system.clone(), self.idle);
+        let thread = std::thread::Builder::new().name("driver-names".into()).spawn(move || {
+            while let Ok(id) = questions.recv_timeout(idle) {
+                let label = system.label(&id);
+                if reply.send((id, label)).is_err() {
+                    break;
                 }
-            });
-            let Ok(thread) = thread else {
-                return false;
-            };
-            self.worker = Some(Worker {
-                ask,
-                answers,
-                busy: false,
-                thread,
-            });
-        }
-        self.worker.as_mut().is_some_and(|worker| {
-            worker.busy = worker.ask.send(id.to_owned()).is_ok();
-            worker.busy
-        })
+            }
+        });
+        let (Ok(()), Ok(thread)) = (sent, thread) else {
+            return false;
+        };
+        self.worker = Some(Worker {
+            ask,
+            answers,
+            asked: Some(id.to_owned()),
+            thread,
+        });
+        true
+    }
+
+    /// Lets go of a thread that has ended, or is about to, and returns what
+    /// it was asked and did not answer.
+    fn part(&mut self) -> Option<String> {
+        let Worker { ask, asked, thread, .. } = self.worker.take()?;
+        drop(ask);
+        self.broken |= thread.join().is_err();
+        asked
     }
 
     /// `true` when no lookup is running.
     fn settled(&mut self, end: Instant, request: &Request) -> Result<bool> {
-        while let Some(worker) = self.worker.as_mut().filter(|worker| worker.busy) {
+        while let Some(worker) = self.worker.as_mut().filter(|worker| worker.asked.is_some()) {
             request.check()?;
             let left = end.saturating_duration_since(Instant::now());
             match worker.answers.recv_timeout(left.min(STEP)) {
                 Ok((id, label)) => {
-                    worker.busy = false;
+                    worker.asked = None;
                     self.known.insert(id, label.filter(|label| usable_label(label)));
                 }
-                // The thread is gone. `ask` finds out why.
+                // It broke, or its pause was over just as it was asked.
                 Err(RecvTimeoutError::Disconnected) => {
-                    worker.busy = false;
-                    return Ok(false);
+                    if !self.part().is_some_and(|id| self.ask(&id)) {
+                        return Ok(false);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) if left.is_zero() => return Ok(false),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -295,7 +307,7 @@ mod tests {
             finish: Duration::ZERO,
         };
         labels.resolve(&ids(&["App.Mail"]), short, &request).unwrap();
-        assert!(labels.worker.as_ref().unwrap().busy);
+        assert!(labels.worker.as_ref().unwrap().asked.is_some());
         // Longer than any test may take: it hangs if it waits.
         let long = Budget {
             start: Duration::from_secs(900),
@@ -304,7 +316,7 @@ mod tests {
         for known in [&["App.Notes"][..], &[]] {
             labels.resolve(&ids(known), long, &request).unwrap();
         }
-        assert!(labels.worker.as_ref().unwrap().busy);
+        assert!(labels.worker.as_ref().unwrap().asked.is_some());
         drop(open);
     }
 
@@ -330,29 +342,56 @@ mod tests {
         assert_eq!(fake.desk().label_calls, ["None.At.All", "App.Notes"]);
     }
 
+    /// Its pause can be over just as it is asked, before or after the question is on its way.
+    #[test]
+    fn a_question_to_a_thread_that_just_ends_goes_to_the_next_one() {
+        for heard in [false, true] {
+            let (fake, mut labels) = labels(&[("App.Notes", "Notes"), ("App.Mail", "Mail")]);
+            let (ask, questions) = mpsc::channel::<String>();
+            let (reply, answers) = mpsc::channel();
+            let (gone, ending) = mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                if heard {
+                    gone.send(()).unwrap();
+                    questions.recv().unwrap();
+                }
+                drop(questions);
+                let _ = gone.send(());
+                std::thread::sleep(Duration::from_millis(50));
+                drop(reply);
+            });
+            labels.worker = Some(Worker {
+                ask,
+                answers,
+                asked: None,
+                thread,
+            });
+            ending.recv().unwrap();
+            let (request, _) = Manual::new().request(Duration::from_secs(5));
+            let all = ids(&["App.Notes", "App.Mail"]);
+            labels.resolve(&all, PICKER, &request).unwrap();
+            assert_eq!(labels.get("App.Notes"), Some("Notes"), "{heard}");
+            assert_eq!(labels.get("App.Mail"), Some("Mail"), "{heard}");
+            assert_eq!(fake.desk().label_calls, ["App.Notes", "App.Mail"]);
+        }
+    }
+
     #[test]
     fn the_thread_ends_when_nobody_asks_and_comes_back_unless_it_broke() {
         let (fake, mut labels) = labels(&[("App.Notes", "Notes"), ("App.Mail", "Mail")]);
         labels.idle = Duration::ZERO;
         let (request, _) = Manual::new().request(Duration::from_secs(5));
-        let ended = |labels: &Labels| {
+        for id in ["App.Notes", "App.Mail"] {
+            labels.resolve(&ids(&[id]), PICKER, &request).unwrap();
+            assert!(labels.get(id).is_some());
             while !labels.worker.as_ref().unwrap().thread.is_finished() {
                 std::thread::yield_now();
-            }
-        };
-        // With no time to wait it may end before it heard the question.
-        for id in ["App.Notes", "App.Mail"] {
-            while labels.get(id).is_none() {
-                labels.resolve(&ids(&[id]), PICKER, &request).unwrap();
-                ended(&labels);
             }
         }
         fake.desk().first_label = None;
         fake.desk().label_breaks = true;
         labels.idle = IDLE;
-        labels.resolve(&ids(&["App.None"]), PICKER, &request).unwrap();
-        ended(&labels);
-        for _ in 0..2 {
+        for _ in 0..3 {
             labels.resolve(&ids(&["App.None"]), PICKER, &request).unwrap();
             assert!(labels.broken && labels.worker.is_none());
         }

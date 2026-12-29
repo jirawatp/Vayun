@@ -52,6 +52,7 @@ pub(crate) mod stream;
 pub(crate) mod testbed;
 mod wire;
 
+pub(crate) use capture::digest;
 #[cfg(all(test, windows))]
 pub(crate) use process::parent_for_test;
 #[cfg(windows)]

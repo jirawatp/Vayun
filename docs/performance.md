@@ -105,6 +105,9 @@ default, and four are the least for a verdict. With 52 to 73 rows in most worklo
   without that one limit, into reports of its own. `summary` puts its times next to the others.
 - Two runs of the same program differ too. `run --itself` puts one build in both places and shows by how much, for every
   metric. That is never a verdict, and it does not soften one: the rule stays the same.
+- The first run after a restart is always one of the original build. Windows and the browser then load parts that later
+  runs find in memory. One slow run of ten cannot make a `pass` by itself, but it makes one by chance about twice as
+  likely, 4% instead of 2% for a time that did not change. Read a narrow `pass` of a start with that in mind.
 - `cpu_active_percent` and `gpu_active_percent` are taken at a fixed pace. Back to back, a faster build would look busier
   because it finishes more. When a build cannot keep the pace, both are `missing`.
 - Windows adds up CPU time in steps of about 16 ms. A small program can show 0 for its start or its idle window. Only a
@@ -230,7 +233,9 @@ warm operations, and an authorized visible-window MCP check. In the accepted
 build the first scripted task took 2.777 s, including 2.763 s until process
 creation returned. The in-process Drive worker avoids a new bridge process
 for each task. The Windows driver starts with the task, while the first question is on screen, and one driver
-serves the whole task. A [test](../src-tauri/src/app/handoff/route/whole_path/counts.rs) counts its starts and requests.
+serves the whole task. Tasks of a connected agent that follow each other within 10 seconds share it, because there nobody
+reads a question while a new one starts. A [test](../src-tauri/src/app/handoff/route/whole_path/counts.rs) counts its
+starts and requests.
 Warm foreground actions include the test client's stability and approval
 checks. Some repeated operations and working-set samples increased.
 
@@ -318,14 +323,16 @@ They are not the sizes of the Windows release, which another linker makes.
 
 | Bytes | 70aabdfa | 1914c1e5 | 609ebea | With the steps below |
 | --- | ---: | ---: | ---: | ---: |
-| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,280,448 |
-| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,276,352 |
-| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,024 |
+| `vayun.exe` | 19,021,824 | 19,731,456 | 20,807,168 | 10,326,016 |
+| `vayun-mcp.exe` | none | 18,328,576 | 21,370,880 | 2,277,376 |
+| Largest compiler process, MiB | 2,623 | 2,711 | 3,124 | 3,022 |
 
 The last column also has the other changes listed in [optimize-23.md](../qa/windows-runtime/optimize-23.md). Together they
-change the size by less than 2 KB.
+add about 45 KB to `vayun.exe`.
 70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
-The linker for Windows drops unused functions by itself, so the difference is smaller there. A build that
+The linker for Windows drops unused functions by itself, so the difference is smaller there. Real Windows builds had
+15,017,472 bytes for `vayun.exe` of 70aabdfa ([record](../qa/handoff/70aabdfa.json)), 14,888,960 shortly before 1914c1e5 and
+2,975,744 for its `vayun-mcp.exe` ([record](../qa/windows-runtime/surface-07/doctor-native-runtime-07.json)). A build that
 imitates this with another linker (one section per function, unused and equal ones dropped) gave 11,573,248,
 14,402,048, 15,590,912 and 10,118,144 bytes, the last one with one unit for the app as well.
 

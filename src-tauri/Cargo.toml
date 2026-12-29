@@ -76,7 +76,7 @@ objc2-speech = { version = "0.3", default-features = false, features = ["std", "
 
 # macOS and Linux keep Tauri's default features.
 [target.'cfg(not(windows))'.dependencies]
-tauri = "2"
+tauri = { version = "2", features = ["macos-private-api"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -181,3 +181,18 @@ fn steps_that_submit_nothing_still_take_a_changed_picture() {
         );
     }
 }
+
+/// Any other plan would only pay for them.
+#[test]
+fn the_lists_of_words_are_read_only_with_pixels_only() {
+    let reads = |frame: &str| {
+        let before = risk::READ.get();
+        let mut titled = item("click", 1, "One", change());
+        titled["title"] = json!("Submit the order");
+        let mut plan = initial(vec![titled], frame, "act");
+        let asked = matches!(plan.advance(Some(&reply(WINDOWS))), Next::Step { .. });
+        (asked, risk::READ.get() > before)
+    };
+    assert_eq!(reads(&visual(DIGEST)), (true, false));
+    assert_eq!(reads(&shown(DIGEST, FORM)), (false, true));
+}

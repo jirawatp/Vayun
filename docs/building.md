@@ -92,9 +92,9 @@ $python = uv python find --managed-python 3.12
 & $python -B -I qa/check_windows_demo.py build/Vayun-Demo-Rust
 ```
 
-Run each build or test in a [limited Windows job](../native/guard/README.md).
-The offline packaging checks are the PowerShell files `scripts/tests/test_*.ps1`. The CI job
-`package-windows` runs all of them on Windows. Run these separately from
+Build in your own window: the compiler takes more memory than the [limited Windows job](../native/guard/README.md)
+allows. Run each test in that job. The offline packaging checks are the PowerShell files
+`scripts/tests/test_*.ps1`. The CI job `package-windows` runs all of them on Windows. Run these separately from
 Python test discovery. No executable from the package is launched by them.
 
 The packager checks the executable's build marker, local source paths,

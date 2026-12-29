@@ -204,8 +204,13 @@ impl World {
         let answers = answers.iter().map(|answer| says("ollama", answer)).collect();
         let (port, server) = serve(answers);
         PORT.set(Some(port));
-        (self.agent, self.lines) = agent(&self.saved);
+        self.worker();
         server
+    }
+
+    /// A new worker. The one before it ends with its driver.
+    fn worker(&mut self) {
+        (self.agent, self.lines) = agent(&self.saved);
     }
 
     /// A command of the page, which the app's side of the bar hears first.

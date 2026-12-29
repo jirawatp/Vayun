@@ -32,6 +32,7 @@ use windows_sys::Win32::{
 
 mod beside;
 mod controls;
+pub(super) mod forged;
 mod lists;
 mod screen;
 mod takeover;
@@ -436,6 +437,53 @@ fn a_changed_window_gets_nothing() {
                 Ok(_) => panic!("sent after: {change}"),
             }
         });
+    }
+}
+
+/// Only a picture that somebody looks at is packed. The window is taken just as often, and the same is sent and refused
+/// as with a driver that has no digests.
+#[test]
+fn a_window_is_compared_without_its_picture_and_no_less_strictly() {
+    const PIXELS: &str = "Window pixels or geometry changed since the approved read. Read it again.";
+    const UNPROVEN: &str = "This window has no verified way to take input in the background.";
+    for (covered, taken, refusal) in [(false, 2, PIXELS), (true, 3, UNPROVEN)] {
+        let Some(mut scene) = Scene::open(covered) else { return };
+        let (picture, click) = (scene.picture(), scene.action("click", json!({"x": 50, "y": 60})));
+        let mut answers = Vec::new();
+        for (digests, changed) in [(true, false), (false, false), (true, true), (false, true)] {
+            scene.reset();
+            let (tally, seen) = scene.again(|scene| {
+                let tally = tally::begin();
+                let result = scene.perform(&picture).and_then(|_| {
+                    let driver = scene.desktop.driver.as_mut().unwrap();
+                    assert!(driver.digests);
+                    if !digests {
+                        driver.only_looks();
+                    }
+                    if changed {
+                        scene.app.ask("picture 8");
+                    }
+                    scene.perform(&click)
+                });
+                tally::join(None);
+                let seen = scene.settled();
+                scene.app.ask("picture 7");
+                match result {
+                    Ok(_) => assert!(!changed, "sent to a changed window"),
+                    Err(reason) if changed && reason.starts_with(refusal) => {}
+                    Err(reason) => return Err(reason),
+                }
+                Ok((tally::take(&tally), seen))
+            });
+            println!("covered {covered}, digests {digests}, changed {changed}: {tally:?}");
+            // The change is found before the input, so there is no look after it.
+            let taken = if changed { 2 } else { taken };
+            assert_eq!(tally.count("capture"), taken);
+            assert_eq!(tally.packed, if digests { 1 } else { taken });
+            answers.push(seen);
+        }
+        assert!(!answers[0].is_empty() && answers[0] == answers[1], "{answers:?}");
+        assert!(answers[2].is_empty() && answers[3].is_empty(), "{answers:?}");
     }
 }
 

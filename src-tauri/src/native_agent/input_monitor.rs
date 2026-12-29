@@ -19,6 +19,8 @@ pub(super) use settle::{hands_may_move, settle};
 
 const POLL: Duration = Duration::from_millis(250);
 const RETIRE: Duration = Duration::from_secs(60);
+/// How long the driver of a connected agent waits for its next task.
+const NEXT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy)]
 enum Phase {
@@ -365,7 +367,8 @@ impl Monitor {
         let wake = if engine.walking() {
             None
         } else if engine.has_driver() {
-            let idle = RETIRE.saturating_sub(self.last_command.elapsed());
+            let limit = if engine.driver_waits() { NEXT } else { RETIRE };
+            let idle = limit.saturating_sub(self.last_command.elapsed());
             Some(if active { POLL.min(idle) } else { idle })
         } else {
             active.then_some(POLL).or_else(|| engine.demo_timeout())
@@ -384,6 +387,9 @@ impl Monitor {
         // A guide looks again without a command.
         if engine.has_driver() && !engine.walking() && self.last_command.elapsed() >= RETIRE {
             engine.retire_driver();
+        }
+        if engine.driver_waits() && self.last_command.elapsed() >= NEXT {
+            engine.end_waiting_driver();
         }
         engine.end_old_spare(RETIRE);
         let now = Instant::now();

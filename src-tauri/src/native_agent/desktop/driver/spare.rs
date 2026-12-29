@@ -140,7 +140,7 @@ mod tests {
         for side in [Side::Front, Side::Covered, Side::Direct] {
             let counted = Counted::begin();
             let mut desktop = warm(side);
-            let names = desktop.names_at_start(side, &Arc::default());
+            let names = desktop.names_at_start(side, false, &Arc::default());
             assert!(names.is_ok(), "{side:?}: {names:?}");
             assert!(desktop.connected() && counted.starts() == 1);
             // Only a task that starts does without a name that takes long.
@@ -151,7 +151,7 @@ mod tests {
             // Its worker has one place for as long as it lives. A driver for another one is no use to it.
             let other = if side == Side::Front { Side::Direct } else { Side::Front };
             let mut desktop = warm(side);
-            assert!(desktop.names_at_start(other, &Arc::default()).is_ok());
+            assert!(desktop.names_at_start(other, false, &Arc::default()).is_ok());
             assert!(desktop.driver.unwrap().access == other.access());
         }
     }
@@ -162,12 +162,29 @@ mod tests {
         let mut desktop = Some(warm(Side::Front));
         joined::end(counted.up());
         let kept = desktop.as_mut().unwrap();
-        assert!(kept.names_at_start(Side::Front, &Arc::default()).is_err());
+        assert!(kept.names_at_start(Side::Front, false, &Arc::default()).is_err());
         assert_eq!(kept.connect(&Arc::default()).err(), Some(RESTARTING));
         // Nobody starts one ahead either while the next step would be refused.
         Desktop::warm(&mut desktop, Door::Open, Side::Front);
         assert_eq!(counted.starts(), 1);
         assert_eq!(desktop.unwrap().connect(&Arc::default()).err(), Some(RESTARTING));
+    }
+
+    /// Nobody asks it for anything while the model thinks, so nobody hears that it is gone.
+    #[test]
+    fn one_that_crashed_between_two_steps_did_not_end_well() {
+        let ends: [fn(&mut Desktop); 3] = [Desktop::rest, Desktop::step_aside, Desktop::linger];
+        for end in ends {
+            let counted = Counted::begin();
+            let mut desktop = warm(Side::Front);
+            assert!(desktop.connect(&Arc::default()).is_ok());
+            let driver = counted.up();
+            joined::end(driver);
+            assert!(joined::ended(driver));
+            end(&mut desktop);
+            assert_eq!(desktop.connect(&Arc::default()).err(), Some(RESTARTING));
+            assert_eq!(counted.starts(), 1);
+        }
     }
 
     /// The wait after a failure counts from the first start, as if one driver had done all the tasks.
@@ -186,7 +203,7 @@ mod tests {
             if crash {
                 let last = counted.0.lock().unwrap().last();
                 joined::end(last);
-                assert!(desktop.names_at_start(Side::Front, &Arc::default()).is_err());
+                assert!(desktop.names_at_start(Side::Front, false, &Arc::default()).is_err());
                 assert_eq!(desktop.connect(&Arc::default()).err(), Some(RESTARTING));
             }
         }
@@ -199,7 +216,7 @@ mod tests {
         let mut desktop = warm(Side::Front);
         assert!(desktop.connect(&Arc::default()).is_ok());
         let stop = Arc::new(AtomicBool::new(true));
-        assert!(desktop.names_at_start(Side::Front, &stop).is_err() && !desktop.connected());
+        assert!(desktop.names_at_start(Side::Front, false, &stop).is_err() && !desktop.connected());
         assert!(desktop.connect(&Arc::default()).is_ok());
     }
 

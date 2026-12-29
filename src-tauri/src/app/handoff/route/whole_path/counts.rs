@@ -18,8 +18,9 @@ fn say(name: &str, tally: &Tally) {
     println!("{name}: {tally:?}");
 }
 
-/// Drivers, lists of the running apps, windows looked up, pictures, lists of controls and inputs.
-fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 6]) {
+/// Drivers, lists of the running apps, windows looked up, pictures, how many of those were packed, lists of controls
+/// and inputs.
+fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 7]) {
     say(name, tally);
     // The one driver is on its way before the first yes. It is asked for nothing until then.
     assert!(tally.lines[0].starts_with("start ") && tally.lines[1] == "hello");
@@ -29,7 +30,7 @@ fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 6]) {
     let counts = ["title", "capture", "elements", "execute"].map(|line| tally.count(line));
     let [looked, pictures, controls, inputs] = counts;
     let lists = tally.count("names") + tally.count("list");
-    let spent = [tally.starts(), lists, looked, pictures, controls, inputs];
+    let spent = [tally.starts(), lists, looked, pictures, tally.packed, controls, inputs];
     assert_eq!(spent, expected, "{name}: {:?}", tally.lines);
     assert_eq!(tally.count("hello"), tally.starts());
     // One operation for each of the rest, except that the lines of a look-up belong together.
@@ -66,7 +67,7 @@ fn an_act_task_with_two_inputs() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("act", &world, &tally, [1, 1, 5, 5, 3, 2]);
+    costs("act", &world, &tally, [1, 1, 5, 5, 3, 3, 2]);
 }
 
 #[test]
@@ -106,7 +107,7 @@ fn a_guide() {
         sleep(Duration::from_millis(200));
         Ok(tally::take(&tally))
     });
-    costs("guide", &world, &tally, [1, 1, 1, 1, 1, 0]);
+    costs("guide", &world, &tally, [1, 1, 1, 1, 1, 1, 0]);
 }
 
 #[test]
@@ -128,9 +129,38 @@ fn a_drive_session() {
         world.call(client, "act", &code("type_text(\"hi\")"), &[("type", OPENED)])?;
         world.call(client, "act", &code("read(view=\"image\")"), &[("image", OPENED)])?;
         world.call(client, "finish", &json!({"summary":"Done"}), &[])?;
+        // Its driver waits for the next task of the agent, and goes with the worker.
+        world.worker();
         Ok(tally::take(&tally))
     });
-    costs("drive", &world, &tally, [1, 1, 5, 5, 0, 2]);
+    costs("drive", &world, &tally, [1, 1, 5, 5, 3, 0, 2]);
+}
+
+/// The agent begins the next task as soon as one is over, so nobody reads a question while a driver starts.
+#[test]
+fn drive_sessions_in_a_row_share_one_driver() {
+    let Some((mut world, tally)) = open(|_, _| {}) else {
+        return;
+    };
+    let app = world.app.app.clone();
+    let read = json!({"title":"Look","code":format!("computer.app({}).read(view=\"image\")", json!(app))});
+    let (looks, tally) = world.again(|world| {
+        world.worker();
+        tally::take(&tally);
+        let mut looks = Vec::new();
+        for _ in 0..4 {
+            let mut client = world.drives()?;
+            let began = Instant::now();
+            world.call(&mut client, "act", &read, &[("image", FORM)])?;
+            looks.push(began.elapsed().as_millis());
+            world.call(&mut client, "finish", &json!({"summary":"Done"}), &[])?;
+        }
+        // It waits for a fifth one, and goes with its worker.
+        world.worker();
+        Ok((looks, tally::take(&tally)))
+    });
+    println!("looks, ms: {looks:?}");
+    costs("drive in a row", &world, &tally, [1, 0, 4, 4, 4, 0, 0]);
 }
 
 #[test]
@@ -169,7 +199,7 @@ fn a_background_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("background", &world, &tally, [1, 1, 14, 7, 3, 2]);
+    costs("background", &world, &tally, [1, 1, 14, 7, 3, 3, 2]);
 }
 
 #[test]
@@ -205,7 +235,7 @@ fn a_private_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("private", &world, &tally, [1, 0, 5, 5, 3, 2]);
+    costs("private", &world, &tally, [1, 0, 5, 5, 3, 3, 2]);
 }
 
 #[test]

@@ -6,7 +6,11 @@
 //! has no time limit, so the thread that answers the client never makes one.
 //! A thread cannot be killed. If it does not come back, no second one is
 //! started, and the client ends the process.
-use super::{image, registry::Geometry, unavailable, Surface};
+use super::{
+    image::{self, Made, Want},
+    registry::Geometry,
+    unavailable, Surface,
+};
 use crate::{
     desktop_driver::{
         directory::identity::Window,
@@ -94,12 +98,12 @@ pub(super) struct Job {
     /// We sent input just now, so wait until its effect is on the screen.
     pub(super) settle: bool,
     pub(super) max: u32,
+    pub(super) want: Want,
 }
 
 pub(super) struct Picture {
     pub(super) geometry: Geometry,
-    /// Base64.
-    pub(super) png: String,
+    pub(super) made: Made,
 }
 
 enum Order {
@@ -328,7 +332,7 @@ fn take(surface: &dyn Surface, make: &Make, kept: &mut Kept, job: &Job, request:
     request.check()?;
     let native = area.size().ok_or(BROKEN)?;
     let geometry = Geometry::new([area.left, area.top], native, job.max)?;
-    let png = image::encode(rgb, native, geometry.size(), request)?;
+    let made = image::make(rgb, native, geometry.size(), job.want, request)?;
     request.check()?;
-    Ok(Picture { geometry, png })
+    Ok(Picture { geometry, made })
 }

@@ -43,7 +43,7 @@ READS = {
              "bridge/tests/test_driving.py", "bridge/tests/test_window_frames.py",
              "qa/phase_bench.py", "qa/phase_page.py", "qa/phase_rules.py", "qa/phase_windows.py", "qa/phase_workloads.py",
              "qa/bench_window.py", "qa/bench-window/", "qa/bench_remote_demo.py", "qa/windows-runtime/phase-bench.md",
-             ".github/pull_request_template.md", ".github/workflows/build.yml"),
+             ".github/pull_request_template.md", ".github/workflows/build.yml", ".github/workflows/windows-desktop.yml"),
     "core-windows": CORE,
     "package-windows": PACKAGE_WINDOWS,
     "bridge": (*SCREEN_STREAM, "scripts/computer-use-patches/", "src-tauri/src/app.rs", "qa/live/", "qa/replay/"),

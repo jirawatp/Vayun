@@ -193,7 +193,15 @@ pub(super) fn of(step: &Step, past: &Past, seen: &Observation) -> Option<Risk> {
 /// or confirming, by the lists that word the questions.
 #[cfg(any(windows, test))]
 fn speaks_of_it(text: &str) -> bool {
+    #[cfg(test)]
+    READ.with(|read| read.set(read.get() + 1));
     crate::native_agent::commits(text)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this test read words by the lists. The first time costs a megabyte in the MCP process.
+    pub(super) static READ: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Only the Windows app keeps to pixels. Without the lists nothing is ruled out.
@@ -202,16 +210,14 @@ fn speaks_of_it(_: &str) -> bool {
     true
 }
 
-/// Whether a step may submit something: a click by its words, a key also
-/// because Return and Space press a button. `marked` by its own author.
-pub(super) fn commits(kind: &str, text: &str, title: &str, marked: bool) -> bool {
+/// Whether a step may submit something whatever its words say: `marked` by its
+/// own author, or Return and Space, which press a button.
+pub(super) fn commits(kind: &str, text: &str, marked: bool) -> bool {
     let key = text.trim().to_lowercase();
     let pressed = key.rsplit('+').next().unwrap_or_default().trim();
     match kind {
-        "click" | "double_click" => marked || speaks_of_it(title),
-        "key" => {
-            marked || speaks_of_it(title) || matches!(pressed, "return" | "enter" | "kp_enter" | "space" | "spacebar")
-        }
+        "click" | "double_click" => marked,
+        "key" => marked || matches!(pressed, "return" | "enter" | "kp_enter" | "space" | "spacebar"),
         _ => false,
     }
 }
@@ -221,7 +227,7 @@ pub(super) fn commits(kind: &str, text: &str, title: &str, marked: bool) -> bool
 pub(super) fn unproven(step: &Step, seen: &Observation) -> bool {
     let presses = matches!(step.kind.as_str(), "click" | "double_click" | "key");
     let named = || step.target.as_ref().is_some_and(|(_, label)| speaks_of_it(label));
-    seen.pixels && step.expected.is_none() && presses && (step.commits || named())
+    seen.pixels && step.expected.is_none() && presses && (step.commits || speaks_of_it(&step.title) || named())
 }
 
 /// Whether a recognised line may belong to a password field. A picture has no roles, so

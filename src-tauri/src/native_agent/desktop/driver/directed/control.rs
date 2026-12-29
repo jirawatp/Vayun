@@ -6,10 +6,7 @@ use super::super::super::{
     elements::{Act, Mark},
     UNANSWERED,
 };
-use super::super::{
-    background,
-    elements::{begins, command},
-};
+use super::super::elements::{begins, command};
 use super::*;
 
 pub(in crate::native_agent::desktop::driver) struct Submission {
@@ -47,7 +44,7 @@ impl Driver {
         pin: Option<&Pin>,
         (mark, act): (&Mark, Act),
         cancel: &Arc<AtomicBool>,
-    ) -> Result<(Frame, bool)> {
+    ) -> Result<(Image, bool)> {
         approved.check_origin(profile, pin)?;
         approved.beside = input_monitor::lenient();
         if self.access != Access::Directed
@@ -59,9 +56,9 @@ impl Driver {
         check_cancel(cancel)?;
         approved.check()?;
         let same = |approved: &Directed, driver: &mut Self| {
-            let prior: Option<(&background::Target, &BackgroundWindow)> = Some((&approved.target, &approved.window));
-            let frame = driver.capture_exact(&approved.app, prior, cancel)?.0;
-            frame.image.successor_of(&approved.image).then_some(frame).ok_or(DENIED)
+            let prior = (&approved.target, &approved.window);
+            let image = driver.exact_again(&approved.app, prior, &approved.image, cancel)?;
+            image.successor_of(&approved.image).then_some(image).ok_or(DENIED)
         };
         same(&approved, self)?;
         approved.check()?;
@@ -96,7 +93,7 @@ impl Driver {
         if after.is_err() {
             self.retired = true;
         }
-        after.map(|frame| (frame, acted.confirmed)).map_err(|_| UNKNOWN)
+        after.map(|image| (image, acted.confirmed)).map_err(|_| UNKNOWN)
     }
 }
 

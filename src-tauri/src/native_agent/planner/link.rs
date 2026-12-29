@@ -8,6 +8,7 @@
 use super::{runtime, Client, Destination, Duration, Instant, Invocation, UNAVAILABLE};
 use std::{
     cell::{OnceCell, RefCell},
+    future::Future,
     hash::{BuildHasher, RandomState},
     ops::Deref,
     rc::Rc,
@@ -17,10 +18,13 @@ use std::{
 /// How long a connection may be quiet before it is closed here. Servers do it too, nginx after 75 seconds unless it is
 /// told otherwise, and a request should not meet that.
 pub(super) const QUIET: Duration = Duration::from_secs(55);
+/// How often a connection that was quiet is looked at before the next request. The first look asks Windows, the second
+/// gets its answer and the third can close the connection. The others are to spare, and none of them waits.
+const LOOKS: usize = 8;
 
 pub(super) struct Link {
     client: RefCell<Option<Made>>,
-    /// Dropped after the client, whose connection it drives.
+    /// It drives the client's connection.
     runtime: OnceCell<runtime::Runtime>,
     /// The time to connect.
     connect: Duration,
@@ -47,7 +51,20 @@ impl Link {
         }
     }
 
-    pub(super) fn runtime(&self) -> Result<&runtime::Runtime, &'static str> {
+    /// Runs one request. Nothing drives a connection between two of them, so one that the server closed meanwhile still
+    /// looks open, and a request written to it is lost. A server for models may do that after 5 seconds. So the
+    /// connection first gets to hear what came.
+    pub(super) fn run<T>(&self, request: impl Future<Output = T>) -> Result<T, &'static str> {
+        let used = self.client.borrow().is_some();
+        Ok(self.runtime()?.block_on(async {
+            for _ in 0..if used { LOOKS } else { 0 } {
+                tokio::task::yield_now().await;
+            }
+            request.await
+        }))
+    }
+
+    fn runtime(&self) -> Result<&runtime::Runtime, &'static str> {
         if self.runtime.get().is_none() {
             let made = runtime::Builder::new_current_thread()
                 .enable_all()
@@ -84,6 +101,16 @@ impl Link {
             made.with = Some(now);
         }
         Ok(client)
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        *self.client.borrow_mut() = None;
+        // Its own end would wait for a name that Windows still looks up, and a stop with it.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
     }
 }
 

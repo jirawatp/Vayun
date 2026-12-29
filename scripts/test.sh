@@ -17,6 +17,7 @@ cd "$ROOT/native"
 cargo test --locked --quiet --manifest-path voice-session/Cargo.toml
 cargo test --locked --quiet --manifest-path realtime/Cargo.toml
 cargo test --locked --quiet --manifest-path speech/Cargo.toml
+cargo test --locked --quiet --manifest-path vision/Cargo.toml
 cd "$ROOT/bridge"
 .venv/bin/python -m pytest -q
 # The bridge's Python: the system's may be too old for the bridge code these tests import.
