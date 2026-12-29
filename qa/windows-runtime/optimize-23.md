@@ -339,7 +339,7 @@ memory of the MCP process does not grow after its first plan, for 680 cycles of 
 | Memory after a stop | Better. | A driver waits up to 10 s after a task of a connected agent, and the kit looks after 2 s. For: it is one process, and the C# driver stayed for a minute. After voice 1% more, within the noise. | `private_stopped`, `gpu_memory_stopped` of `window` |
 | GPU | As Phase 2. | Open. For: one device for all pictures, given back after 10 s. Against: the C# capture used the graphics card as well. | `gpu_*` of `window`. The others are 0 and pass |
 | Handles | Better. | MCP and worker equal. Better with a driver. | `handles_*` of `window` |
-| Threads | Better. | MCP and worker equal, with 3 and 2. The app has two async threads and not one for each processor. | `threads_*` of `desktop-demo` and `window` |
+| Threads | Better. | MCP has 2 instead of 3. The worker is equal, with 2. The app has two async threads and not one for each processor. | `threads_*` of `desktop-demo` and `window` |
 | Processes | Better: one or two less for each MCP client and worker. | One driver process where the old record has four beside the worker. The app at rest has the same number. | `processes_*` of `window` |
 | Disk space | Better: 513 against about 39 MB. | Better: 46.2 against about 39 MB. | `disk_bytes` |
 | Disk traffic | Better: no Python files to read. | Better for voice. Elsewhere most of the gain under Wine is the copy of the program. | `io_read`, `io_write` of every workload. Voice by hand |
@@ -366,11 +366,13 @@ About half of that memory is copies of the program.
 ## For the owner to decide
 
 - **Values that cannot fall in Phase 2.** The MCP process sends one message for each step of the protocol: 137 in `mcp-handoff`,
-  633 in `mcp-drive` and 1,937 in `mcp-decision`, with the same bytes at both starts and today. It has three threads: one reads
-  the client, one reads the app, and one ends a wait that lasts too long. The app at rest has the processes of WebView2. The kit
-  calls an equal value "no gain", and a person has to decide. Either these values pass when they are equal, or the
-  protocol and the threads change. That would touch the waits for an approval and older clients, and save some kilobytes
+  633 in `mcp-drive` and 1,937 in `mcp-decision`, with the same bytes at both starts and today. The app at rest has the
+  processes of WebView2. The kit calls an equal value "no gain", and a person has to decide. Either these values pass when they
+  are equal, or the protocol changes. That would touch the waits for an approval and older clients, and save some kilobytes
   that never leave the PC.
+- **Threads that are left.** The MCP process has two: one reads the client, the other reads the app and ends a wait that lasts
+  too long. The scripted worker has two: one reads the commands, one does the work. With a single thread a Stop would wait for
+  the end of what it should stop.
 - **Glide at rest** draws all the time. A still picture at rest would end that, and it changes how the mascot looks.
 - **PNG.** Pictures pack about twice as fast. The limit for this round was 3% more bytes on the test pictures. Their sum keeps
   it, single photographs do not. The change can be taken out alone: revert `e4c3379` and settle

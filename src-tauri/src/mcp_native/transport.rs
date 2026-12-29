@@ -1,10 +1,12 @@
-//! Bounded stdio and authenticated local socket. Readers dispatch one complete frame at a time.
+//! Bounded stdio and authenticated local socket. Each side dispatches one complete frame at a time.
 //! A new connection can never inherit a queued reply from a previous one.
+use super::line::Line;
+use super::{Dispatcher, End};
 use serde::Deserialize;
 use socket2::{Domain, Socket, Type};
 use std::borrow::Cow;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpStream};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -19,24 +21,9 @@ const REFUSED: &str = "Vayun refused the connection. Restart it or re-enable MCP
 
 pub(super) enum Input<'a> {
     Client(&'a [u8]),
-    Eof,
     Opened(Result<Link, &'static str>),
     App(u64, &'a [u8]),
     Closed(u64),
-}
-
-// Blocking readers must not keep the server (and therefore its socket and
-// connection request sender) alive after stdin closes.
-pub(super) struct Sender(std::sync::Weak<super::Dispatcher<io::Stdout>>);
-
-impl Sender {
-    pub(super) fn new(owner: &Arc<super::Dispatcher<io::Stdout>>) -> Self {
-        Self(Arc::downgrade(owner))
-    }
-
-    fn send(&self, input: Input<'_>) -> Result<(), ()> {
-        self.0.upgrade().ok_or(())?.send(input)
-    }
 }
 
 // Release large buffers after use so an idle client doesn't retain a screenshot.
@@ -52,7 +39,7 @@ fn line<'a>(reader: &mut impl BufRead, max: u64, bytes: &'a mut Vec<u8>) -> Opti
 // Dispatch directly from the existing reader buffer when a frame fits.
 // Fragmented messages still have the full byte limit, including the newline.
 // No buffer is kept across calls for large replies such as window images.
-fn frames(reader: &mut impl BufRead, max: u64, mut send: impl FnMut(&[u8]) -> Result<(), ()>) -> Result<(), ()> {
+fn frames<E>(reader: &mut impl BufRead, max: u64, mut send: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
     let mut overflow = Vec::new();
     loop {
         let bytes = match reader.fill_buf() {
@@ -81,27 +68,11 @@ fn frames(reader: &mut impl BufRead, max: u64, mut send: impl FnMut(&[u8]) -> Re
     Ok(())
 }
 
-// A panic during dispatch poisons the mutex. Wake the timer even if it was
-// waiting indefinitely, so the process fails closed instead of hanging.
-impl Drop for Sender {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            let Some(owner) = self.0.upgrade() else { return };
-            let mut state = owner.state.lock().unwrap_or_else(|err| err.into_inner());
-            state.finished = Some(Err(io::Error::other("MCP reader stopped")));
-            owner.wake.notify_one();
-        }
-    }
-}
-
-pub(super) fn stdin(tx: Sender) -> io::Result<()> {
-    std::thread::Builder::new().spawn(move || {
-        let mut source = io::stdin().lock();
-        if frames(&mut source, LIMIT, |bytes| tx.send(Input::Client(bytes))).is_ok() {
-            let _ = tx.send(Input::Eof);
-        }
-    })?;
-    Ok(())
+/// The client's side, for the main thread: its return ends the process, whatever the other side waits for then.
+pub(super) fn client_side<W: Write>(owner: &Dispatcher<W>) -> Result<(), End> {
+    let mut source = io::stdin().lock();
+    frames(&mut source, LIMIT, |bytes| owner.client(bytes))?;
+    owner.close()
 }
 
 pub(super) fn write(mut writer: impl Write, message: &impl serde::Serialize) -> io::Result<()> {
@@ -166,16 +137,40 @@ fn endpoint(data: &mut [u8; 4097]) -> Option<Endpoint<'_>> {
 }
 
 pub(super) struct Link {
-    socket: Arc<TcpStream>,
+    line: Arc<Line>,
     pub(super) generation: u64,
     pub(super) cancel_capture: bool,
 }
 
-// Keep a single OS socket. Shutdown on the owning Link still wakes a blocked reader.
-struct Reader(Arc<TcpStream>);
-impl Read for Reader {
+/// How long a read may wait.
+enum Limit<'a, W> {
+    Login(Instant),
+    /// The owner says so, before each wait.
+    Owner(&'a Dispatcher<W>),
+}
+
+struct Reader<'a, W> {
+    line: Arc<Line>,
+    limit: Limit<'a, W>,
+}
+
+impl<W: Write> Read for Reader<'_, W> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        self.0.as_ref().read(bytes)
+        let over = |_| io::ErrorKind::ConnectionAborted.into();
+        match self.limit {
+            Limit::Login(deadline) => self.line.read(bytes, || {
+                remaining(deadline).map_err(|_| io::ErrorKind::TimedOut)?;
+                Ok(Some(deadline))
+            }),
+            Limit::Owner(owner) => {
+                let size = self.line.read(bytes, || owner.due().map_err(over))?;
+                // A long answer that keeps coming must not hold up a limit. A whole one is looked at first.
+                if !bytes[..size].contains(&b'\n') {
+                    owner.due().map_err(over)?;
+                }
+                Ok(size)
+            }
+        }
     }
 }
 
@@ -188,68 +183,89 @@ fn prepare() -> Option<Socket> {
     Some(socket)
 }
 
-/// One reader for the lifetime of this process. No polling while idle. The
-/// stdin reader remains available for EOF and cancellation during authentication.
-pub(super) fn connector(tx: Sender, drive: bool, requests: Receiver<u64>) -> io::Result<()> {
+/// The app's side: one thread for the lifetime of this process. It opens each connection, reads it and keeps the
+/// limits of what waits for an answer. No polling while idle. The client's side stays free for the end of its input
+/// and for a cancellation, also during a login.
+pub(super) fn app_side<W: Write + Send + 'static>(
+    owner: Arc<Dispatcher<W>>,
+    drive: bool,
+    requests: Receiver<u64>,
+) -> io::Result<()> {
     std::thread::Builder::new().spawn(move || {
-        // Let discovery on stdin proceed while the connector initializes
-        // Winsock. Only this reader ever owns or consumes the socket.
-        let mut socket = prepare();
-        while let Ok(generation) = requests.recv() {
+        let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| connections(&owner, drive, &requests)));
+        // The main thread reads the client and cannot be woken. It ends the process itself once the input is closed.
+        if !matches!(end, Ok(End::Closed)) {
             #[cfg(feature = "mcp-profiler")]
-            super::profile::OPEN.finish(&super::profile::WAKE);
-            let deadline = Instant::now() + TIMEOUT;
-            let (link, mut reader) = match timed!(OPEN_TOTAL, Link::open(generation, socket.take(), deadline)) {
-                Ok(pair) => pair,
-                Err(reason) => {
-                    if tx.send(Input::Opened(Err(reason))).is_err() {
-                        return;
-                    }
-                    continue;
-                }
-            };
-            if tx.send(Input::Opened(Ok(link))).is_err() {
-                return;
-            }
-            let max = if drive { DRIVE_REPLY } else { LIMIT };
-            if frames(&mut reader, max, |bytes| tx.send(Input::App(generation, bytes))).is_err() {
-                return;
-            }
-            if tx.send(Input::Closed(generation)).is_err() {
-                return;
-            }
+            let _ = super::profile::report();
+            std::process::exit(1);
         }
     })?;
     Ok(())
 }
 
+/// Returns when either side has ended the work.
+fn connections<W: Write>(owner: &Dispatcher<W>, drive: bool, requests: &Receiver<u64>) -> End {
+    // Let discovery on stdin proceed while this thread initializes Winsock.
+    // Only this thread ever owns or consumes the socket.
+    let mut socket = prepare();
+    let max = if drive { DRIVE_REPLY } else { LIMIT };
+    // Nothing has a limit without a connection, so this wait needs no end.
+    while let Ok(generation) = requests.recv() {
+        #[cfg(feature = "mcp-profiler")]
+        super::profile::OPEN.finish(&super::profile::WAKE);
+        let deadline = Instant::now() + TIMEOUT;
+        let done = match timed!(OPEN_TOTAL, Link::open(generation, socket.take(), deadline)) {
+            Ok((link, reader)) => connected(owner, link, reader, max),
+            Err(reason) => owner.app(Input::Opened(Err(reason))),
+        };
+        if let Err(end) = done {
+            return end;
+        }
+    }
+    End::Failed
+}
+
+fn connected<'a, W: Write>(
+    owner: &'a Dispatcher<W>,
+    link: Link,
+    mut reader: BufReader<Reader<'a, W>>,
+    max: u64,
+) -> Result<(), End> {
+    let generation = link.generation;
+    reader.get_mut().limit = Limit::Owner(owner);
+    owner.app(Input::Opened(Ok(link)))?;
+    frames(&mut reader, max, |bytes| owner.app(Input::App(generation, bytes)))?;
+    owner.app(Input::Closed(generation))
+}
+
 impl Link {
     /// A connection that is already open and logged in.
-    #[cfg(all(test, windows))]
-    pub(super) fn over(socket: TcpStream) -> Self {
+    #[cfg(test)]
+    pub(super) fn over(stream: std::net::TcpStream) -> Self {
         Self {
-            socket: Arc::new(socket),
+            line: Arc::new(Line::new(stream).unwrap()),
             generation: 1,
             cancel_capture: false,
         }
     }
 
-    fn open(
+    fn open<'a, W: Write>(
         generation: u64,
         socket: Option<Socket>,
         deadline: Instant,
-    ) -> Result<(Self, BufReader<Reader>), &'static str> {
+    ) -> Result<(Self, BufReader<Reader<'a, W>>), &'static str> {
         let mut data = [0; 4097];
         let ep = endpoint(&mut data).ok_or(UNAVAILABLE)?;
         let addr = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, ep.port));
         let socket = socket.or_else(prepare).ok_or(UNAVAILABLE)?;
         timed!(TCP, socket.connect_timeout(&addr.into(), remaining(deadline)?)).map_err(|_| UNAVAILABLE)?;
         let mut link = Self {
-            socket: Arc::new(socket.into()),
+            line: Arc::new(Line::new(socket.into()).map_err(|_| UNAVAILABLE)?),
             generation,
             cancel_capture: false,
         };
-        let socket = link.socket.as_ref();
+        let line = link.line.clone();
+        let socket = &line.stream;
         socket
             .set_write_timeout(Some(remaining(deadline)?))
             .map_err(|_| UNAVAILABLE)?;
@@ -259,24 +275,24 @@ impl Link {
         }
         timed!(LOGIN, write(socket, &Login { token: &ep.token })).map_err(|_| UNAVAILABLE)?;
         drop(ep);
-        let mut reader = BufReader::new(Reader(link.socket.clone()));
-        link.cancel_capture = timed!(
-            HELLO,
-            read_hello(&mut reader, || {
-                socket
-                    .set_read_timeout(Some(remaining(deadline)?))
-                    .map_err(|_| UNAVAILABLE)
-            })
-        )?;
+        let mut reader = BufReader::new(Reader {
+            line: link.line.clone(),
+            limit: Limit::Login(deadline),
+        });
+        link.cancel_capture = timed!(HELLO, read_hello(&mut reader, || remaining(deadline).map(drop)))?;
         if Instant::now() >= deadline {
             return Err(REFUSED);
         }
-        socket.set_read_timeout(None).map_err(|_| UNAVAILABLE)?;
         Ok((link, reader))
     }
 
     pub(super) fn send(&self, message: &impl serde::Serialize) -> io::Result<()> {
-        write(self.socket.as_ref(), message)
+        write(&self.line.stream, message)
+    }
+
+    /// A limit is sooner than the app's side knows.
+    pub(super) fn ring(&self) {
+        self.line.ring();
     }
 }
 
@@ -330,50 +346,186 @@ fn remaining(deadline: Instant) -> Result<Duration, &'static str> {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        let _ = self.socket.shutdown(Shutdown::Both);
+        self.line.close();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{scrub::Scrubber, Server};
     use super::*;
+    use serde_json::{json, Value};
+    use std::net::TcpStream;
+
+    /// A connection that is open on both sides, and this process's reader of it.
+    fn pair() -> (Link, BufReader<Reader<'static, Vec<u8>>>, TcpStream) {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let link = Link::over(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let (peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let reader = BufReader::new(Reader {
+            line: link.line.clone(),
+            limit: Limit::Login(Instant::now()),
+        });
+        (link, reader, peer)
+    }
+
+    fn owner() -> Dispatcher<Vec<u8>> {
+        let (open, _requests) = std::sync::mpsc::sync_channel(1);
+        Dispatcher::new(Server::new(open, Vec::new(), Scrubber::fixture()))
+    }
+
+    fn call(id: u64, tool: &str, arguments: Value) -> Vec<u8> {
+        let rpc = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+        format!("{rpc}\n").into_bytes()
+    }
+
+    /// Runs `client` while another thread reads the app, and returns how that thread ended.
+    fn beside(owner: &Dispatcher<Vec<u8>>, client: impl FnOnce(TcpStream)) -> Result<(), End> {
+        let (link, reader, peer) = pair();
+        {
+            let mut state = owner.lock().unwrap();
+            state.server.phase = super::super::Phase::Ready;
+            state.server.first = Some((json!("first"), super::super::rpc::Tool::Status));
+        }
+        std::thread::scope(|scope| {
+            let app = scope.spawn(|| connected(owner, link, reader, LIMIT));
+            client(peer);
+            app.join().unwrap()
+        })
+    }
+
+    fn until(mut what: impl FnMut() -> bool) {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !what() {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn opened(owner: &Dispatcher<Vec<u8>>) {
+        until(|| owner.lock().unwrap().server.link.is_some());
+    }
 
     #[test]
-    fn eof_retires_the_connection_even_while_a_reader_holds_the_dispatcher() {
-        use super::super::{scrub::Scrubber, Dispatcher, Server};
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let socket = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
-        let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-        let (open, _requests) = std::sync::mpsc::sync_channel(1);
-        let mut server = Server::new(open, Vec::new(), Scrubber::fixture());
-        server.link = Some(Link {
-            socket: socket.clone(),
-            generation: 1,
-            cancel_capture: false,
+    fn the_end_of_the_input_retires_the_connection_even_while_the_other_side_waits_on_it() {
+        let owner = owner();
+        let end = beside(&owner, |mut peer| {
+            opened(&owner);
+            owner.close().unwrap();
+            assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
         });
-        let dispatch = Dispatcher::new(server);
-        assert!(dispatch.send(Input::Eof).is_err());
-        dispatch.wait().unwrap();
-        // The server and its reader still exist. EOF must shut down this socket now.
-        assert!(dispatch.state.lock().unwrap().server.link.is_none());
-        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
-        assert!(dispatch.send(Input::Client(b"{}")).is_err());
+        assert_eq!(end, Err(End::Closed));
+        assert!(owner.0.lock().unwrap().server.link.is_none());
+        assert_eq!(owner.client(b"{}\n"), Err(End::Closed));
+        assert_eq!(owner.close(), Err(End::Closed));
+    }
+
+    #[test]
+    fn a_start_that_a_silent_app_does_not_answer_ends_on_time() {
+        let owner = owner();
+        let deadline = Instant::now() + Duration::from_millis(80);
+        owner.lock().unwrap().server.run = Some(super::super::Run {
+            id: json!(1),
+            task: None,
+            wait: true,
+            begin_mode: None,
+            deadline,
+        });
+        let end = beside(&owner, |mut peer| assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0));
+        assert!(Instant::now() >= deadline);
+        assert_eq!(end, Ok(()));
+        let state = owner.lock().unwrap();
+        assert!(state.server.run.is_none() && state.server.link.is_none());
+        let told = String::from_utf8_lossy(&state.server.writer).into_owned();
+        assert!(told.contains(super::super::TIMEOUT), "{told}");
+    }
+
+    #[test]
+    fn an_answer_that_keeps_coming_does_not_hold_up_a_limit() {
+        let owner = owner();
+        owner.lock().unwrap().server.stop = Some((json!(1), Instant::now() + Duration::from_millis(80)));
+        let end = beside(&owner, |mut peer| {
+            opened(&owner);
+            until(|| {
+                peer.write_all(b" ").unwrap();
+                owner.lock().unwrap().server.stop.is_none()
+            });
+        });
+        assert_eq!(end, Ok(()));
+    }
+
+    #[test]
+    fn only_a_limit_before_the_next_look_wakes_the_side_that_waits() {
+        let owner = owner();
+        let (link, _, _peer) = pair();
+        let line = link.line.clone();
+        {
+            let mut state = owner.lock().unwrap();
+            state.server.phase = super::super::Phase::Ready;
+            state.server.link = Some(link);
+        }
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let seen = || looks.load(std::sync::atomic::Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let end = line.read(&mut [0; 8], || {
+                    let next = owner.due().map_err(|_| io::ErrorKind::ConnectionAborted)?;
+                    looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(next)
+                });
+                // The end of the link: Unix has no bytes, Windows an error.
+                assert!(!matches!(end, Ok(1..)));
+            });
+            until(|| seen() == 1);
+            for id in 1..=3 {
+                owner
+                    .client(&call(id, "run_task", json!({"text":"x","mode":"dry"})))
+                    .unwrap();
+                until(|| seen() == 2);
+                // The alarm of the first request serves the later ones.
+                std::thread::sleep(Duration::from_millis(30));
+                assert_eq!(seen(), 2);
+                owner.lock().unwrap().server.run = None;
+            }
+            owner.close().unwrap();
+        });
+        assert_eq!(seen(), 2);
+    }
+
+    #[test]
+    fn an_old_alarm_gives_way_to_the_limit_that_is_left() {
+        let owner = owner();
+        assert_eq!(owner.due(), Ok(None));
+        let (soon, later) = (Instant::now() + TIMEOUT, Instant::now() + 2 * TIMEOUT);
+        let set = |alarm, stop: Option<Instant>| {
+            let mut state = owner.lock().unwrap();
+            state.alarm = alarm;
+            state.server.stop = stop.map(|at| (json!(1), at));
+        };
+        for (alarm, stop, next) in [
+            (None, Some(later), Some(later)),
+            (Some(soon), Some(later), Some(soon)),
+            (Some(later), Some(soon), Some(soon)),
+            (Some(soon), None, Some(soon)),
+            (Some(Instant::now()), Some(later), Some(later)),
+            (Some(Instant::now()), None, None),
+        ] {
+            set(alarm, stop);
+            assert_eq!(owner.due(), Ok(next));
+        }
     }
 
     #[test]
     fn capture_cancellation_uses_the_outstanding_step_only_on_capable_links() {
-        use super::super::{drive::Request, scrub::Scrubber, Server};
-        use serde_json::{json, Value};
+        use super::super::drive::Request;
         for enabled in [false, true] {
             for expired in [false, true] {
-                let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-                let socket = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
-                let (mut peer, _) = listener.accept().unwrap();
-                peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let (mut link, _, mut peer) = pair();
+                link.cancel_capture = enabled;
                 let (open, _requests) = std::sync::mpsc::sync_channel(1);
                 let mut server = Server::new(open, Vec::new(), Scrubber::fixture());
-                server.link = Some(Link { socket, generation: 1, cancel_capture: enabled });
+                server.link = Some(link);
                 server.state.accepted("t6");
                 server.drive.accept("t6", "act");
                 server.app(json!({"dir":"event","type":"thinking","task":"t6"})).unwrap();
@@ -480,7 +632,7 @@ mod tests {
             let mut out = Vec::new();
             frames(&mut reader, 4, |v| {
                 out.push(v.to_vec());
-                Ok(())
+                Ok::<_, ()>(())
             })
             .unwrap();
             assert_eq!(out, [b"a\n".to_vec(), b"abc\n".to_vec()]);
@@ -496,7 +648,7 @@ mod tests {
             let mut n = 0;
             frames(&mut reader, 12, |_| {
                 n += 1;
-                Ok(())
+                Ok::<_, ()>(())
             })
             .unwrap();
             assert_eq!(n, 2);

@@ -1,4 +1,4 @@
-//! Native MCP server. One owner drives both readers, all replies and all deadlines.
+//! Native MCP server. One owner decides for both sides, all replies and all deadlines.
 //! No command is retried, queued behind a running task, or handed back to Python.
 #[cfg(feature = "mcp-profiler")]
 mod profile;
@@ -14,6 +14,7 @@ macro_rules! timed {
 pub(crate) mod action;
 mod drive;
 mod forms;
+mod line;
 mod plan;
 #[cfg(any(windows, test))]
 pub(crate) use plan::{visual_status, COVERED};
@@ -30,7 +31,7 @@ use forms::{Forms, Output};
 use rpc::{error, fail, ok, result, Tool};
 use serde_json::{json, Value};
 use std::io::{self, Write};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use transport::{Input, Link, UNAVAILABLE};
 
@@ -103,105 +104,101 @@ fn run(scope: Scope) -> io::Result<()> {
     let (open, requests) = mpsc::sync_channel(1);
     let mut server = Server::new(open, io::stdout(), scrub::Scrubber::new());
     server.scope = scope;
-    let dispatcher = Arc::new(Dispatcher::new(server));
-    transport::connector(transport::Sender::new(&dispatcher), scope.drive, requests)?;
-    transport::stdin(transport::Sender::new(&dispatcher))?;
+    let owner = Arc::new(Dispatcher::new(server));
+    transport::app_side(owner.clone(), scope.drive, requests)?;
     #[cfg(feature = "mcp-profiler")]
     drop(init);
-    let result = dispatcher.wait();
+    let end = transport::client_side(&owner);
     #[cfg(feature = "mcp-profiler")]
     profile::report()?;
-    result
+    end.map_err(|_| io::Error::other("MCP connection failed"))
 }
 
-// The two readers do their blocking reads and authentication outside the lock.
+/// Why a side stops.
+#[derive(Debug, PartialEq)]
+enum End {
+    /// The other side has ended the work.
+    Closed,
+    Failed,
+}
+
+// Both sides do their blocking reads and authentication outside the lock.
 // Dispatch a complete frame on the thread that already has it. One lock keeps
 // state transitions, socket writes and stdio replies in order, with backpressure
 // at the reader instead of buffering additional screenshots in a channel.
-struct Dispatcher<W> {
-    state: Mutex<DispatchState<W>>,
-    wake: Condvar,
-}
+struct Dispatcher<W>(Mutex<DispatchState<W>>);
 
 struct DispatchState<W> {
     server: Server<W>,
-    finished: Option<io::Result<()>>,
+    finished: bool,
+    /// When the app's side wakes by itself.
     alarm: Option<Instant>,
+}
+
+impl<W: Write> DispatchState<W> {
+    fn run(&mut self, work: impl FnOnce(&mut Server<W>) -> io::Result<()>) -> Result<(), End> {
+        work(&mut self.server).map_err(|_| {
+            self.close();
+            End::Failed
+        })
+    }
+
+    fn close(&mut self) {
+        self.finished = true;
+        self.server.link = None;
+    }
 }
 
 impl<W: Write> Dispatcher<W> {
     fn new(server: Server<W>) -> Self {
-        Self {
-            state: Mutex::new(DispatchState {
-                server,
-                finished: None,
-                alarm: None,
-            }),
-            wake: Condvar::new(),
-        }
+        Self(Mutex::new(DispatchState {
+            server,
+            finished: false,
+            alarm: None,
+        }))
     }
 
-    fn send(&self, input: Input<'_>) -> Result<(), ()> {
-        let mut state = self.state.lock().map_err(|_| ())?;
-        if state.finished.is_some() {
-            return Err(());
+    fn lock(&self) -> Result<MutexGuard<'_, DispatchState<W>>, End> {
+        let state = self.0.lock().map_err(|_| End::Failed)?;
+        if state.finished {
+            return Err(End::Closed);
         }
-        let done = match input {
-            Input::Eof => Some(Ok(())),
-            frame => state.server.dispatch(frame).err().map(Err),
-        };
-        if done.is_some() {
-            state.finished = done;
-            // A reader may still hold an Arc when stdin closes. Shut the link
-            // down before the waiter exits, without waiting for any reader.
-            state.server.link.take();
-            drop(state);
-            self.wake.notify_one();
-            return Err(());
-        }
-        // A cancelled request need not disarm an earlier alarm. Reuse it for
-        // subsequent requests and only wake the timer for a tighter deadline.
-        if let Some(at) = state
-            .server
-            .deadline()
-            .filter(|at| state.alarm.is_none_or(|old| *at < old))
-        {
-            // Record the pending wake under the same lock. A burst of replies
-            // must not request the same alarm again before the waiter runs.
-            state.alarm = Some(at);
-            drop(state);
-            self.wake.notify_one();
+        Ok(state)
+    }
+
+    /// The end of the client's input. It also ends the connection to the app.
+    fn close(&self) -> Result<(), End> {
+        self.lock()?.close();
+        Ok(())
+    }
+
+    fn app(&self, input: Input<'_>) -> Result<(), End> {
+        self.lock()?.run(|server| server.dispatch(input))
+    }
+
+    fn client(&self, frame: &[u8]) -> Result<(), End> {
+        let mut state = self.lock()?;
+        state.run(|server| server.dispatch(Input::Client(frame)))?;
+        // The app's side waits already. Wake it only for a limit before its next look.
+        if let Some(at) = state.server.deadline() {
+            if state.alarm.is_none_or(|alarm| at < alarm) {
+                state.alarm = Some(at);
+                if let Some(link) = &state.server.link {
+                    link.ring();
+                }
+            }
         }
         Ok(())
     }
 
-    fn wait(&self) -> io::Result<()> {
-        let failed = |_| io::Error::other("MCP reader stopped");
-        let mut state = self.state.lock().map_err(failed)?;
-        loop {
-            if let Some(done) = &mut state.finished {
-                return std::mem::replace(done, Ok(()));
-            }
-            state.alarm = state.server.deadline();
-            state = match state.alarm {
-                None => self.wake.wait(state).map_err(failed)?,
-                Some(at) => {
-                    let now = Instant::now();
-                    if now >= at {
-                        if let Err(err) = state.server.expire(now) {
-                            state.server.link.take();
-                            state.finished = Some(Ok(()));
-                            return Err(err);
-                        }
-                        continue;
-                    }
-                    self.wake
-                        .wait_timeout(state, at - now)
-                        .map_err(|_| io::Error::other("MCP reader stopped"))?
-                        .0
-                }
-            };
-        }
+    /// Ends what has waited too long. Returns when the app's side must look again if the app stays silent.
+    fn due(&self) -> Result<Option<Instant>, End> {
+        let mut state = self.lock()?;
+        state.run(Server::expire_due)?;
+        // An alarm for a request that is over stays, so that the next request finds one and wakes nobody.
+        let alarm = state.alarm.filter(|at| *at > Instant::now());
+        state.alarm = [alarm, state.server.deadline()].into_iter().flatten().min();
+        Ok(state.alarm)
     }
 }
 
@@ -217,6 +214,13 @@ impl<W: Write> Server<W> {
     }
 
     fn dispatch(&mut self, input: Input<'_>) -> io::Result<()> {
+        self.handle(input)?;
+        // The app's side keeps the limits while it reads the connection, so none can outlive it.
+        debug_assert!(self.link.is_some() || self.deadline().is_none());
+        Ok(())
+    }
+
+    fn handle(&mut self, input: Input<'_>) -> io::Result<()> {
         match input {
             Input::Client(bytes) => self.client(bytes),
             // Retire a lost connection before a due poll can advance the plan.
