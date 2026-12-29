@@ -18,8 +18,9 @@ fn say(name: &str, tally: &Tally) {
     println!("{name}: {tally:?}");
 }
 
-/// Drivers, lists of the running apps, windows looked up, pictures, lists of controls and inputs.
-fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 6]) {
+/// Drivers, lists of the running apps, windows looked up, pictures, how many of those were packed, lists of controls
+/// and inputs.
+fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 7]) {
     say(name, tally);
     // The one driver is on its way before the first yes. It is asked for nothing until then.
     assert!(tally.lines[0].starts_with("start ") && tally.lines[1] == "hello");
@@ -29,7 +30,7 @@ fn costs(name: &str, world: &World, tally: &Tally, expected: [usize; 6]) {
     let counts = ["title", "capture", "elements", "execute"].map(|line| tally.count(line));
     let [looked, pictures, controls, inputs] = counts;
     let lists = tally.count("names") + tally.count("list");
-    let spent = [tally.starts(), lists, looked, pictures, controls, inputs];
+    let spent = [tally.starts(), lists, looked, pictures, tally.packed, controls, inputs];
     assert_eq!(spent, expected, "{name}: {:?}", tally.lines);
     assert_eq!(tally.count("hello"), tally.starts());
     // One operation for each of the rest, except that the lines of a look-up belong together.
@@ -66,7 +67,7 @@ fn an_act_task_with_two_inputs() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("act", &world, &tally, [1, 1, 5, 5, 3, 2]);
+    costs("act", &world, &tally, [1, 1, 5, 5, 5, 3, 2]);
 }
 
 #[test]
@@ -106,7 +107,7 @@ fn a_guide() {
         sleep(Duration::from_millis(200));
         Ok(tally::take(&tally))
     });
-    costs("guide", &world, &tally, [1, 1, 1, 1, 1, 0]);
+    costs("guide", &world, &tally, [1, 1, 1, 1, 1, 1, 0]);
 }
 
 #[test]
@@ -130,7 +131,7 @@ fn a_drive_session() {
         world.call(client, "finish", &json!({"summary":"Done"}), &[])?;
         Ok(tally::take(&tally))
     });
-    costs("drive", &world, &tally, [1, 1, 5, 5, 0, 2]);
+    costs("drive", &world, &tally, [1, 1, 5, 5, 5, 0, 2]);
 }
 
 #[test]
@@ -169,7 +170,7 @@ fn a_background_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("background", &world, &tally, [1, 1, 14, 7, 3, 2]);
+    costs("background", &world, &tally, [1, 1, 14, 7, 7, 3, 2]);
 }
 
 #[test]
@@ -205,7 +206,7 @@ fn a_private_task() {
         server.join().unwrap();
         Ok(tally::take(&tally))
     });
-    costs("private", &world, &tally, [1, 0, 5, 5, 3, 2]);
+    costs("private", &world, &tally, [1, 0, 5, 5, 5, 3, 2]);
 }
 
 #[test]

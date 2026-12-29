@@ -1,5 +1,5 @@
 //! For tests: which drivers a task started, what it asked them, how many bytes
-//! went over their pipes, and how often its worker woke only to look around.
+//! went over their pipes, how many pictures were packed, and how often its worker woke only to look around.
 //! Never a value: the names of methods and queries, and numbers.
 use super::Access;
 use serde_json::Value;
@@ -17,6 +17,8 @@ pub(crate) struct Tally {
     drivers: Vec<u32>,
     pub(crate) sent: usize,
     pub(crate) got: usize,
+    /// Pictures that a driver had to pack.
+    pub(crate) packed: usize,
     /// How often a wait ended without anything to do, by its place.
     pub(crate) idle: BTreeMap<&'static str, usize>,
 }
@@ -108,6 +110,7 @@ pub(super) fn sent(method: &str, params: &Value, bytes: usize) {
     };
     note(|tally| {
         tally.lines.push(line);
+        tally.packed += usize::from(line == "capture");
         tally.sent += bytes;
     });
 }
