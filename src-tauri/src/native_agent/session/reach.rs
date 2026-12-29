@@ -78,7 +78,7 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    fn keeps_to_one_app(&self) -> bool {
+    pub(super) fn keeps_to_one_app(&self) -> bool {
         self.scoped_drive || self.private_scope().is_some()
     }
 

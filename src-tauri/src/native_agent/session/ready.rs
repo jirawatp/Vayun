@@ -58,9 +58,10 @@ impl<F: Fn(String)> Engine<F> {
         }
     }
 
-    /// Whether a driver that worked may stay for the next task. Never in Private mode or after a failure.
+    /// Whether a driver that worked may stay for the next task. Never in Private mode, whose workers can be held to
+    /// one app without the switch, or after a failure.
     pub(in crate::native_agent) fn driver_waits(&self) -> bool {
-        self.task.is_none() && self.drove && !self.private
+        self.task.is_none() && self.drove && !self.private && !self.keeps_to_one_app()
     }
 
     /// No other task came in time.
@@ -157,8 +158,9 @@ mod tests {
         let begin = json!({"dir":"command","type":"drive","task":task,"text":"Check Notes","mode":"act"});
         engine.accept(begin, &Arc::default());
         input_monitor::arm_for_test();
+        let side = engine.side();
         let desktop = engine.desktop.as_mut().unwrap();
-        assert!(desktop.names_at_start(Side::Front, false, &Arc::default()).is_ok());
+        assert!(desktop.names_at_start(side, false, &Arc::default()).is_ok());
     }
 
     #[test]
@@ -218,6 +220,36 @@ mod tests {
             assert!(engine.task.is_none() && !engine.has_driver(), "{ends:?}");
             tally::join(None);
             assert!(tally::take(&counted).all_ended(), "{ends:?}");
+        }
+    }
+
+    /// The workers of Private mode for a connected agent do not have its switch on. The one app is their sign.
+    #[test]
+    fn no_driver_waits_after_a_task_that_is_held_to_one_app() {
+        const FRONT: &[&str] = &["--native-agent", "--private-drive", "Notes"];
+        // The app of a background worker comes from its launch, see `native_agent::start`.
+        const COVERED: &[&str] = &["--native-agent", "--background-read"];
+        let finish = json!({"dir":"command","type":"finish","task":"t","summary":"Done"});
+        let stop = json!({"dir":"command","type":"stop","task":"t"});
+        for (args, end) in [(FRONT, &finish), (FRONT, &stop), (COVERED, &finish), (COVERED, &stop)] {
+            let counted = tally::begin();
+            let launch = Invocation {
+                program: Default::default(),
+                cwd: Default::default(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                env: Vec::new(),
+            };
+            let mut engine: Engine<Box<dyn Fn(String)>> = Engine::new(launch, |_| {});
+            engine.scrubber = std::sync::LazyLock::new(Scrubber::fixture);
+            if args == COVERED {
+                engine.one_app = Some("Notes".into());
+            }
+            assert!(!engine.private);
+            drives(&mut engine, "t");
+            engine.accept(end.clone(), &Arc::default());
+            assert!(engine.task.is_none() && !engine.has_driver(), "{args:?} {end}");
+            tally::join(None);
+            assert!(tally::take(&counted).all_ended(), "{args:?} {end}");
         }
     }
 }
