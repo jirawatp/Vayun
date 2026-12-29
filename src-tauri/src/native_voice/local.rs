@@ -12,7 +12,7 @@ use super::{local_request, status, windows, Frame, FAILED, LOCAL, OFF, RESTRICTE
 use crate::backend::AgentBackend;
 use crate::mcp_native::parse_json;
 use crate::native_agent::holds::{Holder, TaskControl, TaskNote, VoiceFeed};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -120,7 +120,11 @@ pub(crate) fn open(
     emit: impl Fn(String) + Send + 'static,
     on_exit: impl FnOnce() + Send + 'static,
 ) -> io::Result<(Box<dyn AgentBackend>, VoiceFeed)> {
-    let load = move || -> Option<Ears> { Some((Box::new(windows::silero(&dir)?), Box::new(windows::commands(&dir)?))) };
+    let load = move || -> Option<Ears> {
+        let library = windows::library(&dir)?;
+        let listener = windows::silero(&dir, &library)?;
+        Some((Box::new(listener), Box::new(windows::commands(&dir, &library)?)))
+    };
     let (backend, feed) = launch(task, Box::new(load), MIC_SILENT, emit, on_exit)?;
     Ok((Box::new(backend), feed))
 }
@@ -222,12 +226,12 @@ impl Backend {
         }
     }
 
-    fn hear(&mut self, msg: &Value) {
+    fn hear(&mut self, frame: Option<Frame>) {
         let Some(frames) = &self.frames else { return };
         if !self.shared.lock().listens {
             return;
         }
-        let missed = match Frame::parse(msg) {
+        let missed = match frame {
             Some(frame) => matches!(frames.try_send(frame), Err(TrySendError::Full(_))),
             None => true,
         };
@@ -243,6 +247,10 @@ impl AgentBackend for Backend {
         if self.shared.is_over() {
             return Ok(()); // the page was told, or is about to be
         }
+        if let Some(frame) = Frame::of_line(line) {
+            self.hear(Some(frame));
+            return Ok(());
+        }
         let command = (line.len() <= MAX_COMMAND)
             .then(|| parse_json(line.as_bytes()))
             .flatten()
@@ -252,7 +260,7 @@ impl AgentBackend for Backend {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid voice command"));
         };
         match kind {
-            "voice_pcm" => self.hear(msg),
+            "voice_pcm" => self.hear(Frame::parse(msg)),
             "set_live_voice" => match self.load.take() {
                 Some(load) if local_request(msg) => self.start(load),
                 Some(_) if msg["on"] == true => self.over(RESTRICTED),
@@ -366,6 +374,7 @@ mod tests {
     use super::*;
     use crate::native_agent::holds::Fixture;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use serde_json::Value;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::mpsc;
     use vayun_voice_session::EarFault;

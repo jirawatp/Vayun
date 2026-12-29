@@ -24,6 +24,14 @@ const SHERPA: &str = "sherpa-onnx-c-api.dll";
 const ORT: &str = "onnxruntime.dll";
 const API_HASH: &str = "ed3560d8abd22766f97c873c00e51701fa92be2a2b9a20646e21a8cde681fb6a";
 const ORT_HASH: &str = "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25";
+/// Both files together are 23 MB. Larger pieces do not hash faster.
+const PIECE: usize = 256 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// The reads of this thread, and their bytes.
+    static READS: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
 
 struct Hash(BCRYPT_HASH_HANDLE);
 impl Drop for Hash {
@@ -33,7 +41,8 @@ impl Drop for Hash {
     }
 }
 
-fn checked(path: &Path, length: u64, expected: &str) -> Option<File> {
+/// `buffer` is only what the file is read through.
+fn checked(path: &Path, length: u64, expected: &str, buffer: &mut [u8]) -> Option<File> {
     let info = fs::symlink_metadata(path).ok()?;
     if !info.is_file() || info.file_attributes() & 0x400 != 0 || info.len() != length {
         return None;
@@ -64,9 +73,10 @@ fn checked(path: &Path, length: u64, expected: &str) -> Option<File> {
         return None;
     }
     let hash = Hash(state);
-    let mut buffer = [0u8; 16384];
     loop {
-        let n = file.read(&mut buffer).ok()?;
+        let n = file.read(buffer).ok()?;
+        #[cfg(test)]
+        READS.set((READS.get().0 + 1, READS.get().1 + n as u64));
         if n == 0 {
             break;
         }
@@ -146,8 +156,10 @@ impl Library {
         let dir = fs::canonicalize(path.parent()?).ok()?;
         let api = dir.join(SHERPA);
         let ort = dir.join(ORT);
-        let _api_file = checked(&api, 5_864_960, API_HASH)?;
-        let _ort_file = checked(&ort, 17_799_168, ORT_HASH)?;
+        let mut buffer = vec![0; PIECE];
+        let _api_file = checked(&api, 5_864_960, API_HASH, &mut buffer)?;
+        let _ort_file = checked(&ort, 17_799_168, ORT_HASH, &mut buffer)?;
+        drop(buffer);
         let ort = module(&ort)?;
         Some(Self {
             api: module(&api)?,
@@ -187,9 +199,24 @@ mod tests {
         file.write_all(b"abc").unwrap();
         drop(file);
         let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert!(checked(&p, 3, digest).is_some());
-        assert!(checked(&p, 2, digest).is_none());
-        assert!(checked(&p, 3, API_HASH).is_none());
+        for size in [1, 2, 3, PIECE] {
+            let buffer = &mut vec![0; size][..];
+            assert!(checked(&p, 3, digest, buffer).is_some());
+            assert!(checked(&p, 2, digest, buffer).is_none());
+            assert!(checked(&p, 3, API_HASH, buffer).is_none());
+        }
         fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a staged Windows C API library, no models"]
+    fn the_whole_library_is_read_once_and_in_large_pieces() {
+        let path = std::env::var_os("VAYUN_TEST_SPEECH_DLL").unwrap();
+        let before = READS.get();
+        let library = Library::open(Path::new(&path)).unwrap();
+        let after = READS.get();
+        assert_eq!(after.1 - before.1, 5_864_960 + 17_799_168);
+        assert!(after.0 - before.0 <= 93, "{} reads", after.0 - before.0);
+        drop(library);
     }
 }

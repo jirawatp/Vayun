@@ -60,7 +60,7 @@ pub(crate) const TAKES: Capabilities = Capabilities {
 };
 const COMPRESS_AT: u32 = 8_000;
 const COMPRESS_TO: u32 = 5_000;
-const SPEECH_FORMAT: &str = "audio/pcm;rate=16000";
+const SPEECH_END: &str = r#"","mimeType":"audio/pcm;rate=16000"}}}"#;
 const REPLY_RATE: &str = "24000";
 const SILENT: &str = "SILENT";
 const WHEN_IDLE: &str = "WHEN_IDLE";
@@ -816,8 +816,12 @@ impl Session {
         // Whole samples only: an odd byte would garble all that follows.
         let pcm = &pcm16_16k[..pcm16_16k.len() & !1];
         if self.speaking && !pcm.is_empty() {
-            let audio = json!({"data": STANDARD.encode(pcm), "mimeType": SPEECH_FORMAT});
-            realtime(&mut out, "audio", audio);
+            out.push(Step::Send(Wire::sound(
+                "audio",
+                r#"{"realtimeInput":{"audio":{"data":""#,
+                pcm,
+                SPEECH_END,
+            )));
             self.has_audio = true;
         }
         Ok(out)

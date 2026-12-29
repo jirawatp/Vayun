@@ -43,13 +43,17 @@ const BYTES_PER_S: f64 = 32_000.0;
 /// What a conversation needs of this computer. The listener and the ear are created and used on its own thread.
 pub(super) trait Studio: std::marker::Send + Sync + 'static {
     type Socket: Transport;
+    /// What the listener and the ear run on. They keep it for as long as they need it.
+    type Library;
     fn provider(&self) -> Provider;
     /// Whether the speech models, the key and the address are here, or what is missing. It connects to nothing.
     fn ready(&self) -> Result<(), &'static str>;
+    /// Checked and loaded once for a conversation.
+    fn library(&self) -> Option<Self::Library>;
     /// The local speech detector. Without one nothing is heard, and nothing is connected.
-    fn listener(&self) -> Option<Box<dyn Listener>>;
+    fn listener(&self, library: &Self::Library) -> Option<Box<dyn Listener>>;
     /// The local recognizer of short commands. Without it nobody here would hear a "stop".
-    fn ear(&self) -> Option<Box<dyn Ear>>;
+    fn ear(&self, library: &Self::Library) -> Option<Box<dyn Ear>>;
     /// What all voices spent in the last hour, and the last reply's cost. None when it cannot be told.
     fn spent(&self) -> Option<(f64, f64)>;
     fn charge(&self, usd: f64);
@@ -176,9 +180,11 @@ impl<'a, S: Studio> Talk<'a, S> {
         // Loading takes a moment, and a person who turned voice off meanwhile does not wait for the rest.
         let wanted = || if line.inbox.is_over() { Err(CUT_OFF) } else { Ok(()) };
         wanted()?;
-        let listener = studio.listener().ok_or(strings::NO_VAD_MODEL)?;
+        let library = studio.library().ok_or(strings::NO_VAD_MODEL)?;
         wanted()?;
-        let ear = studio.ear().ok_or(strings::NO_COMMAND_MODEL)?;
+        let listener = studio.listener(&library).ok_or(strings::NO_VAD_MODEL)?;
+        wanted()?;
+        let ear = studio.ear(&library).ok_or(strings::NO_COMMAND_MODEL)?;
         wanted()?;
         let profile = Profile::of(studio.provider().into());
         let limits = Limits {

@@ -3,10 +3,12 @@
 //! the complete API before constructing a handle, and keep its DLL loaded
 //! until the last native object has been destroyed.
 use super::loader::Library;
+use super::onnx;
 use std::ffi::{c_char, CStr, CString};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::rc::Rc;
 
 const RATE: i32 = 16_000;
 const ABI_VERSION: &str = "2.0.4";
@@ -31,12 +33,15 @@ fn library(dll: &Path) -> Option<Library> {
     Some(lib)
 }
 
-#[cfg(test)]
-fn version(dll: &Path) -> Option<String> {
-    let lib = library(dll)?;
-    VadApi::load(&lib)?;
-    AsrApi::load(&lib)?;
-    Some(ABI_VERSION.to_owned())
+/// The checked speech library, for every detector and recognizer of one voice session. Reading and hashing its files is
+/// most of what a detector costs, so it happens once. The last of them that is dropped unloads it.
+#[derive(Clone)]
+pub struct Runtime(Rc<Library>);
+
+impl Runtime {
+    pub fn open(dll: &Path) -> Option<Self> {
+        library(dll).map(|lib| Self(Rc::new(lib)))
+    }
 }
 
 fn model_file(path: &Path) -> Option<CString> {
@@ -128,6 +133,7 @@ struct VadApi {
     empty: unsafe extern "C" fn(*const Detector) -> i32,
     pop: unsafe extern "C" fn(*const Detector),
     detected: unsafe extern "C" fn(*const Detector) -> i32,
+    reset: unsafe extern "C" fn(*const Detector),
 }
 
 impl VadApi {
@@ -142,6 +148,7 @@ impl VadApi {
                 empty: lib.symbol(b"SherpaOnnxVoiceActivityDetectorEmpty\0")?,
                 pop: lib.symbol(b"SherpaOnnxVoiceActivityDetectorPop\0")?,
                 detected: lib.symbol(b"SherpaOnnxVoiceActivityDetectorDetected\0")?,
+                reset: lib.symbol(b"SherpaOnnxVoiceActivityDetectorReset\0")?,
             })
         }
     }
@@ -151,14 +158,13 @@ pub struct Vad {
     api: VadApi,
     handle: *const Detector,
     _model: CString,
-    _library: Library,
+    _runtime: Runtime,
 }
 
 impl Vad {
-    pub fn new(dll: &Path, model: &Path) -> Option<Self> {
+    pub fn new(runtime: &Runtime, model: &Path) -> Option<Self> {
         let model = model_file(model)?;
-        let lib = library(dll)?;
-        let api = VadApi::load(&lib)?;
+        let api = VadApi::load(&runtime.0)?;
         let config = vad_config(&model);
         // SAFETY: Config and model path are live throughout creation.
         let handle = unsafe { (api.create)(&config, 10.0) };
@@ -169,7 +175,7 @@ impl Vad {
             api,
             handle,
             _model: model,
-            _library: lib,
+            _runtime: runtime.clone(),
         })
     }
 
@@ -185,6 +191,20 @@ impl Vad {
             )?;
             flag((self.api.detected)(self.handle))
         }
+    }
+
+    /// Forget all sound so far, as a new detector would: the model's memory, the part of a window that waits, the
+    /// sample count and every segment. The threshold is set anew with each block. None when it still hears something.
+    pub fn reset(&mut self) -> Option<()> {
+        // SAFETY: The handle is live, and this borrow is the only one.
+        let (empty, detected) = unsafe {
+            (self.api.reset)(self.handle);
+            (
+                flag((self.api.empty)(self.handle))?,
+                flag((self.api.detected)(self.handle))?,
+            )
+        };
+        (empty && !detected).then_some(())
     }
 }
 
@@ -286,6 +306,8 @@ impl Models {
 struct Paths {
     transducer: [CString; 3],
     tokens: CString,
+    /// What the encoder says that it is. Without it Sherpa loads the encoder twice.
+    model_type: Option<&'static CStr>,
 }
 
 impl Paths {
@@ -296,13 +318,15 @@ impl Paths {
             models.consider(entry.ok()?.path());
         }
         let [encoder, decoder, joiner] = models.0;
+        let encoder = encoder?.2;
         Some(Self {
             transducer: [
-                model_file(&encoder?.2)?,
+                model_file(&encoder)?,
                 model_file(&decoder?.2)?,
                 model_file(&joiner?.2)?,
             ],
             tokens,
+            model_type: onnx::model_type(&encoder),
         })
     }
 
@@ -315,7 +339,9 @@ impl Paths {
         config.model.transducer = self.transducer.each_ref().map(|path| path.as_ptr());
         config.model.tokens = self.tokens.as_ptr();
         config.model.provider = c"cpu".as_ptr();
-        config.model.num_threads = 2;
+        // One step over 160 ms of sound is too small to share: a second thread mostly waits, awake, for the first.
+        config.model.num_threads = 1;
+        config.model.model_type = self.model_type.map_or(ptr::null(), CStr::as_ptr);
         config.model.modeling_unit = c"cjkchar".as_ptr();
         config.decoding_method = c"greedy_search".as_ptr();
         config.max_active_paths = 4;
@@ -353,7 +379,7 @@ struct AsrApi {
 impl AsrApi {
     fn load(lib: &Library) -> Option<Self> {
         // SAFETY: The entry points and signatures match the pinned
-        // streaming recognizer ABI. Spotter owns the library.
+        // streaming recognizer ABI. Spotter keeps the library loaded.
         unsafe {
             Some(Self {
                 create: lib.symbol(b"SherpaOnnxCreateOnlineRecognizer\0")?,
@@ -391,14 +417,13 @@ pub struct Spotter {
     text: String,
     samples: Vec<f32>,
     _paths: Paths,
-    _library: Library,
+    _runtime: Runtime,
 }
 
 impl Spotter {
-    pub fn new(dll: &Path, directory: &Path) -> Option<Self> {
+    pub fn new(runtime: &Runtime, directory: &Path) -> Option<Self> {
         let paths = Paths::read(directory)?;
-        let lib = library(dll)?;
-        let api = AsrApi::load(&lib)?;
+        let api = AsrApi::load(&runtime.0)?;
         // SAFETY: The config borrows paths from the owned CString buffers.
         let handle = unsafe { (api.create)(&paths.config()) };
         if handle.is_null() {
@@ -411,7 +436,7 @@ impl Spotter {
             text: String::new(),
             samples: Vec::new(),
             _paths: paths,
-            _library: lib,
+            _runtime: runtime.clone(),
         })
     }
 
@@ -573,6 +598,12 @@ mod tests {
         let files = Paths {
             transducer: [c"encoder", c"decoder", c"joiner"].map(CStr::to_owned),
             tokens: c"tokens.txt".to_owned(),
+            model_type: None,
+        };
+        assert!(files.config().model.model_type.is_null());
+        let files = Paths {
+            model_type: Some(c"zipformer2"),
+            ..files
         };
         let cfg = files.config();
         assert_eq!(cfg.model.tokens, files.tokens.as_ptr());
@@ -582,7 +613,7 @@ mod tests {
         );
         assert_eq!(
             (cfg.sample_rate, cfg.feature_dim, cfg.model.num_threads),
-            (16_000, 80, 2)
+            (16_000, 80, 1)
         );
         assert_eq!(cfg.enable_endpoint, 0);
         assert!(cfg.hotwords_file.is_null());
@@ -591,6 +622,7 @@ mod tests {
             assert_eq!(CStr::from_ptr(cfg.decoding_method), c"greedy_search");
             assert_eq!(CStr::from_ptr(cfg.model.provider), c"cpu");
             assert_eq!(CStr::from_ptr(cfg.model.modeling_unit), c"cjkchar");
+            assert_eq!(CStr::from_ptr(cfg.model.model_type), c"zipformer2");
         }
         assert_eq!((LEAD, TAIL), (8_000, 7_680));
     }
@@ -638,18 +670,64 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires explicit VAYUN_TEST_SPEECH_DLL and VAYUN_TEST_VAD_MODEL"]
+    fn a_reset_detector_hears_exactly_what_a_new_one_hears() {
+        let path = |key: &str| {
+            PathBuf::from(std::env::var_os(key).expect("explicit model test path required"))
+        };
+        let runtime = Runtime::open(&path("VAYUN_TEST_SPEECH_DLL")).unwrap();
+        let open = || Vad::new(&runtime, &path("VAYUN_TEST_VAD_MODEL")).unwrap();
+        // A buzz with the overtones of a voice, coming and going, with a little noise. Nobody's voice is in it.
+        let mut noise = 1_u32;
+        let sound: Vec<[i16; 320]> = (0..400)
+            .map(|block| {
+                std::array::from_fn(|i| {
+                    let t = (block * 320 + i) as f32 / RATE as f32;
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let hiss = (noise >> 16) as f32 / 65_536.0 - 0.5;
+                    let pitch = 120.0 + 20.0 * (t * 3.0).sin();
+                    let voice: f32 = (1..20)
+                        .map(|k| (t * pitch * k as f32 * std::f32::consts::TAU).sin() / k as f32)
+                        .sum();
+                    let on = if (block / 40) % 2 == 1 { 1.0 } else { 0.0 };
+                    ((voice * on * (1.0 + (t * 25.0).sin()) * 0.2 + hiss * 0.02) * 20_000.0) as i16
+                })
+            })
+            .collect();
+        let hears = |vad: &mut Vad| -> Vec<bool> {
+            sound.iter().map(|pcm| vad.voiced(pcm).unwrap()).collect()
+        };
+        let fresh = hears(&mut open());
+        assert!(fresh.contains(&true) && fresh.contains(&false));
+        let mut used = open();
+        // Cut off in silence, in speech, and with part of a window waiting.
+        for cut in [0, 1, 39, 61, 62, 63, 150, 400] {
+            for pcm in &sound[..cut] {
+                used.voiced(pcm).unwrap();
+            }
+            used.reset().unwrap();
+            assert_eq!(hears(&mut used), fresh, "after {cut} blocks");
+            used.reset().unwrap();
+        }
+    }
+
+    #[test]
     #[ignore = "requires explicit VAYUN_TEST_SPEECH_DLL, VAYUN_TEST_VAD_MODEL, VAYUN_TEST_VOICE_MODEL and resource guard"]
     fn pinned_models_can_process_synthetic_silence_and_restart() {
         let path = |key: &str| {
             PathBuf::from(std::env::var_os(key).expect("explicit model test path required"))
         };
-        let dll = path("VAYUN_TEST_SPEECH_DLL");
-        assert_eq!(version(&dll).as_deref(), Some("2.0.4"));
-        let mut vad = Vad::new(&dll, &path("VAYUN_TEST_VAD_MODEL")).unwrap();
+        let runtime = Runtime::open(&path("VAYUN_TEST_SPEECH_DLL")).unwrap();
+        let mut vad = Vad::new(&runtime, &path("VAYUN_TEST_VAD_MODEL")).unwrap();
         for _ in 0..50 {
             assert_eq!(vad.voiced(&[0; 320]), Some(false));
         }
-        let mut speech = Spotter::new(&dll, &path("VAYUN_TEST_VOICE_MODEL")).unwrap();
+        let mut speech = Spotter::new(&runtime, &path("VAYUN_TEST_VOICE_MODEL")).unwrap();
+        // One library for both, for as long as one of them lives.
+        let held = Rc::downgrade(&runtime.0);
+        drop(runtime);
+        assert_eq!(held.strong_count(), 2);
+        drop(vad);
         assert_eq!(speech.finish(), Some(""));
         speech.begin().unwrap();
         speech.begin().unwrap();
@@ -657,6 +735,8 @@ mod tests {
         assert_eq!(speech.accept(&[0; 320]), Some(""));
         assert_eq!(speech.finish(), Some(""));
         assert_eq!(speech.finish(), Some(""));
+        drop(speech);
+        assert_eq!(held.strong_count(), 0, "unloaded with its last user");
     }
 }
 

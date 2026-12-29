@@ -13,6 +13,7 @@ mod text;
 pub mod transport;
 mod windows;
 
+use crate::voice::duplex::PCM_LINE;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
@@ -28,7 +29,18 @@ struct Frame([u8; FRAME]);
 impl Frame {
     fn parse(msg: &Value) -> Option<Self> {
         let encoded = msg["pcm"].as_str()?;
-        if msg["dir"] != "command" || encoded.len() != FRAME.div_ceil(3) * 4 {
+        (msg["dir"] == "command").then(|| Self::decode(encoded)).flatten()
+    }
+
+    /// The microphone's own line, read without a JSON tree: one comes every 20 ms. None for any other line, also for one
+    /// that says the same in another way.
+    fn of_line(line: &str) -> Option<Self> {
+        let (before, after) = PCM_LINE;
+        Self::decode(line.strip_prefix(before)?.strip_suffix(after)?)
+    }
+
+    fn decode(encoded: &str) -> Option<Self> {
+        if encoded.len() != FRAME.div_ceil(3) * 4 {
             return None;
         }
         // base64 0.21 checks the decoded upper bound before handling padding.
