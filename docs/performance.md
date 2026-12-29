@@ -327,7 +327,9 @@ They are not the sizes of the Windows release, which another linker makes.
 The last column also has the other changes listed in [optimize-23.md](../qa/windows-runtime/optimize-23.md). Together they
 change the size by less than 2 KB.
 70aabdfa also holds a Python runtime and a C# driver beside its program, which this table leaves out.
-The linker for Windows drops unused functions by itself, so the difference is smaller there. A build that
+The linker for Windows drops unused functions by itself, so the difference is smaller there. Real Windows builds had
+15,017,472 bytes for `vayun.exe` of 70aabdfa ([record](../qa/handoff/70aabdfa.json)), 14,888,960 shortly before 1914c1e5 and
+2,975,744 for its `vayun-mcp.exe` ([record](../qa/windows-runtime/surface-07/doctor-native-runtime-07.json)). A build that
 imitates this with another linker (one section per function, unused and equal ones dropped) gave 11,573,248,
 14,402,048, 15,590,912 and 10,118,144 bytes, the last one with one unit for the app as well.
 
